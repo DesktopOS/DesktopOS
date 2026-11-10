@@ -838,7 +838,7 @@ int run() {
              std::pair{"keys:secrets", BundleUse::kRefused},
              std::pair{"network:internet", BundleUse::kAsked},
              std::pair{"network:local", BundleUse::kAsked},
-             std::pair{"devices:gpu", BundleUse::kAsked},
+             std::pair{"devices:gpu", BundleUse::kGiven},
              std::pair{"wireless", BundleUse::kAsked},
              std::pair{"keys:manage", BundleUse::kRefused},
              std::pair{"keys:wireless", BundleUse::kRefused},
@@ -942,14 +942,14 @@ int run() {
   {
     loader::Declaration declared;
     declared.program = "Doom";
-    declared.uses = {"windows", "network:internet", "devices:gpu", "network:local"};
+    declared.uses = {"windows", "network:internet", "wireless", "network:local"};
     declared.jit = true;
     declared.files = {{"/Home/Doom", true}, {"/Music", false}, {"/Pictures", true}};
-    loader::Approval approval{{"devices:gpu", "audio", "network:local"},
+    loader::Approval approval{{"wireless", "audio", "network:local"},
                               {{"/Home/Doom", false}, {"/Pictures", true}, {"/Videos", true}}};
     auto narrowed = loader::approved(declared, approval);
     auto expected = declared;
-    expected.uses = {"windows", "devices:gpu", "network:local"};
+    expected.uses = {"windows", "wireless", "network:local"};
     expected.files = {{"/Home/Doom", false}, {"/Pictures", true}};
     if (narrowed != expected) {
       std::fprintf(stderr, "An approval did not narrow a declaration to what it approves.\n");

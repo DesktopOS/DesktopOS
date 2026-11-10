@@ -43,10 +43,10 @@ and SELinux do, the guarantee gives way:
   did not declare is refused and logged, not prompted for. The exception is a confined program's
   first use of one of the person's [keys](#keys), which asks.
 - **Only what a person can judge is asked.** A sheet asks about what reaches past the application:
-  the internet, the local network, Wi-Fi, the GPU and folders of the person's files. What stays
-  within it, such as its windows and its sound, what asks at the moment of use, such as file dialogs
-  and keys, and what a person could not weigh, such as `jit`, an application has as its manifest
-  declares, which still bounds an exploited one.
+  the internet, the local network, Wi-Fi and folders of the person's files. What stays within it,
+  such as its windows, its sound and its contexts on the [GPU](#gpu), what asks at the moment of
+  use, such as file dialogs and keys, and what a person could not weigh, such as `jit`, an
+  application has as its manifest declares, which still bounds an exploited one.
 - **The command line has no hoops.** A program compiled or downloaded and run from a full-access
   terminal has the terminal's authority, with no review and no flag to clear.
 - **A refusal names its gap.** "Doom has no `internet` grant", not a bare `EACCES`.
@@ -186,15 +186,19 @@ Approving internet access lets an application send out anything it can read, whi
 
 ### GPU
 
-GPU access is a grant the user approves: `devices:gpu`, the one device scope a bundle may declare,
-is on its [review sheet](#the-review-sheet). A client submitting command buffers is only as
-contained as the driver's per-client GPU address spaces; an IOMMU translating the GPU bounds what an
-escaped client reaches to the GPU's own memory, other clients' included. A review of the drivers
+`devices:gpu`, the one device scope a bundle may declare, is given as declared, with nothing on
+the [review sheet](#the-review-sheet): what it reaches is bounded by the driver, which a person
+could not judge. A client submitting command buffers is only as contained as the driver's
+per-client GPU address spaces; an IOMMU translating the GPU bounds what an escaped client reaches
+to the GPU's own memory, other clients' included. A review of the drivers
 ([client isolation](drivers/gpu.md#client-isolation)) found no way for one client to reach
-another's memory, but any client can stop the GPU until the machine restarts or take every context,
-and approval cannot help with that, since the user cannot judge the driver's isolation. So the sheet
-says so beside it, and untrusted bundles should not be given the GPU until the AMD driver resets a
-hung context and limits each client.
+another's memory. **Built** in the AMD driver: a hung shader ends with its own context's waves
+killed; any other hang resets the GPU, which loses every context with work in flight and blanks
+the screen, and the program blamed for more than three resets in a minute is not served the GPU
+again until the machine restarts; and each program's contexts are limited, with VMIDs kept for
+the compositor. So a hostile application can cost others their work in flight a few times before
+it loses the GPU, which is the denial of service the [threat model](#threat-model) leaves out.
+VirtioGpu's contexts are as isolated as the host's virglrenderer keeps them.
 
 ### Keys
 
@@ -232,7 +236,7 @@ encrypts with itself.
 ### The review sheet
 
 The first time an application is opened from the desktop, one sheet lists what its manifest
-declares that a person is asked about, internet, GPU and local network among them, each with what
+declares that a person is asked about, internet and local network among them, each with what
 it lets the application do, its reason from the manifest and able to be switched off, under one
 button. Nothing is asked again. An update that declares more shows a sheet of only what is new. The
 system image's applications have their grants in the system manifests and show no sheet, and nor
@@ -393,12 +397,11 @@ and `network:local`, the [review sheet](#the-review-sheet) on the
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
 `sandbox`, a [key agent](#keys) for keys and passwords that asks on first use, identity from the connection
 in the [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
-applications only, and code files no one can write while they run are built. Each remaining phase
-can be tested and committed by itself:
+applications only, the AMD driver's reset and per-client [GPU](#gpu) limits, and code files no one
+can write while they run are built. Each remaining phase can be tested and committed by itself:
 
-1. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
-2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
-3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
+1. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+2. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 
 ## Open questions
 

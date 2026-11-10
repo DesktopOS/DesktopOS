@@ -100,10 +100,11 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   0 only, which amdgpu sets for every VMID; and an attached resource is writable by whoever holds
   it.
 
-So a hostile client can cost other programs their work in flight a few times before it loses the
-GPU. `devices:gpu` stays a grant a person approves with a caution for now. Still to do are
-charging memory to its client, including what it attached and its page tables, and zeroing the
-other VMIDs' GDS, GWS and OA ranges.
+So a bundle has `devices:gpu` as it declares it, with no review sheet
+([what a bundle may use](../library/loader.md#what-a-bundle-may-use)): a hostile one can cost
+other programs their work in flight a few times before it loses the GPU. Still to do are charging
+memory to its client, including what it attached and its page tables, and zeroing the other
+VMIDs' GDS, GWS and OA ranges.
 
 ## The AMD native context
 

@@ -882,13 +882,15 @@ BundleUse bundleUse(std::string_view entry) {
       // asks below.
       {"open", BundleUse::kGiven},
       {"keys", BundleUse::kGiven},
+      // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
+      // device, which cannot set modes, blank the screen or present on it, and whose driver keeps
+      // each client to its own memory and its share of contexts and stops serving a program whose
+      // work keeps hanging it (drivers/gpu.md#client-isolation).
+      {"devices:gpu", BundleUse::kGiven},
       // Beyond the application and the computer's own programs.
       {"network:internet", BundleUse::kAsked},
       {"network:local", BundleUse::kAsked},
       {"wireless", BundleUse::kAsked},
-      // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
-      // device, which cannot set modes, blank the screen or present on it (drivers/gpu.md).
-      {"devices:gpu", BundleUse::kAsked},
   };
   for (const auto &[known, use] : kUses) {
     if (entry == known) {

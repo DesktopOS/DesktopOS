@@ -31,7 +31,7 @@ constexpr const char *kDoom = "/User/Apps/Doom/Doom";
 desktop::loader::Declaration doom() {
   desktop::loader::Declaration declaration;
   declaration.program = "Doom";
-  declaration.uses = {"windows", "vfs", "network:internet", "devices:gpu", "keys:ssh"};
+  declaration.uses = {"windows", "vfs", "network:internet", "wireless", "keys:ssh"};
   declaration.jit = true;
   declaration.files = {{"/Home/Doom", false}};
   return declaration;
@@ -42,7 +42,7 @@ desktop::loader::Declaration doom() {
 void testItems() {
   auto items = desktop::policy::itemsOf(doom());
   check(items == std::vector<Item>{{Kind::kUse, "network:internet", false},
-                                   {Kind::kUse, "devices:gpu", false},
+                                   {Kind::kUse, "wireless", false},
                                    {Kind::kFolder, "/Home/Doom", false}},
         "items are the uses a person is asked about and the folders");
 }
@@ -78,8 +78,8 @@ void testAnswers() {
   check(approvals.approved(kDoom, declared).size() == 2,
         "a folder approved for writing is approved for reading");
 
-  check(approvals.revoke(kDoom, {Kind::kUse, "devices:gpu", false}), "an approval is revoked");
-  check(!approvals.revoke(kDoom, {Kind::kUse, "devices:gpu", false}), "and only once");
+  check(approvals.revoke(kDoom, {Kind::kUse, "wireless", false}), "an approval is revoked");
+  check(!approvals.revoke(kDoom, {Kind::kUse, "wireless", false}), "and only once");
   check(approvals.unanswered(kDoom, items).empty(), "a revoked item is not asked again");
   check(approvals.approved(kDoom, items).size() == 1, "and is not approved");
   check(approvals.forget(kDoom) && approvals.unanswered(kDoom, items) == items,

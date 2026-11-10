@@ -17,8 +17,8 @@ surface for one.
 
 An installed application, a bundle directly in `/User/Apps` (see
 [installed bundles](../library/loader.md#installed-bundles)), has some of what its manifest declares
-only as far as a person approved it: the internet, the local network, Wi-Fi, the GPU and its
-folders. The rest, such as its windows, its sound, file dialogs and `jit`, it has as declared, and
+only as far as a person approved it: the internet, the local network, Wi-Fi and its folders. The
+rest, such as its windows, its sound, the GPU, file dialogs and `jit`, it has as declared, and
 the key sheet asks about each key at its first use; [what a bundle may use](../library/loader.md#what-a-bundle-may-use)
 says which is which and why. The first time the Open service opens one that declares anything a
 person is asked about, by `Open.application` or by a command line that names it, it asks
@@ -30,8 +30,7 @@ sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
 - **What it asks.** "It asks to:", then each `uses` entry asked about and each folder of `files`,
   each a check box saying in a person's words what it lets the application do, such as "Connect to
   the internet". Under it the sheet says what else there is to know, such as that what can reach the
-  internet can send what it reads, and that the graphics driver cannot yet stop a program freezing
-  the screen ([GPU](../security.md#gpu)); then, attributed to the application ("Doom says: ..."),
+  internet can send what it reads; then, attributed to the application ("Doom says: ..."),
   the reason its manifest gives (`application.reasons`, see
   [declared use](../library/loader.md#declared-use)). Below them it says that what is unchecked the
   application does without, and that the Privacy page takes back what is allowed.

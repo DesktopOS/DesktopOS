@@ -43,10 +43,6 @@ Meaning meaningOfUse(const std::string &entry) {
        {"See and change your Wi-Fi networks",
         "It can join, leave and forget networks and turn Wi-Fi off and on. The networks nearby "
         "can tell where you are."}},
-      {"devices:gpu",
-       {"Draw with the graphics processor",
-        "Allow this only for an application you trust: the graphics driver cannot yet stop one "
-        "from freezing the screen until the computer restarts."}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {

@@ -601,9 +601,9 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |
 | `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
 | `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
+| `devices:gpu` | Given: a `gpu` device, which cannot set modes, blank the screen or present on it, and whose driver limits each program ([client isolation](../drivers/gpu.md#client-isolation)) |
 | `network:internet`, `network:local` | Asked |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
-| `devices:gpu` | Asked: a `gpu` device, which cannot set modes, blank the screen or present on it ([drivers/gpu.md](../drivers/gpu.md)) |
 
 `jit` is given as declared too: a hostile program has no need of it, since it runs native code
 already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is
