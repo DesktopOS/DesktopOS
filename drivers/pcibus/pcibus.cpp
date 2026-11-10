@@ -6,6 +6,7 @@
  *   PCI bus driver
  *   Desktop Drivers
  **********************************************************/
+#include "groups.h"
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -88,6 +89,18 @@ constexpr uint8_t kCapabilityExpress = 0x10;
 constexpr size_t kExpressControls[] = {0x08, 0x10, 0x28, 0x30};
 constexpr size_t kExpressFlags = 0x02;
 constexpr uint16_t kExpressVersion = 0xf;
+constexpr unsigned kExpressTypeShift = 4;
+constexpr uint16_t kExpressTypeMask = 0xf;
+
+// The extended capabilities, from 0x100 in a PCI Express function's configuration space (PCI
+// Express Base 6.0, 7.6.3): each header has its identifier in bits 0-15 and the next one's offset
+// in bits 20-31. Access Control Services has its capability register at 4 and its control register
+// at 6 (7.7.8).
+constexpr size_t kExtendedCapabilities = 0x100;
+constexpr size_t kConfigurationSize = 0x1000;
+constexpr uint16_t kExtendedAccessControl = 0x000d;
+constexpr size_t kAcsCapability = 4;
+constexpr size_t kAcsControl = 6;
 constexpr size_t kPowerControl = 4;
 constexpr uint16_t kPowerStateMask = 3;
 constexpr uint16_t kPowerStateD0 = 0;
@@ -130,11 +143,12 @@ struct Function {
 };
 
 // A function found on the bus, and where its configuration space is, with the bridges between it
-// and the root bus, outermost first.
+// and the root bus, outermost first, and its place among the functions grouping reads.
 struct Located {
   Function function;
   volatile uint8_t *space;
   std::vector<volatile uint8_t *> bridges;
+  size_t node;
 };
 
 // What a function's base address registers decode, by register number, after a slot for its
@@ -370,6 +384,14 @@ public:
       restored += restore(child.located.space, child.saved);
     }
 
+    // ACS is past the header, and kept no more than the rest of a function's state.
+    for (auto *bridge : bridges_) {
+      (void)enableAcs(bridge);
+    }
+    for (auto &[id, child] : children_) {
+      (void)enableAcs(child.located.space);
+    }
+
     for (auto &[id, child] : children_) {
       if (child.idle) {
         child.idle = false;
@@ -472,10 +494,14 @@ private:
       resources.push_back(measure(located[i], claimed[i]));
     }
     assign(located, resources);
+    auto groups = desktop::pcibus::isolationGroups(topology_);
 
     for (size_t i = 0; i < located.size(); ++i) {
       auto request = manager_->publishRequest();
       auto name = describe(request, located[i].function, resources[i]);
+
+      // Numbered from one, since zero is no group.
+      request.setIsolationGroup(static_cast<uint32_t>(groups[located[i].node]) + 1);
 
       auto response = co_await request.send();
       if (!response.ok()) {
@@ -510,9 +536,15 @@ private:
   std::vector<Located> discover() {
     std::vector<Located> located;
     bridges_.clear();
+    topology_.clear();
     auto numbering = !firmwareNumbered();
     unsigned next = firstBus_ + 1u;
-    scan(firstBus_, {}, numbering, next, located);
+    scan(firstBus_, {}, -1, numbering, next, located);
+
+    auto enabled = std::count_if(topology_.begin(), topology_.end(),
+                                 [](const auto &function) { return function.acsControl; });
+    desktop::base::logDebug("ACS is in force on %zu of %zu function(s).",
+                            static_cast<size_t>(enabled), topology_.size());
     return located;
   }
 
@@ -531,7 +563,9 @@ private:
     return false;
   }
 
-  void scan(unsigned bus, const std::vector<volatile uint8_t *> &path, bool numbering,
+  // Walks one bus. `parent` is the index in topology_ of the bridge leading to it, or -1 for the
+  // root bus.
+  void scan(unsigned bus, const std::vector<volatile uint8_t *> &path, int parent, bool numbering,
             unsigned &next, std::vector<Located> &located) {
     if (!configuration_.covers(bus)) {
       return;
@@ -567,6 +601,9 @@ private:
         found.subsystemVendor = Configuration::read16(space, kSubsystemVendor);
         found.subsystem = Configuration::read16(space, kSubsystemId);
 
+        auto node = topology_.size();
+        topology_.push_back(groupFunction(space, found, parent));
+
         auto type = Configuration::read8(space, kHeaderType) & kHeaderTypeMask;
         if (type == kHeaderTypeBridge) {
           // Bridges are not published; the devices behind them are, and this walks there.
@@ -579,17 +616,17 @@ private:
             Configuration::write8(space, kSecondaryBus, secondary);
             Configuration::write8(space, kSubordinateBus, 0xff);
             bridges_.push_back(space);
-            scan(secondary, behind, numbering, next, located);
+            scan(secondary, behind, static_cast<int>(node), numbering, next, located);
             Configuration::write8(space, kSubordinateBus, static_cast<uint8_t>(next - 1));
           } else if (secondary && (secondary != bus)) {
             bridges_.push_back(space);
-            scan(secondary, behind, numbering, next, located);
+            scan(secondary, behind, static_cast<int>(node), numbering, next, located);
           }
 
           continue;
         }
 
-        located.push_back({found, space, path});
+        located.push_back({found, space, path, node});
       }
     }
   }
@@ -1169,6 +1206,84 @@ private:
     return capability(space, kCapabilityPowerManagement);
   }
 
+  // The offset of a PCI Express function's extended capability with this identifier, or zero.
+  static size_t extendedCapability(volatile uint8_t *space, uint16_t identifier) {
+    // Bounded, since a malformed list could loop: no more than fit in the extended space.
+    size_t at = kExtendedCapabilities;
+    for (size_t steps = 0; steps < (kConfigurationSize - kExtendedCapabilities) / 4; ++steps) {
+      auto header = Configuration::read32(space, at);
+      if (!header || (header == 0xffffffffu)) {
+        return 0;
+      }
+      if ((header & 0xffff) == identifier) {
+        return at;
+      }
+      at = (header >> 20) & ~size_t{3};
+      if (at < kExtendedCapabilities) {
+        return 0;
+      }
+    }
+    return 0;
+  }
+
+  // What a function's ACS offers and what is in force, after putting in force whatever of
+  // kAcsEnabled it offers. Linux does the same (pci_std_enable_acs) before it forms its groups;
+  // firmware that leaves ACS off would otherwise put every function behind a root complex's ports
+  // in one group. Only a PCI Express function has the extended space ACS is in.
+  struct Acs {
+    bool present = false;
+    uint16_t capabilities = 0;
+    uint16_t control = 0;
+  };
+
+  static Acs enableAcs(volatile uint8_t *space) {
+    Acs acs;
+    if (!capability(space, kCapabilityExpress)) {
+      return acs;
+    }
+
+    auto at = extendedCapability(space, kExtendedAccessControl);
+    if (!at) {
+      return acs;
+    }
+
+    acs.present = true;
+    acs.capabilities = Configuration::read16(space, at + kAcsCapability);
+    auto control = Configuration::read16(space, at + kAcsControl);
+    auto wanted =
+        static_cast<uint16_t>(control | (acs.capabilities & desktop::pcibus::kAcsEnabled));
+    if (wanted != control) {
+      Configuration::write16(space, at + kAcsControl, wanted);
+    }
+    acs.control = Configuration::read16(space, at + kAcsControl);
+    return acs;
+  }
+
+  // A function as isolationGroups reads it, its ACS put in force first.
+  static desktop::pcibus::GroupFunction groupFunction(volatile uint8_t *space,
+                                                      const Function &found, int parent) {
+    desktop::pcibus::GroupFunction function;
+    function.bus = found.bus;
+    function.device = found.device;
+    function.function = found.function;
+    function.multifunction = (Configuration::read8(space, kHeaderType) & kHeaderMultiFunction) != 0;
+    function.parent = parent;
+
+    auto express = capability(space, kCapabilityExpress);
+    if (express) {
+      function.express = true;
+      function.type = static_cast<desktop::pcibus::PortType>(
+          (Configuration::read16(space, express + kExpressFlags) >> kExpressTypeShift) &
+          kExpressTypeMask);
+    }
+
+    auto acs = enableAcs(space);
+    function.acs = acs.present;
+    function.acsCapabilities = acs.capabilities;
+    function.acsControl = acs.control;
+    return function;
+  }
+
   desktop::base::Async<bool> pause(uint64_t microseconds) {
     auto timer = desktop::base::Timer::create();
     timer.setAfter(std::chrono::microseconds(microseconds));
@@ -1190,6 +1305,10 @@ private:
   std::vector<ResourceWindow> windows_;
   // Every bridge discover found, whose memory windows assignment must respect.
   std::vector<volatile uint8_t *> bridges_;
+
+  // Every function discover found, bridges included, as isolationGroups reads them; each Located
+  // records its index here.
+  std::vector<desktop::pcibus::GroupFunction> topology_;
   uint32_t node_ = 0;
   size_t published_ = 0;
   std::map<uint64_t, Child> children_;

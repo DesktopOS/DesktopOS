@@ -137,6 +137,11 @@ interface DeviceManager {
               interruptFlags  :UInt32,
               # PCI requester, or 0xffffffff when this is not a PCI function.
               messageRequester :UInt32,
+              # The function's isolation group, numbered by the bus, or zero for a device that is
+              # not a PCI function. Functions sharing a number can reach one another's registers
+              # without passing an IOMMU, since nothing between them sends their requests to the
+              # root complex; see drivers/pcibus/groups.h.
+              isolationGroup  :UInt32,
               # The host bridge's PCI segment and first bus. Zero for devices that are not PCI
               # host bridges and for the ordinary single-segment, bus-zero case.
               pciSegment       :UInt16,

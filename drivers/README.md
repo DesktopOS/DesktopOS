@@ -125,6 +125,18 @@ depth first so the buses behind each bridge are contiguous. Bridges firmware num
 are never renumbered. The aarch64 hardware set puts its NVMe system disk behind a
 PCIe root port to test numbering and opening.
 
+PciBus puts Access Control Services (ACS) in force wherever a function offers it:
+source validation, request and completion redirect and upstream forwarding, which send
+requests between peers up to the root complex, where the IOMMU is, and translation
+blocking, since no device is allowed address translation services. It then forms
+isolation groups as Linux forms its IOMMU groups ([groups.h](pcibus/groups.h)) and
+publishes each function's group. Functions in one group can reach one another's
+registers without passing an IOMMU, so a driver can make its device write those of
+another function in its group. The Device Manager logs the groups of more than one
+function once the bus has published everything. Waking from suspend puts ACS in force
+again. The host test `PCI isolation groups` checks the grouping against the groups
+Linux formed on the HP EliteBook 745 G6, from the registers `lspci` decoded there.
+
 There is no PCI rescan or legacy USB- or IDE-controller support. A driver whose
 program ends has its devices offered again; see [When a driver ends](#when-a-driver-ends). Beyond [suspend and resume](#suspend-and-resume), power
 management is limited to powering down functions with no driver (see

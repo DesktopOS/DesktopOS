@@ -1,9 +1,11 @@
 # A translation per device (proposal)
 
-This is a proposal, of which the first two [phases](#phases) are built. The kernel reports the
+This is a proposal, of which the first three [phases](#phases) are built. The kernel reports the
 units it finds at boot, and drives QEMU's SMMUv3, so on the virt board under `tools/run.py --iommu`
 each PCI device reaches only memory allocated for it ([translation.cpp](iommu/translation.cpp),
-[smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). Nothing translates on the PC
+[smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). The Device Manager keeps an ended driver's memory
+until its device is reset, names the devices no IOMMU confines, and logs which PCI functions can
+reach one another past the IOMMU. Nothing translates on the PC
 ([amd_vi.cpp](machine/pc/amd_vi.cpp) only reports), so there a driver can program its device to
 read or write any physical address, and DMA is outside the
 [threat model](../security.md#threat-model). The [device handle](../drivers/README.md#devices) was
@@ -256,8 +258,10 @@ To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel kee
 - **Peers.** A driver can give its device any address, a peer's BAR included, and where nothing on
   the path implements ACS that write can reach the peer without passing the IOMMU. Functions that
   can reach one another this way form an isolation group, which only PciBus, reading configuration
-  space, can work out; it should publish groups and the manager log them. On the laptop the largest
-  is seven functions of the GPU's device ([below](#what-the-laptops-firmware-describes)).
+  space, can work out. It puts ACS in force where functions offer it, publishes each function's
+  group, and the Device Manager logs the groups of more than one
+  ([Enumeration](../drivers/README.md#enumeration-and-matching)). On the laptop the largest is seven
+  functions of the GPU's device ([below](#what-the-laptops-firmware-describes)).
 - **The GPU's carve-out.** The integrated GPU reaches its firmware-reserved memory by its own path,
   not through the IOMMU, and AmdGpu holds `physical-memory` to map it, which lets it map, from the
   processor, any range the kernel does not allocate.
@@ -308,7 +312,9 @@ kernel's own parser as well as `iasl`:
 - **Isolation groups**, as Linux forms them from ACS: the GPU alone, its ACS capability having
   nothing to control; the other seven functions of its device (HDMI audio, PSP, both xHCI
   controllers, ACP, HDA and the MP2) together; the RTL8168's five functions together; 00:14.0 and
-  00:14.3 together; and the Wi-Fi card and the NVMe drive each alone behind a root port with ACS.
+  00:14.3 together; the eight functions of 00:18 together; and the Wi-Fi card and the NVMe drive
+  each alone behind a root port with ACS. PciBus forms the same groups from those registers, as
+  lspci decoded them ([groups_test.cpp](../drivers/pcibus/groups_test.cpp)).
 - **The GPU under Linux** is in an identity domain. Linux's AMD-Vi driver gives one to every device
   that supports PASID unless memory encryption or SEV-SNP is on, so Linux says nothing about whether
   the GPU's engines work translated.
@@ -375,8 +381,8 @@ kernel's own parser as well as `iasl`:
 2. **SMMUv3** under QEMU, built: blocked requesters, translations and device addresses, unmaps that
    wait, the doorbell mapping and fault logging, with libvirtio's feature, `--iommu` and the test
    device. There is no suspend to handle on the virt board.
-3. **The Device Manager:** holding until reset, with the bind reply and `wakeChild`'s report, and
-   the line naming untranslated devices, built; PciBus's isolation groups.
+3. **The Device Manager**, built: holding until reset, with the bind reply and `wakeChild`'s report,
+   the line naming untranslated devices, and PciBus's isolation groups.
 4. **AMD-Vi translation**, under QEMU if its model allows, then on the laptop, with interrupts not
    yet remapped.
 5. **AMD-Vi interrupt remapping**, after which [security.md](../security.md) changes as above.

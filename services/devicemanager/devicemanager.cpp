@@ -158,6 +158,9 @@ struct Pending {
   uint32_t messageRequester = 0xffffffffu;
   uint16_t pciSegment = 0;
   uint8_t pciStartBus = 0;
+
+  // The isolation group its bus put it in, zero for none; see reportGroups.
+  uint32_t isolationGroup = 0;
   std::shared_ptr<desktop::base::Channel> childTransport;
 
   // The wired line, claimed on the first offer and held until a driver takes the device, so each
@@ -1191,6 +1194,39 @@ public:
     co_return true;
   }
 
+  // Logs the isolation groups of more than one function among what the bus `publisher` published:
+  // functions that can reach one another's registers without passing an IOMMU, so a driver can
+  // make its device write a peer's registers in the same group. See drivers/pcibus/groups.h.
+  void reportGroups(uint64_t publisher, const std::string &bus) {
+    std::map<uint32_t, std::vector<std::string>> groups;
+    for (const auto &device : queue_) {
+      if ((device.publisher == publisher) && device.isolationGroup && !device.removed) {
+        groups[device.isolationGroup].push_back(device.name);
+      }
+    }
+
+    std::string shared;
+    size_t count = 0;
+    for (const auto &[group, members] : groups) {
+      if (members.size() < 2) {
+        continue;
+      }
+
+      shared += count++ ? "; " : " ";
+      for (size_t at = 0; at < members.size(); ++at) {
+        shared += (at ? ", " : "") + members[at];
+      }
+    }
+
+    if (count) {
+      desktop::base::logInfo("%zu group(s) of functions on %s can reach one another's registers "
+                             "without passing an IOMMU:%s.",
+                             count, bus.c_str(), shared.c_str());
+    } else if (!groups.empty()) {
+      desktop::base::logDebug("Every function on %s is alone in its isolation group.", bus.c_str());
+    }
+  }
+
   // A bus reporting that it has published everything, which releases a pass waiting for it.
   void busFinished() {
     if (enumerating_) {
@@ -1814,6 +1850,7 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   }
 
   published.messageRequester = requester;
+  published.isolationGroup = context.params().getIsolationGroup();
   published.pciSegment = context.params().getPciSegment();
   published.pciStartBus = context.params().getPciStartBus();
   if (context.paramHandles.transport.valid()) {
@@ -1837,6 +1874,7 @@ desktop::base::rpc::Handled DeviceChannel::enumerated(EnumeratedContext context)
   desktop::base::logDebug("%s has published everything on it.", device_.name.c_str());
   if (!*enumerated_) {
     *enumerated_ = true;
+    manager_.reportGroups(publisher_, device_.name);
     manager_.busFinished();
   }
   context.reply();

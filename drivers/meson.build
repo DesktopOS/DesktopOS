@@ -300,6 +300,15 @@ hda_ring_test = executable(
 )
 test('HDA playback ring', hda_ring_test)
 
+# PCI isolation groups, checked against the groups Linux formed on the laptop.
+pcibus_groups_test = executable(
+  'pcibus-groups-test',
+  files('pcibus/groups_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('PCI isolation groups', pcibus_groups_test)
+
 # QEMU's iommu-testdev, which writes where its registers say through the IOMMU in front of it, so
 # the suite can check what translation lets through and what it refuses. Installed only in the
 # test media; tools/run.py adds the device with --iommu. See kernel/iommu-proposal.md.
