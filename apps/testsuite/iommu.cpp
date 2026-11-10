@@ -19,7 +19,7 @@
 // What QEMU's iommu-testdev found when drivers/iommutest made it write through the IOMMU in front
 // of it: that a write to memory allocated for the device lands, and that one anywhere else is
 // refused and counted against the device. Runs when tools/run.py added the device with --iommu,
-// which it says with iommutest=required; see kernel/iommu-proposal.md.
+// which it says with iommutest=required; see kernel/iommu.md.
 namespace desktop {
 int testIommu();
 int testIommuHolding();

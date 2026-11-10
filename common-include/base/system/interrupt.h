@@ -29,8 +29,11 @@ inline constexpr uint32_t kAnyProcessor = 0xffffffff;
 // as systemProcessorInfo reports it, or kAnyProcessor), and returns the address/data pair to
 // program into it. Requires DeviceRights::kInterrupt. The device's requester (see
 // DeviceDescription) is the one an interrupt controller that translates by requester expects, so a
-// driver can only allocate interrupts for its own device. Returns kInvalid for a processor the
-// machine does not have, and kNoCall when the machine has no message interrupts or has run out.
+// driver can only allocate interrupts for its own device. Where an IOMMU remaps the device's
+// interrupts, as AMD-Vi does for a translated device, the pair names an entry in its requester's
+// table rather than a processor and vector, and the entry is removed when the interrupt's last
+// handle closes. Returns kInvalid for a processor the machine does not have, and kNoCall when the
+// machine has no message interrupts or has run out.
 SystemCall SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t processor,
                                                   InterruptHandle *interrupt, uint64_t *address,
                                                   uint32_t *data);

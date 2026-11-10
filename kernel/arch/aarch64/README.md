@@ -103,7 +103,7 @@ controller-specific code in each driver. See [drivers/README.md](../../../driver
 Either controller reports the page messages are written into
 (`messageInterruptDoorbell`). Behind the virt board's SMMUv3 a message is translated
 like any other write, so the kernel maps that page into every translated device's
-tables at its own address; see [kernel/iommu-proposal.md](../../iommu-proposal.md).
+tables at its own address; see [kernel/iommu.md](../../iommu.md).
 
 ## Thread-local storage
 

@@ -32,7 +32,7 @@
 // refused. Installed only in the test media. The suite asks it, on the name iommutest, to check
 // that a write to memory allocated for the device lands there, and, when an IOMMU translates the
 // device, that writes anywhere else are refused and counted as the device's faults. See
-// kernel/iommu-proposal.md.
+// kernel/iommu.md.
 //
 // The device then reads the pattern back from a physical address, which a driver does not know, so
 // it is given zero and its own comparison ignored: whether a write landed is read from the memory,

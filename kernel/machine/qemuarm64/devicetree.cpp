@@ -990,7 +990,7 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
         }
 
         // The kernel drives the SMMU itself; whoever could map its registers could turn
-        // translation off (see kernel/iommu-proposal.md).
+        // translation off (see kernel/iommu.md).
         if (std::find(device.identifiers.begin(), device.identifiers.end(), "dt:arm,smmu-v3") !=
             device.identifiers.end()) {
           return;

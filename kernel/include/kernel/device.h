@@ -31,7 +31,7 @@ using DeviceRef = boost::intrusive_ptr<Device>;
 // The memory is the device's address space. When an IOMMU translates the requester, allocate() and
 // unmap() add and remove entries in the requester's translation, which every Device made for that
 // requester shares, so the device reaches that memory and nothing else (see
-// kernel/iommu-proposal.md). Otherwise a device address is the physical address, and all this
+// kernel/iommu.md). Otherwise a device address is the physical address, and all this
 // object does is keep the pages where they are for as long as the device may reach them.
 class Device : public Object {
 public:
@@ -43,11 +43,15 @@ public:
   void fillInfo(ObjectInfo &info) override;
 
   // Throws InvalidParameterException for more than kMaxDevicePorts runs, or one that is empty or
-  // past the I/O space, and OutOfMemoryException if the requester's translation cannot be made.
+  // past the I/O space, AccessDeniedException for a requester the kernel keeps for itself (see
+  // iommu::Unit::keeps), and OutOfMemoryException if the requester's translation cannot be made.
   static DeviceRef create(const DeviceDescription &description);
 
   uint32_t requester() const { return requester_; }
   bool translated() const { return translation_; }
+
+  // The requester's translation, which outlives every Device, or null.
+  iommu::Translation *translation() const { return translation_; }
 
   // Whether `count` ports from `base` lie within one of the device's runs.
   bool decodes(uint32_t base, uint32_t count) const;

@@ -2,7 +2,7 @@
 
 # What drivers/iommutest found when it made QEMU's iommu-testdev write through the IOMMU in front of
 # it. Served on the name iommutest by the IommuTest driver, which exists only in test builds and is
-# given a device only when tools/run.py adds one with --iommu. See kernel/iommu-proposal.md.
+# given a device only when tools/run.py adds one with --iommu. See kernel/iommu.md.
 
 interface IommuTest {
   # Runs every check and returns what failed, empty when everything passed. `translated` is whether

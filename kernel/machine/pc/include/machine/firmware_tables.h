@@ -14,7 +14,7 @@
 // What the kernel needs from ACPI before user space exists, read by walking fixed-format tables
 // with no namespace or AML interpreter: the MADT lists processors and interrupt controllers, the
 // FADT gives the line the firmware raises its events on and the registers a suspend writes, IVRS
-// describes the AMD-Vi units (kernel/iommu-proposal.md), and MCFG says where each bus's
+// describes the AMD-Vi units (kernel/iommu.md), and MCFG says where each bus's
 // configuration space is mapped. Everything else ACPI describes, including power-off and restart
 // (which need the interpreter), belongs to the Acpi service, which runs ACPICA in user space.
 //

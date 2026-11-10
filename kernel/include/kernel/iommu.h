@@ -16,9 +16,10 @@
 
 // The part of IOMMU support that does not depend on the kind of unit. Each PCI requester a unit
 // sees gets a translation of its own the first time a Device names it: page tables the unit walks,
-// kept by the unit's driver, and an allocator for the device addresses entered there. Translations
+// kept by the unit's driver, an allocator for the device addresses entered there and, where the
+// unit remaps interrupts, a table of the message interrupts the device may raise. Translations
 // last until the machine stops, shared by every Device made for their requester. See
-// kernel/iommu-proposal.md.
+// kernel/iommu.md.
 namespace desktop::kernel::iommu {
 
 // One requester's page tables, kept by its unit's driver.
@@ -36,6 +37,21 @@ public:
   // cached for them and waits for it to confirm, so the pages may be freed once this returns.
   // Entries that are absent are skipped. Does not throw.
   virtual void unmap(uint64_t address, size_t count) = 0;
+
+  // Whether the unit remaps the requester's message interrupts: takes each from a table of the
+  // requester's own, so the device raises only the interrupts entered there.
+  virtual bool remapsInterrupts() const { return false; }
+
+  // Enters in the requester's table the message interrupt the processors' interrupt controller
+  // takes as `address` and `data`, makes the entry visible to the unit, and replaces `address` and
+  // `data` with what the device writes to raise it through the entry. Returns the entry, for
+  // removeInterrupt. Called only when remapsInterrupts(). Throws OutOfMemoryException if the table
+  // is full, and InvalidParameterException for a message the unit cannot remap.
+  virtual unsigned enterInterrupt(uint64_t &, uint32_t &) { throw NotImplementedException(); }
+
+  // Removes an entry enterInterrupt made, then waits for the unit to confirm it no longer uses it,
+  // so the interrupt can go to another device once this returns. Does not throw.
+  virtual void removeInterrupt(unsigned) {}
 };
 
 // One IOMMU, as its driver presents it.
@@ -50,6 +66,11 @@ public:
   // says the unit sees it as another, as for a function behind a bridge to a conventional bus.
   // Requesters seen as one share its translation.
   virtual uint32_t seenAs(uint32_t requester) const { return requester; }
+
+  // Whether the kernel keeps `requester`, one the unit covers, for itself, so that no Device may
+  // be made for it: one whose interrupts the unit must pass as they are, such as an AMD-Vi unit's
+  // own function or the requester an I/O APIC presents.
+  virtual bool keeps(uint32_t) const { return false; }
 
   // Creates the tables for a requester seenAs returns, with nothing in them but what the unit
   // itself needs (an interrupt doorbell), and points the unit's entries for it, and for every
@@ -98,6 +119,13 @@ public:
   // it, and frees the addresses. Does not throw.
   void unmap(uint64_t address, size_t count);
 
+  // Interrupt remapping, where the unit does it for this requester; see Tables::remapsInterrupts.
+  bool remapsInterrupts() const { return tables_->remapsInterrupts(); }
+  unsigned enterInterrupt(uint64_t &address, uint32_t &data) {
+    return tables_->enterInterrupt(address, data);
+  }
+  void removeInterrupt(unsigned entry) { tables_->removeInterrupt(entry); }
+
   // Accesses the unit refused for this requester, as its driver reports them.
   uint64_t faults() const { return faults_.load(std::memory_order_relaxed); }
   void countFault() { faults_.fetch_add(1, std::memory_order_relaxed); }
@@ -118,8 +146,8 @@ private:
 };
 
 // The translation for `requester`, created the first time it or a requester its unit sees as the
-// same is asked for; null if no unit covers the requester. Throws OutOfMemoryException if it
-// cannot be created.
+// same is asked for; null if no unit covers the requester. Throws AccessDeniedException for a
+// requester its unit keeps (Unit::keeps), and OutOfMemoryException if it cannot be created.
 Translation *translation(uint32_t requester);
 
 // The translation for the requester a unit sees, `requester`, if one exists, without creating it,

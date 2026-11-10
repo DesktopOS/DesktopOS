@@ -1,18 +1,17 @@
-# A translation per device (proposal)
+# A translation per device
 
-This is a proposal, of which the first four [phases](#phases) are built, the fourth tried only under
-QEMU. The kernel reports the units it finds at boot and drives them, QEMU's SMMUv3 on the virt
-board and AMD-Vi on the PC, so each PCI device behind one reaches only memory allocated for it
-([translation.cpp](iommu/translation.cpp), [smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp),
-[amd_vi.cpp](machine/pc/amd_vi.cpp)). The Device Manager keeps an ended driver's memory until its
-device is reset, names the devices no IOMMU confines, and logs which PCI functions can reach one
-another past the IOMMU. No unit remaps interrupts yet, so a confined device can still raise any
-interrupt, and DMA stays outside the [threat model](../security.md#threat-model). The
-[device handle](../drivers/README.md#devices) was shaped for this: drivers see only device
-addresses, the kernel holds each PCI function's requester, and the memory a device reaches comes
-from `deviceAllocate`. What follows puts a translation behind that handle, so that each device
-reaches only memory allocated for it and raises only its own interrupts: AMD-Vi on the HP EliteBook
-745 G6, and SMMUv3 on QEMU's virt board.
+The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi on the PC and QEMU's SMMUv3
+on the virt board, so each PCI device behind one reaches only memory allocated for it and, behind
+AMD-Vi, raises only the message interrupts created for it ([translation.cpp](iommu/translation.cpp),
+[amd_vi.cpp](machine/pc/amd_vi.cpp), [smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). The Device
+Manager keeps an ended driver's memory until its device is reset, names the devices no IOMMU
+confines, and logs which PCI functions can reach one another past the IOMMU. The
+[device handle](../drivers/README.md#devices) is what the translation sits behind: drivers see only
+device addresses, the kernel holds each PCI function's requester, and the memory a device reaches
+comes from `deviceAllocate`. With AMD-Vi translating and remapping interrupts, DMA by a translated
+device is part of the [threat model](../security.md#threat-model), within the limits
+[below](#what-a-translation-does-not-cover). The machine this is for is the HP EliteBook 745 G6;
+interrupt remapping has run only under QEMU so far ([Testing](#testing)).
 
 ## The model
 
@@ -23,8 +22,9 @@ Device Manager creates a device for it:
 | Object | Lives | Holds |
 |---|---|---|
 | Translation (in the kernel, one per requester) | From the first `deviceCreate` naming the requester until the machine stops | The page tables the IOMMU walks for it, its device-address allocator and, on AMD-Vi, its interrupt remapping table |
-| Device (`deviceCreate`, one per offer as now) | Until its last handle closes | The memory and message interrupts created through it |
+| Device (`deviceCreate`, one per offer) | Until its last handle closes | The memory allocated through it |
 | Allocation (`deviceAllocate`) | Until `deviceUnmap` or the end of its Device | Its pages, entered in the translation at device addresses no other allocation for the requester uses |
+| Message interrupt (`interruptCreateMessage`) | Until its last handle closes | Its vector and, on AMD-Vi, an entry in the translation's remapping table |
 
 A device reaches the allocations of every Device made for its requester that still exists, and
 nothing else. Usually that is one Device, the bound driver's; while a dead driver's memory is
@@ -39,10 +39,11 @@ No driver gives one buffer to two devices, and a pageset records a single device
 
 Nothing else is mapped. A translated requester has no identity map and no bypass, and ATS, PRI and
 PASID stay off: an AMD-Vi device table entry leaves IOTLB support clear and an SMMUv3 stream table
-entry leaves EATS clear, so a device cannot present an address as already translated. There are two
-exceptions. Ranges firmware says a device must reach at their own addresses (IVMD entries in AMD's
-IVRS table) are mapped identity for the requesters firmware names. On SMMUv3, the interrupt
-controller's doorbell page is mapped for every translated device ([Interrupts](#interrupts)).
+entry leaves EATS clear, so a device cannot present an address as already translated. The one
+exception is SMMUv3's: the interrupt controller's doorbell page is mapped for every translated
+device ([Interrupts](#interrupts)). Ranges firmware says a device must reach at their own addresses
+(IVMD entries in AMD's IVRS table) are not mapped; a unit whose IVRS names any is left as firmware
+left it ([The kernel's part](#the-kernels-part)).
 
 A platform device, one ACPI or the devicetree names rather than PCI, takes its requester from
 firmware: on AMD-Vi from an IVRS ACPI device entry, and behind an SMMU from its node's `iommus`
@@ -125,16 +126,26 @@ does not translate through page tables, so without remapping a confined device c
 vector to any processor, and NMI, INIT and SMI messages besides. Interrupt remapping is part of the
 guarantee, not an addition to it.
 
-- **AMD-Vi.** Each translation has an interrupt remapping table. `interruptCreateMessage` takes an
-  entry in the requester's table, fills in the vector and destination, and returns 0xFEE00000 and
-  the entry's index as the address and data, so a device can raise only entries its table holds.
-  Moving an interrupt to another processor rewrites the entry, without the driver reprogramming the
-  device. A driver's device lets no INIT, NMI, ExtInt, LINT or system management message through.
-  The kernel's own interrupt sources, the I/O APICs and HPET, appear in IVRS as special devices with
-  requesters of their own. Their entries leave interrupts unremapped, which needs confirming against
-  the AMD-Vi specification when it is written, and `deviceCreate` refuses those requesters. On the
-  laptop those are 00:14.0, the FCH's SMBus function, for the FCH's I/O APIC and the HPET, and
-  00:00.1, where there is no function, for the other I/O APIC.
+- **AMD-Vi.** Each translation has an interrupt remapping table. `interruptCreateMessage` on a
+  translated device takes an entry in its requester's table, fills in the vector and processor the
+  interrupt would otherwise have named, and returns 0xFEE00000 and the entry's index as the address
+  and data, so a device raises only interrupts its table holds. When the interrupt's last handle
+  closes, its entry is removed, and the unit confirms, before its vector can go to another device.
+  An entry keeps its processor for as long as it exists; the kernel moves no interrupt. A driver's
+  device lets no INIT, NMI, ExtInt, LINT or system management message through, whatever
+  IVRS says. A requester with no Device has its fixed and arbitrated interrupts aborted, and its
+  other messages pass as IVRS's settings say, as Linux leaves them.
+- **What the kernel keeps.** Interrupts pass unremapped from the kernel's own sources: the I/O
+  APICs and HPET, which appear in IVRS as special devices with requesters of their own and which
+  the kernel programs in the format a processor takes, and the unit's own function, which raises
+  its event interrupt. Their entries leave the interrupt settings invalid, which passes every
+  message as it is: QEMU's model does that, and so does the laptop's unit, which ran with every
+  entry so and delivered every interrupt ([Testing](#testing)). Where the unit covers those
+  requesters, `deviceCreate` refuses them with `kAccessDenied`. On the laptop they are 00:14.0, the
+  FCH's SMBus function, which the FCH's I/O APIC and the HPET present, and 00:00.1, where there is
+  no function, for the other I/O APIC; the unit's own function, 00:00.2, is outside what it covers.
+  Sharing the I/O APIC's requester, the SMBus function could raise any interrupt, and no driver is
+  given it.
 - **SMMUv3.** A message is a write the SMMU translates like any other, so the doorbell's page is
   mapped into each translated device's tables at its own address, which lies outside every RAM
   range. Behind a GICv3 ITS that also isolates: the ITS takes the writer's device ID from the bus,
@@ -149,10 +160,12 @@ guarantee, not an addition to it.
 AMD-Vi records faults in its event log and SMMUv3 in its event queue, each with an interrupt. The
 kernel logs a fault with the requester and, for a translation fault, the device address and whether
 the device read or wrote, as in `SMMUv3: an access to an unmapped address by pci00:0c.0, writing
-device address 7ffffff000.`, and counts it against the requester. QEMU 11.1.2's AMD-Vi model writes
-its events with the address zero and the flags out of place, so there every fault reads as a read
-of an unmapped address at 0; its count is right. `objectInfo` on any Device made for
-the requester reports the count (`DeviceInfo.faults` in
+device address 7ffffff000.`, and counts it against the requester. AMD-Vi logs an interrupt it
+refused as `AMD-Vi: an interrupt its entries do not allow, from pci00:04.0, at`, then the address
+its event gives, and counts it the same way. QEMU 11.1.2's AMD-Vi model writes its events with the
+address zero and every page fault marked as an interrupt's, so there every fault reads as an
+interrupt refused at 0; its count is right. It writes no event for an interrupt it refuses, so
+there those are neither logged nor counted. `objectInfo` on any Device made for the requester reports the count (`DeviceInfo.faults` in
 [device.h](../common-include/base/system/device.h)). Logging is limited to eight lines a second for
 each unit, with a line saying how many were not shown, since a device looping on a bad address
 faults at bus speed. The line does not name the driver; the Device Manager's log says which driver
@@ -173,7 +186,7 @@ aliases), and those share a translation. A Device holds its requester's translat
 beside the PC machine code, SMMUv3 beside the virt board's. `iommu=0` on the boot command line
 leaves every unit as firmware left it, with the report saying so.
 
-Discovery, which is built, and prints what it finds at boot in every build:
+Discovery prints what it finds at boot in every build:
 
 - **The PC.** IVRS is walked as the MADT and FADT are
   ([firmware_tables.h](machine/pc/include/machine/firmware_tables.h)). For each unit the kernel
@@ -192,9 +205,10 @@ Each unit's report says whether firmware left it translating (`AMD-Vi:   off at 
 `translating at the hand-off`, and the same for `SMMUv3:`).
 
 Enabling. Translation starts once the memory manager is up and before the first user process, with
-every requester blocked: an AMD-Vi entry valid, translating through an empty table and permitting
-neither reads nor writes, for every requester the device table holds; an SMMUv3 stream with no
-valid entry, whose accesses the unit aborts and records as events. The kernel does no DMA of its
+every requester blocked: an AMD-Vi entry valid, translating through an empty table, permitting
+neither reads nor writes and aborting fixed and arbitrated interrupts, for every requester the
+device table holds but [those the kernel keeps](#interrupts); an SMMUv3 stream with no valid entry,
+whose accesses the unit aborts and records as events. The kernel does no DMA of its
 own, so nothing it needs stops. A device firmware left mastering, such as an xHCI controller under
 the firmware's legacy USB support, faults until its driver resets it. Firmware that left the IOMMU
 enabled at the hand-off is disabled and programmed afresh. IVMD's unity ranges are not mapped: an
@@ -206,12 +220,19 @@ translated device's tables map their doorbell.
 Structures:
 
 - **AMD-Vi.** A device table sized to the highest requester IVRS describes (32 bytes an entry, 2 MB
-  for a whole segment), with IVHD's interrupt and system management settings in each entry as Linux
-  puts them; a page-sized command buffer, each batch ending in a COMPLETION_WAIT whose store the
-  kernel waits for; a page-sized event log drained by a DPC on a message interrupt the unit's PCI
-  function raises; a domain ID per translation; and three-level tables for 39-bit device addresses,
-  whose pages force coherence. A unit is refused if memory extends past 39 bits. The kernel tells
-  the unit every entry changed, one INVALIDATE_DEVTAB_ENTRY each, whenever it turns it on.
+  for a whole segment), with IVHD's INIT, NMI, ExtInt, LINT and system management settings in each
+  blocking entry as Linux puts them; a page-sized command buffer, each batch ending in a
+  COMPLETION_WAIT whose store the kernel waits for; a page-sized event log drained by a DPC on a
+  message interrupt the unit's PCI function raises; and for each translation a domain ID,
+  three-level tables for 39-bit device addresses, whose pages force coherence, and an interrupt
+  remapping table. That table has 32 entries in the 32-bit format, one for each message line of the
+  PC's interrupt controller, since no requester can hold more, and 8-bit APIC IDs, which is all the
+  kernel's messages name. It has a page to itself, since QEMU's model reads an entry past the
+  table's end if a message's data names one, and an empty page aborts those too. A unit is refused
+  if memory extends past 39 bits. The kernel tells the unit every entry changed, one
+  INVALIDATE_DEVTAB_ENTRY each, whenever it turns it on, and has it forget a remapping table, one
+  INVALIDATE_INTERRUPT_TABLE for each requester pointing at it, whenever an entry is entered or
+  removed, waiting for the unit each time.
 - **SMMUv3.** A two-level stream table with a 16 KB second level for each bus in use, made when the
   bus's first requester is, stage 1 with one context descriptor per stream, an ASID per
   translation, and three-level tables with a 4 KB granule in the VMSAv8-64 format the kernel's own
@@ -235,17 +256,19 @@ Out of user space's reach:
 Suspending. The units lose their registers in S3, and their tables, in RAM, survive. The kernel
 restores the registers and the unit function's interrupt, and invalidates everything, before
 devices resume, right after the I/O APICs in [suspend.md](suspend.md#waking) (`iommu::resume`).
+That order matters for interrupts too: a remapped message's data is an entry's index, below 32, which
+a unit that is off would deliver as that vector, one of the processor's exceptions.
 Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the machine runs.
 
-## Interface changes
-
-Built:
+## Interface
 
 - `deviceCreate` resolves the requester to a unit, or to none, making its translation the first
-  time.
+  time, and refuses with `kAccessDenied` a requester the kernel [keeps](#interrupts).
 - `deviceAllocate` reports device addresses, which `addressLimit` bounds; for a translated device
   the pages are anywhere.
-- `deviceUnmap` and `interruptCreateMessage` keep their signatures.
+- `deviceUnmap` waits for the unit before returning.
+- `interruptCreateMessage` on a device whose interrupts are remapped returns the address and data
+  of an entry in its requester's table.
 - `objectInfo` on a Device reports its requester, whether it is translated (`kDeviceTranslated`),
   and its requester's faults.
 - libvirtio accepts `VIRTIO_F_ACCESS_PLATFORM` whenever a device offers it, as QEMU's virtio-pci
@@ -258,17 +281,15 @@ Built:
   powered down ([Devices](../drivers/README.md#devices)).
 - `iommu=0` on the boot command line ([commandline.md](../library/commandline.md)).
 
-To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel keeps for itself
-(AMD-Vi's special devices).
-
 ## What a translation does not cover
 
 - **Untranslated devices.** The virtio-mmio transports on the virt board, every device on a virt
   board run without `--iommu`, and every device on a machine whose IOMMU the kernel does not drive:
   the Raspberry Pi, a PC whose IVRS the kernel refuses or that has none, and any machine booted with
   `iommu=0`. The Device Manager names those bound at boot.
-- **Interrupts**, until [remapping](#interrupts) is built: a translated device can still send any
-  message interrupt.
+- **Interrupts on the virt board under HVF**, whose GICv2m frame any translated device can write
+  ([Interrupts](#interrupts)), and from the requesters the kernel keeps, among them the laptop's
+  SMBus function.
 - **Peers.** A driver can give its device any address, a peer's BAR included, and where nothing on
   the path implements ACS that write can reach the peer without passing the IOMMU. Functions that
   can reach one another this way form an isolation group, which only PciBus, reading configuration
@@ -279,7 +300,8 @@ To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel kee
 - **The GPU's carve-out.** The integrated GPU reaches its firmware-reserved memory by its own path,
   not through the IOMMU, and AmdGpu holds `physical-memory` to map it, which lets it map, from the
   processor, any range the kernel does not allocate.
-- **Unity ranges**, for the requesters IVMD names. The laptop's IVRS has none.
+- **Units whose IVRS has IVMD entries**, which the kernel leaves as firmware left it, so every
+  device behind them is untranslated. The laptop's IVRS has none.
 - **Before translation starts:** the firmware and the boot loader.
 - **What a device writes into its own memory.** A confined device can still hand its driver
   malformed rings and completions. For the threat model to include a device's firmware, and not
@@ -291,14 +313,13 @@ To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel kee
 
 ## The threat model
 
-With AMD-Vi translating and remapping interrupts on the laptop,
-[security.md](../security.md#threat-model) brings DMA into scope for translated devices. A driver
-compromised through its input, or device firmware compromised through its own (the Wi-Fi card's
-firmware parses frames from the air), reaches only its device's memory and raises only its device's
-interrupts: not the kernel's memory, other processes', or other devices'. A
-[GPU](../security.md#gpu) client that escaped its context's address space would be confined to the
-GPU's translation, which holds other clients' buffers but nothing outside the GPU. The limits above
-are listed there with it.
+With AMD-Vi translating and remapping interrupts, [security.md](../security.md#threat-model)
+counts DMA by a translated device as in scope. A driver compromised through its input, or device
+firmware compromised through its own (the Wi-Fi card's firmware parses frames from the air), reaches
+only its device's memory and raises only its device's interrupts: not the kernel's memory, other
+processes', or other devices'. A [GPU](../security.md#gpu) client that escaped its context's address
+space would be confined to the GPU's translation, which holds other clients' buffers but nothing
+outside the GPU. The limits [above](#what-a-translation-does-not-cover) are listed there with it.
 
 ## What the laptop's firmware describes
 
@@ -349,7 +370,7 @@ kernel's own parser as well as `iasl`:
   device stays on virtio-mmio, keeping that transport and the untranslated path covered. The xHCI
   controllers, and the hardware set's AHCI and NVMe, are on PCIe already. `tools/run.py test aarch64
   --headless --iommu` passes the whole suite under HVF with every PCI device translated
-  (2026-11-09, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, and a
+  (2026-11-10, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, and a
   TCG run with `msi=its` would cover interrupt isolation, which is untried. `--iommu` stays opt-in:
   it is measurably slower in one workload (below), and it cannot be combined with `--graphics
   vulkan`, whose UTM machine has neither the test device nor message interrupts for virtio-pci.
@@ -359,10 +380,13 @@ kernel's own parser as well as `iasl`:
   translates for QEMU's own devices only with `dma-remap=on`, and for a requester only once told
   its entry changed; it lets an entry with no levels (mode 0) through whatever the entry permits,
   which is why a blocking entry translates through an empty table instead. `tools/run.py test
-  x86_64 --headless --iommu` passes the whole suite under TCG with every PCI device translated
-  (2026-11-10, QEMU 11.1.2), through three suspends, with no fault logged but the test device's.
-  QEMU resets its devices when the machine wakes, so the disks working afterwards shows the unit
-  was programmed again. Its interrupt remapping is untried.
+  x86_64 --headless --iommu` passes the whole suite under TCG with every PCI device translated and
+  its interrupts remapped (2026-11-10, QEMU 11.1.2), through three suspends, with no fault logged
+  but the test device's. QEMU resets its devices when the machine wakes, so the disks working
+  afterwards shows the unit was programmed again. That the drivers' interrupts arrive at all shows
+  the remapping: each device writes an entry's index, below 32, as its data, which unremapped would
+  name one of the processor's exception vectors. Nothing there checks that a device's message is
+  refused once its entry is gone, or that a requester with no Device has its interrupts aborted.
 - **The parser against the laptop's table.** The kernel's IVRS parser and report, compiled for the
   host with the laptop's IVRS, MCFG and the unit's configuration space from the Linux capture in
   place of firmware memory, print what `iasl` decodes. That check is not in the tree; the laptop's
@@ -374,13 +398,18 @@ kernel's own parser as well as `iasl`:
   page of a contiguous run allocated for the device land there, and that a write where nothing was
   allocated and one to a page just unmapped are refused and counted against the device. The device
   reads the pattern back from a physical address, which the driver does not know, so whether a write
-  landed is read from the memory instead.
+  landed is read from the memory instead. It cannot test interrupt remapping: it writes only a fixed
+  pattern, and QEMU's model takes its writes to the interrupt window as coming from 00:00.0, since
+  it sends them without its requester.
 - **Held memory.** The suite's `IOMMU held memory` ends the test device's driver with the device
   given a page of its memory, and checks the device's write there lands, with no fault, after a
   bind that did not reset it, and is refused after a later one that did.
-- **The laptop.** The suite and ordinary use with the event log empty, across every device that
-  does DMA: the GPU (graphics, compute, SDMA, VCN, display and the PSP's firmware loads), Wi-Fi,
-  Ethernet, NVMe, HDA, xHCI and the MP2, and through suspend and resume.
+- **The laptop.** Translation without interrupt remapping ran there in ordinary use on 2026-11-10
+  without anything failing that its user saw, the desktop drawing through the translated GPU, and
+  with every entry passing interrupts unremapped. Still to try there: interrupt remapping, and the
+  suite and ordinary use with the event log empty, across every device that does DMA (the GPU's
+  graphics, compute, SDMA, VCN, display and the PSP's firmware loads, Wi-Fi, Ethernet, NVMe, HDA,
+  xHCI and the MP2), and through suspend and resume.
 - **Cost under HVF.** On 2026-11-09, on an M4 Mac mini under HVF with QEMU 11.1.2, comparing
   `tools/run.py test aarch64 --headless --fresh` with and without `--iommu`:
   - The whole suite took 104.3 s without and 104.3 and 104.5 s with, over two runs each.
@@ -395,29 +424,13 @@ kernel's own parser as well as `iasl`:
   Under TCG nothing has been measured. On hardware the cost is IOTLB misses, which tables that
   rarely change keep few.
 
-## Phases
-
-1. **Discovery**, built. IVRS, MCFG and the SMMU's devicetree nodes are parsed, each unit is
-   reported at boot with the state firmware left it in. What the laptop's firmware describes is
-   [above](#what-the-laptops-firmware-describes).
-2. **SMMUv3** under QEMU, built: blocked requesters, translations and device addresses, unmaps that
-   wait, the doorbell mapping and fault logging, with libvirtio's feature, `--iommu` and the test
-   device. There is no suspend to handle on the virt board.
-3. **The Device Manager**, built: holding until reset, with the bind reply and `wakeChild`'s report,
-   the line naming untranslated devices, and PciBus's isolation groups.
-4. **AMD-Vi translation**, built: blocked requesters, translations, unmaps that wait, the event
-   log and resuming, with interrupts not yet remapped. Tried under QEMU; the laptop is still to
-   try.
-5. **AMD-Vi interrupt remapping**, after which [security.md](../security.md) changes as above.
-
-Reviewing each driver for what its device writes follows, outside these phases.
-
 ## Open questions
 
-- **Does every engine of the Picasso GPU reach system memory through AMD-Vi?** AmdGpu already puts
-  device addresses in the GART and the GPU's page tables. The PSP's firmware loads and the display
-  engine are the ones to watch: an engine that bypasses the IOMMU reads the wrong pages once device
-  addresses differ from physical ones. Linux leaves the GPU untranslated, so it cannot answer this
-  unless memory encryption is on: with SME active (`mem_encrypt=on`, where the firmware enables it)
-  Linux translates the GPU like any other device.
+- **Does every engine of the Picasso GPU reach system memory through AMD-Vi?** AmdGpu puts device
+  addresses in the GART and the GPU's page tables, and an engine that bypassed the IOMMU would read
+  the wrong pages, since device addresses differ from physical ones. The desktop drawing on the
+  laptop with the GPU translated shows the PSP's firmware loads, the graphics engine and the display
+  engine work through it; the others have not been watched. Linux leaves the GPU untranslated, so it
+  cannot answer this unless memory encryption is on: with SME active (`mem_encrypt=on`, where the
+  firmware enables it) Linux translates the GPU like any other device.
 - **Should a device that faults have its driver ended?**

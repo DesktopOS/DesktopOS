@@ -252,7 +252,7 @@ int initializationThread(void *context) {
   initializeProcessors();
 
   // Before the first user process, so no device a program drives reaches memory untranslated. See
-  // kernel/iommu-proposal.md.
+  // kernel/iommu.md.
   amdvi::start();
 
   buildDeviceTable();

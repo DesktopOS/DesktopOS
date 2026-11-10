@@ -311,7 +311,7 @@ test('PCI isolation groups', pcibus_groups_test)
 
 # QEMU's iommu-testdev, which writes where its registers say through the IOMMU in front of it, so
 # the suite can check what translation lets through and what it refuses. Installed only in the
-# test media; tools/run.py adds the device with --iommu. See kernel/iommu-proposal.md.
+# test media; tools/run.py adds the device with --iommu. See kernel/iommu.md.
 capnp_schemas += {'iommutest': 'drivers/iommutest/iommutest.capnp'}
 program_sources += {'IommuTest': files('iommutest/iommutest.cpp')}
 program_libraries += {'IommuTest': ['pci']}

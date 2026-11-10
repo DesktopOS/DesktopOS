@@ -74,10 +74,12 @@ namespace desktop::base {
 // comes from deviceAllocate, which reports device addresses rather than physical ones. Where an
 // IOMMU the kernel drives is in front of the requester, the requester has a translation of its
 // own, made the first time a device names it and shared by every device made for it, and the
-// device reaches only memory allocated through those devices. See kernel/iommu-proposal.md.
+// device reaches only memory allocated through those devices. See kernel/iommu.md.
 //
 // kInvalid for more than kMaxDevicePorts runs, or a run that is empty or extends past the 16-bit
 // I/O space. Ports are accepted on every architecture; only granting them needs an I/O space.
+// kAccessDenied for a requester the kernel keeps for itself: on AMD-Vi, the unit's own function
+// and the requesters IVRS says an I/O APIC or HPET presents, whose interrupts pass unremapped.
 // kNoMemory if the requester's translation cannot be made.
 SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescription *description,
                                         DeviceHandle *device);

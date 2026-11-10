@@ -106,7 +106,7 @@ struct MessageInterruptDescription {
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
 
 // The SMMUv3 units the tree describes (arm,smmu-v3), and the stream each PCI requester presents to
-// one of them, from the PCI host's iommu-map. See kernel/iommu-proposal.md.
+// one of them, from the PCI host's iommu-map. See kernel/iommu.md.
 struct SmmuDescription {
   MemoryRange registers;
   uint32_t phandle = 0;

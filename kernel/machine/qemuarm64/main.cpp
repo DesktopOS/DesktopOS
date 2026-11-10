@@ -259,7 +259,7 @@ static void startProcessors() {
 
 // Turns on the SMMUv3 units the devicetree describes, before the first user process and after
 // message interrupts, whose doorbell each translated device needs mapped. See
-// kernel/iommu-proposal.md.
+// kernel/iommu.md.
 static void startIommus() {
   IommuDescription iommus;
   if (devicetreeIommus(Devicetree, iommus)) {

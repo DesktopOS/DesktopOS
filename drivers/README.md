@@ -4,9 +4,9 @@ Drivers run as services. The Device Manager matches device identifiers against
 manifests and passes each driver handles for its register windows, interrupts,
 DMA pool, optional bus transport, and a [device handle](#devices) through which it
 asks the kernel for everything else its device needs. Kernel object rights restrict
-those handles. Where no IOMMU translates, which is everywhere but QEMU's virt board run
-with `--iommu`, these restrictions do not isolate device DMA from physical RAM: a driver
-can still program its device to reach any address.
+those handles. Where no IOMMU translates, which is everywhere but the PC with an AMD-Vi
+unit and QEMU run with `--iommu`, these restrictions do not isolate device DMA from
+physical RAM: a driver can still program its device to reach any address.
 
 ```text
 devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider.bind
@@ -385,11 +385,13 @@ requester the kernel holds selects the device's translation. Where the kernel dr
 one in front of the requester, an AMD-Vi unit on the PC or the SMMUv3 of QEMU's virt
 board run with `--iommu`, `deviceAllocate` enters the memory in the requester's
 translation at addresses of its own, `deviceUnmap` removes it and waits for the unit
-before the pages can be freed, and the device reaches that memory and nothing else;
-`objectInfo` on the handle says whether it is translated. Elsewhere a device address is
-the physical address, so the handle bounds what a driver can ask the kernel for, not
-what the device can reach once programmed. Neither unit remaps interrupts yet.
-[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) describes the translations.
+before the pages can be freed, and the device reaches that memory and nothing else.
+AMD-Vi also remaps the requester's interrupts: `interruptCreateMessage` returns an
+entry in its table rather than a processor and vector, and the device raises only
+interrupts created for it. `objectInfo` on the handle says whether the device is
+translated. Elsewhere a device address is the physical address, so the handle bounds what a driver can ask the kernel for, not what
+the device can reach once programmed. [kernel/iommu.md](../kernel/iommu.md) describes
+the translations.
 
 Once the rescan has offered every device to every installed driver, and after each
 binding pass from then on, the Device Manager names in one info line the devices bound
@@ -666,10 +668,12 @@ driver ends, lets go of what was kept for it at once.
 For a device an IOMMU translates, the kept memory stays in the device's translation at
 addresses the next driver is never given, so a device still working through what an
 ended driver gave it writes where it did before, and nowhere the next driver uses.
-Elsewhere the pages are only kept from being reused. The suite's `IOMMU held memory`,
-run with `--iommu` on the virt board, ends the [test device](iommutest/iommutest.cpp)'s
-driver twice and checks the device can still write the ended driver's memory after a
-bind that did not reset it, and cannot after one that did.
+Elsewhere the pages are only kept from being reused. Message interrupts are not kept:
+the ended driver's go with its handles, and where they were remapped, a device still
+raising one faults. The suite's `IOMMU held memory`, run with `--iommu`, ends the
+[test device](iommutest/iommutest.cpp)'s driver twice and checks the device can still
+write the ended driver's memory after a bind that did not reset it, and cannot after
+one that did.
 
 Some devices cannot go away without the machine going too:
 

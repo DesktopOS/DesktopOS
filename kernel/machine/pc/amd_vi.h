@@ -9,7 +9,7 @@
 #pragma once
 
 // The AMD-Vi units IVRS describes, which the kernel reports and drives; see
-// kernel/iommu-proposal.md.
+// kernel/iommu.md.
 namespace desktop::kernel::amdvi {
 // Prints each unit IVRS describes, from the highest IVHD type firmware gives for it: where its
 // registers are, the state firmware left it in, the requesters it sees and how, and IVRS's memory

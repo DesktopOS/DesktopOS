@@ -13,6 +13,9 @@
 #include <kernel/object.h>
 
 namespace desktop::kernel {
+namespace iommu {
+class Translation;
+}
 
 class Interrupt;
 using InterruptRef = boost::intrusive_ptr<Interrupt>;
@@ -45,9 +48,14 @@ public:
   // The caller programs the device with them. The kernel cannot: the address and data registers
   // belong to the device's owner, and writing them would require knowing what kind of device it is.
   //
-  // Throws NotImplementedException on machines without message interrupts.
-  static InterruptRef createMessage(uint32_t requester, unsigned processor, uint64_t &address,
-                                    uint32_t &data);
+  // `translation`, the requester's, or null, enters the interrupt in the requester's table where
+  // its unit remaps interrupts, and the address and data then name that entry; the entry goes when
+  // the object does, before the line is given back.
+  //
+  // Throws NotImplementedException on machines without message interrupts, and what
+  // iommu::Translation::enterInterrupt throws.
+  static InterruptRef createMessage(uint32_t requester, iommu::Translation *translation,
+                                    unsigned processor, uint64_t &address, uint32_t &data);
 
   // Called by the driver after quieting the device's interrupt source and before taking the work it
   // has ready. Discards the accumulated arrivals before unmasking, so an asynchronous observer does
@@ -86,6 +94,11 @@ private:
   // by number; message lines have no number until allocated.
   bool message_ = false;
   uint32_t messageRequester_ = 0xffffffffu;
+
+  // The translation whose table holds the message's entry, and the entry, when its unit remaps the
+  // requester's interrupts. Translations outlive every object.
+  iommu::Translation *remapping_ = nullptr;
+  unsigned remapEntry_ = 0;
 };
 
 #ifdef DBG

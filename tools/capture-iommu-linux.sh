@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Collects what the IOMMU proposal (kernel/iommu-proposal.md) needs from Linux on the laptop: the
+# Collects what kernel/iommu.md describes of the laptop from Linux running there: the
 # IVRS table, the AMD-Vi units' capabilities and features, the PCI topology with each function's
 # ACS capability, Linux's isolation groups and the domain type it gave each, the memory map, and
 # any faults logged since boot.

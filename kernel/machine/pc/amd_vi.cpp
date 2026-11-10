@@ -9,6 +9,8 @@
 #include "amd_vi.h"
 
 #include <algorithm>
+#include <arch/apic.h>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -22,10 +24,13 @@
 #include <utility>
 
 // Each translated requester's device table entry points at three-level tables of its own, under a
-// domain ID of its own, for 39-bit device addresses. Every other entry the table holds blocks its
-// requester: valid and translating, through an empty table, with neither reads nor writes allowed,
-// so the unit refuses its accesses and logs them. Interrupt remapping is off in every entry, so
-// message interrupts pass as they would without the unit; see kernel/iommu-proposal.md.
+// domain ID of its own, for 39-bit device addresses, and at an interrupt remapping table of its
+// own, which holds the message interrupts created for its devices and nothing else. Every other
+// entry the table holds blocks its requester: valid and translating, through an empty table, with
+// neither reads nor writes allowed, and its fixed and arbitrated interrupts aborted, so the unit
+// refuses its accesses and logs them. The exceptions are the requesters the kernel keeps for
+// itself, whose interrupts pass unremapped: those IVRS says an I/O APIC or HPET presents, and the
+// unit's own function, which raises the event interrupt. See kernel/iommu.md.
 //
 // The kernel writes the tables and queues through the direct map and has the unit snoop them, as
 // every AMD-Vi unit can (the control register's Coherent bit).
@@ -90,6 +95,7 @@ constexpr uint64_t kCompletionWait = uint64_t{1} << 60;
 constexpr uint64_t kCompletionStore = 1;
 constexpr uint64_t kInvalidateEntry = uint64_t{2} << 60;
 constexpr uint64_t kInvalidatePages = uint64_t{3} << 60;
+constexpr uint64_t kInvalidateInterrupts = uint64_t{5} << 60;
 constexpr uint64_t kInvalidateAll = uint64_t{8} << 60;
 constexpr unsigned kDomainShift = 32;
 
@@ -112,7 +118,48 @@ constexpr uint64_t kEntryMode = uint64_t{kLevels} << 9;
 constexpr uint64_t kRead = uint64_t{1} << 61;
 constexpr uint64_t kWrite = uint64_t{1} << 62;
 constexpr unsigned kSystemManagementShift = 40;
-constexpr uint64_t kSystemManagement = uint64_t{3} << kSystemManagementShift;
+
+// The third word's interrupt settings: whether the rest are valid (IV), without which the unit
+// passes every interrupt as it is; how many entries the remapping table has, as a power of two in
+// bits 1-4; the table's address, aligned to 128 bytes; and what becomes of fixed and arbitrated
+// interrupts (IntCtl, bits 60-61), which are aborted, or remapped through the table. INIT, NMI,
+// ExtInt and LINT messages pass by the setting bits passSettings() gives, and system management
+// messages by the second word's field.
+constexpr uint64_t kInterruptsValid = 1;
+constexpr uint64_t kInterruptTableMask = 0x000fffffffffffc0;
+constexpr uint64_t kInterruptsAborted = 0;
+constexpr uint64_t kInterruptsRemapped = uint64_t{2} << 60;
+
+// A remapping table's entries: one for each message line the processors' interrupt controller has
+// (<arch/apic.h>), since no requester can hold more, in the 32-bit format whose destinations are
+// 8-bit APIC IDs, which is all the kernel's messages use. Each table has a page of its own: QEMU
+// 11.1.2's model reads whatever entry a message's data names, past the table's length, and a page
+// otherwise empty makes those aborted too for any data below 1024.
+constexpr unsigned kInterruptTableOrder = 5;
+constexpr unsigned kInterruptEntries = 1u << kInterruptTableOrder;
+constexpr uint64_t kInterruptTableLength = uint64_t{kInterruptTableOrder} << 1;
+constexpr uint32_t kEveryEntry = ~uint32_t{0} >> (32 - kInterruptEntries);
+static_assert(kInterruptLineCount - kWiredLineCount <= kInterruptEntries);
+static_assert(kInterruptEntries <= 32, "Domain keeps a bit for each entry in a word");
+
+// A remapping entry: valid, the interrupt's type (fixed or arbitrated) in bits 2-4, logical
+// destination mode in bit 6, the destination APIC ID in bits 8-15 and the vector in 16-23.
+constexpr uint32_t kRemapValid = 1;
+constexpr unsigned kRemapTypeShift = 2;
+constexpr uint32_t kRemapLogical = 1u << 6;
+constexpr unsigned kRemapDestinationShift = 8;
+constexpr unsigned kRemapVectorShift = 16;
+
+// The interrupt window as a message names it: 0xFEExxxxx, the destination APIC ID in bits 12-19
+// and logical destination mode in bit 2; and its data, the vector in bits 0-7 and the delivery
+// mode in bits 8-10. A remapped message writes the window's first address, with the entry's index
+// as its data, which is below 256, so its delivery mode reads as fixed.
+constexpr uint64_t kInterruptWindow = 0xfee00000;
+constexpr unsigned kMessageDestinationShift = 12;
+constexpr uint64_t kMessageLogical = 1u << 2;
+constexpr unsigned kMessageModeShift = 8;
+constexpr uint32_t kModeFixed = 0;
+constexpr uint32_t kModeArbitrated = 1;
 
 // Page table entries: present, the level of the table a directory entry leads to, and for a page
 // coherence forced on whatever the device asked, since the kernel maps device memory write-back.
@@ -130,6 +177,7 @@ constexpr unsigned kIllegalCommand = 0x5;
 constexpr unsigned kCommandError = 0x6;
 constexpr unsigned kIotlbTimeout = 0x7;
 constexpr unsigned kInvalidRequest = 0x8;
+constexpr uint64_t kFaultInterrupt = uint64_t{1} << 51;
 constexpr uint64_t kFaultPresent = uint64_t{1} << 52;
 constexpr uint64_t kFaultWrite = uint64_t{1} << 53;
 
@@ -376,8 +424,8 @@ PciName pciName(uint32_t requester) {
 }
 
 // The third word of a device table entry for IVHD's setting byte: whether INIT, ExtInt and NMI
-// messages pass, in bits 56-58, and LINT0 and LINT1, in 62-63. They take effect only with interrupt
-// remapping, which no entry has yet.
+// messages pass, in bits 56-58, and LINT0 and LINT1, in 62-63. They apply only to an entry whose
+// interrupt settings are valid; one whose are not passes every message.
 uint64_t passSettings(uint8_t settings) {
   return (uint64_t{settings & 7u} << 56) | (uint64_t{(settings >> 6) & 3u} << 62);
 }
@@ -407,16 +455,24 @@ void storeBarrier() { asm volatile("sfence" ::: "memory"); }
 
 class Unit;
 
-// One translated requester's tables, under a domain ID of its own.
+// One translated requester's tables, under a domain ID of its own: its page tables, and its
+// interrupt remapping table.
 class Domain final : public iommu::Tables {
 public:
-  Domain(Unit &unit, uint16_t id, physaddr_t root) : unit_(unit), id_(id), root_(root) {}
+  Domain(Unit &unit, Requester requester, uint16_t id, physaddr_t root, physaddr_t interrupts)
+      : unit_(unit), requester_(requester), id_(id), root_(root), interrupts_(interrupts) {}
 
   void map(uint64_t address, const physaddr_t *frames, size_t count) override;
   void unmap(uint64_t address, size_t count) override;
 
+  bool remapsInterrupts() const override { return true; }
+  unsigned enterInterrupt(uint64_t &address, uint32_t &data) override;
+  void removeInterrupt(unsigned entry) override;
+
+  Requester requester() const { return requester_; }
   uint16_t id() const { return id_; }
   physaddr_t root() const { return root_; }
+  physaddr_t interrupts() const { return interrupts_; }
 
 private:
   // The last level's entry for `address`, making the tables above it when `create` is set, or null
@@ -448,9 +504,19 @@ private:
     return static_cast<uint64_t *>(physicalAddressToVirtual(table)) + ((address >> 12) & 511);
   }
 
+  volatile uint32_t *interruptEntry(unsigned index) const {
+    return static_cast<volatile uint32_t *>(physicalAddressToVirtual(interrupts_)) + index;
+  }
+
   Unit &unit_;
+  const Requester requester_;
   const uint16_t id_;
   const physaddr_t root_;
+  const physaddr_t interrupts_;
+
+  // Which remapping entries are in use, a bit each; taken and given back without a lock, since an
+  // entry's owner alone writes it.
+  std::atomic<uint32_t> interruptsTaken_{0};
 };
 
 class Unit final : public iommu::Unit {
@@ -468,6 +534,7 @@ public:
   }
 
   uint32_t seenAs(uint32_t requester) const override;
+  bool keeps(uint32_t requester) const override;
   iommu::Tables *attach(uint32_t requester) override;
 
   // The registers and the unit's PCI function lost everything; the tables and queues in memory
@@ -493,10 +560,33 @@ public:
     }
   }
 
+  // Discards what the unit cached of a domain's interrupt remapping table, for every requester
+  // whose entry points at it, and waits for it to confirm. Always told, whatever NpCache says,
+  // since an entry may have been cached as not valid.
+  void invalidateInterrupts(const Domain &domain) {
+    forEachSeenAs(domain.requester(), [this](uint32_t first, uint32_t last) {
+      invalidateEach(kInvalidateInterrupts, first, last);
+    });
+  }
+
 private:
   struct Command {
     uint64_t words[2];
   };
+
+  // Calls `use` with each run of requesters the unit sees as `devid`, itself first, as far as the
+  // device table reaches.
+  template <typename Use> void forEachSeenAs(Requester devid, Use use) const {
+    use(devid, devid);
+    for (const auto &entry : block_.entries) {
+      if ((entry.kind == IvhdEntry::Kind::kAlias) && (entry.source == devid)) {
+        auto last = std::min<uint32_t>(entry.last, entries_ - 1);
+        if (entry.first <= last) {
+          use(entry.first, last);
+        }
+      }
+    }
+  }
 
   uint64_t read64(size_t offset) const {
     return *reinterpret_cast<const volatile uint64_t *>(registers_ + offset);
@@ -539,7 +629,7 @@ private:
   size_t messageCapability() const;
   void programMessage();
   void program();
-  void invalidateEntries(uint32_t first, uint32_t last);
+  void invalidateEach(uint64_t command, uint32_t first, uint32_t last);
   void put(const Command &command);
   void submit(const Command *commands, size_t count);
 
@@ -614,6 +704,51 @@ void Domain::unmap(uint64_t address, size_t count) {
   unit_.invalidate(id_);
 }
 
+unsigned Domain::enterInterrupt(uint64_t &address, uint32_t &data) {
+  // The message as the processors' controller takes it: a fixed or arbitrated interrupt, which
+  // is what remapping entries hold, to an 8-bit APIC ID.
+  auto mode = (data >> kMessageModeShift) & 7;
+  if (((address & ~uint64_t{0xfffff}) != kInterruptWindow) ||
+      ((mode != kModeFixed) && (mode != kModeArbitrated))) {
+    throw InvalidParameterException();
+  }
+
+  auto taken = interruptsTaken_.load(std::memory_order_relaxed);
+  unsigned index = 0;
+  do {
+    if ((taken & kEveryEntry) == kEveryEntry) {
+      throw OutOfMemoryException();
+    }
+
+    index = static_cast<unsigned>(__builtin_ctz(~taken));
+  } while (!interruptsTaken_.compare_exchange_weak(taken, taken | (1u << index),
+                                                   std::memory_order_acquire));
+
+  auto entry = kRemapValid | (mode << kRemapTypeShift) |
+               ((address & kMessageLogical) ? kRemapLogical : 0) |
+               (static_cast<uint32_t>((address >> kMessageDestinationShift) & 0xff)
+                << kRemapDestinationShift) |
+               ((data & 0xff) << kRemapVectorShift);
+  *interruptEntry(index) = entry;
+  storeBarrier();
+  unit_.invalidateInterrupts(*this);
+
+  address = kInterruptWindow;
+  data = index;
+  return index;
+}
+
+void Domain::removeInterrupt(unsigned entry) {
+  if (entry >= kInterruptEntries) {
+    return;
+  }
+
+  *interruptEntry(entry) = 0;
+  storeBarrier();
+  unit_.invalidateInterrupts(*this);
+  interruptsTaken_.fetch_and(~(1u << entry), std::memory_order_release);
+}
+
 bool Unit::describes(Requester devid) const {
   for (const auto &entry : block_.entries) {
     switch (entry.kind) {
@@ -656,22 +791,46 @@ uint32_t Unit::seenAs(uint32_t requester) const {
   return requester;
 }
 
+bool Unit::keeps(uint32_t requester) const {
+  if ((requester >> 16) != block_.segment) {
+    return false;
+  }
+
+  auto devid = static_cast<Requester>(requester);
+  if (devid == block_.requester) {
+    return true;
+  }
+
+  for (const auto &entry : block_.entries) {
+    if ((entry.kind == IvhdEntry::Kind::kSpecial) && (entry.source == devid)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // A blocking entry: valid and translating, through a table with nothing in it, with neither reads
-// nor writes allowed, so the unit refuses every access and logs it. Domain 0, which no translation
+// nor writes allowed, and its fixed and arbitrated interrupts aborted, so the unit refuses every
+// access and logs it. Other messages pass as IVHD's settings say. Domain 0, which no translation
 // has.
 void Unit::block(uint32_t devid, uint8_t settings) {
   auto entry = deviceEntry(devid);
   entry[3] = 0;
-  entry[2] = passSettings(settings);
+  entry[2] = kInterruptsValid | kInterruptsAborted | passSettings(settings);
   entry[1] = uint64_t{(settings >> 4) & 3u} << kSystemManagementShift;
   entry[0] = kEntryValid | kEntryTranslating | kEntryMode | (empty_ & kAddressMask);
 }
 
 // Points a requester's entry at a domain's tables, the first word last, since it alone decides
-// whether the entry translates.
+// whether the entry translates. Its interrupts are remapped through the domain's table, and no
+// INIT, NMI, ExtInt, LINT or system management message passes, whatever IVHD says: a driver
+// programs the device.
 void Unit::point(uint32_t devid, const Domain &domain) {
   auto entry = deviceEntry(devid);
-  entry[1] = (entry[1] & kSystemManagement) | domain.id();
+  entry[2] = kInterruptsValid | kInterruptsRemapped | kInterruptTableLength |
+             (domain.interrupts() & kInterruptTableMask);
+  entry[1] = domain.id();
   storeBarrier();
   __atomic_store_n(&entry[0],
                    kEntryValid | kEntryTranslating | kEntryMode | (domain.root() & kAddressMask) |
@@ -687,24 +846,19 @@ iommu::Tables *Unit::attach(uint32_t requester) {
   }
 
   auto root = allocatePage(true);
-  countKernelPages(KernelUse::kDevices, 1);
-  auto domain = new Domain(*this, static_cast<uint16_t>(nextDomain_++), root);
+  auto interrupts = allocatePage(true);
+  countKernelPages(KernelUse::kDevices, 2);
+  auto domain = new Domain(*this, devid, static_cast<uint16_t>(nextDomain_++), root, interrupts);
 
   // Its own entry, then those of the requesters IVHD says the unit sees as it. A domain ID nothing
-  // has used has nothing cached, so only the entries need reading again.
-  point(devid, *domain);
-  invalidateEntries(devid, devid);
-  for (const auto &entry : block_.entries) {
-    if ((entry.kind == IvhdEntry::Kind::kAlias) && (entry.source == devid)) {
-      auto last = std::min<uint32_t>(entry.last, entries_ - 1);
-      for (uint32_t aliased = entry.first; aliased <= last; ++aliased) {
-        point(aliased, *domain);
-      }
-      if (entry.first <= last) {
-        invalidateEntries(entry.first, last);
-      }
+  // has used has nothing cached, nor has an interrupt table nothing has pointed at, so only the
+  // entries need reading again.
+  forEachSeenAs(devid, [&](uint32_t first, uint32_t last) {
+    for (auto pointed = first; pointed <= last; ++pointed) {
+      point(pointed, *domain);
     }
-  }
+    invalidateEach(kInvalidateEntry, first, last);
+  });
 
   return domain;
 }
@@ -757,14 +911,15 @@ void Unit::submit(const Command *commands, size_t count) {
   }
 }
 
-// Has the unit read the device table entries from `first` to `last` again, in batches that fit
-// the command buffer.
-void Unit::invalidateEntries(uint32_t first, uint32_t last) {
+// Has the unit forget what it cached for each requester from `first` to `last`, with `command`:
+// INVALIDATE_DEVTAB_ENTRY for the device table entries, or INVALIDATE_INTERRUPT_TABLE for the
+// interrupt remapping tables they point at. In batches that fit the command buffer.
+void Unit::invalidateEach(uint64_t command, uint32_t first, uint32_t last) {
   constexpr size_t kBatch = 64;
   Command batch[kBatch];
   size_t count = 0;
   for (auto devid = first; devid <= last; ++devid) {
-    batch[count++] = Command{{kInvalidateEntry | devid, 0}};
+    batch[count++] = Command{{command | devid, 0}};
     if ((count == kBatch) || (devid == last)) {
       submit(batch, count);
       count = 0;
@@ -829,7 +984,7 @@ void Unit::program() {
 
   // Every entry, as Linux does, rather than INVALIDATE_IOMMU_ALL: QEMU's model starts translating
   // a requester only when told its entry changed.
-  invalidateEntries(0, entries_ - 1);
+  invalidateEach(kInvalidateEntry, 0, entries_ - 1);
   if (features_ & kFeatureInvalidateAll) {
     Command all{{kInvalidateAll, 0}};
     submit(&all, 1);
@@ -837,6 +992,7 @@ void Unit::program() {
     for (uint32_t domain = 0; domain < nextDomain_; ++domain) {
       invalidate(static_cast<uint16_t>(domain));
     }
+    invalidateEach(kInvalidateInterrupts, 0, entries_ - 1);
   }
 }
 
@@ -963,6 +1119,22 @@ bool Unit::start(bool drive, bool memoryRanges) {
     }
   }
 
+  // The requesters the kernel keeps pass their interrupts as they are: the I/O APICs' and HPET's,
+  // which the kernel programs in the format a processor takes, and the unit's own function, whose
+  // event interrupt is the kernel's. Their accesses stay blocked; neither does DMA.
+  auto pass = [&](Requester devid) {
+    if (devid < entries_) {
+      deviceEntry(devid)[2] &= ~kInterruptsValid;
+    }
+  };
+
+  pass(block_.requester);
+  for (const auto &entry : block_.entries) {
+    if (entry.kind == IvhdEntry::Kind::kSpecial) {
+      pass(entry.source);
+    }
+  }
+
   // Edge-triggered, as a message is; each queues the one DPC that drains the event log.
   installInterruptHandler(static_cast<int>(line_), isr, this);
   configureInterrupt(static_cast<int>(line_), false, false, Irql::kDevice);
@@ -983,7 +1155,9 @@ bool Unit::start(bool drive, bool memoryRanges) {
   }
 
   program();
-  printf("AMD-Vi:   translating; every requester is blocked until a device is created for it.\n");
+  printf("AMD-Vi:   translating and remapping interrupts; every requester is blocked until a "
+         "device is created for it. Interrupts from the unit's own function, the I/O APICs and "
+         "the HPET pass unremapped.\n");
   return true;
 }
 
@@ -1031,10 +1205,14 @@ void Unit::report(const volatile uint64_t *event) {
     return;
   }
 
-  // A page fault carries whether the entry was present and whether the access wrote. QEMU 11.1.2's
-  // model sets neither as the specification places them, so there every one reads as a read of an
-  // unmapped address.
-  if (code == kPageFault) {
+  // A page fault carries whether it was an interrupt, whether the entry was present and whether
+  // the access wrote. QEMU 11.1.2's model marks every page fault as an interrupt's, with the
+  // address zero, and logs no event for an interrupt it refuses, so there every fault reads as an
+  // interrupt refused at 0.
+  if ((code == kPageFault) && (event[0] & kFaultInterrupt)) {
+    printf("AMD-Vi: an interrupt its entries do not allow, from %s, at %llx.\n",
+           pciName(requester).text, address);
+  } else if (code == kPageFault) {
     printf("AMD-Vi: %s by %s, %s device address %llx.\n",
            (event[0] & kFaultPresent) ? "an access its entries forbid"
                                       : "an access to an unmapped address",

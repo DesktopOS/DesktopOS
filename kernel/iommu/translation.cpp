@@ -147,6 +147,10 @@ Translation *translation(uint32_t requester) {
     return nullptr;
   }
 
+  if (unit->keeps(requester) || unit->keeps(unit->seenAs(requester))) {
+    throw AccessDeniedException();
+  }
+
   requester = unit->seenAs(requester);
   Spinlock::Region lock(TranslationsLock);
   if (auto existing = find(requester)) {

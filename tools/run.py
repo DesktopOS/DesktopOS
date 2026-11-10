@@ -1315,7 +1315,7 @@ def main() -> int:
         action="store_true",
         help="give the machine an IOMMU, which the kernel drives: on the virt board an SMMUv3 in front of PCIe,"
         " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit in front of every"
-        " PCI device. A test run also gets QEMU's iommu-testdev. See kernel/iommu-proposal.md",
+        " PCI device. A test run also gets QEMU's iommu-testdev. See kernel/iommu.md",
     )
     parser.add_argument(
         "--usb",

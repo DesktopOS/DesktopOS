@@ -410,7 +410,7 @@ and splitting there makes such a request a choice of region rather than a search
 inside one. `deviceAllocate` takes an `addressLimit` served this way for an untranslated
 device, and the Device Manager limits every device DMA pool with it; for a device an IOMMU
 translates the limit bounds its device addresses instead, and the pages come from anywhere
-(see [iommu-proposal.md](../iommu-proposal.md#device-addresses)). Otherwise `takeBlock` allocates from the highest region first, keeping low memory
+(see [iommu.md](../iommu.md#device-addresses)). Otherwise `takeBlock` allocates from the highest region first, keeping low memory
 for requests that need it.
 
 The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GB. A

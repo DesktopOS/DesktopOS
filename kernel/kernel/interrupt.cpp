@@ -10,6 +10,7 @@
 #include <desktop/device_table.h>
 #include <kernel/debug.h>
 #include <kernel/interrupt.h>
+#include <kernel/iommu.h>
 #include <kernel/processor.h>
 #include <memory>
 
@@ -85,8 +86,8 @@ void Interrupt::deliver(void *context) {
   notifications.flush();
 }
 
-InterruptRef Interrupt::createMessage(uint32_t requester, unsigned processor, uint64_t &address,
-                                      uint32_t &data) {
+InterruptRef Interrupt::createMessage(uint32_t requester, iommu::Translation *translation,
+                                      unsigned processor, uint64_t &address, uint32_t &data) {
   unsigned number = 0;
   if (!allocateMessageInterrupt(requester, number)) {
     throw NotImplementedException();
@@ -102,11 +103,20 @@ InterruptRef Interrupt::createMessage(uint32_t requester, unsigned processor, ui
 
   // Targeted once claimed, since claiming enables the line, which on a GIC routes a shared
   // interrupt to the processor doing it. Dropping the object on failure releases the line.
-  static_cast<Interrupt *>(object.get())->message_ = true;
-  static_cast<Interrupt *>(object.get())->messageRequester_ = requester;
+  auto created = static_cast<Interrupt *>(object.get());
+  created->message_ = true;
+  created->messageRequester_ = requester;
   if (!messageInterruptTarget(requester, number, processor, address, data)) {
     throw NotImplementedException();
   }
+
+  // The device is programmed with the entry, never the vector, so it raises nothing its table does
+  // not hold.
+  if (translation && translation->remapsInterrupts()) {
+    created->remapEntry_ = translation->enterInterrupt(address, data);
+    created->remapping_ = translation;
+  }
+
   return object;
 }
 
@@ -189,7 +199,14 @@ Interrupt::~Interrupt() {
   // Mask first so nothing new is delivered, then remove the handler. Removal takes the lock the
   // dispatcher holds while calling handlers, so it waits for any handler already running;
   // afterwards no handler for this line is running or can start.
+  //
+  // On the PC masking does nothing to a message line. A remapped message's entry is what stops its
+  // device, and it goes, with the unit confirming, before the line can be given to another device.
   maskInterrupt(static_cast<int>(number_));
+  if (remapping_) {
+    remapping_->removeInterrupt(remapEntry_);
+  }
+
   removeInterruptHandler(static_cast<int>(number_), handler,
                          reinterpret_cast<void *>(uintptr_t{number_}));
 

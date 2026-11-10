@@ -80,7 +80,8 @@ SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t processor,
 
   // A machine without message interrupts, or one that has run out, throws and reaches user mode as
   // an errno through the dispatcher.
-  auto created = Interrupt::createMessage(owner->requester(), processor, target, message);
+  auto created = Interrupt::createMessage(owner->requester(), owner->translation(), processor,
+                                          target, message);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 
   space.copyIn(interrupt, &value, sizeof(value));
