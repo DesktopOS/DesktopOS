@@ -153,6 +153,9 @@ constexpr uint32_t kRlcPgSmuClockSlowdown = 0x00060000;
 constexpr uint32_t kRlcSafeModeCommand = 0x00000001;
 constexpr uint32_t kRlcSafeModeEnter = 0x00000002;
 
+// GRBM_SOFT_RESET's SOFT_RESET_CP, _RLC, _GFX, _CPF, _CPC and _CPG.
+constexpr uint32_t kGrbmSoftResetEngines = 0x1u | 0x4u | (0xfu << 16);
+
 // SQ_CMD as gfx_v9_0_ring_soft_recovery writes it: CMD 3 kills waves, MODE 1 broadcasts it to every
 // SIMD, and CHECK_VMID limits it to waves of VM_ID.
 constexpr uint32_t kSqCmdKill = 0x3;
@@ -361,6 +364,15 @@ void Graphics::stop() {
   mmio_.modify(kRlcCntl, kRlcEnable, 0);
 }
 
+void Graphics::softReset() {
+  mmio_.modify(kGcGrbmSoftReset, 0, kGrbmSoftResetEngines);
+  (void)mmio_.read(kGcGrbmSoftReset);
+  usleep(50);
+  mmio_.modify(kGcGrbmSoftReset, kGrbmSoftResetEngines, 0);
+  (void)mmio_.read(kGcGrbmSoftReset);
+  usleep(50);
+}
+
 void Graphics::startRing() {
   doorbell_ = nullptr;
 
@@ -541,6 +553,20 @@ void Graphics::killWaves(uint32_t vmid) {
   if (safe) {
     mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
   }
+}
+
+bool Graphics::disablePowerGating() {
+  auto safe = (mmio_.read(kRlcCntl) & kRlcEnable) != 0;
+  if (safe) {
+    mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand | kRlcSafeModeEnter);
+    safe = poll(mmio_, kGcRlcSafeMode, kRlcSafeModeCommand, 0);
+  }
+  mmio_.modify(kGcRlcPgCntl, kRlcPgGfxPowerGatingEnable | kRlcPgGfxPipelinePgEnable, 0);
+  (void)mmio_.read(kGcDbRenderControl);
+  if (safe) {
+    mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
+  }
+  return safe;
 }
 
 bool Graphics::testRing() {

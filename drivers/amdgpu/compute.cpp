@@ -59,6 +59,75 @@ constexpr size_t kFenceOffset = 0x40;
 
 constexpr auto kDequeueTimeout = std::chrono::milliseconds(100);
 
+// The HQD's register block in GC segment 0 (gc_9_1_offset.h), each named once; two pairs share an
+// offset, and the names are the first of each. Offsets not listed are not registers.
+struct HqdRegister {
+  uint32_t offset;
+  const char *name;
+};
+constexpr uint32_t kHqdFirst = 0x1245;
+constexpr HqdRegister kHqdRegisterNames[] = {
+    {0x1245, "CP_MQD_BASE_ADDR"},
+    {0x1246, "CP_MQD_BASE_ADDR_HI"},
+    {0x1247, "CP_HQD_ACTIVE"},
+    {0x1248, "CP_HQD_VMID"},
+    {0x1249, "CP_HQD_PERSISTENT_STATE"},
+    {0x124a, "CP_HQD_PIPE_PRIORITY"},
+    {0x124b, "CP_HQD_QUEUE_PRIORITY"},
+    {0x124c, "CP_HQD_QUANTUM"},
+    {0x124d, "CP_HQD_PQ_BASE"},
+    {0x124e, "CP_HQD_PQ_BASE_HI"},
+    {0x124f, "CP_HQD_PQ_RPTR"},
+    {0x1250, "CP_HQD_PQ_RPTR_REPORT_ADDR"},
+    {0x1251, "CP_HQD_PQ_RPTR_REPORT_ADDR_HI"},
+    {0x1252, "CP_HQD_PQ_WPTR_POLL_ADDR"},
+    {0x1253, "CP_HQD_PQ_WPTR_POLL_ADDR_HI"},
+    {0x1254, "CP_HQD_PQ_DOORBELL_CONTROL"},
+    {0x1256, "CP_HQD_PQ_CONTROL"},
+    {0x1257, "CP_HQD_IB_BASE_ADDR"},
+    {0x1258, "CP_HQD_IB_BASE_ADDR_HI"},
+    {0x1259, "CP_HQD_IB_RPTR"},
+    {0x125a, "CP_HQD_IB_CONTROL"},
+    {0x125b, "CP_HQD_IQ_TIMER"},
+    {0x125c, "CP_HQD_IQ_RPTR"},
+    {0x125d, "CP_HQD_DEQUEUE_REQUEST"},
+    {0x125e, "CP_HQD_DMA_OFFLOAD"},
+    {0x125f, "CP_HQD_SEMA_CMD"},
+    {0x1260, "CP_HQD_MSG_TYPE"},
+    {0x1261, "CP_HQD_ATOMIC0_PREOP_LO"},
+    {0x1262, "CP_HQD_ATOMIC0_PREOP_HI"},
+    {0x1263, "CP_HQD_ATOMIC1_PREOP_LO"},
+    {0x1264, "CP_HQD_ATOMIC1_PREOP_HI"},
+    {0x1265, "CP_HQD_HQ_STATUS0"},
+    {0x1266, "CP_HQD_HQ_CONTROL0"},
+    {0x1267, "CP_MQD_CONTROL"},
+    {0x1268, "CP_HQD_HQ_STATUS1"},
+    {0x1269, "CP_HQD_HQ_CONTROL1"},
+    {0x126a, "CP_HQD_EOP_BASE_ADDR"},
+    {0x126b, "CP_HQD_EOP_BASE_ADDR_HI"},
+    {0x126c, "CP_HQD_EOP_CONTROL"},
+    {0x126d, "CP_HQD_EOP_RPTR"},
+    {0x126e, "CP_HQD_EOP_WPTR"},
+    {0x126f, "CP_HQD_EOP_EVENTS"},
+    {0x1270, "CP_HQD_CTX_SAVE_BASE_ADDR_LO"},
+    {0x1271, "CP_HQD_CTX_SAVE_BASE_ADDR_HI"},
+    {0x1272, "CP_HQD_CTX_SAVE_CONTROL"},
+    {0x1273, "CP_HQD_CNTL_STACK_OFFSET"},
+    {0x1274, "CP_HQD_CNTL_STACK_SIZE"},
+    {0x1275, "CP_HQD_WG_STATE_OFFSET"},
+    {0x1276, "CP_HQD_CTX_SAVE_SIZE"},
+    {0x1277, "CP_HQD_GDS_RESOURCE_STATE"},
+    {0x1278, "CP_HQD_ERROR"},
+    {0x1279, "CP_HQD_EOP_WPTR_MEM"},
+    {0x127a, "CP_HQD_AQL_CONTROL"},
+    {0x127b, "CP_HQD_PQ_WPTR_LO"},
+    {0x127c, "CP_HQD_PQ_WPTR_HI"},
+};
+
+Register hqdRegister(const HqdRegister &entry) {
+  return Register{Block::kGc, 0, entry.offset, entry.name};
+}
+
 uint32_t log2(size_t value) { return static_cast<uint32_t>(std::countr_zero(value)); }
 } // namespace
 
@@ -69,6 +138,15 @@ void ComputeQueue::select() const {
 void ComputeQueue::deselect() const { mmio_.write(kGcGrbmGfxCntl, 0); }
 
 void ComputeQueue::start() {
+  if (!booted_) {
+    select();
+    for (const auto &entry : kHqdRegisterNames) {
+      boot_[entry.offset - kHqdFirst] = mmio_.read(hqdRegister(entry));
+    }
+    deselect();
+    booted_ = true;
+  }
+
   mmio_.modify(kRccDoorbellAperEn, 0, kDoorbellApertureEnable);
 
   memset(const_cast<uint8_t *>(memory_.ring.cpu), 0, memory_.ring.size);
@@ -185,6 +263,55 @@ void ComputeQueue::start() {
   deselect();
 }
 
+void ComputeQueue::stop() {
+  select();
+  if (mmio_.read(kGcCpHqdActive) & 1) {
+    mmio_.write(kGcCpHqdDequeueRequest, 1);
+    auto deadline = std::chrono::steady_clock::now() + kDequeueTimeout;
+    while ((mmio_.read(kGcCpHqdActive) & 1) && (std::chrono::steady_clock::now() < deadline)) {
+    }
+    if (mmio_.read(kGcCpHqdActive) & 1) {
+      mmio_.write(kGcCpHqdActive, 0);
+    }
+    mmio_.write(kGcCpHqdDequeueRequest, 0);
+  }
+  deselect();
+  forget();
+}
+
+void ComputeQueue::forget() {
+  if (!booted_) {
+    return;
+  }
+  select();
+  for (const auto &entry : kHqdRegisterNames) {
+    if ((entry.offset != kGcCpHqdActive.offset) &&
+        (entry.offset != kGcCpHqdDequeueRequest.offset)) {
+      mmio_.write(hqdRegister(entry), boot_[entry.offset - kHqdFirst]);
+    }
+  }
+  deselect();
+}
+
+void ComputeQueue::changedSinceBoot(
+    const std::function<void(const char *name, uint32_t now, uint32_t boot)> &report) const {
+  if (!booted_) {
+    return;
+  }
+  select();
+  std::array<uint32_t, kHqdRegisters> now{};
+  for (const auto &entry : kHqdRegisterNames) {
+    now[entry.offset - kHqdFirst] = mmio_.read(hqdRegister(entry));
+  }
+  deselect();
+  for (const auto &entry : kHqdRegisterNames) {
+    auto index = entry.offset - kHqdFirst;
+    if (now[index] != boot_[index]) {
+      report(entry.name, now[index], boot_[index]);
+    }
+  }
+}
+
 void ComputeQueue::makeInterfaceQueue() {
   interfaceQueue_ = true;
   mmio_.modify(kRlcCpSchedulers, kRlcScheduler0Mask,
@@ -261,6 +388,8 @@ ComputeQueue::State ComputeQueue::state() const {
   found.wptr = mmio_.read(kGcCpHqdPqWptrLo);
   found.doorbellControl = mmio_.read(kGcCpHqdPqDoorbellControl);
   found.pqControl = mmio_.read(kGcCpHqdPqControl);
+  found.vmid = mmio_.read(kGcCpHqdVmid);
+  found.mqdControl = mmio_.read(kGcCpMqdControl);
   deselect();
   found.pqStatus = mmio_.read(kGcCpPqStatus);
   found.pollControl = mmio_.read(kGcCpPqWptrPollCntl);

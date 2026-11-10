@@ -64,6 +64,12 @@ public:
   // again.
   void stop();
 
+  // gfx_v9_0_soft_reset's GRBM_SOFT_RESET, held for 50 us: the CP, its fetcher and graphics and
+  // compute halves, the RLC and the graphics pipeline reset in hardware, whatever their firmware
+  // was doing. Every part, rather than those GRBM_STATUS says are busy, since it runs after stop().
+  // The PSP's firmware is loaded and startRlc and startRing run again after it.
+  void softReset();
+
   // Moves the ring from writing CP_RB0_WPTR to ringing `doorbell`, the dword at `index` in the
   // doorbell BAR, as gfx_v9_0_cp_gfx_resume sets it up when amdgpu uses one: the write pointer goes
   // to the memory the CP polls, and the doorbell wakes a CP the RLC has power-gated, which a
@@ -85,6 +91,13 @@ public:
   // gfx_v9_0_enable_gfx_cg_power_gating: RLC_PG_CNTL's GFX_POWER_GATING_ENABLE set in RLC safe
   // mode. False if the RLC is not running or did not enter safe mode.
   bool enablePowerGating();
+
+  // gfx_v9_0_update_gfx_cg_power_gating turning it off, as amdgpu's suspend does before the RLC
+  // stops: GFX_POWER_GATING_ENABLE and GFX_PIPELINE_PG_ENABLE cleared in RLC safe mode, and a
+  // pipeline register read, which wakes the pipeline. Neither a reset nor stopping the RLC clears
+  // them, so without this the RLC starts again with power gating on. Cleared whether or not the
+  // RLC enters safe mode. False if it did not.
+  bool disablePowerGating();
 
   // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands
   // in time.

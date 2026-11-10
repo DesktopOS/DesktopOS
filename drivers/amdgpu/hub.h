@@ -145,6 +145,12 @@ public:
   // waking cleared the hub. False if a flush is not acknowledged.
   bool restoreContexts();
 
+  // gfxhub_v1_0_gart_disable and mmhub_v1_0_gart_disable, before a reset: every context off, the
+  // L1 TLB and its advanced driver model off, and the L2 cache off, which drops the translations
+  // and requests they hold. enableSystemDomain and restoreContexts set them up again; the process
+  // contexts' tables are remembered for that.
+  void disable();
+
   // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.
   // The driver's own flushes use invalidation engine 17, as amdgpu's do.
   bool flush(uint32_t vmid = 0);

@@ -150,6 +150,19 @@ bool MemoryHub::restoreContexts() {
   return acknowledged;
 }
 
+void MemoryHub::disable() {
+  const auto &r = registers_;
+  mmio_.write(r.context0Cntl, 0);
+  for (uint32_t vmid = 1; vmid < roots_.size(); ++vmid) {
+    mmio_.write(Register{r.context1Cntl.block, r.context1Cntl.segment,
+                         r.context1Cntl.offset + (vmid - 1), r.context1Cntl.name},
+                0);
+  }
+  mmio_.modify(r.l1TlbCntl, kL1TlbEnable | kL1TlbAdvancedDriverModel, 0);
+  mmio_.modify(r.l2Cntl, kL2CacheEnable, 0);
+  mmio_.write(r.l2Cntl3, 0);
+}
+
 bool MemoryHub::flush(uint32_t vmid) {
   mmio_.write(registers_.invalidateReq, kInvalidateAllLevels | (1u << vmid));
   // gmc_v9_0_flush_gpu_tlb's dummy read: before GC 9.4.2, the GFXHUB's acknowledgement can still

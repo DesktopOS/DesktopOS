@@ -703,11 +703,17 @@ public:
 
   // After waking, which removed the GPU's power: everything startDevice starts, then the held work
   // let through.
-  base::Async<bool> resumeDevice() override {
+  base::Async<bool> resumeDevice() override { return resume(true); }
+
+private:
+  // resumeDevice, or with `powerLost` false, amdgpucycle=1's resume with the power kept, after
+  // which power saving stays off as after a reset (startPowerSaving).
+  base::Async<bool> resume(bool powerLost) {
     if (!suspended_) {
       co_return true;
     }
     suspended_ = false;
+    keptPower_ = !powerLost;
     base::logInfo("Resuming %s.", name_.c_str());
     base::logSync();
     auto started = std::chrono::steady_clock::now();
@@ -729,7 +735,6 @@ public:
     co_return restarted.lit;
   }
 
-private:
   // Whatever would reach the engines waits: clients' calls, and the kernel rings' submissions.
   void holdClients() {
     if (server_) {
@@ -771,6 +776,15 @@ private:
       // medium-grain gating already active, unlike at bind.
       if (clockGating_ && !gfx_->disableClockGating()) {
         base::logWarning("The RLC did not leave clock gating.");
+      }
+      clockGating_ = false;
+      if (!gfx_->disablePowerGating()) {
+        base::logWarning("The RLC was not in safe mode when its power gating was turned off.");
+      }
+      // gfx_v9_0_hw_fini disables the compute queues before the CP halts, so the MECs do not go
+      // back to one when they start again; a reset otherwise left the faulted check's queue active.
+      for (auto *queue : computeQueues()) {
+        queue->stop();
       }
       gfx_->stop();
     }
@@ -887,15 +901,8 @@ private:
     for (auto *submitter : submitters()) {
       restarted.lost += submitter->restarted();
     }
-    if (engines && gfxDoorbell_) {
-      gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
-      if (clockGating_ && !gfx_->enableClockGating()) {
-        base::logWarning("The RLC did not take graphics clock gating %s.", after);
-      }
-      if (gfxOff_) {
-        restoreGfxPowerGating();
-        gfxOff_->resume();
-      }
+    if (engines && server_) {
+      startPowerSaving();
     }
     co_return restarted;
   }
@@ -924,6 +931,14 @@ private:
       stopServing("it cannot be reset");
       co_return false;
     }
+    // An engine that answers no register is powered off behind the SMU's back, and on the laptop a
+    // write to one then hung the machine; the display goes on without it.
+    if (gfx_ && (read(kGrbmStatus) == 0xffffffff)) {
+      base::logError("%s needs a reset (%s), but its graphics engine answers no register.",
+                     name_.c_str(), why.c_str());
+      stopServing("its graphics engine answers no register");
+      co_return false;
+    }
     resetting_ = true;
     auto started = std::chrono::steady_clock::now();
     std::erase_if(resets_, [started](auto at) { return started - at > kResetWindow; });
@@ -937,6 +952,32 @@ private:
 
     holdClients();
     co_await stopDevice();
+
+    // gmc_v9_0_hw_fini's gart_disable, so neither hub keeps a translation or request across the
+    // reset; startDevice sets both up again.
+    for (auto *hub : {&gfxHub_, &hub_}) {
+      if (*hub) {
+        (*hub)->disable();
+      }
+    }
+
+    // gfx_v9_0_soft_reset, which amdgpu tries before a whole reset: the SMU's mode 2 reset alone
+    // left the graphics engines as they were on the laptop, the first MEC still busy. The faults
+    // the hubs recorded are cleared after it, so one recorded later is the restart's.
+    if (gfx_) {
+      base::logInfo("Resetting the graphics engines through GRBM_SOFT_RESET.");
+      base::logSync();
+      gfx_->softReset();
+      for (auto *queue : computeQueues()) {
+        queue->forget();
+      }
+      reportReset("After GRBM_SOFT_RESET and the queues' registers put back:");
+    }
+    for (auto *hub : {&gfxHub_, &hub_}) {
+      if (*hub) {
+        (*hub)->clearFault();
+      }
+    }
 
     base::logInfo("Sending the SMU DeviceDriverReset (mode 2).");
     base::logSync();
@@ -962,6 +1003,7 @@ private:
     reportReset("After the SMU's reset:");
     base::logSync();
 
+    keptPower_ = true;
     auto restarted = co_await startDevice(true);
     resetting_ = false;
     resetDone_.notify();
@@ -1013,14 +1055,51 @@ private:
   }
 
   // Where the chip stands around a reset: the frame buffer's location, the graphics engine's status
-  // and control registers, and the PSP's and SMU's message registers.
+  // and control registers, the first MEC and its translation cache's fault, the PSP's and SMU's
+  // message registers, and each compute queue.
   void reportReset(const char *when) const {
     base::logInfo("%s", when);
-    for (const auto *reg :
-         {&kMcVmFbLocationBase, &kMcVmFbLocationTop, &kGbAddrConfig, &kGrbmStatus, &kGrbmStatus2,
-          &kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kMp0C2pMsg81, &kMp1C2pMsg90}) {
+    for (const auto *reg : {&kMcVmFbLocationBase, &kMcVmFbLocationTop, &kGbAddrConfig, &kGrbmStatus,
+                            &kGrbmStatus2, &kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kGcCpMec1InstrPntr,
+                            &kGcCpcUtcl1Status, &kMp0C2pMsg81, &kMp1C2pMsg90}) {
       dump(*reg);
     }
+    for (const auto *hub : {&gfxHub_, &hub_}) {
+      if (*hub) {
+        auto fault = (*hub)->lastFault();
+        base::logInfo("  %s fault status %08x at GPU %llx", (*hub)->registers().name, fault.status,
+                      static_cast<unsigned long long>(fault.address));
+      }
+    }
+    for (const auto &[name, queue] :
+         {std::pair{"compute queue", &compute_}, std::pair{"check's VMID 1 queue", &translated_},
+          std::pair{"kernel interface queue", &kiq_}}) {
+      if (*queue) {
+        base::logInfo("  The %s:", name);
+        reportComputeState(**queue, false);
+        reportQueueChanges(**queue, false);
+      }
+    }
+  }
+
+  // The HQD registers that differ from what the queue's first start found.
+  void reportQueueChanges(const ComputeQueue &queue, bool error) const {
+    auto log = error ? base::logError : base::logInfo;
+    queue.changedSinceBoot([log](const char *name, uint32_t now, uint32_t boot) {
+      log("    %-30s %08x, at bind %08x", name, now, boot);
+    });
+  }
+
+  // The compute queues started so far: clients', the check's in VMID 1, and the kernel interface
+  // queue.
+  std::vector<ComputeQueue *> computeQueues() {
+    std::vector<ComputeQueue *> all;
+    for (auto *queue : {&compute_, &translated_, &kiq_}) {
+      if (*queue) {
+        all.push_back(&**queue);
+      }
+    }
+    return all;
   }
 
   // Serves Display for the first pipe's scanout, if it is one the driver can show.
@@ -1127,7 +1206,7 @@ private:
     timer.setAfter(std::chrono::microseconds(
         std::chrono::duration_cast<std::chrono::microseconds>(kCycleDark).count()));
     (void)co_await base::Awaitable(executor_, timer.handle());
-    co_await resumeDevice();
+    co_await resume(false);
   }
 
   // The kernel rings clients' work runs on, once started.
@@ -1451,8 +1530,8 @@ private:
         base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
         return false;
       }
-      base::logWarning("The PSP refused SETUP_TMR with status %x after waking; loading firmware "
-                       "into the region it has.",
+      base::logWarning("The PSP refused SETUP_TMR with status %x, keeping the region it had; "
+                       "loading firmware into that.",
                        result.status);
     }
 
@@ -3084,6 +3163,13 @@ private:
   // reset helps.
   bool stopWaves(const char *ring, Submitter &submitter, Context &context) {
     auto vmid = context.vmid();
+    // A graphics engine that answers no register is off, not running waves, and on the laptop a
+    // write to SQ_CMD then hung the machine.
+    if (read(kGrbmStatus) == 0xffffffff) {
+      base::logWarning("The %s has finished nothing, and the graphics engine answers no register.",
+                       ring);
+      return false;
+    }
     base::logWarning(
         "The %s has finished nothing for %lld ms; killing VMID %u's waves.", ring,
         static_cast<long long>(
@@ -3238,19 +3324,21 @@ private:
   void reportComputeState(const ComputeQueue &compute, bool error) const {
     auto state = compute.state();
     auto log = error ? base::logError : base::logInfo;
-    log("  HQD active %x, read pointer %x (written back %x), write pointer %x (ours %llx); "
-        "doorbell "
-        "control %08x, PQ control %08x, PQ status %08x, poll control %08x",
-        state.active, state.rptr, state.writtenBackRptr, state.wptr,
+    log("  HQD active %x, VMID %x, MQD control %08x, read pointer %x (written back %x), write "
+        "pointer %x (ours %llx); doorbell control %08x, PQ control %08x, PQ status %08x, poll "
+        "control %08x",
+        state.active, state.vmid, state.mqdControl, state.rptr, state.writtenBackRptr, state.wptr,
         static_cast<unsigned long long>(compute.writePointer()), state.doorbellControl,
         state.pqControl, state.pqStatus, state.pollControl);
   }
 
   void reportCompute(const ComputeQueue &compute) const {
     reportComputeState(compute, true);
-    for (const auto *reg : {&kCpMecCntl, &kRccDoorbellAperEn, &kGcCpCpcStatus, &kGcCpCpcBusyStat,
-                            &kGcCpCpcStalledStat1, &kGcCpMecMe1HeaderDump, &kGcCpMec1InstrPntr,
-                            &kGcCpMe1Pipe0IntCntl, &kGrbmStatus}) {
+    reportQueueChanges(compute, true);
+    for (const auto *reg :
+         {&kCpMecCntl, &kRccDoorbellAperEn, &kGcCpCpcStatus, &kGcCpCpcBusyStat,
+          &kGcCpCpcStalledStat1, &kGcCpMecMe1HeaderDump, &kGcCpMec1InstrPntr, &kGcCpMe1Pipe0IntCntl,
+          &kGrbmStatus, &kGrbmStatus2, &kGcCpcUtcl1Status}) {
       dump(*reg);
     }
     auto fault = gfxHub_->lastFault();
@@ -3368,19 +3456,70 @@ private:
     return true;
   }
 
-  // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which GFXOFF needs and the SMU sets on SetGfxCGPG. At
-  // bind firmware has left the RLC running when the message goes, and the bit is set by the time
-  // the RLC has restarted. After a suspend to RAM the message goes while the RLC is stopped, and
-  // the bit stays clear, as it did when the message was sent again with the RLC running; GFXOFF
-  // then never switched the engine off. So it is set as gfx_v9_0_enable_gfx_cg_power_gating sets
+  // What amdgpu's late init turns on, at bind once the checks are done and again after a suspend
+  // to RAM: the graphics ring moved to its doorbell, graphics clock gating, power gating and
+  // GFXOFF. Not with gfxoff=0, nor while the engines run as a reset or amdgpucycle=1 restarted
+  // them, with the power kept: on the laptop the graphics engine then went off and answered no
+  // register once these were on, until a suspend to RAM. See Resetting the GPU in the README.
+  void startPowerSaving() {
+    if (base::commandLineOption(kGfxOffOption) == "0") {
+      return;
+    }
+    if (keptPower_) {
+      base::logWarning("Graphics clock gating, power gating and GFXOFF stay off until the GPU next "
+                       "loses its power, since its engines were restarted with it kept.");
+      return;
+    }
+
+    // The RLC gates the CP once it sees it idle, after which only a doorbell reaches it.
+    base::logInfo("Moving the graphics ring to its doorbell.");
+    base::logSync();
+    gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
+
+    // amdgpu's late init turns clock gating on before it lets the engine power off.
+    if (base::commandLineOption(kGfxCgOption) == "0") {
+      base::logInfo("Graphics clock gating stays off (gfxcg=0).");
+    } else {
+      base::logInfo("Turning graphics clock gating on.");
+      base::logSync();
+      clockGating_ = gfx_->enableClockGating();
+      if (clockGating_) {
+        base::logInfo("Graphics clock gating is on: RLC_CGCG_CGLS_CTRL %08x, "
+                      "RLC_CGTT_MGCG_OVERRIDE %08x, RLC_PG_CNTL %08x.",
+                      read(kGcRlcCgcgCglsCtrl), read(kGcRlcCgttMgcgOverride), read(kGcRlcPgCntl));
+      } else {
+        base::logWarning("The RLC did not take graphics clock gating.");
+      }
+    }
+
+    restoreGfxPowerGating();
+    base::logInfo("Allowing GFXOFF.");
+    base::logSync();
+    if (gfxOff_) {
+      gfxOff_->resume();
+      return;
+    }
+    gfxOff_.emplace(executor_, mmio_);
+    if (gfxOff_->start()) {
+      mmio_.guardGraphics(&*gfxOff_);
+    } else {
+      gfxOff_.reset();
+    }
+  }
+
+  // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which GFXOFF needs and the SMU sets on SetGfxCGPG while
+  // the RLC runs, as firmware has left it at bind. A suspend or a reset clears it before the RLC
+  // stops (Graphics::disablePowerGating), and the message then goes while the RLC is stopped and
+  // leaves it clear, as it did when sent again with the RLC running; GFXOFF then never switched the
+  // engine off. So once the engines run again it is set as gfx_v9_0_enable_gfx_cg_power_gating sets
   // it.
   void restoreGfxPowerGating() {
     if (read(kGcRlcPgCntl) & kRlcPgGfxPowerGatingEnable) {
       return;
     }
     if (!gfx_->enablePowerGating()) {
-      base::logWarning("Graphics power gating is off after waking, and the RLC did not take it "
-                       "(RLC_PG_CNTL %08x); GFXOFF will not switch the engine off.",
+      base::logWarning("Graphics power gating is off after a restart, and the RLC did not take "
+                       "it (RLC_PG_CNTL %08x); GFXOFF will not switch the engine off.",
                        read(kGcRlcPgCntl));
     }
   }
@@ -3602,29 +3741,7 @@ private:
 
     // Last, since the checks above touch the engine's registers throughout, and from here every
     // access goes through the guard.
-    if (base::commandLineOption(kGfxOffOption) != "0") {
-      // The RLC gates the CP once it sees it idle, after which only a doorbell reaches it.
-      gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
-      gfxDoorbell_ = true;
-
-      // amdgpu's late init turns clock gating on before it lets the engine power off.
-      if (base::commandLineOption(kGfxCgOption) == "0") {
-        base::logInfo("Graphics clock gating stays off (gfxcg=0).");
-      } else if (gfx_->enableClockGating()) {
-        clockGating_ = true;
-        base::logInfo("Graphics clock gating is on: RLC_CGCG_CGLS_CTRL %08x, "
-                      "RLC_CGTT_MGCG_OVERRIDE %08x, RLC_PG_CNTL %08x.",
-                      read(kGcRlcCgcgCglsCtrl), read(kGcRlcCgttMgcgOverride), read(kGcRlcPgCntl));
-      } else {
-        base::logWarning("The RLC did not take graphics clock gating.");
-      }
-      gfxOff_.emplace(executor_, mmio_);
-      if (gfxOff_->start()) {
-        mmio_.guardGraphics(&*gfxOff_);
-      } else {
-        gfxOff_.reset();
-      }
-    }
+    startPowerSaving();
 
     // Watched only while something is outstanding, so an idle GPU does not wake the driver.
     for (auto *submitter : submitters()) {
@@ -3798,10 +3915,12 @@ private:
   // How far bring-up got, which resume repeats.
   bool pspStarted_ = false;
   bool computePolling_ = false;
-  bool gfxDoorbell_ = false;
-  // Whether graphics clock gating was turned on at bind, and so again on waking.
+  // Whether graphics clock gating is on, which a suspend or reset turns off.
   bool clockGating_ = false;
   bool suspended_ = false;
+  // Whether the engines were last started again with the power kept, by a reset or
+  // amdgpucycle=1, which keeps power saving off until a suspend to RAM (startPowerSaving).
+  bool keptPower_ = false;
   // A reset asked for or under way, which a suspend waits for; when the last few were, for
   // kResetLimit; and how many there have been.
   bool resetAsked_ = false;

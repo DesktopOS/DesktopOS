@@ -360,7 +360,9 @@ On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log o
 every sample. If 50 wakes in a row find it on, it logs
 that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
 command line keeps the engine powered, and skips the clock gating and the doorbell
-switch too. `gfxcg=0` skips only the clock gating.
+switch too. `gfxcg=0` skips only the clock gating. After a reset, all of it stays off until
+the next suspend to RAM, as `gfxoff=0` leaves it (see [Resetting the GPU](#resetting-the-gpu)),
+and a suspend turns power gating off before the RLC stops, as amdgpu's does.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
 while one is outstanding, so an idle GPU does not wake the driver. A ring that has then
@@ -694,7 +696,9 @@ such as the source's alternate scrambler reset and the scaler's setup, keep firm
 values through it, so it passes where a suspend fails. The reverse also happens: with
 power kept, the engines restart over state that a suspend clears, and on the laptop the
 first client submission afterwards never completed, or the ring test failed, unless
-`gfxoff=0`. That is not understood and does not happen after a suspend to RAM.
+`gfxoff=0`. A reset showed the same after its restart (see
+[Resetting the GPU](#resetting-the-gpu)), so after this check too clock gating, power gating
+and GFXOFF stay off until the next suspend to RAM.
 
 ### What has been checked
 
@@ -735,13 +739,28 @@ amdgpu likewise suspends every block, resets, and resumes them:
 
 1. Clients are held as for a suspend, but the rings are not drained.
 2. What a suspend stops is stopped: the video engine, the pipe blanked and the panel switched
-   off, then the graphics engines, the IH and the PSP's ring.
-3. The SMU is sent `DeviceDriverReset` with mode 2. The frame buffer's location, the graphics
-   engine's status and control registers, and the PSP's and SMU's message registers are logged
-   before the reset and after it.
+   off, then the graphics engines, the IH and the PSP's ring. Before the RLC stops, graphics
+   power gating is turned off (`RLC_PG_CNTL`'s `GFX_POWER_GATING_ENABLE` and
+   `GFX_PIPELINE_PG_ENABLE`), as amdgpu's suspend ungates it. Before the CP halts, each compute
+   queue is dequeued, as `gfx_v9_0_kiq_fini_register` does, made inactive by hand if its MEC does
+   not dequeue it within 100 ms, and has its registers put back as they were before the driver
+   first started it.
+3. Both memory hubs are turned off, as `gmc_v9_0_hw_fini` turns them off, the graphics engines
+   are reset through `GRBM_SOFT_RESET` (the CP, its fetcher and graphics and compute halves, the
+   RLC and the graphics pipeline, held for 50 us), as `gfx_v9_0_soft_reset` does, the compute
+   queues' registers are put back again, the hubs' recorded faults are cleared, and the SMU is
+   sent `DeviceDriverReset` with mode 2. The frame buffer's location, the graphics engine's
+   status and control registers, the first MEC's instruction pointer and its translation cache's
+   fault, the PSP's and SMU's message registers, the hubs' faults, and each compute queue,
+   with the registers that differ from their values before its first start, are logged before
+   the resets and after each.
 4. What the rings had not finished is dropped, then everything waking starts is started again,
-   with one difference: the video BIOS's `asic_init` runs whatever its scratch register says, as
-   `amdgpu_device_reinit_after_reset` posts the chip after every reset.
+   with two differences: the video BIOS's `asic_init` runs whatever its scratch register says, as
+   `amdgpu_device_reinit_after_reset` posts the chip after every reset; and the graphics ring
+   stays on its write pointer register, with clock gating, power gating and GFXOFF off, as with
+   `gfxoff=0`, until the next suspend to RAM, after which they are turned on again. With the
+   power kept they left the graphics engine off and unreachable (below), so a reset costs the
+   idle power GFXOFF saves until then.
 
 A context with work on any ring when it hangs is lost, since the reset drops that work: its
 progress page and `async_error` say so, as for a fault, and its memory and VMID go once the
@@ -771,8 +790,42 @@ compute queue run a shader that branches to itself, which killing its waves shou
 reports when its context was lost, whether a new context's work then runs on both rings, and
 the driver's count of hangs.
 
-None of this has run on the laptop yet. The mode 2 reset's effect on the display engine is not
-known: if it leaves it running, switching the panel off is more than the reset needs.
+The registers are the reason for each step. On the laptop on 2026-11-10 (production builds,
+`amdgpufault=1`):
+
+- With only the SMU's reset, the SMU answered `DeviceDriverReset` in 56 us, but the graphics
+  engines were as before it: `GRBM_STATUS` `a0003028` and `GRBM_STATUS2` `10000008`, and the
+  faulted queue still active with its pointers.
+- `GRBM_SOFT_RESET` cleared the first MEC (instruction pointer 0, `CPC_UTCL1_STATUS` 0), but not
+  the queues' registers: the end-of-pipe queue's pointers, the indirect buffer's state and the
+  like, which amdgpu's register start never writes. The compute queue started again on them
+  read its packets and then wrote its own MQD's page in VMID 1, the faulted queue's, and the MEC
+  stopped again.
+- With the queues' registers put back, the compute queue ran and the driver served clients
+  again, 1.2 s after the fault. `RLC_PG_CNTL` had kept `GFX_POWER_GATING_ENABLE` from before the
+  reset, so the RLC started with graphics power gating on, and once clock gating and GFXOFF were
+  on every graphics register read `ffffffff`, while `PWR_MISC_CNTL_STATUS` said the engine
+  was on, a field amdgpu's `pwr_10_0_gfxip_control_over_cgpg` writes itself. The compositor's
+  first submissions never ran, and a write to `SQ_CMD` to kill their waves hung the machine.
+- With power gating turned off before the RLC stopped, as amdgpu's suspend does, the RLC started
+  with it off, and the same happened once clock gating, power gating and GFXOFF were on again.
+  They now stay off after a reset (step 4), nor does a reset touch an engine that answers no
+  register: the driver stops serving instead.
+- The compositor, whose device the driver lost with every context, then crashed in RADV
+  closing its swapchain: Graphite submitted again to the lost device. The drawing library
+  no longer submits to a lost device.
+- With power saving off after the reset, the driver served clients 1.2 s after the fault, the
+  compositor composed on the GPU and the desktop came up (production build, kept log). Before
+  the reset, the register comparison showed the clients' compute queue still holding the
+  check's last indirect buffer, in VMID 1 (`CP_HQD_IB_BASE_ADDR` `1_00030400`, `CP_HQD_VMID`
+  `100`), and its end-of-pipe queue's pointers moved on, and the faulted queue holding
+  `CP_HQD_ERROR` `00080000`. After `GRBM_SOFT_RESET` and putting the registers back, four of the
+  compute queue's registers still differed from bind: its doorbell control's hit bit, its PQ
+  control, `CP_HQD_HQ_STATUS0` and its write pointer, which writing them did not change.
+  The runtime path, a client's hang while the desktop runs on the GPU, has not run yet.
+
+The mode 2 reset's effect on the display engine is not known either: if it leaves it running,
+switching the panel off is more than the reset needs.
 
 ## Reference data
 

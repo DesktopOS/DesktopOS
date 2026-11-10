@@ -324,6 +324,10 @@ inline constexpr uint32_t kInterruptRequestNonSnoop = 0x00000008;
 // GC 9.1 (gc_9_1_offset.h, gc_9_1_sh_mask.h).
 inline constexpr Register kGrbmStatus{Block::kGc, 0, 0x0004, "GRBM_STATUS"};
 inline constexpr Register kGrbmStatus2{Block::kGc, 0, 0x0002, "GRBM_STATUS2"};
+inline constexpr Register kGcGrbmSoftReset{Block::kGc, 0, 0x0008, "GRBM_SOFT_RESET"};
+// A register of the graphics pipeline, which gfx_v9_0_enable_gfx_pipeline_powergating reads to wake
+// it.
+inline constexpr Register kGcDbRenderControl{Block::kGc, 1, 0x0000, "DB_RENDER_CONTROL"};
 inline constexpr Register kCpMeCntl{Block::kGc, 0, 0x01b6, "CP_ME_CNTL"};
 inline constexpr Register kCpMecCntl{Block::kGc, 0, 0x008d, "CP_MEC_CNTL"};
 inline constexpr Register kGbAddrConfig{Block::kGc, 0, 0x063e, "GB_ADDR_CONFIG"};
@@ -423,6 +427,7 @@ inline constexpr Register kGcRlcJumpTableRestore{Block::kGc, 1, 0x4c1e, "RLC_JUM
 inline constexpr Register kGcRlcPgCntl{Block::kGc, 1, 0x4c43, "RLC_PG_CNTL"};
 // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which the SMU sets on SetGfxCGPG and GFXOFF needs.
 inline constexpr uint32_t kRlcPgGfxPowerGatingEnable = 0x00000001;
+inline constexpr uint32_t kRlcPgGfxPipelinePgEnable = 0x00000010;
 inline constexpr Register kGcRlcPgDelay{Block::kGc, 1, 0x4c4d, "RLC_PG_DELAY"};
 inline constexpr Register kGcRlcPgDelay2{Block::kGc, 1, 0x4c1f, "RLC_PG_DELAY_2"};
 inline constexpr Register kGcRlcPgDelay3{Block::kGc, 1, 0x4c78, "RLC_PG_DELAY_3"};

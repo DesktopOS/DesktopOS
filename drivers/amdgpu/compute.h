@@ -11,7 +11,9 @@
 #include "registers.h"
 #include "ring.h"
 
+#include <array>
 #include <cstdint>
+#include <functional>
 
 namespace desktop::amdgpu {
 
@@ -52,6 +54,22 @@ public:
   // programs and activates the HQD.
   void start();
 
+  // gfx_v9_0_kiq_fini_register: the HQD dequeued, or made inactive by hand if its MEC does not
+  // dequeue it in time, as after a fault stops the MEC, then its registers put back (forget), so a
+  // MEC started again does not go back to it. start() begins it again from empty.
+  void stop();
+
+  // Writes back every HQD register as the first start() found it, which the HQD had from power-on,
+  // less CP_HQD_ACTIVE and CP_HQD_DEQUEUE_REQUEST. amdgpu's register start writes only the queue's
+  // setup, and neither a dequeue nor GRBM_SOFT_RESET clears the rest: the end-of-pipe queue's
+  // pointers, the indirect buffer's state, errors and status. Left from a queue that faulted, they
+  // had a MEC started again write in the faulted queue's VMID. Only for an inactive queue.
+  void forget();
+
+  // Each HQD register whose value differs from the one the first start() found, with both.
+  void changedSinceBoot(
+      const std::function<void(const char *name, uint32_t now, uint32_t boot)> &report) const;
+
   // Lets the queue's pipe raise end-of-pipe interrupts, and its privileged-register and bad-opcode
   // interrupts, as gfx_v9_0_set_compute_eop_interrupt_state does for its pipe.
   void enableInterrupts();
@@ -91,6 +109,8 @@ public:
     uint32_t pqStatus = 0;
     uint32_t pollControl = 0;
     uint32_t writtenBackRptr = 0;
+    uint32_t vmid = 0;
+    uint32_t mqdControl = 0;
   };
   State state() const;
 
@@ -118,5 +138,10 @@ private:
   uint64_t wptr_ = 0;
   uint32_t fenceValue_ = 0;
   bool interfaceQueue_ = false;
+
+  // The HQD's registers, CP_MQD_BASE_ADDR to CP_HQD_PQ_WPTR_HI, as the first start() found them.
+  static constexpr size_t kHqdRegisters = 0x127c - 0x1245 + 1;
+  std::array<uint32_t, kHqdRegisters> boot_{};
+  bool booted_ = false;
 };
 } // namespace desktop::amdgpu
