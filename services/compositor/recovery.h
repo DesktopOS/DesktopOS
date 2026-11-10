@@ -19,8 +19,11 @@ namespace desktop::compositor {
 // a new context works. See services/windows.md, Backends.
 //
 // The first attempt waits long enough for the driver to notice a hang and reset, and later ones
-// back off; after the last, the compositor stays on the CPU. A fallback soon after returning is
-// taken to mean the GPU fails at what the compositor draws, so it stays on the CPU then too.
+// back off; after the last, the compositor stays on the CPU. A fallback soon after returning goes
+// on from the delay after the one that brought it back, rather than starting over, since the GPU
+// may fail at what the compositor draws; the compositor is not told whose work hung the GPU. So a
+// GPU that the compositor's own drawing hangs is tried a few times, further apart, before the
+// compositor stays on the CPU, and the driver stops serving a GPU it resets four times in a minute.
 //
 // Times are microseconds on the monotonic clock. Arithmetic only, so it is tested on the build
 // machine.
@@ -32,7 +35,7 @@ public:
   static constexpr std::array<uint64_t, 4> kDelays = {3'000'000, 10'000'000, 30'000'000,
                                                       60'000'000};
 
-  // How long after returning to the GPU a fallback means it should not be tried again.
+  // How long after returning to the GPU a fallback goes on backing off rather than starting over.
   static constexpr uint64_t kTrial = 60'000'000;
 
   // How long an attempt is put off when the compositor cannot make one yet, as while the display
@@ -41,10 +44,11 @@ public:
 
   // Composition fell back to the CPU at `now`. False if the GPU is not to be tried again.
   bool fellBack(uint64_t now) {
-    if (abandoned_ || (returned_ && (now - *returned_ < kTrial))) {
-      abandoned_ = true;
-      due_.reset();
+    if (abandoned_) {
       return false;
+    }
+    if (returned_ && (now - *returned_ < kTrial)) {
+      return failed(now);
     }
     attempts_ = 0;
     due_ = now + kDelays[0];

@@ -866,8 +866,7 @@ The registers are the reason for each step. On the laptop on 2026-11-10 (product
   the register works after some resets and not others is not known. With the ring started on
   its doorbell when its hit bit is set, `gpuhang wait` run twice reset in 739 and 724 ms, the
   compositor composed on the GPU again 3 s after the first, and `gpuhang shader` then ended by
-  killing the waves. The second reset came within a minute of the compositor's return, so it
-  stayed on the CPU ([Backends](../../services/windows.md#backends)).
+  killing the waves.
 
 The mode 2 reset's effect on the display engine is not known either: if it leaves it running,
 switching the panel off is more than the reset needs.

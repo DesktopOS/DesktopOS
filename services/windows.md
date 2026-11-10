@@ -112,9 +112,11 @@ the display is dark. An attempt opens a new `GpuBackend`, whose Vulkan device co
 driver anew while buffers still hold the lost one ([the Mesa port](../ports/mesa/README.md#radv)),
 and on success every window is shown again and the Scene attached again, as for the fallback,
 so everything is redrawn on the GPU.
-After the last attempt fails, or a fallback within a minute of returning, which suggests the GPU
-fails at what the compositor draws, it stays on the CPU. The compositor is not told whose work
-hung the GPU, so another client's hang within that minute leaves it on the CPU too.
+A fallback within a minute of returning goes on from the delay after the one that brought it
+back rather than starting over: the compositor is not told whose work hung the GPU, and its own
+drawing may be what fails, so a GPU that keeps failing is tried a few times, further apart, and
+the driver stops serving one it resets four times in a minute. After the last attempt fails, the
+compositor stays on the CPU.
 
 Each buffer keeps the Vulkan context and GPU connection it was made with (`GpuBackend`'s
 device), since its client goes on drawing into it after a new backend replaces the one that made

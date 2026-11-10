@@ -61,11 +61,31 @@ int main() {
   {
     Recovery recovery;
     recovery.fellBack(kStart);
-    auto back = kStart + Recovery::kDelays[0];
-    recovery.returned(back);
-    check("a fallback soon after returning is not tried",
-          !recovery.fellBack(back + Recovery::kTrial - 1));
+    auto now = kStart + Recovery::kDelays[0];
+    for (size_t attempt = 1; attempt < Recovery::kDelays.size(); ++attempt) {
+      recovery.returned(now);
+      now += Recovery::kTrial - 1;
+      check("a fallback soon after returning is tried", recovery.fellBack(now));
+      check("after the delay following the one that brought it back",
+            recovery.due() == now + Recovery::kDelays[attempt]);
+      now += Recovery::kDelays[attempt];
+    }
+    recovery.returned(now);
+    check("a fallback soon after the last delay's return gives up",
+          !recovery.fellBack(now + Recovery::kTrial - 1));
     check("and nothing is due", !recovery.due());
+    check("given up stays given up", recovery.abandoned());
+  }
+
+  {
+    Recovery recovery;
+    recovery.fellBack(kStart);
+    recovery.failed(kStart + Recovery::kDelays[0]);
+    auto back = kStart + Recovery::kDelays[0] + Recovery::kDelays[1];
+    recovery.returned(back);
+    recovery.fellBack(back + 1);
+    check("a failed attempt counts toward backing off after a return",
+          recovery.due() == back + 1 + Recovery::kDelays[2]);
   }
 
   {
