@@ -78,7 +78,9 @@ bool target(uint32_t, unsigned line, uint64_t, uint64_t &address, uint32_t &data
   return true;
 }
 
-constexpr MessageInterruptController Controller = {allocate, release, target};
+physaddr_t doorbell() { return RegistersPhysical + (kSetPending & ~(kPageSize - 1)); }
+
+constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
 bool initializeV2mMessageInterrupts(physaddr_t registers) {

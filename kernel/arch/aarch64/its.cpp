@@ -266,7 +266,9 @@ void release(uint32_t requester, unsigned line);
 bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
             uint32_t &data);
 
-constexpr MessageInterruptController Controller = {allocate, release, target};
+physaddr_t doorbell();
+
+constexpr MessageInterruptController Controller = {allocate, release, target, doorbell};
 } // namespace
 
 bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redistributors,
@@ -524,5 +526,7 @@ bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &addr
   data = slot;
   return true;
 }
+
+physaddr_t doorbell() { return RegistersPhysical + (kTranslator & ~(kPageSize - 1)); }
 } // namespace
 } // namespace desktop::kernel

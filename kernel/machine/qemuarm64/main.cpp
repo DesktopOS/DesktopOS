@@ -257,12 +257,13 @@ static void startProcessors() {
   desktop::kernel::boot::startProcessors(affinities, count, hypervisorCall, cpuOn);
 }
 
-// Reports the SMMUv3 units the devicetree describes, before the first user process, which is where
-// translation will start. For now they are only found and reported; see kernel/iommu-proposal.md.
-static void discoverIommus() {
+// Turns on the SMMUv3 units the devicetree describes, before the first user process and after
+// message interrupts, whose doorbell each translated device needs mapped. See
+// kernel/iommu-proposal.md.
+static void startIommus() {
   IommuDescription iommus;
   if (devicetreeIommus(Devicetree, iommus)) {
-    smmuv3::discover(iommus);
+    smmuv3::start(iommus);
   } else {
     DbgPrintf("The devicetree describes no SMMUv3");
   }
@@ -288,7 +289,7 @@ bool bootSource(desktop::SystemBootSource &) { return false; }
 int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
-  discoverIommus();
+  startIommus();
   buildDeviceTable();
 
 #ifdef DBG

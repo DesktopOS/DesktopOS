@@ -687,9 +687,11 @@ private:
   // pagesets are pinned by their source and do not set this.
   bool pinned_ = false;
 
-  // The device holding this pageset's memory, if any. Written under that device's memoryLock_.
+  // The device holding this pageset's memory, if any, and for a device an IOMMU translates, where
+  // the memory starts in its translation. Written under that device's memoryLock_.
   friend class Device;
   Device *device_ = nullptr;
+  uint64_t deviceAddress_ = 0;
   MemoryCache requiredCache_ = MemoryCache::kWriteBack;
   std::atomic<bool> revoked_ = false;
 

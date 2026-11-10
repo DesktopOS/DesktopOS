@@ -162,7 +162,8 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVola
 // Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccessDenied. A
 // range containing memory the kernel's allocator manages also returns kAccessDenied: the right
 // covers device memory, memory firmware keeps, and pages reserved at boot, not RAM the kernel hands
-// out. `options` is as for pagesetCreate.
+// out. So does one reaching the registers of an IOMMU the kernel drives, through which a holder
+// could turn translation off. `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, uint32_t options,
                                                  PagesetHandle *pageset);

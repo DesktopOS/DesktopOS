@@ -17,6 +17,9 @@
 #include <vector>
 
 namespace desktop::kernel {
+namespace iommu {
+class Translation;
+}
 
 class Device;
 using DeviceRef = boost::intrusive_ptr<Device>;
@@ -25,11 +28,11 @@ using DeviceRef = boost::intrusive_ptr<Device>;
 // decodes, and the memory allocated for it to reach. A driver's handle to it is what bounds the
 // requests the driver makes for the device; see deviceCreate.
 //
-// The memory is the device's address space. Without an IOMMU a device address is the physical
-// address, and all this object does is keep the pages where they are for as long as the device may
-// reach them. With one, allocate() and unmap() would add and remove entries in the translation for
-// this device's requester, which every Device made for that requester shares; see
-// kernel/iommu-proposal.md.
+// The memory is the device's address space. When an IOMMU translates the requester, allocate() and
+// unmap() add and remove entries in the requester's translation, which every Device made for that
+// requester shares, so the device reaches that memory and nothing else (see
+// kernel/iommu-proposal.md). Otherwise a device address is the physical address, and all this
+// object does is keep the pages where they are for as long as the device may reach them.
 class Device : public Object {
 public:
   using Rights = DeviceRights;
@@ -37,32 +40,50 @@ public:
   ~Device();
 
   ObjectType type() const override { return ObjectType::kDevice; }
+  void fillInfo(ObjectInfo &info) override;
 
   // Throws InvalidParameterException for more than kMaxDevicePorts runs, or one that is empty or
-  // past the I/O space.
+  // past the I/O space, and OutOfMemoryException if the requester's translation cannot be made.
   static DeviceRef create(const DeviceDescription &description);
 
   uint32_t requester() const { return requester_; }
+  bool translated() const { return translation_; }
 
   // Whether `count` ports from `base` lie within one of the device's runs.
   bool decodes(uint32_t base, uint32_t count) const;
 
-  // Allocates zeroed memory below `limit` and holds it for the device until unmap() or this is
-  // destroyed. `addresses` receives the device address of each page, ascending, or with
-  // `contiguous` the one address of a single run.
+  // Allocates zeroed memory whose device addresses are below `limit` and holds it for the device
+  // until unmap() or this is destroyed. `addresses` receives the device address of each page,
+  // ascending, or with `contiguous` the one address of a single run.
   //
-  // Throws OutOfMemoryException if the memory cannot be found, and OutOfBoundsException for a
-  // contiguous size beyond the allocator's largest block.
+  // For a translated device the pages come from anywhere and the addresses from its translation, a
+  // contiguous run aligned as an allocator block of its size would be, up to the largest block's
+  // alignment. Otherwise the addresses are the pages' own.
+  //
+  // Throws OutOfMemoryException if the memory or the addresses cannot be found, and, for an
+  // untranslated device, OutOfBoundsException for a contiguous size beyond the allocator's largest
+  // block.
   PagesetRef allocate(size_t size, physaddr_t limit, bool contiguous,
                       std::vector<uint64_t> &addresses);
 
-  // Stops holding memory allocate() gave this device. False if it did not, or already stopped.
+  // Stops holding memory allocate() gave this device. False if it did not, or already stopped. A
+  // translated device's entries are removed, and the unit confirms it stopped using them, before
+  // the pages can be freed.
   bool unmap(Pageset &pageset);
 
 private:
-  Device(uint32_t requester, const DevicePorts *ports, uint32_t count);
+  Device(uint32_t requester, iommu::Translation *translation, const DevicePorts *ports,
+         uint32_t count);
+
+  // Removes the pageset's entries from the translation, if the device has one, then drops this
+  // device's reference to it.
+  void release(Pageset &pageset);
 
   const uint32_t requester_;
+
+  // The requester's translation, which outlives every Device, or null for a device no IOMMU
+  // translates.
+  iommu::Translation *const translation_;
   uint32_t portCount_ = 0;
   DevicePorts ports_[kMaxDevicePorts] = {};
 

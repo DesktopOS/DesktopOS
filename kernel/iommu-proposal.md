@@ -1,9 +1,11 @@
 # A translation per device (proposal)
 
-This is a proposal, of which only the first [phase](#phases) is built: the kernel finds the units
-and reports them at boot ([amd_vi.cpp](machine/pc/amd_vi.cpp),
-[smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). Nothing translates on either architecture, so a
-driver can program its device to read or write any physical address, and DMA is outside the
+This is a proposal, of which the first two [phases](#phases) are built. The kernel reports the
+units it finds at boot, and drives QEMU's SMMUv3, so on the virt board under `tools/run.py --iommu`
+each PCI device reaches only memory allocated for it ([translation.cpp](iommu/translation.cpp),
+[smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). Nothing translates on the PC
+([amd_vi.cpp](machine/pc/amd_vi.cpp) only reports), so there a driver can program its device to
+read or write any physical address, and DMA is outside the
 [threat model](../security.md#threat-model). The [device handle](../drivers/README.md#devices) was
 shaped for this: drivers see only device addresses, the kernel holds each PCI function's requester,
 and the memory a device reaches comes from `deviceAllocate`. What follows puts a translation behind
@@ -62,7 +64,8 @@ as RAM, lowest first, above the first megabyte. That rule does three things:
 - **`kDeviceContiguous` is a run of device addresses, not of memory.** A pool or a GPU buffer no
   longer needs a physically contiguous block, and `kOutOfBounds` for a run larger than the
   allocator's largest block applies only to untranslated devices. A run is aligned as an allocator
-  block of its size would be, so drivers see the same alignment either way.
+  block of its size would be, up to the largest block's 4 MB, so drivers see the same alignment
+  either way.
 
 Physical pages are taken highest region first ([memory.md](memory/memory.md#physical-memory-layout))
 and device addresses lowest first, so a device address is rarely its page's physical address. An
@@ -149,18 +152,27 @@ guarantee, not an addition to it.
 ## Faults
 
 AMD-Vi records faults in its event log and SMMUv3 in its event queue, each with an interrupt. The
-kernel logs a fault with the requester, device address and access, and the process holding the
-requester's newest Device, and counts faults per device for the
-[Stats service](../services/stats.md). Logging is rate-limited, since a device looping on a bad
-address faults at bus speed. The access is blocked either way; what remains open is whether the
-Device Manager, told through a signal on the Device, should end the driver.
+kernel logs a fault with the requester and, for a translation fault, the device address and whether
+the device read or wrote, as in `SMMUv3: an access to an unmapped address by pci00:0c.0, writing
+device address 200000.`, and counts it against the requester. `objectInfo` on any Device made for
+the requester reports the count (`DeviceInfo.faults` in
+[device.h](../common-include/base/system/device.h)). Logging is limited to eight lines a second for
+each unit, with a line saying how many were not shown, since a device looping on a bad address
+faults at bus speed. The line does not name the driver; the Device Manager's log says which driver
+took the requester. Still to come: the count in the [Stats service](../services/stats.md), and
+whether the Device Manager, told through a signal on the Device, should end the driver. The access
+is blocked either way.
 
 ## The kernel's part
 
 The IOMMU drivers belong in the kernel, since they are the boundary: a user-space driver for the
-IOMMU would hold every page. A generic part, `kernel/iommu/`, keeps the requester table, the
-translations and their address allocators behind a small interface to each kind of unit; AMD-Vi
-lives beside the PC machine code, SMMUv3 beside the virt board's.
+IOMMU would hold every page. A generic part, [iommu.h](include/kernel/iommu.h) and
+[translation.cpp](iommu/translation.cpp), keeps the translations by requester and their address
+allocators, and reaches each kind of unit through two interfaces: a `Unit`, which says which
+requesters it covers and makes a requester's tables, and its `Tables`, which enter and remove pages
+and wait for the unit. A Device holds its requester's translation, and `deviceAllocate` and
+`deviceUnmap` go through it ([device.cpp](object/device.cpp)). AMD-Vi lives beside the PC machine
+code, SMMUv3 beside the virt board's.
 
 Discovery, which is built, and prints what it finds at boot in every build:
 
@@ -173,27 +185,33 @@ Discovery, which is built, and prints what it finds at boot in every build:
   capability header now and will program the event interrupt.
 - **The virt board.** The devicetree's `arm,smmu-v3` node, and the PCIe node's `iommu-map`, which
   maps a requester to a stream ID, with `msi-map` beside it for the ITS. QEMU puts the SMMU only in
-  front of the PCIe root complex, so the virtio-mmio transports stay untranslated. The kernel will
-  clean its table writes to memory unless the node is `dma-coherent`.
+  front of the PCIe root complex, so the virtio-mmio transports stay untranslated. The kernel drives
+  only a unit that is coherent (`dma-coherent`, and IDR0 says so), since it writes tables and queues
+  through the direct map; one that is not is left as firmware left it, with a line saying why.
 
 Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
 `translating at the hand-off`, and the same for `SMMUv3:`).
 
 Enabling. Translation starts once the memory manager is up and before the first user process, with
 every requester blocked except for IVMD's unity ranges: an AMD-Vi entry valid, translating and
-permitting neither reads nor writes; an SMMUv3 entry set to abort. The kernel does no DMA of its
-own, so nothing it needs stops. A device firmware left mastering, such as an xHCI controller under
-the firmware's legacy USB support, faults until its driver resets it. Firmware that left the IOMMU
-enabled at the hand-off is disabled and programmed afresh.
+permitting neither reads nor writes; an SMMUv3 stream with no valid entry, whose accesses the unit
+aborts and records as events. The kernel does no DMA of its own, so nothing it needs stops. A device
+firmware left mastering, such as an xHCI controller under the firmware's legacy USB support, faults
+until its driver resets it. Firmware that left the IOMMU enabled at the hand-off is disabled and
+programmed afresh. On the virt board this happens in `startIommus`, after message interrupts are
+set up, since each translated device's tables map their doorbell.
 
 Structures:
 
 - **AMD-Vi.** A device table sized to the highest requester IVRS describes (32 bytes an entry, 2 MB
   for a whole segment), a command buffer, an event log, a domain ID per translation, and three-level
   tables for 39-bit device addresses.
-- **SMMUv3.** A two-level stream table with a 16 KB second level for each bus in use, stage 1 with
-  one context descriptor per stream, an ASID per translation, and three-level tables with a 4 KB
-  granule in the VMSAv8-64 format the kernel's own aarch64 tables use.
+- **SMMUv3.** A two-level stream table with a 16 KB second level for each bus in use, made when the
+  bus's first requester is, stage 1 with one context descriptor per stream, an ASID per
+  translation, and three-level tables with a 4 KB granule in the VMSAv8-64 format the kernel's own
+  aarch64 tables use, whose entries are built with the same `Pte`. A page-sized command queue, each
+  batch ending in a CMD_SYNC the kernel waits to see consumed, and a page-sized event queue drained
+  by a DPC on the unit's wired event and global error interrupts.
 
 A last-level table maps 2 MB in a 4 KB page, so tables come to about 0.2% of what they map. They are
 not charged; the memory they map is charged as `deviceAllocate`'s already is.
@@ -202,34 +220,43 @@ Out of user space's reach:
 
 - **The units' registers.** `pagesetCreatePhysical` refuses them, as it refuses RAM. Otherwise any
   holder of `physical-memory`, among them the ACPI service running firmware's bytecode, could turn
-  translation off.
+  translation off. The SMMU's devicetree node is also left out of the device table, so the Device
+  Manager never offers it, or its interrupts, to a driver.
 - **The unit's PCI function.** Its configuration space holds AMD-Vi's base address. PciBus can
   write it and must leave it alone; it is trusted with that as it is with the requesters it
   publishes.
 
 Suspending. The units lose their registers in S3, and their tables, in RAM, survive. The kernel
 restores the registers and invalidates everything before devices resume, alongside the I/O APICs in
-[suspend.md](suspend.md#waking).
+[suspend.md](suspend.md#waking). Only the PC suspends, so this comes with AMD-Vi; the virt board's
+SMMUv3 keeps its state for as long as the machine runs.
 
 ## Interface changes
 
-- `deviceCreate` resolves the requester to a unit, or to none, and refuses with `kAccessDenied` a
-  requester the kernel keeps for itself.
-- `deviceAllocate` reports device addresses, which `addressLimit` bounds; the pages are anywhere.
+Built:
+
+- `deviceCreate` resolves the requester to a unit, or to none, making its translation the first
+  time.
+- `deviceAllocate` reports device addresses, which `addressLimit` bounds; for a translated device
+  the pages are anywhere.
 - `deviceUnmap` and `interruptCreateMessage` keep their signatures.
-- `objectInfo` on a Device reports whether it is translated, and the Device Manager logs one info
-  line naming the bound devices that are not, as it names those it powered down.
-- `DriverProvider.bind` replies `reset`, and `wakeChild` reports whether waking reset the function.
-- libvirtio accepts `VIRTIO_F_ACCESS_PLATFORM`, which QEMU's virtio-pci devices offer with
-  `iommu_platform=on` and need before their DMA goes through the IOMMU. It accepts only
-  `VIRTIO_F_VERSION_1` beyond what each driver asks for today
-  ([transport.cpp](../library/virtio/transport.cpp)).
+- `objectInfo` on a Device reports its requester, whether it is translated (`kDeviceTranslated`),
+  and its requester's faults.
+- libvirtio accepts `VIRTIO_F_ACCESS_PLATFORM` whenever a device offers it, as QEMU's virtio-pci
+  devices do with `iommu_platform=on` and need before their DMA goes through the IOMMU
+  ([transport.h](../user-include/virtio/transport.h)). Such a device is modern-only, so the
+  virtio-block and virtio-entropy manifests match the modern PCI IDs too.
+
+To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel keeps for itself
+(AMD-Vi's special devices), the Device Manager's line naming the bound devices that are not
+translated, as it names those it powered down, and `DriverProvider.bind`'s `reset` and
+`wakeChild`'s report.
 
 ## What a translation does not cover
 
-- **Untranslated devices.** The virtio-mmio transports on the virt board, and every device on a
-  machine whose IOMMU the kernel does not drive: QEMU's PC unless it is given `amd-iommu`, and the
-  Raspberry Pi.
+- **Untranslated devices.** The virtio-mmio transports on the virt board, every device on a virt
+  board run without `--iommu`, and every device on a machine whose IOMMU the kernel does not drive:
+  the PC, until AMD-Vi translates, and the Raspberry Pi.
 - **Peers.** A driver can give its device any address, a peer's BAR included, and where nothing on
   the path implements ACS that write can reach the peer without passing the IOMMU. Functions that
   can reach one another this way form an isolation group, which only PciBus, reading configuration
@@ -298,13 +325,14 @@ kernel's own parser as well as `iasl`:
   the virt board, and `-device amd-iommu,intremap=on`, placed before every PCI device, on q35. While
   nothing translates, QEMU lets every access through: an SMMUv3 that is off bypasses unless GBPA
   says to abort, and an AMD-Vi unit with no device table passes interrupts through unremapped.
-- **SMMUv3 under QEMU.** Phase 2 has `--iommu` also move the virtio devices to virtio-pci with
-  `iommu_platform=on,disable-legacy=on`, so the virtio drivers run translated. The entropy device
-  stays on virtio-mmio, keeping that transport and the untranslated path covered. The xHCI
-  controllers, and the hardware set's AHCI and NVMe, are on PCIe already. The SMMU is part of QEMU's
-  device model, so it should not depend on the accelerator; the suite passes under HVF with the unit
-  present and off, and translating under HVF is untried. HVF keeps GICv2m, and a TCG run with
-  `msi=its` covers interrupt isolation. Once the suite passes with `--iommu`, it becomes the default.
+- **SMMUv3 under QEMU.** On the virt board `--iommu` also moves the virtio devices to virtio-pci
+  with `iommu_platform=on,disable-legacy=on`, so the virtio drivers run translated. The entropy
+  device stays on virtio-mmio, keeping that transport and the untranslated path covered. The xHCI
+  controllers, and the hardware set's AHCI and NVMe, are on PCIe already. `tools/run.py test aarch64
+  --headless --iommu` passes the whole suite under HVF with every PCI device translated
+  (2026-11-09, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, and a
+  TCG run with `msi=its` would cover interrupt isolation, which is untried. Making `--iommu` the
+  default is undecided: it moves the virtio set off virtio-mmio.
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the laptop's table is the one that exercises those. How complete
@@ -315,11 +343,13 @@ kernel's own parser as well as `iasl`:
   place of firmware memory, print what `iasl` decodes. That check is not in the tree; the laptop's
   boot report is the lasting one.
 - **A device that must fail.** QEMU 11.1.2's `iommu-testdev` is a PCI function that writes a pattern
-  to a device address its registers name and reports whether the transfer succeeded. A driver for it
-  in the suite would check that an address it allocated succeeds, and that one outside its
-  allocations and one allocated for another device fail and are logged. The device reads the
-  pattern back from a physical address, which the driver does not know, so the check may have to
-  rest on its result register and the kernel's fault log.
+  to a device address its registers name and reports whether the write was refused. A test run with
+  `--iommu` on the virt board adds one, and [drivers/iommutest](../drivers/iommutest/iommutest.cpp),
+  in the test media only, checks for the suite's `IOMMU` test that writes to a page and to the last
+  page of a contiguous run allocated for the device land there, and that a write where nothing was
+  allocated and one to a page just unmapped are refused and counted against the device. The device
+  reads the pattern back from a physical address, which the driver does not know, so whether a write
+  landed is read from the memory instead.
 - **Held memory.** `rebindFailedDriver`, or a sibling of it, ends a translated device's driver and
   checks that the kept Device is released only after the next bind reports a reset, and that no
   fault is logged.
@@ -334,10 +364,11 @@ kernel's own parser as well as `iasl`:
 ## Phases
 
 1. **Discovery**, built. IVRS, MCFG and the SMMU's devicetree nodes are parsed, each unit is
-   reported at boot with the state firmware left it in, and nothing translates. What the laptop's
-   firmware describes is [above](#what-the-laptops-firmware-describes).
-2. **SMMUv3** under QEMU: blocked requesters, translations and device addresses, unmaps that wait,
-   the doorbell mapping, fault logging and suspend, with libvirtio's feature and `--iommu`.
+   reported at boot with the state firmware left it in. What the laptop's firmware describes is
+   [above](#what-the-laptops-firmware-describes).
+2. **SMMUv3** under QEMU, built: blocked requesters, translations and device addresses, unmaps that
+   wait, the doorbell mapping and fault logging, with libvirtio's feature, `--iommu` and the test
+   device. There is no suspend to handle on the virt board.
 3. **The Device Manager:** holding until reset, the bind reply, `wakeChild`'s report, the line
    naming untranslated devices, and PciBus's isolation groups.
 4. **AMD-Vi translation**, under QEMU if its model allows, then on the laptop, with interrupts not

@@ -48,6 +48,7 @@ kernel_local_include = [
 # under arch/, and anything specific to the board or its firmware belongs under
 # machine/; both are appended by the subdir() calls below.
 kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + files(
+  'iommu/translation.cpp',
   'kernel/commandline.cpp',
   'kernel/console.cpp',
   'kernel/console_font.cpp',

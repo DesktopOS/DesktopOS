@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <kernel/boot_archive.h>
 #include <kernel/device_table.h>
+#include <kernel/iommu.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
 #include <memory>
@@ -127,8 +128,9 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   }
 
   // Nor does the right reach memory the allocator hands out, which would let a program read or
-  // write whatever the kernel or another process later receives there.
-  if (containsAllocatableMemory(address, size)) {
+  // write whatever the kernel or another process later receives there, or an IOMMU's registers,
+  // through which it could turn translation off.
+  if (containsAllocatableMemory(address, size) || iommu::containsUnitRegisters(address, size)) {
     return SystemCallError::kAccessDenied;
   }
 

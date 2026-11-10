@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/channel.h>
+#include <base/system/device.h>
 #include <base/system/handle.h>
 #include <base/system/pageset.h>
 #include <base/system/process.h>
@@ -125,6 +126,7 @@ struct ObjectInfo {
     ProcessInfo process;
     ThreadInfo thread;
     ChannelInfo channel;
+    DeviceInfo device;
   };
 };
 } // namespace desktop

@@ -79,14 +79,23 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
 // `target` delivers the line to a processor, given by its affinity. A shared interrupt is routed by
 // the distributor, so a GICv2m frame has nothing to do for it; the ITS moves the LPI to that
 // processor's collection.
+//
+// `doorbell` is the page every address `target` gives lies in: the frame's own page, or the ITS's
+// translation register's.
 struct MessageInterruptController {
   bool (*allocate)(uint32_t requester, unsigned &line);
   void (*release)(uint32_t requester, unsigned line);
   bool (*target)(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
                  uint32_t &data);
+  physaddr_t (*doorbell)();
 };
 
 void installMessageInterruptController(const MessageInterruptController &controller);
+
+// The page devices write their message interrupts into, or zero on a board without message
+// interrupts. A message is a write like any other to an IOMMU in front of the device, so the IOMMU
+// maps this page into every translated device's tables at its own address.
+physaddr_t messageInterruptDoorbell();
 
 // Builds the ITS tables the firmware describes and connects its LPIs to the logical message lines
 // above. On failure, message interrupts are unavailable but wired interrupts still work.

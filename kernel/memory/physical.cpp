@@ -455,6 +455,14 @@ uint64_t reservedPageCount() {
 
 static_assert(kOrderCount == desktop::kAllocatorOrderCount);
 
+size_t physicalRanges(PhysicalRange *into, size_t capacity) {
+  for (size_t i = 0; (i < RegionCount) && (i < capacity); ++i) {
+    into[i] = {Regions[i].base, uint64_t{Regions[i].pages} * kPageSize};
+  }
+
+  return RegionCount;
+}
+
 size_t regionInfo(desktop::SystemRegionInfo *into, size_t count) {
   size_t reported = 0;
 

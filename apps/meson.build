@@ -251,6 +251,7 @@ program_sources += {
   'TestSuite': files(
     'testsuite/testsuite.cpp',
     'testsuite/audio.cpp',
+    'testsuite/iommu.cpp',
     'testsuite/network.cpp',
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
@@ -372,6 +373,7 @@ program_schemas += {
     'keys',
     'crashreporter',
     'baritem',
+    'iommutest',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

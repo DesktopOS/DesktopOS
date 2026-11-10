@@ -43,6 +43,23 @@ struct DeviceDescription {
 // rather than one per page. Separate from the pageset options deviceAllocate also takes, which use
 // the low bits.
 inline constexpr uint32_t kDeviceContiguous = 1u << 8;
+
+// DeviceInfo flags: an IOMMU translates the device's requester, so the device reaches only memory
+// allocated for its requester's devices.
+inline constexpr uint32_t kDeviceTranslated = 1u << 0;
+
+// What objectInfo reports about a device beyond what every object has.
+struct DeviceInfo {
+  // As deviceCreate was told it.
+  uint32_t requester;
+
+  // kDeviceTranslated.
+  uint32_t flags;
+
+  // Accesses the IOMMU refused the device's requester since the machine started, whichever of its
+  // devices' drivers caused them. Zero for a device no IOMMU translates.
+  uint64_t faults;
+};
 } // namespace desktop
 
 namespace desktop::base {
@@ -54,11 +71,14 @@ namespace desktop::base {
 //
 // The handle confines what a driver can name to the facts here: message interrupts carry this
 // device's requester, and port grants are limited to its ports. Memory the device reads and writes
-// comes from deviceAllocate, which reports device addresses rather than physical ones, so a
-// machine with an IOMMU can give each device its own address space without changing drivers.
+// comes from deviceAllocate, which reports device addresses rather than physical ones. Where an
+// IOMMU the kernel drives is in front of the requester, the requester has a translation of its
+// own, made the first time a device names it and shared by every device made for it, and the
+// device reaches only memory allocated through those devices. See kernel/iommu-proposal.md.
 //
 // kInvalid for more than kMaxDevicePorts runs, or a run that is empty or extends past the 16-bit
 // I/O space. Ports are accepted on every architecture; only granting them needs an I/O space.
+// kNoMemory if the requester's translation cannot be made.
 SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescription *description,
                                         DeviceHandle *device);
 
@@ -72,13 +92,19 @@ SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescrip
 //
 // `addresses` receives one device address per page, in pageset-offset order, ascending so that
 // neighbouring pages can be combined into scatter/gather runs. With kDeviceContiguous it receives
-// one address, that of the first byte, and the whole pageset is one run from there. Every address
-// is below `addressLimit`, the end of what the device can reach, or anywhere for zero. `flags` is
-// kDeviceContiguous and the options of pagesetCreate.
+// one address, that of the first byte, and the whole pageset is one run from there, aligned as an
+// allocator block of its size, up to 4 MB. Every address is below `addressLimit`, the end of what
+// the device can reach, or anywhere for zero. `flags` is kDeviceContiguous and the options of
+// pagesetCreate.
+//
+// For a translated device (kDeviceTranslated) the addresses are the translation's own, taken from
+// the ranges the memory map gives as RAM, and the pages behind them come from anywhere; a run is
+// contiguous only in device addresses. Otherwise the addresses are the pages' physical ones.
 //
 // Requires kAllocate on the device. The pages are charged to the calling process, as
 // pagesetCreate's are. kOutOfBounds for a contiguous size larger than the allocator's largest
-// block; kNoMemory if the memory cannot be found within the limit.
+// block, for an untranslated device; kNoMemory if the memory or the addresses cannot be found
+// within the limit.
 SystemCall SystemCallError deviceAllocate(DeviceHandle device, size_t size, uint64_t addressLimit,
                                           uint32_t flags, PagesetHandle *pageset,
                                           uint64_t *addresses);
@@ -87,8 +113,10 @@ SystemCall SystemCallError deviceAllocate(DeviceHandle device, size_t size, uint
 // holds the pageset.
 //
 // The device must no longer be using it: a driver stops whatever DMA the memory took part in first.
-// Requires kAllocate on the device. kNotFound if the pageset was not allocated for this device or
-// was already unmapped.
+// For a translated device the memory is removed from the translation, and the IOMMU confirms it no
+// longer uses it, before this returns, so a device that is still writing faults rather than writing
+// pages the allocator has handed to someone else. Requires kAllocate on the device. kNotFound if
+// the pageset was not allocated for this device or was already unmapped.
 SystemCall SystemCallError deviceUnmap(DeviceHandle device, PagesetHandle pageset);
 
 // Allows the calling process to use `in` and `out` on `count` ports from `base`, for the life of

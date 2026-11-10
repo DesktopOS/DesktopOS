@@ -1,0 +1,113 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   IOMMU translations
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <kernel/memory.h>
+#include <kernel/range_allocator.h>
+#include <kernel/spinlock.h>
+
+// The part of IOMMU support that does not depend on the kind of unit. Each PCI requester a unit
+// sees gets a translation of its own the first time a Device names it: page tables the unit walks,
+// kept by the unit's driver, and an allocator for the device addresses entered there. Translations
+// last until the machine stops, shared by every Device made for their requester. See
+// kernel/iommu-proposal.md.
+namespace desktop::kernel::iommu {
+
+// One requester's page tables, kept by its unit's driver.
+class Tables {
+public:
+  virtual ~Tables() = default;
+
+  // Enters `count` pages, frame `frames[i]` at device address `address + i * kPageSize`, readable
+  // and writable by the device, and makes the entries visible to the unit before returning. The
+  // addresses are free. Throws OutOfMemoryException if a table cannot be allocated; entries made
+  // before that stay, and the caller removes them.
+  virtual void map(uint64_t address, const physaddr_t *frames, size_t count) = 0;
+
+  // Removes the entries for `count` pages from `address`, then invalidates whatever the unit has
+  // cached for them and waits for it to confirm, so the pages may be freed once this returns.
+  // Entries that are absent are skipped. Does not throw.
+  virtual void unmap(uint64_t address, size_t count) = 0;
+};
+
+// One IOMMU, as its driver presents it.
+class Unit {
+public:
+  virtual ~Unit() = default;
+
+  // Whether `requester`, in DeviceDescription's encoding, reaches memory through this unit.
+  virtual bool covers(uint32_t requester) const = 0;
+
+  // Creates the requester's tables, with nothing in them but what the unit itself needs (an
+  // interrupt doorbell), and points the unit's entry for the requester at them. Called once per
+  // requester, the first time a Device names it. Throws OutOfMemoryException.
+  virtual Tables *attach(uint32_t requester) = 0;
+
+  // The unit's registers, which no process may map: whoever could write them could turn
+  // translation off.
+  virtual physaddr_t registers() const = 0;
+  virtual size_t registersSize() const = 0;
+};
+
+// Makes `unit` translate the requesters it covers. Its driver calls this once the unit is on, with
+// every requester blocked, before the first user process; the unit is never removed.
+void addUnit(Unit &unit);
+
+// Whether any byte of [address, address + size) is a unit's registers.
+bool containsUnitRegisters(physaddr_t address, size_t size);
+
+// One requester's translation.
+class Translation {
+public:
+  // Sets up the address allocator. The tables come from the unit afterwards, since building them
+  // is what points the unit at them; see translation().
+  explicit Translation(uint32_t requester);
+
+  uint32_t requester() const { return requester_; }
+
+  // Allocates `count` pages of device addresses at a multiple of `alignment`, a power of two, with
+  // the last byte below `limit`, enters `frames` there and returns the first address. Addresses
+  // come from the ranges the memory map gives as RAM, lowest first, above the first megabyte, so
+  // they never name device registers or the interrupt window. Throws OutOfMemoryException if no
+  // run of addresses or no table can be had.
+  uint64_t map(const physaddr_t *frames, size_t count, uint64_t limit, size_t alignment);
+
+  // Removes what map() entered at `address` for `count` pages, waits for the unit to stop using
+  // it, and frees the addresses. Does not throw.
+  void unmap(uint64_t address, size_t count);
+
+  // Accesses the unit refused for this requester, as its driver reports them.
+  uint64_t faults() const { return faults_.load(std::memory_order_relaxed); }
+  void countFault() { faults_.fetch_add(1, std::memory_order_relaxed); }
+
+private:
+  // A span's payload: kHole for addresses that are not RAM, otherwise the first address of the
+  // allocation, so neighbouring allocations never merge and each is released whole, which needs
+  // no node.
+  static constexpr uint64_t kHole = 1;
+
+  friend Translation *translation(uint32_t requester);
+
+  const uint32_t requester_;
+  Tables *tables_ = nullptr;
+  RangeAllocator<uint64_t> addresses_;
+  Spinlock lock_{"iommu translation"};
+  std::atomic<uint64_t> faults_{0};
+};
+
+// The translation for `requester`, created the first time it is asked for; null if no unit covers
+// the requester. Throws OutOfMemoryException if it cannot be created.
+Translation *translation(uint32_t requester);
+
+// The translation for `requester` if one exists, without creating it, for a unit's driver
+// reporting a fault. Callable at dispatch level.
+Translation *existingTranslation(uint32_t requester);
+} // namespace desktop::kernel::iommu

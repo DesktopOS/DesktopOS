@@ -1,0 +1,7 @@
+{
+  "program": "IommuTest",
+  "services": ["driver.iommu-test", "iommutest"],
+  "devices": ["pci:1b36:0005"],
+  "class": "iommu-test",
+  "dma": 0
+}

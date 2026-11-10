@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <kernel/device.h>
+#include <kernel/iommu.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 
@@ -16,13 +17,22 @@ namespace {
 // The I/O space is 16 bits on every architecture that has one.
 constexpr uint64_t kPortSpace = 0x10000;
 
-// The address the device uses for a physical page. Without an IOMMU the two are the same; with one,
-// this is where the page would be entered in the device's translation.
-uint64_t deviceAddress(physaddr_t physical) { return physical; }
+// The alignment of a contiguous run of `pages` in a translation: an allocator block's of that size,
+// so drivers see the same alignment whether or not their device is translated, and no more than the
+// largest block's, so a large run does not use up the addresses below a limit.
+size_t runAlignment(size_t pages) {
+  size_t alignment = kPageSize;
+  while ((alignment < pages * kPageSize) && (alignment < (kPageSize << kMaxAllocationOrder))) {
+    alignment *= 2;
+  }
+
+  return alignment;
+}
 } // namespace
 
-Device::Device(uint32_t requester, const DevicePorts *ports, uint32_t count)
-    : requester_(requester), portCount_(count) {
+Device::Device(uint32_t requester, iommu::Translation *translation, const DevicePorts *ports,
+               uint32_t count)
+    : requester_(requester), translation_(translation), portCount_(count) {
   for (uint32_t i = 0; i < count; ++i) {
     ports_[i] = ports[i];
   }
@@ -36,8 +46,24 @@ Device::~Device() {
     auto &pageset = memory_.front();
     memory_.pop_front();
     pageset.device_ = nullptr;
-    intrusive_ptr_release(&pageset);
+    release(pageset);
   }
+}
+
+void Device::release(Pageset &pageset) {
+  if (translation_) {
+    translation_->unmap(pageset.deviceAddress_, pageset.getSize() / kPageSize);
+  }
+
+  // It may be the last reference, and destroying a pageset frees its pages, which is safe now that
+  // no entry reaches them.
+  intrusive_ptr_release(&pageset);
+}
+
+void Device::fillInfo(ObjectInfo &info) {
+  info.device.requester = requester_;
+  info.device.flags = translation_ ? kDeviceTranslated : 0;
+  info.device.faults = translation_ ? translation_->faults() : 0;
 }
 
 DeviceRef Device::create(const DeviceDescription &description) {
@@ -52,7 +78,10 @@ DeviceRef Device::create(const DeviceDescription &description) {
     }
   }
 
-  return (new Device(description.requester, description.ports, description.portCount))
+  // The requester's translation is made the first time a Device names it, and then shared.
+  auto translation =
+      (description.requester != kNoRequester) ? iommu::translation(description.requester) : nullptr;
+  return (new Device(description.requester, translation, description.ports, description.portCount))
       ->makeShared<Device>();
 }
 
@@ -72,16 +101,30 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
   PagesetRef created;
   addresses.clear();
 
-  if (contiguous) {
+  if (translation_) {
+    // The device sees one run of addresses whatever the pages are, so they can come from anywhere,
+    // and the limit applies to the addresses.
+    std::vector<physaddr_t> frames;
+    created = Pageset::createScatter(size, kNoAddressLimit, frames);
+    auto alignment = contiguous ? runAlignment(frames.size()) : kPageSize;
+    auto address = translation_->map(frames.data(), frames.size(), limit, alignment);
+    created->deviceAddress_ = address;
+
+    if (contiguous) {
+      addresses.push_back(address);
+    } else {
+      addresses.reserve(frames.size());
+      for (size_t i = 0; i < frames.size(); ++i) {
+        addresses.push_back(address + i * kPageSize);
+      }
+    }
+  } else if (contiguous) {
     created = Pageset::createContiguous(size, limit);
-    addresses.push_back(deviceAddress(created->address()));
+    addresses.push_back(created->address());
   } else {
     std::vector<physaddr_t> frames;
     created = Pageset::createScatter(size, limit, frames);
-    addresses.reserve(frames.size());
-    for (auto frame : frames) {
-      addresses.push_back(deviceAddress(frame));
-    }
+    addresses.assign(frames.begin(), frames.end());
   }
 
   // The list's reference, dropped by unmap() or the destructor.
@@ -104,8 +147,9 @@ bool Device::unmap(Pageset &pageset) {
     pageset.device_ = nullptr;
   }
 
-  // Outside the lock, since it may be the last reference and destroying a pageset frees its pages.
-  intrusive_ptr_release(&pageset);
+  // Outside the lock, since the unit's confirmation is waited for, and destroying the pageset frees
+  // its pages.
+  release(pageset);
   return true;
 }
 } // namespace desktop::kernel

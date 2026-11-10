@@ -348,6 +348,16 @@ uint64_t kernelPageCount(KernelUse use);
 uint64_t kernelPageCount();
 void countKernelPages(KernelUse use, int64_t pages);
 
+// A run of RAM the page database describes.
+struct PhysicalRange {
+  physaddr_t start;
+  uint64_t size;
+};
+
+// The page database's runs: the RAM the memory map gave, split at 4 GB, in the order the machine
+// described it. Fills up to `capacity` and returns how many there are. Fixed after boot.
+size_t physicalRanges(PhysicalRange *into, size_t capacity);
+
 // Whether the page database knows about an address, and therefore whether the direct map reaches
 // it. The direct map does not distinguish RAM from holes, so check this before converting a
 // physical address that did not come from the allocator into a pointer.

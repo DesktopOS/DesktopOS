@@ -4,8 +4,9 @@ Drivers run as services. The Device Manager matches device identifiers against
 manifests and passes each driver handles for its register windows, interrupts,
 DMA pool, optional bus transport, and a [device handle](#devices) through which it
 asks the kernel for everything else its device needs. Kernel object rights restrict
-those handles. No IOMMU translates, so these restrictions do not isolate device DMA
-from physical RAM: a driver can still program its device to reach any address.
+those handles. Where no IOMMU translates, which is everywhere but QEMU's virt board run
+with `--iommu`, these restrictions do not isolate device DMA from physical RAM: a driver
+can still program its device to reach any address.
 
 ```text
 devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider.bind
@@ -367,14 +368,17 @@ that device:
 See [device.h](../common-include/base/system/device.h) for the calls and
 [device.h](../user-include/base/device.h) for the wrapper drivers use.
 
-The handle is shaped for an IOMMU, though nothing translates yet on either
-architecture (the kernel only finds the units and reports them):
-drivers see only device addresses, and the requester the kernel holds is what would
-select the device's translation and interrupt-remapping entries. Without an IOMMU a
-device address is the physical address, so the handle bounds what a driver can ask
-the kernel for, not what the device can reach once programmed.
-[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) proposes driving AMD-Vi and
-SMMUv3 behind this handle.
+The handle is shaped for an IOMMU: drivers see only device addresses, and the
+requester the kernel holds selects the device's translation. Where the kernel drives
+one in front of the requester, which so far means the SMMUv3 of QEMU's virt board run
+with `--iommu`, `deviceAllocate` enters the memory in the requester's translation at
+addresses of its own, `deviceUnmap` removes it and waits for the unit before the pages
+can be freed, and the device reaches that memory and nothing else; `objectInfo` on the
+handle says whether it is translated. Elsewhere a device address is the physical
+address, so the handle bounds what a driver can ask the kernel for, not what the
+device can reach once programmed.
+[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) describes the translations,
+and proposes AMD-Vi on the PC behind the same handle.
 
 A bus driver chooses its children's requesters when it publishes them, and the
 Device Manager accepts one only from a bus whose configuration window decodes it: on

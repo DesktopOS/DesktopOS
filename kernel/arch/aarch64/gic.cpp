@@ -130,6 +130,10 @@ void installMessageInterruptController(const MessageInterruptController &control
   MessageController = &controller;
 }
 
+physaddr_t messageInterruptDoorbell() {
+  return MessageController ? MessageController->doorbell() : 0;
+}
+
 bool allocateMessageInterrupt(uint32_t requester, unsigned &line) {
   return MessageController && MessageController->allocate(requester, line);
 }

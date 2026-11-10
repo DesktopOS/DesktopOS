@@ -869,9 +869,10 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   return true;
 }
 
-// Publish compatible nodes with ordered dt: identifiers. Register addresses are exposed
-// only below the root or through buses with identity ranges. Children of translating buses
-// are left to their bus drivers so bus-relative addresses cannot become physical mappings.
+// Publish compatible nodes with ordered dt: identifiers, except the SMMUs the kernel drives.
+// Register addresses are exposed only below the root or through buses with identity ranges.
+// Children of translating buses are left to their bus drivers so bus-relative addresses cannot
+// become physical mappings.
 size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
   // Deeper than any tree these boards describe. Deeper nodes are visibly left out; an unbounded
   // walk over a corrupt tree could overflow the kernel stack.
@@ -985,6 +986,13 @@ size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
 
         auto &device = pending[depth];
         if (disabled[depth] || !device.describesDevice()) {
+          return;
+        }
+
+        // The kernel drives the SMMU itself; whoever could map its registers could turn
+        // translation off (see kernel/iommu-proposal.md).
+        if (std::find(device.identifiers.begin(), device.identifiers.end(), "dt:arm,smmu-v3") !=
+            device.identifiers.end()) {
           return;
         }
 

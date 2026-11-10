@@ -407,8 +407,10 @@ direct map can reach; `splitRanges` then splits them at `kRegionBoundaries`.
 
 There is one boundary, at 4 GB. Devices that address 32 bits need memory below it,
 and splitting there makes such a request a choice of region rather than a search
-inside one. `deviceAllocate` takes an `addressLimit` served this way, and the Device
-Manager limits every device DMA pool with it. Otherwise `takeBlock` allocates from the highest region first, keeping low memory
+inside one. `deviceAllocate` takes an `addressLimit` served this way for an untranslated
+device, and the Device Manager limits every device DMA pool with it; for a device an IOMMU
+translates the limit bounds its device addresses instead, and the pages come from anywhere
+(see [iommu-proposal.md](../iommu-proposal.md#device-addresses)). Otherwise `takeBlock` allocates from the highest region first, keeping low memory
 for requests that need it.
 
 The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GB. A

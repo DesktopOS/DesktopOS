@@ -1313,9 +1313,9 @@ def main() -> int:
     parser.add_argument(
         "--iommu",
         action="store_true",
-        help="give the machine an IOMMU: an SMMUv3 in front of the virt board's PCIe, or an AMD-Vi unit with"
-        " interrupt remapping on the PC. The kernel finds the unit and reports it, and translates nothing yet;"
-        " see kernel/iommu-proposal.md",
+        help="give the machine an IOMMU: on the virt board an SMMUv3 in front of PCIe, which the kernel drives,"
+        " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit with interrupt"
+        " remapping, which the kernel finds and reports but does not drive yet. See kernel/iommu-proposal.md",
     )
     parser.add_argument(
         "--usb",
@@ -1487,8 +1487,6 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
-    if arguments.iommu:
-        command = add_iommu(command, arguments.architecture)
     if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
         raise SystemExit("--audio-device hda requires x86_64 and --audio.")
     if arguments.audio:
@@ -1571,6 +1569,16 @@ def main() -> int:
         command += usb_arguments(directory, monitor_port)
         announce(monitor_port)
 
+    # Last, so the devices added above for this run are moved behind the IOMMU with the rest. On the virt board, where
+    # the kernel drives the IOMMU, a test run also gets QEMU's iommu-testdev, which drivers/iommutest makes write where
+    # translation should let it and where it should not.
+    if arguments.iommu:
+        command = add_iommu(command, arguments.architecture)
+        if arguments.mode == "test" and arguments.architecture == "aarch64":
+            memory = command.index("-m")
+            command = [*command[:memory], "-device", "iommu-testdev", *command[memory:]]
+            line = (line + " iommutest=required").strip()
+
     # A PC that restarts itself boots again in the same machine, whose memory survives as a warm reset leaves it, and
     # that boot checks the first one's last line came across in the kept log. The virt board keeps no log across a
     # reset, and its command line cannot change between boots. See kernel/boot.md#the-kept-log.
@@ -1643,12 +1651,34 @@ def main() -> int:
 
 
 def add_iommu(command: list[str], architecture: str) -> list[str]:
-    """The machine with its IOMMU. The virt board builds an SMMUv3 into itself when asked; the PC's AMD-Vi unit is a
-    device, placed right after the machine so that it exists before any PCI device QEMU creates and covers them all."""
+    """The machine with its IOMMU. The PC's AMD-Vi unit is a device, placed right after the machine so that it exists
+    before any PCI device QEMU creates and covers them all.
+
+    The virt board builds an SMMUv3 into itself when asked, in front of its PCIe root complex only, so its virtio
+    devices move from virtio-mmio to virtio-pci, where the SMMU translates them, and are told to require that
+    translation (iommu_platform). The entropy device stays on virtio-mmio, untranslated, keeping that transport and
+    a device no IOMMU translates covered."""
     machine = command.index("-M") + 1
-    if architecture == "aarch64":
-        return [*command[:machine], command[machine] + ",iommu=smmuv3", *command[machine + 1 :]]
-    return [*command[: machine + 1], "-device", "amd-iommu,intremap=on", *command[machine + 1 :]]
+    if architecture != "aarch64":
+        return [*command[: machine + 1], "-device", "amd-iommu,intremap=on", *command[machine + 1 :]]
+
+    moved = [*command[:machine], command[machine] + ",iommu=smmuv3", *command[machine + 1 :]]
+    for index in range(1, len(moved)):
+        device, separator, properties = moved[index].partition(",")
+        if (
+            moved[index - 1] == "-device"
+            and device.startswith("virtio-")
+            and device.endswith("-device")
+            and device != "virtio-rng-device"
+        ):
+            moved[index] = (
+                device.removesuffix("-device")
+                + "-pci"
+                + separator
+                + properties
+                + ",iommu_platform=on,disable-legacy=on"
+            )
+    return moved
 
 
 # The second virtio network device the simulated radio's access points bridge to, on a QEMU user network of its own
