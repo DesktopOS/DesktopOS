@@ -496,6 +496,9 @@ public:
     executor_.spawn(pump(*device));
 
     context.handles.provider = std::move(provider);
+    // configure() began with a reset, so nothing a driver before this one left the device doing
+    // still runs.
+    context.results().setReset(true);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

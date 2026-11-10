@@ -37,6 +37,11 @@
 // The device then reads the pattern back from a physical address, which a driver does not know, so
 // it is given zero and its own comparison ignored: whether a write landed is read from the memory,
 // and whether it was refused from the device's result.
+//
+// The suite also ends the driver with the device holding work (abandon, then end), to check the
+// Device Manager keeps the ended driver's memory the device's until a later driver says it reset
+// the device. Every transfer here ends with the device disarmed, which reads idle again, so a
+// device a driver of this kind left reads idle, or busy if it was left a write pending.
 namespace desktop::iommutest {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -53,7 +58,9 @@ constexpr size_t kPhysicalHigh = 0x20;
 constexpr size_t kRegistersSize = 0x1000;
 
 constexpr uint32_t kArm = 1;
+constexpr uint32_t kDisarm = 0;
 constexpr uint32_t kIdle = 0xffffffffu;
+constexpr uint32_t kBusy = 0xfffffffeu;
 constexpr uint32_t kRefused = 0xdead0002u;
 constexpr uint32_t kPattern = 0x12345678u;
 
@@ -70,6 +77,70 @@ public:
   void attach(base::Device access, volatile uint8_t *registers) {
     access_ = std::move(access);
     registers_ = registers;
+  }
+
+  // Whether an ended driver left the device armed with a write pending, as abandon does.
+  static bool pending(volatile uint8_t *registers) {
+    return *reinterpret_cast<volatile uint32_t *>(registers + kResult) == kBusy;
+  }
+
+  // Whether the registers read as an iommu-testdev's that this driver, or none, left: idle, or
+  // busy with a write pending. QEMU's pci-testdev has the same identifiers and reads neither.
+  static bool recognized(volatile uint8_t *registers) {
+    auto result = *reinterpret_cast<volatile uint32_t *>(registers + kResult);
+    return (result == kIdle) || (result == kBusy);
+  }
+
+  // Cancels whatever an earlier driver left the device doing: it disarms, which drops a pending
+  // write, and forgets the address.
+  static void reset(volatile uint8_t *registers) {
+    auto write = [registers](size_t offset, uint32_t value) {
+      *reinterpret_cast<volatile uint32_t *>(registers + offset) = value;
+    };
+    write(kDoorbell, kDisarm);
+    write(kAddressLow, 0);
+    write(kAddressHigh, 0);
+    write(kLength, 0);
+  }
+
+  base::rpc::Handled abandon(AbandonContext context) override {
+    if (!registers_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Once the process ends, only the device's record of this keeps the page.
+    uint64_t address = 0;
+    abandoned_ = access_.allocate(kPageSize, 0, &address);
+    program(address);
+    if (context.params().getPending()) {
+      write(kDoorbell, kArm);
+    }
+
+    base::logInfo("Gave the device device address %llx%s, for the driver after this one.",
+                  static_cast<unsigned long long>(address),
+                  context.params().getPending() ? " and a write to it pending" : "");
+    context.results().setAddress(address);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled end(EndContext) override {
+    base::processExit(0);
+    co_return;
+  }
+
+  base::rpc::Handled write(WriteContext context) override {
+    if (!registers_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto before = faults();
+    context.results().setRefused(transfer(context.params().getAddress()) == kRefused);
+    context.results().setFaulted(faultCounted(before));
+    context.reply();
+    co_return;
   }
 
   base::rpc::Handled check(CheckContext context) override {
@@ -103,19 +174,26 @@ private:
     return *reinterpret_cast<volatile uint32_t *>(registers_ + offset);
   }
 
-  // Has the device write the pattern at `address`, and returns its result: kRefused if the write
-  // did not complete.
-  uint32_t transfer(uint64_t address) {
+  // Gives the device a write of the pattern at `address`, not yet armed.
+  void program(uint64_t address) {
     write(kAddressLow, static_cast<uint32_t>(address));
     write(kAddressHigh, static_cast<uint32_t>(address >> 32));
     write(kPhysicalLow, 0);
     write(kPhysicalHigh, 0);
     write(kLength, sizeof(kPattern));
+  }
+
+  // Has the device write the pattern at `address`, and returns its result: kRefused if the write
+  // did not complete. Leaves the device idle.
+  uint32_t transfer(uint64_t address) {
+    program(address);
     write(kDoorbell, kArm);
 
     // Reading the trigger register runs the transfer before the read returns.
     (void)read(kTrigger);
-    return read(kResult);
+    auto result = read(kResult);
+    write(kDoorbell, kDisarm);
+    return result;
   }
 
   uint64_t faults() { return access_.info().device.faults; }
@@ -198,6 +276,7 @@ private:
 
   base::Device access_;
   volatile uint8_t *registers_ = nullptr;
+  base::Pageset abandoned_;
 };
 
 class Driver final : public rpc::DriverProvider::Service {
@@ -267,11 +346,18 @@ public:
       co_return;
     }
 
-    // QEMU's pci-testdev has the same identifiers; this device idles with every result bit set.
-    if (*reinterpret_cast<volatile uint32_t *>(registers + kResult) != kIdle) {
+    if (!Tester::recognized(registers)) {
       base::logInfo("Declining %s: it is not an iommu-testdev.", name.c_str());
       context.fail(SystemCallError::kNotFound);
       co_return;
+    }
+
+    // A device an ended driver left with a write pending is taken as it is, as a driver that cannot
+    // reset its device would, so the suite can check the ended driver's memory is still the
+    // device's. Any other is reset.
+    auto reset = !Tester::pending(registers);
+    if (reset) {
+      Tester::reset(registers);
     }
 
     tester_.attach(std::move(access), registers);
@@ -283,7 +369,9 @@ public:
                                                               deviceProvider_);
     provider_->start();
     context.handles.provider = std::move(pair.second);
-    base::logInfo("Took %s: an iommu-testdev.", name.c_str());
+    context.results().setReset(reset);
+    base::logInfo("Took %s: an iommu-testdev%s.", name.c_str(),
+                  reset ? "" : ", with the write an ended driver left pending");
     context.reply();
     co_return;
   }

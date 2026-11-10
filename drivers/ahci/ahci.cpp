@@ -305,6 +305,8 @@ public:
         executor_, std::move(pair.first), busCallers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
+    // start() reset the controller before giving it anything.
+    context.results().setReset(true);
 
     base::logInfo("Took %s: AHCI %x.%02x, %u port(s), up to %s Gb/s%s.", name_.c_str(),
                   version_ >> 16, (version_ >> 8) & 0xff, static_cast<unsigned>(ports_.size()),

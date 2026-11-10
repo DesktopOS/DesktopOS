@@ -82,8 +82,9 @@ public:
 
   virtual uint16_t queueSizeMax(uint16_t queue) = 0;
 
-  // Points a queue at its three rings and starts it. Addresses are physical, since the device uses
-  // them directly and neither architecture has an IOMMU.
+  // Points a queue at its three rings and starts it. Addresses are device addresses, from
+  // deviceAllocate or the bind's pool, which are physical ones unless an IOMMU translates the
+  // device.
   virtual void startQueue(uint16_t queue, uint16_t size, uint64_t descriptors, uint64_t driverRing,
                           uint64_t deviceRing) = 0;
 

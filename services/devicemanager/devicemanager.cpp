@@ -182,8 +182,10 @@ struct Pending {
 
   // The kernel's records of the device as drivers that ended drove it, each holding the memory
   // allocated for the device: a driver that ends leaves its device doing whatever it was, which can
-  // include writing that memory. Released once another driver has taken the device, which resets
-  // it, or once it is removed. Shared, since the binding pass works on a copy of this entry.
+  // include writing that memory. Released once the device is known to have been reset, by a driver
+  // whose bind says it reset it or by a bus whose wakeChild says waking did, or once the device is
+  // removed. Shared, since the binding pass works on a copy of this entry. See
+  // drivers/README.md#when-a-driver-ends.
   std::vector<std::shared_ptr<desktop::base::Device>> retired;
 
   bool wasOffered(size_t driver) const {
@@ -244,8 +246,15 @@ class Manager;
 // Declared here and defined after Manager, since it is held by one and calls the other.
 class DeviceChannel : public desktop::rpc::DeviceManager::Service {
 public:
+  // Keeps the entry's facts, not the handles it shares with the queue: those must go when the
+  // queue's entry lets them go, however long the driver keeps this channel open. Retired records
+  // held here would keep an ended driver's memory mapped after the device was reset.
   DeviceChannel(Manager &manager, Pending device, bool bus, uint64_t publisher)
-      : manager_(manager), device_(std::move(device)), bus_(bus), publisher_(publisher) {}
+      : manager_(manager), device_(std::move(device)), bus_(bus), publisher_(publisher) {
+    device_.retired.clear();
+    device_.line.reset();
+    device_.childTransport.reset();
+  }
 
   desktop::base::rpc::Handled publish(PublishContext context) override;
   desktop::base::rpc::Handled enumerated(EnumeratedContext context) override;
@@ -606,10 +615,13 @@ public:
             }
 
             // Its bus powered it down for having no driver; a driver installed since gets it as
-            // the bus found it.
+            // the bus found it. Waking it may reset it, which stops what an ended driver left it
+            // doing.
             if (queue_[at].idled) {
               queue_[at].idled = false;
-              co_await askBus(device, false);
+              if (co_await wakeOnBus(device)) {
+                releaseRetired(at, device, "its bus reset it waking it");
+              }
             }
 
             device.tried.push_back(which);
@@ -857,9 +869,16 @@ public:
             queue_[at].taken = true;
             queue_[at].line.reset();
 
-            // A driver that takes the device starts it afresh, so what an ended driver left it
-            // doing has stopped.
-            queue_[at].retired.clear();
+            // Only a reset stops what an ended driver left the device doing. Until a driver says
+            // it reset the device, the memory the ended one had stays where the device may write.
+            if (response.results().getReset()) {
+              releaseRetired(at, device, (driver.service + " reset it").c_str());
+            } else if (!queue_[at].retired.empty()) {
+              desktop::base::logDebug("%s did not reset %s, so the memory %zu ended driver(s) "
+                                      "left it is still kept.",
+                                      driver.service.c_str(), device.name.c_str(),
+                                      queue_[at].retired.size());
+            }
             taken = true;
             ++count;
 
@@ -1150,7 +1169,7 @@ public:
                                   [&](const auto &candidate) { return candidate.id == id; });
       if ((pending != queue_.end()) && !pending->removed) {
         auto device = *pending;
-        auto idled = co_await askBus(device, true);
+        auto idled = co_await idleOnBus(device);
         for (auto &candidate : queue_) {
           if (candidate.id == id) {
             candidate.idled = idled;
@@ -1526,43 +1545,72 @@ private:
     co_return firmware_.get();
   }
 
-  // Asks a published device's bus to power it down (`idle`) or back up. Returns whether the bus
-  // did; a bus that does not, or a device the kernel's table described, answers false.
-  desktop::base::Async<bool> askBus(const Pending &device, bool idle) {
+  // The bound bus that published `device`, or null for a device the kernel's table described or
+  // whose bus has no driver.
+  Bound *busOf(const Pending &device) {
     auto busId = publishedBy_.find(device.publisher);
     if (!device.publisher || (busId == publishedBy_.end())) {
-      co_return false;
+      return nullptr;
     }
 
     auto bus = std::find_if(bound_.begin(), bound_.end(), [&](const auto &bound) {
       return bound->active && bound->connect && (bound->deviceId == busId->second);
     });
-    if (bus == bound_.end()) {
+    return (bus == bound_.end()) ? nullptr : bus->get();
+  }
+
+  // Logs a bus's refusal other than kNotFound, which says only that it does not do what was asked.
+  static void reportBus(desktop::SystemCallError status, const char *asked, const Pending &device) {
+    if ((status != desktop::SystemCallError::kSuccess) &&
+        (status != desktop::SystemCallError::kNotFound)) {
+      desktop::base::logWarning("%s %s failed with %ld.", asked, device.name.c_str(),
+                                static_cast<long>(status));
+    }
+  }
+
+  // Asks a published device's bus to power it down. Returns whether the bus did; a bus that does
+  // not, or a device the kernel's table described, answers false.
+  desktop::base::Async<bool> idleOnBus(const Pending &device) {
+    auto *bus = busOf(device);
+    if (!bus) {
       co_return false;
     }
 
-    desktop::base::logDebug("Asking %s to %s %s.", (*bus)->name.c_str(), idle ? "idle" : "wake",
-                            device.name.c_str());
-    auto &provider = *(*bus)->connect;
-    auto status = desktop::SystemCallError::kSuccess;
-    if (idle) {
-      auto request = provider.idleChildRequest();
-      request.setDeviceId(device.id);
-      auto response = co_await request.send();
-      status = response.status();
-    } else {
-      auto request = provider.wakeChildRequest();
-      request.setDeviceId(device.id);
-      auto response = co_await request.send();
-      status = response.status();
+    desktop::base::logDebug("Asking %s to idle %s.", bus->name.c_str(), device.name.c_str());
+    auto request = bus->connect->idleChildRequest();
+    request.setDeviceId(device.id);
+    auto response = co_await request.send();
+    reportBus(response.status(), "Idling", device);
+    co_return response.ok();
+  }
+
+  // Asks the bus of a device idleOnBus powered down to bring it back. Returns whether waking reset
+  // it.
+  desktop::base::Async<bool> wakeOnBus(const Pending &device) {
+    auto *bus = busOf(device);
+    if (!bus) {
+      co_return false;
     }
 
-    if ((status != desktop::SystemCallError::kSuccess) &&
-        (status != desktop::SystemCallError::kNotFound)) {
-      desktop::base::logWarning("%s %s failed with %ld.", idle ? "Idling" : "Waking",
-                                device.name.c_str(), static_cast<long>(status));
+    desktop::base::logDebug("Asking %s to wake %s.", bus->name.c_str(), device.name.c_str());
+    auto request = bus->connect->wakeChildRequest();
+    request.setDeviceId(device.id);
+    auto response = co_await request.send();
+    reportBus(response.status(), "Waking", device);
+    co_return response.ok() && response.results().getReset();
+  }
+
+  // Lets go of the memory ended drivers left the device at `at`, which has been reset and so no
+  // longer uses it. `copy` is a binding pass's copy of the entry, which holds the same records.
+  // `how` says what reset it, for the log.
+  void releaseRetired(size_t at, Pending &copy, const char *how) {
+    auto held = queue_[at].retired.size();
+    queue_[at].retired.clear();
+    copy.retired.clear();
+    if (held) {
+      desktop::base::logDebug("%s: %s, so the memory %zu ended driver(s) left it is released.",
+                              queue_[at].name.c_str(), how, held);
     }
-    co_return status == desktop::SystemCallError::kSuccess;
   }
 
   // Asks the bus of every device still without a driver to power it down, and returns how many it
@@ -1581,7 +1629,7 @@ private:
 
       queue_[at].idleAsked = true;
       auto device = queue_[at];
-      if (co_await askBus(device, true)) {
+      if (co_await idleOnBus(device)) {
         queue_[at].idled = true;
         idled += (count++ ? ", " : " ") + device.name;
       }

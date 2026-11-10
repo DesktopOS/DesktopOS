@@ -190,6 +190,7 @@ int testCrashReporter();
 int guardedUseAfterFreeChild();
 int testGuardedHeap();
 int testIommu();
+int testIommuHolding();
 int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
@@ -28158,6 +28159,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("IOMMU", desktop::testIommu)) {
+    return result;
+  }
+  if (auto result = runTest("IOMMU held memory", desktop::testIommuHolding)) {
     return result;
   }
 

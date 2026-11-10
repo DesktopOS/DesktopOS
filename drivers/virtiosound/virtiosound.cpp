@@ -992,6 +992,9 @@ public:
                            devicePointer->transport->vendorId(), description.getInterruptNumber());
 
     context.handles.provider = std::move(pair.second);
+    // configure() began with a reset, so nothing a driver before this one left the device doing
+    // still runs.
+    context.results().setReset(true);
 
     context.reply();
     co_return;

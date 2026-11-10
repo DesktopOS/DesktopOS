@@ -419,8 +419,8 @@ device has stopped using it.
 
 That lifetime is the device handle's, not the device's, so the Device Manager keeps a
 duplicate of every handle it gives a driver. A driver that ends while its device is
-still mastering leaves the memory in place until another driver has taken the device;
-see [When a driver ends](#when-a-driver-ends).
+still mastering leaves the memory in place until the device is known to have been
+reset; see [When a driver ends](#when-a-driver-ends).
 
 Ordinary caller pagesets are never given to devices. Block transfers copy through
 driver-owned DMA memory and can return partial transfers according to buffer
@@ -608,7 +608,7 @@ loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
 ## When a driver ends
 
 A driver is a service the Device Manager opens, so when its program ends the Loader
-counts a failure as for any service
+treats that as it does any service's end
 ([When a service ends](../library/loader.md#when-a-service-ends)). The Device Manager
 notices the connection it opened to the driver close (`watchDriver` in
 [devicemanager.cpp](../services/devicemanager/devicemanager.cpp)) and, for each device
@@ -626,9 +626,32 @@ the driver took:
   again, unless the Loader has given up on it.
 
 The device comes back under a new name, since class names are not reused, and watchers
-see that as one device leaving and another arriving. Once a driver has taken it again,
-which starts it afresh, the kept handle is released; a device no driver takes again
-keeps its memory until the machine restarts.
+see that as one device leaving and another arriving.
+
+The kept handles go once the device is known to have been reset, which stops whatever
+the ended drivers left it doing:
+
+- **The next driver says so.** `DriverProvider.bind` replies `reset: true` when bind
+  reset the device before using it, as the virtio drivers, NVMe, Xhci, AHCI, HDA,
+  RTL8168 and iwm do, and the simulated radio, which has nothing to reset.
+- **Its bus says so.** A device its bus powered down is woken before it is offered
+  again, and `wakeChild` replies `reset: true` when waking reset it, as PciBus's does
+  for a function leaving D3hot without No_Soft_Reset.
+
+Until then the ended drivers' memory stays with the device beside the next driver's. A
+driver that takes its device as it finds it, as AmdGpu and AmdMp2 do, leaves `reset`
+false, so that memory, like that of a device no driver takes again, is kept until the
+machine restarts. The drivers whose devices do no DMA of their own leave it false too,
+and their kept handles hold no memory. A device its bus withdraws, or whose bus's
+driver ends, lets go of what was kept for it at once.
+
+For a device an IOMMU translates, the kept memory stays in the device's translation at
+addresses the next driver is never given, so a device still working through what an
+ended driver gave it writes where it did before, and nowhere the next driver uses.
+Elsewhere the pages are only kept from being reused. The suite's `IOMMU held memory`,
+run with `--iommu` on the virt board, ends the [test device](iommutest/iommutest.cpp)'s
+driver twice and checks the device can still write the ended driver's memory after a
+bind that did not reset it, and cannot after one that did.
 
 Some devices cannot go away without the machine going too:
 

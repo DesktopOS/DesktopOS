@@ -416,6 +416,8 @@ public:
         executor_, std::move(pair.first), busCallers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
+    // start() reset the controller before giving it anything.
+    context.results().setReset(true);
 
     base::logInfo("Took %s: xHCI %x, %u ports (%s), %u slots, %s addressing%s.", name_.c_str(),
                   version_, ports_, portProtocols().c_str(), slots_, wide_ ? "64-bit" : "32-bit",

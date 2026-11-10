@@ -309,8 +309,10 @@ public:
     co_return desktop::SystemCallError::kSuccess;
   }
 
-  // Returns a function idle powered down to D0, and its header if returning reset it.
-  desktop::base::Async<desktop::SystemCallError> wake(uint64_t deviceId) {
+  // Returns a function idle powered down to D0, and its header if returning reset it, which
+  // `reset` reports.
+  desktop::base::Async<desktop::SystemCallError> wake(uint64_t deviceId, bool &reset) {
+    reset = false;
     auto found = children_.find(deviceId);
     if ((found == children_.end()) || !found->second.idle) {
       co_return desktop::SystemCallError::kNotFound;
@@ -328,6 +330,7 @@ public:
     // Without No_Soft_Reset, D3hot to D0 resets the function. The command register goes last, so
     // the function decodes nothing until its base addresses are back.
     if (!(control & kNoSoftReset)) {
+      reset = true;
       for (size_t index = kHeaderSize / 4; index-- > 2;) {
         if (Configuration::read32(space, index * 4) != child.header[index]) {
           Configuration::write32(space, index * 4, child.header[index]);
@@ -1218,11 +1221,13 @@ desktop::base::rpc::Handled Callers::idleChild(IdleChildContext context) {
 }
 
 desktop::base::rpc::Handled Callers::wakeChild(WakeChildContext context) {
-  auto result = co_await bus_.wake(context.params().getDeviceId());
+  auto reset = false;
+  auto result = co_await bus_.wake(context.params().getDeviceId(), reset);
   if (result != desktop::SystemCallError::kSuccess) {
     context.fail(result);
     co_return;
   }
+  context.results().setReset(reset);
   context.reply();
   co_return;
 }

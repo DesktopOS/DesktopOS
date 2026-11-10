@@ -1097,6 +1097,8 @@ public:
     base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
                   bound->name.c_str(), bound->codecId, bound->streamIndex);
     context.handles.provider = std::move(pair.second);
+    // initialize() put the controller through a reset before giving it anything.
+    context.results().setReset(true);
     context.reply();
     co_return;
   }

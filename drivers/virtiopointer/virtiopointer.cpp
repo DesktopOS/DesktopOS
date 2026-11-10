@@ -710,6 +710,9 @@ public:
                   device->absolute ? "absolute" : "relative", device->transport->vendorId(),
                   device->axisWidth, device->axisHeight, description.getInterruptNumber());
     context.handles.provider = std::move(pair.second);
+    // configure() began with a reset, so nothing a driver before this one left the device doing
+    // still runs.
+    context.results().setReset(true);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

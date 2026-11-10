@@ -184,6 +184,11 @@ interface DriverProvider {
   # present is logged and given no name. The names come and go with the device, and the provider
   # alone receives its lifecycle calls.
   #
+  # `reset` says the driver reset the device before using it, so nothing a driver bound before it
+  # started still runs: the manager then lets go of the memory it kept for drivers of the device
+  # that ended (drivers/README.md#when-a-driver-ends). False, the default, keeps that memory, which
+  # is right for a driver that takes a device as it finds it.
+  #
   # Called once for every device the driver's manifest matches, on the one channel to its one
   # process, so a driver keeps its state per bind. Declining a device because another is bound
   # leaves the second with no driver.
@@ -194,7 +199,7 @@ interface DriverProvider {
            manager    :UInt32 $Rpc.handle(channel),
            transport  :UInt32 $Rpc.handle(channel),
            access     :UInt32 $Rpc.handle(device))
-       -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text));
+       -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text), reset :Bool);
 }
 
 # Called by the Device Manager when someone opens one of the driver's devices.
@@ -227,8 +232,10 @@ interface DeviceProvider {
   idleChild @3 (deviceId :UInt64) -> ();
 
   # For a bus: bring a child idleChild powered down back to how it was, before the manager offers
-  # it to a driver that was installed later.
-  wakeChild @4 (deviceId :UInt64) -> ();
+  # it to a driver that was installed later, or to its ended driver started again. `reset` says
+  # waking reset the child, as leaving D3hot does a PCI function without No_Soft_Reset, which lets
+  # the manager release memory as bind's `reset` does.
+  wakeChild @4 (deviceId :UInt64) -> (reset :Bool);
 
   # The machine is about to suspend to RAM, which removes the device's power and loses its state.
   # Finish or hold the work in progress, stop the device's DMA and interrupts, keep what resume will

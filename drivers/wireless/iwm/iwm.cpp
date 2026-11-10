@@ -331,6 +331,9 @@ public:
                   name.c_str(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                   kept->pci.usesMsix() ? "MSI-X" : "MSI");
     context.handles.provider = std::move(provider);
+    // The address is read only once iwm_preinit has reset the card (iwm_start_hw) and run its init
+    // firmware, so a card that got this far was reset.
+    context.results().setReset(true);
     context.reply();
   }
 

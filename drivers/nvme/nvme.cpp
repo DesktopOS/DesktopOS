@@ -1063,6 +1063,8 @@ public:
                   autonomousPowerStates_ ? powerStates_.summary.c_str() : "");
 
     context.handles.provider = std::move(pair.second);
+    // start() disabled the controller, which resets it, before giving it anything.
+    context.results().setReset(true);
     context.reply();
     co_return;
   }

@@ -1039,6 +1039,8 @@ public:
     executor_.spawn(pump(*device));
 
     context.handles.provider = std::move(provider);
+    // initialize() reset the chip before giving it anything.
+    context.results().setReset(true);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

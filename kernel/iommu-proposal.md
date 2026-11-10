@@ -95,24 +95,17 @@ since handed out.
 
 ## When a driver ends
 
-The Device Manager already keeps a dead driver's Device
-([When a driver ends](../drivers/README.md#when-a-driver-ends)), and with a translation that is what
-holds the driver's memory: its allocations stay mapped beside the next binding's, at device
+The Device Manager keeps a dead driver's Device until the device is known to have been reset
+([When a driver ends](../drivers/README.md#when-a-driver-ends)), and with a translation that is
+what holds the driver's memory: its allocations stay mapped beside the next binding's, at device
 addresses the next binding is never given, so a device still working through rings from before
-writes into memory no one else has.
+writes into memory no one else has. A reset is known when the next driver's `DriverProvider.bind`
+replies `reset: true`, or when the device's bus woke it from a power state with a reset and
+`wakeChild` replied so. A function-level reset, which PciBus does not issue, would count too. A
+device no driver resets, among them the GPU, since AmdGpu does not reset it on bind, keeps the
+memory until the machine restarts.
 
-What changes is when the manager lets go. It releases the kept Device once the device is known to
-have been reset, rather than once a driver has taken it again:
-
-- **The next driver says so.** `DriverProvider.bind` replies `reset :Bool`, true when bind reset the
-  device before using it, as the virtio drivers, NVMe, Xhci and RTL8168 do. The default, false,
-  keeps the memory held. AmdGpu answers false until it resets the GPU on bind.
-- **The bus says so.** PciBus waking a function from D3hot without No_Soft_Reset resets it, and
-  `wakeChild` would report that. A function-level reset, which PciBus does not issue, would too.
-
-A device no driver takes again, and the GPU, keep the memory until the machine restarts, as now.
-
-The kernel needs nothing new for this, and blocking the device instead would be enough for memory:
+The kernel needs nothing for this, and blocking the device instead would be enough for memory:
 once the entries are gone and the unit has confirmed, the pages can be freed whatever the device
 does. Holding is for the device's sake. A device whose DMA starts failing mid-transfer may wedge or
 raise a fatal error until it is reset, and holding costs only memory that was already allocated, no
@@ -246,11 +239,12 @@ Built:
   devices do with `iommu_platform=on` and need before their DMA goes through the IOMMU
   ([transport.h](../user-include/virtio/transport.h)). Such a device is modern-only, so the
   virtio-block and virtio-entropy manifests match the modern PCI IDs too.
+- `DriverProvider.bind` and `DeviceProvider.wakeChild` reply `reset`
+  ([device.capnp](../services/devicemanager/device.capnp)).
 
 To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel keeps for itself
-(AMD-Vi's special devices), the Device Manager's line naming the bound devices that are not
-translated, as it names those it powered down, and `DriverProvider.bind`'s `reset` and
-`wakeChild`'s report.
+(AMD-Vi's special devices), and the Device Manager's line naming the bound devices that are not
+translated, as it names those it powered down.
 
 ## What a translation does not cover
 
@@ -351,9 +345,9 @@ kernel's own parser as well as `iasl`:
   allocated and one to a page just unmapped are refused and counted against the device. The device
   reads the pattern back from a physical address, which the driver does not know, so whether a write
   landed is read from the memory instead.
-- **Held memory.** `rebindFailedDriver`, or a sibling of it, ends a translated device's driver and
-  checks that the kept Device is released only after the next bind reports a reset, and that no
-  fault is logged.
+- **Held memory.** The suite's `IOMMU held memory` ends the test device's driver with the device
+  given a page of its memory, and checks the device's write there lands, with no fault, after a
+  bind that did not reset it, and is refused after a later one that did.
 - **The laptop.** The suite and ordinary use with the event log empty, across every device that
   does DMA: the GPU (graphics, compute, SDMA, VCN, display and the PSP's firmware loads), Wi-Fi,
   Ethernet, NVMe, HDA, xHCI and the MP2, and through suspend and resume.
@@ -379,8 +373,8 @@ kernel's own parser as well as `iasl`:
 2. **SMMUv3** under QEMU, built: blocked requesters, translations and device addresses, unmaps that
    wait, the doorbell mapping and fault logging, with libvirtio's feature, `--iommu` and the test
    device. There is no suspend to handle on the virt board.
-3. **The Device Manager:** holding until reset, the bind reply, `wakeChild`'s report, the line
-   naming untranslated devices, and PciBus's isolation groups.
+3. **The Device Manager:** holding until reset, with the bind reply and `wakeChild`'s report,
+   built; the line naming untranslated devices, and PciBus's isolation groups.
 4. **AMD-Vi translation**, under QEMU if its model allows, then on the laptop, with interrupts not
    yet remapped.
 5. **AMD-Vi interrupt remapping**, after which [security.md](../security.md) changes as above.
