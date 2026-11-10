@@ -489,6 +489,18 @@ public:
     co_return true;
   }
 
+  // Makes what the volume holds of one file durable, once its written pages are written back: what
+  // File.flush, and so fsync, asks. Its contents and attributes; its name only where the format
+  // keeps the name with the file.
+  //
+  // The default commits and then has the device flush its cache, since a format that writes as it
+  // goes has nothing in its commit to order the writes before. A format that knows which files a
+  // commit would change can answer for a file the last commit already made durable without either.
+  virtual base::Async<bool> sync(Reader &reader, Inode file) {
+    (void)file;
+    co_return (co_await commit(reader)) && (co_await reader.flush());
+  }
+
   // Tells the device which free blocks it need not keep, through Reader::discard, for a device that
   // discards. Called by the library after the writeback timer's commit, so a format sends what
   // accumulated in a pass rather than a command per freed block. False if a discard failed.

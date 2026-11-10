@@ -12585,7 +12585,7 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
   executor.stop();
 }
 
-static int commitFile(const std::string &path);
+static int commitVolumes();
 
 // Writes a new file in writes of 256 bytes, 4 KB, 64 KB and 1 MB, and logs how long each took to
 // write, to close (which writes the file back) and to commit: 32 MB, or 8,192 writes where that is
@@ -12632,7 +12632,7 @@ static int measureWrites() {
       auto written = nowMicroseconds();
       failures += close(descriptor) != 0;
       auto closed = nowMicroseconds();
-      failures += onVolume && (commitFile(path) != 0);
+      failures += onVolume && (commitVolumes() != 0);
       auto committed = nowMicroseconds();
       auto rate = [&](uint64_t from, uint64_t to) {
         return static_cast<unsigned long long>(to > from ? (done >> 10) * 1000000 / (to - from)
@@ -12666,6 +12666,94 @@ static uint64_t desktopFsMicroseconds() {
     }
   }
   return total;
+}
+
+// Times fsync on the user volume in the patterns programs use it, and logs the median and 90th
+// percentile of each and the processor time DesktopFs spent per round. See services/storage.md,
+// Flush cost.
+//
+// - Appending 100 bytes, as a database appends to its log.
+// - Rewriting 4 KB in place in a 64 KB file, as a database rewrites a page.
+// - Nothing written since the last fsync, which still has to answer for what other descriptions
+//   wrote.
+// - Replacing a file: writing 1 KB to a new file, fsync, and renaming it over the old, as
+//   programs save settings. Timed whole, since the rename is part of the pattern.
+//
+// Each case starts with the volume committed, so it pays for its own changes only.
+static int measureFsync() {
+  constexpr int kRounds = 200;
+  const std::string path = "/Home/measure-fsync";
+  const std::string temporary = "/Home/measure-fsync.new";
+  int failures = 0;
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+  if (descriptor < 0) {
+    desktop::base::logError("Measuring fsync: open said errno %d.", errno);
+    return 1;
+  }
+  std::vector<unsigned char> page(65536, 0x5a);
+  failures += write(descriptor, page.data(), page.size()) != static_cast<ssize_t>(page.size());
+  failures += fsync(descriptor) != 0;
+
+  auto report = [](const char *name, std::vector<uint64_t> &times, uint64_t processor) {
+    std::sort(times.begin(), times.end());
+    desktop::base::logInfo(
+        "Measuring fsync: %s: median %llu us, 90th percentile %llu us, DesktopFs %llu us of "
+        "processor time a round.",
+        name, static_cast<unsigned long long>(times[times.size() / 2]),
+        static_cast<unsigned long long>(times[times.size() * 9 / 10]),
+        static_cast<unsigned long long>(processor / times.size()));
+  };
+
+  enum class Case { kAppending, kRewriting, kNothing, kReplacing };
+  struct Named {
+    Case which;
+    const char *name;
+  };
+  for (auto [which, name] :
+       {Named{Case::kAppending, "appending 100 bytes"}, Named{Case::kRewriting, "rewriting 4 KB"},
+        Named{Case::kNothing, "nothing written"},
+        Named{Case::kReplacing, "replacing a 1 KB file"}}) {
+    failures += fsync(descriptor) != 0;
+    std::vector<uint64_t> times;
+    auto processor = desktopFsMicroseconds();
+    for (int round = 0; round < kRounds; ++round) {
+      uint64_t start = 0;
+      switch (which) {
+      case Case::kAppending:
+        failures += write(descriptor, page.data(), 100) != 100;
+        start = nowMicroseconds();
+        failures += fsync(descriptor) != 0;
+        break;
+      case Case::kRewriting:
+        failures += pwrite(descriptor, page.data(), 4096, (round % 16) * 4096) != 4096;
+        start = nowMicroseconds();
+        failures += fsync(descriptor) != 0;
+        break;
+      case Case::kNothing:
+        start = nowMicroseconds();
+        failures += fsync(descriptor) != 0;
+        break;
+      case Case::kReplacing: {
+        start = nowMicroseconds();
+        auto replacement = open(temporary.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        failures += (replacement < 0) || (write(replacement, page.data(), 1024) != 1024) ||
+                    (fsync(replacement) != 0);
+        if (replacement >= 0) {
+          close(replacement);
+        }
+        failures += rename(temporary.c_str(), path.c_str()) != 0;
+        break;
+      }
+      }
+      times.push_back(nowMicroseconds() - start);
+    }
+    report(name, times, desktopFsMicroseconds() - processor);
+  }
+
+  close(descriptor);
+  failures += unlink(path.c_str()) != 0;
+  return failures;
 }
 
 // Times opening, creating and syncing files on the user volume, then makes 20,000 empty files in
@@ -22294,7 +22382,6 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     auto root = onTestData("");
     auto before = freeBytes(root);
     auto large = onTestData("/AfterTheSnapshot.bin");
-    auto probe = onTestData("/AfterTheSnapshot.probe");
     auto contents = std::string(kLength, 'n');
 
     auto descriptor = open(large.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
@@ -22307,20 +22394,9 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     auto held = freeBytes(root);
     unlink(large.c_str());
 
-    // A commit makes the removal's blocks reusable, and an fsync on the volume starts one.
+    // A commit makes the removal's blocks reusable.
+    failures += commitVolumes() != 0;
     auto back = freeBytes(root);
-    auto committing = open(probe.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    for (int attempt = 0; (attempt < 10) && (back + kLength / 2 < before); ++attempt) {
-      if (committing >= 0) {
-        (void)write(committing, "x", 1);
-        (void)fsync(committing);
-      }
-      back = freeBytes(root);
-    }
-    if (committing >= 0) {
-      close(committing);
-    }
-    unlink(probe.c_str());
 
     debugf("  a file written with a root held took %lld bytes and gave back %lld.\n",
            static_cast<long long>(before - held), static_cast<long long>(back - held));
@@ -22381,7 +22457,6 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     constexpr size_t kLength = 1024 * 1024;
     auto root = onTestData("");
     auto path = onTestData("/HeldBySnapshots.bin");
-    auto probe = onTestData("/HeldBySnapshots.probe");
     auto contents = std::string(kLength, 'h');
 
     auto ok = co_await keep("older");
@@ -22394,15 +22469,9 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     }
     ok = ok && co_await keep("newer");
 
-    // The removal is committed through another file, since an fsync on the volume starts a commit.
     auto written = freeBytes(root);
     ok = ok && !unlink(path.c_str());
-    auto committing = open(probe.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    ok = ok && (committing >= 0) && (write(committing, "x", 1) == 1) && !fsync(committing);
-    if (committing >= 0) {
-      close(committing);
-    }
-    unlink(probe.c_str());
+    ok = ok && !commitVolumes();
     auto removed = freeBytes(root);
 
     ok = ok && co_await forget(newerFirst ? "newer" : "older");
@@ -23408,15 +23477,11 @@ static int resetSnapshots(const char *keep) {
   return failures;
 }
 
-// Commits a file, so that statvfs, which reports the committed state, includes it.
-static int commitFile(const std::string &path) {
-  auto descriptor = open(path.c_str(), O_RDONLY);
-  if (descriptor < 0) {
-    return errno;
-  }
-  auto error = fsync(descriptor) ? errno : 0;
-  close(descriptor);
-  return error;
+// Commits every volume, so that statvfs, which reports the committed state, includes what was
+// written and removed. Not fsync, which commits only for a file with changes of its own.
+static int commitVolumes() {
+  sync();
+  return 0;
 }
 
 static uint64_t freeBytes(const std::string &path) {
@@ -23425,6 +23490,45 @@ static uint64_t freeBytes(const std::string &path) {
     return 0;
   }
   return static_cast<uint64_t>(space.f_bavail) * space.f_frsize;
+}
+
+// fsync on each kind of descriptor a program syncs, and sync(). What each makes durable only a lost
+// device could show; this checks each asks and is answered: a written file, a read-only one, a
+// directory on a volume, and the namespace's own directories, which nothing stores.
+static int useSync() {
+  int failures = 0;
+  auto check = [&](bool ok, const char *what) {
+    if (!ok) {
+      debugf("  fsync on %s failed (errno %d).\n", what, errno);
+      ++failures;
+    }
+  };
+
+  auto path = onTestData("/Synced.txt");
+  auto written = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  check((written >= 0) && (write(written, "synced", 6) == 6) && !fsync(written), "a written file");
+  check((written >= 0) && !fsync(written), "a file with nothing written since");
+  if (written >= 0) {
+    close(written);
+  }
+
+  auto reading = open(path.c_str(), O_RDONLY);
+  check((reading >= 0) && !fsync(reading), "a read-only file");
+  if (reading >= 0) {
+    close(reading);
+  }
+
+  for (const auto &directory : {onTestData(""), std::string("/"), std::string("/Volumes")}) {
+    auto held = open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+    check((held >= 0) && !fsync(held), directory.c_str());
+    if (held >= 0) {
+      close(held);
+    }
+  }
+
+  failures += unlink(path.c_str()) != 0;
+  sync();
+  return failures;
 }
 
 // The inode a file created at `path` gets, which on desktopfs is the lowest free object number.
@@ -23539,7 +23643,7 @@ static int writeTarget(const std::string &target, size_t length, const char *lab
     debugf("  %s: writing the file said errno %d.\n", label, error);
     ++failures;
   }
-  failures += commitFile(target) != 0;
+  failures += commitVolumes() != 0;
   return failures;
 }
 
@@ -23564,7 +23668,7 @@ static int overwriteOnAFullVolume(const std::string &directory, const std::strin
       debugf("  %s: the file does not read back.\n", label);
       ++failures;
     }
-    failures += commitFile(target) != 0;
+    failures += commitVolumes() != 0;
   }
 
   // Then the rest of the volume.
@@ -23708,7 +23812,7 @@ static int overwritesOnAFullVolume() {
     debugf("  filling the volume said errno %d.\n", error);
     ++failures;
   }
-  failures += commitFile(filler) != 0;
+  failures += commitVolumes() != 0;
 
   // Once the filler is committed, the room kept for its next tree is free again, which on a large
   // volume can be more than half the target. A second file takes up what is left over that, with a
@@ -23719,7 +23823,7 @@ static int overwritesOnAFullVolume() {
       debugf("  topping up the volume said errno %d.\n", error);
       ++failures;
     }
-    failures += commitFile(topping) != 0;
+    failures += commitVolumes() != 0;
   }
 
   failures += overwriteOnAFullVolume(directory, target, kLength, "with no snapshot");
@@ -23728,7 +23832,7 @@ static int overwritesOnAFullVolume() {
   // be able to reuse what they free. So the target is deleted and committed before the snapshot is
   // taken, and written again after it.
   failures += unlink(target.c_str()) != 0;
-  failures += commitFile(filler) != 0;
+  failures += commitVolumes() != 0;
   failures += resetSnapshots("full-volume");
 
   // A snapshot keeps room back for the dead lists to grow into (see services/storage.md), so the
@@ -23743,7 +23847,7 @@ static int overwritesOnAFullVolume() {
       debugf("  shrinking the filler said errno %d.\n", errno);
       ++failures;
     }
-    failures += commitFile(filler) != 0;
+    failures += commitVolumes() != 0;
     failures += resetSnapshots("full-volume");
   }
 
@@ -27887,6 +27991,11 @@ int main(int argc, char *argv[], char *[]) {
       return result;
     }
   }
+  if (measuring("fsync")) {
+    if (auto result = runTest("measureFsync", measureFsync)) {
+      return result;
+    }
+  }
   if (measuring("manyfiles")) {
     if (auto result = runTest("measureManyFiles", measureManyFiles)) {
       return result;
@@ -28773,6 +28882,10 @@ int main(int argc, char *argv[], char *[]) {
   // After the namespace, since this reaches the namespace through the C library rather than its own
   // interface.
   if (auto result = runTest("useSnapshots", useSnapshots)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSync", useSync)) {
     return result;
   }
 

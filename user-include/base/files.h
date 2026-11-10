@@ -184,7 +184,7 @@ struct FileOperations {
   // EPERM for a file system with no links, as symlink() reports it.
   int (*makeLink)(const char *target, int directory, const char *path);
 
-  // Requests immediate writeback of a file's dirty pages.
+  // fsync: writes a file's dirty pages back and makes it durable, or a directory's names.
   int (*sync)(int descriptor);
 
   // Changes the times of a path resolved against `directory`, or of the descriptor itself when
@@ -388,6 +388,9 @@ struct FileOperations {
   // library/README.md#the-c-library.
   int (*descriptorLimits)(uint64_t *soft, uint64_t *hard);
   int (*setDescriptorLimits)(uint64_t soft, uint64_t hard);
+
+  // sync(): writes every volume in the namespace to its device. EIO if any failed.
+  int (*syncAll)();
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

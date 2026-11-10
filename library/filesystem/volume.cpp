@@ -451,6 +451,18 @@ public:
     co_return;
   }
 
+  base::rpc::Handled flush(FlushContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!co_await volume_.format->sync(*volume_.reader, directory_.inode)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled create(CreateContext context) override {
     if (!available(context)) {
       co_return;
@@ -1097,14 +1109,10 @@ public:
       co_return;
     }
 
-    if (!co_await volume_.format->commit(*volume_.reader)) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-
-    // Then flush the device, since fsync() promises the data is on the medium, not merely accepted
-    // by the driver.
-    if (!co_await volume_.reader->flush()) {
+    // Then, for fsync, on the medium rather than merely accepted by the driver. The format decides
+    // what that takes, since only it knows whether its last commit already holds the file.
+    if (context.params().getDurable() &&
+        !co_await volume_.format->sync(*volume_.reader, volume_.files[index_]->inode)) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }

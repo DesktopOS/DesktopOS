@@ -167,7 +167,10 @@ void preallocates(Checks &checks, const std::string &path) {
   }
 
   // A file is at most what a write can reach, so on a volume with more free than that the refusal
-  // is EFBIG and says nothing about space.
+  // is EFBIG and says nothing about space. statvfs counts what the last commit freed, and growing
+  // commits before it refuses, so the volume is committed first: otherwise what earlier tests freed
+  // since would make room past what it reports.
+  sync();
   struct statvfs volume = {};
   if (checks.check(!fstatvfs(descriptor, &volume), "measuring the volume failed")) {
     auto free = static_cast<uint64_t>(volume.f_bavail) * volume.f_frsize;

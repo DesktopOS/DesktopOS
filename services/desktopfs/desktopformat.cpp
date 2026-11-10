@@ -2570,6 +2570,19 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
   co_return co_await commitLocked(reader);
 }
 
+base::Async<bool> DesktopFormat::sync(Reader &reader, Inode file) {
+  // A commit ends with the device's barrier, so an object the last commit to finish published, and
+  // nothing has changed since, is on the device already, as is one never loaded, which has not
+  // changed since the checkpoint mount read. One a commit in progress took is durable when that
+  // commit is, which commit() waits for.
+  auto known = objects_.find(file);
+  if ((known == objects_.end()) || (!known->second->dirty && !known->second->publishing)) {
+    co_return true;
+  }
+
+  co_return co_await commit(reader);
+}
+
 void DesktopFormat::retire(Transaction &transaction, const desktopfs::Pointer &pointer) const {
   if (!pointer.block || (pointer.block >= superblock_.blockCount)) {
     return;

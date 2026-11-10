@@ -588,21 +588,35 @@ volume's first change, a write or a name made, removed or renamed, so a name cha
 alone reaches the device within about five seconds, the timer's interval. Device
 flushes provide the ordering required by a format's commit protocol.
 
-Three explicit requests exist, at three scopes. `File.flush` is one file, which is
-what `fsync` reaches. `FileSystem.flush` is one volume: every open file's dirty
-pages, the format's commit, then one device barrier rather than one per file. A
-read-only mount succeeds with nothing to do. `Vfs.flush` is every volume in the
-namespace, which only the namespace can ask because only it holds the mount table;
-it counts the mounts that would not go rather than stopping at the first, and is
-what the shutdown sequence in [power.md](power.md) uses.
+Explicit requests exist at three scopes:
+
+- **One file.** `File.flush` writes the file's dirty pages back and, with
+  `durable`, which `fsync` and `fdatasync` ask, has the format make the file durable
+  (`Format::sync`): its contents, length and time. The default commits and then has
+  the device flush its cache. desktopfs answers at once for a file its last finished
+  commit already holds, since a commit ends with the device's barrier, and otherwise
+  commits; see [storage.md](storage.md#flush-cost). `Directory.flush`, which `fsync`
+  on a directory asks, does the same for the directory's names, so a program that
+  renames a file into place and syncs the directory has the rename on the device.
+  The namespace's own directories store nothing, and answer `kNotFound`, which
+  `fsync` takes as done.
+- **One volume.** `FileSystem.flush`: every open file's dirty pages, the format's
+  commit, then one device barrier rather than one per file. A read-only mount
+  succeeds with nothing to do.
+- **Every volume.** `Vfs.flush`, which only the namespace can answer because only it
+  holds the mount table. It counts the mounts that would not go rather than
+  stopping at the first. `sync()` asks it, and so does the shutdown sequence in
+  [power.md](power.md).
 
 `FileSystem.unmount` is not a flush. It is a surprise removal: cached pages are
 revoked rather than written back, because a device that has already gone cannot
 take them. A volume being stopped rather than pulled is flushed first.
 
-Closing the last writable descriptor flushes its pages and reports a writeback
-error from `close()` after releasing the descriptor. An explicit `fsync()` reports
-the same failure while leaving the descriptor open for a later retry.
+Closing the last writable descriptor of a file written through it writes its pages
+back, without `durable`, and reports a writeback error from `close()` after
+releasing the descriptor. It commits nothing: the writeback timer does, within its
+interval, as Linux leaves a closed file to its own writeback. An explicit `fsync()`
+reports the same failure while leaving the descriptor open for a later retry.
 
 `File.setSize` controls byte length independently of page-sized write grants.
 `pagesetResize` grows backing capacity but does not enlarge existing mappings.
@@ -645,9 +659,10 @@ mapping there leaves the time as it was.
 Programs without it receive unsupported-operation errors for file facilities.
 Regular-file reads copy out of the file's mapping and writes copy in with
 `pagesetWrite` ([writes and durability](#writes-and-durability)), seeking updates an
-offset, and `fsync` requests `File.flush`, on any descriptor, read-only or with nothing written
-through it, since what another description wrote is the file's too. Closing asks only when the
-description wrote something or lent its pages for writing. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
+offset, and `fsync` requests a durable `File.flush`, on any descriptor, read-only or with nothing
+written through it, since what another description wrote is the file's too, or `Directory.flush`
+on a directory's. Closing asks only for writing back, and only when the description wrote
+something or lent its pages for writing. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
 offset under the description's lock and leave its position alone, `pwrite` even
 with `O_APPEND`; only files and memory descriptors have offsets, and the rest
 fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses

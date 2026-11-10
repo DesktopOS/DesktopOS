@@ -2320,6 +2320,13 @@ int Sysdeps<Fsync>::operator()(int fd) {
   return files ? files->sync(fd) : ENOSYS;
 }
 
+// Every volume. sync() has no way to report a failure, so none is.
+void Sysdeps<Sync>::operator()() {
+  if (const auto *files = desktop::base::fileOperations()) {
+    (void)files->syncAll();
+  }
+}
+
 // The same request as fsync: File.flush writes a file's pages and its length together, and there
 // is no other metadata for fsync to add.
 int Sysdeps<Fdatasync>::operator()(int fd) {

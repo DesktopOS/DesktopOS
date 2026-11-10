@@ -178,10 +178,11 @@ At a flush point, the filesystem:
 5. Flushes the device again.
 
 The first flush ensures a durable checkpoint cannot point at unwritten data. A
-failed barrier must prevent commit. Explicit file flushes, a volume-wide
-`FileSystem.flush`, the writeback timer and clean teardown drive this process. The
-volume-wide flush is what `Vfs.flush` reaches on every mount, and the Power service
-is its caller; see [power.md](power.md).
+failed barrier must prevent commit. `fsync` of a file or directory with changes the
+last commit does not hold, a volume-wide `FileSystem.flush`, the writeback timer
+and clean teardown drive this process; see [Flush cost](#flush-cost). The
+volume-wide flush is what `Vfs.flush` reaches on every mount, and `sync()` and the
+Power service are its callers; see [power.md](power.md).
 
 Mount reads the checkpoint slots and selects the highest generation with a valid
 checksum. Torn checkpoint writes can fall back to the preceding committed state.
@@ -311,6 +312,32 @@ under Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, two runs ga
 
 What grows in creating and removing is the directory that is done in, which then
 holds the 100 others.
+
+### Flush cost
+
+`fsync` makes one file durable ([files.md](files.md#writes-and-durability)), but a
+commit publishes the whole volume. So `DesktopFormat::sync` commits only when the
+file has a change the last finished commit does not hold, its own `dirty` mark or a
+commit still publishing it, and otherwise answers at once: that commit ended with the
+device's barrier. When it does commit, it writes what [What a commit
+writes](#what-a-commit-writes) describes for every changed object on the volume, not
+only the file, and flushes the device twice. A laptop running Chromium logged commits
+of 15 to 35 blocks each. Closing a written file writes its pages back and commits
+nothing, leaving that to the writeback timer.
+
+`tools/run.py test aarch64 --headless --command-line measure=fsync` times `fsync` in
+four patterns on `/Home`, 200 rounds each, and logs the median, the 90th percentile
+and the processor time DesktopFs spent a round; see `measureFsync` in
+[testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-11-10, under
+Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, where the device's
+barrier is the host's flush of `Data.img`:
+
+| Pattern | Median | 90th percentile | DesktopFs |
+|---|---:|---:|---:|
+| Appending 100 bytes | 857 µs | 1,096 µs | 128 µs |
+| Rewriting 4 KB in place | 834 µs | 1,003 µs | 96 µs |
+| Nothing written since the last | 12 µs | 14 µs | 5 µs |
+| Writing a 1 KB file, `fsync`, renaming it over another | 1,593 µs | 1,834 µs | 368 µs |
 
 ## Discarding free blocks
 

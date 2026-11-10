@@ -419,6 +419,7 @@ public:
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
   int makeLink(const char *target, int directory, const char *path);
   int sync(int descriptor);
+  int syncAll();
   int descriptorLimits(uint64_t *soft, uint64_t *hard);
   int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
@@ -635,11 +636,12 @@ private:
   int store(FileDescription &file, const void *buffer, size_t count, uint64_t &offset,
             bool append = false);
 
-  // Writes back what was written through a file's pages, and has the file system commit it. Takes
-  // the file's lock. `always` asks even of a description that wrote nothing since its last flush,
-  // or cannot write, as fsync must: what another description wrote is the file's too. Closing does
-  // not, so closing an unwritten descriptor sends no message.
-  int flush(FileDescription &file, bool always = false);
+  // Writes back what was written through a file's pages. Takes the file's lock. `durable`, as fsync
+  // asks, also has the volume make the file durable, and asks even of a description that wrote
+  // nothing since its last flush, or cannot write: what another description wrote is the file's
+  // too. Closing asks only for writing back, and only of a description that wrote, so closing an
+  // unwritten descriptor sends no message and closing a written one commits nothing.
+  int flush(FileDescription &file, bool durable = false);
 
   // normalize(), relative to a directory descriptor instead of the working directory. Absolute
   // paths and AT_FDCWD mean the working directory, as the *at() functions specify.
@@ -1200,16 +1202,20 @@ int changeModified(rpc::Directory::Client &root, uint64_t rootDevice, const std:
                                                       : EIO;
 }
 
-// Sets a file's length or writes back what was written. Both are requests to the file, not its
-// pages, which is why writable descriptors keep their client. Returns an errno.
-int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uint64_t &size) {
+// Sets a file's length or writes back what was written, making it durable too if `durable`. Both
+// are requests to the file, not its pages, which is why writable descriptors keep their client.
+// Returns an errno.
+int changeFile(base::rpc::Client *transport, bool flushing, bool durable, uint64_t length,
+               uint64_t &size) {
   if (!transport) {
     return EBADF;
   }
 
   rpc::File::Client file(*transport);
   if (flushing) {
-    return file.flushRequest().send().wait().ok() ? 0 : EIO;
+    auto request = file.flushRequest();
+    request.setDurable(durable);
+    return request.send().wait().ok() ? 0 : EIO;
   }
 
   auto request = file.setSizeRequest();
@@ -2957,7 +2963,7 @@ int Files::setLength(FileDescription &file, uint64_t length) {
 
   std::lock_guard held(file.lock);
   uint64_t size = 0;
-  if (auto error = changeFile(file.transport.get(), false, length, size)) {
+  if (auto error = changeFile(file.transport.get(), false, false, length, size)) {
     return error;
   }
 
@@ -3311,18 +3317,18 @@ int Files::testLock(int descriptor, struct flock *request) {
   return 0;
 }
 
-int Files::flush(FileDescription &file, bool always) {
-  if (!file.writable && !always) {
+int Files::flush(FileDescription &file, bool durable) {
+  if (!file.writable && !durable) {
     return 0;
   }
 
   std::lock_guard held(file.lock);
-  if (!file.dirty && !file.lentWritable && !always) {
+  if (!file.dirty && !file.lentWritable && !durable) {
     return 0;
   }
 
   uint64_t size = 0;
-  auto error = changeFile(file.transport.get(), true, 0, size);
+  auto error = changeFile(file.transport.get(), true, durable, 0, size);
   if (!error) {
     file.dirty = false;
   }
@@ -3401,11 +3407,37 @@ int Files::sync(int descriptor) {
     return EBADF;
   }
 
+  // A directory's names, which a program syncs after creating or renaming in it. The root's
+  // descriptor holds no channel of its own.
+  if (entry->directory) {
+    auto *directory = entry->directory->held ? &entry->directory->held->client : root_.get();
+    if (!directory) {
+      return 0;
+    }
+
+    // kNotFound from a directory nothing stores, or one since removed, as Linux syncs both.
+    auto answer = directory->flushRequest().send().wait().status();
+    return ((answer == SystemCallError::kSuccess) || (answer == SystemCallError::kNotFound)) ? 0
+                                                                                             : EIO;
+  }
+
   if (!entry->file) {
     return 0;
   }
 
   return flush(*entry->file, true);
+}
+
+// Every volume, through the namespace, which alone has the mount table: what the clean stop asks
+// too (services/power.md).
+int Files::syncAll() {
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  rpc::Vfs::Client namespaces(*namespaceTransport_);
+  auto answer = namespaces.flushRequest().send().wait();
+  return (answer.ok() && !answer.results().getFailed()) ? 0 : EIO;
 }
 
 int Files::descriptorLimits(uint64_t *soft, uint64_t *hard) {
@@ -4643,6 +4675,7 @@ int makeLinkAt(const char *target, int directory, const char *path) {
   return files().makeLink(target, directory, path);
 }
 int syncFile(int descriptor) { return files().sync(descriptor); }
+int syncFiles() { return files().syncAll(); }
 
 int descriptorLimits(uint64_t *soft, uint64_t *hard) {
   return files().descriptorLimits(soft, hard);
@@ -5197,7 +5230,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .watchSetControl = watchSetControl,
                                               .watchSetWait = watchSetWait,
                                               .descriptorLimits = descriptorLimits,
-                                              .setDescriptorLimits = setDescriptorLimits};
+                                              .setDescriptorLimits = setDescriptorLimits,
+                                              .syncAll = syncFiles};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

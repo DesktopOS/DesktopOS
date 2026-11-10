@@ -247,6 +247,12 @@ interface Directory {
   # a part of a volume to read. kNoCall from a file system that cannot restrict a channel. See
   # services/files.md#file-views.
   restrict @14 () -> (directory :UInt32 $Rpc.handle(channel));
+
+  # Makes this directory's names durable, as fsync on a directory asks: a name created, removed or
+  # renamed in it is on the device once this replies, at once if no name has changed since the
+  # volume's last commit. The files the names lead to are not written back: each is flushed
+  # through itself. kNotFound from a directory nothing stores, such as the namespace's own.
+  flush @15 () -> ();
 }
 
 # One change to one name in a directory, as Directory.watch reports it.
@@ -286,9 +292,11 @@ interface File {
                 modified :UInt64, readOnly :Bool, inode :UInt64, executable :Bool,
                 state :UInt32 $Rpc.handle(pageset));
 
-  # Writes dirty mapped pages back now. A background timer also schedules writeback.
-  # See services/files.md for durability limits.
-  flush @2 () -> ();
+  # Writes the file's dirty pages back now. With `durable`, as fsync asks, also makes the file
+  # durable: its contents, length and time are on the device once this replies, which costs no
+  # commit for a file the volume's last commit already holds. Without it, as closing asks, the
+  # format's commit waits for the writeback timer. See services/files.md#writes-and-durability.
+  flush @2 (durable :Bool = true) -> ();
 
   # Sets and returns file length. kAccessDenied means read-only; kNoMemory means no space; kBusy
   # means it would shorten a program or library something runs, whose pages cannot go
