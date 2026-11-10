@@ -373,6 +373,8 @@ drivers see only device addresses, and the requester the kernel holds is what wo
 select the device's translation and interrupt-remapping entries. Without an IOMMU a
 device address is the physical address, so the handle bounds what a driver can ask
 the kernel for, not what the device can reach once programmed.
+[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) proposes driving AMD-Vi and
+SMMUv3 behind this handle.
 
 A bus driver chooses its children's requesters when it publishes them, and the
 Device Manager accepts one only from a bus whose configuration window decodes it: on

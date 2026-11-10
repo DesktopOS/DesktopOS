@@ -27,8 +27,9 @@ using DeviceRef = boost::intrusive_ptr<Device>;
 //
 // The memory is the device's address space. Without an IOMMU a device address is the physical
 // address, and all this object does is keep the pages where they are for as long as the device may
-// reach them. With one, the translation for this device's requester would live here, and
-// allocate() and unmap() would add and remove its entries.
+// reach them. With one, allocate() and unmap() would add and remove entries in the translation for
+// this device's requester, which every Device made for that requester shares; see
+// kernel/iommu-proposal.md.
 class Device : public Object {
 public:
   using Rights = DeviceRights;

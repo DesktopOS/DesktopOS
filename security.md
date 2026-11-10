@@ -19,8 +19,9 @@ in [loader.md](library/loader.md#limitations).
   trusted is their input: every service and driver an untrusted program can reach is attack
   surface, and keeping that set small matters more than anything else here (see
   [Services acting for clients](#services-acting-for-clients)).
-- **Out of scope.** Physical access beyond a lock screen, DMA by devices (there is no IOMMU),
-  side channels, and denial of service by an approved program.
+- **Out of scope.** Physical access beyond a lock screen, DMA by devices (there is no IOMMU;
+  [kernel/iommu-proposal.md](kernel/iommu-proposal.md) proposes one translation per device), side
+  channels, and denial of service by an approved program.
 - **One user.** The system has one user and always will. There are no user IDs and no
   administrator account: the principal is the application, and the only authority above
   applications is the [policy service](#policy-and-the-trusted-path).
