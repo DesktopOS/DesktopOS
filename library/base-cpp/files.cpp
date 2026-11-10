@@ -635,8 +635,11 @@ private:
   int store(FileDescription &file, const void *buffer, size_t count, uint64_t &offset,
             bool append = false);
 
-  // Writes back what was written through a file's pages. Takes the file's lock.
-  int flush(FileDescription &file);
+  // Writes back what was written through a file's pages, and has the file system commit it. Takes
+  // the file's lock. `always` asks even of a description that wrote nothing since its last flush,
+  // or cannot write, as fsync must: what another description wrote is the file's too. Closing does
+  // not, so closing an unwritten descriptor sends no message.
+  int flush(FileDescription &file, bool always = false);
 
   // normalize(), relative to a directory descriptor instead of the working directory. Absolute
   // paths and AT_FDCWD mean the working directory, as the *at() functions specify.
@@ -3308,13 +3311,13 @@ int Files::testLock(int descriptor, struct flock *request) {
   return 0;
 }
 
-int Files::flush(FileDescription &file) {
-  if (!file.writable) {
+int Files::flush(FileDescription &file, bool always) {
+  if (!file.writable && !always) {
     return 0;
   }
 
   std::lock_guard held(file.lock);
-  if (!file.dirty && !file.lentWritable) {
+  if (!file.dirty && !file.lentWritable && !always) {
     return 0;
   }
 
@@ -3402,7 +3405,7 @@ int Files::sync(int descriptor) {
     return 0;
   }
 
-  return flush(*entry->file);
+  return flush(*entry->file, true);
 }
 
 int Files::descriptorLimits(uint64_t *soft, uint64_t *hard) {

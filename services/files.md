@@ -645,7 +645,9 @@ mapping there leaves the time as it was.
 Programs without it receive unsupported-operation errors for file facilities.
 Regular-file reads copy out of the file's mapping and writes copy in with
 `pagesetWrite` ([writes and durability](#writes-and-durability)), seeking updates an
-offset, and `fsync` requests `File.flush`. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
+offset, and `fsync` requests `File.flush`, on any descriptor, read-only or with nothing written
+through it, since what another description wrote is the file's too. Closing asks only when the
+description wrote something or lent its pages for writing. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
 offset under the description's lock and leave its position alone, `pwrite` even
 with `O_APPEND`; only files and memory descriptors have offsets, and the rest
 fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
