@@ -12653,6 +12653,133 @@ static int measureWrites() {
   return failures;
 }
 
+// The processor time every DesktopFs process has used, in microseconds.
+static uint64_t desktopFsMicroseconds() {
+  std::vector<desktop::stats::Process> processes;
+  if (!desktop::stats::readProcesses(processes)) {
+    return 0;
+  }
+  uint64_t total = 0;
+  for (const auto &process : processes) {
+    if (process.name == "DesktopFs") {
+      total += process.processorMicroseconds;
+    }
+  }
+  return total;
+}
+
+// Times opening, creating and syncing files on the user volume, then makes 20,000 empty files in
+// 100 directories, as a browser's cache does, and times the same again, logging the median of each
+// and the processor time DesktopFs spent per round. What a volume does per call should not grow
+// with the number of files it has seen. See services/storage.md, Many files.
+static int measureManyFiles() {
+  constexpr int kRounds = 200;
+  constexpr int kDirectories = 100;
+  constexpr int kPerDirectory = 200;
+  const std::string root = "/Home/measure-files";
+  const std::string probe = "/Home/measure-files-probe";
+  int failures = 0;
+
+  failures += mkdir(root.c_str(), 0755) != 0;
+  auto sync = open(probe.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+  if (sync < 0) {
+    desktop::base::logError("Measuring many files: open said errno %d.", errno);
+    return failures + 1;
+  }
+  failures += write(sync, "x", 1) != 1;
+  failures += fsync(sync) != 0;
+
+  auto measure = [&](const char *when) {
+    struct Case {
+      const char *name;
+      std::function<void(int)> round;
+    };
+    const Case cases[] = {
+        {"opening and closing a file",
+         [&](int) {
+           auto opened = open(probe.c_str(), O_RDONLY);
+           failures += opened < 0;
+           if (opened >= 0) {
+             close(opened);
+           }
+         }},
+        {"creating and removing a file",
+         [&](int round) {
+           auto name = root + "/new-" + std::to_string(round);
+           auto made = open(name.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+           failures += made < 0;
+           if (made >= 0) {
+             close(made);
+           }
+           failures += unlink(name.c_str()) != 0;
+         }},
+        {"appending 100 bytes and fsync",
+         [&](int) {
+           char bytes[100] = {};
+           failures += write(sync, bytes, sizeof(bytes)) != sizeof(bytes);
+           failures += fsync(sync) != 0;
+         }},
+    };
+    for (const auto &[name, round] : cases) {
+      failures += fsync(sync) != 0;
+      std::vector<uint64_t> times;
+      auto processor = desktopFsMicroseconds();
+      for (int at = 0; at < kRounds; ++at) {
+        auto start = nowMicroseconds();
+        round(at);
+        times.push_back(nowMicroseconds() - start);
+      }
+      processor = desktopFsMicroseconds() - processor;
+      std::sort(times.begin(), times.end());
+      desktop::base::logInfo(
+          "Measuring many files: %s, %s: median %llu us, DesktopFs %llu us of processor time a "
+          "round.",
+          when, name, static_cast<unsigned long long>(times[times.size() / 2]),
+          static_cast<unsigned long long>(processor / times.size()));
+    }
+  };
+
+  measure("before");
+
+  auto start = nowMicroseconds();
+  auto processor = desktopFsMicroseconds();
+  for (int directory = 0; directory < kDirectories && !failures; ++directory) {
+    auto path = root + "/" + std::to_string(directory);
+    failures += mkdir(path.c_str(), 0755) != 0;
+    for (int file = 0; file < kPerDirectory; ++file) {
+      auto name = path + "/" + std::to_string(file);
+      auto made = open(name.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+      failures += made < 0;
+      if (made >= 0) {
+        close(made);
+      }
+    }
+  }
+  desktop::base::logInfo(
+      "Measuring many files: making %d files took %llu ms, DesktopFs %llu ms of processor time.",
+      kDirectories * kPerDirectory,
+      static_cast<unsigned long long>((nowMicroseconds() - start) / 1000),
+      static_cast<unsigned long long>((desktopFsMicroseconds() - processor) / 1000));
+
+  measure("after");
+
+  start = nowMicroseconds();
+  for (int directory = 0; directory < kDirectories; ++directory) {
+    auto path = root + "/" + std::to_string(directory);
+    for (int file = 0; file < kPerDirectory; ++file) {
+      unlink((path + "/" + std::to_string(file)).c_str());
+    }
+    rmdir(path.c_str());
+  }
+  desktop::base::logInfo("Measuring many files: removing them took %llu ms.",
+                         static_cast<unsigned long long>((nowMicroseconds() - start) / 1000));
+
+  close(sync);
+  failures += unlink(probe.c_str()) != 0;
+  failures += rmdir(root.c_str()) != 0;
+  return failures;
+}
+
 // Where the boot disk's FAT volume, labeled BOOT, is mounted, or empty when this machine booted
 // without one: a network boot, or the second boot of tools/run.py --install.
 static std::string bootVolumeMount() {
@@ -27757,6 +27884,11 @@ int main(int argc, char *argv[], char *[]) {
   // Benchmarks rather than checks, so only when asked.
   if (measuring("writes")) {
     if (auto result = runTest("measureWrites", measureWrites)) {
+      return result;
+    }
+  }
+  if (measuring("manyfiles")) {
+    if (auto result = runTest("measureManyFiles", measureManyFiles)) {
       return result;
     }
   }

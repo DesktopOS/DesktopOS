@@ -10,6 +10,7 @@
 #include "desktopfs.h"
 
 #include <filesystem/format.h>
+#include <map>
 #include <optional>
 #include <stdint.h>
 #include <string>
@@ -142,6 +143,8 @@ private:
   // The block list is loaded only when the object is about to change, since readers use the leaf
   // cache below, and a file that is only read should not cost 24 bytes per block of memory.
   struct Object {
+    // Its number, which is its key in objects_.
+    Inode number = 0;
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
@@ -529,13 +532,30 @@ private:
   std::string label_;
   std::string identifier_;
 
-  // Objects loaded so far. Headers are small and every extent() needs one, so rereading the table's
-  // tree per page would dominate the read path; this is also where changes live until committed.
+  // Objects loaded so far, by number. Headers are small and every extent() needs one, so rereading
+  // the table's tree per page would dominate the read path; this is also where changes live until
+  // committed. Every lookup comes here, and a volume a browser's cache has used holds tens of
+  // thousands, so it is a map rather than a list to search.
   //
-  // Held by pointer so addresses are stable: callers hold one across a disk read, and a growing
-  // vector would move it. FatFormat shares its chains rather than pointing into them for the same
-  // reason.
-  std::vector<std::pair<Inode, std::unique_ptr<Object>>> objects_;
+  // Held by pointer so addresses are stable: callers hold one across a disk read. FatFormat shares
+  // its chains rather than pointing into them for the same reason.
+  std::map<Inode, std::unique_ptr<Object>> objects_;
+
+  // The objects a commit has to look at, by number: those changed, being published, holding
+  // unsettled replacements or not yet named. A superset, pruned by commits, so that what a commit
+  // costs follows what changed rather than everything loaded. Added to with every such change (see
+  // activate()), and kept pointing at what objects_ holds: install() replaces an entry with the
+  // object it installs, and trimming the table drops both.
+  std::map<Inode, Object *> active_;
+
+  void activate(Object &object) { active_.insert_or_assign(object.number, &object); }
+
+  // Marks an object changed for the next commit.
+  void changed(Object &object) {
+    object.dirty = true;
+    dirty_ = true;
+    activate(object);
+  }
 
   // The volume's own structures as the newest checkpoint has them, apart from an installed snapshot
   // table or dead list the next commit will publish. The table's header is checkpoint_.table.

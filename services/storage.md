@@ -278,6 +278,40 @@ took the same on `/Home` within a few percent, and 31, 35, 41 and 138–143 µs 
 `/tmp`, where nothing else is done, and nothing measurable where the volume has work
 to do.
 
+### Many files
+
+A browser's cache leaves a volume with tens of thousands of files, and neither layer
+forgets a file once it has it: the format keeps every object it has loaded, with its
+block list once it has changed, and the library every file it has opened, until the
+volume is unmounted. So neither looks one up by walking what it holds. The format
+keeps its objects by number (`DesktopFormat::objects_`), and a commit walks only
+`active_`, the objects changed, being published, holding unsettled replacements or
+not yet named, which commits prune. The library finds an open file by inode or by
+directory and name (`Volume::State::filesByInode` and `filesByPlace` in
+[volume.cpp](../library/filesystem/volume.cpp)), so relisting a changed directory
+looks up only its open files.
+
+A directory still costs in proportion to its size: a lookup scans its cached listing,
+and a change lists it again, which reads each entry's object, and rewrites its records
+(see [Desktopfs layout](#desktopfs-layout)). Memory still grows with every file a
+volume has seen.
+
+`tools/run.py test aarch64 --headless --command-line measure=manyfiles` times opening
+and closing a file, creating and removing one, and appending 100 bytes and calling
+`fsync`, then makes 20,000 empty files in 100 directories and times the three again,
+logging each median and the processor time DesktopFs spent a round; see
+`measureManyFiles` in [testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-11-10,
+under Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, two runs gave:
+
+| | Before the files | After |
+|---|---:|---:|
+| Making the 20,000 files | | 11.6 s, 6.0 s of DesktopFs |
+| Creating and removing a file | 0.31 ms of DesktopFs | 0.44–0.48 ms |
+| Appending and `fsync` | 0.13 ms of DesktopFs | 0.16 ms |
+
+What grows in creating and removing is the directory that is done in, which then
+holds the 100 others.
+
 ## Discarding free blocks
 
 Every overwrite moves data to a new block, so without being told otherwise an SSD

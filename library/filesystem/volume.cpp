@@ -25,9 +25,11 @@
 #include <filesystem/name.h>
 #include <filesystem/state.h>
 #include <filesystem/volume.h>
+#include <map>
 #include <optional>
 #include <string.h>
 #include <text/utf8.h>
+#include <unordered_map>
 #include <utility>
 
 namespace desktop::filesystem {
@@ -74,6 +76,8 @@ struct Volume::State {
   struct File {
     explicit File(base::Executor &executor) : writeLock(executor) {}
 
+    // Its place in State::files, which is also its pageset's pager key.
+    size_t index = 0;
     Inode inode = 0;
     uint64_t size = 0;
     base::Pageset pages;
@@ -175,6 +179,12 @@ struct Volume::State {
 
   std::vector<std::unique_ptr<File>> files;
 
+  // Every file not stale, by inode where it has one and by its directory and name, so that finding
+  // one does not walk every file the volume has opened: a browser's cache opens tens of thousands,
+  // and nothing leaves `files`. Changed only through indexFile and unindexFile; see placeFile.
+  std::unordered_multimap<Inode, size_t> filesByInode;
+  std::multimap<std::pair<Inode, std::string>, size_t> filesByPlace;
+
   // Whether the volume is read-only.
   bool readOnly = true;
 
@@ -265,6 +275,18 @@ struct Volume::State {
   // The cached file a directory's name refers to, if one is open. Not an orphan or a removed file,
   // which no name reaches.
   std::optional<size_t> findFile(Inode directory, const std::string &name) const;
+
+  // The files not stale in a directory, by index, in order of name. A copy, so the caller may await
+  // while using it.
+  std::vector<size_t> filesIn(Inode directory) const;
+
+  // Adds a file that is not stale to the indexes above, or removes it. Any change to a file's
+  // inode, directory, name or staleness goes between the two, as placeFile's does.
+  void indexFile(size_t index);
+  void unindexFile(size_t index);
+
+  // Gives a file that is not stale a new directory, name or inode.
+  void placeFile(size_t index, Inode parent, std::string name, Inode inode);
 
   // Removes a name from a directory. A regular file becomes an orphan the format keeps until
   // nothing uses it, which for a file nothing has open is at once; anything else is removed
@@ -695,10 +717,10 @@ public:
 
     // A file's own state includes its directory and name, since that is how its record is found. A
     // file open across a rename keeps its pages and follows the new name.
-    for (auto &file : volume_.files) {
-      if (!file->stale && (file->parent == directory_.inode) && (file->name == from)) {
-        file->parent = into->inode;
-        file->name = to;
+    for (auto index : volume_.filesIn(directory_.inode)) {
+      const auto &file = *volume_.files[index];
+      if (file.name == from) {
+        volume_.placeFile(index, into->inode, to, file.inode);
       }
     }
 
@@ -743,10 +765,9 @@ public:
 
     // An open file's stores so far are written back first, so a later writeback collecting them
     // cannot date the file past the time set here. See File::dated.
-    for (size_t index = 0; index < volume_.files.size(); ++index) {
+    for (auto index : volume_.filesIn(directory_.inode)) {
       const auto &file = *volume_.files[index];
-      if (!file.stale && (file.parent == directory_.inode) &&
-          filesystem::sameName(file.name, name)) {
+      if (!file.stale && filesystem::sameName(file.name, name)) {
         (void)co_await volume_.writeBack(index);
       }
     }
@@ -784,12 +805,12 @@ public:
     // Open descriptions carry attributes from their parent's entry. Update every cached copy to
     // match the entry just written, so stat() through an existing descriptor and after reopening
     // agree.
-    for (auto &file : volume_.files) {
-      if (!file->stale && (file->parent == directory_.inode) &&
-          filesystem::sameName(file->name, name)) {
-        volume_.record(*file, updated);
-        file->dated = false;
-        file->datedAt = 0;
+    for (auto index : volume_.filesIn(directory_.inode)) {
+      auto &file = *volume_.files[index];
+      if (filesystem::sameName(file.name, name)) {
+        volume_.record(file, updated);
+        file.dated = false;
+        file.datedAt = 0;
       }
     }
     if (updated.directory()) {
@@ -1232,24 +1253,26 @@ private:
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
 size_t Volume::State::openFile(Inode parent, const Entry &entry) {
-  for (size_t index = 0; index < files.size(); ++index) {
-    const auto &known = *files[index];
-
-    // Same number, or same record. The second is for formats whose numbers are not always present:
-    // FAT identifies a file by its first block, and an empty file has none, so every empty file
-    // would otherwise be one file.
-    if (known.stale) {
-      continue;
+  // Same number, or same record. The second is for formats whose numbers are not always present:
+  // FAT identifies a file by its first block, and an empty file has none, so every empty file would
+  // otherwise be one file. The first opened wins where both find one.
+  std::optional<size_t> known;
+  if (entry.inode) {
+    auto [first, last] = filesByInode.equal_range(entry.inode);
+    for (auto at = first; at != last; ++at) {
+      known = std::min(known.value_or(at->second), at->second);
     }
-
-    if ((entry.inode && (known.inode == entry.inode)) ||
-        ((known.parent == parent) && (known.name == entry.name))) {
-      return index;
-    }
+  }
+  if (auto named = findFile(parent, entry.name)) {
+    known = std::min(known.value_or(*named), *named);
+  }
+  if (known) {
+    return *known;
   }
 
   auto size = entry.size;
   auto file = std::make_unique<File>(executor);
+  file->index = files.size();
   file->inode = entry.inode;
   file->size = size;
   file->modified = entry.modified;
@@ -1266,10 +1289,14 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   // The key is the index, which request packets carry back, making lookup an array index.
   file->pages = pager.createPageset(files.size(), file->extent);
   files.push_back(std::move(file));
+  indexFile(files.size() - 1);
   return files.size() - 1;
 }
 
 void Volume::State::record(File &file, const Entry &updated) {
+  if ((file.inode != updated.inode) && !file.stale) {
+    placeFile(file.index, file.parent, file.name, updated.inode);
+  }
   file.inode = updated.inode;
   file.size = updated.size;
   file.modified = updated.modified;
@@ -1329,14 +1356,55 @@ Place Volume::State::placeOf(const File &file) {
 }
 
 std::optional<size_t> Volume::State::findFile(Inode directory, const std::string &name) const {
-  for (size_t index = 0; index < files.size(); ++index) {
-    const auto &file = *files[index];
-    if (!file.stale && (file.parent == directory) && (file.name == name)) {
-      return index;
-    }
+  auto [first, last] = filesByPlace.equal_range({directory, name});
+  std::optional<size_t> found;
+  for (auto at = first; at != last; ++at) {
+    found = std::min(found.value_or(at->second), at->second);
   }
+  return found;
+}
 
-  return std::nullopt;
+std::vector<size_t> Volume::State::filesIn(Inode directory) const {
+  std::vector<size_t> found;
+  for (auto at = filesByPlace.lower_bound({directory, std::string()});
+       (at != filesByPlace.end()) && (at->first.first == directory); ++at) {
+    found.push_back(at->second);
+  }
+  return found;
+}
+
+void Volume::State::indexFile(size_t index) {
+  const auto &file = *files[index];
+  if (file.inode) {
+    filesByInode.emplace(file.inode, index);
+  }
+  filesByPlace.emplace(std::make_pair(file.parent, file.name), index);
+}
+
+void Volume::State::unindexFile(size_t index) {
+  const auto &file = *files[index];
+  auto drop = [index](auto &from, const auto &key) {
+    auto [first, last] = from.equal_range(key);
+    for (auto at = first; at != last; ++at) {
+      if (at->second == index) {
+        from.erase(at);
+        return;
+      }
+    }
+  };
+  if (file.inode) {
+    drop(filesByInode, file.inode);
+  }
+  drop(filesByPlace, std::make_pair(file.parent, file.name));
+}
+
+void Volume::State::placeFile(size_t index, Inode parent, std::string name, Inode inode) {
+  unindexFile(index);
+  auto &file = *files[index];
+  file.parent = parent;
+  file.name = std::move(name);
+  file.inode = inode;
+  indexFile(index);
 }
 
 base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry) {
@@ -1378,6 +1446,7 @@ base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const st
   }
 
   auto &file = *files[*cached];
+  unindexFile(*cached);
   file.inode = orphan;
   file.orphaned = true;
   file.stale = true;
@@ -1504,21 +1573,33 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
 
   // Files learn their attributes from their parent's entry, so files in this directory may have new
   // lengths and first blocks. Not a file whose name was removed, which a new file may have taken.
-  for (auto &file : files) {
-    if (file->stale || (file->parent != directory.inode)) {
+  // Only the open files are looked up, since a directory may hold thousands of names.
+  auto open = filesIn(directory.inode);
+  if (open.empty()) {
+    co_return true;
+  }
+
+  std::unordered_map<std::string_view, const Entry *> named;
+  named.reserve(directory.entries.size());
+  for (const auto &entry : directory.entries) {
+    named.emplace(entry.name, &entry);
+  }
+
+  for (auto index : open) {
+    auto &file = *files[index];
+    auto found = named.find(file.name);
+    if (found == named.end()) {
       continue;
     }
 
-    for (const auto &entry : directory.entries) {
-      if (entry.name == file->name) {
-        file->inode = entry.inode;
-        file->size = entry.size;
-        file->modified = entry.modified;
-        file->readOnly = entry.readOnly;
-        file->state.publish(file->shown.of(file->size), file->modified);
-        break;
-      }
+    const auto &entry = *found->second;
+    if (file.inode != entry.inode) {
+      placeFile(index, file.parent, file.name, entry.inode);
     }
+    file.size = entry.size;
+    file.modified = entry.modified;
+    file.readOnly = entry.readOnly;
+    file.state.publish(file.shown.of(file.size), file.modified);
   }
 
   co_return true;
@@ -2567,6 +2648,8 @@ void Volume::detach() {
   state_->flushTimer.cancel();
   state_->flushTimer = {};
 
+  state_->filesByInode.clear();
+  state_->filesByPlace.clear();
   for (auto &file : state_->files) {
     file->granted.clear();
     file->pending.bytes.clear();

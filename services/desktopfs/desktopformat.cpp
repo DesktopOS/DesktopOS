@@ -566,13 +566,13 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
   // in this session reads the same as one from an earlier session, whose header readObjectHeader
   // rejects.
   auto held = [this](Inode number, Object **into) {
-    for (const auto &known : objects_) {
-      if (known.first == number) {
-        *into = (known.second->header.type == desktopfs::kTypeNone) ? nullptr : known.second.get();
-        return true;
-      }
+    auto known = objects_.find(number);
+    if (known == objects_.end()) {
+      return false;
     }
-    return false;
+
+    *into = (known->second->header.type == desktopfs::kTypeNone) ? nullptr : known->second.get();
+    return true;
   };
 
   Object *found = nullptr;
@@ -592,11 +592,13 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
   }
 
   auto made = std::make_unique<Object>();
+  made->number = object;
   made->header = header;
 
   made->identity = ++identities_;
-  objects_.emplace_back(object, std::move(made));
-  co_return objects_.back().second.get();
+  auto *loaded = made.get();
+  objects_.emplace(object, std::move(made));
+  co_return loaded;
 }
 
 base::Async<bool> DesktopFormat::load(Reader &reader, Object &object) {
@@ -748,13 +750,20 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
 uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const {
   auto needs = commitBase(freeing);
   uint32_t levels = 0;
-  for (const auto &[number, object] : objects_) {
-    if (!object->dirty && !object->publishing && (object.get() != changing)) {
-      continue;
-    }
+  auto counted = false;
+  auto count = [&](const Object &object) {
+    auto blocks = std::max<uint64_t>(object.blocks.size(), object.header.blocks());
+    needs += nodesFor(blocks + (&object == changing), levels);
+    counted |= (&object == changing);
+  };
 
-    auto blocks = std::max<uint64_t>(object->blocks.size(), object->header.blocks());
-    needs += nodesFor(blocks + (object.get() == changing), levels);
+  for (const auto &[number, object] : active_) {
+    if (object->dirty || object->publishing || (object == changing)) {
+      count(*object);
+    }
+  }
+  if (changing && !counted) {
+    count(*changing);
   }
 
   // With a snapshot held, data also leaves what the dead lists may need. A removal may use it,
@@ -791,13 +800,13 @@ uint64_t DesktopFormat::deadSpace() const {
 }
 
 uint64_t DesktopFormat::takeData(const Object *changing, bool freeing) {
-  // Counting every changed object's tree is linear in the objects loaded, so it is skipped while
+  // Counting every changed object's tree is linear in the objects changed, so it is skipped while
   // the volume is far from full. A tree needs at most one node per 127 blocks it covers plus one
-  // per level, and five levels cover 128 TB. The changed objects cover no more than the volume
-  // between them, unless one is a sparse file far longer than what it stores, which this bound
-  // does not account for.
+  // per level, and five levels cover 128 TB. The changed objects, all of them in active_, cover no
+  // more than the volume between them, unless one is a sparse file far longer than what it stores,
+  // which this bound does not account for.
   auto bound = commitBase(freeing) + superblock_.blockCount / (desktopfs::kFanout - 1) +
-               desktopfs::kMaximumLevels * (objects_.size() + 1);
+               desktopfs::kMaximumLevels * (active_.size() + 1);
   bound += (newest_ && !freeing) ? std::max(deadNeeds(bound), deadSpace()) : deadNeeds(bound);
   if ((free_ <= bound) && (free_ <= commitNeeds(changing, freeing))) {
     return 0;
@@ -846,14 +855,11 @@ Inode DesktopFormat::takeObject() {
 
 void DesktopFormat::install(Inode number, std::unique_ptr<Object> made) {
   made->identity = ++identities_;
-  auto known = std::find_if(objects_.begin(), objects_.end(),
-                            [number](const auto &entry) { return entry.first == number; });
-  if (known != objects_.end()) {
-    known->second = std::move(made);
-    return;
+  made->number = number;
+  if (made->dirty || !made->named || active_.contains(number)) {
+    activate(*made);
   }
-
-  objects_.emplace_back(number, std::move(made));
+  objects_.insert_or_assign(number, std::move(made));
 }
 
 void DesktopFormat::giveObject(Inode number) {
@@ -1157,8 +1163,7 @@ void DesktopFormat::installContents(Object &object, std::vector<desktopfs::Point
 
   object.header.size = size;
   object.loaded = true;
-  object.dirty = true;
-  dirty_ = true;
+  changed(object);
 }
 
 base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const std::string &name,
@@ -1534,6 +1539,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
     // not settled was never published, so nothing still needs it.
     if (settled) {
       object->unsettled.emplace(index, had);
+      activate(*object);
     } else {
       give(had);
     }
@@ -1541,8 +1547,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
   }
 
   object->header.modified = modified;
-  object->dirty = true;
-  dirty_ = true;
+  changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
 
@@ -1592,8 +1597,7 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     object->changed.insert(index);
   }
 
-  object->dirty = true;
-  dirty_ = true;
+  changed(*object);
   co_return true;
 }
 
@@ -1675,8 +1679,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
 
   object->header.size = size;
   object->header.modified = modified;
-  object->dirty = true;
-  dirty_ = true;
+  changed(*object);
   co_return co_await describe(reader, number, file.name, into);
 }
 
@@ -1689,8 +1692,7 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
   }
 
   object->header.modified = modified;
-  object->dirty = true;
-  dirty_ = true;
+  changed(*object);
   co_return co_await describe(reader, number, target.name, into);
 }
 
@@ -1871,8 +1873,7 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
   // the record and the object or neither. One already writing publishes both as they were when it
   // started, and the next one neither.
   object->orphaned = true;
-  object->dirty = true;
-  dirty_ = true;
+  changed(*object);
   into = number;
   co_return true;
 }
@@ -1911,9 +1912,8 @@ void DesktopFormat::forgetObject(Inode number, Object &object) {
   object.header = desktopfs::ObjectHeader{};
   object.loaded = true;
   object.named = true;
-  object.dirty = true;
+  changed(object);
   giveObject(number);
-  dirty_ = true;
 }
 
 base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const std::string &name,
@@ -2031,8 +2031,7 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
 
   if (replaced && (replaced->header.type == desktopfs::kTypeFile)) {
     replaced->orphaned = true;
-    replaced->dirty = true;
-    dirty_ = true;
+    changed(*replaced);
     displaced = replacedNumber;
   } else if (replaced) {
     forgetObject(replacedNumber, *replaced);
@@ -2600,7 +2599,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
 
   // Nothing may remain here for a number beyond the table: objectAt rejects such numbers, and a
   // later create that grew the table back would find the stale entry.
-  std::erase_if(objects_, [this](const auto &entry) { return entry.first >= nextObject_; });
+  active_.erase(active_.lower_bound(nextObject_), active_.end());
+  objects_.erase(objects_.lower_bound(nextObject_), objects_.end());
 
   // Everything this commit publishes is taken here, before its first await. Every other call runs
   // while it writes (see the note on the class), and what one changes then is the next commit's:
@@ -2609,7 +2609,18 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // the directory was written.
   Transaction transaction;
   transaction.objectCount = nextObject_;
-  for (auto &[number, object] : objects_) {
+  for (auto at = active_.begin(); at != active_.end();) {
+    auto number = at->first;
+    auto *object = at->second;
+
+    // Nothing is publishing, since commits take turns, so an object neither changed nor waiting on
+    // a write or a name has nothing for this commit or the next.
+    if (!object->dirty && object->unsettled.empty() && object->named) {
+      at = active_.erase(at);
+      continue;
+    }
+    ++at;
+
     if (!object->dirty) {
       continue;
     }
@@ -2675,12 +2686,11 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // The object a publication was taken from, if it is still there: a removal while this wrote may
   // have freed its number for another.
   auto current = [this](const Publication &publication) -> Object * {
-    for (auto &[number, object] : objects_) {
-      if (number == publication.number) {
-        return (object->identity == publication.identity) ? object.get() : nullptr;
-      }
+    auto known = objects_.find(publication.number);
+    if (known == objects_.end()) {
+      return nullptr;
     }
-    return nullptr;
+    return (known->second->identity == publication.identity) ? known->second.get() : nullptr;
   };
 
   if (!published) {
@@ -2916,7 +2926,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   // which no published tree names either, but not those born no later than the newest snapshot:
   // they were published under the orphan's name, so the snapshot may hold them, and release() puts
   // them on the dead list.
-  for (const auto &[number, object] : objects_) {
+  for (const auto &[number, object] : active_) {
     for (const auto &[index, replaced] : object->unsettled) {
       if (index < object->blocks.size()) {
         auto block = object->blocks[static_cast<size_t>(index)].block;
