@@ -208,7 +208,55 @@ struct Checkpoint {
   // The live volume's dead list: blocks it stopped using since the newest snapshot that were born
   // no later than it, which that snapshot may hold.
   ObjectHeader dead;
+
+  // The first block of this checkpoint's intent log, which the commit that wrote it took and marked
+  // used, or zero for none: what fsync made durable since, which a mount replays. Zero in a volume
+  // the host writer or EmptyVolume writes. See services/storage.md#the-intent-log.
+  uint64_t log = 0;
 };
+
+// The intent log. Each block holds this header, then records, and is written whole, once, to the
+// block the one before named as `next`, so a torn write fails its checksum and ends the log.
+constexpr char kLogMagic[8] = {'D', 'T', 'O', 'P', 'L', 'O', 'G', '\0'};
+constexpr size_t kLogHeaderSize = 48;
+
+// A record: one file's length, time and flags, then each data pointer it changed since the
+// checkpoint, by index. 32 bytes, then 40 per pointer.
+constexpr size_t kLogRecordSize = 32;
+constexpr size_t kLogEntrySize = 8 + kPointerSize;
+
+struct LogEntry {
+  uint64_t index = 0;
+  Pointer pointer;
+};
+
+struct LogRecord {
+  uint64_t object = 0;
+  uint64_t size = 0;
+  uint64_t modified = 0;
+  uint16_t flags = 0;
+  std::vector<LogEntry> entries;
+
+  size_t bytes() const { return kLogRecordSize + (entries.size() * kLogEntrySize); }
+};
+
+struct LogBlock {
+  // The generation of the checkpoint whose log this is, and this block's place in it, from zero.
+  uint64_t generation = 0;
+  uint64_t sequence = 0;
+
+  // Where the next block of the log goes, taken before this one was written.
+  uint64_t next = 0;
+  std::vector<LogRecord> records;
+};
+
+// Fills a block with a log block and computes its checksum. False, writing nothing, if the records
+// do not fit.
+bool writeLogBlock(uint8_t *block, const LogBlock &from);
+
+// Reads a log block. False for anything but the block `sequence` of the log of checkpoint
+// `generation` whose checksum matches, which is where a log ends.
+bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, LogBlock &into);
 
 // One snapshot. A generation of zero is an unused slot.
 struct Snapshot {

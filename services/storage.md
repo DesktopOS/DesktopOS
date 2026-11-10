@@ -14,7 +14,7 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID and optional seal |
-| Blocks 1–4 | Rotating checkpoints: generation, checksum, and the headers of the object table, free-space bitmap, snapshot table and the live volume's dead list |
+| Blocks 1–4 | Rotating checkpoints: generation, checksum, the first block of its [intent log](#the-intent-log), and the headers of the object table, free-space bitmap, snapshot table and the live volume's dead list |
 | Objects 0 and 1 | Never allocated |
 | Object 2 | Root directory |
 | Remaining objects | Files, directories and symlinks |
@@ -179,13 +179,15 @@ At a flush point, the filesystem:
 
 The first flush ensures a durable checkpoint cannot point at unwritten data. A
 failed barrier must prevent commit. `fsync` of a file or directory with changes the
-last commit does not hold, a volume-wide `FileSystem.flush`, the writeback timer
-and clean teardown drive this process; see [Flush cost](#flush-cost). The
+last commit does not hold and the [intent log](#the-intent-log) cannot record, a
+volume-wide `FileSystem.flush`, the writeback timer and clean teardown drive this
+process; see [Flush cost](#flush-cost). The
 volume-wide flush is what `Vfs.flush` reaches on every mount, and `sync()` and the
 Power service are its callers; see [power.md](power.md).
 
 Mount reads the checkpoint slots and selects the highest generation with a valid
-checksum. Torn checkpoint writes can fall back to the preceding committed state.
+checksum, then applies its intent log. Torn checkpoint writes can fall back to the
+preceding committed state, and that checkpoint's log.
 Pointer checksums detect damaged referenced blocks; they do not provide recovery
 from every form of corruption. The host tool's `--check` validates images.
 
@@ -227,6 +229,53 @@ what a commit keeps space for. See `DesktopFormat::publishMap`.
 
 With `log=info,DesktopFs=debug`, each commit logs its generation, how many objects it
 published, and how many blocks of trees, table, dead list and map it wrote.
+
+### The intent log
+
+`fsync` asks for one file, but a commit writes the paths to every change on the
+volume, behind two barriers. So a file is made durable by a record in the intent log
+instead, when a record can say everything that changed: its length, time and flags,
+and each data pointer it changed since the checkpoint, as a commit would publish
+them (`DesktopFormat::logLocked`). The record is written in one block, then the
+device flushes once. Anything else commits:
+
+- a file created since the checkpoint, which holds no object with its number;
+- a name made, removed or renamed, which `fsync` on a directory asks for;
+- an orphan, a directory, a symbolic link or a compressed file;
+- a record of more than 100 changed blocks, which would not fit in one;
+- a volume too full to take the log's next block.
+
+Each checkpoint names the first block of its log, which the commit writing it took
+and marked used in the map it wrote. A log block holds a header, then records. The
+header carries the checkpoint's generation, the block's place in the log, the block
+the next one goes to, which is taken before this one is written, and a checksum.
+Each block is written once, to the block the one before named, so a torn write fails
+its checksum and ends the log there. A commit frees the blocks of the log before it,
+since it publishes everything they recorded: records are written holding
+`committing_`, so none is written while a commit is. Writing a record does not free
+anything, so a block a record names cannot be reused before the commit that
+publishes it (see `give`).
+
+Mount follows the newest checkpoint's log while each block carries that generation,
+its place and a matching checksum, and applies each record to the object it names
+as truncation and writeback would leave it: what lies past the new length freed,
+and each pointer put in place of the one there (`DesktopFormat::replay`). A record's
+data was written before it, with no barrier between, so a volume stopped before the
+barrier may hold the record but not the data. Replay checks each data block against
+its pointer's checksum and stops at the first that does not match: that fsync never
+returned. It also stops at a record naming anything but a file the checkpoint holds,
+and says so. What it applied stays in memory, marked changed, until the next commit
+publishes it, and a mount before then applies it again. The blocks after the first,
+and the data the records name, are free in the checkpoint's map, and replay takes
+them as it finds them.
+
+[mkdesktopfs.py](../tools/mkdesktopfs.py) counts a log's first block among the
+volume's own structures, `--check` notes records, and `--update` refuses a volume
+whose log holds any, since rebuilding it from the checkpoint would lose them: mount
+it once first. The suite's `useFormatting` writes and syncs a file in place, grown
+and shortened on its scratch volume, withdraws the volume without a flush by claiming
+its partition, and checks that the mount made afterward reads what the last `fsync`
+left.
 
 ### Write throughput
 
@@ -308,22 +357,24 @@ under Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, two runs ga
 |---|---:|---:|
 | Making the 20,000 files | | 11.6 s, 6.0 s of DesktopFs |
 | Creating and removing a file | 0.31 ms of DesktopFs | 0.44–0.48 ms |
-| Appending and `fsync` | 0.13 ms of DesktopFs | 0.16 ms |
+| Appending and `fsync` | 0.08 ms of DesktopFs | 0.08 ms |
 
 What grows in creating and removing is the directory that is done in, which then
 holds the 100 others.
 
 ### Flush cost
 
-`fsync` makes one file durable ([files.md](files.md#writes-and-durability)), but a
-commit publishes the whole volume. So `DesktopFormat::sync` commits only when the
-file has a change the last finished commit does not hold, its own `dirty` mark or a
-commit still publishing it, and otherwise answers at once: that commit ended with the
-device's barrier. When it does commit, it writes what [What a commit
-writes](#what-a-commit-writes) describes for every changed object on the volume, not
-only the file, and flushes the device twice. A laptop running Chromium logged commits
-of 15 to 35 blocks each. Closing a written file writes its pages back and commits
-nothing, leaving that to the writeback timer.
+`fsync` makes one file durable ([files.md](files.md#writes-and-durability)).
+`DesktopFormat::sync` answers at once for a file with no change since the last
+finished commit, its own `dirty` mark clear and no commit still publishing it, or
+none since the intent log last recorded it: that commit, or that record, ended with
+the device's barrier. Otherwise it writes a record to the [intent
+log](#the-intent-log), one block and one barrier, or, for what a record cannot say,
+commits. A commit writes what [What a commit writes](#what-a-commit-writes) describes
+for every changed object on the volume, not only the file, and flushes the device
+twice: a laptop running Chromium logged commits of 15 to 35 blocks each. Closing a
+written file writes its pages back and commits nothing, leaving that to the writeback
+timer.
 
 `tools/run.py test aarch64 --headless --command-line measure=fsync` times `fsync` in
 four patterns on `/Home`, 200 rounds each, and logs the median, the 90th percentile
@@ -334,10 +385,16 @@ barrier is the host's flush of `Data.img`:
 
 | Pattern | Median | 90th percentile | DesktopFs |
 |---|---:|---:|---:|
-| Appending 100 bytes | 857 µs | 1,096 µs | 128 µs |
-| Rewriting 4 KB in place | 834 µs | 1,003 µs | 96 µs |
-| Nothing written since the last | 12 µs | 14 µs | 5 µs |
-| Writing a 1 KB file, `fsync`, renaming it over another | 1,593 µs | 1,834 µs | 368 µs |
+| Appending 100 bytes | 359 µs | 394 µs | 77 µs |
+| Rewriting 4 KB in place | 363 µs | 367 µs | 51 µs |
+| Nothing written since the last | 13 µs | 14 µs | 6 µs |
+| Writing a 1 KB file, `fsync`, renaming it over another | 1,623 µs | 1,681 µs | 391 µs |
+
+The first two write a record to the intent log. The last commits, since the file it
+syncs is new. A commit after appending measured 857 µs and 128 µs of DesktopFs the
+same day: on this small volume it writes 3 or 4 blocks of trees, table and map, one
+at a time, and the checkpoint, behind two barriers, where the laptop's wrote 15 to
+35.
 
 ## Discarding free blocks
 

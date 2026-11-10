@@ -373,6 +373,77 @@ class CheckerTest(ImageTest):
         )
         return bytes(image)
 
+    def with_log(self, data: bytes, records: int) -> bytes:
+        """The image with its newest checkpoint naming an intent log, as a commit leaves it: a block marked used in the
+        map, the map's checksum and the count of used blocks to match. With `records`, the block holds a log block
+        of that many records changing nothing; without, it holds what it held."""
+        image = bytearray(data)
+        volume = writer.Volume(data)
+        size = desktopfs.BLOCK_SIZE
+        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * size
+
+        # The map is one block at this size, named by the root of its header.
+        fields = list(desktopfs.OBJECT_HEADER.unpack(volume.map))
+        levels, root = fields[2], fields[7]
+        self.assertEqual(levels, 0)
+        bitmap = bytearray(image[root * size : (root + 1) * size])
+        head = max(block for block in range(volume.blocks) if not bitmap[block // 8] & (1 << (block % 8)))
+        bitmap[head // 8] |= 1 << (head % 8)
+        image[root * size : (root + 1) * size] = bitmap
+        fields[8] = desktopfs.checksum(bytes(bitmap))
+        image[at + desktopfs.CHECKPOINT_MAP_OFFSET : at + desktopfs.CHECKPOINT_MAP_OFFSET + 64] = (
+            desktopfs.OBJECT_HEADER.pack(*fields)
+        )
+
+        image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
+        image[at + desktopfs.CHECKPOINT_LOG_OFFSET : at + desktopfs.CHECKPOINT_LOG_OFFSET + 8] = head.to_bytes(
+            8, "little"
+        )
+        block = bytearray(image[at : at + size])
+        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
+        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
+            desktopfs.checksum(bytes(block)).to_bytes(8, "little")
+        )
+
+        if records:
+            # object, size, modified, flags and an empty list of pointers, each
+            record = (desktopfs.OBJECT_ROOT).to_bytes(8, "little") + bytes(24)
+            body = record * records
+            log = bytearray(size)
+            desktopfs.LOG_HEADER.pack_into(
+                log, 0, desktopfs.LOG_MAGIC, volume.generation, 0, head - 1, 0, records, len(body)
+            )
+            log[desktopfs.LOG_HEADER.size : desktopfs.LOG_HEADER.size + len(body)] = body
+            digest = desktopfs.checksum(bytes(log))
+            log[desktopfs.LOG_CHECKSUM_OFFSET : desktopfs.LOG_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
+            image[head * size : (head + 1) * size] = log
+
+        return bytes(image)
+
+    def test_an_intent_log_with_nothing_in_it_is_accepted(self) -> None:
+        volume = writer.Volume(self.with_log(self.sound_image(), 0))
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.logged(), 0)
+        self.assertFalse(any("reached by nothing" in note for note in volume.notes), volume.notes)
+
+    def test_records_in_an_intent_log_are_noted_and_refuse_an_update(self) -> None:
+        image = self.with_log(self.sound_image(), 2)
+        volume = writer.Volume(image)
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.logged(), 2)
+        self.assertTrue(any("intent log holds 2" in note for note in volume.notes), volume.notes)
+
+        # Rebuilding from the checkpoint would lose them.
+        path = self.root / "Logged.img"
+        path.write_bytes(image)
+        tool = Path(__file__).with_name("mkdesktopfs.py")
+        result = subprocess.run(
+            [sys.executable, str(tool), "--update", str(path), "--offset", "0"], capture_output=True, text=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("intent log", result.stderr)
+        self.assertEqual(path.read_bytes(), image)
+
     def test_a_checkpoint_that_miscounts_is_caught(self) -> None:
         faults = writer.Volume(self.recounted(self.sound_image(), 1)).check()
         self.assertTrue(any("blocks are used" in fault for fault in faults), faults)

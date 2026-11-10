@@ -12679,7 +12679,7 @@ static uint64_t desktopFsMicroseconds() {
 // - Replacing a file: writing 1 KB to a new file, fsync, and renaming it over the old, as
 //   programs save settings. Timed whole, since the rename is part of the pattern.
 //
-// Each case starts with the volume committed, so it pays for its own changes only.
+// Each case starts with the volumes committed, so it pays for its own changes only.
 static int measureFsync() {
   constexpr int kRounds = 200;
   const std::string path = "/Home/measure-fsync";
@@ -12714,7 +12714,7 @@ static int measureFsync() {
        {Named{Case::kAppending, "appending 100 bytes"}, Named{Case::kRewriting, "rewriting 4 KB"},
         Named{Case::kNothing, "nothing written"},
         Named{Case::kReplacing, "replacing a 1 KB file"}}) {
-    failures += fsync(descriptor) != 0;
+    sync();
     std::vector<uint64_t> times;
     auto processor = desktopFsMicroseconds();
     for (int round = 0; round < kRounds; ++round) {
@@ -12809,7 +12809,7 @@ static int measureManyFiles() {
          }},
     };
     for (const auto &[name, round] : cases) {
-      failures += fsync(sync) != 0;
+      ::sync();
       std::vector<uint64_t> times;
       auto processor = desktopFsMicroseconds();
       for (int at = 0; at < kRounds; ++at) {
@@ -26630,6 +26630,140 @@ static void logOutput(const char *program, const std::string &output) {
 // again needs --force, since it holds a volume, and leaves nothing of the file. The volume
 // replaced has committed since it was made, so a checkpoint slot left from it would have a later
 // generation than the new volume's, and be the one a mount chose.
+// Claims a partition and gives it back: the VFS withdraws its mount as it would a pulled disk's,
+// writing nothing back, and mounts it afresh once the claim closes. Waits for the mount to go, so
+// what is read afterward comes from the volume as it was left on the device.
+static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
+                                          desktop::rpc::VolumeRegistry::Client &volumes,
+                                          desktop::rpc::Vfs::Client &vfs, std::string source,
+                                          bool &ok) {
+  auto request = volumes.claimRequest();
+  request.setName(source.c_str());
+  auto claimed = co_await request.send();
+  if (claimed.ok()) {
+    desktop::base::rpc::Client transport(executor, claimed.handles.volume.take(),
+                                         desktop::rpc::Block::kInterfaceId);
+    transport.start();
+    ok = co_await awaitMounted(vfs, source, false);
+    transport.stop();
+  }
+
+  executor.stop();
+}
+
+// What fsync made durable on a volume that is then withdrawn before any commit: the mount made
+// afterward applies the intent log (services/storage.md#the-intent-log). A file is made and
+// committed, then rewritten in place, grown and shortened, each followed by fsync, which the log
+// records, and the volume is withdrawn at once. The writeback timer could commit first, which this
+// cannot tell apart, but it comes once in five seconds and this takes a fraction of one.
+static int keepsWhatFsyncLogged(const char *target) {
+  int failures = 0;
+  auto path = std::string(target) + "/Logged.bin";
+  std::string expected(3 * 4096 + 500, 'a');
+  auto descriptor = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  auto ok = (descriptor >= 0) &&
+            (write(descriptor, expected.data(), expected.size()) ==
+             static_cast<ssize_t>(expected.size())) &&
+            !fsync(descriptor);
+
+  std::string rewritten(5000, 'b');
+  ok = ok &&
+       (pwrite(descriptor, rewritten.data(), rewritten.size(), 100) ==
+        static_cast<ssize_t>(rewritten.size())) &&
+       !fsync(descriptor);
+  expected.replace(100, rewritten.size(), rewritten);
+
+  std::string grown(9000, 'c');
+  ok = ok &&
+       (pwrite(descriptor, grown.data(), grown.size(), expected.size()) ==
+        static_cast<ssize_t>(grown.size())) &&
+       !fsync(descriptor);
+  expected += grown;
+
+  ok = ok && !ftruncate(descriptor, 4 * 4096 + 7) && !fsync(descriptor);
+  expected.resize(4 * 4096 + 7);
+
+  // A store through a mapping, whose write fault may grant the pages after it too: one of those
+  // still holds what the checkpoint has, and its replacement stays unsettled, unwritten.
+  auto *mapped = ok ? static_cast<char *>(mmap(nullptr, expected.size(), PROT_READ | PROT_WRITE,
+                                               MAP_SHARED, descriptor, 0))
+                    : static_cast<char *>(MAP_FAILED);
+  ok = ok && (mapped != MAP_FAILED);
+  if (ok) {
+    mapped[4096 + 10] = 'm';
+    ok = !msync(mapped, expected.size(), MS_SYNC);
+    munmap(mapped, expected.size());
+  }
+  expected[4096 + 10] = 'm';
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  if (!ok) {
+    desktop::base::logError("Formatting: writing and syncing %s failed (errno %d).", path.c_str(),
+                            errno);
+    return 1;
+  }
+
+  std::vector<desktop::stats::Mount> mounts;
+  std::string source;
+  if (desktop::stats::readMounts(mounts)) {
+    for (const auto &mount : mounts) {
+      if (mount.target == target) {
+        source = mount.source;
+      }
+    }
+  }
+
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel vfsChannel;
+  desktop::base::Executor executor;
+  if (source.empty() ||
+      (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) || !executor.valid()) {
+    desktop::base::logError("Formatting: %s could not be withdrawn.", target);
+    return 1;
+  }
+
+  auto withdrawn = false;
+  {
+    desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
+                                                desktop::rpc::VolumeRegistry::kInterfaceId);
+    desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+    desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                            desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client vfs(vfsTransport);
+    volumesTransport.start();
+    vfsTransport.start();
+    executor.spawn(withdrawVolume(executor, volumes, vfs, source, withdrawn));
+    executor.run();
+    volumesTransport.close();
+    vfsTransport.close();
+  }
+  if (!withdrawn) {
+    desktop::base::logError("Formatting: %s stayed mounted while its partition was claimed.",
+                            target);
+    return 1;
+  }
+
+  // Mounted again under a name the partition layer gives it on its return.
+  std::string read;
+  timespec pause{0, 100 * 1000 * 1000};
+  for (unsigned attempt = 0; (attempt < 100) && (read.size() != expected.size()); ++attempt) {
+    std::ifstream back(path, std::ios::binary);
+    read.assign(std::istreambuf_iterator<char>(back), std::istreambuf_iterator<char>());
+    if (read.size() != expected.size()) {
+      nanosleep(&pause, nullptr);
+    }
+  }
+  if (read != expected) {
+    desktop::base::logError("Formatting: %s read back %zu bytes, not the %zu fsync made durable, "
+                            "after the volume was withdrawn.",
+                            path.c_str(), read.size(), expected.size());
+    ++failures;
+  }
+  return failures;
+}
+
 static int useFormatting() {
   auto partition = desktop::base::commandLineOption("formattest");
   if (!partition) {
@@ -26703,6 +26837,8 @@ static int useFormatting() {
   if (descriptor >= 0) {
     close(descriptor);
   }
+
+  failures += keepsWhatFsyncLogged(kMount);
 
   auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
   logOutput("mkdesktopfs", again);

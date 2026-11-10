@@ -28,8 +28,9 @@ namespace desktop::filesystem {
 // interleave with another at every co_await. State shared between calls (objects_, leaf_ and an
 // Object's block list) is changed only after the last await of whatever computes it. Commits are
 // the exception: one commit interleaved with another would publish a mix of both, so they hold
-// committing_. Nothing else waits for a commit, so a commit takes what it publishes before its
-// first await; see Transaction. Changes to directory records are serialized too; see naming_.
+// committing_, as does writing a record to the intent log, which a commit replaces. Nothing else
+// waits for a commit, so a commit takes what it publishes before its first await; see Transaction.
+// Changes to directory records are serialized too; see naming_.
 //
 // Running out of space is not final while this transaction has freed blocks, since a commit makes
 // them usable. So allocation commits and retries, and the blocks a commit needs are kept back from
@@ -177,6 +178,16 @@ private:
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
     uint64_t identity = 0;
+
+    // How many times it has changed, which changed() counts, and that count when the intent log
+    // last recorded it, or zero if it has not since the commit before. An object whose two are
+    // equal is durable without a commit. See sync().
+    uint64_t changes = 0;
+    uint64_t logged = 0;
+
+    // Whether the checkpoint in use holds it: read from the object table, or published since. The
+    // intent log names an object by number, which only a checkpoint holding it can apply.
+    bool checkpointed = false;
 
     // Data blocks allocate() replaced whose replacements are not settled, by index, each with the
     // pointer a commit publishes in place of the one in `blocks`. A replacement may still be
@@ -414,10 +425,33 @@ private:
 
     // How many blocks it wrote of trees, the table, the dead list and the map, for the log.
     uint64_t written = 0;
+
+    // The first block of the intent log of the checkpoint it writes, taken for it before the map
+    // is, or zero if none could be.
+    uint64_t log = 0;
   };
 
   // commit() with committing_ already held.
   base::Async<bool> commitLocked(Reader &reader);
+
+  // Makes an object durable by writing a record of it to the intent log, rather than committing,
+  // with committing_ held. False, having written nothing the log reaches, for what a record cannot
+  // say, or if the log or the block after it cannot be written; the caller then commits. See
+  // services/storage.md#the-intent-log.
+  base::Async<bool> logLocked(Reader &reader, Object &object);
+
+  // Applies the records of the mounted checkpoint's intent log, as far as it is whole, and takes
+  // the blocks it and they use. False only if the volume could not be read.
+  base::Async<bool> replay(Reader &reader);
+  base::Async<bool> applyRecord(Reader &reader, const desktopfs::LogRecord &record,
+                                std::unordered_set<uint64_t> &named);
+
+  // The intent log of the checkpoint in use: the block its next block goes to, or zero when it has
+  // none; that block's place in it; and every block it has, which the commit that replaces the
+  // checkpoint frees.
+  uint64_t logNext_ = 0;
+  uint64_t logSequence_ = 0;
+  std::vector<uint64_t> logBlocks_;
 
   // Writes a transaction's trees, free map, object table and checkpoint. On failure nothing it
   // wrote is referenced, and the caller returns the transaction's changes to the next commit.
@@ -554,6 +588,7 @@ private:
   // Marks an object changed for the next commit.
   void changed(Object &object) {
     object.dirty = true;
+    ++object.changes;
     dirty_ = true;
     activate(object);
   }

@@ -218,6 +218,23 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
 
   label_ = superblock_.label;
   identifier_ = superblock_.identifier;
+
+  // What fsync made durable since the checkpoint, applied before anything else reads the volume.
+  // The log's first block is marked used in the map; those after it, and the data they name, are
+  // taken as they are found. Published by the next commit.
+  logNext_ = 0;
+  logSequence_ = 0;
+  logBlocks_.clear();
+  if (!superblock_.sealed() && checkpoint_.log && (checkpoint_.log < superblock_.blockCount)) {
+    logNext_ = checkpoint_.log;
+    logBlocks_.push_back(logNext_);
+    if (!co_await replay(reader)) {
+      desktop::base::logError("%s's intent log could not be read past a point; what fsync made "
+                              "durable after it is lost.",
+                              superblock_.label.c_str());
+    }
+  }
+
   co_return true;
 }
 
@@ -594,6 +611,7 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
   auto made = std::make_unique<Object>();
   made->number = object;
   made->header = header;
+  made->checkpointed = true;
 
   made->identity = ++identities_;
   auto *loaded = made.get();
@@ -737,6 +755,9 @@ uint64_t DesktopFormat::commitBase(bool freeing) const {
   uint32_t levels = 0;
   auto needs =
       tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks + nodesFor(mapBlocks, levels);
+
+  // The next checkpoint's first log block.
+  needs += 1;
 
   // What a removal may use: rewriting a directory or two, and their trees.
   constexpr uint64_t kRemovalMargin = 16;
@@ -2573,14 +2594,255 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
 base::Async<bool> DesktopFormat::sync(Reader &reader, Inode file) {
   // A commit ends with the device's barrier, so an object the last commit to finish published, and
   // nothing has changed since, is on the device already, as is one never loaded, which has not
-  // changed since the checkpoint mount read. One a commit in progress took is durable when that
-  // commit is, which commit() waits for.
-  auto known = objects_.find(file);
-  if ((known == objects_.end()) || (!known->second->dirty && !known->second->publishing)) {
+  // changed since the checkpoint mount read. So is one the intent log recorded and nothing has
+  // changed since. One a commit in progress took is durable when that commit is, which taking
+  // committing_ waits for.
+  auto durable = [this, file] {
+    auto known = objects_.find(file);
+    if (known == objects_.end()) {
+      return true;
+    }
+
+    const auto &object = *known->second;
+    return (!object.dirty && !object.publishing) ||
+           (object.logged && (object.logged == object.changes));
+  };
+
+  if (durable()) {
     co_return true;
   }
 
-  co_return co_await commit(reader);
+  auto held = co_await committing_->lock();
+  if (durable()) {
+    co_return true;
+  }
+
+  // A record in the log costs a block and one barrier; a commit, the paths to every change on the
+  // volume and two. See services/storage.md#the-intent-log.
+  auto known = objects_.find(file);
+  if ((known != objects_.end()) && co_await logLocked(reader, *known->second)) {
+    co_return true;
+  }
+
+  co_return co_await commitLocked(reader);
+}
+
+base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {
+  // What a record can say: a named file's length, time, flags and data. A name made or removed, an
+  // orphan, a directory's records and a compressed file's stream go through a commit.
+  if (!logNext_ || !object.checkpointed || (object.header.type != desktopfs::kTypeFile) ||
+      !object.named || object.orphaned || object.header.compressed()) {
+    co_return false;
+  }
+
+  // Everything is taken before the first await, as a commit takes what it publishes: a change made
+  // while the record is written is the next record's or the next commit's.
+  desktopfs::LogBlock block;
+  block.generation = checkpoint_.generation;
+  block.sequence = logSequence_;
+
+  desktopfs::LogRecord record;
+  record.object = object.number;
+  record.size = object.header.size;
+  record.modified = object.header.modified;
+  record.flags = object.header.flags;
+  if (object.loaded) {
+    // As a commit would publish them: an unsettled replacement's place holds what it replaced. Of
+    // those, only a block taken since the checkpoint, born after it, or a hole put where data was:
+    // a block born no later is the checkpoint's own, still where the checkpoint has it, since a
+    // block never moves to another place.
+    std::vector<uint64_t> indices(object.changed.begin(), object.changed.end());
+    std::sort(indices.begin(), indices.end());
+    auto count = object.header.blocks();
+    for (auto index : indices) {
+      auto pointer = publishedAt(object, index);
+      if ((index < count) && (!pointer.block || (pointer.birth > checkpoint_.generation))) {
+        record.entries.push_back({index, pointer});
+      }
+    }
+  }
+
+  if (desktopfs::kLogHeaderSize + record.bytes() > desktopfs::kBlockSize) {
+    co_return false;
+  }
+
+  auto number = object.number;
+  auto identity = object.identity;
+  auto changes = object.changes;
+  auto into = logNext_;
+
+  // The block after this one is taken now, so this one can name it. Not from what commits keep
+  // back, as data is not.
+  block.next = takeData(nullptr, false);
+  if (!block.next) {
+    co_return false;
+  }
+  block.records.push_back(std::move(record));
+
+  auto scratch = co_await reader.claim();
+  if (!scratch || !desktopfs::writeLogBlock(scratch.data(), block)) {
+    untake(block.next);
+    co_return false;
+  }
+
+  // The data the record names was written before it, and one barrier puts both on the device. A
+  // volume stopped before the barrier may hold the record and not the data, which replay finds by
+  // the data's checksums; the fsync waiting here had not returned.
+  if (!co_await reader.write(deviceBlock(into), perBlock_, scratch) || !co_await reader.flush()) {
+    untake(block.next);
+    co_return false;
+  }
+
+  logBlocks_.push_back(block.next);
+  logNext_ = block.next;
+  ++logSequence_;
+
+  auto known = objects_.find(number);
+  if ((known != objects_.end()) && (known->second->identity == identity)) {
+    known->second->logged = changes;
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::replay(Reader &reader) {
+  uint64_t records = 0;
+  std::unordered_set<uint64_t> named;
+  for (;;) {
+    auto held = co_await reader.read(deviceBlock(logNext_), perBlock_);
+    if (!held) {
+      logNext_ = 0;
+      co_return false;
+    }
+
+    desktopfs::LogBlock block;
+    if (!desktopfs::readLogBlock(held.data(), checkpoint_.generation, logSequence_, block)) {
+      break;
+    }
+
+    // Each record's data was written before it, with no barrier between, so a block whose
+    // checksum does not match was lost with the volume, and so was the fsync that wrote the record:
+    // it was waiting for the barrier after. That record and those after it are dropped. A block
+    // the map gives to anything but an earlier record is damage, and ends the log too.
+    auto whole = true;
+    for (const auto &record : block.records) {
+      for (const auto &entry : record.entries) {
+        auto at = entry.pointer.block;
+        if (!at || (entry.pointer.birth <= checkpoint_.generation)) {
+          continue;
+        }
+
+        if ((at >= superblock_.blockCount) || (used(at) && !named.count(at))) {
+          whole = false;
+          break;
+        }
+
+        auto data = co_await reader.read(deviceBlock(at), perBlock_);
+        if (!data) {
+          logNext_ = 0;
+          co_return false;
+        }
+        if (desktopfs::checksum(data.data(), desktopfs::kBlockSize) != entry.pointer.hash) {
+          whole = false;
+          break;
+        }
+      }
+
+      if (!whole) {
+        break;
+      }
+    }
+
+    if (!whole) {
+      break;
+    }
+
+    for (const auto &record : block.records) {
+      if (!co_await applyRecord(reader, record, named)) {
+        desktop::base::logError("%s's intent log names object %llu, which its checkpoint does not "
+                                "hold as a file; the log ends there.",
+                                superblock_.label.c_str(),
+                                static_cast<unsigned long long>(record.object));
+        whole = false;
+        break;
+      }
+      ++records;
+    }
+
+    if (!whole) {
+      logNext_ = 0;
+      break;
+    }
+
+    // The next block is the log's too until the next commit, whether or not it was written: the
+    // next record goes there. One the map already gives to something ends the log.
+    auto next = block.next;
+    if (!next || (next >= superblock_.blockCount) || used(next)) {
+      logNext_ = 0;
+      break;
+    }
+
+    mark(next);
+    --free_;
+    logBlocks_.push_back(next);
+    logNext_ = next;
+    ++logSequence_;
+  }
+
+  if (records) {
+    desktop::base::logInfo("Applied %llu record(s) from %s's intent log.",
+                           static_cast<unsigned long long>(records), superblock_.label.c_str());
+  }
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::applyRecord(Reader &reader, const desktopfs::LogRecord &record,
+                                             std::unordered_set<uint64_t> &named) {
+  auto *object = co_await objectAt(reader, record.object);
+  if (!object || (object->header.type != desktopfs::kTypeFile) || object->header.compressed() ||
+      !co_await load(reader, *object)) {
+    co_return false;
+  }
+
+  // As truncate() and wrote() leave it: past the new end freed, and each pointer the record names
+  // in place of what was there, which is freed unless an earlier record named it too.
+  object->header.size = record.size;
+  object->header.modified = record.modified;
+  object->header.flags = record.flags;
+  auto count = object->header.blocks();
+  for (auto index = count; index < object->blocks.size(); ++index) {
+    give(object->blocks[static_cast<size_t>(index)]);
+    object->changed.insert(index);
+  }
+  object->blocks.resize(static_cast<size_t>(count));
+
+  for (const auto &entry : record.entries) {
+    // A block born no later than the checkpoint is its own, where it already is.
+    if ((entry.index >= count) ||
+        (entry.pointer.block && (entry.pointer.birth <= checkpoint_.generation))) {
+      continue;
+    }
+
+    // A block an earlier record named is taken already; any other, free in the checkpoint's map,
+    // is taken now.
+    auto at = entry.pointer.block;
+    if (at && !used(at)) {
+      mark(at);
+      --free_;
+      named.insert(at);
+    }
+
+    auto &slot = object->blocks[static_cast<size_t>(entry.index)];
+    if (slot.block != at) {
+      give(slot);
+    }
+    slot = entry.pointer;
+    object->changed.insert(entry.index);
+  }
+
+  // Durable already, in the log, until the commit that publishes it.
+  changed(*object);
+  object->logged = object->changes;
+  co_return true;
 }
 
 void DesktopFormat::retire(Transaction &transaction, const desktopfs::Pointer &pointer) const {
@@ -2693,6 +2955,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   deadPending_.clear();
   dirty_ = false;
 
+  // The checkpoint's intent log starts empty, at a block taken now, before the map is written, so
+  // that the map marks it. The current log's blocks are freed with what this commit stops using:
+  // what they recorded, this commit publishes, since a record is written with committing_ held.
+  transaction.log = take();
+  transaction.stopped.insert(transaction.stopped.end(), logBlocks_.begin(), logBlocks_.end());
+
   desktopfs::Checkpoint next;
   auto published = co_await publish(reader, transaction, next);
 
@@ -2738,6 +3006,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     deadPending_.insert(deadPending_.begin(), transaction.dead.begin(),
                         transaction.dead.begin() + static_cast<long>(transaction.captured));
     dirty_ = true;
+
+    // The checkpoint in use still names its log, which goes on.
+    untake(transaction.log);
     co_return false;
   }
 
@@ -2753,6 +3024,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   }
 
   checkpoint_ = next;
+  logNext_ = transaction.log;
+  logSequence_ = 0;
+  logBlocks_.clear();
+  if (logNext_) {
+    logBlocks_.push_back(logNext_);
+  }
 
   // The table and map as just written.
   auto adopt = [](Structure &structure, const desktopfs::ObjectHeader &header, const Edit &edit) {
@@ -2780,6 +3057,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     auto *object = current(publication);
     if (object) {
       object->publishing = false;
+      object->checkpointed = true;
     }
 
     if (!publication.edited) {
@@ -3046,6 +3324,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.map = transaction.mapHeader;
   next.snapshots = snapshots_.header;
   next.dead = transaction.deadHeader;
+  next.log = transaction.log;
 
   // What the map marks used, which the checkpoint records: the blocks of it this commit rewrote as
   // counted while writing them, and the rest as counted when they were last written.

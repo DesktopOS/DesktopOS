@@ -65,6 +65,7 @@ constexpr size_t kCheckChecksum = 8;
 constexpr size_t kCheckNextObject = 16;
 constexpr size_t kCheckBlocksUsed = 24;
 constexpr size_t kCheckTime = 32;
+constexpr size_t kCheckLog = 40;
 constexpr size_t kCheckTable = 64;
 constexpr size_t kCheckMap = 128;
 constexpr size_t kCheckSnapshots = 192;
@@ -436,6 +437,7 @@ bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
   into.nextObject = read64(block + kCheckNextObject);
   into.blocksUsed = read64(block + kCheckBlocksUsed);
   into.time = read64(block + kCheckTime);
+  into.log = read64(block + kCheckLog);
 
   return readObjectHeader(block + kCheckTable, into.table) &&
          readObjectHeader(block + kCheckMap, into.map) &&
@@ -483,6 +485,7 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckNextObject, from.nextObject);
   write64(block + kCheckBlocksUsed, from.blocksUsed);
   write64(block + kCheckTime, from.time);
+  write64(block + kCheckLog, from.log);
   writeObjectHeader(block + kCheckTable, from.table);
   writeObjectHeader(block + kCheckMap, from.map);
   writeObjectHeader(block + kCheckSnapshots, from.snapshots);
@@ -490,6 +493,115 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
 
   // Over the block with the checksum field zeroed, as it already is.
   write64(block + kCheckChecksum, checksum(block, kBlockSize));
+}
+
+namespace {
+
+constexpr size_t kLogMagicAt = 0;
+constexpr size_t kLogGeneration = 8;
+constexpr size_t kLogSequence = 16;
+constexpr size_t kLogNext = 24;
+constexpr size_t kLogChecksum = 32;
+constexpr size_t kLogRecords = 40;
+constexpr size_t kLogLength = 44;
+
+constexpr size_t kLogObjectAt = 0;
+constexpr size_t kLogSizeAt = 8;
+constexpr size_t kLogModifiedAt = 16;
+constexpr size_t kLogFlagsAt = 24;
+constexpr size_t kLogCountAt = 28;
+} // namespace
+
+bool writeLogBlock(uint8_t *block, const LogBlock &from) {
+  size_t length = 0;
+  for (const auto &record : from.records) {
+    length += record.bytes();
+  }
+  if (kLogHeaderSize + length > kBlockSize) {
+    return false;
+  }
+
+  memset(block, 0, kBlockSize);
+  memcpy(block + kLogMagicAt, kLogMagic, sizeof(kLogMagic));
+  write64(block + kLogGeneration, from.generation);
+  write64(block + kLogSequence, from.sequence);
+  write64(block + kLogNext, from.next);
+  write32(block + kLogRecords, static_cast<uint32_t>(from.records.size()));
+  write32(block + kLogLength, static_cast<uint32_t>(length));
+
+  auto *at = block + kLogHeaderSize;
+  for (const auto &record : from.records) {
+    write64(at + kLogObjectAt, record.object);
+    write64(at + kLogSizeAt, record.size);
+    write64(at + kLogModifiedAt, record.modified);
+    write16(at + kLogFlagsAt, record.flags);
+    write32(at + kLogCountAt, static_cast<uint32_t>(record.entries.size()));
+    at += kLogRecordSize;
+
+    for (const auto &entry : record.entries) {
+      write64(at, entry.index);
+      write64(at + 8 + kPointerBlock, entry.pointer.block);
+      write64(at + 8 + kPointerHash, entry.pointer.hash);
+      write64(at + 8 + kPointerBirth, entry.pointer.birth);
+      at += kLogEntrySize;
+    }
+  }
+
+  // Over the block with the checksum field zeroed, as it already is.
+  write64(block + kLogChecksum, checksum(block, kBlockSize));
+  return true;
+}
+
+bool readLogBlock(const uint8_t *block, uint64_t generation, uint64_t sequence, LogBlock &into) {
+  if (memcmp(block + kLogMagicAt, kLogMagic, sizeof(kLogMagic)) ||
+      (read64(block + kLogGeneration) != generation) ||
+      (read64(block + kLogSequence) != sequence) ||
+      (checksumExcept(block, kLogChecksum) != read64(block + kLogChecksum))) {
+    return false;
+  }
+
+  auto count = read32(block + kLogRecords);
+  auto length = read32(block + kLogLength);
+  if (kLogHeaderSize + length > kBlockSize) {
+    return false;
+  }
+
+  into.generation = generation;
+  into.sequence = sequence;
+  into.next = read64(block + kLogNext);
+  into.records.clear();
+
+  const auto *at = block + kLogHeaderSize;
+  const auto *end = at + length;
+  for (uint32_t index = 0; index < count; ++index) {
+    if (static_cast<size_t>(end - at) < kLogRecordSize) {
+      return false;
+    }
+
+    LogRecord record;
+    record.object = read64(at + kLogObjectAt);
+    record.size = read64(at + kLogSizeAt);
+    record.modified = read64(at + kLogModifiedAt);
+    record.flags = read16(at + kLogFlagsAt);
+    auto entries = read32(at + kLogCountAt);
+    at += kLogRecordSize;
+
+    if (static_cast<size_t>(end - at) / kLogEntrySize < entries) {
+      return false;
+    }
+
+    record.entries.resize(entries);
+    for (auto &entry : record.entries) {
+      entry.index = read64(at);
+      entry.pointer = {read64(at + 8 + kPointerBlock), read64(at + 8 + kPointerHash),
+                       read64(at + 8 + kPointerBirth)};
+      at += kLogEntrySize;
+    }
+
+    into.records.push_back(std::move(record));
+  }
+
+  return at == end;
 }
 
 void writeSuperblock(uint8_t *block, const Superblock &from) {

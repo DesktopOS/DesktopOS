@@ -28,6 +28,8 @@ from desktopfs import (
     CHECKPOINT_COUNT,
     CHECKPOINT_DEAD_OFFSET,
     CHECKPOINT_FIRST,
+    CHECKPOINT_LOG,
+    CHECKPOINT_LOG_OFFSET,
     CHECKPOINT_MAP_OFFSET,
     CHECKPOINT_SNAPSHOTS_OFFSET,
     CHECKPOINT_TABLE_OFFSET,
@@ -44,6 +46,9 @@ from desktopfs import (
     FLAG_EXECUTABLE,
     FREED,
     LABEL_SIZE,
+    LOG_CHECKSUM_OFFSET,
+    LOG_HEADER,
+    LOG_MAGIC,
     MAGIC,
     OBJECT_HEADER,
     OBJECT_HEADER_SIZE,
@@ -588,8 +593,8 @@ class Volume:
         self.checkpoint_count = count
 
         self.checkpoint = self.newest()
-        self.generation, self.next_object, self.blocks_used = self.checkpoint[:3]
-        self.table, self.map, self.snapshot_table, self.dead = self.checkpoint[3:]
+        self.generation, self.next_object, self.blocks_used, self.log = self.checkpoint[:4]
+        self.table, self.map, self.snapshot_table, self.dead = self.checkpoint[4:]
         self.table_data = self.read(self.table)
 
     def complain(self, what: str) -> None:
@@ -602,9 +607,9 @@ class Volume:
             raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
-    def newest(self) -> tuple[int, int, int, bytes, bytes, bytes, bytes]:
-        """The highest generation whose checksum validates, which is what a mount uses: its generation, next object
-        and blocks used, and the headers of the object table, free map, snapshot table and dead list."""
+    def newest(self) -> tuple[int, int, int, int, bytes, bytes, bytes, bytes]:
+        """The highest generation whose checksum validates, which is what a mount uses: its generation, next object,
+        blocks used and intent log, and the headers of the object table, free map, snapshot table and dead list."""
         best = None
         for slot in range(self.checkpoint_count):
             data = self.block(self.checkpoint_first + slot)
@@ -631,12 +636,34 @@ class Volume:
                         CHECKPOINT_DEAD_OFFSET,
                     )
                 )
-                best = (generation, next_object, used, *headers)
+                (log,) = CHECKPOINT_LOG.unpack_from(data, CHECKPOINT_LOG_OFFSET)
+                best = (generation, next_object, used, log, *headers)
 
         if best is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
 
         return best
+
+    def logged(self) -> int:
+        """How many records the intent log holds: changes fsync made durable that no checkpoint holds yet, which only a
+        mount, replaying them, applies. Its blocks are followed as a mount follows them, until one that does not
+        carry this checkpoint's generation and its place in the log, or fails its checksum."""
+        records = 0
+        block = self.log
+        sequence = 0
+        while 0 < block < self.blocks:
+            data = self.block(block)
+            magic, generation, place, following, digest, count, _ = LOG_HEADER.unpack_from(data, 0)
+            bare = bytearray(data)
+            bare[LOG_CHECKSUM_OFFSET : LOG_CHECKSUM_OFFSET + 8] = bytes(8)
+            if (magic != LOG_MAGIC) or (generation != self.generation) or (place != sequence):
+                break
+            if checksum(bytes(bare)) != digest:
+                break
+            records += count
+            block = following
+            sequence += 1
+        return records
 
     def walk(self, header: bytes, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
         """Every data block of an object, in order, checking every pointer on the way down.
@@ -816,6 +843,18 @@ class Volume:
         self.walk(self.map, structures)
         snapshots = self.snapshots()
         self.walk(self.snapshot_table, structures)
+
+        # The first block of the intent log, which the commit that wrote the checkpoint took for it. The blocks after
+        # it, and the data its records name, are free in this map: a mount that replays them takes them.
+        if self.log:
+            if self.log >= self.blocks:
+                self.complain(f"the intent log starts at block {self.log}, outside the volume")
+            else:
+                structures.add(self.log)
+                if records := self.logged():
+                    self.notes.append(
+                        f"the intent log holds {records} record(s) of changes no checkpoint holds; a mount applies them"
+                    )
 
         # What the snapshots hold beyond what the volume does. A snapshot's root is the checkpoint it kept, so nothing
         # in it can be born after that.
@@ -1175,6 +1214,13 @@ def main() -> int:
             return 1
         if existing.sealed:
             sys.stderr.write(f"mkdesktopfs: {options.update} is sealed, and may not be written to\n")
+            return 1
+        # Rebuilding from the checkpoint would lose what fsync made durable since it.
+        if records := existing.logged():
+            sys.stderr.write(
+                f"mkdesktopfs: {options.update} holds {records} change(s) in its intent log that no checkpoint holds; "
+                "mount it once, which applies them, before updating it\n"
+            )
             return 1
         options.output = options.update
         options.uuid = str(existing.uuid)

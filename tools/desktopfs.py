@@ -82,6 +82,18 @@ CHECKPOINT_MAP_OFFSET = 128
 CHECKPOINT_SNAPSHOTS_OFFSET = 192
 CHECKPOINT_DEAD_OFFSET = 256
 
+# The first block of the checkpoint's intent log, or zero for none: what fsync made durable since the checkpoint, which
+# a mount replays. Zero in every checkpoint this writes. See services/storage.md, The intent log.
+CHECKPOINT_LOG = struct.Struct("<Q")
+CHECKPOINT_LOG_OFFSET = 40
+
+# One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
+# next is written to, its checksum, and the records and bytes after this header it holds. A block that does not carry
+# its checkpoint's generation and its place, or fails its checksum, ends the log.
+LOG_MAGIC = b"DTOPLOG\0"
+LOG_HEADER = struct.Struct("<8sQQQQII")
+LOG_CHECKSUM_OFFSET = 32
+
 # object, recordLength, nameLength, type, flags. A recordLength of zero ends the block, and an object of zero is a
 # removed record whose space may be reused.
 DIRECTORY_RECORD = struct.Struct("<QIHBB")
