@@ -12,6 +12,7 @@
 
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <unistd.h>
 
@@ -380,6 +381,13 @@ uint32_t ComputeQueue::submit(const Submission &submission) {
 
 uint32_t ComputeQueue::completed() const { return read32(memory_.writeback.cpu + kFenceOffset); }
 
+bool ComputeQueue::active() const {
+  select();
+  auto active = (mmio_.read(kGcCpHqdActive) & 1) != 0;
+  deselect();
+  return active;
+}
+
 ComputeQueue::State ComputeQueue::state() const {
   State found;
   select();
@@ -394,6 +402,39 @@ ComputeQueue::State ComputeQueue::state() const {
   found.pqStatus = mmio_.read(kGcCpPqStatus);
   found.pollControl = mmio_.read(kGcCpPqWptrPollCntl);
   found.writtenBackRptr = read32(memory_.writeback.cpu + kRptrOffset);
+  found.fence = read32(memory_.writeback.cpu + kFenceOffset);
   return found;
+}
+
+void ComputeQueue::reportMemory(const std::function<void(const char *line)> &report) const {
+  // `count` dwords from dword `first` of `base`, which wraps after `size` dwords, eight a line.
+  auto dump = [&](const char *what, const volatile uint8_t *base, uint64_t first, size_t count,
+                  size_t size) {
+    for (size_t at = 0; at < count; at += 8) {
+      char line[128];
+      auto used = snprintf(line, sizeof(line), "%s %03llx:", what,
+                           static_cast<unsigned long long>((first + at) % size));
+      for (size_t index = at; (index < count) && (index < at + 8); ++index) {
+        used += snprintf(line + used, sizeof(line) - used, " %08x",
+                         read32(base + ((first + index) % size) * 4));
+      }
+      report(line);
+    }
+  };
+  dump("writeback", memory_.writeback.cpu, 0, (kFenceOffset / 4) + 4, memory_.writeback.size / 4);
+
+  select();
+  auto eopWptr = mmio_.read(hqdRegister({0x126e, "CP_HQD_EOP_WPTR"})) & 0x1fff;
+  deselect();
+  constexpr size_t kEopDwords = kEopSize / 4;
+  dump("end-of-pipe buffer", memory_.eop.cpu, (eopWptr + kEopDwords - 16) % kEopDwords, 32,
+       kEopDwords);
+
+  auto ringDwords = memory_.ring.size / 4;
+  for (auto at = (wptr_ >= kRingAlignment) ? wptr_ - kRingAlignment : 0; at < wptr_; ++at) {
+    if (read32(memory_.ring.cpu + (at % ringDwords) * 4) == packet3(kOpReleaseMem, 6)) {
+      dump("RELEASE_MEM in the ring at", memory_.ring.cpu, at, 8, ringDwords);
+    }
+  }
 }
 } // namespace desktop::amdgpu

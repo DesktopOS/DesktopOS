@@ -367,6 +367,16 @@ by writing back what the registers held before it was first turned on: amdgpu's 
 leaves the coarse-grain overrides cleared, and a reset that started the CP again over them
 failed its ring test the way a gated CP misses a write pointer moved by register.
 
+GFXOFF powering the engine off loses the compute queue, which the driver programs through its
+registers: on the laptop a client's compute work submitted after the desktop had gone idle
+found the queue inactive, its registers back at their power-on values, and never ran. amdgpu
+maps its compute queues through the kernel interface queue instead, and its firmware restores
+them; the kernel interface queue itself survived. So the driver holds GFXOFF off, as for the
+video engine, from a client submission to the compute queue until the queue has nothing pending,
+and under that hold, before each submission, reads whether the queue is active and starts it
+again from empty if not. `Gpu.powerReport` counts these restarts. The hold also keeps a queue
+with work pending, which may be waiting rather than running, from being lost.
+
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
 while one is outstanding, so an idle GPU does not wake the driver. A ring that has then
 finished nothing for 2 s has the GPU reset (see [Resetting the GPU](#resetting-the-gpu)).
@@ -730,7 +740,10 @@ A hung graphics ring or compute queue first has the waves of its oldest submissi
 killed, as `amdgpu_ring_soft_recovery` does on GFX 9: an `SQ_CMD` kill broadcast to every SIMD
 for waves of that VMID, in RLC safe mode, repeated for up to 10 ms until the ring retires
 something. If it does, a shader that never ended was the hang: its context is lost, since its
-work did not finish, and nothing else is disturbed. Otherwise, and at once for a rejected packet
+work did not finish, and nothing else is disturbed. A compute queue that had waves killed is
+then started again from empty before its next submission, once nothing is pending on it: on the
+laptop the next submission after a kill was sometimes read to its end with no end-of-pipe event
+outstanding, yet its fence was never written nor its interrupt raised. Otherwise, and at once for a rejected packet
 or a video engine ring, the whole GPU is reset, as `amdgpu_device_gpu_recover` does: for MP1 10.0
 `soc15_asic_reset_method` chooses a mode 2 reset, the SMU's `DeviceDriverReset` (`0x1e`) with
 argument 2, which `soc15_asic_reset` makes on Picasso and not on the original Raven, whose reset
@@ -825,7 +838,22 @@ The registers are the reason for each step. On the laptop on 2026-11-10 (product
   `CP_HQD_ERROR` `00080000`. After `GRBM_SOFT_RESET` and putting the registers back, four of the
   compute queue's registers still differed from bind: its doorbell control's hit bit, its PQ
   control, `CP_HQD_HQ_STATUS0` and its write pointer, which writing them did not change.
-  The runtime path, a client's hang while the desktop runs on the GPU, has not run yet.
+- `gpuhang shader` with the desktop on the GPU found the compute queue already lost to GFXOFF
+  (above), so no wave ran and killing waves could not help, and the reset that followed did not
+  start the engines again: the graphics ring's test never ran, the CP idle with its read pointer
+  at 0, the way a gated CP misses a write pointer moved by register. Clock gating had been on,
+  and turning it off had left `RLC_CGTT_MGCG_OVERRIDE` at `ffffffe7` (`ffffffff` at bind) and
+  `RLC_CGCG_CGLS_CTRL_3D` at `0000003c` (`0001003c`). With the compute queue started again
+  when found lost and clock gating's registers put back as they were, `gpuhang shader` run twice
+  had both hangs ended by killing the waves, and the first follow-up submission ran. The
+  second follow-up's was read to its end but its fence never landed, and the queue was then
+  found inactive at its power-on values. The reset that followed took 729 ms and its ring checks
+  passed. With GFXOFF then held off while the compute queue had work pending, the same happened
+  to the first run's follow-up with the queue still active: the CP idle, its end-of-pipe queue
+  empty and no event outstanding, no fence and no interrupt. Three more runs after that reset,
+  with clock gating, power gating and GFXOFF off, had every follow-up run. With the compute
+  queue started again from empty after a kill, five runs from a fresh boot, with power saving on,
+  were each ended by killing the waves, every follow-up ran, and nothing was reset.
 
 The mode 2 reset's effect on the display engine is not known either: if it leaves it running,
 switching the panel off is more than the reset needs.

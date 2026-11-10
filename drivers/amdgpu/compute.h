@@ -66,6 +66,16 @@ public:
   // had a MEC started again write in the faulted queue's VMID. Only for an inactive queue.
   void forget();
 
+  // Whether the HQD is active. GFXOFF powering the engine off loses a queue programmed through
+  // registers, as start() programs this one: amdgpu maps its compute queues through the kernel
+  // interface queue, whose firmware restores them.
+  bool active() const;
+
+  // The writeback page's pointers and fence, the end-of-pipe buffer around the HQD's pointer into
+  // it, and each RELEASE_MEM in the last 256 dwords written to the ring, a line at a time, for a
+  // report on a submission whose fence never landed.
+  void reportMemory(const std::function<void(const char *line)> &report) const;
+
   // Each HQD register whose value differs from the one the first start() found, with both.
   void changedSinceBoot(
       const std::function<void(const char *name, uint32_t now, uint32_t boot)> &report) const;
@@ -109,6 +119,7 @@ public:
     uint32_t pqStatus = 0;
     uint32_t pollControl = 0;
     uint32_t writtenBackRptr = 0;
+    uint32_t fence = 0;
     uint32_t vmid = 0;
     uint32_t mqdControl = 0;
   };

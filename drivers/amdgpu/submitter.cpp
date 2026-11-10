@@ -101,15 +101,20 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
 
 void Submitter::retire() {
   auto completed = ring_.completed();
+  auto any = false;
   while (!pending_.empty() && (static_cast<int32_t>(completed - pending_.front().fence) >= 0)) {
     auto done = std::move(pending_.front());
     pending_.pop_front();
+    any = true;
     retiredPointer_ = done.end;
     lastRetired_ = std::chrono::steady_clock::now();
     if (done.retired) {
       done.retired();
     }
     done.context->complete(done.timeline, done.sequence);
+  }
+  if (any && pending_.empty() && idle_) {
+    idle_();
   }
 }
 
@@ -128,6 +133,9 @@ size_t Submitter::abandon() {
     entry.context->abandon(entry.timeline, entry.sequence);
   }
   pending_.clear();
+  if (lost && idle_) {
+    idle_();
+  }
   return lost;
 }
 

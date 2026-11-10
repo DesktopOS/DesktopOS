@@ -89,6 +89,10 @@ public:
   // ring's engine is running. If it returns false, the submission is refused (kUnavailable).
   void onWake(std::function<bool()> wake) { wake_ = std::move(wake); }
 
+  // Called when the last pending submission retires or is dropped, leaving the ring with nothing
+  // outstanding.
+  void onIdle(std::function<void()> idle) { idle_ = std::move(idle); }
+
   // Has the processor flush a VMID's translations, through the hub's registers, before giving the
   // ring a submission that needs it, rather than the ring itself. For a ring whose engine cannot
   // write the hub's registers: the video engine's never finished a register command on the
@@ -155,6 +159,7 @@ private:
   std::optional<uint32_t> reported_;
   std::function<void()> submitted_;
   std::function<bool()> wake_;
+  std::function<void()> idle_;
   bool held_ = false;
 };
 } // namespace desktop::amdgpu

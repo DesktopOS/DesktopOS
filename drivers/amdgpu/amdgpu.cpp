@@ -893,6 +893,7 @@ private:
     }
     if (engines && compute_) {
       compute_->start();
+      computeWavesKilled_ = false;
       compute_->enableInterrupts();
       if (computePolling_) {
         compute_->enablePolling();
@@ -2513,6 +2514,8 @@ private:
     appendLine(report, "Hangs: %llu reset(s), %llu ended by killing a context's waves",
                static_cast<unsigned long long>(resetCount_),
                static_cast<unsigned long long>(wavesKilled_));
+    appendLine(report, "Compute queue: started again %llu time(s) after GFXOFF lost it",
+               static_cast<unsigned long long>(computeRestarts_));
     return report;
   }
 
@@ -3186,6 +3189,9 @@ private:
         ++wavesKilled_;
         base::logWarning("Killing VMID %u's waves let the %s go on; its context is lost.", vmid,
                          ring);
+        if (&submitter == &*computeSubmitter_) {
+          computeWavesKilled_ = true;
+        }
         context.lose();
         if (server_) {
           server_->retired();
@@ -3327,10 +3333,10 @@ private:
     auto state = compute.state();
     auto log = error ? base::logError : base::logInfo;
     log("  HQD active %x, VMID %x, MQD control %08x, read pointer %x (written back %x), write "
-        "pointer %x (ours %llx); doorbell control %08x, PQ control %08x, PQ status %08x, poll "
-        "control %08x",
+        "pointer %x (ours %llx), fence %x; doorbell control %08x, PQ control %08x, PQ status "
+        "%08x, poll control %08x",
         state.active, state.vmid, state.mqdControl, state.rptr, state.writtenBackRptr, state.wptr,
-        static_cast<unsigned long long>(compute.writePointer()), state.doorbellControl,
+        static_cast<unsigned long long>(compute.writePointer()), state.fence, state.doorbellControl,
         state.pqControl, state.pqStatus, state.pollControl);
   }
 
@@ -3346,6 +3352,7 @@ private:
     auto fault = gfxHub_->lastFault();
     base::logError("  GFXHUB fault status %08x at GPU %llx", fault.status,
                    static_cast<unsigned long long>(fault.address));
+    compute.reportMemory([](const char *line) { base::logError("  %s", line); });
   }
 
   // gfx_v9_0_hw_init's order, less the compute queues: the GFXHUB set up as the MMHUB was, the
@@ -3456,6 +3463,65 @@ private:
 
     base::logInfo("The CP wrote SCRATCH_REG0.");
     return true;
+  }
+
+  // Before each client submission to the compute queue: GFXOFF powering the engine off loses the
+  // queue (ComputeQueue::active), so GFXOFF is held off from the first submission until the queue
+  // has nothing pending, and a queue found inactive under that hold is started again from empty,
+  // as after waking. A queue that had a context's waves killed is started again from empty too,
+  // once nothing is pending on it: on the laptop, the next submission after a kill sometimes never
+  // had its fence written, though the CP had read all of it and had no end-of-pipe event left.
+  bool wakeCompute() {
+    holdGfxForCompute();
+    if (computeWavesKilled_ && !computeSubmitter_->pending()) {
+      computeWavesKilled_ = false;
+      base::logInfo("Starting the compute queue again from empty after killing waves on it.");
+      compute_->stop();
+      restartCompute();
+      return true;
+    }
+    if (compute_->active()) {
+      return true;
+    }
+    if (++computeRestarts_ == 1) {
+      base::logInfo("The compute queue was inactive, as GFXOFF leaves it; starting it again before "
+                    "a submission.");
+    } else {
+      base::logDebug("Starting the compute queue again after GFXOFF (%llu times so far).",
+                     static_cast<unsigned long long>(computeRestarts_));
+    }
+    restartCompute();
+    return true;
+  }
+
+  // Starts the stopped or lost compute queue again from empty; whatever was pending on it is lost.
+  void restartCompute() {
+    compute_->start();
+    compute_->enableInterrupts();
+    if (computePolling_) {
+      compute_->enablePolling();
+    }
+    if (auto lost = computeSubmitter_->restarted()) {
+      base::logWarning("%zu submissions were lost with the compute queue, and their contexts with "
+                       "them.",
+                       lost);
+      // Dropping them released the hold.
+      holdGfxForCompute();
+    }
+  }
+
+  void holdGfxForCompute() {
+    if (gfxOff_ && !computeHoldsGfx_) {
+      gfxOff_->hold();
+      computeHoldsGfx_ = true;
+    }
+  }
+
+  void releaseGfxForCompute() {
+    if (computeHoldsGfx_) {
+      gfxOff_->release();
+      computeHoldsGfx_ = false;
+    }
   }
 
   // What amdgpu's late init turns on, at bind once the checks are done and again after a suspend
@@ -3745,6 +3811,9 @@ private:
     // access goes through the guard.
     startPowerSaving();
 
+    computeSubmitter_->onWake([this] { return wakeCompute(); });
+    computeSubmitter_->onIdle([this] { releaseGfxForCompute(); });
+
     // Watched only while something is outstanding, so an idle GPU does not wake the driver.
     for (auto *submitter : submitters()) {
       submitter->onSubmit([this] {
@@ -3932,6 +4001,12 @@ private:
   uint64_t resetCount_ = 0;
   // How many hung rings killing a context's waves let go on, without a reset.
   uint64_t wavesKilled_ = 0;
+  // How many times the compute queue was found lost to GFXOFF and started again.
+  uint64_t computeRestarts_ = 0;
+  // Whether GFXOFF is held off for submissions pending on the compute queue.
+  bool computeHoldsGfx_ = false;
+  // Whether waves were killed on the compute queue since it last started.
+  bool computeWavesKilled_ = false;
   // The function's message interrupt, which waking clears from its MSI-X table.
   uint64_t messageAddress_ = 0;
   uint32_t messageData_ = 0;
