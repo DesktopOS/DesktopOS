@@ -192,7 +192,8 @@ not get around:
 - The launcher's Run row and terminals start programs with full access, or a terminal's profile, so
   whatever can drive them can too.
 - Anything that can write to the user volume can change what system applications run.
-- Drivers run in user space, but on the PC, where no IOMMU translates, a device can reach all of
+- Drivers run in user space, but no IOMMU remaps interrupts yet, so a device can raise any
+  interrupt, and one no IOMMU translates, as on a machine booted with `iommu=0`, can reach all of
   physical memory.
 
 [library/loader.md](library/loader.md#limitations) lists where declared use stops.

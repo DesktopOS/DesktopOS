@@ -46,10 +46,20 @@ public:
   // Whether `requester`, in DeviceDescription's encoding, reaches memory through this unit.
   virtual bool covers(uint32_t requester) const = 0;
 
-  // Creates the requester's tables, with nothing in them but what the unit itself needs (an
-  // interrupt doorbell), and points the unit's entry for the requester at them. Called once per
-  // requester, the first time a Device names it. Throws OutOfMemoryException.
+  // The requester the unit sees in place of `requester`, one it covers: itself, unless firmware
+  // says the unit sees it as another, as for a function behind a bridge to a conventional bus.
+  // Requesters seen as one share its translation.
+  virtual uint32_t seenAs(uint32_t requester) const { return requester; }
+
+  // Creates the tables for a requester seenAs returns, with nothing in them but what the unit
+  // itself needs (an interrupt doorbell), and points the unit's entries for it, and for every
+  // requester it sees as it, at them. Called once per requester, the first time a Device names it
+  // or one seen as it. Throws OutOfMemoryException.
   virtual Tables *attach(uint32_t requester) = 0;
+
+  // Programs the unit again after the machine woke from suspend, which lost its registers but not
+  // its tables, and discards what it cached. Called before any device resumes.
+  virtual void resume() {}
 
   // The unit's registers, which no process may map: whoever could write them could turn
   // translation off.
@@ -64,6 +74,9 @@ void addUnit(Unit &unit);
 // Whether any byte of [address, address + size) is a unit's registers.
 bool containsUnitRegisters(physaddr_t address, size_t size);
 
+// Resumes every unit; see Unit::resume.
+void resume();
+
 // One requester's translation.
 class Translation {
 public:
@@ -71,6 +84,7 @@ public:
   // is what points the unit at them; see translation().
   explicit Translation(uint32_t requester);
 
+  // The requester its unit sees, which may stand for several; see Unit::seenAs.
   uint32_t requester() const { return requester_; }
 
   // Allocates `count` pages of device addresses at a multiple of `alignment`, a power of two, with
@@ -103,11 +117,12 @@ private:
   std::atomic<uint64_t> faults_{0};
 };
 
-// The translation for `requester`, created the first time it is asked for; null if no unit covers
-// the requester. Throws OutOfMemoryException if it cannot be created.
+// The translation for `requester`, created the first time it or a requester its unit sees as the
+// same is asked for; null if no unit covers the requester. Throws OutOfMemoryException if it
+// cannot be created.
 Translation *translation(uint32_t requester);
 
-// The translation for `requester` if one exists, without creating it, for a unit's driver
-// reporting a fault. Callable at dispatch level.
+// The translation for the requester a unit sees, `requester`, if one exists, without creating it,
+// for a unit's driver reporting a fault. Callable at dispatch level.
 Translation *existingTranslation(uint32_t requester);
 } // namespace desktop::kernel::iommu

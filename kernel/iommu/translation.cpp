@@ -62,6 +62,13 @@ void addUnit(Unit &unit) {
   UnitCount.store(count + 1, std::memory_order_release);
 }
 
+void resume() {
+  auto count = UnitCount.load(std::memory_order_acquire);
+  for (size_t i = 0; i < count; ++i) {
+    Units[i]->resume();
+  }
+}
+
 bool containsUnitRegisters(physaddr_t address, size_t size) {
   auto count = UnitCount.load(std::memory_order_acquire);
   for (size_t i = 0; i < count; ++i) {
@@ -140,6 +147,7 @@ Translation *translation(uint32_t requester) {
     return nullptr;
   }
 
+  requester = unit->seenAs(requester);
   Spinlock::Region lock(TranslationsLock);
   if (auto existing = find(requester)) {
     return existing;

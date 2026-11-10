@@ -251,9 +251,9 @@ int initializationThread(void *context) {
   // the firmware's event interrupt.
   initializeProcessors();
 
-  // Before the first user process, which is where translation will start. For now the units are
-  // only found and reported; see kernel/iommu-proposal.md.
-  amdvi::discover();
+  // Before the first user process, so no device a program drives reaches memory untranslated. See
+  // kernel/iommu-proposal.md.
+  amdvi::start();
 
   buildDeviceTable();
 

@@ -1313,9 +1313,9 @@ def main() -> int:
     parser.add_argument(
         "--iommu",
         action="store_true",
-        help="give the machine an IOMMU: on the virt board an SMMUv3 in front of PCIe, which the kernel drives,"
-        " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit with interrupt"
-        " remapping, which the kernel finds and reports but does not drive yet. See kernel/iommu-proposal.md",
+        help="give the machine an IOMMU, which the kernel drives: on the virt board an SMMUv3 in front of PCIe,"
+        " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit in front of every"
+        " PCI device. A test run also gets QEMU's iommu-testdev. See kernel/iommu-proposal.md",
     )
     parser.add_argument(
         "--usb",
@@ -1575,12 +1575,12 @@ def main() -> int:
         command += usb_arguments(directory, monitor_port)
         announce(monitor_port)
 
-    # Last, so the devices added above for this run are moved behind the IOMMU with the rest. On the virt board, where
-    # the kernel drives the IOMMU, a test run also gets QEMU's iommu-testdev, which drivers/iommutest makes write where
-    # translation should let it and where it should not.
+    # Last, so the devices added above for this run are moved behind the IOMMU with the rest. A test run also gets
+    # QEMU's iommu-testdev, which drivers/iommutest makes write where translation should let it and where it should
+    # not.
     if arguments.iommu:
         command = add_iommu(command, arguments.architecture)
-        if arguments.mode == "test" and arguments.architecture == "aarch64":
+        if arguments.mode == "test":
             memory = command.index("-m")
             command = [*command[:memory], "-device", "iommu-testdev", *command[memory:]]
             line = (line + " iommutest=required").strip()
@@ -1657,16 +1657,24 @@ def main() -> int:
 
 
 def add_iommu(command: list[str], architecture: str) -> list[str]:
-    """The machine with its IOMMU. The PC's AMD-Vi unit is a device, placed right after the machine so that it exists
-    before any PCI device QEMU creates and covers them all.
+    """The machine with its IOMMU, and its virtio devices told to require translation (iommu_platform), without
+    which QEMU's virtio devices reach memory at physical addresses whatever the IOMMU says. Such a device is
+    modern-only.
+
+    The PC's AMD-Vi unit is a device, placed right after the machine so that it exists before any PCI device QEMU
+    creates and covers them all. Its model translates for QEMU's own devices only with dma-remap.
 
     The virt board builds an SMMUv3 into itself when asked, in front of its PCIe root complex only, so its virtio
-    devices move from virtio-mmio to virtio-pci, where the SMMU translates them, and are told to require that
-    translation (iommu_platform). The entropy device stays on virtio-mmio, untranslated, keeping that transport and
-    a device no IOMMU translates covered."""
+    devices move from virtio-mmio to virtio-pci, where the SMMU translates them. The entropy device stays on
+    virtio-mmio, untranslated, keeping that transport and a device no IOMMU translates covered."""
     machine = command.index("-M") + 1
     if architecture != "aarch64":
-        return [*command[: machine + 1], "-device", "amd-iommu,intremap=on", *command[machine + 1 :]]
+        moved = [*command[: machine + 1], "-device", "amd-iommu,intremap=on,dma-remap=on", *command[machine + 1 :]]
+        for index in range(1, len(moved)):
+            device = moved[index].partition(",")[0]
+            if moved[index - 1] == "-device" and device.startswith("virtio-") and device.endswith("-pci"):
+                moved[index] += ",iommu_platform=on,disable-legacy=on"
+        return moved
 
     moved = [*command[:machine], command[machine] + ",iommu=smmuv3", *command[machine + 1 :]]
     for index in range(1, len(moved)):

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <emmintrin.h>
 #include <kernel/debug.h>
+#include <kernel/iommu.h>
 #include <kernel/kernel.h>
 #include <kernel/power.h>
 #include <kernel/processor.h>
@@ -329,6 +330,10 @@ void resumeMachine(uint64_t ticks, uint64_t realtime, uint64_t cmos) {
   // Firmware starts the PIT again on waking, as at boot.
   boot::stopLegacyTimer();
   restoreIoApics();
+
+  // Before any device resumes, since a unit whose registers were lost lets DMA through
+  // untranslated.
+  iommu::resume();
   resumeEnergyCounters();
 
   for (unsigned number = 1; number < NumProcessors; ++number) {

@@ -64,8 +64,9 @@ constexpr uint32_t kBusy = 0xfffffffeu;
 constexpr uint32_t kRefused = 0xdead0002u;
 constexpr uint32_t kPattern = 0x12345678u;
 
-// Below the first RAM on every board this runs on, so no allocation is ever there.
-constexpr uint64_t kStrayAddress = 0x200000;
+// The last page of the 39-bit device addresses both units' tables translate, above all memory on
+// every machine this runs on, so no allocation is ever there.
+constexpr uint64_t kStrayAddress = 0x7ffffff000;
 
 // How long a fault takes to be counted: the unit's interrupt, then a DPC.
 constexpr auto kFaultWait = std::chrono::seconds(1);

@@ -19,9 +19,10 @@ in [loader.md](library/loader.md#limitations).
   trusted is their input: every service and driver an untrusted program can reach is attack
   surface, and keeping that set small matters more than anything else here (see
   [Services acting for clients](#services-acting-for-clients)).
-- **Out of scope.** Physical access beyond a lock screen, DMA by devices (no IOMMU translates on the PC;
-  [kernel/iommu-proposal.md](kernel/iommu-proposal.md) proposes one translation per device), side
-  channels, and denial of service by an approved program.
+- **Out of scope.** Physical access beyond a lock screen, DMA by devices (an IOMMU confines the
+  memory a translated device reaches, but none remaps interrupts yet;
+  [kernel/iommu-proposal.md](kernel/iommu-proposal.md) proposes the rest), side channels, and
+  denial of service by an approved program.
 - **One user.** The system has one user and always will. There are no user IDs and no
   administrator account: the principal is the application, and the only authority above
   applications is the [policy service](#policy-and-the-trusted-path).
@@ -181,8 +182,9 @@ Approving internet access lets an application send out anything it can read, whi
 ### GPU
 
 GPU access is a grant the user approves: `devices:gpu`, the one device scope a bundle may declare,
-is on its [review sheet](#the-review-sheet). With no IOMMU translating the GPU, a client submitting command buffers is
-only as contained as the driver's per-client GPU address spaces. A review of the drivers
+is on its [review sheet](#the-review-sheet). A client submitting command buffers is only as
+contained as the driver's per-client GPU address spaces; an IOMMU translating the GPU bounds what an
+escaped client reaches to the GPU's own memory, other clients' included. A review of the drivers
 ([client isolation](drivers/gpu.md#client-isolation)) found no way for one client to reach
 another's memory, but any client can stop the GPU until the machine restarts or take every context,
 and approval cannot help with that, since the user cannot judge the driver's isolation. So the sheet

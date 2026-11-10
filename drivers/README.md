@@ -382,15 +382,14 @@ See [device.h](../common-include/base/system/device.h) for the calls and
 
 The handle is shaped for an IOMMU: drivers see only device addresses, and the
 requester the kernel holds selects the device's translation. Where the kernel drives
-one in front of the requester, which so far means the SMMUv3 of QEMU's virt board run
-with `--iommu`, `deviceAllocate` enters the memory in the requester's translation at
-addresses of its own, `deviceUnmap` removes it and waits for the unit before the pages
-can be freed, and the device reaches that memory and nothing else; `objectInfo` on the
-handle says whether it is translated. Elsewhere a device address is the physical
-address, so the handle bounds what a driver can ask the kernel for, not what the
-device can reach once programmed.
-[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) describes the translations,
-and proposes AMD-Vi on the PC behind the same handle.
+one in front of the requester, an AMD-Vi unit on the PC or the SMMUv3 of QEMU's virt
+board run with `--iommu`, `deviceAllocate` enters the memory in the requester's
+translation at addresses of its own, `deviceUnmap` removes it and waits for the unit
+before the pages can be freed, and the device reaches that memory and nothing else;
+`objectInfo` on the handle says whether it is translated. Elsewhere a device address is
+the physical address, so the handle bounds what a driver can ask the kernel for, not
+what the device can reach once programmed. Neither unit remaps interrupts yet.
+[kernel/iommu-proposal.md](../kernel/iommu-proposal.md) describes the translations.
 
 Once the rescan has offered every device to every installed driver, and after each
 binding pass from then on, the Device Manager names in one info line the devices bound

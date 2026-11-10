@@ -12,6 +12,7 @@
 #include <arch/pte.h>
 #include <cstdio>
 #include <iterator>
+#include <kernel/commandline.h>
 #include <kernel/iommu.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -549,7 +550,10 @@ bool Unit::start() {
   twoLevel_ = (streamBits_ > kSplit) && ((idr0 >> kIdr0StreamTableShift) & 3);
 
   const char *refusal = nullptr;
-  if (!(idr0 & kIdr0Stage1) || !(((idr0 >> kIdr0TableFormatShift) & 3) & kIdr0TableFormatAarch64)) {
+  if (!commandLineNumber("iommu", 1)) {
+    refusal = "iommu=0 asks for that";
+  } else if (!(idr0 & kIdr0Stage1) ||
+             !(((idr0 >> kIdr0TableFormatShift) & 3) & kIdr0TableFormatAarch64)) {
     refusal = "it has no stage 1 with AArch64 tables";
   } else if (!(idr5 & kIdr5Granule4K)) {
     refusal = "it has no 4 KB granule";
