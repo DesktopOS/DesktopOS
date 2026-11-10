@@ -214,7 +214,12 @@ interface DriverProvider {
 interface DeviceProvider {
   # A caller opened one of this device's names. `class` is that name's class, which decides the
   # interface `client` speaks: the manifest's `class`, or one of the classes bind presented.
-  connect @0 (client :UInt32 $Rpc.handle(channel), class :Text) -> ();
+  # `session`, `application` and `scopes` say who the caller is, as the Loader told the manager
+  # (Provider.connect in services/loader/service_registry.capnp): its session, its program's name
+  # and the `devices` scopes it declared. A driver that limits what each caller may take, or stops
+  # serving one, uses these. They are zero and empty for the manager's own opens.
+  connect @0 (client :UInt32 $Rpc.handle(channel), class :Text, session :UInt64,
+              application :Text, scopes :List(Text)) -> ();
 
   # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
   # still touch it.

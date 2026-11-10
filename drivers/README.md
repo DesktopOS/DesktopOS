@@ -276,7 +276,10 @@ it was bound to, which arrives with `DriverProvider.bind`. See
 must apply `registerOffset`. Additional windows are requested by index. A PCI
 function's BAR indices remain stable, including empty BARs.
 
-`DeviceProvider.connect` creates a class-interface connection for each caller.
+`DeviceProvider.connect` creates a class-interface connection for each caller, and names the
+caller as the Loader named it to the Device Manager: its session, its program and the `devices`
+scopes it declared, for a driver that limits or stops serving each program, as the AMD GPU driver
+does.
 The Device Registry lists and opens names such as `block/0` and `entropy/0`.
 A class interface is one Cap'n Proto interface per channel. See
 [devicemanager.capnp](../services/devicemanager/device.capnp).

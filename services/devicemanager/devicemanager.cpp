@@ -1340,6 +1340,13 @@ public:
   }
 
   desktop::base::rpc::Handled open(OpenContext context) override {
+    return openFor(std::move(context), 0, {}, {});
+  }
+
+  // Opens the device for a caller whose session, program and `devices` scopes the Loader named,
+  // which the driver is told.
+  desktop::base::rpc::Handled openFor(OpenContext context, uint64_t session,
+                                      std::string application, std::vector<std::string> scopes) {
     std::string wanted = context.params().getName().cStr();
 
     auto found = find(wanted);
@@ -1357,6 +1364,12 @@ public:
     auto request = device->connect->connectRequest();
     request.handles.client = std::move(pair.second);
     request.setClass(*found.deviceClass);
+    request.setSession(session);
+    request.setApplication(application);
+    auto given = request.initScopes(static_cast<unsigned>(scopes.size()));
+    for (unsigned index = 0; index < scopes.size(); ++index) {
+      given.set(index, scopes[index]);
+    }
 
     auto response = co_await request.send();
     if (!response.ok()) {
@@ -1922,8 +1935,10 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
 // kSuspendScope. See library/loader.md#declared-use.
 class CallerRegistry final : public desktop::rpc::DeviceRegistry::Service {
 public:
-  CallerRegistry(Manager &manager, std::string application, std::vector<std::string> scopes)
-      : manager_(manager), application_(std::move(application)), scopes_(std::move(scopes)) {}
+  CallerRegistry(Manager &manager, uint64_t session, std::string application,
+                 std::vector<std::string> scopes)
+      : manager_(manager), session_(session), application_(std::move(application)),
+        scopes_(std::move(scopes)) {}
 
   desktop::base::rpc::Handled list(ListContext context) override {
     return manager_.list(std::move(context));
@@ -1946,7 +1961,7 @@ public:
         return {};
       }
     }
-    return manager_.open(std::move(context));
+    return manager_.openFor(std::move(context), session_, application_, scopes_);
   }
 
   desktop::base::rpc::Handled rescan(RescanContext context) override {
@@ -1988,6 +2003,7 @@ private:
   }
 
   Manager &manager_;
+  const uint64_t session_;
   const std::string application_;
   const std::vector<std::string> scopes_;
 };
@@ -2010,8 +2026,9 @@ public:
     });
 
     Caller caller;
-    caller.registry = std::make_unique<CallerRegistry>(
-        manager_, context.params().getApplication().cStr(), std::move(scopes));
+    caller.registry = std::make_unique<CallerRegistry>(manager_, context.params().getSession(),
+                                                       context.params().getApplication().cStr(),
+                                                       std::move(scopes));
     caller.server = std::make_unique<desktop::rpc::DeviceRegistry::Server>(
         executor_, context.paramHandles.client.take(), *caller.registry);
     caller.server->start();
