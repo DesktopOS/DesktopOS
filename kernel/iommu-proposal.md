@@ -241,16 +241,18 @@ Built:
   virtio-block and virtio-entropy manifests match the modern PCI IDs too.
 - `DriverProvider.bind` and `DeviceProvider.wakeChild` reply `reset`
   ([device.capnp](../services/devicemanager/device.capnp)).
+- The Device Manager names the bound devices no IOMMU confines in one line, as it names those it
+  powered down ([Devices](../drivers/README.md#devices)).
 
 To come: `deviceCreate` refusing with `kAccessDenied` a requester the kernel keeps for itself
-(AMD-Vi's special devices), and the Device Manager's line naming the bound devices that are not
-translated, as it names those it powered down.
+(AMD-Vi's special devices).
 
 ## What a translation does not cover
 
 - **Untranslated devices.** The virtio-mmio transports on the virt board, every device on a virt
   board run without `--iommu`, and every device on a machine whose IOMMU the kernel does not drive:
-  the PC, until AMD-Vi translates, and the Raspberry Pi.
+  the PC, until AMD-Vi translates, and the Raspberry Pi. The Device Manager names those bound at
+  boot.
 - **Peers.** A driver can give its device any address, a peer's BAR included, and where nothing on
   the path implements ACS that write can reach the peer without passing the IOMMU. Functions that
   can reach one another this way form an isolation group, which only PciBus, reading configuration
@@ -373,8 +375,8 @@ kernel's own parser as well as `iasl`:
 2. **SMMUv3** under QEMU, built: blocked requesters, translations and device addresses, unmaps that
    wait, the doorbell mapping and fault logging, with libvirtio's feature, `--iommu` and the test
    device. There is no suspend to handle on the virt board.
-3. **The Device Manager:** holding until reset, with the bind reply and `wakeChild`'s report,
-   built; the line naming untranslated devices, and PciBus's isolation groups.
+3. **The Device Manager:** holding until reset, with the bind reply and `wakeChild`'s report, and
+   the line naming untranslated devices, built; PciBus's isolation groups.
 4. **AMD-Vi translation**, under QEMU if its model allows, then on the laptop, with interrupts not
    yet remapped.
 5. **AMD-Vi interrupt remapping**, after which [security.md](../security.md) changes as above.

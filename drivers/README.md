@@ -380,6 +380,13 @@ device can reach once programmed.
 [kernel/iommu-proposal.md](../kernel/iommu-proposal.md) describes the translations,
 and proposes AMD-Vi on the PC behind the same handle.
 
+Once the rescan has offered every device to every installed driver, and after each
+binding pass from then on, the Device Manager names in one info line the devices bound
+since that no IOMMU confines, among those that can reach memory: PCI functions, and
+devices whose driver was given a DMA pool (`reportUnconfined` in
+[devicemanager.cpp](../services/devicemanager/devicemanager.cpp)). That leaves out what
+a bus such as USB or AHCI publishes, whose controller does the DMA.
+
 A bus driver chooses its children's requesters when it publishes them, and the
 Device Manager accepts one only from a bus whose configuration window decodes it: on
 the bus's PCI segment, and on a bus number within its window at a megabyte per bus.

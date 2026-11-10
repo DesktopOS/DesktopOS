@@ -233,6 +233,12 @@ struct Bound {
   // For a bus, whether it has reported publishing everything, shared with its DeviceChannel. A bus
   // that ends before it does would otherwise leave every later binding pass waiting for it.
   std::shared_ptr<bool> enumerated;
+
+  // Whether the device can reach memory, being a PCI function or given a DMA pool, and whether an
+  // IOMMU confines what it reaches. reportUnconfined names those that can and are not, once.
+  bool reachesMemory = false;
+  bool translated = false;
+  bool reported = false;
 };
 } // namespace
 
@@ -656,6 +662,7 @@ public:
             desktop::base::Interrupt line;
             desktop::base::Device kernelDevice;
             desktop::base::Device access;
+            bool translated = false;
             desktop::base::Pageset dma;
             desktop::base::Channel manager;
             desktop::base::Channel childTransport;
@@ -689,6 +696,7 @@ public:
 
               kernelDevice = createDevice(device);
               access = kernelDevice.duplicate(desktop::DeviceRights::kObserve);
+              translated = (kernelDevice.info().device.flags & desktop::kDeviceTranslated) != 0;
 
               if (driver.dmaSize) {
                 // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
@@ -822,6 +830,9 @@ public:
             bound->deviceClass = driver.deviceClass;
             bound->driver = driver.service;
             bound->access = std::move(access);
+            bound->reachesMemory =
+                (device.messageRequester != desktop::kNoRequester) || (driver.dmaSize != 0);
+            bound->translated = translated;
             if (driver.bus) {
               bound->enumerated = std::move(enumerated);
             }
@@ -1111,7 +1122,7 @@ public:
     if (bootComplete_) {
       (void)co_await bindPass(false);
       if (rescanned_) {
-        (void)co_await idleUnbound();
+        (void)co_await settle();
       }
     }
   }
@@ -1347,7 +1358,7 @@ public:
     context.reply();
 
     // After the reply, so the Loader does not wait on buses settling devices it does not use.
-    (void)co_await idleUnbound();
+    (void)co_await settle();
     co_return;
   }
 
@@ -1510,7 +1521,7 @@ private:
     (void)co_await bindPass(false);
     bindScheduled_ = false;
     if (rescanned_) {
-      (void)co_await idleUnbound();
+      (void)co_await settle();
     }
     co_return;
   }
@@ -1610,6 +1621,48 @@ private:
     if (held) {
       desktop::base::logDebug("%s: %s, so the memory %zu ended driver(s) left it is released.",
                               queue_[at].name.c_str(), how, held);
+    }
+  }
+
+  // What follows a binding pass once the rescan has offered every device to every installed
+  // driver: the devices still without one are powered down, and those bound since the last pass
+  // that no IOMMU confines are named.
+  desktop::base::Async<bool> settle() {
+    (void)co_await idleUnbound();
+    reportUnconfined();
+    co_return true;
+  }
+
+  // Logs, once each, the bound devices that can reach memory and no IOMMU confines: once its driver
+  // programs it to, such a device reads and writes any memory. A device counts as able to reach
+  // memory when it is a PCI function or its driver was given a DMA pool, which leaves out those a
+  // bus such as USB or AHCI published, whose bus's controller does their DMA.
+  void reportUnconfined() {
+    std::string named;
+    size_t count = 0;
+    for (auto &bound : bound_) {
+      if (!bound->active || bound->reported) {
+        continue;
+      }
+
+      bound->reported = true;
+      if (!bound->reachesMemory || bound->translated) {
+        continue;
+      }
+
+      named += (count++ ? ", " : " ") + bound->name;
+      auto pending = std::find_if(queue_.begin(), queue_.end(), [&](const auto &candidate) {
+        return candidate.id == bound->deviceId;
+      });
+      if (pending != queue_.end()) {
+        named += " (" + pending->name + ")";
+      }
+    }
+
+    if (count) {
+      desktop::base::logInfo("%zu bound device(s) can reach any memory, since no IOMMU confines "
+                             "them:%s.",
+                             count, named.c_str());
     }
   }
 
