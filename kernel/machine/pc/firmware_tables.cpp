@@ -123,6 +123,125 @@ constexpr uint32_t kFadtExtendedPm1bControl = 184;
 constexpr uint8_t kAddressSpaceSystemIo = 1;
 constexpr uint32_t kGenericAddressAddress = 4;
 
+// MCFG: eight reserved bytes after the header, then one entry per range of buses, whose base
+// address is where bus 0 of its segment would be even when its first bus is later.
+struct McfgEntry {
+  uint64_t base;
+  uint16_t segment;
+  uint8_t startBus;
+  uint8_t endBus;
+  uint32_t reserved;
+} Packed(1);
+
+static_assert(sizeof(McfgEntry) == 16);
+
+constexpr uint32_t kMcfgEntries = sizeof(TableHeader) + 8;
+
+// More ranges than a PC has; the rest are ignored, with a line saying so.
+constexpr size_t kMaxConfigurationWindows = 8;
+
+// IVRS: the header, the IVinfo word and eight reserved bytes, then the blocks, each starting with a
+// type, flags and a length that covers the whole block.
+constexpr uint32_t kIvrsInformation = sizeof(TableHeader);
+constexpr uint32_t kIvrsBlocks = sizeof(TableHeader) + 12;
+constexpr uint32_t kIvrsBlockHeader = 4;
+
+enum IvrsBlockType : uint8_t {
+  kIvhdLegacy = 0x10,
+  kIvhdExtended = 0x11,
+  kIvhdMixed = 0x40,
+  kIvmdAll = 0x20,
+  kIvmdSelect = 0x21,
+  kIvmdRange = 0x22,
+};
+
+// An IVHD block's fields, by offset. Type 0x10 ends its header with the feature word; the later
+// types add the extended feature register's copy and a reserved word.
+constexpr uint32_t kIvhdRequester = 4;
+constexpr uint32_t kIvhdCapabilityOffset = 6;
+constexpr uint32_t kIvhdRegisters = 8;
+constexpr uint32_t kIvhdSegment = 16;
+constexpr uint32_t kIvhdInformation = 18;
+constexpr uint32_t kIvhdAttributes = 20;
+constexpr uint32_t kIvhdExtendedFeatures = 24;
+constexpr uint32_t kIvhdLegacyHeader = 24;
+constexpr uint32_t kIvhdExtendedHeader = 40;
+
+// An IVMD block's fields. Its length is fixed.
+constexpr uint32_t kIvmdRequester = 4;
+constexpr uint32_t kIvmdLastRequester = 6;
+constexpr uint32_t kIvmdStart = 16;
+constexpr uint32_t kIvmdLength = 24;
+constexpr uint32_t kIvmdSize = 32;
+
+// IVHD device entries. A type's top two bits give its size: four bytes below 0x40, eight below
+// 0x80. Above that the size is the type's own, and the ACPI device entry is the only one defined.
+enum IvhdEntryType : uint8_t {
+  kEntryPad = 0,
+  kEntryAll = 1,
+  kEntrySelect = 2,
+  kEntryRangeStart = 3,
+  kEntryRangeEnd = 4,
+  kEntryAlias = 0x42,
+  kEntryAliasRangeStart = 0x43,
+  kEntryExtendedSelect = 0x46,
+  kEntryExtendedRangeStart = 0x47,
+  kEntrySpecial = 0x48,
+  kEntryAcpiDevice = 0xf0,
+};
+
+// Every entry starts with its type, a requester and the settings byte. The eight-byte kinds put
+// what else they say in the second word: an alias's or special device's source requester at
+// offset 5, a special device's handle at 4 and variety at 7.
+constexpr uint32_t kEntryRequester = 1;
+constexpr uint32_t kEntrySettings = 3;
+constexpr uint32_t kEntryExtended = 4;
+constexpr uint32_t kEntryHandle = 4;
+constexpr uint32_t kEntrySource = 5;
+constexpr uint32_t kEntryVariety = 7;
+
+// The ACPI device entry: two eight-byte IDs, then how its unique ID is given and its length, then
+// the unique ID.
+constexpr uint32_t kEntryHid = 4;
+constexpr uint32_t kEntryCid = 12;
+constexpr uint32_t kEntryUidFormat = 20;
+constexpr uint32_t kEntryUidLength = 21;
+constexpr uint32_t kEntryUid = 22;
+constexpr uint8_t kUidInteger = 1;
+constexpr uint8_t kUidString = 2;
+
+template <typename T> T readField(const uint8_t *record, uint32_t offset) {
+  T value;
+  memcpy(&value, record + offset, sizeof(T));
+  return value;
+}
+
+// An ACPI ID field as text: up to `size` bytes, ending at the first zero. A byte that is not
+// printable is shown as '?', so the text can go straight to the log.
+void copyId(char *text, size_t capacity, const uint8_t *bytes, size_t size) {
+  size_t used = 0;
+  for (; (used < size) && (used + 1 < capacity) && bytes[used]; ++used) {
+    auto c = static_cast<char>(bytes[used]);
+    text[used] = ((c >= 0x20) && (c < 0x7f)) ? c : '?';
+  }
+
+  text[used] = 0;
+}
+
+// The size of the device entry at `record`, or zero for a type whose size is not known.
+uint32_t entrySize(const uint8_t *record, uint32_t remaining) {
+  auto type = record[0];
+  if (type < 0x80) {
+    return 4u << (type >> 6);
+  }
+
+  if ((type == kEntryAcpiDevice) && (remaining > kEntryUidLength)) {
+    return kEntryUid + record[kEntryUidLength];
+  }
+
+  return 0;
+}
+
 bool checksums(const void *table, size_t length) {
   auto bytes = static_cast<const uint8_t *>(table);
   uint8_t sum = 0;
@@ -232,14 +351,31 @@ void readFadt(const TableHeader *fadt, Tables &tables) {
   }
 }
 
-// The MADT stays mapped for the life of the machine: madtEntries() returns a range over it, and
-// re-reading firmware memory for each query gains nothing.
+// The MADT and IVRS stay mapped for the life of the machine: madtEntries() and ivrsBlocks() return
+// ranges over them, and re-reading firmware memory for each query gains nothing.
 const MadtHeader *Madt;
+const TableHeader *Ivrs;
 Tables Read;
 bool HasRead;
 
-// Walks the root table's entries, keeping the two the kernel needs. `stride` is 4 for an RSDT and 8
-// for an XSDT; entries are copied out because neither table aligns them.
+McfgEntry ConfigurationWindows[kMaxConfigurationWindows];
+size_t ConfigurationWindowCount;
+
+void readMcfg(const TableHeader *mcfg) {
+  for (uint32_t offset = kMcfgEntries; offset + sizeof(McfgEntry) <= mcfg->length;
+       offset += sizeof(McfgEntry)) {
+    if (ConfigurationWindowCount == kMaxConfigurationWindows) {
+      DbgPrintf("MCFG maps more bus ranges than the kernel keeps; ignoring the rest");
+      return;
+    }
+
+    memcpy(&ConfigurationWindows[ConfigurationWindowCount++], addPtr(mcfg, offset),
+           sizeof(McfgEntry));
+  }
+}
+
+// Walks the root table's entries, keeping the ones the kernel needs. `stride` is 4 for an RSDT and
+// 8 for an XSDT; entries are copied out because neither table aligns them.
 void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
   for (uint32_t offset = sizeof(TableHeader); offset + stride <= root->length; offset += stride) {
     physaddr_t address = 0;
@@ -265,14 +401,212 @@ void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
       continue;
     }
 
+    if (signatureIs(table->signature, "IVRS") && !Ivrs) {
+      if (table->length < kIvrsBlocks) {
+        DbgPrintf("IVRS is shorter than its header");
+        unmapTable(table);
+        continue;
+      }
+
+      Ivrs = table;
+      tables.hasIvrs = true;
+      memcpy(&tables.ivrsInformation, addPtr(table, kIvrsInformation),
+             sizeof(tables.ivrsInformation));
+      continue;
+    }
+
     if (signatureIs(table->signature, "FACP")) {
       readFadt(table, tables);
+    } else if (signatureIs(table->signature, "MCFG") && !ConfigurationWindowCount) {
+      readMcfg(table);
     }
 
     unmapTable(table);
   }
 }
 } // namespace
+
+bool decodeIvhdEntry(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     IvhdEntry &entry) {
+  while (offset < length) {
+    auto record = records + offset;
+    auto size = entrySize(record, length - offset);
+    if (!size || (size > length - offset)) {
+      return false;
+    }
+
+    auto type = record[0];
+    entry = {};
+    entry.first = entry.last = entry.source = readField<Requester>(record, kEntryRequester);
+    entry.settings = record[kEntrySettings];
+    next = offset + size;
+
+    switch (type) {
+    case kEntryAll:
+      entry.kind = IvhdEntry::Kind::kAll;
+      entry.first = 0;
+      entry.last = 0xffff;
+      return true;
+
+    case kEntrySelect:
+    case kEntryExtendedSelect:
+    case kEntryAlias:
+    case kEntryRangeStart:
+    case kEntryExtendedRangeStart:
+    case kEntryAliasRangeStart: {
+      auto alias = (type == kEntryAlias) || (type == kEntryAliasRangeStart);
+      entry.kind = alias ? IvhdEntry::Kind::kAlias : IvhdEntry::Kind::kRequesters;
+      if (alias) {
+        entry.source = readField<Requester>(record, kEntrySource);
+      } else if ((type == kEntryExtendedSelect) || (type == kEntryExtendedRangeStart)) {
+        entry.extendedSettings = readField<uint32_t>(record, kEntryExtended);
+      }
+
+      // A range's start is followed by its end, which carries the last requester and nothing
+      // else.
+      if ((type == kEntryRangeStart) || (type == kEntryExtendedRangeStart) ||
+          (type == kEntryAliasRangeStart)) {
+        if ((length - next < 4) || (records[next] != kEntryRangeEnd)) {
+          return false;
+        }
+
+        entry.last = readField<Requester>(records + next, kEntryRequester);
+        next += 4;
+      }
+
+      return true;
+    }
+
+    case kEntrySpecial:
+      entry.kind = IvhdEntry::Kind::kSpecial;
+      entry.handle = record[kEntryHandle];
+      entry.source = readField<Requester>(record, kEntrySource);
+      entry.first = entry.last = entry.source;
+      entry.variety = record[kEntryVariety];
+      return true;
+
+    case kEntryAcpiDevice: {
+      entry.kind = IvhdEntry::Kind::kAcpiDevice;
+      copyId(entry.hid, sizeof(entry.hid), record + kEntryHid, 8);
+      copyId(entry.cid, sizeof(entry.cid), record + kEntryCid, 8);
+
+      auto uidLength = record[kEntryUidLength];
+      if (record[kEntryUidFormat] == kUidString) {
+        copyId(entry.uid, sizeof(entry.uid), record + kEntryUid, uidLength);
+      } else if ((record[kEntryUidFormat] == kUidInteger) && (uidLength <= sizeof(uint64_t))) {
+        uint64_t uid = 0;
+        memcpy(&uid, record + kEntryUid, uidLength);
+        snprintf(entry.uid, sizeof(entry.uid), "%llu", static_cast<unsigned long long>(uid));
+      }
+
+      return true;
+    }
+
+    // Padding, an end of range without its start, and kinds not defined.
+    default:
+      offset = next;
+      break;
+    }
+  }
+
+  return false;
+}
+
+bool decodeIvrsBlock(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     IvrsBlock &block) {
+  while (offset + kIvrsBlockHeader <= length) {
+    auto record = records + offset;
+    auto size = readField<uint16_t>(record, 2);
+    if ((size < kIvrsBlockHeader) || (size > length - offset)) {
+      return false;
+    }
+
+    next = offset + size;
+    block = {};
+
+    switch (record[0]) {
+    case kIvhdLegacy:
+    case kIvhdExtended:
+    case kIvhdMixed: {
+      auto header = (record[0] == kIvhdLegacy) ? kIvhdLegacyHeader : kIvhdExtendedHeader;
+      if (size < header) {
+        return false;
+      }
+
+      auto &unit = block.hardware;
+      block.kind = IvrsBlock::Kind::kHardware;
+      unit.type = record[0];
+      unit.flags = record[1];
+      unit.requester = readField<Requester>(record, kIvhdRequester);
+      unit.capabilityOffset = readField<uint16_t>(record, kIvhdCapabilityOffset);
+      unit.registers = readField<uint64_t>(record, kIvhdRegisters);
+      unit.segment = readField<uint16_t>(record, kIvhdSegment);
+      unit.information = readField<uint16_t>(record, kIvhdInformation);
+      unit.attributes = readField<uint32_t>(record, kIvhdAttributes);
+      if (record[0] != kIvhdLegacy) {
+        unit.extendedFeatures = readField<uint64_t>(record, kIvhdExtendedFeatures);
+      }
+
+      unit.entries = IvhdEntryRange(record + header, size - header);
+      return true;
+    }
+
+    case kIvmdAll:
+    case kIvmdSelect:
+    case kIvmdRange: {
+      if (size < kIvmdSize) {
+        return false;
+      }
+
+      auto &range = block.memory;
+      block.kind = IvrsBlock::Kind::kMemory;
+      range.type = record[0];
+      range.flags = record[1];
+      range.first = readField<Requester>(record, kIvmdRequester);
+      range.last = range.first;
+      if (record[0] == kIvmdAll) {
+        range.first = 0;
+        range.last = 0xffff;
+      } else if (record[0] == kIvmdRange) {
+        range.last = readField<Requester>(record, kIvmdLastRequester);
+      }
+
+      range.start = readField<uint64_t>(record, kIvmdStart);
+      range.length = readField<uint64_t>(record, kIvmdLength);
+      return true;
+    }
+
+    default:
+      offset = next;
+      break;
+    }
+  }
+
+  return false;
+}
+
+IvrsRange ivrsBlocks() {
+  if (!Ivrs) {
+    return IvrsRange();
+  }
+
+  return IvrsRange(reinterpret_cast<const uint8_t *>(Ivrs) + kIvrsBlocks,
+                   Ivrs->length - kIvrsBlocks);
+}
+
+bool configurationAddress(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function,
+                          physaddr_t &address) {
+  for (size_t i = 0; i < ConfigurationWindowCount; ++i) {
+    const auto &window = ConfigurationWindows[i];
+    if ((window.segment == segment) && (bus >= window.startBus) && (bus <= window.endBus)) {
+      address = window.base + (physaddr_t{bus} << 20) + (physaddr_t{device} << 15) +
+                (physaddr_t{function} << 12);
+      return true;
+    }
+  }
+
+  return false;
+}
 
 MadtIterator &MadtIterator::operator++() {
   offset_ += reinterpret_cast<const SubtableHeader *>(table_ + offset_)->length;

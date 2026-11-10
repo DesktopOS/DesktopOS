@@ -105,6 +105,49 @@ struct MessageInterruptDescription {
 
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
 
+// The SMMUv3 units the tree describes (arm,smmu-v3), and the stream each PCI requester presents to
+// one of them, from the PCI host's iommu-map. See kernel/iommu-proposal.md.
+struct SmmuDescription {
+  MemoryRange registers;
+  uint32_t phandle = 0;
+
+  // dma-coherent: the unit's table walks snoop the processors' caches. Without it the kernel
+  // cleans its table writes to memory.
+  bool coherent = false;
+
+  // GIC interrupt numbers, by the binding's names, zero for one the node does not name. A unit may
+  // name one "combined" interrupt in place of the others.
+  unsigned eventInterrupt = 0;
+  unsigned priInterrupt = 0;
+  unsigned syncInterrupt = 0;
+  unsigned errorInterrupt = 0;
+  unsigned combinedInterrupt = 0;
+};
+
+// Requesters `requesterBase` onward, after iommu-map-mask, present streams `streamBase` onward to
+// the unit units[unit].
+struct SmmuStreams {
+  uint32_t requesterBase = 0;
+  uint32_t streamBase = 0;
+  uint32_t count = 0;
+  size_t unit = 0;
+};
+
+struct IommuDescription {
+  static constexpr size_t kMaxUnits = 4;
+  static constexpr size_t kMaxStreams = 8;
+
+  SmmuDescription units[kMaxUnits];
+  size_t unitCount = 0;
+  SmmuStreams streams[kMaxStreams];
+  size_t streamCount = 0;
+  uint32_t requesterMask = 0xffffffffu;
+};
+
+// Fills `description`; false if the tree describes no SMMUv3. A unit beyond kMaxUnits, or a map
+// entry naming a node that is not one, is left out with a line saying so.
+bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description);
+
 // Adds every device the tree describes to the builder, and returns how many: nodes with a
 // compatible property that are not disabled and whose addresses are processor addresses. See the
 // definition for what that last condition excludes.

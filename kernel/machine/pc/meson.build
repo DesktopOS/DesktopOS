@@ -7,6 +7,7 @@
 # target.
 
 kernel_cpp_sources += files(
+  'amd_vi.cpp',
   'chipset.cpp',
   'debugcon.cpp',
   'firmware_tables.cpp',

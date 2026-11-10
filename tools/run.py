@@ -1311,6 +1311,13 @@ def main() -> int:
         " not what was compiled for it",
     )
     parser.add_argument(
+        "--iommu",
+        action="store_true",
+        help="give the machine an IOMMU: an SMMUv3 in front of the virt board's PCIe, or an AMD-Vi unit with"
+        " interrupt remapping on the PC. The kernel finds the unit and reports it, and translates nothing yet;"
+        " see kernel/iommu-proposal.md",
+    )
+    parser.add_argument(
         "--usb",
         action="store_true",
         help="a USB drive to plug in by hand, and the QEMU monitor on a socket to plug it with",
@@ -1480,6 +1487,8 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
+    if arguments.iommu:
+        command = add_iommu(command, arguments.architecture)
     if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
         raise SystemExit("--audio-device hda requires x86_64 and --audio.")
     if arguments.audio:
@@ -1631,6 +1640,15 @@ def main() -> int:
         report(directory)
 
     return result
+
+
+def add_iommu(command: list[str], architecture: str) -> list[str]:
+    """The machine with its IOMMU. The virt board builds an SMMUv3 into itself when asked; the PC's AMD-Vi unit is a
+    device, placed right after the machine so that it exists before any PCI device QEMU creates and covers them all."""
+    machine = command.index("-M") + 1
+    if architecture == "aarch64":
+        return [*command[:machine], command[machine] + ",iommu=smmuv3", *command[machine + 1 :]]
+    return [*command[: machine + 1], "-device", "amd-iommu,intremap=on", *command[machine + 1 :]]
 
 
 # The second virtio network device the simulated radio's access points bridge to, on a QEMU user network of its own

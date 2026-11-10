@@ -6,6 +6,7 @@
  *   Kernel initialization
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "amd_vi.h"
 #include "boot_int.h"
 #include "chipset.h"
 #include <kernel/interrupt.h>
@@ -249,6 +250,10 @@ int initializationThread(void *context) {
   // Start the other processors from the MADT. The tables read here also give buildDeviceTable below
   // the firmware's event interrupt.
   initializeProcessors();
+
+  // Before the first user process, which is where translation will start. For now the units are
+  // only found and reported; see kernel/iommu-proposal.md.
+  amdvi::discover();
 
   buildDeviceTable();
 

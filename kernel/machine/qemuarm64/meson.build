@@ -14,4 +14,5 @@ kernel_cpp_sources += files(
   'main.cpp',
   'power.cpp',
   'serial.cpp',
+  'smmu_v3.cpp',
 )

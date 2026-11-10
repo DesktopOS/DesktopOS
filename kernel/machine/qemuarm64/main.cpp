@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include "smmu_v3.h"
 #include <arch/gic.h>
 #include <arch/pte.h>
 #include <arch/time.h>
@@ -256,6 +257,17 @@ static void startProcessors() {
   desktop::kernel::boot::startProcessors(affinities, count, hypervisorCall, cpuOn);
 }
 
+// Reports the SMMUv3 units the devicetree describes, before the first user process, which is where
+// translation will start. For now they are only found and reported; see kernel/iommu-proposal.md.
+static void discoverIommus() {
+  IommuDescription iommus;
+  if (devicetreeIommus(Devicetree, iommus)) {
+    smmuv3::discover(iommus);
+  } else {
+    DbgPrintf("The devicetree describes no SMMUv3");
+  }
+}
+
 // Builds the device table from the devicetree for user space. Done here rather than in startup()
 // because the builder uses the kernel heap, and nothing before this needs it: the table is read by
 // the first program, not the kernel.
@@ -276,6 +288,7 @@ bool bootSource(desktop::SystemBootSource &) { return false; }
 int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
+  discoverIommus();
   buildDeviceTable();
 
 #ifdef DBG

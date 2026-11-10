@@ -684,6 +684,191 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
   return false;
 }
 
+// Finds every arm,smmu-v3 node wherever it is, and the iommu-map of the PCI host, which may come
+// before or after the units it names, so the map is resolved once the walk ends. QEMU's virt board
+// puts its one unit below the root and in front of PCIe only; a platform device behind a unit would
+// name it in an iommus property, which nothing reads yet.
+bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
+  constexpr unsigned kMaxDepth = 16;
+
+  // Three cells per interrupt, as for every node this kernel reads; see devicetreeInterrupts.
+  constexpr uint32_t kInterruptCells = 3;
+  constexpr uint32_t kKindPrivate = 1;
+
+  // iommu-map entries: requester base, unit phandle, one cell of stream base (an SMMUv3's
+  // #iommu-cells), count.
+  constexpr uint32_t kMapCells = 4;
+
+  struct Node {
+    uint32_t childAddressCells = 2;
+    uint32_t childSizeCells = 1;
+    uint32_t parentAddressCells = 2;
+    uint32_t parentSizeCells = 1;
+    bool isSmmu = false;
+    bool coherent = false;
+    uint32_t phandle = 0;
+    const uint32_t *reg = nullptr;
+    uint32_t regLength = 0;
+    const uint32_t *interrupts = nullptr;
+    uint32_t interruptsLength = 0;
+    const char *interruptNames = nullptr;
+    uint32_t interruptNamesLength = 0;
+    const uint32_t *map = nullptr;
+    uint32_t mapLength = 0;
+    uint32_t mapMask = 0xffffffffu;
+  } nodes[kMaxDepth + 1];
+
+  const uint32_t *map = nullptr;
+  uint32_t mapLength = 0;
+
+  walk(
+      fdt,
+      [&](unsigned depth, const char *) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        nodes[depth] = Node();
+        if (depth > 1) {
+          nodes[depth].parentAddressCells = nodes[depth - 1].childAddressCells;
+          nodes[depth].parentSizeCells = nodes[depth - 1].childSizeCells;
+        }
+      },
+      [&](unsigned depth, const char *, const char *name, const uint32_t *value, uint32_t length) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        auto &node = nodes[depth];
+        auto cell = length >= sizeof(uint32_t);
+        if (!strcmp(name, "#address-cells") && cell) {
+          node.childAddressCells = readBigEndian(*value);
+        } else if (!strcmp(name, "#size-cells") && cell) {
+          node.childSizeCells = readBigEndian(*value);
+        } else if (!strcmp(name, "compatible")) {
+          auto entry = reinterpret_cast<const char *>(value);
+          auto end = entry + length;
+          for (; entry < end; entry += strlen(entry) + 1) {
+            node.isSmmu = node.isSmmu || !strcmp(entry, "arm,smmu-v3");
+          }
+        } else if (!strcmp(name, "dma-coherent")) {
+          node.coherent = true;
+        } else if ((!strcmp(name, "phandle") || !strcmp(name, "linux,phandle")) && cell) {
+          node.phandle = readBigEndian(*value);
+        } else if (!strcmp(name, "reg")) {
+          node.reg = value;
+          node.regLength = length;
+        } else if (!strcmp(name, "interrupts")) {
+          node.interrupts = value;
+          node.interruptsLength = length;
+        } else if (!strcmp(name, "interrupt-names")) {
+          node.interruptNames = reinterpret_cast<const char *>(value);
+          node.interruptNamesLength = length;
+        } else if (!strcmp(name, "iommu-map")) {
+          node.map = value;
+          node.mapLength = length;
+        } else if (!strcmp(name, "iommu-map-mask") && cell) {
+          node.mapMask = readBigEndian(*value);
+        }
+      },
+      [&](unsigned depth, const char *name) {
+        if (depth > kMaxDepth) {
+          return;
+        }
+
+        auto &node = nodes[depth];
+        if (node.map && node.mapLength) {
+          if (map) {
+            DbgPrintf("%s has a second iommu-map; only the first PCI host's is read", name);
+          } else {
+            map = node.map;
+            mapLength = node.mapLength;
+            description.requesterMask = node.mapMask;
+          }
+        }
+
+        if (!node.isSmmu) {
+          return;
+        }
+
+        auto stride = node.parentAddressCells + node.parentSizeCells;
+        if (!node.reg || (node.regLength / sizeof(uint32_t) < stride)) {
+          DbgPrintf("%s has no registers; leaving it out", name);
+          return;
+        }
+
+        if (description.unitCount == IommuDescription::kMaxUnits) {
+          DbgPrintf("%s is beyond the %zu SMMUv3 units the kernel keeps; leaving it out", name,
+                    IommuDescription::kMaxUnits);
+          return;
+        }
+
+        auto &unit = description.units[description.unitCount++];
+        auto cells = node.reg;
+        unit.registers.start = readCells(cells, node.parentAddressCells);
+        unit.registers.size = readCells(cells, node.parentSizeCells);
+        unit.phandle = node.phandle;
+        unit.coherent = node.coherent;
+
+        // interrupt-names lists the interrupts in order, one string for each three cells.
+        auto label = node.interruptNames;
+        auto labelEnd = label ? label + node.interruptNamesLength : nullptr;
+        auto count =
+            node.interrupts ? node.interruptsLength / sizeof(uint32_t) / kInterruptCells : 0;
+        for (uint32_t i = 0; (i < count) && label && (label < labelEnd);
+             ++i, label += strlen(label) + 1) {
+          auto entry = node.interrupts + i * kInterruptCells;
+          auto number = readBigEndian(entry[1]);
+          unsigned interrupt = (readBigEndian(entry[0]) == kKindPrivate)
+                                   ? kPrivateInterruptBase + number
+                                   : kSharedInterruptBase + number;
+          if (!strcmp(label, "eventq")) {
+            unit.eventInterrupt = interrupt;
+          } else if (!strcmp(label, "priq")) {
+            unit.priInterrupt = interrupt;
+          } else if (!strcmp(label, "cmdq-sync")) {
+            unit.syncInterrupt = interrupt;
+          } else if (!strcmp(label, "gerror")) {
+            unit.errorInterrupt = interrupt;
+          } else if (!strcmp(label, "combined")) {
+            unit.combinedInterrupt = interrupt;
+          }
+        }
+      });
+
+  if (!description.unitCount) {
+    return false;
+  }
+
+  for (auto cells = map, end = map ? map + mapLength / sizeof(uint32_t) : nullptr;
+       cells && (cells + kMapCells <= end); cells += kMapCells) {
+    SmmuStreams streams;
+    streams.requesterBase = readBigEndian(cells[0]);
+    auto phandle = readBigEndian(cells[1]);
+    streams.streamBase = readBigEndian(cells[2]);
+    streams.count = readBigEndian(cells[3]);
+
+    auto unit = std::find_if(description.units, description.units + description.unitCount,
+                             [&](const SmmuDescription &unit) { return unit.phandle == phandle; });
+    if (unit == description.units + description.unitCount) {
+      DbgPrintf("iommu-map names %x, which is not an SMMUv3; its requesters are untranslated",
+                phandle);
+      continue;
+    }
+
+    if (description.streamCount == IommuDescription::kMaxStreams) {
+      DbgPrintf("iommu-map has more than %zu entries; leaving the rest out",
+                IommuDescription::kMaxStreams);
+      break;
+    }
+
+    streams.unit = static_cast<size_t>(unit - description.units);
+    description.streams[description.streamCount++] = streams;
+  }
+
+  return true;
+}
+
 // Publish compatible nodes with ordered dt: identifiers. Register addresses are exposed
 // only below the root or through buses with identity ranges. Children of translating buses
 // are left to their bus drivers so bus-relative addresses cannot become physical mappings.

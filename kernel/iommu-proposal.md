@@ -1,6 +1,8 @@
 # A translation per device (proposal)
 
-This is a proposal; nothing in it is built. The kernel drives no IOMMU on either architecture, so a
+This is a proposal, of which only the first [phase](#phases) is built: the kernel finds the units
+and reports them at boot ([amd_vi.cpp](machine/pc/amd_vi.cpp),
+[smmu_v3.cpp](machine/qemuarm64/smmu_v3.cpp)). Nothing translates on either architecture, so a
 driver can program its device to read or write any physical address, and DMA is outside the
 [threat model](../security.md#threat-model). The [device handle](../drivers/README.md#devices) was
 shaped for this: drivers see only device addresses, the kernel holds each PCI function's requester,
@@ -38,8 +40,11 @@ exceptions. Ranges firmware says a device must reach at their own addresses (IVM
 IVRS table) are mapped identity for the requesters firmware names. On SMMUv3, the interrupt
 controller's doorbell page is mapped for every translated device ([Interrupts](#interrupts)).
 
-A platform device behind an SMMU, which neither machine has, would need its stream ID from its
-devicetree node's `iommus` property, and `DeviceDescription` a way to name the node.
+A platform device, one ACPI or the devicetree names rather than PCI, takes its requester from
+firmware: on AMD-Vi from an IVRS ACPI device entry, and behind an SMMU from its node's `iommus`
+property. `DeviceDescription` would need a way to carry it. The laptop's IVRS names one, an SD host
+controller no driver serves ([The laptop](#what-the-laptops-firmware-describes)); the virt board has
+none.
 
 ### Device addresses
 
@@ -71,7 +76,8 @@ it reaches.
 ### Mapping and unmapping
 
 `deviceAllocate` enters the pages before it returns. A new entry needs no invalidation on SMMUv3; on
-AMD-Vi it does when the unit reports that it caches entries that are not present (NpCache).
+AMD-Vi it does when the unit reports that it caches entries that are not present (NpCache), which
+QEMU's model does and the laptop's unit does not.
 
 `deviceUnmap`, and the end of a Device that still has memory, remove the entries, invalidate the
 unit's caches for them, wait for the unit to confirm (AMD-Vi's COMPLETION_WAIT, SMMUv3's CMD_SYNC),
@@ -128,9 +134,9 @@ guarantee, not an addition to it.
   device. A driver's device lets no INIT, NMI, ExtInt, LINT or system management message through.
   The kernel's own interrupt sources, the I/O APICs and HPET, appear in IVRS as special devices with
   requesters of their own. Their entries leave interrupts unremapped, which needs confirming against
-  the AMD-Vi specification when it is written, and `deviceCreate` refuses those requesters. On AMD
-  platforms the I/O APIC's requester is often the FCH's SMBus function, so the laptop's IVRS decides
-  which function is out of reach.
+  the AMD-Vi specification when it is written, and `deviceCreate` refuses those requesters. On the
+  laptop those are 00:14.0, the FCH's SMBus function, for the FCH's I/O APIC and the HPET, and
+  00:00.1, where there is no function, for the other I/O APIC.
 - **SMMUv3.** A message is a write the SMMU translates like any other, so the doorbell's page is
   mapped into each translated device's tables at its own address, which lies outside every RAM
   range. Behind a GICv3 ITS that also isolates: the ITS takes the writer's device ID from the bus,
@@ -156,18 +162,22 @@ IOMMU would hold every page. A generic part, `kernel/iommu/`, keeps the requeste
 translations and their address allocators behind a small interface to each kind of unit; AMD-Vi
 lives beside the PC machine code, SMMUv3 beside the virt board's.
 
-Discovery:
+Discovery, which is built, and prints what it finds at boot in every build:
 
 - **The PC.** IVRS is walked as the MADT and FADT are
   ([firmware_tables.h](machine/pc/include/machine/firmware_tables.h)). For each unit the kernel
   takes the highest IVHD type it understands, which gives the unit's registers, segment and
   requesters, including aliases (a requester the unit sees in place of another, as for a function
-  behind a PCI-to-PCI bridge) and special devices. IVMD entries give the unity ranges. The kernel
-  reaches the unit's own PCI function through ECAM, found in MCFG, to program its event interrupt.
+  behind a PCI-to-PCI bridge), special devices and ACPI devices. IVMD entries give the unity ranges.
+  The kernel reaches the unit's own PCI function through ECAM, found in MCFG, where it reads the
+  capability header now and will program the event interrupt.
 - **The virt board.** The devicetree's `arm,smmu-v3` node, and the PCIe node's `iommu-map`, which
   maps a requester to a stream ID, with `msi-map` beside it for the ITS. QEMU puts the SMMU only in
-  front of the PCIe root complex, so the virtio-mmio transports stay untranslated. The kernel cleans
-  its table writes to memory unless the node is `dma-coherent`.
+  front of the PCIe root complex, so the virtio-mmio transports stay untranslated. The kernel will
+  clean its table writes to memory unless the node is `dma-coherent`.
+
+Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
+`translating at the hand-off`, and the same for `SMMUv3:`).
 
 Enabling. Translation starts once the memory manager is up and before the first user process, with
 every requester blocked except for IVMD's unity ranges: an AMD-Vi entry valid, translating and
@@ -223,13 +233,12 @@ restores the registers and invalidates everything before devices resume, alongsi
 - **Peers.** A driver can give its device any address, a peer's BAR included, and where nothing on
   the path implements ACS that write can reach the peer without passing the IOMMU. Functions that
   can reach one another this way form an isolation group, which only PciBus, reading configuration
-  space, can work out; it should publish groups and the manager log them. On these processors the
-  GPU, both xHCI controllers, HDA and the MP2 are usually functions of one device behind one
-  internal bridge, which makes them the group to check on the laptop.
+  space, can work out; it should publish groups and the manager log them. On the laptop the largest
+  is seven functions of the GPU's device ([below](#what-the-laptops-firmware-describes)).
 - **The GPU's carve-out.** The integrated GPU reaches its firmware-reserved memory by its own path,
   not through the IOMMU, and AmdGpu holds `physical-memory` to map it, which lets it map, from the
   processor, any range the kernel does not allocate.
-- **Unity ranges**, for the requesters IVMD names.
+- **Unity ranges**, for the requesters IVMD names. The laptop's IVRS has none.
 - **Before translation starts:** the firmware and the boot loader.
 - **What a device writes into its own memory.** A confined device can still hand its driver
   malformed rings and completions. For the threat model to include a device's firmware, and not
@@ -250,18 +259,61 @@ interrupts: not the kernel's memory, other processes', or other devices'. A
 GPU's translation, which holds other clients' buffers but nothing outside the GPU. The limits above
 are listed there with it.
 
+## What the laptop's firmware describes
+
+From Linux 7.2 on the HP EliteBook 745 G6 with BIOS R74 01.33.00, collected by
+[capture-iommu-linux.sh](../tools/capture-iommu-linux.sh) on 2026-11-09, with IVRS decoded by the
+kernel's own parser as well as `iasl`:
+
+- **One unit**, 00:00.2 in segment 0, with 512 KB of registers at 0xFC000000. IVRS is published
+  with the BIOS settings the machine had then, and describes the unit three times, as IVHD types
+  10h, 11h and 40h, whose entries agree apart from 40h's ACPI device.
+- **Requesters** 00:01.0 to ff:1f.6, and bus 0xff aliased to 00:14.4. The root complex, 00:00.0, is
+  outside both, as is the unit itself.
+- **Special devices.** The FCH's I/O APIC (ID 33) and the HPET present 00:14.0, the SMBus function,
+  and the root complex's I/O APIC (ID 34) presents 00:00.1, where there is no function. Only the
+  FCH I/O APIC's settings pass INIT, ExtInt, NMI, LINT0, LINT1 and system management messages.
+- **One ACPI device,** PNP0D40, an SD host controller, as 00:13.1, where there is no PCI function.
+  No driver serves it.
+- **No IVMD**, so no unity or exclusion ranges.
+- **The unit** reports IOTLB support and no NpCache in its capability header (190b640f), and no
+  x2APIC destinations for remapped interrupts in its extended features (004f77ef22294ada, XTSup
+  clear), which the laptop's eight processors, with APIC IDs below 16, do not need. MCFG maps buses
+  0 to 63 at 0xF8000000.
+- **Reserved addresses.** Linux keeps 0xFD00000000–0xFFFFFFFFFF, AMD's HyperTransport range, out of
+  every domain, besides the interrupt window. Device addresses taken from RAM ranges avoid both.
+- **Isolation groups**, as Linux forms them from ACS: the GPU alone, its ACS capability having
+  nothing to control; the other seven functions of its device (HDMI audio, PSP, both xHCI
+  controllers, ACP, HDA and the MP2) together; the RTL8168's five functions together; 00:14.0 and
+  00:14.3 together; and the Wi-Fi card and the NVMe drive each alone behind a root port with ACS.
+- **The GPU under Linux** is in an identity domain, as Linux puts every device with PASID, so Linux
+  says nothing about whether its engines work translated.
+
+Whether firmware leaves the unit translating at the hand-off is the one thing Linux cannot show,
+having programmed the unit itself. The kernel's boot report says.
+
 ## Testing
 
-- **SMMUv3 under QEMU.** `tools/run.py --iommu` adds `iommu=smmuv3` to the virt machine and moves
-  the virtio devices to virtio-pci with `iommu_platform=on,disable-legacy=on`, so the virtio drivers
-  run translated. The entropy device stays on virtio-mmio, keeping that transport and the
-  untranslated path covered. The xHCI controllers, and the hardware set's AHCI and NVMe, are on
-  PCIe already. The SMMU is part of QEMU's device model, so it should not depend on the accelerator;
-  that is untried. HVF keeps GICv2m, and a TCG run with `msi=its` covers interrupt isolation. Once
-  the suite passes with `--iommu`, it becomes the default.
-- **AMD-Vi under QEMU.** QEMU 11.1.2 offers `-device amd-iommu,intremap=on` on q35 and builds an
-  IVRS for it. How complete its model is has not been tried; if it holds up, the AMD-Vi code can be
-  written and tested before the laptop sees it, and the x86 run takes the same `--iommu`.
+- **The units under QEMU.** `tools/run.py --iommu` gives the machine its unit: `iommu=smmuv3` on
+  the virt board, and `-device amd-iommu,intremap=on`, placed before every PCI device, on q35. While
+  nothing translates, QEMU lets every access through: an SMMUv3 that is off bypasses unless GBPA
+  says to abort, and an AMD-Vi unit with no device table passes interrupts through unremapped.
+- **SMMUv3 under QEMU.** Phase 2 has `--iommu` also move the virtio devices to virtio-pci with
+  `iommu_platform=on,disable-legacy=on`, so the virtio drivers run translated. The entropy device
+  stays on virtio-mmio, keeping that transport and the untranslated path covered. The xHCI
+  controllers, and the hardware set's AHCI and NVMe, are on PCIe already. The SMMU is part of QEMU's
+  device model, so it should not depend on the accelerator; the suite passes under HVF with the unit
+  present and off, and translating under HVF is untried. HVF keeps GICv2m, and a TCG run with
+  `msi=its` covers interrupt isolation. Once the suite passes with `--iommu`, it becomes the default.
+- **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
+  finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
+  HPET, alias or ACPI device, so the laptop's table is the one that exercises those. How complete
+  its translation and remapping are has not been tried; if they hold up, the AMD-Vi code can be
+  written and tested before the laptop sees it.
+- **The parser against the laptop's table.** The kernel's IVRS parser and report, compiled for the
+  host with the laptop's IVRS, MCFG and the unit's configuration space from the Linux capture in
+  place of firmware memory, print what `iasl` decodes. That check is not in the tree; the laptop's
+  boot report is the lasting one.
 - **A device that must fail.** QEMU 11.1.2's `iommu-testdev` is a PCI function that writes a pattern
   to a device address its registers name and reports whether the transfer succeeded. A driver for it
   in the suite would check that an address it allocated succeeds, and that one outside its
@@ -281,10 +333,9 @@ are listed there with it.
 
 ## Phases
 
-1. **Discovery.** IVRS and the SMMU's devicetree nodes are parsed and logged, and nothing
-   translates. On the laptop this settles what firmware decides: whether IVRS is published at all
-   (firmware can make it depend on a virtualization setting), its units, aliases, special devices
-   and IVMD ranges, and whether the IOMMU is left enabled at the hand-off.
+1. **Discovery**, built. IVRS, MCFG and the SMMU's devicetree nodes are parsed, each unit is
+   reported at boot with the state firmware left it in, and nothing translates. What the laptop's
+   firmware describes is [above](#what-the-laptops-firmware-describes).
 2. **SMMUv3** under QEMU: blocked requesters, translations and device addresses, unmaps that wait,
    the doorbell mapping, fault logging and suspend, with libvirtio's feature and `--iommu`.
 3. **The Device Manager:** holding until reset, the bind reply, `wakeChild`'s report, the line
@@ -300,6 +351,7 @@ Reviewing each driver for what its device writes follows, outside these phases.
 - **Does every engine of the Picasso GPU reach system memory through AMD-Vi?** AmdGpu already puts
   device addresses in the GART and the GPU's page tables. The PSP's firmware loads and the display
   engine are the ones to watch: an engine that bypasses the IOMMU reads the wrong pages once device
-  addresses differ from physical ones.
-- **Which functions share an isolation group on the laptop**, and does any requester alias another?
+  addresses differ from physical ones. Linux leaves the GPU untranslated, so it cannot answer this.
+- **Does the laptop's firmware leave the unit translating at the hand-off?** The phase 1 report on
+  the laptop answers it.
 - **Should a device that faults have its driver ended?**

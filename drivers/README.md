@@ -4,7 +4,7 @@ Drivers run as services. The Device Manager matches device identifiers against
 manifests and passes each driver handles for its register windows, interrupts,
 DMA pool, optional bus transport, and a [device handle](#devices) through which it
 asks the kernel for everything else its device needs. Kernel object rights restrict
-those handles. There is no IOMMU, so these restrictions do not isolate device DMA
+those handles. No IOMMU translates, so these restrictions do not isolate device DMA
 from physical RAM: a driver can still program its device to reach any address.
 
 ```text
@@ -367,8 +367,8 @@ that device:
 See [device.h](../common-include/base/system/device.h) for the calls and
 [device.h](../user-include/base/device.h) for the wrapper drivers use.
 
-The handle is shaped for an IOMMU, though the kernel drives none on either
-architecture:
+The handle is shaped for an IOMMU, though nothing translates yet on either
+architecture (the kernel only finds the units and reports them):
 drivers see only device addresses, and the requester the kernel holds is what would
 select the device's translation and interrupt-remapping entries. Without an IOMMU a
 device address is the physical address, so the handle bounds what a driver can ask
