@@ -9,6 +9,7 @@
 #include "record.h"
 #include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 namespace desktop::crashreporter {
@@ -211,5 +212,29 @@ std::string fileStem(const Crash &crash) {
     }
   }
   return std::string(when) + "-" + name + "-" + std::to_string(crash.report.processId);
+}
+
+bool happenedBefore(const std::string &stem, const std::string &other) {
+  // The time is the first 17 characters, "2026-11-02-101500", and the process ID follows the last
+  // dash. A name that is not fileStem's sorts as text after any of the same second.
+  constexpr size_t kTimeLength = 17;
+  if (auto order = stem.compare(0, kTimeLength, other, 0, kTimeLength)) {
+    return order < 0;
+  }
+  auto processOf = [](const std::string &name) -> uint64_t {
+    auto dash = name.rfind('-');
+    if (dash == std::string::npos) {
+      return UINT64_MAX;
+    }
+    char *end = nullptr;
+    auto value = strtoull(name.c_str() + dash + 1, &end, 10);
+    return ((end == name.c_str() + dash + 1) || *end) ? UINT64_MAX : value;
+  };
+  auto mine = processOf(stem);
+  auto theirs = processOf(other);
+  if (mine != theirs) {
+    return mine < theirs;
+  }
+  return stem < other;
 }
 } // namespace desktop::crashreporter

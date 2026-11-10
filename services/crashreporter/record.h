@@ -129,7 +129,13 @@ std::string describe(const Frame &frame, size_t number);
 // for the rest.
 std::vector<std::string> describe(const Crash &crash, size_t framesOfRaiser, size_t framesOfOthers);
 
-// A file name for the crash's text report and minidump, without the extension, which sorts by when
-// it happened: `2026-11-02-101500-Shell-42`.
+// A file name for the crash's text report and minidump, without the extension, named for when it
+// happened, the program and the process: `2026-11-02-101500-Shell-42`.
 std::string fileStem(const Crash &crash);
+
+// Whether the crash whose files fileStem named `stem` happened before the one it named `other`: by
+// the second in their names, then by process ID, which the kernel gives out in increasing order
+// within a boot. A suite of tests crashes many children in one second, and as text a process 10079
+// would sort before a process 9862 started just before it.
+bool happenedBefore(const std::string &stem, const std::string &other);
 } // namespace desktop::crashreporter

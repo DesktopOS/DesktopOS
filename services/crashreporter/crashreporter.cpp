@@ -110,9 +110,10 @@ bool writeFile(const std::string &path, const void *contents, size_t size) {
   return true;
 }
 
-// Removes the files of all but the newest kKeptFiles crashes. Their names start with when the crash
-// happened, so the newest sort last.
-void pruneFiles() {
+// Removes the files of all but the newest kKeptFiles crashes, by the time and process their names
+// hold (happenedBefore). Never the files named `written`, the crash just saved, which a clock set
+// back could otherwise make the oldest.
+void pruneFiles(const std::string &written) {
   auto *directory = opendir(kDirectory);
   if (!directory) {
     return;
@@ -128,12 +129,15 @@ void pruneFiles() {
   }
   closedir(directory);
 
-  std::sort(stems.begin(), stems.end());
+  std::sort(stems.begin(), stems.end(), happenedBefore);
   stems.erase(std::unique(stems.begin(), stems.end()), stems.end());
   if (stems.size() <= kKeptFiles) {
     return;
   }
   for (size_t index = 0; index < stems.size() - kKeptFiles; ++index) {
+    if (stems[index] == written) {
+      continue;
+    }
     for (const auto *extension : {".txt", ".dmp"}) {
       unlink((std::string(kDirectory) + "/" + stems[index] + extension).c_str());
     }
@@ -501,7 +505,8 @@ private:
       return;
     }
 
-    auto stem = std::string(kDirectory) + "/" + fileStem(crash);
+    auto name = fileStem(crash);
+    auto stem = std::string(kDirectory) + "/" + name;
     auto text = textReport(crash);
     if (writeFile(stem + ".txt", text.data(), text.size())) {
       crash.text = stem + ".txt";
@@ -514,7 +519,7 @@ private:
     } else {
       warnUnsaved(crash);
     }
-    pruneFiles();
+    pruneFiles(name);
   }
 
   // Once, since a machine without a user volume says the same for every crash.

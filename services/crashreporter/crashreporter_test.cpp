@@ -247,6 +247,15 @@ void checkWording() {
   crash.program = "/Desktop/Apps/Shell";
   crash.report.processId = 42;
   check(fileStem(crash) == "2026-11-02-095500-Shell-42", "a crash's files are named for when");
+
+  check(happenedBefore("2026-11-02-095500-TestSuite-9862", "2026-11-02-095500-TestSuite-10079"),
+        "crashes in one second are ordered by process ID as a number");
+  check(!happenedBefore("2026-11-02-095500-TestSuite-10079", "2026-11-02-095500-TestSuite-9862"),
+        "a later process is not before an earlier one in the same second");
+  check(happenedBefore("2026-11-02-095459-Shell-99999", "2026-11-02-095500-Shell-1"),
+        "crashes in different seconds are ordered by time");
+  check(happenedBefore("2026-11-02-095500-Shell-42", "2026-11-02-095500-Shell-x"),
+        "a name without a process ID sorts after those with one");
 }
 // The streams of a minidump, by type: where each is and how long.
 struct Streams {
