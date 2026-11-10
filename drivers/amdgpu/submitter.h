@@ -108,7 +108,7 @@ public:
   std::chrono::steady_clock::duration stalled() const;
 
   // The context of the oldest submission still pending, or null.
-  const Context *oldest() const { return pending_.empty() ? nullptr : pending_.front().context; }
+  Context *oldest() const { return pending_.empty() ? nullptr : pending_.front().context; }
 
   // The oldest submission still pending, once it has waited longer than `limit`. Each submission
   // is reported once, so a stuck ring is described when it stops rather than every time it is

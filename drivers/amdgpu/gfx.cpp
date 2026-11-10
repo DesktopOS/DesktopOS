@@ -153,6 +153,13 @@ constexpr uint32_t kRlcPgSmuClockSlowdown = 0x00060000;
 constexpr uint32_t kRlcSafeModeCommand = 0x00000001;
 constexpr uint32_t kRlcSafeModeEnter = 0x00000002;
 
+// SQ_CMD as gfx_v9_0_ring_soft_recovery writes it: CMD 3 kills waves, MODE 1 broadcasts it to every
+// SIMD, and CHECK_VMID limits it to waves of VM_ID.
+constexpr uint32_t kSqCmdKill = 0x3;
+constexpr uint32_t kSqCmdBroadcast = 0x1u << 4;
+constexpr uint32_t kSqCmdCheckVmid = 0x1u << 7;
+constexpr uint32_t kSqCmdVmidShift = 28;
+
 // gfx_v9_0_update_gfx_clock_gating's values on this laptop (trace lines 14958-14975): medium-grain
 // gating's overrides cleared in two steps, the CP's memory light sleep, 3D light sleep with the
 // idle threshold amdgpu uses, the CP's idle poll count for coarse-grain gating, and coarse-grain
@@ -520,6 +527,20 @@ bool Graphics::enablePowerGating() {
   mmio_.modify(kGcRlcPgCntl, 0, kRlcPgGfxPowerGatingEnable);
   mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
   return true;
+}
+
+void Graphics::killWaves(uint32_t vmid) {
+  // amdgpu_gfx_rlc_enter_safe_mode, which does nothing while the RLC is stopped, and goes on
+  // whether or not the RLC answers.
+  auto safe = (mmio_.read(kRlcCntl) & kRlcEnable) != 0;
+  if (safe) {
+    mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand | kRlcSafeModeEnter);
+    (void)poll(mmio_, kGcRlcSafeMode, kRlcSafeModeCommand, 0);
+  }
+  mmio_.write(kGcSqCmd, kSqCmdKill | kSqCmdBroadcast | kSqCmdCheckVmid | (vmid << kSqCmdVmidShift));
+  if (safe) {
+    mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
+  }
 }
 
 bool Graphics::testRing() {

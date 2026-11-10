@@ -268,10 +268,15 @@ constexpr auto kDrainTimeout = std::chrono::seconds(2);
 // How long a ring may hold clients' work without finishing any before the GPU is reset: amdgpu's
 // default timeout for every ring (amdgpu_device_get_job_timeout_settings).
 constexpr auto kHangTimeout = std::chrono::seconds(2);
+// How long a hung graphics ring or compute queue has its oldest submission's waves killed, again
+// and again, before the GPU is reset instead (amdgpu_ring_soft_recovery's deadline).
+constexpr auto kWaveKillTime = std::chrono::milliseconds(10);
 // How many resets within kResetWindow the driver makes before it stops serving clients, so a client
 // that hangs the GPU again at once cannot keep the screen going dark.
 constexpr size_t kResetLimit = 3;
 constexpr auto kResetWindow = std::chrono::seconds(60);
+// How long a reset waits for the SMU to answer DeviceDriverReset.
+constexpr auto kResetAnswerTimeout = std::chrono::seconds(1);
 
 // What each context may allocate. Fixed for now; see Limitations in the README.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
@@ -938,15 +943,21 @@ private:
     Smu smu(mmio_);
     auto sent = std::chrono::steady_clock::now();
     auto answer = smu.send(smu10::kDeviceDriverReset, smu10::kResetMode2);
+    // The mailbox gives up after amdgpu's 100 ms, which a reset may outlast, and nothing should
+    // touch the chip before the SMU has answered.
+    while (!answer.response && (std::chrono::steady_clock::now() - sent < kResetAnswerTimeout)) {
+      usleep(1000);
+      answer.response = mmio_.read(kMp1C2pMsg90);
+    }
+    auto answeredIn = static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                                 std::chrono::steady_clock::now() - sent)
+                                                 .count());
     if (answer.ok()) {
-      base::logInfo("The SMU reset the GPU in %lld us.",
-                    static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                               std::chrono::steady_clock::now() - sent)
-                                               .count()));
+      base::logInfo("The SMU reset the GPU in %lld us.", answeredIn);
     } else {
-      base::logError("The SMU answered DeviceDriverReset with %s (%x); starting the engines "
-                     "again anyway.",
-                     Smu::describe(answer.response), answer.response);
+      base::logError("The SMU answered DeviceDriverReset with %s (%x) after %lld us; starting "
+                     "the engines again anyway.",
+                     Smu::describe(answer.response), answer.response, answeredIn);
     }
     reportReset("After the SMU's reset:");
     base::logSync();
@@ -2089,6 +2100,10 @@ private:
                          std::string(kFaultCheckOption) + "=1)"))) {
       co_return;
     }
+    // Whether the reset left the faulted queue active, for the MEC to go back to: nothing starts
+    // it again.
+    base::logInfo("The faulted VMID 1 queue after the reset:");
+    reportComputeState(queue, false);
     auto &compute = *compute_;
     if (!(co_await checkRounds(
             "the compute queue after the reset", "end-of-pipe interrupt", computeEndOfPipes_,
@@ -2414,6 +2429,9 @@ private:
     appendLine(report, "Clocks: graphics %u MHz, fabric %u MHz", clock.ok() ? clock.value : 0,
                fabric.ok() ? fabric.value : 0);
     appendLine(report, "Contexts: %zu", server_ ? server_->contextCount() : size_t{0});
+    appendLine(report, "Hangs: %llu reset(s), %llu ended by killing a context's waves",
+               static_cast<unsigned long long>(resetCount_),
+               static_cast<unsigned long long>(wavesKilled_));
     return report;
   }
 
@@ -3039,7 +3057,11 @@ private:
         if (stalled < kHangTimeout) {
           continue;
         }
-        const auto *oldest = submitter->oldest();
+        auto *oldest = submitter->oldest();
+        auto shaders = (submitter == &*gfxSubmitter_) || (submitter == &*computeSubmitter_);
+        if (shaders && oldest && stopWaves(ring, *submitter, *oldest)) {
+          continue;
+        }
         char why[160];
         snprintf(why, sizeof(why),
                  "the %s has finished none of its %zu submissions in %lld ms, the oldest VMID "
@@ -3053,6 +3075,38 @@ private:
       }
     }
     watchingSubmissions_ = false;
+  }
+
+  // amdgpu_ring_soft_recovery on a ring that runs shaders: the waves of `context`, whose submission
+  // the ring is stuck on, killed again and again for up to kWaveKillTime, until the ring retires
+  // something, which is enough when a shader never ends. The context is lost, since its work did
+  // not finish. True if the ring went on; if not, it is waiting for something else, and only a
+  // reset helps.
+  bool stopWaves(const char *ring, Submitter &submitter, Context &context) {
+    auto vmid = context.vmid();
+    base::logWarning(
+        "The %s has finished nothing for %lld ms; killing VMID %u's waves.", ring,
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(submitter.stalled()).count()),
+        vmid);
+    base::logSync();
+    auto deadline = std::chrono::steady_clock::now() + kWaveKillTime;
+    do {
+      gfx_->killWaves(vmid);
+      submitter.retire();
+      if (submitter.stalled() < kHangTimeout) {
+        ++wavesKilled_;
+        base::logWarning("Killing VMID %u's waves let the %s go on; its context is lost.", vmid,
+                         ring);
+        context.lose();
+        if (server_) {
+          server_->retired();
+        }
+        return true;
+      }
+    } while (std::chrono::steady_clock::now() < deadline);
+    base::logWarning("Killing VMID %u's waves did not let the %s go on.", vmid, ring);
+    return false;
   }
 
   void reportOverdue(const char *ring, Submitter &submitter, const Counted &endOfPipes,
@@ -3755,6 +3809,8 @@ private:
   base::Waiters resetDone_{executor_};
   std::vector<std::chrono::steady_clock::time_point> resets_;
   uint64_t resetCount_ = 0;
+  // How many hung rings killing a context's waves let go on, without a reset.
+  uint64_t wavesKilled_ = 0;
   // The function's message interrupt, which waking clears from its MSI-X table.
   uint64_t messageAddress_ = 0;
   uint32_t messageData_ = 0;

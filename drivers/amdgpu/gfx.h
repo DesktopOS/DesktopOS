@@ -90,6 +90,11 @@ public:
   // in time.
   bool testRing();
 
+  // gfx_v9_0_ring_soft_recovery: every wave running in `vmid`, on any queue, killed through the
+  // shader sequencer, in RLC safe mode while the RLC runs. The work they belong to then finishes,
+  // without its results, so a ring stuck behind a shader that never ends goes on.
+  void killWaves(uint32_t vmid);
+
   // Lets the CP raise end-of-pipe interrupts, and its privileged-register, privileged-instruction
   // and bad-opcode interrupts, so a packet the CP rejects shows up in the IH.
   void enableInterrupts();

@@ -350,7 +350,8 @@ at the moment it is asked, for telling what draws power while the processor's co
 graphics engine on or off with GFXOFF's state and holds and the submissions pending, the video
 engine on or off with its watcher, its starts and idle power-downs for clients, the submissions
 pending on its rings and its two power registers, the graphics and fabric clocks the SMU reports,
-and how many contexts clients hold. Reading it wakes neither engine.
+how many contexts clients hold, and how many hangs the driver has recovered from, by a reset or by
+killing a context's waves. Reading it wakes neither engine.
 
 On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
 2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in
@@ -716,10 +717,17 @@ A ring that holds clients' work and has finished none of it for 2 s, amdgpu's ti
 every ring, has hung: its command processor is waiting for something that will not come, has
 stopped on a fault it does not retry (see [Reference data](#reference-data)), or is running a
 shader that does not end, or the video engine has stopped. So has a ring whose CP rejected a
-packet, which stops on it. Either resets the whole GPU, as `amdgpu_device_gpu_recover` does:
-for MP1 10.0 `soc15_asic_reset_method` chooses a mode 2 reset, the SMU's `DeviceDriverReset`
-(`0x1e`) with argument 2, which `soc15_asic_reset` makes on Picasso and not on the original
-Raven, whose reset amdgpu calls incomplete, or Raven2. The driver resets only a Picasso too.
+packet, which stops on it.
+
+A hung graphics ring or compute queue first has the waves of its oldest submission's VMID
+killed, as `amdgpu_ring_soft_recovery` does on GFX 9: an `SQ_CMD` kill broadcast to every SIMD
+for waves of that VMID, in RLC safe mode, repeated for up to 10 ms until the ring retires
+something. If it does, a shader that never ended was the hang: its context is lost, since its
+work did not finish, and nothing else is disturbed. Otherwise, and at once for a rejected packet
+or a video engine ring, the whole GPU is reset, as `amdgpu_device_gpu_recover` does: for MP1 10.0
+`soc15_asic_reset_method` chooses a mode 2 reset, the SMU's `DeviceDriverReset` (`0x1e`) with
+argument 2, which `soc15_asic_reset` makes on Picasso and not on the original Raven, whose reset
+amdgpu calls incomplete, or Raven2. The driver resets only a Picasso too.
 
 The reset is a suspend and a wake with the SMU's reset between them, since a suspend to RAM
 already takes the GPU from nothing to serving ([Suspend and resume](#suspend-and-resume)), and
@@ -747,9 +755,9 @@ still works if the engines do not come back, as it does without a GPU.
 
 The driver stops serving clients when a reset does not bring the engines back (their checks fail
 as they would on waking), when it cannot reset (another chip, or a panel it could not attach so
-cannot light again), and when a fourth reset comes within a minute of the first of three before
-it, so a client that hangs the GPU at once each time does not keep the screen going dark. Every
-context is then lost and none is made (`kNoCall`), so clients turn to the CPU.
+cannot light again), and after the fourth reset within a minute, so a client that hangs the GPU
+again each time does not keep the screen going dark. Every context is then lost and none is made
+(`kNoCall`), so clients turn to the CPU.
 
 `amdgpufault=1` checks the reset at bind: the check's queue faults and stops the first MEC, and
 the driver resets the GPU and serves clients once the first compute queue, on the same pipe,
@@ -1158,12 +1166,13 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
 
 ## Limitations
 
-- **A reset loses every context with work in flight.** A hang resets the whole GPU (see
-  [Resetting the GPU](#resetting-the-gpu)), which drops the work of every context on every
-  ring, not only the one at fault, and switches the panel off and on. Nothing tries a smaller
-  recovery first, and nothing resubmits the work of contexts that did not cause it. Clock
-  gating outside the graphics and video engines (memory hubs, ATHUB, HDP, NBIO, SDMA), SDMA
-  power gating and RAS are left out.
+- **A reset loses every context with work in flight.** A hang that killing waves does not end
+  resets the whole GPU (see [Resetting the GPU](#resetting-the-gpu)), which drops the work of
+  every context on every ring, not only the one at fault, and switches the panel off and on.
+  Nothing resets a single queue, as amdgpu's `gfx_v9_0_reset_kgq` and `gfx_v9_0_reset_kcq` do,
+  and nothing resubmits the work of contexts that did not cause the hang. Clock gating outside
+  the graphics and video engines (memory hubs, ATHUB, HDP, NBIO, SDMA), SDMA power gating and
+  RAS are left out.
 - **GPU memory is not charged to its client.** The driver enforces a fixed quota per
   context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
   the driver, which allocates them, so the client's page limit does not count them and

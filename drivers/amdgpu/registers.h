@@ -469,6 +469,8 @@ inline constexpr Register kGcCpStat{Block::kGc, 0, 0x01a0, "CP_STAT"};
 inline constexpr Register kGcCpBusyStat{Block::kGc, 0, 0x019f, "CP_BUSY_STAT"};
 inline constexpr Register kGcCpCpfStatus{Block::kGc, 0, 0x0087, "CP_CPF_STATUS"};
 inline constexpr Register kGcScratchReg0{Block::kGc, 1, 0x2040, "SCRATCH_REG0"};
+// The shader sequencer's command register, through which gfx_v9_0_ring_soft_recovery kills waves.
+inline constexpr Register kGcSqCmd{Block::kGc, 0, 0x037b, "SQ_CMD"};
 inline constexpr Register kGcVgtIndexType{Block::kGc, 1, 0x2243, "VGT_INDEX_TYPE"};
 
 // Why the CP is stalled, the last packet header each of its engines read, and where each is in its
