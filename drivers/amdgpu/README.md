@@ -761,7 +761,13 @@ again each time does not keep the screen going dark. Every context is then lost 
 
 `amdgpufault=1` checks the reset at bind: the check's queue faults and stops the first MEC, and
 the driver resets the GPU and serves clients once the first compute queue, on the same pipe,
-raises its three interrupts again (step 15).
+raises its three interrupts again (step 15). [gpuhang](../../apps/gpu/gpuhang.cpp) hangs a GPU
+that is serving, as a client can: `wait` has the graphics ring wait for a value in memory that
+never comes, which only a reset ends; `fault` has the compute queue write to an unmapped
+address, which loses its context at once and stops the MEC until a reset; and `shader` has the
+compute queue run a shader that branches to itself, which killing its waves should end. It
+reports when its context was lost, whether a new context's work then runs on both rings, and
+the driver's count of hangs.
 
 None of this has run on the laptop yet. The mode 2 reset's effect on the display engine is not
 known: if it leaves it running, switching the panel off is more than the reset needs.

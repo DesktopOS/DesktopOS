@@ -450,6 +450,15 @@ program_libraries += {'gpupower': ['gpu']}
 app_programs += ['gpupower']
 package_manifests += files('power/gpupower.json')
 
+# Hangs the AMD GPU on purpose and checks the driver recovers it; see Resetting the GPU in
+# drivers/amdgpu/README.md.
+program_sources += {'gpuhang': files('gpu/gpuhang.cpp')}
+program_schemas += {'gpuhang': ['service_registry', 'terminal', 'logger']}
+program_libraries += {'gpuhang': ['gpu']}
+program_extra_flags += {'gpuhang': ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
+app_programs += ['gpuhang']
+package_manifests += files('gpu/gpuhang.json')
+
 # What the network service has configured, and echo requests through it; see services/network.md.
 program_sources += {'net': files('network/net.cpp')}
 program_schemas += {
