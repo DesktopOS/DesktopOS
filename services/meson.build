@@ -782,6 +782,18 @@ pacing_test = executable(
 )
 test('GPU pass pacing', pacing_test)
 
+# When composition goes back to the GPU after falling back to the CPU, with the clock passed in.
+recovery_test = executable(
+  'recovery-test',
+  files('compositor/recovery_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('GPU recovery', recovery_test)
+
 # The cursor the display draws: what is told to it and when.
 cursor_plane_test = executable(
   'cursor-plane-test',

@@ -67,7 +67,10 @@ struct Scanout {
 // they replaced may still be sampled.
 //
 // close() stops presenting and keeps everything else: buffers already made stay valid for their
-// clients, and their raster images let the CPU path draw them.
+// clients, and their raster images let the CPU path draw them. A buffer keeps the GPU connection
+// and Vulkan context it was made with for as long as it lasts, so the backend itself may go before
+// them once another has replaced it; only the backend that made a buffer samples its texture
+// (maker).
 class GpuBackend {
 public:
   // Null, with `why`, where no GPU speaks the AMD native protocol, there is no Vulkan display, or
@@ -79,6 +82,9 @@ public:
   GpuBackend &operator=(const GpuBackend &) = delete;
 
   const std::string &deviceName() const;
+
+  // What WindowMemory::maker holds for the buffers this makes and attaches.
+  const void *maker() const { return device_.get(); }
 
   // Whether passes present through this, which close() ends.
   bool presenting() const { return display_ != nullptr; }
@@ -163,11 +169,15 @@ public:
 private:
   GpuBackend() = default;
 
+  // The connection and Vulkan context, shared with every buffer made through them.
+  struct Device;
+  std::shared_ptr<Device> device_;
+  // device_'s, for brevity.
   desktop_gpu *gpu_ = nullptr;
+  drawing::VulkanContext *context_ = nullptr;
   // The display's GPU, through which client buffers are presented as they are; null where it
   // cannot be opened, and then nothing is.
   std::shared_ptr<desktop_gpu> displayGpu_;
-  std::unique_ptr<drawing::VulkanContext> context_;
   std::unique_ptr<drawing::VulkanDisplay> display_;
 
   // What each swapchain image missed, by its surface.

@@ -22,6 +22,9 @@ namespace desktop::compositor {
 // makes and presents these. See services/windows.md, Showing a buffer as it is.
 struct Scanout;
 
+// A copy of a buffer that the GPU composing now cannot sample; see Mirror below.
+struct Mirror;
+
 // The memory behind one window buffer: the pages its client maps and draws into, and the images
 // the Scene draws it with. See Window.acquire in window.capnp. A buffer the client drew on the GPU
 // (Window.attach) has neither pages nor a raster image, only a texture.
@@ -48,9 +51,39 @@ struct WindowMemory {
   sk_sp<SkImage> raster;
   sk_sp<SkImage> texture;
 
+  // The GPU backend that made `texture`, which only that backend samples (GpuBackend::maker).
+  const void *maker = nullptr;
+
   // For a buffer drawn on the GPU, opaque, the display's size and in a layout it can show: what
   // lets the display show it in place of a composed screen. Null otherwise.
   std::shared_ptr<Scanout> scanout;
+
+  // Made by the Screen while it composes on a GPU that cannot sample `texture`, and kept with the
+  // buffer, since a client takes turns between its buffers. Mutable, since the buffer is the
+  // client's and only this is the compositor's to change as it draws.
+  mutable std::shared_ptr<Mirror> mirror;
+};
+
+// A copy, made by the GPU backend composing now, of a buffer with pages that backend cannot sample:
+// one made on the CPU, or by a backend before it. The compositor copies the pages into it before a
+// pass draws, once the buffer has changed, which is when its window commits it. See
+// services/windows.md, Backends.
+struct Mirror {
+  // The buffer's pages, as the CPU reads them, and what keeps them mapped.
+  std::shared_ptr<void> sourceKeep;
+  sk_sp<SkImage> source;
+
+  // The copy.
+  WindowMemory memory;
+
+  // Whether the pages have changed since they were copied.
+  bool stale = true;
+};
+
+// What the Scene draws a buffer with: the image, and what keeps it valid.
+struct Drawn {
+  sk_sp<SkImage> image;
+  std::shared_ptr<void> keep;
 };
 
 // How a buffer drawn on the GPU lies in its memory, as Window.attach gives it.
@@ -76,8 +109,9 @@ public:
   virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
                                            std::string &why) = 0;
 
-  // The image the Scene draws a buffer with, for the canvas it composes into now.
-  virtual const sk_sp<SkImage> &drawn(const WindowMemory &memory) const = 0;
+  // The image the Scene draws a buffer with, for the canvas it composes into now, as the buffer is
+  // shown: called each time it is, which is how a mirror learns its buffer has changed.
+  virtual Drawn drawn(const WindowMemory &memory) = 0;
 
   // A buffer of memory the client drew on the GPU, given by a channel to its GpuResource, or
   // nothing with `why` and the error Window.attach answers.
@@ -123,6 +157,6 @@ public:
     }
   }
 
-  const sk_sp<SkImage> &drawn(const WindowMemory &memory) const override { return memory.raster; }
+  Drawn drawn(const WindowMemory &memory) override { return {memory.raster, memory.keep}; }
 };
 } // namespace desktop::compositor

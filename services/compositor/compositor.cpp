@@ -17,6 +17,7 @@
 #include "layout.h"
 #include "pacing.h"
 #include "popup.h"
+#include "recovery.h"
 #include "scene.h"
 #include "seat.h"
 #include "shortcuts.h"
@@ -617,7 +618,7 @@ public:
 
   std::optional<desktop::compositor::WindowMemory>
   make(uint32_t width, uint32_t height, bool translucent, std::string &why) override;
-  const sk_sp<SkImage> &drawn(const desktop::compositor::WindowMemory &memory) const override;
+  desktop::compositor::Drawn drawn(const desktop::compositor::WindowMemory &memory) override;
   std::optional<desktop::compositor::WindowMemory>
   attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
          std::string &why, desktop::SystemCallError &error) override;
@@ -1091,8 +1092,24 @@ private:
   void fallBack(const std::string &why);
 
   // The part of fallBack that leaves the screen as it is: the GPU stops presenting, every window is
-  // shown with its raster image, and what the queued presents carried is answered.
+  // shown with its raster image, and what the queued presents carried is answered. The GPU is tried
+  // again later, as recovery_ says.
   void stopGpu(const std::string &why);
+
+  // Opens a backend at the screen's size and composes on it from the next pass, replacing a closed
+  // one, whose buffers keep what they need of it. False, with `why`, if there is none.
+  bool openGpu(std::string &why);
+
+  // The display draws the cursor where it can, so a pointer moving costs no pass.
+  void startCursorPlane();
+
+  // After leaving the GPU, tries it again when recovery_ says, until it comes back or recovery_
+  // gives up, then redraws everything on it.
+  desktop::base::Task returnToGpu();
+
+  // Copies the pages of every mirrored buffer that changed into its mirror. Only once the GPU has
+  // finished with the mirrors, which it has when no present is queued, as before a pass draws.
+  void refreshMirrors();
 
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
@@ -1226,10 +1243,20 @@ private:
   // Window buffers in ordinary pages, drawn on the CPU.
   desktop::compositor::RasterBuffers rasterBuffers_;
 
-  // Composition on the GPU, where chooseBackend found it. Kept after it stops presenting, since the
-  // buffers it made stay in use. Declared before the scene and the windows, which hold its images,
-  // so it is destroyed after them.
+  // Composition on the GPU, where chooseBackend found it. Kept after it stops presenting, until
+  // another replaces it; the buffers it made keep its device. Declared before the scene and the
+  // windows, which hold its images, so it is destroyed after them.
   std::unique_ptr<desktop::compositor::GpuBackend> gpu_;
+
+  // When to try the GPU again after leaving it, and whether returnToGpu is waiting to.
+  desktop::compositor::Recovery recovery_;
+  bool returning_ = false;
+
+  // Whether watchPresents is running, which awaits gpu_ and so must end before gpu_ is replaced.
+  bool watchingPresents_ = false;
+
+  // Mirrors whose buffers have changed since they were copied; see refreshMirrors.
+  std::vector<std::weak_ptr<desktop::compositor::Mirror>> mirrors_;
 
   // From asking the display to blank until an unblank is answered. A GPU pass draws nothing
   // meanwhile, since presenting to a dark display fails.
@@ -3973,34 +4000,51 @@ void Screen::chooseBackend() {
   }
 
   std::string why;
-  const auto &output = scene_.output();
-  gpu_ = desktop::compositor::GpuBackend::open(output.width, output.height, why);
-  if (!gpu_) {
+  if (!openGpu(why)) {
     desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
     return;
   }
-  if (!gpu_->start(executor_)) {
-    desktop::base::logInfo("Composing on the CPU: no thread could wait for presents.");
-    gpu_->close();
-    return;
+  desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
+  if (desktop::base::commandLineOption("cursor") == "software") {
+    desktop::base::logInfo("Drawing the cursor in the compositor, as the boot command line asks.");
   }
+}
+
+bool Screen::openGpu(std::string &why) {
+  const auto &output = scene_.output();
+  auto backend = desktop::compositor::GpuBackend::open(output.width, output.height, why);
+  if (!backend) {
+    return false;
+  }
+  if (!backend->start(executor_)) {
+    why = "no thread could wait for presents";
+    backend->close();
+    return false;
+  }
+  gpu_ = std::move(backend);
+  onScreen_.reset();
+  scanning_ = 0;
+  watchingPresents_ = true;
   executor_.spawn(watchPresents());
 
   // A window committed at another scale uses hardware linear texture filtering on the GPU.
   // The CPU path keeps the nearest pixel rather than filtering it in software.
   scene_.setSmoothResampling(true);
   scene_.setEffects(true);
-  desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
+  startCursorPlane();
+  return true;
+}
 
-  // The display draws the cursor, if it can, so a pointer moving costs no pass.
+void Screen::startCursorPlane() {
   if (desktop::base::commandLineOption("cursor") == "software") {
-    desktop::base::logInfo("Drawing the cursor in the compositor, as the boot command line asks.");
     return;
   }
   cursorPlane_.start();
   cursorPlane_.moved(scene_.cursorX(), scene_.cursorY(), scene_.cursorShown());
-  cursorSending_ = true;
-  executor_.spawn(sendCursor());
+  if (!cursorSending_) {
+    cursorSending_ = true;
+    executor_.spawn(sendCursor());
+  }
 }
 
 std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, uint32_t height,
@@ -4019,8 +4063,65 @@ std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, ui
   return rasterBuffers_.make(width, height, translucent, why);
 }
 
-const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &memory) const {
-  return onGpu() && memory.texture ? memory.texture : memory.raster;
+desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory &memory) {
+  if (!onGpu()) {
+    memory.mirror.reset();
+    return {memory.raster, memory.keep};
+  }
+  if (memory.texture && (memory.maker == gpu_->maker())) {
+    return {memory.texture, memory.keep};
+  }
+
+  // Drawn on a GPU before this one, with no pages the CPU could copy: nothing is shown until its
+  // client commits another buffer.
+  if (!memory.raster) {
+    return {};
+  }
+
+  // Pages this GPU cannot sample, made on the CPU or by a backend before this one, are copied into
+  // a buffer it made, since a raster image drawn on the GPU is uploaded once and never again.
+  auto &mirror = memory.mirror;
+  if (!mirror || (mirror->memory.maker != gpu_->maker())) {
+    auto width = static_cast<uint32_t>(memory.raster->width());
+    auto height = static_cast<uint32_t>(memory.raster->height());
+    std::string why;
+    auto made = gpu_->make(width, height, memory.translucent, why);
+    if (!made) {
+      fallBack("a " + std::to_string(width) + "x" + std::to_string(height) +
+               " window buffer could not be mirrored: " + why);
+      return {memory.raster, memory.keep};
+    }
+    mirror = std::make_shared<desktop::compositor::Mirror>();
+    mirror->sourceKeep = memory.keep;
+    mirror->source = memory.raster;
+    mirror->memory = std::move(*made);
+    mirror->stale = false;
+  }
+  if (!mirror->stale) {
+    mirror->stale = true;
+    mirrors_.push_back(mirror);
+  }
+  return {mirror->memory.texture, mirror};
+}
+
+void Screen::refreshMirrors() {
+  for (const auto &weak : mirrors_) {
+    auto mirror = weak.lock();
+    if (!mirror || !mirror->stale) {
+      continue;
+    }
+    mirror->stale = false;
+    SkPixmap from;
+    SkPixmap to;
+    if (!mirror->source->peekPixels(&from) || !mirror->memory.raster->peekPixels(&to)) {
+      continue;
+    }
+    auto row = static_cast<size_t>(std::min(from.width(), to.width())) * sizeof(uint32_t);
+    for (int y = 0; y < std::min(from.height(), to.height()); ++y) {
+      memcpy(to.writable_addr(0, y), from.addr(0, y), row);
+    }
+  }
+  mirrors_.clear();
 }
 
 // Only while composing on the GPU: a buffer drawn there has no pages the CPU could read, so after a
@@ -4037,9 +4138,22 @@ Screen::attach(desktop::base::Channel resource, const desktop::compositor::GpuLa
 }
 
 void Screen::stopGpu(const std::string &why) {
-  desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
+  // Tried again later, since a GPU reset that lost the compositor's work leaves a GPU that works.
+  auto left = monotonicNow();
+  if (recovery_.fellBack(left)) {
+    desktop::base::logWarning("Composing on the CPU: %s; trying the GPU again in %llu s.",
+                              why.c_str(),
+                              static_cast<unsigned long long>((*recovery_.due() - left) / 1000000));
+    if (!returning_) {
+      returning_ = true;
+      executor_.spawn(returnToGpu());
+    }
+  } else {
+    desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
+  }
   stopCursorPlane();
   gpu_->close();
+  mirrors_.clear();
   scene_.setEffects(false);
   scene_.setSmoothResampling(false);
   for (auto &entry : windows_) {
@@ -4072,6 +4186,65 @@ void Screen::fallBack(const std::string &why) {
   // The CPU path's first flush shows the firmware's surface again.
   const auto &output = scene_.output();
   resize(output.width, output.height, stride_);
+}
+
+desktop::base::Task Screen::returnToGpu() {
+  desktop::base::Timer timer;
+  try {
+    timer = desktop::base::Timer::create();
+  } catch (const std::exception &thrown) {
+    desktop::base::logWarning("Could not make the timer to try the GPU again (%s); composing on "
+                              "the CPU from now on.",
+                              thrown.what());
+    returning_ = false;
+    co_return;
+  }
+
+  while (auto due = recovery_.due()) {
+    timer.set(desktop::base::Deadline(std::chrono::microseconds(*due)));
+    (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+    if (onGpu()) {
+      break;
+    }
+    // Another fallback meanwhile moved the attempt.
+    if (recovery_.due() != due) {
+      continue;
+    }
+
+    // Not while the display is dark, which a present fails on, nor before the last backend's
+    // watcher has ended, since it still awaits that backend.
+    auto now = monotonicNow();
+    if (dark_ || watchingPresents_ || !valid()) {
+      recovery_.postpone(now);
+      continue;
+    }
+
+    std::string why;
+    if (openGpu(why)) {
+      recovery_.returned(now);
+      desktop::base::logWarning("Composing on the GPU again: %s.", gpu_->deviceName().c_str());
+
+      // Every window shown again with what this GPU samples, and the scene attached again for its
+      // canvas, which damages everything.
+      for (auto &entry : windows_) {
+        entry.service->reshow();
+      }
+      const auto &output = scene_.output();
+      resize(output.width, output.height, stride_);
+      wake();
+      break;
+    }
+    if (recovery_.failed(now)) {
+      desktop::base::logInfo("Could not compose on the GPU again (%s); trying again in %llu s.",
+                             why.c_str(),
+                             static_cast<unsigned long long>((*recovery_.due() - now) / 1000000));
+    } else {
+      desktop::base::logWarning(
+          "Could not compose on the GPU again (%s); composing on the CPU from now on.",
+          why.c_str());
+    }
+  }
+  returning_ = false;
 }
 
 void Screen::wake() {
@@ -4201,6 +4374,7 @@ desktop::base::Task Screen::present() {
       // must be presented, and never while the display is dark. With every image shown or queued,
       // the damage waits for a present to reach the screen, which wakes a pass.
       auto busy = false;
+      refreshMirrors();
       if (auto *canvas = gpu_->begin(scene_, busy)) {
         rectangles = scene_.composite(*canvas);
       } else if (busy) {
@@ -4507,6 +4681,7 @@ desktop::base::Task Screen::watchPresents() {
   }
 
   // Presents ended: close() was called, which answered what was queued, or a present failed.
+  watchingPresents_ = false;
   if (onGpu() && gpu_->failed()) {
     fallBack("a present could not be shown");
     wake();

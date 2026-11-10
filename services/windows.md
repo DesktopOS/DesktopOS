@@ -95,12 +95,35 @@ Nothing is drawn while the display is dark, from a blank request until an unblan
 answered, since presenting fails then. A blank waits until the queued presents are shown.
 The damage waits, and the unblank wakes a pass.
 
-A Vulkan failure falls back to the CPU for good. That covers an image that cannot be
-acquired or presented, a present that cannot be shown, a window buffer that cannot be
-shared, and a display that changes size. The swapchain is closed, what the queued presents
-carried is answered, and every window is shown again with its buffer's raster image. The Scene is attached again, so frame caches are remade for the CPU canvas and
-everything is damaged. The CPU path's first flush then shows the firmware's surface again.
-The Vulkan context and the buffers it made stay for their clients.
+A Vulkan failure falls back to the CPU. That covers an image that cannot be acquired or
+presented, a present that cannot be shown, a window buffer that cannot be shared, and a
+display that changes size. The swapchain is closed, what the queued presents carried is
+answered, and every window is shown again with its buffer's raster image. The Scene is
+attached again, so frame caches are remade for the CPU canvas and everything is damaged. The
+CPU path's first flush then shows the firmware's surface again. The Vulkan context and the
+buffers it made stay for their clients.
+
+The usual failure is the GPU driver resetting a hung GPU, which loses the compositor's context
+if it had work in flight ([Resetting the GPU](../drivers/amdgpu/README.md#resetting-the-gpu)),
+after which a new context works. So the compositor tries the GPU again, as `Recovery`
+([recovery.h](compositor/recovery.h)) times it: 3 s after the fallback, once the driver has
+noticed the hang and reset, then 10, 30 and 60 s after each attempt that fails, and never while
+the display is dark. An attempt opens a new `GpuBackend`, and on success every window is shown
+again and the Scene attached again, as for the fallback, so everything is redrawn on the GPU.
+After the last attempt fails, or a fallback within a minute of returning, which suggests the GPU
+fails at what the compositor draws, it stays on the CPU.
+
+Each buffer keeps the Vulkan context and GPU connection it was made with (`GpuBackend`'s
+device), since its client goes on drawing into it after a new backend replaces the one that made
+it; the old context goes when the last such buffer is released. A buffer's texture is sampled
+only by the backend that made it. A buffer with pages that the current backend cannot sample,
+made on the CPU or by an earlier backend, is drawn through a mirror (`Mirror` in
+[buffers.h](compositor/buffers.h)): a buffer that backend makes, kept with the client's, into
+which the compositor copies the client's pages whole before a pass draws, once a commit has shown
+them. Copying only then is what makes it safe, since a pass starts only once no present is queued
+and so the GPU has finished sampling. A mirror costs a buffer's memory, counted against the
+compositor's GPU context, and a copy of the window per commit, until the client acquires buffers
+again, as it does when the window's size changes.
 
 The GPU path also samples buffers clients drew on the GPU; see
 [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu), and shows a fullscreen window's buffer on
@@ -483,7 +506,8 @@ That attachment, not the client, keeps the memory alive, so a client that exits 
 cannot pull it out from under a pass. Graphite samples it as a texture, as it does a shared
 image, and [buffer ages](#client-frames) stay sound because the compositor only ever samples a
 client buffer. After a fall back to the CPU these buffers have no raster image, so their
-windows show nothing until their clients commit buffers of pages.
+windows show nothing until their clients commit buffers of pages; after a return to the GPU,
+nothing until they attach buffers again, since the new backend did not import these.
 
 A client commits a GPU buffer as any other, once the GPU has finished drawing it, or with a
 [ready fence](#ready-fences) a producer sets when it has. Mesa's window surface waits for each

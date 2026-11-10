@@ -751,7 +751,9 @@ contrast, tells every context that existed before a reset that one happened
 (`AMDGPU_CTX_QUERY2_FLAGS_RESET`).
 
 The screen goes dark while the panel is off and comes back showing what it showed. The display
-still works if the engines do not come back, as it does without a GPU.
+still works if the engines do not come back, as it does without a GPU. A compositor whose
+context was lost composes on the CPU, and on the GPU again a few seconds later
+([Backends](../../services/windows.md#backends)).
 
 The driver stops serving clients when a reset does not bring the engines back (their checks fail
 as they would on waking), when it cannot reset (another chip, or a panel it could not attach so

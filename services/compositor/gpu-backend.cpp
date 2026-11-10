@@ -30,11 +30,12 @@ uint64_t monotonicNow() {
   return nanoseconds / 1000;
 }
 
-// What keeps a GPU window buffer valid: the shared image, the compositor's import of its memory,
-// and the compositor's own mapping of the pages, for the raster image. Destroyed in reverse: the
-// mapping, then the import, then the image, whose memory Graphite frees once nothing submitted
-// samples it.
+// What keeps a GPU window buffer valid: the device it was made with, the shared image, the
+// compositor's import of its memory, and the compositor's own mapping of the pages, for the raster
+// image. Destroyed in reverse: the mapping, then the import, then the image, whose memory Graphite
+// frees once nothing submitted samples it, then the device if nothing else holds it.
 struct Shared {
+  std::shared_ptr<void> device;
   std::unique_ptr<drawing::VulkanSharedImage> image;
   desktop_gpu_resource *import = nullptr;
   desktop::base::Vmar mapping;
@@ -48,6 +49,20 @@ struct Shared {
 };
 } // namespace
 
+// The GPU connection and the Vulkan context on it, closed once neither the backend nor any buffer
+// made through them needs them. The context goes first: its device's memory is the connection's.
+struct GpuBackend::Device {
+  desktop_gpu *gpu = nullptr;
+  std::unique_ptr<drawing::VulkanContext> context;
+
+  ~Device() {
+    context.reset();
+    if (gpu) {
+      desktop_gpu_close(gpu);
+    }
+  }
+};
+
 Scanout::~Scanout() {
   if (resource) {
     desktop_gpu_resource_destroy(resource);
@@ -56,23 +71,27 @@ Scanout::~Scanout() {
 
 std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, std::string &why) {
   auto backend = std::unique_ptr<GpuBackend>(new GpuBackend());
+  backend->device_ = std::make_shared<Device>();
+  auto &device = *backend->device_;
 
   // Checked first, since it costs one call where making a Vulkan context loads Mesa: only a GPU the
   // AMD driver serves can share window memory and present.
-  backend->gpu_ = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
-  if (!backend->gpu_) {
+  device.gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!device.gpu) {
     why = "no GPU speaks the AMD native protocol";
     return nullptr;
   }
+  backend->gpu_ = device.gpu;
 
   // Without multisampling. The compositor's paths are icons and the cursor, a few dozen pixels
   // across, and a whole-screen redraw that drew them took the GPU 20.7 ms at 200 MHz on the laptop
   // with it, against 1.2 ms for the windows' content alone.
-  backend->context_ = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay,
-                                                     drawing::VulkanContext::Paths::kAtlas);
-  if (!backend->context_) {
+  device.context = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay,
+                                                  drawing::VulkanContext::Paths::kAtlas);
+  if (!device.context) {
     return nullptr;
   }
+  backend->context_ = device.context.get();
   backend->display_ = drawing::VulkanDisplay::open(*backend->context_, why);
   if (!backend->display_) {
     return nullptr;
@@ -119,10 +138,6 @@ GpuBackend::~GpuBackend() {
   onScreen_.reset();
   waiting_.clear();
   display_.reset();
-  context_.reset();
-  if (gpu_) {
-    desktop_gpu_close(gpu_);
-  }
 }
 
 const std::string &GpuBackend::deviceName() const { return context_->deviceName(); }
@@ -135,6 +150,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, bo
   }
 
   auto shared = std::make_shared<Shared>();
+  shared->device = device_;
   shared->image = context_->makeSharedImage(
       display_->recorder(), {static_cast<int>(width), static_cast<int>(height)}, why, translucent);
   if (!shared->image) {
@@ -178,6 +194,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, bo
   memory.stride = stride;
   memory.translucent = translucent;
   memory.texture = shared->image->image();
+  memory.maker = maker();
   memory.keep = std::move(shared);
   return memory;
 }
@@ -265,6 +282,8 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
   memory.translucent = layout.premultiplied;
   memory.texture = std::move(image);
   memory.scanout = std::move(scanout);
+  memory.maker = maker();
+  memory.keep = device_;
   return memory;
 }
 
