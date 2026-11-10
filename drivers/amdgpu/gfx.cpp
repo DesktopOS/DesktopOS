@@ -373,7 +373,7 @@ void Graphics::softReset() {
   usleep(50);
 }
 
-void Graphics::startRing() {
+void Graphics::startRing(volatile uint8_t *doorbell, uint32_t index) {
   doorbell_ = nullptr;
 
   // gfx_v9_0_cp_gfx_enable(false) and gfx_v9_0_cp_compute_enable(false).
@@ -411,9 +411,13 @@ void Graphics::startRing() {
   auto base = memory_.ring.gpu >> 8;
   mmio_.write(kGcCpRb0Base, static_cast<uint32_t>(base));
   mmio_.write(kGcCpRb0BaseHi, static_cast<uint32_t>(base >> 32));
+  auto rung = (mmio_.read(kGcCpRbDoorbellControl) & kCpRbDoorbellHit) != 0;
   mmio_.modify(kGcCpRbDoorbellControl, kCpRbDoorbellEnable, 0);
   mmio_.write(kGcCpRbDoorbellRangeLower, 0);
   mmio_.write(kGcCpRbDoorbellRangeUpper, kCpRbDoorbellRangeUpperMask);
+  if (rung && doorbell) {
+    useDoorbell(doorbell, index);
+  }
 
   // gfx_v9_0_cp_gfx_start.
   mmio_.write(kGcCpMaxContext, kMaxHwContexts - 1);

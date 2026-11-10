@@ -772,11 +772,14 @@ amdgpu likewise suspends every block, resets, and resumes them:
    the resets and after each.
 4. What the rings had not finished is dropped, then everything waking starts is started again,
    with two differences: the video BIOS's `asic_init` runs whatever its scratch register says, as
-   `amdgpu_device_reinit_after_reset` posts the chip after every reset; and the graphics ring
-   stays on its write pointer register, with clock gating, power gating and GFXOFF off, as with
-   `gfxoff=0`, until the next suspend to RAM, after which they are turned on again. With the
-   power kept they left the graphics engine off and unreachable (below), so a reset costs the
-   idle power GFXOFF saves until then.
+   `amdgpu_device_reinit_after_reset` posts the chip after every reset; and clock gating, power
+   gating and GFXOFF stay off, as with `gfxoff=0`, until the next suspend to RAM, after which
+   they are turned on again. With the power kept they left the graphics engine off and
+   unreachable (below), so a reset costs the idle power GFXOFF saves until then. The graphics
+   ring starts on its doorbell if that had been rung, as it is once power saving is on:
+   `CP_RB_DOORBELL_CONTROL`'s `DOORBELL_HIT` survives the reset, and a ring started on its write
+   pointer register then never ran (below). Otherwise it stays on the register, as with
+   `gfxoff=0`.
 
 A context with work on any ring when it hangs is lost, since the reset drops that work: its
 progress page and `async_error` say so, as for a fault, and its memory and VMID go once the
@@ -854,6 +857,17 @@ The registers are the reason for each step. On the laptop on 2026-11-10 (product
   with clock gating, power gating and GFXOFF off, had every follow-up run. With the compute
   queue started again from empty after a kill, five runs from a fresh boot, with power saving on,
   were each ended by killing the waves, every follow-up ran, and nothing was reset.
+- `gpuhang wait` from a fresh boot, with power saving on, had the reset's graphics ring never
+  run, twice: the CP idle with its read pointer at 0, `CP_RB0_WPTR` reading 0 though it had been
+  written, and `CP_RB_DOORBELL_CONTROL` `80000458`, the doorbell off but its hit bit set from
+  before the reset. Neither writing the register again, nor the CP's polling of the write
+  pointer in memory, nor a second `GRBM_SOFT_RESET` made it run. Three resets after compute
+  hangs, also with power saving on, had started the ring on its register and passed, so why
+  the register works after some resets and not others is not known. With the ring started on
+  its doorbell when its hit bit is set, `gpuhang wait` run twice reset in 739 and 724 ms, the
+  compositor composed on the GPU again 3 s after the first, and `gpuhang shader` then ended by
+  killing the waves. The second reset came within a minute of the compositor's return, so it
+  stayed on the CPU ([Backends](../../services/windows.md#backends)).
 
 The mode 2 reset's effect on the display engine is not known either: if it leaves it running,
 switching the panel off is more than the reset needs.

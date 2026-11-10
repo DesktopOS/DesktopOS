@@ -596,6 +596,7 @@ inline constexpr uint32_t kCpIntTimeStamp = 0x04000000;
 inline constexpr uint32_t kCpRbBufSizeMask = 0x0000003f;
 inline constexpr uint32_t kCpRbBlockSizeShift = 8;
 inline constexpr uint32_t kCpRbDoorbellEnable = 0x40000000;
+inline constexpr uint32_t kCpRbDoorbellHit = 0x80000000;
 inline constexpr uint32_t kCpRbDoorbellRangeUpperMask = 0x0ffffffc;
 // CP_ME_CNTL: halting the CE, PFP and ME, resetting their pipes and invalidating their instruction
 // caches; and CP_MEC_CNTL's equivalent for both compute micro engines.

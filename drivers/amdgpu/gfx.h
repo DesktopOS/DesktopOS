@@ -57,8 +57,14 @@ public:
   // gfx_v9_0_cp_resume less the compute queues: halts the CP, sets up CP_RB0, unhalts the CE, PFP
   // and ME, submits the clear state as gfx_v9_0_cp_gfx_start does, then unhalts the MECs. The ring
   // starts empty, on its write pointer register, so after useDoorbell it is called again only with
-  // nothing outstanding, and useDoorbell again after it.
-  void startRing();
+  // nothing outstanding, and useDoorbell again after it. But once its doorbell (`doorbell` and
+  // `index`, as useDoorbell takes them) has been rung since the GPU was powered on, the ring starts
+  // on it, as amdgpu's always does: CP_RB_DOORBELL_CONTROL's DOORBELL_HIT then stays set through a
+  // reset, and on the laptop the CP afterwards took nothing written to the register.
+  void startRing(volatile uint8_t *doorbell, uint32_t index);
+
+  // Whether commits ring the doorbell rather than write the register.
+  bool onDoorbell() const { return doorbell_ != nullptr; }
 
   // gfx_v9_0_hw_fini's part before a suspend: the CP's graphics and compute engines halted, then
   // the RLC stopped. Run with nothing outstanding; configure, startRlc and startRing start it all

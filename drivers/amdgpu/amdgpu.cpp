@@ -3451,13 +3451,20 @@ private:
       dump(*reg);
     }
     base::logSync();
-    gfx.startRing();
+    auto *doorbell = doorbells_ ? doorbells_ + size_t{kGraphicsDoorbellIndex} * 4 : nullptr;
+    gfx.startRing(doorbell, kGraphicsDoorbellIndex);
 
-    base::logInfo("Graphics ring started. Writing SCRATCH_REG0 through it.");
+    base::logInfo("Graphics ring started%s. Writing SCRATCH_REG0 through it.",
+                  gfx.onDoorbell() ? " on its doorbell, which was rung before" : "");
     base::logSync();
     if (!gfx.testRing()) {
       base::logError("The CP did not write SCRATCH_REG0.");
       reportGraphics(gfx);
+      for (const auto *reg : {&kGcCpRb0Wptr, &kGcCpRb0Cntl, &kGcCpRb0Base, &kGcCpRbDoorbellControl,
+                              &kGcCpRbWptrPollCntl, &kGcRlcCgcgCglsCtrl, &kGcRlcCgttMgcgOverride,
+                              &kGcRlcAutoPgCtrl}) {
+        dump(*reg);
+      }
       return false;
     }
 
