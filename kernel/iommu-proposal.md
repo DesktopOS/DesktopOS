@@ -286,11 +286,11 @@ kernel's own parser as well as `iasl`:
   nothing to control; the other seven functions of its device (HDMI audio, PSP, both xHCI
   controllers, ACP, HDA and the MP2) together; the RTL8168's five functions together; 00:14.0 and
   00:14.3 together; and the Wi-Fi card and the NVMe drive each alone behind a root port with ACS.
-- **The GPU under Linux** is in an identity domain, as Linux puts every device with PASID, so Linux
-  says nothing about whether its engines work translated.
-
-Whether firmware leaves the unit translating at the hand-off is the one thing Linux cannot show,
-having programmed the unit itself. The kernel's boot report says.
+- **The GPU under Linux** is in an identity domain. Linux's AMD-Vi driver gives one to every device
+  that supports PASID unless memory encryption or SEV-SNP is on, so Linux says nothing about whether
+  the GPU's engines work translated.
+- **Off at the hand-off.** Firmware leaves the unit off, by the kernel's own report on the same BIOS
+  on 2026-11-09, so there is nothing to undo before programming it.
 
 ## Testing
 
@@ -351,7 +351,7 @@ Reviewing each driver for what its device writes follows, outside these phases.
 - **Does every engine of the Picasso GPU reach system memory through AMD-Vi?** AmdGpu already puts
   device addresses in the GART and the GPU's page tables. The PSP's firmware loads and the display
   engine are the ones to watch: an engine that bypasses the IOMMU reads the wrong pages once device
-  addresses differ from physical ones. Linux leaves the GPU untranslated, so it cannot answer this.
-- **Does the laptop's firmware leave the unit translating at the hand-off?** The phase 1 report on
-  the laptop answers it.
+  addresses differ from physical ones. Linux leaves the GPU untranslated, so it cannot answer this
+  unless memory encryption is on: with SME active (`mem_encrypt=on`, where the firmware enables it)
+  Linux translates the GPU like any other device.
 - **Should a device that faults have its driver ended?**
