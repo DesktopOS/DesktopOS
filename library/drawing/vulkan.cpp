@@ -456,9 +456,12 @@ VulkanContext::VulkanContext(std::unique_ptr<VulkanDevice> device,
     : device_(std::move(device)), graphite_(std::move(graphite)) {}
 
 VulkanContext::~VulkanContext() {
-  // Waits for the GPU and frees Skia's resources while the device still exists.
+  // Waits for the GPU and frees Skia's resources while the device still exists. A lost device runs
+  // nothing more; see ~VulkanDisplay.
   if (graphite_) {
-    graphite_->submit(skgpu::graphite::SyncToCpu::kYes);
+    if (!graphite_->isDeviceLost()) {
+      graphite_->submit(skgpu::graphite::SyncToCpu::kYes);
+    }
     graphite_.reset();
   }
 }
@@ -1214,10 +1217,13 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
 
 VulkanDisplay::~VulkanDisplay() {
   // The finished callbacks destroy the acquire semaphores, and the swapchain's own objects must not
-  // be in use, so everything submitted finishes first.
-  context_.graphite().submit(skgpu::graphite::SyncToCpu::kYes);
-  if (swapchain_) {
-    swapchain_->waitIdle(context_.device_->device);
+  // be in use, so everything submitted finishes first. A lost device runs nothing more, and RADV
+  // dereferenced null when Graphite submitted to one again after a failed submission.
+  if (!context_.graphite().isDeviceLost()) {
+    context_.graphite().submit(skgpu::graphite::SyncToCpu::kYes);
+    if (swapchain_) {
+      swapchain_->waitIdle(context_.device_->device);
+    }
   }
   swapchain_.reset();
   recorder_.reset();
