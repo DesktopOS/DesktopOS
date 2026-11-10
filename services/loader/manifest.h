@@ -258,6 +258,10 @@ struct Permissions {
   // Manifests declare none. See services/files.md#file-views.
   filesystem::FileView files;
 
+  // In a restricted launch's request only: entries it has if the declaration and the launcher both
+  // allow them, which narrow moves into `uses`. See library/loader.md#restricted-launch.
+  std::vector<std::string> optional;
+
   bool operator==(const Permissions &) const = default;
 };
 
@@ -280,16 +284,18 @@ bool covers(const Permissions &permissions, std::string_view entry);
 // What both sets allow, restricted if either is.
 Permissions intersect(const Permissions &first, const Permissions &second);
 
-// Whether `uses` is well formed for a restriction: as parseManifest checks `uses`, except that the
-// baseline services are named rather than refused. False, with `error` saying which entry is not.
-bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
+// Whether a restriction's `uses` and `optional` are well formed: as parseManifest checks `uses`,
+// except that the baseline services are named rather than refused, and no entry may be in both.
+// False, with `error` saying which entry is not.
+bool checkRestriction(const Permissions &requested, std::string &error);
 
 // The permissions a program starts with, given those it is `declared` (permissionsOf its
 // declaration, or fullAccess for a program without one), the `requested` restriction its launch
 // carried, if any, and its launcher's authority `ceiling`, null for full access.
 //
 // Without a request, the declaration bounded by the ceiling. With one, exactly what it asks for,
-// which must pass checkRestriction and be within both the declaration and the ceiling. False, with
+// which must pass checkRestriction and be within both the declaration and the ceiling, with those
+// of its `optional` entries that are within both. False, with
 // `error` saying which entry was not, otherwise: a restricted launch that cannot have what it asked
 // for fails rather than running with something else. A request whose files are the full view
 // asks for none, and keeps the view of the declaration and ceiling. A request's

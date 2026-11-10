@@ -746,7 +746,9 @@ Permissions intersect(const Permissions &first, const Permissions &second) {
   return both;
 }
 
-bool checkRestriction(const std::vector<std::string> &uses, std::string &error) {
+bool checkRestriction(const Permissions &requested, std::string &error) {
+  auto uses = requested.uses;
+  uses.insert(uses.end(), requested.optional.begin(), requested.optional.end());
   for (size_t index = 0; index < uses.size(); ++index) {
     if (!checkUse(uses[index], error, true)) {
       return false;
@@ -768,7 +770,7 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
     return true;
   }
 
-  if (!checkRestriction(requested->uses, error)) {
+  if (!checkRestriction(*requested, error)) {
     return false;
   }
   for (const auto &entry : requested->uses) {
@@ -806,6 +808,12 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
 
   result = *requested;
   result.restricted = true;
+  result.optional.clear();
+  for (const auto &entry : requested->optional) {
+    if (covers(bound, entry)) {
+      result.uses.push_back(entry);
+    }
+  }
   if (files.full) {
     result.files = bound.files;
   } else {

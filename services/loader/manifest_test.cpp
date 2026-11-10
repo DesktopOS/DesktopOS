@@ -501,6 +501,23 @@ int run() {
     expectRefused({{"stats", "stats"}}, nullptr, "repeated");
     expectRefused({{"st*ts"}}, nullptr, "wildcard");
 
+    // An optional entry is had if it is within the bound and left out if it is not, and is checked
+    // as `uses` are.
+    loader::Permissions some = {{"logger"}, true, false};
+    some.optional = {"stats", "windows"};
+    if (!loader::narrow(declared, &some, nullptr, result, narrowError) ||
+        !result.optional.empty() || !loader::allows(result, "stats", scopes) ||
+        loader::allows(result, "windows", scopes)) {
+      std::fprintf(stderr, "An optional entry was not given only where it was allowed.\n");
+      ++failures;
+    }
+    loader::Permissions malformed;
+    malformed.optional = {"st*ts"};
+    expectRefused(malformed, nullptr, "wildcard");
+    loader::Permissions repeated = {{"stats"}};
+    repeated.optional = {"stats"};
+    expectRefused(repeated, nullptr, "repeated");
+
     // A restricted launcher bounds what it starts, with or without a request of its own.
     const loader::Permissions ceiling = {
         {"logger", "loader", "stats", "devices", "windows"}, true, false};

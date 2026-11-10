@@ -60,6 +60,7 @@ struct Checks {
 struct Restriction {
   std::vector<const char *> uses;
   bool jit = false;
+  std::vector<const char *> optional = {};
 };
 
 // Starts AccessProbe with `arguments`, `handles` and `restricted` through base::spawn. Returns
@@ -82,6 +83,8 @@ int run(std::vector<const char *> arguments, std::vector<base::SpawnHandle> hand
     restriction.uses = restricted->uses.data();
     restriction.useCount = restricted->uses.size();
     restriction.jit = restricted->jit;
+    restriction.optional = restricted->optional.data();
+    restriction.optionalCount = restricted->optional.size();
     request.restriction = &restriction;
   }
 
@@ -328,6 +331,20 @@ void beyond(Checks &checks) {
                 "a restriction repeating an entry was accepted");
 }
 
+// An optional entry is given where the manifest declares it and left out where it does not, without
+// failing the launch, and is checked as `uses` are.
+void optionalEntries(Checks &checks) {
+  const Restriction some = {{"logger"}, false, {"stats", "windows"}};
+  checks.expect(restricted(some, {"service", "stats"}) == kAllowed,
+                "a restricted child could not open a declared optional entry");
+  checks.expect(restricted(some, {"service", "windows"}) == kRefused,
+                "a restricted child opened an optional entry its manifest does not declare");
+  checks.expect(restricted({{"logger"}, false, {"st*ts"}}, {"service", "logger"}) == -EINVAL,
+                "a malformed optional entry was accepted");
+  checks.expect(restricted({{"stats"}, false, {"stats"}}, {"service", "stats"}) == -EINVAL,
+                "an entry both required and optional was accepted");
+}
+
 // A restricted child bounds what it starts: an unrestricted launch of itself gets no more than it
 // has, nor does one from that, and a restriction of its own may not ask for more. Without `loader`
 // it starts nothing.
@@ -375,6 +392,7 @@ int useRestrictedLaunch() {
   Checks checks;
   exactly(checks);
   beyond(checks);
+  optionalEntries(checks);
   bounded(checks);
   noTerminal(checks);
   return checks.failures;

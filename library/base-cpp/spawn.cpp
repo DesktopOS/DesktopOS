@@ -306,6 +306,10 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     for (unsigned index = 0; index < uses.size(); ++index) {
       uses.set(index, restriction->uses[index]);
     }
+    auto optional = restricted.initOptional(static_cast<unsigned>(restriction->optionalCount));
+    for (unsigned index = 0; index < optional.size(); ++index) {
+      optional.set(index, restriction->optional[index]);
+    }
     restricted.setJit(restriction->jit);
     restricted.setView(restriction->view);
     if (restriction->temporary) {

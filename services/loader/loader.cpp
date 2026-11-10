@@ -2125,6 +2125,9 @@ public:
       for (auto entry : restriction.getUses()) {
         asked.uses.emplace_back(entry.cStr());
       }
+      for (auto entry : restriction.getOptional()) {
+        asked.optional.emplace_back(entry.cStr());
+      }
       if (restriction.getView()) {
         asked.files.full = false;
         for (auto grant : restriction.getFiles()) {
@@ -2138,7 +2141,7 @@ public:
           !desktop::filesystem::view::checkTemporary(asked.files.temporary)) {
         error = "\"" + asked.files.temporary + "\" cannot name a private /tmp";
       }
-      if (!error.empty() || !loader::checkRestriction(asked.uses, error) ||
+      if (!error.empty() || !loader::checkRestriction(asked, error) ||
           !desktop::filesystem::view::checkGrants(asked.files.grants, error)) {
         desktop::base::logWarning("A restricted launch of %s was refused: %s.", requested.c_str(),
                                   error.c_str());

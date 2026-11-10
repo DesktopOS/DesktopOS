@@ -50,6 +50,11 @@ struct SpawnRestriction {
 
   // A private /tmp of this name inside the one this process sees, or null for that one itself.
   const char *temporary = nullptr;
+
+  // Entries written as `uses` are, which the child goes without, rather than the launch failing,
+  // if its manifest and this process do not both allow them.
+  const char *const *optional = nullptr;
+  size_t optionalCount = 0;
 };
 
 // Arguments for starting a program, and the result.

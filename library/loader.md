@@ -282,7 +282,11 @@ launch fails with `kAccessDenied`: the Open service starts its
 launch's grants, is the program that asked the launcher, which the grantor must be or must
 have launched, as a Terminal names its shell when it [plumbs](../services/open.md#plumbing)
 what the shell printed. A restriction asking for more fails the launch with `kAccessDenied`,
-logging which entry, rather than running the program with something else. One that
+logging which entry, rather than running the program with something else. Entries in `optional`
+are written and checked as `uses` are, but one beyond what the program's declaration and its
+launcher both allow is left out instead of failing the launch: a launcher that a person approved
+less of on its [review sheet](../services/policy.md#the-review-sheet) cannot tell what it was
+left with, so a browser names the network scopes its network process would use this way. One that
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
 grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.
 

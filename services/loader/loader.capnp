@@ -200,6 +200,12 @@ struct Restriction {
   # given the same name by launchers seeing the same /tmp share it. See
   # services/files.md#private-tmp.
   temporary @4 :Text;
+
+  # Entries written as `uses` are, which the program has if its manifest and its launcher both
+  # allow them and goes without otherwise, rather than the launch failing: for a launcher that may
+  # have been given less than its own manifest declares, as when a person declined part of it on
+  # its review sheet. See library/loader.md#restricted-launch.
+  optional @5 :List(Text);
 }
 
 # What a person approved of an application's declaration, which narrows it when it is opened. See
