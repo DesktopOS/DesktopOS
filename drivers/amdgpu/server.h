@@ -13,6 +13,8 @@
 #include <functional>
 #include <gpu.rpc.h>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +22,17 @@ namespace desktop::amdgpu {
 
 class ContextService;
 class ResourceService;
+
+// Who opened the connection a context was made through, as the Device Manager names the caller:
+// its session in the Loader and its program's name, empty for one the driver cannot name, such as
+// the display's accelerator.
+struct Client {
+  uint64_t session = 0;
+  std::string application;
+  // Whether the caller may open the display, as only system programs such as the compositor may.
+  // Such a client is not limited in contexts and may take the VMIDs kept back from the others.
+  bool display = false;
+};
 
 // The Gpu interface over the amdgpu native-context protocol: the capset libdrm would describe the
 // device with, and a NativeContext for each GpuContext. See drivers/gpu.md. Every caller's
@@ -38,8 +51,17 @@ public:
   NativeServer(Device &device, std::string name);
   ~NativeServer();
 
+  // How many contexts one client that is not the display's may hold, and how many VMIDs are kept
+  // for the display's clients: the compositor holds one, and two while the context a reset lost
+  // still has buffers on the screen.
+  static constexpr size_t kContextsPerClient = 4;
+  static constexpr uint32_t kVmidsKeptForDisplay = 2;
+
   base::rpc::Handled capabilities(CapabilitiesContext context);
-  base::rpc::Handled createContext(CreateContextContext context, bool presents);
+  // Refused if the client's program is barred (kAccessDenied), or, for a client not the display's,
+  // it holds kContextsPerClient already or only the VMIDs kept for the display are left
+  // (kNotReady, as when none is left).
+  base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);
 
@@ -56,6 +78,13 @@ public:
   // A ring rejected a packet (a bad opcode or a privileged register or instruction): every context
   // with work on it is lost.
   void ringFailed(uint32_t timeline);
+
+  // The client whose context has `vm` as its address space, if a client's.
+  std::optional<Client> clientOf(const Context &vm) const;
+
+  // Stops serving `application`: its contexts are lost, and it is refused new ones until the driver
+  // starts again.
+  void bar(const std::string &application, const char *why);
 
   // The GPU cannot be brought back: every context is lost and no more are made (kNoCall), so
   // clients move on, as to the CPU.
@@ -91,5 +120,6 @@ private:
   std::vector<Entry> contexts_;
   std::function<std::string()> powerReport_;
   uint32_t nextId_ = 1;
+  std::set<std::string> barred_;
 };
 } // namespace desktop::amdgpu

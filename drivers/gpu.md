@@ -83,22 +83,27 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   VirtioGpu names no
   virtio identifier to its clients, but Venus streams reach the host unparsed, so isolation between
   contexts is the host's virglrenderer's.
-- **Availability.** Any client can take the GPU from every other. A hung or faulting command
-  buffer has the AMD driver reset the GPU, which loses every context with work in flight, not only
-  the one at fault, and blanks the screen while it runs; after a few in a minute the driver stops
-  serving clients (see [Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). Contexts are
-  limited per device, fourteen in all, not per client, so one client can hold every VMID and the
-  compositor's next context is refused. Memory quotas are per context, page tables and
-  mappings are not counted, and memory another context has attached leaves its owner's quota once the
-  owner releases it.
+- **Availability.** A shader that does not end has its own context's waves killed and that
+  context lost. Any other hang, and a fault, has the AMD driver reset the GPU, which loses every
+  context with work in flight, not only the one at fault, and blanks the screen while it runs.
+  Each reset is blamed on the program whose work the hung ring was stuck on, which the Device
+  Manager names with each connection (`DeviceProvider.connect`): a program blamed for more than
+  three in a minute is not served the GPU again until the driver starts again, its contexts lost
+  and new ones refused, and after more than eight in a minute, whoever they were blamed on, no
+  client is (see [Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). A program's session in
+  the Loader may hold four contexts, and the last two of the device's fourteen VMIDs are kept for
+  programs that may open the display: the compositor holds one, and two while a context a reset
+  lost still has buffers on the screen. Memory quotas are per context, page tables and mappings
+  are not counted, and memory another context has attached leaves its owner's quota once the
+  owner releases it. VirtioGpu has no such limits.
 - **Hardening.** The per-VMID GDS, GWS and OA ranges and shader memory bases are programmed for VMID
   0 only, which amdgpu sets for every VMID; and an attached resource is writable by whoever holds
   it.
 
-So `devices:gpu` stays a grant a person approves with a caution, and before untrusted bundles are
-given the GPU the AMD driver needs a reset that blames one context, a limit on contexts per client
-with a VMID kept for the compositor, memory charged to its client including what it attached and
-its page tables, and the other VMIDs' GDS, GWS and OA ranges zeroed.
+So a hostile client can cost other programs their work in flight a few times before it loses the
+GPU. `devices:gpu` stays a grant a person approves with a caution for now. Still to do are
+charging memory to its client, including what it attached and its page tables, and zeroing the
+other VMIDs' GDS, GWS and OA ranges.
 
 ## The AMD native context
 

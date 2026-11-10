@@ -49,7 +49,7 @@ class ContextService : public rpc::GpuContext::Service {
 public:
   // Both defined after ResourceService, which their members need whole.
   ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
-                 std::unique_ptr<NativeContext> native);
+                 Client client, std::unique_ptr<NativeContext> native);
   ~ContextService() override;
 
   base::rpc::Handled createBlob(CreateBlobContext context) override;
@@ -70,6 +70,10 @@ public:
   base::Async<bool> close();
 
   NativeContext *native() { return native_.get(); }
+  const NativeContext *native() const { return native_.get(); }
+
+  // Who made the context.
+  const Client &client() const { return client_; }
 
   // What the display shows, which the context's buffers can be presented to.
   Presenter *presenter() { return server_.device_.presenter; }
@@ -99,6 +103,7 @@ private:
   uint32_t timelines_;
   // Whether createBlob's resources may be presented.
   bool presents_;
+  Client client_;
   std::unique_ptr<NativeContext> native_;
   base::AsyncMutex lock_{server_.device_.executor};
   std::vector<Entry> resources_;
@@ -349,9 +354,9 @@ private:
 };
 
 ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
-                               std::unique_ptr<NativeContext> native)
+                               Client client, std::unique_ptr<NativeContext> native)
     : server_(server), id_(id), timelines_(timelines), presents_(presents),
-      native_(std::move(native)) {}
+      client_(std::move(client)), native_(std::move(native)) {}
 
 ContextService::~ContextService() = default;
 
@@ -532,7 +537,8 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   co_return;
 }
 
-base::rpc::Handled NativeServer::createContext(CreateContextContext context, bool presents) {
+base::rpc::Handled NativeServer::createContext(CreateContextContext context, bool presents,
+                                               Client client) {
   auto timelines = context.params().getTimelines();
   auto name = context.params().getName();
   if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
@@ -551,6 +557,33 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   std::erase_if(contexts_, [](const Entry &entry) {
     return entry.server->finished() && entry.server->idle() && entry.service->reclaimable();
   });
+
+  const char *who = client.application.empty() ? "a client" : client.application.c_str();
+  if (barred_.contains(client.application)) {
+    base::logWarning("No GPU context for %s (%s): the GPU is not served to it any more.", who,
+                     name.cStr());
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  if (!client.display) {
+    auto held = static_cast<size_t>(
+        std::count_if(contexts_.begin(), contexts_.end(), [&client](const Entry &entry) {
+          return entry.service->native() && (entry.service->client().session == client.session);
+        }));
+    if (held >= kContextsPerClient) {
+      base::logWarning("No GPU context for %s (%s): it holds %zu, the most a client may.", who,
+                       name.cStr(), held);
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    if (device_.vmids.available() <= kVmidsKeptForDisplay) {
+      base::logWarning("No GPU context for %s (%s): the VMIDs left are kept for the display's "
+                       "clients.",
+                       who, name.cStr());
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+  }
 
   const char *reason = nullptr;
   auto native = NativeContext::create(device_, reason);
@@ -572,10 +605,12 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
     co_return;
   }
 
-  base::logInfo("GPU context %u for %s in VMID %u.", nextId_, name.cStr(), native->vm().vmid());
+  base::logInfo("GPU context %u for %s in VMID %u, made by %s.", nextId_, name.cStr(),
+                native->vm().vmid(), who);
   auto pair = base::Channel::create();
-  auto service = std::make_unique<ContextService>(
-      *this, nextId_++, std::min<uint32_t>(timelines, kTimelines), presents, std::move(native));
+  auto service =
+      std::make_unique<ContextService>(*this, nextId_++, std::min<uint32_t>(timelines, kTimelines),
+                                       presents, std::move(client), std::move(native));
   auto server =
       std::make_unique<rpc::GpuContext::Server>(device_.executor, std::move(pair.first), *service);
   server->onEnded([](void *opaque) { static_cast<ContextService *>(opaque)->scheduleClose(); },
@@ -649,6 +684,27 @@ void NativeServer::fail() {
     }
   }
   release();
+}
+
+std::optional<Client> NativeServer::clientOf(const Context &vm) const {
+  for (const auto &entry : contexts_) {
+    const auto *native = entry.service->native();
+    if (native && (&native->vm() == &vm)) {
+      return entry.service->client();
+    }
+  }
+  return std::nullopt;
+}
+
+void NativeServer::bar(const std::string &application, const char *why) {
+  base::logError("Not serving %s the GPU any more: %s.", application.c_str(), why);
+  barred_.insert(application);
+  for (auto &entry : contexts_) {
+    auto *native = entry.service->native();
+    if (native && (entry.service->client().application == application)) {
+      native->lose();
+    }
+  }
 }
 
 void NativeServer::ringFailed(uint32_t timeline) {

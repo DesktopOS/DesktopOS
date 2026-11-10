@@ -87,6 +87,7 @@ public:
   NativeContext &operator=(const NativeContext &) = delete;
 
   Context &vm() { return *context_; }
+  const Context &vm() const { return *context_; }
   const desktop_gpu_progress &progress() const { return context_->progress(); }
 
   // The response memory, `size` bytes the client maps, laid out as amdvgpu_shmem followed by the

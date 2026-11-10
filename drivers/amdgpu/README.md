@@ -793,11 +793,21 @@ still works if the engines do not come back, as it does without a GPU. A composi
 context was lost composes on the CPU, and on the GPU again a few seconds later
 ([Backends](../../services/windows.md#backends)).
 
-The driver stops serving clients when a reset does not bring the engines back (their checks fail
-as they would on waking), when it cannot reset (another chip, or a panel it could not attach so
-cannot light again), and after the fourth reset within a minute, so a client that hangs the GPU
-again each time does not keep the screen going dark. Every context is then lost and none is made
-(`kNoCall`), so clients turn to the CPU.
+Each reset is blamed on the program whose work the hung ring was stuck on, its oldest
+submission's, or, for a rejected packet, the oldest on that ring; the Device Manager names the
+program with each connection. After the fourth reset within a minute blamed on one program, so a
+client that hangs the GPU again each time does not keep the screen going dark, the driver stops
+serving that program: its contexts are lost and it is refused new ones (`kAccessDenied`) until the
+driver starts again. The driver stops serving every client when a reset does not bring the engines
+back (their checks fail as they would on waking), when it cannot reset (another chip, or a panel
+it could not attach so cannot light again), and after the ninth reset within a minute, whoever
+they were blamed on. Every context is then lost and none is made (`kNoCall`), so clients turn to
+the CPU.
+
+Clients are limited too, so that none can take every context ([client
+isolation](../gpu.md#client-isolation)): a program's session may hold four, and the last two free
+VMIDs go only to programs that may open the display, as the compositor may. Either refusal is
+`kNotReady`, as when no VMID is left, and is logged with the program's name, as each context is.
 
 `amdgpufault=1` checks the reset at bind: the check's queue faults and stops the first MEC, and
 the driver resets the GPU and serves clients once the first compute queue, on the same pipe,

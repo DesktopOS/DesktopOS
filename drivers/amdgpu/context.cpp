@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base/process.h>
 #include <base/system/futex.h>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -40,6 +41,11 @@ std::optional<uint32_t> VmidPool::take() {
 }
 
 void VmidPool::give(uint32_t vmid) { used_ &= ~(1u << vmid); }
+
+uint32_t VmidPool::available() const {
+  auto all = (1u << kProcessVmids) - 1;
+  return static_cast<uint32_t>(std::popcount(all & ~used_));
+}
 
 Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
                  base::DeviceRef device)

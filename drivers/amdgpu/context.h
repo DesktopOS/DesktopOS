@@ -33,6 +33,8 @@ class VmidPool {
 public:
   std::optional<uint32_t> take();
   void give(uint32_t vmid);
+  // How many take() could still hand out.
+  uint32_t available() const;
 
 private:
   uint32_t used_ = 1;

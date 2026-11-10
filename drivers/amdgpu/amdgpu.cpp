@@ -271,9 +271,11 @@ constexpr auto kHangTimeout = std::chrono::seconds(2);
 // How long a hung graphics ring or compute queue has its oldest submission's waves killed, again
 // and again, before the GPU is reset instead (amdgpu_ring_soft_recovery's deadline).
 constexpr auto kWaveKillTime = std::chrono::milliseconds(10);
-// How many resets within kResetWindow the driver makes before it stops serving clients, so a client
-// that hangs the GPU again at once cannot keep the screen going dark.
+// How many resets within kResetWindow one program's work may need before the driver stops serving
+// it, so a client that hangs the GPU again at once cannot keep the screen going dark; and how many
+// the device makes, whoever needed them, before it stops serving every client.
 constexpr size_t kResetLimit = 3;
+constexpr size_t kDeviceResetLimit = 8;
 constexpr auto kResetWindow = std::chrono::seconds(60);
 // How long a reset waits for the SMU to answer DeviceDriverReset.
 constexpr auto kResetAnswerTimeout = std::chrono::seconds(1);
@@ -457,7 +459,8 @@ private:
 // accelerator, whose resources may be presented, or through the gpu device, whose may not.
 class GpuFront : public rpc::Gpu::Service {
 public:
-  GpuFront(Gate &gate, bool presents) : gate_(gate), presents_(presents) {}
+  GpuFront(Gate &gate, bool presents, Client client)
+      : gate_(gate), presents_(presents), client_(std::move(client)) {}
 
   base::rpc::Handled capabilities(CapabilitiesContext context) override {
     auto *server = co_await gate_.server();
@@ -474,7 +477,7 @@ public:
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
-    server->createContext(std::move(context), presents_);
+    server->createContext(std::move(context), presents_, client_);
   }
 
   base::rpc::Handled adopt(AdoptContext context) override {
@@ -498,6 +501,7 @@ public:
 private:
   Gate &gate_;
   const bool presents_;
+  const Client client_;
 };
 
 // Appends a line, formatted as by printf, to a report.
@@ -523,12 +527,14 @@ protected:
 
 // Every bound device is reachable by its manager-assigned names, so the driver accepts callers and
 // answers them as a display, whose accelerator is the GPU behind the gate, or, for the gpu device
-// it presents, as that GPU.
+// it presents, as that GPU. Each gpu connection names its caller, as the Device Manager does, so
+// the server can limit and blame each client; the display's accelerator serves only programs that
+// may open the display.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   Callers(base::Executor &executor, Suspendable &device)
-      : executor_(executor), device_(device), gate_(executor), displayGpu_(gate_, true),
-        deviceGpu_(gate_, false) {}
+      : executor_(executor), device_(device), gate_(executor),
+        displayGpu_(gate_, true, Client{.display = true}) {}
 
   // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
   // README.
@@ -551,12 +557,20 @@ public:
   base::rpc::Handled connect(ConnectContext context) override {
     if (std::string_view(context.params().getClass().cStr()) == "gpu") {
       // A GPU call can wait for bring-up, so a server goes once idle too.
-      std::erase_if(gpuServers_,
-                    [](const auto &server) { return server->finished() && server->idle(); });
-      auto server = std::make_unique<rpc::Gpu::Server>(
-          executor_, context.paramHandles.client.take(), deviceGpu_);
-      server->start();
-      gpuServers_.push_back(std::move(server));
+      std::erase_if(gpuServers_, [](const GpuCaller &caller) {
+        return caller.server->finished() && caller.server->idle();
+      });
+      Client client{.session = context.params().getSession(),
+                    .application = context.params().getApplication().cStr()};
+      for (auto scope : context.params().getScopes()) {
+        client.display = client.display || (std::string_view(scope.cStr()) == "display");
+      }
+      GpuCaller caller;
+      caller.front = std::make_unique<GpuFront>(gate_, false, std::move(client));
+      caller.server = std::make_unique<rpc::Gpu::Server>(
+          executor_, context.paramHandles.client.take(), *caller.front);
+      caller.server->start();
+      gpuServers_.push_back(std::move(caller));
       context.reply();
       co_return;
     }
@@ -590,14 +604,20 @@ public:
   rpc::Gpu::Service &displayGpu() { return displayGpu_; }
 
 private:
+  // A gpu connection's server and the front naming its caller, destroyed server first since it
+  // refers to the front.
+  struct GpuCaller {
+    std::unique_ptr<GpuFront> front;
+    std::unique_ptr<rpc::Gpu::Server> server;
+  };
+
   base::Executor &executor_;
   Suspendable &device_;
   Gate gate_;
   GpuFront displayGpu_;
-  GpuFront deviceGpu_;
   DisplayService *display_ = nullptr;
   std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
-  std::vector<std::unique_ptr<rpc::Gpu::Server>> gpuServers_;
+  std::vector<GpuCaller> gpuServers_;
 };
 
 // Turns callers away when the bring-up stage holding it ends early, so none waits for a GPU that
@@ -915,8 +935,10 @@ private:
   // and page tables untouched. Not while suspended, since waking restarts the rings anyway. False,
   // with every context lost and no more made, if the chip is not one amdgpu resets, the display
   // cannot be lit again afterwards, the engines did not come back, or this is more than
-  // kResetLimit resets in kResetWindow. See Resetting the GPU in the README.
-  base::Async<bool> reset(std::string why) {
+  // kDeviceResetLimit resets in kResetWindow. `culprit`, the client whose work the ring was stuck
+  // on, is blamed: after more than kResetLimit resets in kResetWindow blamed on its program, the
+  // program is no longer served. See Resetting the GPU in the README.
+  base::Async<bool> reset(std::string why, std::optional<Client> culprit) {
     if (resetting_ || suspended_) {
       co_return false;
     }
@@ -942,12 +964,19 @@ private:
     }
     resetting_ = true;
     auto started = std::chrono::steady_clock::now();
-    std::erase_if(resets_, [started](auto at) { return started - at > kResetWindow; });
-    resets_.push_back(started);
-    auto tooMany = resets_.size() > kResetLimit;
+    std::erase_if(resets_,
+                  [started](const Reset &past) { return started - past.at > kResetWindow; });
+    auto blamed = (culprit && !culprit->application.empty()) ? culprit->application : std::string();
+    resets_.push_back({started, blamed});
+    auto tooMany = resets_.size() > kDeviceResetLimit;
+    auto blamedResets = static_cast<size_t>(
+        std::count_if(resets_.begin(), resets_.end(),
+                      [&blamed](const Reset &past) { return past.application == blamed; }));
+    auto barring = !blamed.empty() && (blamedResets > kResetLimit);
     ++resetCount_;
-    base::logError("Resetting %s (reset %llu since boot): %s.", name_.c_str(),
-                   static_cast<unsigned long long>(resetCount_), why.c_str());
+    base::logError("Resetting %s (reset %llu since boot): %s%s%s.", name_.c_str(),
+                   static_cast<unsigned long long>(resetCount_), why.c_str(),
+                   blamed.empty() ? "" : ", by ", blamed.c_str());
     reportReset("Before the reset:");
     base::logSync();
 
@@ -1022,8 +1051,11 @@ private:
                      name_.c_str(), static_cast<long long>(took),
                      restarted.lit ? "" : ", but the panel did not light", restarted.lost);
     if (tooMany) {
-      stopServing("it needed more than three resets in a minute");
+      stopServing("it needed more than eight resets in a minute");
       co_return false;
+    }
+    if (barring && server_) {
+      server_->bar(blamed, "its work needed more than three resets in a minute");
     }
     releaseClients();
     co_return true;
@@ -1031,17 +1063,19 @@ private:
 
   // Starts a reset unless one is already asked for or under way. Tasks start later, so the request
   // is noted now, or a burst of IH entries would queue a reset each.
-  void requestReset(std::string why) {
+  // `culprit` is the context whose work the hung ring was stuck on, if known, which is blamed.
+  void requestReset(std::string why, const Context *culprit) {
     if (resetAsked_ || resetting_ || suspended_) {
       return;
     }
     resetAsked_ = true;
-    executor_.spawn(recover(std::move(why)));
+    auto client = (culprit && server_) ? server_->clientOf(*culprit) : std::nullopt;
+    executor_.spawn(recover(std::move(why), std::move(client)));
   }
 
-  base::Task recover(std::string why) {
+  base::Task recover(std::string why, std::optional<Client> culprit) {
     resetAsked_ = false;
-    (void)co_await reset(std::move(why));
+    (void)co_await reset(std::move(why), std::move(culprit));
     resetDone_.notify();
   }
 
@@ -1873,11 +1907,15 @@ private:
           base::logError("The CP rejected a packet on ring %u (source %u).", entry.ring,
                          entry.source);
           if (server_ && timeline) {
-            server_->ringFailed(timeline);
+            auto *ring = (timeline == kGraphicsTimeline)
+                             ? (gfxSubmitter_ ? &*gfxSubmitter_ : nullptr)
+                             : (computeSubmitter_ ? &*computeSubmitter_ : nullptr);
+            const Context *culprit = ring ? ring->oldest() : nullptr;
             char why[80];
             snprintf(why, sizeof(why), "the CP rejected a packet on ring %u (source %u)",
                      entry.ring, entry.source);
-            requestReset(why);
+            requestReset(why, culprit);
+            server_->ringFailed(timeline);
           }
           counted = &rejected_;
         } else if (entry.client == Vcn::kClient) {
@@ -2179,7 +2217,8 @@ private:
     // The first compute queue shares the stopped MEC's pipe, so a fence on it shows whether the
     // reset brought the MEC back before clients are served.
     if (!(co_await reset("the check's write to an unmapped page stopped the first MEC (" +
-                         std::string(kFaultCheckOption) + "=1)"))) {
+                             std::string(kFaultCheckOption) + "=1)",
+                         std::nullopt))) {
       co_return;
     }
     // Whether the reset left the faulted queue active, for the MEC to go back to: nothing starts
@@ -3154,7 +3193,7 @@ private:
                  static_cast<long long>(
                      std::chrono::duration_cast<std::chrono::milliseconds>(stalled).count()),
                  oldest ? oldest->vmid() : 0);
-        requestReset(why);
+        requestReset(why, oldest);
         break;
       }
     }
@@ -3999,12 +4038,16 @@ private:
   // Whether the engines were last started again with the power kept, by a reset or
   // amdgpucycle=1, which keeps power saving off until a suspend to RAM (startPowerSaving).
   bool keptPower_ = false;
-  // A reset asked for or under way, which a suspend waits for; when the last few were, for
-  // kResetLimit; and how many there have been.
+  // A reset asked for or under way, which a suspend waits for; when the last few were and whose
+  // program each was blamed on, empty if none, for the limits; and how many there have been.
   bool resetAsked_ = false;
   bool resetting_ = false;
   base::Waiters resetDone_{executor_};
-  std::vector<std::chrono::steady_clock::time_point> resets_;
+  struct Reset {
+    std::chrono::steady_clock::time_point at;
+    std::string application;
+  };
+  std::vector<Reset> resets_;
   uint64_t resetCount_ = 0;
   // How many hung rings killing a context's waves let go on, without a reset.
   uint64_t wavesKilled_ = 0;
