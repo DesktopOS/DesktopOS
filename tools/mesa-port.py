@@ -477,6 +477,17 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "   *p = vdrm_vpipe_get_sync(dev->vdev);",
         "   *p = vdrm_desktop_get_sync(dev->vdev);",
     )
+    # amdgpu_virtio gives every open in a process the device already open, as libdrm does for one
+    # file descriptor, and with no descriptor any device matches. Once the driver has reported that
+    # device's context lost (async_error), every context on it reports a reset, so a Vulkan device
+    # made afterwards, as the compositor makes to compose on the GPU again after a GPU reset, would
+    # be lost from the start. Such a device is passed over, and the open connects anew.
+    replace_once(
+        destination / "src/amd/common/virtio/amdgpu_virtio_device.c",
+        "   for (dev = dev_list; dev; dev = dev->next)\n      if (fd_compare(dev->fd, fd) == 0)\n         break;",
+        "   for (dev = dev_list; dev; dev = dev->next)\n      if (fd_compare(dev->fd, fd) == 0 &&\n"
+        "          !p_atomic_read(&to_amdvgpu_shmem(dev->vdev->shmem)->async_error))\n         break;",
+    )
     # A blob's mapping is libgpu's, in its own region of the address space, so it is undone
     # through vdrm rather than munmap.
     replace_once(

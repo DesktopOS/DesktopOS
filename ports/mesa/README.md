@@ -54,9 +54,17 @@ the submission completed. The compositor does not load the ICD.
 
 ## RADV
 
-RADV and Mesa's `amdgpu_virtio` layer run unmodified above `vdrm`, the transport of the
-amdgpu native-context protocol; [gpu.md](../../drivers/gpu.md#the-amd-native-context)
-describes the design.
+RADV and Mesa's `amdgpu_virtio` layer run above `vdrm`, the transport of the amdgpu
+native-context protocol; [gpu.md](../../drivers/gpu.md#the-amd-native-context) describes the
+design. They are unmodified but for the transport and one change to how `amdgpu_virtio` shares
+a device:
+
+- `amdgpu_virtio` gives each open in a process the device already open there, as libdrm does
+  for one file descriptor, and with no descriptor any open device matches. Once the driver has
+  reported that device's context lost, through the shared page's `async_error`, every context
+  on it reports a reset. So an open passes over such a device and connects anew: a Vulkan
+  device made after a GPU reset, as the compositor makes to compose on the GPU again, gets a
+  context of its own while the lost one's last users let it go.
 
 - [vdrm_desktop.c](vdrm_desktop.c) replaces vdrm's virtio-gpu and vtest backends. Commands
   are submitted on a `libgpu` context's timelines: timeline 0 for those the service

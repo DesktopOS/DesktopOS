@@ -108,10 +108,13 @@ if it had work in flight ([Resetting the GPU](../drivers/amdgpu/README.md#resett
 after which a new context works. So the compositor tries the GPU again, as `Recovery`
 ([recovery.h](compositor/recovery.h)) times it: 3 s after the fallback, once the driver has
 noticed the hang and reset, then 10, 30 and 60 s after each attempt that fails, and never while
-the display is dark. An attempt opens a new `GpuBackend`, and on success every window is shown
-again and the Scene attached again, as for the fallback, so everything is redrawn on the GPU.
+the display is dark. An attempt opens a new `GpuBackend`, whose Vulkan device connects to the
+driver anew while buffers still hold the lost one ([the Mesa port](../ports/mesa/README.md#radv)),
+and on success every window is shown again and the Scene attached again, as for the fallback,
+so everything is redrawn on the GPU.
 After the last attempt fails, or a fallback within a minute of returning, which suggests the GPU
-fails at what the compositor draws, it stays on the CPU.
+fails at what the compositor draws, it stays on the CPU. The compositor is not told whose work
+hung the GPU, so another client's hang within that minute leaves it on the CPU too.
 
 Each buffer keeps the Vulkan context and GPU connection it was made with (`GpuBackend`'s
 device), since its client goes on drawing into it after a new backend replaces the one that made
