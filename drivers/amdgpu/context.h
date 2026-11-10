@@ -18,6 +18,7 @@
 #include <base/vmar.h>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <gpu/progress.h>
 #include <list>
 #include <memory>
@@ -94,10 +95,14 @@ private:
 // drivers/gpu.md, The AMD native context.
 //
 // Nothing here waits for the GPU. An unmapped range keeps its entries until the submissions issued
-// before it have completed, as amdgpu_vm_update_range syncs a VM's unmapping to its own command
+// before it have finished, as amdgpu_vm_update_range syncs a VM's unmapping to its own command
 // submissions, because Mesa frees buffers its submissions in flight still read (RADV's preamble
 // buffers, for one). Releasing a buffer or destroying the context while the GPU may still use the
 // memory is the caller's to prevent.
+//
+// A submission has finished once it has completed, or once the ring it was on has been restarted
+// without completing it, as after a reset: the GPU will not run it, so its memory can go, though
+// the progress page never reports it complete.
 class Context {
 public:
   struct Limits {
@@ -167,7 +172,7 @@ public:
 
   // Removes `owner`'s mapping of `buffer` that starts at `address`, as amdgpu_vm_bo_unmap does:
   // another mapping may take its range at once, and its entries are cleared once every submission
-  // issued so far has completed (clearUnmapped). False if there is none.
+  // issued so far has finished (clearUnmapped). False if there is none.
   bool unmap(uint64_t address, const Buffer &buffer, uint32_t owner = 0);
 
   // Removes every mapping `owner` has of `buffer` as unmap does, returning where they were.
@@ -177,7 +182,7 @@ public:
   };
   std::vector<Range> unmapAll(const Buffer &buffer, uint32_t owner = 0);
 
-  // Clears the entries of unmapped ranges whose submissions have all completed. Takes effect for
+  // Clears the entries of unmapped ranges whose submissions have all finished. Takes effect for
   // the GPU at the next flush.
   void clearUnmapped();
 
@@ -213,8 +218,19 @@ public:
   // describes. An earlier sequence than the page holds is ignored.
   void complete(uint32_t timeline, uint32_t sequence);
 
-  // Marks the context lost, as <gpu/progress.h> describes.
+  // Records that `sequence` on `timeline` will never run, since its ring was restarted without
+  // completing it. It counts as finished, and the progress page is left alone.
+  void abandon(uint32_t timeline, uint32_t sequence);
+
+  // The last sequence on `timeline` that has finished: completed or abandoned.
+  uint32_t finished(uint32_t timeline) const { return finished_[timeline]; }
+
+  // Marks the context lost, as <gpu/progress.h> describes, and tells whoever onLost names.
   void lose();
+
+  // Called by lose(), so the client's other ways of learning of it say so too, whichever part of
+  // the driver lost the context.
+  void onLost(std::function<void()> lost) { whenLost_ = std::move(lost); }
 
   // The progress page as the driver reads it, and its pages, which the client maps read-only.
   const desktop_gpu_progress &progress() const { return *progress_; }
@@ -231,7 +247,7 @@ private:
     uint32_t owner;
   };
 
-  // An unmapped range whose entries stay until the submissions issued before it have completed.
+  // An unmapped range whose entries stay until the submissions issued before it have finished.
   struct Unmapped {
     uint64_t address;
     uint64_t size;
@@ -240,8 +256,9 @@ private:
     std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued;
   };
 
-  // Whether every submission in `issued` has completed.
-  bool completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const;
+  // Whether every submission in `issued` has finished.
+  bool finished(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const;
+  void finish(uint32_t timeline, uint32_t sequence);
   // Moves a mapping to unmapped_, or clears it at once if nothing is in flight. A copy, since it
   // erases the mapping from mappings_.
   void retire(Mapping mapping);
@@ -273,6 +290,8 @@ private:
   uint64_t gttUsed_ = 0;
   uint64_t generation_ = 0;
   std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued_{};
+  std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> finished_{};
+  std::function<void()> whenLost_;
   base::Pageset progressPages_;
   base::Vmar progressMapping_;
   desktop_gpu_progress *progress_ = nullptr;

@@ -57,11 +57,15 @@ public:
   // with work on it is lost.
   void ringFailed(uint32_t timeline);
 
+  // The GPU cannot be brought back: every context is lost and no more are made (kNoCall), so
+  // clients move on, as to the CPU.
+  void fail();
+
   // A ring retired submissions: waiters on it recheck.
   void retired() { device_.retired.notify(); }
 
-  // While suspended, whatever would reach the device waits; then it goes on, and waiters for ring
-  // space recheck.
+  // While suspended or being reset, whatever would reach the device waits; then it goes on, and
+  // waiters for ring space recheck.
   void hold() { device_.held = true; }
   void release() {
     device_.held = false;

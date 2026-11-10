@@ -51,10 +51,10 @@ public:
   base::Async<bool> powerDown();
 
   // amdgpu_device_asic_init, when the video BIOS's scratch says the chip was not set up since power
-  // came on: its asic_init with the boot-up clocks, which among the rest puts the frame buffer
-  // where firmware had it. Waking runs it before anything else touches the chip. True if the chip
-  // was set up already or the table ran.
-  bool initializeChip();
+  // came on, or `always`, as after a reset: its asic_init with the boot-up clocks, which among the
+  // rest puts the frame buffer where firmware had it. Waking and resetting run it before anything
+  // else touches the chip. True if the chip was set up already or the table ran.
+  bool initializeChip(bool always = false);
 
   // Lights the panel again, from the state waking leaves (and, for a check, from the state
   // powerDown leaves). As amdgpu does on resume: the video BIOS's initialization if it says the

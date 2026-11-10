@@ -64,13 +64,22 @@ public:
   Submitted submit(Context &context, uint32_t timeline, std::span<const IndirectBuffer> buffers,
                    std::function<void()> retired = {});
 
-  // While the device is suspended: hasRoom answers false, so callers wait, until release().
+  // While the device is suspended or being reset: hasRoom answers false, so callers wait, until
+  // release().
   void hold() { held_ = true; }
   void release() { held_ = false; }
+  bool held() const { return held_; }
 
-  // The ring was started again from empty, as after waking: all of it is free, and each VMID is
-  // flushed before its next submission. Submissions still pending never completed, and their
-  // contexts are lost. Returns how many there were.
+  // The ring has stopped and will be started again from empty, as for a suspend or a reset: what
+  // its fence says has completed is retired, and the rest will never run. Their contexts are lost,
+  // and the submissions count as finished (Context::abandon), so their memory can go. Call before
+  // the ring restarts, whose fence then reads as if everything handed out had completed. Returns
+  // how many were dropped.
+  size_t drop();
+
+  // The ring was started again from empty, as after waking or a reset: all of it is free, and each
+  // VMID is flushed before its next submission. Anything still pending is dropped as by drop, less
+  // the retiring. Returns how many there were.
   size_t restarted();
 
   // Called after each accepted submission, such as to start watching for one that never completes.
@@ -94,6 +103,13 @@ public:
   size_t pending() const { return pending_.size(); }
   size_t pending(const Context &context) const;
 
+  // How long the ring has had submissions pending without retiring any: since the oldest was
+  // submitted, or since the last retirement if that was later. Zero with none pending.
+  std::chrono::steady_clock::duration stalled() const;
+
+  // The context of the oldest submission still pending, or null.
+  const Context *oldest() const { return pending_.empty() ? nullptr : pending_.front().context; }
+
   // The oldest submission still pending, once it has waited longer than `limit`. Each submission
   // is reported once, so a stuck ring is described when it stops rather than every time it is
   // looked at.
@@ -110,6 +126,9 @@ public:
   std::optional<Overdue> overdue(std::chrono::steady_clock::duration limit);
 
 private:
+  // Loses and abandons every pending submission, as drop and restarted do.
+  size_t abandon();
+
   struct Pending {
     uint32_t fence;
     Context *context;
@@ -131,6 +150,8 @@ private:
   std::deque<Pending> pending_;
   // Where the CP has certainly read up to: the end of the last retired submission.
   uint64_t retiredPointer_;
+  // When a submission last retired.
+  std::chrono::steady_clock::time_point lastRetired_;
   std::optional<uint32_t> reported_;
   std::function<void()> submitted_;
   std::function<bool()> wake_;

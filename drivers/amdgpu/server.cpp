@@ -541,6 +541,10 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
   }
 
   co_await device_.untilAwake();
+  if (device_.failed) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
 
   // Contexts whose callers have gone. Submissions and blob creation wait on the GPU using their
   // service, so a server goes once idle too.
@@ -635,6 +639,16 @@ void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status, uint3
       native->fault(address, status, hub);
     }
   }
+}
+
+void NativeServer::fail() {
+  device_.failed = true;
+  for (auto &entry : contexts_) {
+    if (auto *native = entry.service->native()) {
+      native->lose();
+    }
+  }
+  release();
 }
 
 void NativeServer::ringFailed(uint32_t timeline) {

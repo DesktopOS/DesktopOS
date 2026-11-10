@@ -83,16 +83,17 @@ for [security.md](../security.md#gpu); nothing below was tested by an attack.
   VirtioGpu names no
   virtio identifier to its clients, but Venus streams reach the host unparsed, so isolation between
   contexts is the host's virglrenderer's.
-- **Availability.** Any client can take the GPU from every other. There is no reset, so a hung or
-  faulting command buffer stops it until the machine restarts (see the AMD driver's
-  [limitations](amdgpu/README.md#limitations)), and a lost context never releases its VMID or memory.
-  Contexts are limited per device, fourteen in all, not per client, so one client can hold every
-  VMID and the compositor's next context is refused. Memory quotas are per context, page tables and
+- **Availability.** Any client can take the GPU from every other. A hung or faulting command
+  buffer has the AMD driver reset the GPU, which loses every context with work in flight, not only
+  the one at fault, and blanks the screen while it runs; after a few in a minute the driver stops
+  serving clients (see [Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). Contexts are
+  limited per device, fourteen in all, not per client, so one client can hold every VMID and the
+  compositor's next context is refused. Memory quotas are per context, page tables and
   mappings are not counted, and memory another context has attached leaves its owner's quota once the
   owner releases it.
 - **Hardening.** The per-VMID GDS, GWS and OA ranges and shader memory bases are programmed for VMID
-  0 only, which amdgpu sets for every VMID; a rejected packet marks lost every context with work on
-  that ring, not only the one at fault; and an attached resource is writable by whoever holds it.
+  0 only, which amdgpu sets for every VMID; and an attached resource is writable by whoever holds
+  it.
 
 So `devices:gpu` stays a grant a person approves with a caution, and before untrusted bundles are
 given the GPU the AMD driver needs a reset that blames one context, a limit on contexts per client
@@ -135,9 +136,11 @@ stay until every fence its context had issued has passed, as amdgpu syncs a VM's
 VM's own submissions: Mesa frees buffers its submissions in flight still read. A destroyed
 buffer is then freed or revoked, so a client that exits mid-frame holds memory until its last
 submission completes. A
-GPUVM fault or illegal command on a context's VMID marks it lost on its progress page. The driver
-caps each context's memory itself, since nothing else charges GPU memory to its client; see the
-driver's [limitations](amdgpu/README.md#limitations), which also cover the lack of GPU reset.
+GPUVM fault or illegal command on a context's VMID marks it lost on its progress page, and a hung
+ring has the driver reset the GPU, which loses every context with work on the rings
+([Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). The driver caps each context's memory
+itself, since nothing else charges GPU memory to its client; see the driver's
+[limitations](amdgpu/README.md#limitations).
 
 The rest of this page describes VirtioGpu's service.
 

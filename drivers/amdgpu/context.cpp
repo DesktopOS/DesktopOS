@@ -183,15 +183,20 @@ Buffer *Context::adopt(std::shared_ptr<Buffer> buffer) {
   return adopted;
 }
 
-bool Context::completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const {
+bool Context::finished(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const {
   // Timeline zero is work the driver finished before answering.
   for (size_t timeline = 1; timeline < issued.size(); ++timeline) {
-    auto done = __atomic_load_n(&progress_->completed[timeline], __ATOMIC_ACQUIRE);
-    if (static_cast<int32_t>(done - issued[timeline]) < 0) {
+    if (static_cast<int32_t>(finished_[timeline] - issued[timeline]) < 0) {
       return false;
     }
   }
   return true;
+}
+
+void Context::finish(uint32_t timeline, uint32_t sequence) {
+  if (static_cast<int32_t>(sequence - finished_[timeline]) > 0) {
+    finished_[timeline] = sequence;
+  }
 }
 
 void Context::retire(Mapping mapping) {
@@ -199,7 +204,7 @@ void Context::retire(Mapping mapping) {
     return (other.address == mapping.address) && (other.buffer == mapping.buffer) &&
            (other.owner == mapping.owner);
   });
-  if (completed(issued_)) {
+  if (finished(issued_)) {
     tables_.unmap(mapping.address, mapping.size);
     changed();
     return;
@@ -255,7 +260,7 @@ bool Context::unmap(uint64_t address, const Buffer &buffer, uint32_t owner) {
 
 void Context::clearUnmapped() {
   auto cleared = std::erase_if(unmapped_, [this](const Unmapped &range) {
-    if (!completed(range.issued)) {
+    if (!finished(range.issued)) {
       return false;
     }
     tables_.unmap(range.address, range.size);
@@ -392,6 +397,7 @@ bool Context::read(uint64_t address, std::span<uint32_t> into) const {
 }
 
 void Context::complete(uint32_t timeline, uint32_t sequence) {
+  finish(timeline, sequence);
   auto *completed = &progress_->completed[timeline];
   if (static_cast<int32_t>(sequence - __atomic_load_n(completed, __ATOMIC_RELAXED)) > 0) {
     __atomic_store_n(completed, sequence, __ATOMIC_RELEASE);
@@ -401,11 +407,16 @@ void Context::complete(uint32_t timeline, uint32_t sequence) {
                   std::numeric_limits<size_t>::max());
 }
 
+void Context::abandon(uint32_t timeline, uint32_t sequence) { finish(timeline, sequence); }
+
 void Context::lose() {
   __atomic_store_n(&progress_->lost, 1u, __ATOMIC_RELEASE);
   __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
   base::futexWake(reinterpret_cast<int *>(&progress_->generation),
                   std::numeric_limits<size_t>::max());
+  if (whenLost_) {
+    whenLost_();
+  }
 }
 std::string Context::describe(uint64_t address) const {
   auto range = [](const char *what, uint64_t start, uint64_t size, const Buffer *buffer) {

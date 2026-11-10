@@ -53,10 +53,12 @@ struct Device {
   Presenter *presenter = nullptr;
   // Woken whenever a ring retires submissions, or a context is lost.
   base::Waiters retired{executor};
-  // Set while the device is suspended: whatever would touch it (a context made or closed, a
-  // submission, a buffer freed) waits in `awake` until it is resumed.
+  // Set while the device is suspended or being reset: whatever would touch it (a context made or
+  // closed, a submission, a buffer freed) waits in `awake` until it is resumed.
   bool held = false;
   base::Waiters awake{executor};
+  // Set once the GPU cannot be brought back: no context is made, and every one is lost.
+  bool failed = false;
 
   base::Async<bool> untilAwake() {
     while (held) {

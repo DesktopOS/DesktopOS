@@ -1036,6 +1036,10 @@ inline constexpr uint16_t kSetSoftMaxVcn = 0x34;
 inline constexpr uint32_t kVcnClocksLowest = 0x0190012c;
 inline constexpr uint32_t kVcnClocksAutomatic = 0x03c00320;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
+// smu10_asic_reset's message, and the mode amdgpu_dpm_mode2_reset asks for: the graphics, SDMA and
+// video engines reset, with the memory controller and the carve-out's contents kept.
+inline constexpr uint16_t kDeviceDriverReset = 0x1e;
+inline constexpr uint32_t kResetMode2 = 2;
 // What the display needs of the data fabric and the display controller's clock (rv_ppsmc.h), as
 // amdgpu's display core asks through pp_smu.
 inline constexpr uint16_t kSetHardMinFclkByFreq = 0x12;

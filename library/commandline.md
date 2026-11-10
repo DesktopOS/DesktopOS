@@ -38,7 +38,7 @@ the log and trace settings to child environments.
 | `installtest=write` | none | Set by `tools/run.py test --install`: `write` installs the system onto a disk with `boot` in its command line, `boot` checks the installed system on the second boot, and `fallback` the build the loader fell back to on the third; see [installing to a disk](../kernel/boot.md#installing-to-a-disk) |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `gfxcg=0` | none | The AMD GPU driver leaves graphics clock gating off; see [its README](../drivers/amdgpu/README.md#current-behavior) |
-| `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |
+| `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, then resets the GPU and serves clients if that brings it back; see [its README](../drivers/amdgpu/README.md#resetting-the-gpu) |
 | `amdgpucycle=1` | none | The AMD GPU driver suspends and resumes itself once bring-up settles, with the power on, so the panel goes dark and comes back; see [its README](../drivers/amdgpu/README.md#checking-without-sleeping) |
 
 `keepconsole=`: Without it, the kernel draws nothing but a panic, and the screen

@@ -105,6 +105,7 @@ void Submitter::retire() {
     auto done = std::move(pending_.front());
     pending_.pop_front();
     retiredPointer_ = done.end;
+    lastRetired_ = std::chrono::steady_clock::now();
     if (done.retired) {
       done.retired();
     }
@@ -112,12 +113,31 @@ void Submitter::retire() {
   }
 }
 
-size_t Submitter::restarted() {
+std::chrono::steady_clock::duration Submitter::stalled() const {
+  if (pending_.empty()) {
+    return {};
+  }
+  auto since = std::max(pending_.front().submitted, lastRetired_);
+  return std::chrono::steady_clock::now() - since;
+}
+
+size_t Submitter::abandon() {
   auto lost = pending_.size();
   for (auto &entry : pending_) {
     entry.context->lose();
+    entry.context->abandon(entry.timeline, entry.sequence);
   }
   pending_.clear();
+  return lost;
+}
+
+size_t Submitter::drop() {
+  retire();
+  return abandon();
+}
+
+size_t Submitter::restarted() {
+  auto lost = abandon();
   retiredPointer_ = ring_.writePointer();
   flushed_.fill(0);
   reported_.reset();

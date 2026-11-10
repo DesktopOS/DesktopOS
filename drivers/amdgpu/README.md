@@ -212,13 +212,14 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     If every round passes, the driver checks the video engine (see
     [The video engine](#the-video-engine)), whose failure leaves only the video engine out,
     and serves clients (step 16). With `amdgpufault=1` on the
-    boot command line it instead has the VMID 1 queue write to an unmapped page, and serves
-    no one. VMID 1 allows retry faults, as amdgpu does on the Raven family, but the CPC does
-    not retry: the write raises one no-retry fault. The pump decodes it as
-    `gmc_v9_0_process_interrupt` does, and the driver logs it with the GFXHUB's fault
-    registers and the CPC's `CPC_UTCL1_STATUS` and `CPC_UTCL1_ERROR`. The fault stops the
-    first MEC until the GPU is reset (see [Reference data](#reference-data)), which is why
-    it is behind a switch.
+    boot command line it first has the VMID 1 queue write to an unmapped page. VMID 1 allows
+    retry faults, as amdgpu does on the Raven family, but the CPC does not retry: the write
+    raises one no-retry fault. The pump decodes it as `gmc_v9_0_process_interrupt` does, and
+    the driver logs it with the GFXHUB's fault registers and the CPC's `CPC_UTCL1_STATUS` and
+    `CPC_UTCL1_ERROR`. The fault stops the first MEC until the GPU is reset (see
+    [Reference data](#reference-data)), so the driver then resets it (see
+    [Resetting the GPU](#resetting-the-gpu)), has the first compute queue, on the stopped
+    MEC's pipe, raise three end-of-pipe interrupts, and serves clients only if they arrive.
 16. Describes the device ([info.cpp](info.cpp)) and answers `Gpu`
     ([server.cpp](server.cpp)), speaking Mesa's amdgpu native-context protocol as
     virglrenderer's `amdgpu_renderer.c` does for a virtual machine
@@ -305,12 +306,15 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     interrupt.
 
     A destroyed buffer's mappings go at once, and their entries and its memory once every
-    submission the context had made has completed; a closed context waits the same way. A
+    submission the context had made has finished; a closed context waits the same way. A
     GPUVM fault in a context's VMID, or a packet the CP rejects on a ring it has work on,
     marks it lost, raising the response memory's `async_error` as virglrenderer does for
-    any failed command. The first fault also logs what the context's address space has at
-    the faulting page and the last changes to it that covered the page. A context whose
-    work never completes, as after a CPC fault, holds its memory and VMID until a reboot.
+    any failed command, and so does a ring restarted without finishing its work. The first
+    fault also logs what the context's address space has at the faulting page and the last
+    changes to it that covered the page. A submission has finished once it completes, or
+    once its ring has been restarted without it, by a suspend or a reset: a context whose
+    work never completes, as after a CPC fault, holds its memory and VMID until the GPU is
+    reset (see [Resetting the GPU](#resetting-the-gpu)).
 
 Once it serves clients, the driver turns on graphics clock gating as amdgpu's late
 init does on this laptop (`Graphics::enableClockGating` in [gfx.cpp](gfx.cpp)). In
@@ -358,8 +362,9 @@ command line keeps the engine powered, and skips the clock gating and the doorbe
 switch too. `gfxcg=0` skips only the clock gating.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
-while one is outstanding, so an idle GPU does not wake the driver. It reports the
-CP's state once per stuck submission; for the graphics ring that includes the
+while one is outstanding, so an idle GPU does not wake the driver. A ring that has then
+finished nothing for 2 s has the GPU reset (see [Resetting the GPU](#resetting-the-gpu)).
+It reports the CP's state once per stuck submission; for the graphics ring that includes the
 indirect buffers the CP is in, sampled six times 2 ms apart to tell a loop from a
 stall, and the first 64 and last 16 dwords of each, read through the client's own
 buffers, where a chain to the next buffer would be; the last 1024 dwords written to
@@ -704,6 +709,54 @@ and the transmitter's `ENABLE`, `DISABLE`, `POWER_ON`, `POWER_OFF`, backlight an
 `SETUP_VSEMPH` actions ran without a fault, the PLL waits aside. On the laptop itself, a
 suspend to RAM exercises the interpreter, the AUX channel and link training together;
 see [Limitations](#limitations).
+
+## Resetting the GPU
+
+A ring that holds clients' work and has finished none of it for 2 s, amdgpu's timeout for
+every ring, has hung: its command processor is waiting for something that will not come, has
+stopped on a fault it does not retry (see [Reference data](#reference-data)), or is running a
+shader that does not end, or the video engine has stopped. So has a ring whose CP rejected a
+packet, which stops on it. Either resets the whole GPU, as `amdgpu_device_gpu_recover` does:
+for MP1 10.0 `soc15_asic_reset_method` chooses a mode 2 reset, the SMU's `DeviceDriverReset`
+(`0x1e`) with argument 2, which `soc15_asic_reset` makes on Picasso and not on the original
+Raven, whose reset amdgpu calls incomplete, or Raven2. The driver resets only a Picasso too.
+
+The reset is a suspend and a wake with the SMU's reset between them, since a suspend to RAM
+already takes the GPU from nothing to serving ([Suspend and resume](#suspend-and-resume)), and
+amdgpu likewise suspends every block, resets, and resumes them:
+
+1. Clients are held as for a suspend, but the rings are not drained.
+2. What a suspend stops is stopped: the video engine, the pipe blanked and the panel switched
+   off, then the graphics engines, the IH and the PSP's ring.
+3. The SMU is sent `DeviceDriverReset` with mode 2. The frame buffer's location, the graphics
+   engine's status and control registers, and the PSP's and SMU's message registers are logged
+   before the reset and after it.
+4. What the rings had not finished is dropped, then everything waking starts is started again,
+   with one difference: the video BIOS's `asic_init` runs whatever its scratch register says, as
+   `amdgpu_device_reinit_after_reset` posts the chip after every reset.
+
+A context with work on any ring when it hangs is lost, since the reset drops that work: its
+progress page and `async_error` say so, as for a fault, and its memory and VMID go once the
+client closes it. Contexts with nothing in flight go on as before, their page tables and memory
+untouched, since the carve-out is system memory the reset leaves alone. Linux's amdgpu, by
+contrast, tells every context that existed before a reset that one happened
+(`AMDGPU_CTX_QUERY2_FLAGS_RESET`).
+
+The screen goes dark while the panel is off and comes back showing what it showed. The display
+still works if the engines do not come back, as it does without a GPU.
+
+The driver stops serving clients when a reset does not bring the engines back (their checks fail
+as they would on waking), when it cannot reset (another chip, or a panel it could not attach so
+cannot light again), and when a fourth reset comes within a minute of the first of three before
+it, so a client that hangs the GPU at once each time does not keep the screen going dark. Every
+context is then lost and none is made (`kNoCall`), so clients turn to the CPU.
+
+`amdgpufault=1` checks the reset at bind: the check's queue faults and stops the first MEC, and
+the driver resets the GPU and serves clients once the first compute queue, on the same pipe,
+raises its three interrupts again (step 15).
+
+None of this has run on the laptop yet. The mode 2 reset's effect on the display engine is not
+known: if it leaves it running, switching the panel off is more than the reset needs.
 
 ## Reference data
 
@@ -1105,12 +1158,12 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
 
 ## Limitations
 
-- **No GPU reset.** Clock gating outside the graphics and video engines (memory hubs, ATHUB,
-  HDP, NBIO, SDMA), SDMA power gating, RAS and GPU reset are left out. A video engine that
-  stops on a client's message or faults stays stopped too.
-  A hang needs a reboot, and so does a command processor's fault on an unmapped page,
-  which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
-  A mode2 reset through the SMU has to come before the GPU runs untrusted work.
+- **A reset loses every context with work in flight.** A hang resets the whole GPU (see
+  [Resetting the GPU](#resetting-the-gpu)), which drops the work of every context on every
+  ring, not only the one at fault, and switches the panel off and on. Nothing tries a smaller
+  recovery first, and nothing resubmits the work of contexts that did not cause it. Clock
+  gating outside the graphics and video engines (memory hubs, ATHUB, HDP, NBIO, SDMA), SDMA
+  power gating and RAS are left out.
 - **GPU memory is not charged to its client.** The driver enforces a fixed quota per
   context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
   the driver, which allocates them, so the client's page limit does not count them and

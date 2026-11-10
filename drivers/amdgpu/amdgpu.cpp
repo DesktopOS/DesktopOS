@@ -91,15 +91,18 @@ struct Chip {
   // The prefix linux-firmware gives this chip's files.
   const char *firmware;
   const IpBases *bases;
+  // Whether amdgpu resets it after a hang (soc15_asic_reset): Picasso, but not the original Raven,
+  // which "doesn't have full asic reset", nor Raven2.
+  bool resets;
 };
 
 // Device IDs amdgpu gives CHIP_RAVEN, whose variants it tells apart by device ID and strap
 // revision.
 constexpr Chip kChips[] = {
-    {0x15dd, "Raven", "raven", &kVega10Bases},
-    {0x15d8, "Picasso", "picasso", &kVega10Bases},
+    {0x15dd, "Raven", "raven", &kVega10Bases, false},
+    {0x15d8, "Picasso", "picasso", &kVega10Bases, true},
 };
-constexpr Chip kRaven2 = {0x15dd, "Raven2", "raven2", &kVega10Bases};
+constexpr Chip kRaven2 = {0x15dd, "Raven2", "raven2", &kVega10Bases, false};
 
 // The firmware the PSP loads, in the order amdgpu loads it, by linux-firmware's file names. The RLC
 // is named separately, since its file depends on the package; see rlcFirmware.
@@ -261,6 +264,14 @@ constexpr auto kCycleDark = std::chrono::seconds(1);
 
 // How long a suspend waits for the kernel rings to finish what clients gave them.
 constexpr auto kDrainTimeout = std::chrono::seconds(2);
+
+// How long a ring may hold clients' work without finishing any before the GPU is reset: amdgpu's
+// default timeout for every ring (amdgpu_device_get_job_timeout_settings).
+constexpr auto kHangTimeout = std::chrono::seconds(2);
+// How many resets within kResetWindow the driver makes before it stops serving clients, so a client
+// that hangs the GPU again at once cannot keep the screen going dark.
+constexpr size_t kResetLimit = 3;
+constexpr auto kResetWindow = std::chrono::seconds(60);
 
 // What each context may allocate. Fixed for now; see Limitations in the README.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
@@ -671,17 +682,73 @@ public:
       co_return false;
     }
     co_await callers_.gate().untilDecided();
+    while (resetAsked_ || resetting_) {
+      co_await resetDone_;
+    }
     base::logInfo("Suspending %s.", name_.c_str());
     base::logSync();
 
+    holdClients();
+    co_await drain();
+    co_await stopDevice();
+    suspended_ = true;
+    base::logInfo("Suspended %s.", name_.c_str());
+    co_return true;
+  }
+
+  // After waking, which removed the GPU's power: everything startDevice starts, then the held work
+  // let through.
+  base::Async<bool> resumeDevice() override {
+    if (!suspended_) {
+      co_return true;
+    }
+    suspended_ = false;
+    base::logInfo("Resuming %s.", name_.c_str());
+    base::logSync();
+    auto started = std::chrono::steady_clock::now();
+
+    auto restarted = co_await startDevice(false);
+    if (restarted.lost) {
+      base::logWarning("%zu submissions had not completed before the suspend; their contexts are "
+                       "lost.",
+                       restarted.lost);
+    }
+    releaseClients();
+
+    base::logInfo("Resumed %s in %lld ms%s%s.", name_.c_str(),
+                  static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                             std::chrono::steady_clock::now() - started)
+                                             .count()),
+                  restarted.lit ? "" : "; the panel did not light",
+                  restarted.engines ? "" : "; the engines did not start");
+    co_return restarted.lit;
+  }
+
+private:
+  // Whatever would reach the engines waits: clients' calls, and the kernel rings' submissions.
+  void holdClients() {
     if (server_) {
       server_->hold();
     }
     for (auto *submitter : submitters()) {
       submitter->hold();
     }
-    co_await drain();
-    // As vcn_v1_0_suspend does, whatever the idle timer had left.
+  }
+
+  void releaseClients() {
+    for (auto *submitter : submitters()) {
+      submitter->release();
+    }
+    if (server_) {
+      server_->release();
+    }
+  }
+
+  // What a suspend does once clients are held, and a reset before the SMU resets the engines: the
+  // video engine stopped and powered down, as vcn_v1_0_suspend does whatever the idle timer had
+  // left, the pipe blanked and the panel switched off as amdgpu's display core drops the stream,
+  // then the engines stopped and the PSP's ring taken back. Always true.
+  base::Async<bool> stopDevice() {
     sleepVideo();
 
     co_await presenter_->suspend();
@@ -698,7 +765,7 @@ public:
       // wake that kept power (amdgpucycle=1) restarts the RLC and loads the CP's firmware with
       // medium-grain gating already active, unlike at bind.
       if (clockGating_ && !gfx_->disableClockGating()) {
-        base::logWarning("The RLC did not leave clock gating before the suspend.");
+        base::logWarning("The RLC did not leave clock gating.");
       }
       gfx_->stop();
     }
@@ -710,36 +777,45 @@ public:
         base::logWarning("The PSP did not give up its ring.");
       }
     }
-    suspended_ = true;
-    base::logInfo("Suspended %s.", name_.c_str());
     co_return true;
   }
 
-  // After waking, which removed the GPU's power: the PSP, its firmware and the memory hub first,
-  // then interrupts, then the panel lit and the pipe shown again, then the graphics and compute
-  // engines and the clients' address spaces, then the held work let through. Each part is what
-  // bring-up got to; a part that fails is logged and the rest still run.
-  base::Async<bool> resumeDevice() override {
-    if (!suspended_) {
-      co_return true;
+  // What startDevice brought back: whether the panel lit and the engines passed their checks, and
+  // how many submissions the rings had not finished, whose contexts are lost.
+  struct Restarted {
+    bool lit = false;
+    bool engines = true;
+    size_t lost = 0;
+  };
+
+  // After waking, which removed the GPU's power, or a reset: what the rings had not finished
+  // dropped, the chip posted, then the PSP, its firmware and the memory hub, then interrupts, then
+  // the panel lit and the pipe shown again, then the graphics and compute engines and the clients'
+  // address spaces, and the rings restarted empty. Each part is what bring-up got to; a part that
+  // fails is logged and the rest still run. Clients stay held.
+  base::Async<Restarted> startDevice(bool afterReset) {
+    const char *after = afterReset ? "after the reset" : "after waking";
+    Restarted restarted;
+
+    // Before any ring starts again, since a restarted ring's fence reads as if all it was given had
+    // completed, and the checks below raise the interrupts that retire.
+    for (auto *submitter : submitters()) {
+      restarted.lost += submitter->drop();
     }
-    suspended_ = false;
-    base::logInfo("Resuming %s.", name_.c_str());
-    base::logSync();
-    auto started = std::chrono::steady_clock::now();
 
     // amdgpu_device_resume posts the chip first: losing power leaves the memory controller's view
     // of the frame buffer at its reset value, and the PSP refuses its ring until the video BIOS has
-    // run.
-    if (!panel_->initializeChip()) {
-      base::logError("The video BIOS could not initialize the chip after waking.");
+    // run. amdgpu_device_reinit_after_reset posts it after every reset, whatever the scratch says.
+    if (!panel_->initializeChip(afterReset)) {
+      base::logError("The video BIOS could not initialize the chip %s.", after);
     }
     auto memory = frameBuffer();
     auto found = readFrameBuffer();
     if ((found.gpu != memory.gpu) || (found.physical != memory.physical) ||
         (found.size != memory.size)) {
-      base::logError("After waking the frame buffer reads %llu MB at GPU %llx, physical %llx; it "
-                     "was at GPU %llx, physical %llx.",
+      base::logError("%s the frame buffer reads %llu MB at GPU %llx, physical %llx; it was at GPU "
+                     "%llx, physical %llx.",
+                     afterReset ? "After the reset" : "After waking",
                      static_cast<unsigned long long>(found.size >> 20),
                      static_cast<unsigned long long>(found.gpu),
                      static_cast<unsigned long long>(found.physical),
@@ -747,7 +823,7 @@ public:
                      static_cast<unsigned long long>(memory.physical));
     }
     auto work = memory.size - kTmrSize - kWorkSize;
-    bool engines = true;
+    auto &engines = restarted.engines;
     if (pspStarted_) {
       auto ring = psp();
       engines = startPspRing(ring, true) && loadFirmware(ring, work);
@@ -757,23 +833,23 @@ public:
     if (hub_ && !startMmhub(work)) {
       engines = false;
     } else if (hub_ && !hub_->restoreContexts()) {
-      base::logError("The MMHUB did not acknowledge the contexts' flushes after waking.");
+      base::logError("The MMHUB did not acknowledge the contexts' flushes %s.", after);
     }
     if (ih_) {
       const char *reason = nullptr;
       volatile uint8_t *bars[6] = {};
       bars[kRegisterBar] = registers_;
       if (!pci_.programOneVector(bars, messageAddress_, messageData_, reason)) {
-        base::logError("Could not program %s's interrupt after waking: %s.", name_.c_str(), reason);
+        base::logError("Could not program %s's interrupt %s: %s.", name_.c_str(), after, reason);
       }
       ih_->start(carveOut(work_ + kDefaultPageOffset, kPspPage));
     }
 
     // The Presenter is let go even if the panel did not light, so blanking and presenting do not
     // wait for it forever.
-    auto lit = co_await panel_->powerUp();
+    restarted.lit = co_await panel_->powerUp();
     co_await presenter_->resume();
-    if (lit) {
+    if (restarted.lit) {
       co_await panel_->lightBacklight(true);
     }
     if (backlight_) {
@@ -793,7 +869,7 @@ public:
             [this, &gfx] { reportGraphics(gfx); });
       }
       if (engines && !gfxHub_->restoreContexts()) {
-        base::logError("The GFXHUB did not acknowledge the contexts' flushes after waking.");
+        base::logError("The GFXHUB did not acknowledge the contexts' flushes %s.", after);
       }
     }
     if (engines && compute_) {
@@ -804,39 +880,138 @@ public:
       }
     }
     for (auto *submitter : submitters()) {
-      if (auto lost = submitter->restarted()) {
-        base::logWarning("%zu submissions had not completed before the suspend; their contexts are "
-                         "lost.",
-                         lost);
-      }
+      restarted.lost += submitter->restarted();
     }
     if (engines && gfxDoorbell_) {
       gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
       if (clockGating_ && !gfx_->enableClockGating()) {
-        base::logWarning("The RLC did not take graphics clock gating after waking.");
+        base::logWarning("The RLC did not take graphics clock gating %s.", after);
       }
       if (gfxOff_) {
         restoreGfxPowerGating();
         gfxOff_->resume();
       }
     }
-    for (auto *submitter : submitters()) {
-      submitter->release();
-    }
-    if (server_) {
-      server_->release();
-    }
-
-    base::logInfo("Resumed %s in %lld ms%s%s.", name_.c_str(),
-                  static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                             std::chrono::steady_clock::now() - started)
-                                             .count()),
-                  lit ? "" : "; the panel did not light",
-                  engines ? "" : "; the engines did not start");
-    co_return lit;
+    co_return restarted;
   }
 
-private:
+  // Brings a hung GPU back as amdgpu_device_gpu_recover does on Picasso, where
+  // soc15_asic_reset_method chooses a mode2 reset: what a suspend stops, without waiting for the
+  // rings, then the SMU's DeviceDriverReset, then what waking starts, with the chip posted again.
+  // Contexts with work on any ring are lost, since the reset drops it; the rest go on, their memory
+  // and page tables untouched. Not while suspended, since waking restarts the rings anyway. False,
+  // with every context lost and no more made, if the chip is not one amdgpu resets, the display
+  // cannot be lit again afterwards, the engines did not come back, or this is more than
+  // kResetLimit resets in kResetWindow. See Resetting the GPU in the README.
+  base::Async<bool> reset(std::string why) {
+    if (resetting_ || suspended_) {
+      co_return false;
+    }
+    if (!variant().resets) {
+      base::logError("%s needs a reset (%s), but amdgpu does not reset a %s.", name_.c_str(),
+                     why.c_str(), variant().name);
+      stopServing("it cannot be reset");
+      co_return false;
+    }
+    if (!panel_) {
+      base::logError("%s needs a reset (%s), but could not light the display after one (%s).",
+                     name_.c_str(), why.c_str(), panelWhy_.c_str());
+      stopServing("it cannot be reset");
+      co_return false;
+    }
+    resetting_ = true;
+    auto started = std::chrono::steady_clock::now();
+    std::erase_if(resets_, [started](auto at) { return started - at > kResetWindow; });
+    resets_.push_back(started);
+    auto tooMany = resets_.size() > kResetLimit;
+    ++resetCount_;
+    base::logError("Resetting %s (reset %llu since boot): %s.", name_.c_str(),
+                   static_cast<unsigned long long>(resetCount_), why.c_str());
+    reportReset("Before the reset:");
+    base::logSync();
+
+    holdClients();
+    co_await stopDevice();
+
+    base::logInfo("Sending the SMU DeviceDriverReset (mode 2).");
+    base::logSync();
+    Smu smu(mmio_);
+    auto sent = std::chrono::steady_clock::now();
+    auto answer = smu.send(smu10::kDeviceDriverReset, smu10::kResetMode2);
+    if (answer.ok()) {
+      base::logInfo("The SMU reset the GPU in %lld us.",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               std::chrono::steady_clock::now() - sent)
+                                               .count()));
+    } else {
+      base::logError("The SMU answered DeviceDriverReset with %s (%x); starting the engines "
+                     "again anyway.",
+                     Smu::describe(answer.response), answer.response);
+    }
+    reportReset("After the SMU's reset:");
+    base::logSync();
+
+    auto restarted = co_await startDevice(true);
+    resetting_ = false;
+    resetDone_.notify();
+    auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count();
+    if (!restarted.engines) {
+      base::logError("Reset %s in %lld ms, but its engines did not start again.", name_.c_str(),
+                     static_cast<long long>(took));
+      stopServing("its engines did not start after a reset");
+      co_return false;
+    }
+    base::logWarning("Reset %s in %lld ms%s; %zu unfinished submissions were dropped and their "
+                     "contexts lost.",
+                     name_.c_str(), static_cast<long long>(took),
+                     restarted.lit ? "" : ", but the panel did not light", restarted.lost);
+    if (tooMany) {
+      stopServing("it needed more than three resets in a minute");
+      co_return false;
+    }
+    releaseClients();
+    co_return true;
+  }
+
+  // Starts a reset unless one is already asked for or under way. Tasks start later, so the request
+  // is noted now, or a burst of IH entries would queue a reset each.
+  void requestReset(std::string why) {
+    if (resetAsked_ || resetting_ || suspended_) {
+      return;
+    }
+    resetAsked_ = true;
+    executor_.spawn(recover(std::move(why)));
+  }
+
+  base::Task recover(std::string why) {
+    resetAsked_ = false;
+    (void)co_await reset(std::move(why));
+    resetDone_.notify();
+  }
+
+  // After a reset that did not bring the engines back, or too many: every context is lost and no
+  // more are made, so clients turn to the CPU. The display goes on showing what it is given. The
+  // kernel rings stay held.
+  void stopServing(const char *why) {
+    base::logError("Not serving %s's GPU any more: %s.", name_.c_str(), why);
+    if (server_) {
+      server_->fail();
+    }
+  }
+
+  // Where the chip stands around a reset: the frame buffer's location, the graphics engine's status
+  // and control registers, and the PSP's and SMU's message registers.
+  void reportReset(const char *when) const {
+    base::logInfo("%s", when);
+    for (const auto *reg :
+         {&kMcVmFbLocationBase, &kMcVmFbLocationTop, &kGbAddrConfig, &kGrbmStatus, &kGrbmStatus2,
+          &kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kMp0C2pMsg81, &kMp1C2pMsg90}) {
+      dump(*reg);
+    }
+  }
+
   // Serves Display for the first pipe's scanout, if it is one the driver can show.
   bool startDisplay(const char *&reason) {
     if (!carveOut_) {
@@ -1606,6 +1781,10 @@ private:
                          entry.source);
           if (server_ && timeline) {
             server_->ringFailed(timeline);
+            char why[80];
+            snprintf(why, sizeof(why), "the CP rejected a packet on ring %u (source %u)",
+                     entry.ring, entry.source);
+            requestReset(why);
           }
           counted = &rejected_;
         } else if (entry.client == Vcn::kClient) {
@@ -1791,8 +1970,9 @@ private:
   // A second compute queue in VMID 1, whose ring, writeback page and end-of-pipe buffer the CP
   // reaches only through page tables this driver writes: three fences through translation, one to
   // each page of system memory, then the kernel rings running the context's indirect buffers. If
-  // those pass, the driver serves clients; or, with amdgpufault=1 on the boot command line, has the
-  // queue write to an unmapped page instead, which should fault and leaves the first MEC stopped.
+  // those pass, the driver serves clients; or, with amdgpufault=1 on the boot command line, first
+  // has the queue write to an unmapped page, which should fault and leave the first MEC stopped,
+  // and resets the GPU, serving clients only if that brings it back.
   base::Task checkTranslation() {
     Refusing refusing{callers_.gate()};
     if (!(co_await startInterfaceQueue()) || !startTranslated()) {
@@ -1873,7 +2053,7 @@ private:
     // The CPC does not retry: whatever VMID 1 allows, its write to an unmapped page raises a
     // no-retry fault and stalls the first MEC's firmware on the packet. Neither a dequeue request,
     // a pipe reset, nor the kernel interface queue's RESET_QUEUES removes the queue, and the
-    // pipe's other queue stops too, so this is the last work the MEC does until the GPU is reset.
+    // pipe's other queue stops too, so the MEC does no more work until the GPU is reset.
     auto unmapped = kProcessBase + kUnmappedOffset;
     auto faultsBefore = faults_.count;
     base::logInfo("Having the VMID 1 queue write a fence to unmapped GPU address %llx; the first "
@@ -1902,6 +2082,22 @@ private:
       dump(*reg);
     }
     gfxHub_->clearFault();
+
+    // The first compute queue shares the stopped MEC's pipe, so a fence on it shows whether the
+    // reset brought the MEC back before clients are served.
+    if (!(co_await reset("the check's write to an unmapped page stopped the first MEC (" +
+                         std::string(kFaultCheckOption) + "=1)"))) {
+      co_return;
+    }
+    auto &compute = *compute_;
+    if (!(co_await checkRounds(
+            "the compute queue after the reset", "end-of-pipe interrupt", computeEndOfPipes_,
+            [&compute] { return compute.signal(); },
+            [&compute](uint32_t value) { return compute.signalled(value); },
+            [this, &compute] { reportCompute(compute); }))) {
+      co_return;
+    }
+    refusing.armed = !serve();
   }
 
   // The kernel rings running the context's indirect buffers, as a client's submissions will run:
@@ -2792,17 +2988,19 @@ private:
     co_return true;
   }
 
-  // Logs a ring's state once for each client submission that has been pending longer than
-  // kOverdueSubmission, then retires what the ring has finished. Anything that retires then had its
-  // fence written without an end-of-pipe interrupt reaching the pump.
-  // Reports a submission that has waited too long. Runs while either ring has one pending, and
-  // ends when neither does; the next submission starts it again.
+  // Watches clients' submissions while any ring has some pending, and ends when none does; the
+  // next submission starts it again. A submission pending longer than kOverdueSubmission has its
+  // ring's state logged once, and the ring retires what it has finished: anything that retires then
+  // had its fence written without an interrupt reaching the pump. A ring that has finished nothing
+  // for kHangTimeout, while not held for a suspend or a reset, has the GPU reset.
   base::Task watchSubmissions() {
     auto timer = base::Timer::create();
     auto busy = [this] {
       auto all = submitters();
       return std::any_of(all.begin(), all.end(), [](Submitter *s) { return s->pending() != 0; });
     };
+    static const char *const kVideoRingNames[] = {"video decode ring", "first video encode ring",
+                                                  "second video encode ring"};
     while (busy()) {
       timer.setAfter(std::chrono::microseconds(kOverdueCheckMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
@@ -2813,13 +3011,45 @@ private:
                     });
       reportOverdue("compute queue", *computeSubmitter_, computeEndOfPipes_,
                     [this](const Submitter::Overdue &) { reportCompute(*compute_); });
-      static const char *const kVideoRingNames[] = {"video decode ring", "first video encode ring",
-                                                    "second video encode ring"};
       for (unsigned index = 0; index < kVideoRings; ++index) {
         if (videoSubmitters_[index]) {
           reportOverdue(kVideoRingNames[index], *videoSubmitters_[index], vcnTraps_[index],
                         [this](const Submitter::Overdue &) { reportVideo(); });
         }
+      }
+
+      std::vector<std::pair<const char *, Submitter *>> rings = {
+          {"graphics ring", &*gfxSubmitter_}, {"compute queue", &*computeSubmitter_}};
+      for (unsigned index = 0; index < kVideoRings; ++index) {
+        if (videoSubmitters_[index]) {
+          rings.emplace_back(kVideoRingNames[index], &*videoSubmitters_[index]);
+        }
+      }
+      for (auto [ring, submitter] : rings) {
+        if (resetAsked_ || resetting_ || submitter->held()) {
+          break;
+        }
+        // Retired first, so an interrupt that never came is not taken for a hang.
+        auto before = submitter->pending();
+        submitter->retire();
+        if ((submitter->pending() != before) && server_) {
+          server_->retired();
+        }
+        auto stalled = submitter->stalled();
+        if (stalled < kHangTimeout) {
+          continue;
+        }
+        const auto *oldest = submitter->oldest();
+        char why[160];
+        snprintf(why, sizeof(why),
+                 "the %s has finished none of its %zu submissions in %lld ms, the oldest VMID "
+                 "%u's",
+                 ring, submitter->pending(),
+                 static_cast<long long>(
+                     std::chrono::duration_cast<std::chrono::milliseconds>(stalled).count()),
+                 oldest ? oldest->vmid() : 0);
+        requestReset(why);
+        break;
       }
     }
     watchingSubmissions_ = false;
@@ -3518,6 +3748,13 @@ private:
   // Whether graphics clock gating was turned on at bind, and so again on waking.
   bool clockGating_ = false;
   bool suspended_ = false;
+  // A reset asked for or under way, which a suspend waits for; when the last few were, for
+  // kResetLimit; and how many there have been.
+  bool resetAsked_ = false;
+  bool resetting_ = false;
+  base::Waiters resetDone_{executor_};
+  std::vector<std::chrono::steady_clock::time_point> resets_;
+  uint64_t resetCount_ = 0;
   // The function's message interrupt, which waking clears from its MSI-X table.
   uint64_t messageAddress_ = 0;
   uint32_t messageData_ = 0;

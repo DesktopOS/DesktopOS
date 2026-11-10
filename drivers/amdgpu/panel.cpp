@@ -724,12 +724,16 @@ base::Async<bool> Panel::powerDown() {
   co_return true;
 }
 
-bool Panel::initializeChip() {
-  if (mmio_.read(kBiosScratch7) & kBiosAsicInitComplete) {
+bool Panel::initializeChip(bool always) {
+  auto initialized = (mmio_.read(kBiosScratch7) & kBiosAsicInitComplete) != 0;
+  if (initialized && !always) {
     return true;
   }
   uint32_t parameters[16] = {bios_.bootupEngineClock(), bios_.bootupMemoryClock()};
-  base::logInfo("The video BIOS says the chip is not initialized; running its asic_init.");
+  base::logInfo("%s; running its asic_init.", initialized
+                                                  ? "The video BIOS says the chip is initialized"
+                                                  : "The video BIOS says the chip is not "
+                                                    "initialized");
   base::logSync();
   return atom(kAsicInit, parameters, "initializing the chip");
 }

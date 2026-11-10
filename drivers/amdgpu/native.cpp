@@ -168,6 +168,8 @@ std::unique_ptr<NativeContext> NativeContext::create(Device &device, const char 
   if (!native->context_) {
     return nullptr;
   }
+  // A ring restarted under the context's work loses it through the Context.
+  native->context_->onLost([raw = native.get()] { raw->lose(); });
   return native;
 }
 
@@ -807,11 +809,12 @@ int NativeContext::queryFenceStatus(const uint8_t *command) {
 
 base::Async<bool> NativeContext::waitForIssued(std::array<uint32_t, kTimelines> issued) {
   // Always true. A context that is lost may have work that never completes. Its memory is then held
-  // until the GPU is reset, which is better than handing out memory the GPU may still write.
+  // until the ring is restarted, as by a reset, which is better than handing out memory the GPU may
+  // still write.
   for (;;) {
     bool waiting = false;
     for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {
-      waiting = waiting || !reached(progress().completed[timeline], issued[timeline]);
+      waiting = waiting || !reached(context_->finished(timeline), issued[timeline]);
     }
     if (!waiting) {
       co_return true;
@@ -902,7 +905,7 @@ base::Async<bool> NativeContext::close() {
 void NativeContext::remember(Change change, uint32_t resourceId, uint64_t address, uint64_t size) {
   bool inFlight = false;
   for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {
-    inFlight = inFlight || !reached(progress().completed[timeline], context_->issued(timeline));
+    inFlight = inFlight || !reached(context_->finished(timeline), context_->issued(timeline));
   }
   remembered_[changes_++ % kRemembered] = {
       std::chrono::steady_clock::now(), change, inFlight, resourceId, address, size};

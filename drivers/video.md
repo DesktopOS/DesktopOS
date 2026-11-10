@@ -174,10 +174,11 @@ have not been repeated with it.
 
 ## Gaps this exposes
 
-- **A client can stop the engine for everyone.** The VCPU's handling of a bad message, or a
-  fault in a client's VMID, is no better recovered than the CP's: there is no GPU reset
-  ([limitations](amdgpu/README.md#limitations)). Decoding untrusted media in a sandboxed GPU
-  process makes this matter more than it does for drawing.
+- **A client can stop the engine for everyone.** A ring the VCPU stops on, after a bad message
+  or a fault in a client's VMID, is recovered only as the CP's is: by resetting the whole GPU,
+  which loses every context with work in flight and blanks the screen
+  ([Resetting the GPU](amdgpu/README.md#resetting-the-gpu)). Decoding untrusted media in a
+  sandboxed GPU process makes this matter more than it does for drawing.
 - **Nothing orders a decode before the frame's use.** Chromium's `VaapiVideoDecoder` hands a
   frame on after `vaEndPicture` without `vaSyncSurface`; on Linux, the fence the kernel keeps on
   the frame's dma-buf makes the GPU wait for the decode before ANGLE samples it. Nothing here
