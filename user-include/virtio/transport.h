@@ -33,6 +33,16 @@ public:
   // the transport does not support the legacy layout.
   static constexpr unsigned kFeatureVersion1 = 32;
 
+  // VIRTIO_F_ACCESS_PLATFORM: the device reaches memory as the platform's other devices do, through
+  // an IOMMU where there is one, rather than at physical addresses. Accepted whenever it is
+  // offered, since drivers give the device only device addresses (see drivers/README.md#devices),
+  // and a device that offers it may refuse a driver that does not.
+  static constexpr unsigned kFeatureAccessPlatform = 33;
+
+  // What negotiate() accepts besides what the driver asks for.
+  static constexpr uint64_t kTransportFeatures =
+      (uint64_t{1} << kFeatureVersion1) | (uint64_t{1} << kFeatureAccessPlatform);
+
   // InterruptStatus bits: a used buffer (the normal case), or a configuration space change.
   static constexpr uint32_t kInterruptUsedBuffer = 1;
   static constexpr uint32_t kInterruptConfigurationChanged = 2;

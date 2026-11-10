@@ -119,7 +119,7 @@ bool MmioTransport::negotiate(uint64_t wanted, uint64_t &settled) {
     return false;
   }
 
-  settled = offered & (wanted | (uint64_t{1} << kFeatureVersion1));
+  settled = offered & (wanted | kTransportFeatures);
 
   write(kDriverFeaturesSelect, 0);
   write(kDriverFeatures, static_cast<uint32_t>(settled));

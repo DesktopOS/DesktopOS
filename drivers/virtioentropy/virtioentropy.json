@@ -1,7 +1,7 @@
 {
   "program": "VirtioEntropy",
   "services": ["driver.virtio-entropy"],
-  "devices": ["dt:virtio,mmio", "pci:1af4:1005"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1044", "pci:1af4:1005"],
   "class": "entropy",
   "system": ["seed-random"]
 }

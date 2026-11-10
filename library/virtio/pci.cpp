@@ -249,7 +249,7 @@ bool PciTransport::negotiate(uint64_t wanted, uint64_t &settled) {
     return false;
   }
 
-  settled = offered & (wanted | (uint64_t{1} << kFeatureVersion1));
+  settled = offered & (wanted | kTransportFeatures);
 
   write32(common_, kDriverFeatureSelect, 0);
   write32(common_, kDriverFeature, static_cast<uint32_t>(settled));

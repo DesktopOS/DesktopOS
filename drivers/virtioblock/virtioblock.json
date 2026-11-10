@@ -1,7 +1,7 @@
 {
   "program": "VirtioBlock",
   "services": ["driver.virtio-block"],
-  "devices": ["dt:virtio,mmio", "pci:1af4:1001"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1042", "pci:1af4:1001"],
   "class": "block",
   "dma": 524288
 }
