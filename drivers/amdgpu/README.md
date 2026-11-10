@@ -923,7 +923,10 @@ The driver answers the same except where it differs on purpose or cannot yet fin
   clock table and the VBIOS, which the driver does not yet.
 - The PCI Express link is the function's own capability; amdgpu takes the lesser of it and
   the upstream port's.
-- Only `GB_ADDR_CONFIG` can be read through `READ_MMR_REG`.
+- Only `GB_ADDR_CONFIG` can be read through `READ_MMR_REG`, and the answer is the value
+  read once the golden settings were written, as amdgpu answers from its own copy. Read
+  live, a client starting while the engine was idle, likely with GFXOFF having it off, was
+  told the wrong pipe interleave.
 - `MAX_IBS` is the driver's own limit on indirect buffers per submission, 64, for the
   graphics and compute rings and zero for the rest. amdgpu derives a limit for each ring
   from its size (`c0` for graphics, `7d` for compute on this laptop).

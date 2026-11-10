@@ -515,7 +515,12 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
     if ((read.dword_offset != kGbAddrConfigIndex) || (read.count != 1)) {
       return -EFAULT;
     }
-    copyOut(out, mmio_.read(kGbAddrConfig));
+
+    // The value read once the golden settings were written, as soc15_get_register_value answers
+    // from adev->gfx.config rather than the register. Read live, a VA-API client that started
+    // while the engine was idle was told a pipe interleave other than 256 bytes, which
+    // ac_fill_tiling_info asserts on; GFXOFF having the engine off is the likely cause.
+    copyOut(out, facts_.gbAddrConfig);
     return 0;
   }
 
