@@ -20,6 +20,7 @@ The properties the design below either keeps or replaces:
 | Preemption timer | One per processor, armed by that processor |
 | Tick | None; the timer is one-shot |
 | Timer arming granularity | 1 µs on both |
+| Timer queue | One for the machine, served by whichever processors are awake; slack by default, by latency tier ([time.md](time.md#timers)) |
 | Topology | None beyond a local APIC or affinity number |
 | Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, performance states from `_PSS` ([performance.md](performance.md)) |
 | Priority from user space | `processSetPriority`, needing `SystemRights::kRaisePriority` above normal; `threadSetPriority` within the process's level and below ([scheduling.md](scheduling.md#priority)) |
@@ -242,11 +243,10 @@ be measured against the existing cost.
 
 ## Timers
 
-The scheduler is already tickless, and [`Timer`](include/kernel/timer.h) already
-takes a minimum and maximum expiration, which is exactly the primitive timer
-coalescing needs. Slack should follow the same latency model as scheduling: tight for
-interactive work, loose for background work, so that several maintenance wakeups
-become one.
+Timer slack follows the latency model: tight for interactive work, loose for
+background work, so that several maintenance wakeups become one
+([time.md](time.md#slack)). With work contexts, the tier would come from the
+context rather than from the arming thread.
 
 A timer should not implicitly capture the work context active when it was created.
 Timers routinely outlive the request that armed them, so capturing a request context

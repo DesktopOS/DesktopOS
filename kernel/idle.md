@@ -18,7 +18,10 @@ through the MADT entry with that ACPI processor ID or UID.
 
 The kernel decides which state to use for each idle period, since only it knows
 when the processor's next timer is due. The loop is in
-[arch/x86_64/idle.cpp](arch/x86_64/idle.cpp).
+[arch/x86_64/idle.cpp](arch/x86_64/idle.cpp). Before each wait it expires any
+timer whose window has opened, since the processor is awake, and withdraws a
+promise to look at the timer queue that nothing queued needs any more
+([time.md](time.md#the-timer-queue)).
 
 A table is installed by IPI, which the target handles only with interrupts
 enabled. The idle loop chooses and enters a state with interrupts disabled, so

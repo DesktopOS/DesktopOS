@@ -588,7 +588,7 @@ public:
   friend void asmoffsets();
   friend class Process;
   friend class Exception;
-  friend void sleep(uint64_t minTime, uint64_t maxTime);
+  friend void sleep(uint64_t duration, uint64_t slack);
   friend void terminateCurrentThread();
   friend class Object;
 

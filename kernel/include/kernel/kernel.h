@@ -102,8 +102,18 @@ struct ProcessorControlBlock {
   // or a time the scheduler asked for. kNoDeadline if none.
   //
   // Per processor because the timer comparator is per processor and only its owner can program it.
-  // The machine-wide timer queue (requestTimer) is the other use of the local timer.
+  // The machine's timer queue (timerQueueDue) is the other use of the local timer.
   std::atomic_uint_fast64_t schedulerDeadline;
+
+  // When this processor has promised to look at the machine's timer queue, or kNoDeadline: the
+  // latest the queue's earliest timer may fire, unless another processor promised an earlier look.
+  // Its comparator is armed for it. Only this processor writes it, at timer level; the others read
+  // it to tell whether the queue is covered. See kernel/time.md#the-timer-queue.
+  std::atomic_uint_fast64_t timerQueueDue;
+
+  // This processor's look at the timer queue, deferred from its timer interrupt. One per processor
+  // for the reason sliceExpiredDpc is.
+  Dpc timerQueueDpc;
 
   // This processor's slice expiry DPC, deferred from its timer interrupt.
   //
@@ -236,10 +246,15 @@ ProcessorControlBlock *pcb(int number);
 // No deadline, later than any reachable time.
 constexpr uint64_t kNoDeadline = UINT64_MAX;
 
-// Requests that the machine's timer queue be examined no later than the given absolute time. Any
-// processor may call it; the boot processor handles the timer queue, so this queues a DPC rather
-// than writing a register.
-void requestTimer(uint64_t microseconds);
+// The earliest time this processor's comparator must fire: its scheduler deadline or its promise to
+// look at the timer queue, or kNoDeadline. What the idle loop measures a coming idle period
+// against. At timer level, so neither changes while it is read.
+uint64_t nextLocalDeadline();
+
+// Programs this processor's comparator for nextLocalDeadline(), or stops it if there is none.
+// Callable at any level up to timer level, which it raises to; also used after waking from suspend
+// reset the comparator.
+void rearmLocalTimer();
 
 // Requests a scheduling interrupt on this processor no later than the given absolute time, such as
 // the end of a thread's slice. A processor programs its own comparator, so this writes the register

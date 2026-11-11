@@ -76,7 +76,8 @@ void wakeupPreemptionSelfTest() {
   uint64_t lowest = UINT64_MAX;
   for (unsigned round = 0; round < kRounds; ++round) {
     auto started = getMonotonicTicks();
-    sleep(kSleep);
+    // With no slack, so what is measured is the wake, not how late the timer was allowed to be.
+    sleep(kSleep, 0);
     auto elapsed = getMonotonicTicks() - started;
 
     lowest = std::min(lowest, (elapsed > kSleep) ? (elapsed - kSleep) : 0);

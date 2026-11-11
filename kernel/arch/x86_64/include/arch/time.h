@@ -18,18 +18,11 @@ namespace desktop::kernel {
 extern std::atomic<uint64_t> RealtimeClockOffset;
 extern uint64_t TscCyclesInOneMicrosecond;
 
-// The earliest time this processor's comparator must fire, or kNoDeadline. What the idle loop
-// measures a coming idle period against.
-uint64_t nextLocalDeadline();
-
 // Makes the monotonic clock read `microseconds` now and advance from there. Waking from suspend
 // restarts the timestamp counter, and the clock carries on from the reading taken before it
 // stopped, so time asleep is not counted and no timer fires early for it. Only called while every
 // other processor is stopped.
 void resumeMonotonicClock(uint64_t microseconds);
-
-// Programs this processor's comparator again for its deadlines, after waking from suspend reset it.
-void rearmLocalTimer();
 
 // Writes this processor's chosen performance state to the hardware again, after waking from suspend
 // returned it to firmware's choice. Nothing on a processor without states.

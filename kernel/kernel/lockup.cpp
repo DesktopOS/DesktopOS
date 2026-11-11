@@ -52,8 +52,9 @@ constexpr unsigned kStaleWatches = 2;
 // was, and a panic's report stays on the screen for a while before the reset.
 //
 // Never less than the longest the thread can go between pets plus the longest a soft lockup takes
-// to find, with margin: a soft lockup on the boot processor stops the machine's timer queue, and
-// with it the thread, so the last pet can come up to a watch period before the lockup began.
+// to find, with margin: a soft lockup on the processor holding the timer queue's next look stops
+// every timer, and with them the thread, so the last pet can come up to a watch period before the
+// lockup began.
 constexpr uint64_t kHardwareTimeout = 60;
 constexpr uint64_t kShortestHardwareTimeout = 45;
 static_assert(kShortestHardwareTimeout * 1'000'000 >
@@ -92,8 +93,8 @@ void unwatch(ProcessorLockup &lockup) {
 }
 
 // A check's look at the other processors: one running a thread whose last check is more than
-// kSilentLimit old has stopped taking interrupts. Its own checks do not depend on the boot
-// processor's timer queue, which a lockup there stops.
+// kSilentLimit old has stopped taking interrupts. Its own checks do not depend on the timer queue,
+// which a lockup on the processor holding its next look stops.
 void checkOthers(unsigned self, uint64_t now) {
   for (unsigned number = 0; number < NumProcessors; ++number) {
     if (number == self) {
@@ -125,7 +126,7 @@ int watchThread(void *) {
   auto timer = Timer::create();
 
   for (;;) {
-    timer->set(Timer::Type::kRelative, kWatchPeriod, kWatchPeriod + kWatchSlack);
+    timer->set(Timer::Type::kRelative, kWatchPeriod, kWatchSlack);
     timer->wait();
 
     {

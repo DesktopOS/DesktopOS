@@ -52,10 +52,12 @@ SystemCallError timerSet(TimerHandle timer, uint64_t deadline, uint64_t slack) {
     return SystemCallError::kAccessDenied;
   }
 
-  // Both are under 2^64 / 1000 microseconds, so the sum cannot wrap. Slack rounds down, so the
-  // timer is never later than it allowed; kDeadlineNever arms a timer that never fires.
+  // Slack rounds down, so the timer is never later than it allowed; kDefaultSlack is the same value
+  // in microseconds, and asks Timer::set for the calling thread's default. kDeadlineNever arms a
+  // timer that never fires.
   auto earliest = microsecondsFor(deadline);
-  target->set(Timer::Type::kAbsolute, earliest, earliest + slack / 1000);
+  target->set(Timer::Type::kAbsolute, earliest,
+              (slack == kDefaultSlack) ? kDefaultSlack : (slack / 1000));
   return SystemCallError::kSuccess;
 }
 

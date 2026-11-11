@@ -9,6 +9,7 @@
 #pragma once
 #include <arch/context.h>
 #include <atomic>
+#include <base/system/timer.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <cstddef>
@@ -91,7 +92,9 @@ bool messageInterruptTarget(uint32_t requester, unsigned line, unsigned processo
                             uint64_t &address, uint32_t &data);
 void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 uint_fast32_t processorCount();
-void sleep(uint64_t minTime, uint64_t maxTime = 0);
+// Waits `duration` microseconds, and at most `slack` more; kDefaultSlack asks for the calling
+// thread's default (defaultSlack in <kernel/timer.h>).
+void sleep(uint64_t duration, uint64_t slack = kDefaultSlack);
 void stall(uint64_t microseconds);
 
 // Processor services the portable kernel needs, implemented in kernel/arch/<arch>/. Declared here

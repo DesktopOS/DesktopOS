@@ -35,9 +35,10 @@ extern "C" int nanosleep(const struct timespec *req, struct timespec *rem) noexc
     return -EINVAL;
   }
 
-  // sleep takes microseconds.
+  // sleep takes microseconds, and is as late as the calling thread's default slack allows, which is
+  // what a program's nanosleep does too.
   uint64_t time = req->tv_sec * 1000000 + req->tv_nsec / 1000;
-  sleep(time, time);
+  sleep(time);
   return 0;
 }
 

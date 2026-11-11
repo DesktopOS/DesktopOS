@@ -53,11 +53,13 @@ Two gaps remain:
   interrupted, and whose handler for anything but deferred calls then hung,
   counts as idle, so nothing looks at it. It is noticed when another processor
   needs it, since that one then waits on it with a check running.
-- **The boot processor's timer queue.** Only the boot processor serves the
-  machine's timers, so a lockup there stops every timer, the thread's included.
-  Its own check still finds a soft lockup, and other busy processors a hard one,
-  but with every other processor idle a hard lockup there is left to the
-  hardware watchdog, whose reset the last boot's log then shows no panic for.
+- **The timer queue's next look.** One processor at a time has promised the
+  machine's timer queue its next look, and only it wakes for it
+  ([time.md](time.md#the-timer-queue)). A lockup there stops every timer, the
+  thread's included, unless another processor is awake to look. Its own check
+  still finds a soft lockup, and other busy processors a hard one, but with every
+  other processor idle a hard lockup there is left to the hardware watchdog,
+  whose reset the last boot's log then shows no panic for.
 
 ## The hardware watchdog
 
@@ -68,8 +70,8 @@ stays on the screen until then, and the kept log keeps it for the next boot.
 
 `watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
 never less than 45, longer than the thread's longest interval plus the time a
-soft lockup takes to find, so that a lockup on the boot processor, which stops
-the thread, is still reported before the reset.
+soft lockup takes to find, so that a lockup on the processor holding the timer
+queue's next look, which stops the thread, is still reported before the reset.
 
 On the PC the kernel drives it itself, rather than a driver, since it stands for
 the kernel's own ability to schedule, and a driver process could go on petting a
@@ -108,8 +110,9 @@ yet.
 `tools/run.py test x86_64 --headless --lockup soft` and `--lockup hard` hang a
 processor through `debugHang`, which exists only in test builds, at dispatch
 level or with every interrupt masked, by a deferred call queued to the
-highest-numbered processor that is neither the caller's nor the boot
-processor's. The first boot must panic, then QEMU must report its watchdog
+highest-numbered processor other than the caller's. Before it hangs, that
+processor hands any promise of the timer queue's next look to the caller's, so
+the run tests the checks rather than the gap above. The first boot must panic, then QEMU must report its watchdog
 resetting the machine, with `watchdog=45`; a reset before the panic fails the
 run. The harness then boots again in the same machine with the suite's
 `previous log` test, which requires the lockup's panic in what the first boot

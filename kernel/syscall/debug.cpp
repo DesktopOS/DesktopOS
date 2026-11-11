@@ -144,8 +144,18 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
 }
 #ifdef DBG
 namespace {
+// The processor that called debugHang, which takes over this one's part in the timer queue.
+std::atomic_uint HangCaller;
+
 // Run on the processor debugHang chose, at dispatch level, where a deferred call runs.
+//
+// Leaves the timer queue first. Whichever processor last looked at it promises the next look, and
+// a hung one would keep that promise from every other: the watchdog thread's timer would never
+// fire, and a hard lockup with every other processor idle would go unreported. That is a gap the
+// watchdog has for any processor that hangs on its own (kernel/watchdog.md); the test is of the
+// checks, not of it.
 [[noreturn]] void hang(Irql level) {
+  leaveTimerQueue(HangCaller.load());
   reportPrintf("Processor %u is hanging at protection level %llu, as a test asked.",
                currentPcb()->number, static_cast<unsigned long long>(level));
   InterruptProtection::raise(level);
@@ -176,20 +186,24 @@ SystemCallError debugHang(desktop::Hang kind) {
     return SystemCallError::kInvalid;
   }
 
-  // The highest-numbered processor that is neither the caller's nor the boot processor, whose
-  // lockup stops the machine's timer queue and so the watchdog thread with it; see
-  // kernel/watchdog.md. The caller's own only on a machine with one processor. Raising the level
-  // rather than clearing the interrupt flag is the same to the watchdogs on both architectures: at
-  // the highest level no interrupt is taken but an NMI.
-  auto self = currentPcb()->number;
+  // The highest-numbered processor that is not the caller's; the caller's own only on a machine
+  // with one processor. Raising the level rather than clearing the interrupt flag is the same to
+  // the watchdogs on both architectures: at the highest level no interrupt is taken but an NMI.
+  unsigned self;
+  {
+    InterruptProtection::Region region(Irql::kDispatch);
+    self = currentPcb()->number;
+  }
+
   auto target = self;
-  for (auto number = NumProcessors; number-- > 1;) {
+  for (auto number = NumProcessors; number-- > 0;) {
     if (number != self) {
       target = static_cast<unsigned>(number);
       break;
     }
   }
 
+  HangCaller.store(self);
   hanging->queue(static_cast<int>(target));
   return SystemCallError::kSuccess;
 #else

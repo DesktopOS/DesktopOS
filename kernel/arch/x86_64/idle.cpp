@@ -180,6 +180,9 @@ void idleForever() {
   alignas(64) volatile uint8_t monitored[64] = {};
 
   for (;;) {
+    // With interrupts enabled, since a timer that has come due is expired here.
+    timerQueueIdle();
+
     asm volatile("cli" ::: "memory");
     auto &pcb = *currentPcb();
 

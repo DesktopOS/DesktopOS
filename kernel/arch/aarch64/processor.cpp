@@ -61,6 +61,8 @@ void completeWrites() { asm volatile("dsb sy" ::: "memory"); }
 
 void idleForever() {
   for (;;) {
+    timerQueueIdle();
+
     currentPcb()->idleStateEntries[0].fetch_add(1, std::memory_order_relaxed);
     asm volatile("msr daifclr, #2\n"
                  "wfi");
@@ -339,8 +341,9 @@ ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr),
       dpcLock("processor dpc queue", Irql::kHigh), ipiContext(nullptr), ipiFunction(nullptr),
       ipiOutstandingProcessors(0), ipiRequesters(0), pageDirectory(0), previousThread(nullptr),
-      quantumStart(0), schedulerDeadline(kNoDeadline), sliceExpiredDpc(sliceExpired),
-      idleMicroseconds(0), idleStates{}, idleStateCount(0), shortIdleHistory(0), idleStateEntries{},
+      quantumStart(0), schedulerDeadline(kNoDeadline), timerQueueDue(kNoDeadline),
+      timerQueueDpc(processTimers), sliceExpiredDpc(sliceExpired), idleMicroseconds(0),
+      idleStates{}, idleStateCount(0), shortIdleHistory(0), idleStateEntries{},
       idleStateMicroseconds{}, ipiCalls(0), runningProcessId(desktop::kIdleProcessor),
       pageMagazineCount(0), tss(nullptr), ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr),
       userStack(nullptr), number(number), apicId(0) {}

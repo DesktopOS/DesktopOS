@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/timer.h>
 #include <boost/intrusive/set.hpp>
 #include <cstdint>
 #include <desktop/types.h>
@@ -38,13 +39,14 @@ public:
 
   ObjectType type() const override { return ObjectType::kTimer; }
 
-  // Arms the timer, replacing any previous setting. It may fire any time between the two
-  // expirations, which lets several timers expire in one interrupt; a max of zero means exactly at
-  // the minimum.
+  // Arms the timer, replacing any previous setting. It fires once `expiration` has passed, and at
+  // most `slack` microseconds after, which lets several timers expire in one interrupt. Zero asks
+  // for none; kDefaultSlack, or leaving it out, asks for the calling thread's default
+  // (defaultSlack).
   //
   // Leaves the timer unsignalled, so a binding or wait made before this hears about this expiry,
   // not the previous one.
-  void set(Type type, uint64_t minExpiration, uint64_t maxExpiration = 0);
+  void set(Type type, uint64_t expiration, uint64_t slack = kDefaultSlack);
 
   // Disarms the timer and returns whether it was armed. Does not unsignal: a timer that fired has
   // fired, and a caller wanting it unsignalled sets it again.
@@ -101,9 +103,28 @@ typedef boost::intrusive::multiset<Timer, boost::intrusive::base_hook<TimerMinHo
                                    boost::intrusive::compare<CompareTimersMin>>
     MinTimerQueue;
 
-// Pending timers, ordered by each end of their expiry window. Declared here rather than in
-// kernel/timer.cpp because the architecture's timer interrupt decides when to process them.
-extern MaxTimerQueue TimerQueueMax;
-extern MinTimerQueue TimerQueueMin;
-extern Spinlock TimerQueueLock;
+// How late a timer the calling thread arms for `interval` microseconds from now may fire when it
+// names no slack: a share of the interval, capped, both set by the thread's latency class and
+// level. See kernel/time.md#slack.
+uint64_t defaultSlack(uint64_t interval);
+
+// A look at the timer queue: expires every timer whose window has opened and makes sure some
+// processor will look again by the time the rest must fire. Each processor's timerQueueDpc.
+void processTimers(void *context);
+
+// The timer queue's part of the timer interrupt, on whichever processor took it, at timer level:
+// queues this processor's look at the queue if it promised one by now, or if a timer has come due
+// while it was awake anyway. See kernel/time.md#the-timer-queue.
+void timerQueueInterrupt(uint64_t now);
+
+// The timer queue's part of a processor going idle, called by the idle loop before it chooses how
+// to wait: expires whatever has come due, since this processor is awake now, and withdraws a
+// promise to look at the queue that nothing in it needs any more.
+void timerQueueIdle();
+
+#ifdef DBG
+// Gives up this processor's promise to look at the timer queue and has processor `to` look
+// instead, for debugHang, which stops this processor from taking interrupts. Test builds only.
+void leaveTimerQueue(unsigned to);
+#endif
 } // namespace desktop::kernel

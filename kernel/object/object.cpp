@@ -396,7 +396,8 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 
   // If a non-infinite, non-zero timeout is specified and no signalled object has been found, arm
   // the thread's timer, registering for it first. The order is important to ensure that the wait
-  // will be satisfied even if the timer expires immediately.
+  // will be satisfied even if the timer expires immediately. A wait names no slack, so it takes the
+  // thread's default: every deadline a program waits for comes through here.
   if ((timeout > 0) && (thread->state_ != Thread::State::kWaitAborted)) {
     auto timer = thread->timer_;
 

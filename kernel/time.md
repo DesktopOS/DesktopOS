@@ -41,3 +41,93 @@ tries again if it was odd or changed.
 back, that a 20 ms sleep the kernel times takes at least 20 ms on it, and that the
 real-time clock stays the same distance ahead. It logs what a read costs: 15 ns on
 2026-11-10, aarch64 under Hypervisor.framework on an Apple M4 Mac mini.
+
+# Timers
+
+A [`Timer`](include/kernel/timer.h) is a waitable object signalled once its
+deadline passes. Every wait with a deadline uses its thread's own timer, so sleeps,
+futex deadlines and the deadlines of `portWait` and `channelCall` all go through one,
+as does `timerSet` from user space
+([base/system/timer.h](../common-include/base/system/timer.h)). The code is
+[kernel/timer.cpp](kernel/timer.cpp).
+
+A timer has a window rather than an instant: it fires once its deadline has passed
+and no later than the deadline plus its slack. The window is what lets one
+interrupt expire several timers. A timer is never answered early; it is late by up
+to its slack, plus the microsecond the clock counts in, plus however long the
+woken thread waits for a processor.
+
+## Slack
+
+A caller names a slack, or leaves it to the default: `kDefaultSlack` in
+`timerSet`, `TimerRef::set` without one, and every wait's deadline, which has
+nowhere to name one. Zero asks for none. The default, `defaultSlack`, is a share of
+the time until the deadline, capped, by the arming thread's tier:
+
+| Tier | Threads | Share | At most |
+|---|---|---:|---:|
+| Interactive | the interactive latency class, or a level above normal | 1/64 | 50 µs |
+| Normal | the rest | 1/8 | 1 ms |
+| Background | the background latency class, or a level below normal | 1/4 | 100 ms |
+
+A thread that is both interactive and background by these tests is interactive. So
+the Compositor, Audio and the input drivers, which run above normal
+([scheduling.md](scheduling.md#who-runs-above-normal)), and the window threads that
+draw, which ask for the interactive class, wake almost exactly when they asked,
+while a program started with `nice` may wake a quarter of its wait late, up to a
+tenth of a second. The tier is read when the timer is armed, and the kernel's own
+threads take it the same way.
+
+The shares and caps are chosen rather than measured.
+
+## The timer queue
+
+Armed timers wait in one queue for the machine, ordered by both ends of their
+windows. Every processor serves it, and none is special.
+
+A processor's comparator can only be armed by that processor
+([scheduling.md](scheduling.md#timers-and-preemption)), so serving the queue is a
+matter of promises. `ProcessorControlBlock::timerQueueDue` is when a processor has
+promised to look at the queue, and its comparator is armed for the earlier of that
+and its scheduler deadline. The queue is covered while some processor has promised
+to look by the time its earliest timer must fire, which is the end of that timer's
+window:
+
+- **Arming** a timer runs on a processor that is awake. If no processor will look
+  by the end of the new timer's window, this one promises to and arms its own
+  comparator, so no other processor is interrupted.
+- **A look** expires every timer whose window has opened, then covers the rest:
+  the processor withdraws its own promise if nothing queued still needs it, and
+  promises the earliest end of a window if no other processor has.
+- **The timer interrupt** of a processor whose promise has come due queues its look
+  as a deferred call. Any processor's timer interrupt queues one too when a timer's
+  window opened while it was awake anyway.
+- **The idle loop**, before each wait, expires anything whose window has opened,
+  since the processor is awake, and withdraws a promise nothing queued still needs,
+  as when the timeout it was made for was cancelled because the wait it bounded
+  ended first. Otherwise the processor would wake for nothing.
+
+A thread woken by a processor that is idle runs there, rather than on another idle
+processor that would have to be woken ([`Thread::schedule`](process/thread.cpp)).
+That is the common case for a timer: the processor that expires it was asleep a
+moment ago and is the one awake now.
+
+A promise can only be withdrawn by the processor that made it. One made for a timer
+that another processor then expired early, or that a thread on another processor
+cancelled, still wakes its processor once, and that look covers whatever is left.
+A processor that stops taking interrupts while it holds the earliest promise stops
+every timer unless another processor is awake to look; see
+[watchdog.md](watchdog.md#processors-that-stop-scheduling).
+
+### Measured
+
+On 2026-11-11, a production aarch64 build under HVF on the Apple M4 Mac mini, four
+processors, booted with `tools/drive.py start aarch64 --size 1280x800 --fresh`,
+and left on the desktop with a Terminal waiting in `sleep 120` between two
+readings of `sysctl cpu`: the processors woke about 16 times a second between
+them, from their idle threads' `state0.entries`, two runs. Nearly all of those
+wakes were timers. Temporary counters in [timer.cpp](kernel/timer.cpp) over a
+minute of the same desktop found about 10 looks a second expiring about 14 timers,
+and 4 looks in the minute that expired nothing, so promises left behind by
+cancelled or early-expired timers cost little; what remains is the timers
+programs arm.

@@ -25004,6 +25004,52 @@ static int useTimers() {
                            static_cast<long long>(kShortDeadline), static_cast<long long>(elapsed));
   }
 
+  // The default slack, which every wait's deadline also takes, lets the timer fire late by a share
+  // of the wait set by this thread's latency class and level, but never early. As above, only the
+  // early side is checked, and a fresh timer is bound.
+  constexpr int64_t kDefaultDeadline = 20000;
+  desktop::TimerHandle defaultTimer;
+  if (auto made = desktop::base::timerCreate(&defaultTimer);
+      made != desktop::SystemCallError::kSuccess) {
+    debugf("Creating a timer for the default slack failed with %ld.\n", static_cast<long>(made));
+    return 1;
+  }
+
+  error = desktop::base::objectWaitAsync(defaultTimer, port, 0x79, desktop::kSignalReady,
+                                         desktop::kWaitOnce);
+  clock_gettime(CLOCK_MONOTONIC, &before);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::timerSet(defaultTimer,
+                                    desktop::base::systemDeadline(desktop::base::deadlineAfter(
+                                        std::chrono::microseconds(kDefaultDeadline))),
+                                    desktop::kDefaultSlack);
+  }
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("Arming a timer with the default slack failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  took = waitOne(port, fired, -1);
+  clock_gettime(CLOCK_MONOTONIC, &after);
+  elapsed =
+      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
+
+  if ((took != desktop::SystemCallError::kSuccess) || (fired.key != 0x79) ||
+      (elapsed < (kDefaultDeadline - kRounding))) {
+    desktop::base::logError(
+        "A %lld microsecond deadline with the default slack reported %ld key %llu after %lld "
+        "microsecond(s).",
+        static_cast<long long>(kDefaultDeadline), static_cast<long>(took),
+        static_cast<unsigned long long>(fired.key), static_cast<long long>(elapsed));
+    ++failures;
+  } else {
+    desktop::base::logInfo(
+        "A %lld microsecond deadline with the default slack was met in %lld microsecond(s).",
+        static_cast<long long>(kDefaultDeadline), static_cast<long long>(elapsed));
+  }
+
+  (void)desktop::base::handleClose(defaultTimer);
+
   debugf("Closing them: %ld, %ld, %ld.\n", static_cast<long>(desktop::base::handleClose(timer)),
          static_cast<long>(desktop::base::handleClose(shortTimer)),
          static_cast<long>(desktop::base::handleClose(port)));

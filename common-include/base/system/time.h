@@ -29,8 +29,10 @@ enum class Clock : uint32_t {
 // Every call that waits takes a deadline: a reading of the monotonic clock, in nanoseconds, after
 // which it stops waiting and returns kTimedOut. A deadline that has already passed, zero included,
 // asks for an answer without waiting, and that answer is kTimedOut too when there is nothing to
-// take. A deadline is never answered early; the kernel's timers count microseconds, so one may be
-// answered up to a microsecond late, as well as however long the waiter then takes to run.
+// take. A deadline is never answered early. It may be answered late by the calling thread's default
+// slack (kDefaultSlack in timer.h), which is near zero for an interactive thread and larger for a
+// background one, and by up to a microsecond, which is what the kernel's timers count in, as well
+// as however long the waiter then takes to run.
 //
 // Absolute rather than a timeout so a caller waiting in a loop, as for a spurious wakeup or a
 // packet it did not want, waits again with the same value rather than working out what remains.

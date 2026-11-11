@@ -24,66 +24,12 @@
 
 namespace desktop::kernel {
 
-static std::atomic<uint64_t> NextDueTime(-1);
 std::atomic<uint64_t> RealtimeClockOffset;
-// Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
-MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
-MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock TimerQueueLock("timer queue", Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
 
-void processTimers(void *context) {
-  assert(currentPcb()->number == 0);
-
-  auto now = getMonotonicTicks();
-
-  auto previous = TimerQueueLock.acquire();
-  while (!TimerQueueMin.empty()) {
-    auto *timer = &*TimerQueueMin.begin();
-
-    // Stop once the earliest minimum expiration is in the future, and request a deadline at the
-    // earliest maximum instead.
-    //
-    // The expiration is read before releasing the lock, and the lock is released before requesting
-    // the timer: requestTimer queues a DPC, which is more than a queue lock held at timer level
-    // should cover.
-    if (timer->getMinExpiration() > now) {
-      auto expiration = TimerQueueMax.begin()->getMaxExpiration();
-      TimerQueueLock.release(previous);
-      requestTimer(expiration);
-      return;
-    }
-
-    auto generation = timer->takeExpired();
-    TimerQueueLock.release(previous);
-
-    // Signal the timer, thereby awakening all waiters, unless it was set again or cancelled since.
-    timer->expire(generation);
-
-    // Release the reference taken when the timer was added to the queue.
-    timer->close();
-
-    previous = TimerQueueLock.acquire();
-  }
-  TimerQueueLock.release(previous);
-}
-
-// The earliest time this processor must be interrupted: its own scheduling deadline, plus the
-// machine's timer queue on the boot processor. processTimers services one global queue on one
-// processor, so other processors do not arm for it.
-uint64_t nextLocalDeadline() {
-  auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
-
-  if (currentPcb()->number == 0) {
-    deadline = std::min(deadline, NextDueTime.load());
-  }
-
-  return deadline;
-}
-
-// Programs this processor's comparator for localDeadline(), or stops it if there is nothing to wait
-// for. An initial count of zero stops the timer rather than firing it, so "nothing pending" must be
-// handled explicitly.
+// Programs this processor's comparator for nextLocalDeadline(), or stops it if there is nothing to
+// wait for. An initial count of zero stops the timer rather than firing it, so "nothing pending"
+// must be handled explicitly.
 //
 // The caller is already at timer level. Everything that arms the timer reads the deadlines it arms
 // from, and the handler doing so mid-way would arm for a deadline about to be overwritten.
@@ -102,16 +48,6 @@ static void armLocalTimerAtTimerLevel() {
   // A deadline in the past asks for the soonest possible interrupt, not none.
   setApicTimer((deadline < now) ? 0 : (deadline - now));
 }
-
-static void setTimer(void *context) {
-  assert(currentPcb()->number == 0);
-
-  InterruptProtection::Region protection(Irql::kTimer);
-  armLocalTimerAtTimerLevel();
-}
-
-static Dpc ProcessTimersDpc(processTimers);
-static Dpc SetTimerDpc(setTimer);
 
 // Added to the counter's reading so the clock carries on from where it stopped across a suspend,
 // whose wake restarts the counter. Only changed while every other processor is stopped; see
@@ -149,27 +85,6 @@ void clockFigures(ClockPage &into) {
   into.realtimeOffset = RealtimeClockOffset.load(std::memory_order_relaxed);
 }
 
-void requestTimer(uint64_t microseconds) {
-  for (;;) {
-    auto current = NextDueTime.load();
-
-    // If the timer is already set to fire before the desired time, there is no action needed.
-    if (current <= microseconds) {
-      return;
-    }
-
-    // Attempt to update the next due time.
-    if (!NextDueTime.compare_exchange_weak(current, microseconds)) {
-      _mm_pause();
-      continue;
-    }
-
-    // Queue the DPC on the BSP, which services the queue.
-    SetTimerDpc.queue(0);
-    return;
-  }
-}
-
 void requestPreemption(uint64_t microseconds) {
   // At timer level throughout, so the handler cannot run between lowering the deadline and arming
   // for it and leave the timer armed for the replaced deadline. Or above it, for a caller arming
@@ -197,16 +112,6 @@ void withdrawPreemption(uint64_t microseconds) {
   }
 }
 
-void sleep(uint64_t minTime, uint64_t maxTime) {
-  auto timer = currentThread()->timer_;
-  timer->set(Timer::Type::kRelative, minTime, maxTime);
-  timer->wait();
-
-  // The wait can end without the timer firing, since a thread asked to terminate is removed from
-  // it. Left armed, it would interfere with the thread's next wait.
-  timer->cancel();
-}
-
 void stall(uint64_t microseconds) {
   auto start = getMonotonicTicks();
   while ((getMonotonicTicks() - start) < microseconds) {
@@ -214,9 +119,8 @@ void stall(uint64_t microseconds) {
   }
 }
 
-// Each processor arms its own comparator, so this arrives on the processor that asked. Only the
-// boot processor services the machine's timer queue; the others only have their scheduling
-// deadline.
+// Each processor arms its own comparator, so this arrives on the processor that asked: for its
+// scheduling deadline, or for its promise to look at the machine's timer queue.
 void timerHandler(TrapFrame *frame) {
   auto now = getMonotonicTicks();
 
@@ -241,15 +145,10 @@ void timerHandler(TrapFrame *frame) {
     deadline.store(governor);
   }
 
-  if (currentPcb()->number == 0) {
-    // Likewise for the timer queue: if expired, the DPC below takes it over; if not, this was an
-    // early wake and arming requests the remainder.
-    if (NextDueTime <= now) {
-      NextDueTime = -1;
-    }
-
-    ProcessTimersDpc.queue();
-  }
+  // Likewise for the timer queue: a promise that has come due is taken over by the look this
+  // queues, and one still in the future means the comparator fired early and arming requests the
+  // remainder.
+  timerQueueInterrupt(now);
 
   armLocalTimerAtTimerLevel();
 

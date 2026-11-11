@@ -295,17 +295,18 @@ Both architectures arm their timers in microseconds:
 millisecond, and aarch64 [scales to counter ticks](arch/aarch64/time.cpp). The
 scheduler has no periodic tick; each timer is one-shot.
 
-Two deadlines are kept apart:
+Two deadlines are kept apart, both per processor:
 
 | | Owner | Armed by |
 |---|---|---|
-| `requestTimer` | the machine's timer queue (`NextDueTime`) | processor 0, through a DPC |
+| `ProcessorControlBlock::timerQueueDue` | this processor's promise to look at the machine's timer queue ([time.md](time.md#the-timer-queue)) | the processor making the promise, directly |
 | `requestPreemption` | this processor's next scheduling decision (`ProcessorControlBlock::schedulerDeadline`) | the calling processor, directly |
 
-A processor's comparator is armed for the earlier of its own scheduler deadline and,
-on processor 0 alone, the queue's. Nothing reaches another processor's timer
-registers, which is why `schedule()` asks for its own re-examination on the processor
-it is running on rather than on the one it intends to preempt. Arming runs at timer
+A processor's comparator is armed for the earlier of the two
+(`nextLocalDeadline`). Nothing reaches another processor's timer registers, which
+is why `schedule()` asks for its own re-examination on the processor it is running
+on rather than on the one it intends to preempt, and why the timer queue is served by
+promises. Arming runs at timer
 level so the handler cannot land between lowering a deadline and arming for it, and
 `requestPreemption` only moves a deadline sooner: a later one is already covered.
 `withdrawPreemption` takes back a deadline that is still the one armed, so a processor
@@ -363,7 +364,13 @@ eightfold between runs of the same build, all of it in the interrupt term, so TC
 latency figures say little about this code.
 
 Idle exit, not scheduling, dominates: a halted processor took about a millisecond to
-come back. That is mostly QEMU's own wake path and does not predict real hardware,
+come back. A longer deadline on an idle machine comes back later still: on 2026-11-11,
+under HVF on the same Mac mini, 20 ms deadlines with no slack were answered 0-10 ms
+late, spread evenly, with the comparator's interrupt itself arriving that late. The
+same probe, a temporary loop in `useTimers` run with `--tests useTimers`, gave the
+same spread whichever processors served the timer queue, so it is the host's: QEMU
+sleeps a vCPU waiting in `WFI` until its timer is due, and the sleep evidently runs
+long. That is mostly QEMU's own wake path and does not predict real hardware,
 where a C-state exit is tens to hundreds of microseconds, but it is why
 [placement](scheduling-design.md#placement-and-power) weighs waking a sleeping
 processor.

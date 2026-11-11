@@ -34,15 +34,6 @@ namespace desktop::kernel {
 std::atomic<uint64_t> RealtimeClockOffset;
 uint64_t CounterTicksInOneMicrosecond;
 
-// The timer queue is portable except for where the deadline is programmed. The same declarations as
-// in kernel/arch/x86_64/time.cpp: kernel/kernel/timer.cpp uses the queues and lock, and the port
-// defines them.
-static std::atomic<uint64_t> NextDueTime(-1);
-// Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
-MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
-MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock TimerQueueLock("timer queue", Irql::kTimer);
-
 namespace {
 constexpr uint64_t kTimerEnable = 1 << 0;
 constexpr uint64_t kTimerMask = 1 << 1;
@@ -74,57 +65,9 @@ void setTimerTicks(uint64_t ticks) {
 }
 
 void disarmTimer() { asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask)); }
-} // namespace
 
-void processTimers(void *context) {
-  auto now = getMonotonicTicks();
-
-  auto previous = TimerQueueLock.acquire();
-  while (!TimerQueueMin.empty()) {
-    auto *timer = &*TimerQueueMin.begin();
-
-    // Stop once the earliest minimum expiration is in the future, and request a deadline at the
-    // earliest maximum instead.
-    //
-    // The expiration is read before releasing the lock, and the lock is released before requesting
-    // the timer: requestTimer queues a DPC, which is more than a queue lock held at timer level
-    // should cover.
-    if (timer->getMinExpiration() > now) {
-      auto expiration = TimerQueueMax.begin()->getMaxExpiration();
-      TimerQueueLock.release(previous);
-      requestTimer(expiration);
-      return;
-    }
-
-    auto generation = timer->takeExpired();
-    TimerQueueLock.release(previous);
-
-    // Signal the timer, thereby awakening all waiters, unless it was set again or cancelled since.
-    timer->expire(generation);
-    timer->close();
-
-    previous = TimerQueueLock.acquire();
-  }
-
-  TimerQueueLock.release(previous);
-}
-
-namespace {
-// The earliest time this processor must be interrupted: its own scheduling deadline, plus the
-// machine's timer queue on the boot processor. processTimers services one global queue on one
-// processor, so other processors do not arm for it.
-uint64_t localDeadline() {
-  auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
-
-  if (currentPcb()->number == 0) {
-    deadline = std::min(deadline, NextDueTime.load());
-  }
-
-  return deadline;
-}
-
-// Programs this processor's comparator for localDeadline(), or leaves it masked if there is nothing
-// to wait for.
+// Programs this processor's comparator for nextLocalDeadline(), or leaves it masked if there is
+// nothing to wait for.
 //
 // The caller is already at timer level. Everything that arms the timer reads the deadlines it arms
 // from, and the interrupt handler doing so mid-way would arm for a deadline about to be
@@ -132,7 +75,7 @@ uint64_t localDeadline() {
 void armLocalTimerAtTimerLevel() {
   assert(getIrql() >= Irql::kTimer);
 
-  auto deadline = localDeadline();
+  auto deadline = nextLocalDeadline();
 
   if (deadline == kNoDeadline) {
     disarmTimer();
@@ -143,17 +86,8 @@ void armLocalTimerAtTimerLevel() {
   setTimerTicks((deadline < now) ? 0 : (deadline - now) * CounterTicksInOneMicrosecond);
 }
 
-void setTimer(void *context) {
-  InterruptProtection::Region protection(Irql::kTimer);
-  armLocalTimerAtTimerLevel();
-}
-
-Dpc ProcessTimersDpc(processTimers);
-Dpc SetTimerDpc(setTimer);
-
-// Each processor arms its own comparator, so this arrives on the processor that asked. Only the
-// boot processor services the machine's timer queue; the others only have their scheduling
-// deadline.
+// Each processor arms its own comparator, so this arrives on the processor that asked: for its
+// scheduling deadline, or for its promise to look at the machine's timer queue.
 bool timerIsr(void *) {
   TimerTicks.fetch_add(1, std::memory_order_relaxed);
 
@@ -188,13 +122,10 @@ bool timerIsr(void *) {
     deadline.store(check);
   }
 
-  if (currentPcb()->number == 0) {
-    if (NextDueTime <= now) {
-      NextDueTime = -1;
-    }
-
-    ProcessTimersDpc.queue();
-  }
+  // Likewise for the timer queue: a promise that has come due is taken over by the look this
+  // queues, and one still in the future means the comparator fired early and arming requests the
+  // remainder.
+  timerQueueInterrupt(now);
 
   armLocalTimerAtTimerLevel();
 
@@ -272,24 +203,9 @@ void initializeProcessorTimer() {
 // Number of timer interrupts, so boot can verify the interrupt arrives before the scheduler exists.
 uint64_t timerTickCount() { return TimerTicks.load(std::memory_order_relaxed); }
 
-void requestTimer(uint64_t microseconds) {
-  for (;;) {
-    auto current = NextDueTime.load();
-
-    // Already due before then; nothing to change.
-    if (current <= microseconds) {
-      return;
-    }
-
-    if (!NextDueTime.compare_exchange_weak(current, microseconds)) {
-      cpuRelax();
-      continue;
-    }
-
-    // The boot processor services the queue.
-    SetTimerDpc.queue(0);
-    return;
-  }
+void rearmLocalTimer() {
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
+  armLocalTimerAtTimerLevel();
 }
 
 void requestPreemption(uint64_t microseconds) {
@@ -319,13 +235,4 @@ void withdrawPreemption(uint64_t microseconds) {
   }
 }
 
-void sleep(uint64_t minTime, uint64_t maxTime) {
-  auto timer = currentThread()->timer_;
-  timer->set(Timer::Type::kRelative, minTime, maxTime);
-  timer->wait();
-
-  // The wait can end without the timer firing, since a thread asked to terminate is removed from
-  // it. Left armed, it would interfere with the thread's next wait.
-  timer->cancel();
-}
 } // namespace desktop::kernel

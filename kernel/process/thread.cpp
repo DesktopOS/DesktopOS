@@ -181,11 +181,19 @@ void Thread::schedule() {
   // and waiting would leave a processor halted while work is queued. It also avoids interrupting a
   // busy processor while another is halted.
   //
-  // Kick one per queued thread, not just the first idle processor found.
+  // Kick one per queued thread, not just the first idle processor found. This one first when it is
+  // idle, as when a timer it expired or an interrupt it took woke the thread: it is awake already,
+  // and any other would have to be woken.
   uint_fast64_t idleProcessors = 0;
   size_t woken = 0;
+  auto self = currentPcb()->number;
+  if (isIdle(currentPcb())) {
+    idleProcessors |= uint_fast64_t{1} << self;
+    ++woken;
+  }
+
   for (uint_fast32_t i = 0; (i < processorCount()) && (woken < queued); ++i) {
-    if (isIdle(pcb(i))) {
+    if ((i != self) && isIdle(pcb(i))) {
       idleProcessors |= uint_fast64_t{1} << i;
       ++woken;
     }
