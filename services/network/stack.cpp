@@ -9,6 +9,7 @@
 #include "stack.h"
 
 #include "interface.h"
+#include "timeouts.h"
 
 #include <base/log.h>
 #include <cctype>
@@ -29,7 +30,6 @@
 #include <lwip/prot/ip6.h>
 #include <lwip/prot/nd6.h>
 #include <lwip/raw.h>
-#include <lwip/timeouts.h>
 #include <string>
 #include <unistd.h>
 
@@ -39,10 +39,6 @@ uint64_t microseconds() {
   clock_gettime(CLOCK_MONOTONIC, &now);
   return uint64_t(now.tv_sec) * 1'000'000 + uint64_t(now.tv_nsec) / 1000;
 }
-
-// The longest the timer task sleeps when lwIP reports no timeout sooner. Loopback traffic queued by
-// a timeout is delivered at the next wake, so this also bounds that.
-constexpr uint64_t kLongestSleep = 250'000;
 
 // The bytes an echo request carries after its header.
 constexpr size_t kEchoPayload = 32;
@@ -308,13 +304,13 @@ void Stack::chooseDefault() {
 
 base::Task Stack::timers() {
   for (;;) {
-    netif_poll_all();
-    sys_check_timeouts();
+    runTimeouts(base::MonotonicClock::now());
 
-    uint64_t sleep = sys_timeouts_sleeptime();
-    sleep = sleep == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? kLongestSleep
-                                                     : std::min(sleep * 1000, kLongestSleep);
-    timer_.setAfter(std::chrono::microseconds(sleep));
+    // After the timeouts, so loopback traffic one queued is delivered now rather than at the next
+    // wake, which may be a second away.
+    netif_poll_all();
+
+    timer_.set(nextTimeout(base::MonotonicClock::now()));
     (void)co_await base::Awaitable(executor_, timer_.handle());
   }
 }

@@ -96,6 +96,18 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   its port, with the default interface's first, and the service's own
   [resolver](#name-resolution) asks them in that order; lwIP's resolver is not
   built.
+- **Timers.** lwIP's timeouts are kept by the service
+  ([timeouts.cpp](network/timeouts.cpp), with `LWIP_TIMERS_CUSTOM`), so a cyclic timer
+  runs only while it has something to count down. TCP's 250 ms timer runs while there
+  are active or TIME-WAIT connections, as lwIP runs it. MLD's 100 ms timer runs while a
+  group's report is delayed, and DHCP's 500 ms timer while a request waits for its
+  answer. ARP's, neighbor discovery's and the two reassembly timers run every second,
+  together, and DHCP's coarse timer every minute. So an idle service wakes once a
+  second; lwIP's own list would wake it ten times. lwIP changes what a timer has to do
+  only when the service calls into it, after which the service pokes its timer task
+  ([stack.h](network/stack.h)), which starts and stops the cyclic timers before it
+  sleeps. It delivers loopback traffic after running the timeouts, so a timeout's
+  loopback packets do not wait for the next wake.
 - **`configuration(since)`** reports interfaces, addresses and their origin,
   routes and DNS servers, and waits for a change with the generation pattern. Each
   interface carries lwIP's index for it, from 1, kept while the interface exists. The C

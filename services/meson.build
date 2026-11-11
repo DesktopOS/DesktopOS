@@ -905,6 +905,7 @@ program_sources += {
   'Network': files(
     'network/network.cpp',
     'network/stack.cpp',
+    'network/timeouts.cpp',
     'network/interface.cpp',
     'network/resolver.cpp',
     'network/clock.cpp',

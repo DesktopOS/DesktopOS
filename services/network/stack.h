@@ -25,8 +25,8 @@ typedef struct ip_addr ip_addr_t;
 namespace desktop::network {
 
 // lwIP and what drives it. lwIP has no thread of its own and no locking: every call into it happens
-// on this executor's thread, and its timers run when `poke` or their own deadline wakes the timer
-// task.
+// on this executor's thread, and its timeouts (timeouts.h) run when `poke` or their own deadline
+// wakes the timer task.
 class Stack {
 public:
   explicit Stack(base::Executor &executor);
@@ -36,8 +36,9 @@ public:
   base::Executor &executor() { return executor_; }
 
   // Runs lwIP's timers and loopback delivery as soon as the executor next turns. Called after
-  // anything that may have queued loopback traffic or added a timeout sooner than the one the timer
-  // task is sleeping towards.
+  // anything that may have queued loopback traffic, added a timeout sooner than the one the timer
+  // task is sleeping towards, or given a stopped cyclic timer work, such as opening a connection or
+  // starting DHCP (timeouts.h). The task can sleep a second, so a missed call delays that work.
   void poke();
 
   // The configuration as Network.configuration reports it: generations start at 1 and every change
