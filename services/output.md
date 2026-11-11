@@ -160,6 +160,13 @@ at once. A driver about to do something that may stop the machine calls it first
 since a hang can lose up to a second otherwise. Power calls it before flushing
 volumes, so a shutdown's own lines up to that stage can be kept.
 
+Storing the file waits for its disk, so `logSync` must not be called while that
+disk is [suspended](power.md#suspending): a suspended disk holds requests until
+waking, and the caller would hold up the wake. Drivers bound after the disk
+suspend before it and resume after it, so their syncs are safe, and the Acpi
+service's `suspend`, which runs once every device is suspended, logs without one.
+Its lines, and any others written while the disk sleeps, are stored after waking.
+
 `tools/deploy.py log --log-path /log.txt` prints the loader's log and a kept log
 at that path within the stick's data volume;
 `tools/mkdesktopfs.py --read` extracts the file from any desktopfs image, such as

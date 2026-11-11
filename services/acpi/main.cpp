@@ -255,8 +255,10 @@ public:
   }
 
   desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    // Not followed by logSync, unlike powerOff and reset: every device is suspended by now,
+    // including the disk a kept log is on, so storing the line waits for the wake this call is
+    // what brings. It is stored after waking.
     desktop::base::logInfo("Suspending the machine.");
-    desktop::base::logSync();
 
     Suspend work;
     co_await OnAcpiThread(executor_, runSuspend, &work);

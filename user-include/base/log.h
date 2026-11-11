@@ -227,6 +227,7 @@ Export bool logEnabled(LogLevel level);
 // on a boot that keeps none (without keeplog=<path>). For a program about to do something that may
 // stop the machine, such as a driver's first command to a device, so its lines explaining what it
 // was about to do can survive. Costs a round trip to the Logger, and a flush of the log file when
-// it is kept. See services/output.md.
+// it is kept. Waits for the disk the log is kept on, so it must not be called while that disk is
+// suspended for a suspend to RAM, which would hold it until waking. See services/output.md.
 Export void logSync();
 } // namespace desktop::base
