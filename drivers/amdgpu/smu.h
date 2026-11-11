@@ -7,10 +7,12 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "carveout.h"
 #include "registers.h"
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace desktop::amdgpu {
 
@@ -39,6 +41,11 @@ public:
   // message, and wait up to 10 ms for a response. The value is the clock the SMU set.
   Answer sendDisplay(uint16_t message, uint32_t argument) const;
 
+  // Has the SMU copy one of its tables (smu10::kTable*) to `address`, in the GPU's address space,
+  // as smu10_copy_table_from_smc does: the address in two halves, then the table's number. The
+  // answer is the first that was not OK, or the last.
+  Answer copyTable(uint32_t table, uint64_t address) const;
+
   // A response code as rv_ppsmc.h names it.
   static const char *describe(uint32_t response);
 
@@ -47,5 +54,38 @@ private:
   uint32_t awaitResponse() const;
 
   const Mmio &mmio_;
+};
+
+// A clock's floor and ceiling, in MHz.
+struct ClockRange {
+  uint32_t floor = 0;
+  uint32_t ceiling = 0;
+};
+
+// The floors and ceilings amdgpu's automatic performance level gives the SMU
+// (smu10_dpm_force_dpm_level with AMD_DPM_FORCED_LEVEL_AUTO), which leave the graphics, data fabric
+// and SoC clocks free between their slowest levels and their fastest, and the video engine's
+// between amdgpu's two values for it. See Clock limits in the README.
+struct ClockLimits {
+  ClockRange graphics;
+  ClockRange fabric;
+  ClockRange soc;
+  // Whether the fabric's and SoC's ranges come from the SMU's clock table rather than amdgpu's
+  // built-in levels.
+  bool fromTable = false;
+
+  // The limits for `graphics`, GetMinGfxclkFrequency's and GetMaxGfxclkFrequency's answers, with
+  // the fabric's and SoC's ranges from the SMU's clock table, which it copies to `table`, or from
+  // amdgpu's built-in levels where it gives none. The fabric's floor is at least `fabricFloor`,
+  // what the display needs. Logs the table's levels.
+  static ClockLimits read(const Smu &smu, const CarveOutRange &table, ClockRange graphics,
+                          uint32_t fabricFloor);
+
+  // Sends them in amdgpu's order: the floors, then the ceilings. Returns how many the SMU did not
+  // answer with OK, each logged.
+  unsigned apply(const Smu &smu) const;
+
+  // "graphics 200-1200 MHz, fabric 400-1200 MHz, SoC 478-722 MHz", and where those came from.
+  std::string describe() const;
 };
 } // namespace desktop::amdgpu

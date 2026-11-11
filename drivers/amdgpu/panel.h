@@ -36,6 +36,11 @@ namespace desktop::amdgpu {
 // stand before the panel goes off and written back after. See Waking the display in the README.
 class Panel {
 public:
+  // The data fabric clock amdgpu's display core asked the SMU for as its floor for this panel on
+  // the laptop (Reference data in the README), the lowest it reported, in MHz. powerUp asks for
+  // it, and the SMU's automatic clock limits keep the fabric's floor at least this.
+  static constexpr uint32_t kMinFabricClock = 400;
+
   // What the panel needs, learned while firmware's picture is up: where the board wired it (from
   // the video BIOS), how firmware drives it (the DIG, its front end, the pixel clock), and the
   // sink's capabilities and the link firmware trained (from its DPCD over AUX). Null, with `why`

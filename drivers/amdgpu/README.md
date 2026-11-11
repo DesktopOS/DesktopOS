@@ -237,10 +237,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       SMU, the PCI Express link from the function's capability, and firmware versions from
       the files' headers. `AMDGPU_INFO_SENSOR` answers the current graphics and data fabric
       clocks (`GFX_SCLK`, `GFX_MCLK`) in MHz by asking the SMU each time, as
-      `smu10_read_sensor` does, and no other sensor. The driver sends the SMU none of the
-      clock-limit messages Linux sends, so the clocks are the SMU firmware's own choice.
-      Linux's automatic level leaves it that choice too, setting the graphics clock's
-      hard minimum to its lowest. On the laptop, presenting 60 frames a second held it at
+      `smu10_read_sensor` does, and no other sensor. The SMU chooses the clocks within the
+      limits under [Clock limits](#clock-limits), which put the graphics clock's floor at
+      its lowest. On the laptop, presenting 60 frames a second held it at
       200 MHz; only work submitted back to back raised it (see
       [the drawing library](../../library/drawing/README.md#presenting)).
       With the video engine, `HW_IP_INFO` reports its decode ring and two encode rings (VCN
@@ -350,8 +349,9 @@ at the moment it is asked, for telling what draws power while the processor's co
 graphics engine on or off with GFXOFF's state and holds and the submissions pending, the video
 engine on or off with its watcher, its starts and idle power-downs for clients, the submissions
 pending on its rings and its two power registers, the graphics and fabric clocks the SMU reports,
-how many contexts clients hold, and how many hangs the driver has recovered from, by a reset or by
-killing a context's waves. Reading it wakes neither engine.
+the [clock limits](#clock-limits) the driver gave it, how many contexts clients hold, and how many
+hangs the driver has recovered from, by a reset or by killing a context's waves. Reading it wakes
+neither engine.
 
 On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
 2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in
@@ -391,8 +391,9 @@ acknowledge and page table base.
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, the
 first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
-MQDs, the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer, and the
-video engine's memory share the 4 MB below the PSP's region with the PSP's structures. Contexts' page tables
+MQDs, the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer, the page
+the SMU copies its clock table to, and the video engine's memory share the 4 MB below the PSP's
+region with the PSP's structures. Contexts' page tables
 and frame buffer memory come from the heap.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
@@ -413,6 +414,44 @@ and the AtomBIOS interpreter) carry AMD's notice after their own header, and the
 installs those notices as `/Desktop/Licenses/amdgpu`.
 
 QEMU emulates no AMD GPU, so this driver runs only on hardware.
+
+## Clock limits
+
+The SMU picks the graphics, data fabric, SoC and video engine clocks itself. The driver gives it
+the floors and ceilings of amdgpu's automatic performance level (`smu10_dpm_force_dpm_level` with
+`AMD_DPM_FORCED_LEVEL_AUTO`), in the same order ([smu.cpp](smu.cpp)):
+
+| Message | Limit | Value |
+|---|---|---|
+| `SetHardMinGfxClk` (`0x31`) | graphics floor | `GetMinGfxclkFrequency`'s answer |
+| `SetHardMinFclkByFreq` (`0x12`) | data fabric floor | its slowest level, or the panel's floor if higher |
+| `SetHardMinSocclkByFreq` (`0x21`) | SoC floor | its slowest level |
+| `SetHardMinVcn` (`0x10`) | video engine floor | `SMU10_UMD_PSTATE_MIN_VCE` |
+| `SetSoftMaxGfxClk` (`0x30`) | graphics ceiling | `GetMaxGfxclkFrequency`'s answer |
+| `SetSoftMaxFclkByFreq` (`0x33`) | data fabric ceiling | its fastest level |
+| `SetSoftMaxSocclkByFreq` (`0x32`) | SoC ceiling | its fastest level |
+| `SetSoftMaxVcn` (`0x34`) | video engine ceiling | `SMU10_UMD_PSTATE_VCE` |
+
+The fabric's and SoC's levels come from the SMU's clock table (`TABLE_DPMCLOCKS`), which it
+copies to a page of the driver's work region on `SetDriverDramAddrHigh`, `SetDriverDramAddrLow`
+and `TransferTableSmu2Dram` (`0x1a` to `0x1c`), as `smu10_copy_table_from_smc` has it do. The
+driver logs the table's levels. If the SMU does not answer OK, or the table comes back empty, it
+uses amdgpu's built-in levels instead: fabric 400 to 1200 MHz, SoC 478 to 722 MHz. amdgpu takes
+a clock's first and last levels; the driver takes the slowest and fastest that are not empty,
+which are the same for a full table in order. The panel's fabric floor is the one
+`Panel::powerUp` asks for, as `rv1_update_clocks` does.
+
+The driver reads the table and sends the limits once bring-up's checks are done, as amdgpu's late
+init does, whether or not the engines started, and sends them again after waking and after a
+reset, as amdgpu's resume does (see [Waking the engines](#waking-the-engines)). amdgpu also sends
+them whenever the display configuration changes, which here happens only on waking. As amdgpu
+does, the driver sends none to SMU firmware whose version reads below `001e3700` (the laptop's
+reads `041e5d00`), and tells the SMU nothing when the machine moves between AC and battery:
+amdgpu's `notify_ac_dc` has no SMU 10 implementation. Stopping the video engine lowers its
+ceiling for a moment (see [The video engine](#the-video-engine)). `gpupower` reports the limits.
+
+Untested on the laptop as of 2026-11-10: whether the SMU takes these limits, and how the clocks
+it picks change with them.
 
 ## The video engine
 
@@ -485,8 +524,9 @@ are logged at debug.
 
 Stopping the engine is preceded by `SetSoftMaxVcn` (`0x34`) with amdgpu's
 `SMU10_UMD_PSTATE_MIN_VCE`, which lowers the ceiling on the engine's clocks, and followed, after
-`PowerDownVcn`, by the same message with `SMU10_UMD_PSTATE_VCE`, the value amdgpu's automatic level
-sets. amdgpu itself sends the message only when a performance level is chosen. While a client
+`PowerDownVcn`, by the same message with `SMU10_UMD_PSTATE_VCE`, the ceiling of amdgpu's automatic
+level (see [Clock limits](#clock-limits)). amdgpu sends the message only with a performance
+level's other limits, not around the engine's stop. While a client
 decodes, the SMU sometimes holds the data fabric at its fastest clock, ignoring
 `SetSoftMaxFclkByFreq` and `SetHardMinFclkByFreq`, and a stop during such a hold leaves it in
 place, with the engine off, until some later decoding ends it.
@@ -678,7 +718,8 @@ on: until it runs, the memory controller's view of the frame buffer is at its re
 (GPU address 0) and the PSP refuses its ring. Then, before the display: the PSP's ring,
 trusted region and the firmware images, as at
 bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
-PSP did, and every client's VMID on it with its own tables; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
+PSP did, and every client's VMID on it with its own tables; the SMU's
+[clock limits](#clock-limits); the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, their interrupts, and the three
 end-of-pipe fences bind checks them with; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
@@ -1096,7 +1137,8 @@ The driver answers the same except where it differs on purpose or cannot yet fin
 - Memory is reported against the client's quotas: the heaps are its limits, the usage its
   own. amdgpu reports the device's.
 - The memory clocks, VRAM type and bus width are zero. amdgpu reads them from the SMU's
-  clock table and the VBIOS, which the driver does not yet.
+  clock table and the VBIOS; the driver reads the clock table only for its
+  [clock limits](#clock-limits).
 - The PCI Express link is the function's own capability; amdgpu takes the lesser of it and
   the upstream port's.
 - Only `GB_ADDR_CONFIG` can be read through `READ_MMR_REG`, and the answer is the value

@@ -1038,18 +1038,34 @@ inline constexpr uint16_t kPowerUpSdma = 0x0e;
 // VCN's power, which smu10_powergate_vcn switches around the engine's start and stop.
 inline constexpr uint16_t kPowerDownVcn = 0x0b;
 inline constexpr uint16_t kPowerUpVcn = 0x0c;
-// The ceiling on VCN's clocks, and amdgpu's values for it (smu10_hwmgr.h): the lowest it sets
-// (SMU10_UMD_PSTATE_MIN_VCE) and the one its automatic level sets (SMU10_UMD_PSTATE_VCE).
+// The floor and ceiling on VCN's clocks, and amdgpu's values for them (smu10_hwmgr.h): the lowest
+// it sets (SMU10_UMD_PSTATE_MIN_VCE), which its automatic level makes the floor, and the ceiling
+// that level sets (SMU10_UMD_PSTATE_VCE).
+inline constexpr uint16_t kSetHardMinVcn = 0x10;
 inline constexpr uint16_t kSetSoftMaxVcn = 0x34;
 inline constexpr uint32_t kVcnClocksLowest = 0x0190012c;
 inline constexpr uint32_t kVcnClocksAutomatic = 0x03c00320;
+// The other floors and ceilings amdgpu's automatic level sets (smu10_dpm_force_dpm_level), in MHz,
+// and the oldest SMU firmware it sets them on.
+inline constexpr uint16_t kSetHardMinGfxClk = 0x31;
+inline constexpr uint16_t kSetSoftMaxGfxClk = 0x30;
+inline constexpr uint16_t kSetHardMinSocclkByFreq = 0x21;
+inline constexpr uint16_t kSetSoftMaxSocclkByFreq = 0x32;
+inline constexpr uint16_t kSetSoftMaxFclkByFreq = 0x33;
+inline constexpr uint32_t kClockLimitsVersion = 0x001e3700;
+// Copying one of the SMU's tables to memory (smu10_copy_table_from_smc): the buffer's GPU address
+// in two halves, then the table's number (smu10.h's TABLE_*).
+inline constexpr uint16_t kSetDriverDramAddrHigh = 0x1a;
+inline constexpr uint16_t kSetDriverDramAddrLow = 0x1b;
+inline constexpr uint16_t kTransferTableSmu2Dram = 0x1c;
+inline constexpr uint32_t kTableDpmClocks = 4;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 // smu10_asic_reset's message, and the mode amdgpu_dpm_mode2_reset asks for: the graphics, SDMA and
 // video engines reset, with the memory controller and the carve-out's contents kept.
 inline constexpr uint16_t kDeviceDriverReset = 0x1e;
 inline constexpr uint32_t kResetMode2 = 2;
 // What the display needs of the data fabric and the display controller's clock (rv_ppsmc.h), as
-// amdgpu's display core asks through pp_smu.
+// amdgpu's display core asks through pp_smu. The automatic level sets the fabric's floor too.
 inline constexpr uint16_t kSetHardMinFclkByFreq = 0x12;
 inline constexpr uint16_t kSetDisplayCount = 0x18;
 inline constexpr uint16_t kSetHardMinDcefclkByFreq = 0x20;

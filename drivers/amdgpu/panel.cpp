@@ -134,10 +134,9 @@ constexpr uint32_t kVideoN = 0x8000;
 constexpr uint32_t kIdleBsInterval = 0x2000;
 constexpr uint32_t kScramblerBsCount = 0x1ff;
 
-// What amdgpu's display core asked of the SMU for this panel on the laptop (Reference data in the
-// README): one display, and the lowest data fabric and display controller clocks and deep sleep
-// clock it reported, in MHz.
-constexpr uint32_t kMinFabricClock = 400;
+// What else amdgpu's display core asked of the SMU for this panel on the laptop (Reference data in
+// the README), besides one display and Panel::kMinFabricClock: the lowest display controller clock
+// and deep sleep clock it reported, in MHz.
 constexpr uint32_t kMinDcefClock = 300;
 constexpr uint32_t kMinDeepSleepDcefClock = 9;
 

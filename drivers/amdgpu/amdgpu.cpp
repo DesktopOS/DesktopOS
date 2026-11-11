@@ -125,9 +125,9 @@ constexpr size_t kProbeBytes = 64;
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
 // page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the RLC's
 // clear-state buffer and jump tables; the CP's graphics ring and writeback page; the compute
-// queue's ring, writeback page, MQD and end-of-pipe buffer; the buffer SDMA fills; the firmware
-// staging area; and, in the last megabyte, the video engine's stack, context, rings and fences and
-// what its check runs.
+// queue's ring, writeback page, MQD and end-of-pipe buffer; the page the SMU copies its clock
+// table to; the buffer SDMA fills; the firmware staging area; and, in the last megabyte, the video
+// engine's stack, context, rings and fences and what its check runs.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
 constexpr uint64_t kRingOffset = 0;
@@ -148,6 +148,7 @@ constexpr uint64_t kJumpTableOffset = 0x60000;
 constexpr uint64_t kMqdOffset = 0xa000;
 constexpr uint64_t kEopOffset = 0xb000;
 constexpr uint64_t kComputeWritebackOffset = 0xc000;
+constexpr uint64_t kSmuTableOffset = 0xd000;
 constexpr uint64_t kComputeRingOffset = 0x74000;
 constexpr size_t kComputeRingSize = 0x4000;
 
@@ -874,6 +875,7 @@ private:
     } else if (hub_ && !hub_->restoreContexts()) {
       base::logError("The MMHUB did not acknowledge the contexts' flushes %s.", after);
     }
+    applyClockLimits(after);
     if (ih_) {
       const char *reason = nullptr;
       volatile uint8_t *bars[6] = {};
@@ -1303,6 +1305,40 @@ private:
       base::logError("Not taking interrupts: %s.", reason);
       callers_.gate().open(nullptr);
     }
+    startClockLimits();
+  }
+
+  // amdgpu's automatic performance level, as its late init sets it: the SMU's clock levels read,
+  // and the floors and ceilings they give sent. Whatever the engines did, since the limits are the
+  // SMU's alone. Not on SMU firmware older than amdgpu sets them on, nor if the SMU did not answer
+  // querySmu.
+  void startClockLimits() {
+    if (!smuVersion_) {
+      return;
+    }
+    if (smuVersion_ < smu10::kClockLimitsVersion) {
+      base::logWarning("Leaving the SMU's clock limits as firmware set them: its firmware is older "
+                       "than amdgpu sets them on.");
+      return;
+    }
+
+    Smu smu(mmio_);
+    auto work = frameBuffer().size - kTmrSize - kWorkSize;
+    clockLimits_ =
+        ClockLimits::read(smu, carveOut(work + kSmuTableOffset, kPspPage),
+                          {minGraphicsClock_, maxGraphicsClock_}, Panel::kMinFabricClock);
+    applyClockLimits("at bind");
+  }
+
+  // Sends the automatic level's floors and ceilings, at bind and again after waking or a reset, as
+  // amdgpu's resume does. Nothing before startClockLimits has read them.
+  void applyClockLimits(const char *when) {
+    if (!clockLimits_) {
+      return;
+    }
+    auto refused = clockLimits_->apply(Smu(mmio_));
+    base::logInfo("Gave the SMU its automatic clock limits %s: %s%s.", when,
+                  clockLimits_->describe().c_str(), refused ? "; it did not take every one" : "");
   }
 
   // Flips the first pipe to the surface it already shows, as amdgpu does when it first programs
@@ -2549,6 +2585,8 @@ private:
     auto fabric = smu.send(smu10::kGetFclkFrequency);
     appendLine(report, "Clocks: graphics %u MHz, fabric %u MHz", clock.ok() ? clock.value : 0,
                fabric.ok() ? fabric.value : 0);
+    appendLine(report, "Clock limits: %s",
+               clockLimits_ ? clockLimits_->describe().c_str() : "as firmware set them");
     appendLine(report, "Contexts: %zu", server_ ? server_->contextCount() : size_t{0});
     appendLine(report, "Hangs: %llu reset(s), %llu ended by killing a context's waves",
                static_cast<unsigned long long>(resetCount_),
@@ -4005,6 +4043,8 @@ private:
   uint32_t smuVersion_ = 0;
   uint32_t minGraphicsClock_ = 0;
   uint32_t maxGraphicsClock_ = 0;
+  // The automatic level's floors and ceilings, from bind on; see startClockLimits.
+  std::optional<ClockLimits> clockLimits_;
   std::optional<DeviceInfo> info_;
   std::unique_ptr<Device> gpu_;
   std::unique_ptr<NativeServer> server_;
