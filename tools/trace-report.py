@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decode base64 trace records from captured console output.
-Produce ranked reports, span breakdowns, run comparisons, folded stacks, Perfetto JSON, or a traced program's decoded
-messages. Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
+Produce ranked reports, span breakdowns, run comparisons, folded stacks, Perfetto JSON, a traced program's decoded
+messages, or what woke threads. Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
 
 from __future__ import annotations
 
@@ -1241,6 +1241,90 @@ def critical_report(trace: Trace, name: str, top: int, symbols: Symbols | None =
     return out
 
 
+def wakes_report(trace: Trace, top: int, symbols: Symbols | None = None) -> str:
+    """What woke threads, from the scheduler's switch records: wakes a second by what made them, and how many of those
+    started a processor that was idle, then the threads timers woke, with how long each had slept. For finding what
+    keeps an idle machine's processors from staying idle (library/trace.md#what-wakes-an-idle-machine)."""
+    switches: dict[int, list[Record]] = defaultdict(list)
+    for record in trace.records:
+        if record.kind == KIND_SWITCH:
+            switches[record.processor].append(record)
+    if not switches:
+        return "No scheduling records: trace sched.\n"
+
+    times = [record.timestamp for records in switches.values() for record in records]
+    seconds = max((max(times) - min(times)) / 1e6, 1e-6)
+
+    names: dict[int, str] = {}
+
+    def made_by(record: Record) -> str:
+        waker, _, _ = record.values[:3]
+        if waker:
+            return "a thread"
+        source = record.values[3] if len(record.values) > 3 else 0
+        if not source:
+            return "an interrupt or deferred call"
+        if source not in names:
+            names[source] = kernel_function(symbols, source)
+        return names[source]
+
+    # Each start after a wake, in time order, with whether its processor was idle and when the thread last stopped.
+    starts: list[tuple[Record, bool]] = []
+    stopped: dict[int, int] = {}
+    slept: dict[int, int] = {}
+    for records in switches.values():
+        records.sort(key=lambda record: record.timestamp)
+        for index, record in enumerate(records):
+            if record.argument == IDLE_PROCESSOR:
+                continue
+            if len(record.values) >= 3:
+                starts.append((record, (index > 0) and (records[index - 1].argument == IDLE_PROCESSOR)))
+            if (index + 1) < len(records):
+                stopped[id(record)] = records[index + 1].timestamp
+
+    # How long each woken thread slept: from the end of its previous run to its wake.
+    last_stop: dict[int, int] = {}
+    runs = sorted(
+        (record for records in switches.values() for record in records if record.argument != IDLE_PROCESSOR),
+        key=lambda record: record.timestamp,
+    )
+    for record in runs:
+        if (len(record.values) >= 3) and (record.thread in last_stop):
+            slept[id(record)] = (record.timestamp - record.values[1]) - last_stop[record.thread]
+        if id(record) in stopped:
+            last_stop[record.thread] = stopped[id(record)]
+
+    by_maker: Counter[str] = Counter()
+    idle_by_maker: Counter[str] = Counter()
+    timer_wakes: dict[tuple[int, int], list[Record]] = defaultdict(list)
+    timer_idle: Counter[tuple[int, int]] = Counter()
+    for record, was_idle in starts:
+        maker = made_by(record)
+        by_maker[maker] += 1
+        idle_by_maker[maker] += was_idle
+        if "processTimers" in maker:
+            timer_wakes[(record.argument, record.thread)].append(record)
+            timer_idle[(record.argument, record.thread)] += was_idle
+
+    out = [f"Wakes over {seconds:.1f} s of scheduling records", f"  {'per s':>7}  {'idle':>7}  made by"]
+    for maker, count in by_maker.most_common(top):
+        out.append(f"  {count / seconds:7.2f}  {idle_by_maker[maker] / seconds:7.2f}  {maker}")
+
+    out += ["", "Threads timers woke, and how long they had slept (ms)"]
+    out.append(f"  {'per s':>7}  {'idle':>7}  {'median':>9} {'least':>9} {'most':>9}  thread")
+    ranked = sorted(timer_wakes.items(), key=lambda item: -len(item[1]))[:top]
+    for (process, thread), records in ranked:
+        lengths = sorted(slept[id(record)] / 1000 for record in records if id(record) in slept)
+        spread = (
+            f"{lengths[len(lengths) // 2]:9.1f} {lengths[0]:9.1f} {lengths[-1]:9.1f}" if lengths else f"{'?':>9} " * 3
+        )
+        out.append(
+            f"  {len(records) / seconds:7.2f}  {timer_idle[(process, thread)] / seconds:7.2f}  {spread.rstrip()}  "
+            f"{trace.process_name(process)} thread {thread}"
+        )
+    return "\n".join(out) + "\n"
+
+
 def tree_rows(trace: Trace, root: str, limit: int) -> list[tuple]:
     """Aggregates every instance of one span into a single shape.
 
@@ -1639,6 +1723,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--process", action="append", metavar="NAME", help="with --messages, only the traced programs of this name"
     )
+    parser.add_argument(
+        "--wakes",
+        action="store_true",
+        help="what woke threads, and the threads timers woke, from sched records, rather than a report",
+    )
     parser.add_argument("--output", help="write here rather than to standard output")
     arguments = parser.parse_args(argv)
 
@@ -1651,6 +1740,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if arguments.messages:
         text = messages_report(trace, schemas_location(arguments.log, arguments.schemas), arguments.process)
+    elif arguments.wakes:
+        text = wakes_report(trace, arguments.top, symbols)
     elif arguments.flame:
         text = folded(trace, symbols, trace.samples)
     elif arguments.mode == "json":

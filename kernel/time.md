@@ -122,12 +122,12 @@ every timer unless another processor is awake to look; see
 ### Measured
 
 On 2026-11-11, a production aarch64 build under HVF on the Apple M4 Mac mini, four
-processors, booted with `tools/drive.py start aarch64 --size 1280x800 --fresh`,
+processors, booted with `tools/drive.py run aarch64 --size 1280x800 --fresh`,
 and left on the desktop with a Terminal waiting in `sleep 120` between two
-readings of `sysctl cpu`: the processors woke about 16 times a second between
-them, from their idle threads' `state0.entries`, two runs. Nearly all of those
-wakes were timers. Temporary counters in [timer.cpp](kernel/timer.cpp) over a
-minute of the same desktop found about 10 looks a second expiring about 14 timers,
-and 4 looks in the minute that expired nothing, so promises left behind by
-cancelled or early-expired timers cost little; what remains is the timers
-programs arm.
+readings of `sysctl cpu`: the processors woke about 3.5 times a second between
+them, from their idle threads' `state0.entries`, two runs. Timers made about half
+of those wakes; [What wakes an idle machine](../library/trace.md#what-wakes-an-idle-machine)
+says which. Earlier the same day, temporary counters in [timer.cpp](kernel/timer.cpp)
+over a minute of a desktop whose programs then armed about 14 timers a second found
+4 looks that expired nothing, so promises left behind by cancelled or early-expired
+timers cost little.

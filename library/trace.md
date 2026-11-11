@@ -547,6 +547,33 @@ tools/trace-report.py busy.trace --symbols build/x86_64 --kernel build/x86_64/ke
 The suite's `sample` test runs it for a second while a thread spins, and checks the file
 holds at least a hundred samples.
 
+### What wakes an idle machine
+
+An idle processor waits until something wakes it: a timer, a device's interrupt, or
+another processor making a thread ready for it. Each wake costs power, so a machine
+left alone should take few. The `sched` category records each wake with what made
+it, and `--wakes` counts them:
+
+```sh
+sample -t 10 -c sched -o idle.trace      # on the machine, left alone
+tools/trace-report.py idle.trace --wakes --symbols build/aarch64 --kernel build/aarch64/kernel/production-Kernel.dbg
+```
+
+It reports wakes a second by what made them, and how many started a processor that
+was idle, then the threads timers woke, by process and thread number, with how long
+each had slept. A thread that rearms a timer each time it wakes sleeps about the
+timer's period, which usually says what armed it. Under QEMU's user network the
+guest reaches the host's loopback at 10.0.2.2, so `curl -T idle.trace` to a server
+there that accepts uploads brings the file over.
+
+On 2026-11-11, an aarch64 production build under HVF on the Apple M4 Mac mini, booted
+with `tools/drive.py run aarch64 --size 1280x800`, left on the desktop with a Terminal
+open and captured twice for ten seconds, timers woke idle processors 1.7 times a
+second: the Network service's lwIP timers once a second
+([network.md](../services/network.md#the-network-service)), and DesktopFs, the
+Compositor, the lockup watchdog, Power, the Terminal and the capture itself 0.7 times a
+second between them.
+
 ## Launch benchmark
 
 The headless test suite reports repeated launches of a trivial program, including
