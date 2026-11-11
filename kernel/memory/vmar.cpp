@@ -601,10 +601,9 @@ bool Vmar::futexKey(uintptr_t address, FutexKey &key) const {
     return false;
   }
 
+  // Whatever the mapping allows: a waiter only reads the word, and the key names what backs it,
+  // which a read-only mapping shares with a writable one of the same pageset.
   const auto &record = mapping->payload;
-  if (!writable(record.permissions)) {
-    return false;
-  }
 
   // `base` is the pageset offset corresponding to address zero, so a word's offset is its address
   // plus base.

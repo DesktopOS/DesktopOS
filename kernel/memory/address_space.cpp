@@ -554,7 +554,7 @@ AddressSpace::FutexWord::FutexWord(AddressSpace &space, void *address) : lock_(s
 
   auto page = pageAlign(address);
   auto pte = findUserPte(space.root_, page);
-  if (!pte || !pte->present() || !pte->writable()) {
+  if (!pte || !pte->present()) {
     return;
   }
 

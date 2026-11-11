@@ -30,8 +30,10 @@ SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
 
   for (unsigned attempt = 0; !queued && (attempt < kResolveAttempts); ++attempt) {
     // Outside the lock the word is read under, since producing the page takes the same lock. This
-    // also produces a page the reservation promised but had not yet provided.
-    if (!isWritable(space, address)) {
+    // also produces a page the reservation promised but had not yet provided. Only read: waiting
+    // never writes the word, and a read-only mapping of a page another process writes, such as a
+    // GPU context's progress page, is waited on as its writer's mapping is woken.
+    if (!isReadable(space, address, sizeof(int))) {
       return SystemCallError::kFault;
     }
 

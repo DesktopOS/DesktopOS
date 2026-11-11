@@ -24418,6 +24418,42 @@ static int useFutexes() {
   debugf("Parking on an unaligned word: %ld.\n",
          static_cast<long>(desktop::base::futexWait(misaligned, 0, 0)));
 
+  // A word in a read-only mapping of a pageset, woken through a writable mapping of the same page,
+  // as a GPU context's progress page is waited on: the wait parks rather than failing, and the
+  // writer's wake ends it.
+  constexpr size_t kPage = 0x1000;
+  auto shared = desktop::base::Pageset::create(kPage);
+  shared.alloc(0, kPage);
+  auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, 2 * kPage);
+  auto *writing = reinterpret_cast<std::atomic<int> *>(
+      reservation.map(shared, kPage, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+  auto *reading = reinterpret_cast<int *>(
+      reservation.map(shared, kPage, desktop::MemoryPermissions::kRead,
+                      desktop::MemoryCache::kWriteBack, 0, reservation.start() + kPage));
+  writing->store(0);
+
+  std::thread waker([writing] {
+    timespec pause = {0, 20000000};
+    nanosleep(&pause, nullptr);
+    writing->store(1);
+    desktop::base::futexWake(reinterpret_cast<int *>(writing), 1);
+  });
+
+  auto until = desktop::base::deadlineAfter(std::chrono::seconds(5));
+  auto readOnly = desktop::SystemCallError::kSuccess;
+  while ((readOnly == desktop::SystemCallError::kSuccess) &&
+         !__atomic_load_n(reading, __ATOMIC_ACQUIRE)) {
+    readOnly = desktop::base::futexWait(reading, 0, desktop::base::systemDeadline(until));
+  }
+  waker.join();
+  if ((readOnly != desktop::SystemCallError::kSuccess) &&
+      (readOnly != desktop::SystemCallError::kNotReady)) {
+    desktop::base::logError("Waiting on a word in a read-only mapping ended with %ld.",
+                            static_cast<long>(readOnly));
+    return 1;
+  }
+
   return 0;
 }
 

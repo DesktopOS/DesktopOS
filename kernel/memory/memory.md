@@ -342,7 +342,10 @@ record. Compression, reclamation and expansion move pages between frames without
 changing either key, so waiters and wakers always agree, and a reused frame cannot make
 unrelated words share a queue. No page is pinned.
 
-The word is read once, before parking, through the direct map, under
+The word only has to be readable: a wait never writes it, and a read-only mapping of a
+pageset another process writes, as a GPU context's progress page is
+([library/gpu](../../library/gpu/README.md)), has the writer's key. The word is read
+once, before parking, through the direct map, under
 `AddressSpace::regionLock_` (taken by `AddressSpace::FutexWord`). This is the same rule
 `copyIn` follows: everything that removes a page from an address space takes that lock.
 The page must already be present, since producing one takes the same lock, so
