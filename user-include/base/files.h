@@ -275,7 +275,8 @@ struct FileOperations {
   // A descriptor holding a kernel handle, which it takes whether or not this succeeds: the
   // DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read, written or
   // seeked; fstat reports an empty regular file whose inode identifies the handle, shared by its
-  // duplicates. Closing the last one closes the handle.
+  // duplicates. One holding an event end is watched on that end by poll() and epoll, as a GPU sync
+  // file is (<gpu/native.h>); any other has no readiness. Closing the last one closes the handle.
   //
   // `rights` must be those the handle has: readHandle duplicates with them and reports them.
   int (*wrapHandle)(Handle handle, HandleRights rights, int *descriptor);

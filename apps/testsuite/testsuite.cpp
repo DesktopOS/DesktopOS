@@ -26,7 +26,9 @@
 #include <base/pathwatch.h>
 #include <base/port.h>
 #include <base/publisher.h>
+#include <base/readiness.h>
 #include <base/system/device.h>
+#include <base/system/event.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/system.h>
@@ -5331,6 +5333,35 @@ static int useHandleDescriptors() {
 
   // A descriptor that holds no handle has none to give.
   failures += !files->readHandle(STDOUT_FILENO, &held, &rights);
+
+  // A channel has no readiness a descriptor can report; an event end is watched on itself, readable
+  // once its peer sets the bit, as a GPU sync file is, and hung up once its peer is gone.
+  struct pollfd channelWatch = {descriptor, POLLIN, 0};
+  failures += (poll(&channelWatch, 1, 0) != 1) || !(channelWatch.revents & POLLERR);
+  desktop::EventHandle watched;
+  desktop::EventHandle signaler;
+  int event = -1;
+  if ((desktop::base::eventCreate(&watched, &signaler) != desktop::SystemCallError::kSuccess) ||
+      files->wrapHandle(watched, desktop::HandleRights(desktop::base::kReadinessWatchRights),
+                        &event)) {
+    debugf("  wrapping an event end failed.\n");
+    ++failures;
+  } else {
+    struct pollfd eventWatch = {event, POLLIN, 0};
+    failures += (poll(&eventWatch, 1, 0) != 0);
+    failures += desktop::base::eventSignalPeer(signaler, 0, desktop::base::kReadinessReadable) !=
+                desktop::SystemCallError::kSuccess;
+    eventWatch.revents = 0;
+    failures += (poll(&eventWatch, 1, 1000) != 1) || (eventWatch.revents != POLLIN);
+    desktop::base::handleClose(signaler);
+    signaler = desktop::EventHandle();
+    eventWatch.revents = 0;
+    failures += (poll(&eventWatch, 1, 0) != 1) || !(eventWatch.revents & POLLHUP);
+    close(event);
+  }
+  if (signaler.isValid()) {
+    desktop::base::handleClose(signaler);
+  }
 
   close(descriptor);
   close(copy);

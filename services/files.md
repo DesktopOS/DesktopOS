@@ -827,6 +827,11 @@ only with its duplicates, empty unless the handle is a pageset, whose size it re
 A [local socket](local-sockets.md#what-can-be-passed) passes one as its handle, and
 `posix_spawn` gives one to a child.
 
+One holding an event end is watched on that end, so `poll` and epoll report the
+[readiness](#readiness-and-poll) bits whoever holds the other end sets on it, and its
+peer's closing as hang-up. That is what a GPU [sync file](../library/gpu/README.md#sync-files)
+is. No other object a descriptor holds has readiness, so `poll` reports `POLLERR` for it.
+
 `mmap` of a descriptor holding a pageset maps the pageset from its start, with what
 the handle allows: a `MAP_SHARED` mapping writes the pages only if the handle has
 `kWrite`, and is refused otherwise, as a read-only file's is. So shared memory travels
@@ -1056,6 +1061,9 @@ readiness.h translate the signals of all three, so `poll` and epoll treat them a
 - A socket's end is shared with the network service, and either side sets the bits
   from the state in the socket's pages, the client after clearing one it found stale;
   see [Sockets](network.md#sockets).
+- An event end a [handle descriptor](#handle-descriptors) holds is watched on itself,
+  and whoever holds its other end sets the bits, as libgpu does for a
+  [sync file](../library/gpu/README.md#sync-files).
 - `kSignalPeerClosed` on a watched end means its owner is gone, which `poll` reports
   as readable, writable and `POLLHUP`, since the read and the write both complete
   at once.

@@ -4513,6 +4513,15 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
       source = entry->counter->event();
     } else if (entry->socket) {
       source = entry->socket->data()->event();
+    } else if (entry->handle) {
+      // An event end is watched on itself, whoever sets its bits, as a sync file's is (see
+      // library/gpu/README.md#sync-files). No other object a descriptor holds has readiness.
+      ObjectInfo about{};
+      if ((base::objectInfo(entry->handle->held, &about) != SystemCallError::kSuccess) ||
+          (about.type != ObjectType::kEvent)) {
+        return ENOSYS;
+      }
+      source = base::EventRef(EventHandle(static_cast<uint64_t>(entry->handle->held)));
     } else if (!entry->file && !entry->memory && !entry->device) {
       return ENOSYS;
     }
