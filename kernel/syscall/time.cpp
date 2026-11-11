@@ -8,6 +8,7 @@
  **********************************************************/
 #include "syscall_int.h"
 
+#include <kernel/clockpage.h>
 #include <kernel/processor.h>
 #include <kernel/system.h>
 
@@ -38,6 +39,21 @@ SystemCallError clockGet(Clock clock, uint64_t *nanoseconds) {
   // 2^64 nanoseconds is over five centuries, from the epoch or from boot.
   uint64_t value = microseconds * 1000;
   space.copyIn(nanoseconds, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError clockPage(PagesetHandle *page) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, page)) {
+    return SystemCallError::kFault;
+  }
+
+  // Read-only, since every program shares the one page and only the kernel writes it.
+  constexpr auto kClockPageRights =
+      PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
+  auto value = PagesetHandle(caller.handles().add(kernel::clockPage(), kClockPageRights));
+  space.copyIn(page, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 

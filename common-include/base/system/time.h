@@ -38,13 +38,47 @@ enum class Clock : uint32_t {
 //
 // kDeadlineNever never passes: the wait lasts until it is satisfied.
 inline constexpr uint64_t kDeadlineNever = UINT64_MAX;
+
+// The counter a clock page's figures apply to, which a program reads itself.
+enum class ClockSource : uint32_t {
+  // None a program can read: clockGet traps.
+  kNone = 0,
+
+  // x86-64's time-stamp counter, rdtsc.
+  kTimeStampCounter = 1,
+
+  // aarch64's virtual counter, CNTVCT_EL0, after an isb.
+  kVirtualCounter = 2,
+};
+
+// What the clocks are made of, which the kernel keeps in one page every program may map read-only
+// (clockPage), so that reading a clock costs no system call: the monotonic clock in microseconds is
+// the counter divided by `ticksPerMicrosecond`, plus `monotonicOffset`, and the real-time clock
+// that plus `realtimeOffset`, which is what the kernel computes too. The kernel makes `sequence`
+// odd while it changes the rest, as setting the time and waking from sleep do, so a reader reads it
+// before and after and tries again if it was odd or changed. See kernel/time.md.
+struct ClockPage {
+  uint32_t sequence;
+
+  // A ClockSource, as its integer, which atomic loads and stores take.
+  uint32_t source;
+  uint64_t ticksPerMicrosecond;
+  uint64_t monotonicOffset;
+  uint64_t realtimeOffset;
+};
 } // namespace desktop
 
 namespace desktop::base {
 
 // Reads a clock, in nanoseconds: since the epoch for kRealtime, since boot for kMonotonic. The
-// clocks advance a microsecond at a time. A value that names no Clock returns kInvalid.
-SystemCall SystemCallError clockGet(Clock clock, uint64_t *nanoseconds);
+// clocks advance a microsecond at a time. A value that names no Clock returns kInvalid. Answered by
+// the base library from the clock page (clockPage) without trapping, where the machine's counter
+// can be read from a program.
+LibrarySystemCall SystemCallError clockGet(Clock clock, uint64_t *nanoseconds);
+
+// A read-only handle to the clock page (ClockPage), one page that every program shares and the
+// kernel keeps current. Needs no authority: it says only what the clocks already say.
+SystemCall SystemCallError clockPage(PagesetHandle *page);
 
 // Sets the real-time clock to `nanoseconds` since the epoch, at microsecond precision. The
 // monotonic clock and every timer are unaffected. The machine's battery-backed clock is not

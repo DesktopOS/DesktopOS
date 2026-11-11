@@ -211,6 +211,7 @@ foreach build, options : library_builds
     options['prefix'] + 'base',
     files(
       'alarm.cpp',
+      'clock.cpp',
       'faults.cpp',
       'files.cpp',
       'spawn.cpp',

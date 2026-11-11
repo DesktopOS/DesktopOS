@@ -61,6 +61,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'kernel/lockup.cpp',
   'kernel/panic.cpp',
   'kernel/random.cpp',
+  'kernel/clockpage.cpp',
   'kernel/sampling.cpp',
   'kernel/timer.cpp',
   'kernel/trace.cpp',

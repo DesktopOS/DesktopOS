@@ -11,6 +11,7 @@
 #include <arch/context.h>
 #include <arch/time.h>
 #include <cstdio>
+#include <kernel/clockpage.h>
 #include <kernel/debug.h>
 #include <kernel/energy.h>
 #include <kernel/kernel.h>
@@ -123,6 +124,7 @@ void resumeMonotonicClock(uint64_t microseconds) {
   // Unsigned arithmetic wraps, so this is also right if the counter kept running through the sleep
   // and now reads ahead of `microseconds`.
   MonotonicOffset = microseconds - (__rdtsc() / TscCyclesInOneMicrosecond);
+  clockPageChanged();
 }
 
 void rearmLocalTimer() {
@@ -136,6 +138,15 @@ uint64_t getRealtimeClock() {
 
 void setRealtimeClock(uint64_t microseconds) {
   RealtimeClockOffset.store(microseconds - getMonotonicTicks(), std::memory_order_relaxed);
+  clockPageChanged();
+}
+
+void clockFigures(ClockPage &into) {
+  // rdtsc runs in user mode, since CR4.TSD is never set.
+  into.source = static_cast<uint32_t>(ClockSource::kTimeStampCounter);
+  into.ticksPerMicrosecond = TscCyclesInOneMicrosecond;
+  into.monotonicOffset = MonotonicOffset;
+  into.realtimeOffset = RealtimeClockOffset.load(std::memory_order_relaxed);
 }
 
 void requestTimer(uint64_t microseconds) {

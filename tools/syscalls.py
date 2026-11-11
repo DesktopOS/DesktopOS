@@ -27,7 +27,7 @@ LINE_LENGTH = 120
 COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
 DIRECTIVES = re.compile(r"^[ \t]*#[^\n]*", re.MULTILINE)
 
-MARKER = re.compile(r"\bSystemCall\b")
+MARKER = re.compile(r"\b(?P<kind>SystemCall|LibrarySystemCall)\b")
 
 # What must follow the marker: a return type, a name, and a parenthesized parameter list.
 SIGNATURE = re.compile(r"\A\s*(?P<returns>[A-Za-z_]\w*)\s+(?P<name>[A-Za-z_]\w*)\s*\((?P<parameters>[^()]*)\)\s*\Z")
@@ -89,12 +89,16 @@ class Argument:
 
 
 class Call:
-    def __init__(self, name: str, arguments: list[Argument], no_return: bool, header: str):
+    def __init__(self, name: str, arguments: list[Argument], no_return: bool, header: str, library: bool = False):
         self.name = name
         self.arguments = arguments
         self.no_return = no_return
         self.header = header
         self.number = 0
+
+        # Marked LibrarySystemCall: the base library answers it itself where it can, defining the exported symbol by
+        # hand, and traps through trap_name only where it cannot.
+        self.library = library
 
     @property
     def constant(self) -> str:
@@ -123,15 +127,20 @@ class Call:
         return "__desktop_" + self.name
 
     @property
+    def trap_name(self) -> str:
+        """The stub that traps, which is the exported symbol unless the library answers the call itself."""
+        return "__desktop_trap_" + self.name if self.library else self.abi_name
+
+    @property
     def abi_returns(self) -> str:
         return "void" if self.no_return else "long"
 
-    def abi_declaration(self) -> str:
+    def abi_declaration(self, name: str | None = None) -> str:
         parameters = ", ".join(argument.abi_declaration() for argument in self.arguments)
         if not parameters:
             parameters = "void"
 
-        return f"{self.prefix}{self.abi_returns} {self.abi_name}({parameters})"
+        return f"{self.prefix}{self.abi_returns} {name or self.abi_name}({parameters})"
 
 
 def strip(text: str) -> str:
@@ -226,7 +235,13 @@ def parse(path: str) -> list[Call]:
             )
 
         calls.append(
-            Call(name, parse_parameters(path, line, signature.group("parameters")), no_return, os.path.basename(path))
+            Call(
+                name,
+                parse_parameters(path, line, signature.group("parameters")),
+                no_return,
+                os.path.basename(path),
+                marker.group("kind") == "LibrarySystemCall",
+            )
         )
 
     return calls
@@ -433,6 +448,8 @@ def generate_calls(path: str, header: str, calls: list[Call]) -> None:
 
     for entry in calls:
         body.append(f"Export {entry.abi_declaration()};\n")
+        if entry.library:
+            body.append(f"{entry.abi_declaration(entry.trap_name)};\n")
 
     body.extend(
         [
@@ -484,7 +501,7 @@ def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
             for argument in entry.arguments
         ]
 
-        body.append(f"\n{entry.abi_declaration()} {{\n")
+        body.append(f"\n{entry.abi_declaration(entry.trap_name)} {{\n")
 
         # The trap returns a register, and the cast gives it a type. Unchecked deliberately: only the kernel loads that
         # register, and user mode could do nothing about a value it did not put there.

@@ -24457,6 +24457,59 @@ static int useFutexes() {
   return 0;
 }
 
+// The clocks as a program reads them, which the base library answers from the kernel's clock page
+// rather than by trapping (kernel/time.md): the monotonic clock never goes back, a sleep the kernel
+// times takes at least as long on it, and the real-time clock stays the same distance ahead of it.
+// Logs what a read costs, which a trap would make several microseconds.
+static int useClockPage() {
+  int failures = 0;
+  auto read = [](desktop::Clock clock) {
+    uint64_t nanoseconds = 0;
+    (void)desktop::base::clockGet(clock, &nanoseconds);
+    return nanoseconds;
+  };
+
+  constexpr int kReads = 100000;
+  auto previous = read(desktop::Clock::kMonotonic);
+  auto first = previous;
+  for (int at = 0; at < kReads; ++at) {
+    auto now = read(desktop::Clock::kMonotonic);
+    if (now < previous) {
+      desktop::base::logError("The monotonic clock went from %llu to %llu ns.",
+                              static_cast<unsigned long long>(previous),
+                              static_cast<unsigned long long>(now));
+      ++failures;
+      break;
+    }
+    previous = now;
+  }
+  desktop::base::logInfo("Reading the monotonic clock took %llu ns a read.",
+                         static_cast<unsigned long long>((previous - first) / kReads));
+
+  auto before = read(desktop::Clock::kMonotonic);
+  timespec pause = {0, 20000000};
+  nanosleep(&pause, nullptr);
+  auto after = read(desktop::Clock::kMonotonic);
+  if ((after - before < 20000000) || (after - before > 2000000000)) {
+    desktop::base::logError("A 20 ms sleep took %llu ns on the monotonic clock.",
+                            static_cast<unsigned long long>(after - before));
+    ++failures;
+  }
+
+  // Each read is a microsecond at most from the next, so the difference moves by a few at most.
+  auto ahead = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
+  nanosleep(&pause, nullptr);
+  auto later = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
+  auto drift = (later > ahead) ? (later - ahead) : (ahead - later);
+  if (drift > 100000) {
+    desktop::base::logError("The real-time clock moved %llu ns against the monotonic one.",
+                            static_cast<unsigned long long>(drift));
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Races wakes against timeouts: several threads park on one word with deadlines of a few
 // microseconds while another wakes the word as fast as it can, so a waker often takes a waiter
 // whose timeout has just expired. The waker signals after releasing the queue's lock, and by then
@@ -28574,6 +28627,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useFutexes", useFutexes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClockPage", useClockPage)) {
     return result;
   }
 

@@ -43,6 +43,11 @@
 // so every type a header's calls name must be declared in it or in a header it includes.
 #define SystemCall
 
+// A system call the base library answers itself where it can, without trapping: the generated stub
+// is __desktop_trap_<name>, and the library defines the exported __desktop_<name> by hand, which
+// traps through that stub only where it must. Otherwise as SystemCall.
+#define LibrarySystemCall
+
 // In desktop rather than desktop::base, like Handle: both sides of a call use it, and the generated
 // kernel handlers in desktop::kernel::syscall would not find names in desktop::base.
 namespace desktop {

@@ -11,6 +11,7 @@
 #include <arch/gic.h>
 #include <arch/time.h>
 #include <atomic>
+#include <kernel/clockpage.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/lockup.h>
@@ -212,6 +213,15 @@ uint64_t getRealtimeClock() {
 
 void setRealtimeClock(uint64_t microseconds) {
   RealtimeClockOffset.store(microseconds - getMonotonicTicks(), std::memory_order_relaxed);
+  clockPageChanged();
+}
+
+void clockFigures(ClockPage &into) {
+  // Programs may read CNTVCT_EL0, which CNTKCTL_EL1.EL0VCTEN allows; see initializeTimer.
+  into.source = static_cast<uint32_t>(ClockSource::kVirtualCounter);
+  into.ticksPerMicrosecond = CounterTicksInOneMicrosecond;
+  into.monotonicOffset = 0;
+  into.realtimeOffset = RealtimeClockOffset.load(std::memory_order_relaxed);
 }
 
 void stall(uint64_t microseconds) {
