@@ -966,6 +966,46 @@ public:
     co_return;
   }
 
+  base::rpc::Handled walk(WalkContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+
+    // As openDirectory, a name at a time, with no channel served for those passed through.
+    std::vector<std::string> names;
+    for (auto name : context.params().getNames()) {
+      names.emplace_back(name.cStr());
+    }
+
+    Volume::State::Directory *at = &directory_;
+    uint32_t consumed = 0;
+    for (const auto &name : names) {
+      const auto *entry = findEntry(at->entries, name.c_str(), true);
+      if (!entry) {
+        break;
+      }
+
+      // Copied before the open suspends, which a change to `at` may relist meanwhile.
+      auto inode = entry->inode;
+      auto modified = entry->modified;
+      auto readOnly = entry->readOnly;
+      auto *opened = co_await volume_.openDirectory(inode, modified, readOnly, at->inode);
+      if (!opened) {
+        break;
+      }
+
+      at = opened;
+      ++consumed;
+    }
+
+    if (consumed) {
+      context.handles.directory = base::Channel(volume_.serveDirectory(*at, restricted_));
+    }
+    context.results().setConsumed(consumed);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled readLink(ReadLinkContext context) override {
     if (!available(context)) {
       co_return;

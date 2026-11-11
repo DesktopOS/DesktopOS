@@ -253,6 +253,17 @@ interface Directory {
   # volume's last commit. The files the names lead to are not written back: each is flushed
   # through itself. kNotFound from a directory nothing stores, such as the namespace's own.
   flush @15 () -> ();
+
+  # Opens `names` as directories, each in the one before, starting here, as openDirectory would one
+  # at a time, and returns the last one opened: one call and one channel for a path's directories
+  # rather than one of each per component. Stops at the first name that is not a directory this file
+  # system reaches on its own, such as one that is absent, a link, a file, or a mount point, and says
+  # how many it opened: none leaves no channel, and the caller takes that name with the calls above,
+  # which say why. Never fails for a name; kNotFound from a directory that does not walk, which the
+  # caller then walks a component at a time. `device` is as for openDirectory. See
+  # services/files.md#walking-a-path.
+  walk @16 (names :List(Text)) -> (consumed :UInt32, directory :UInt32 $Rpc.handle(channel),
+                                   device :UInt64);
 }
 
 # One change to one name in a directory, as Directory.watch reports it.

@@ -350,7 +350,7 @@ them, and the library lists it again (see [Desktopfs layout](#desktopfs-layout))
 lookup scans its cached listing. Memory still grows with every file a volume has seen.
 
 `tools/run.py test aarch64 --headless --command-line measure=manyfiles` times opening
-and closing a file, creating and removing one, and appending 100 bytes and calling
+and closing a file, and one six directories down, creating and removing one, and appending 100 bytes and calling
 `fsync`, then makes 20,000 empty files in 100 directories and times the three again,
 then appends 4 KB at a time to a file among 2,000 in one directory, logging each
 median and the processor time DesktopFs spent a round; see `measureManyFiles` in

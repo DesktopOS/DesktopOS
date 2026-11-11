@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <base/handle.h>
 #include <base/rpc/client.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -133,6 +134,48 @@ bool follow(std::vector<std::string> &names, size_t &index, const std::string &t
 }
 } // namespace
 
+// Opens names [from, to) as directories with one Directory.walk, rather than an openDirectory each,
+// when there are at least two: the number opened, with the last one's channel in `directory`. Zero
+// when it opened none, and then the caller takes the name at `from` a call at a time, which says
+// why. A directory that does not walk turns `walks` off for the rest of the walk, so it is asked
+// once. `stopped` is where the last walk stopped, which is not asked again. See
+// services/files.md#walking-a-path.
+static base::Async<size_t> walkMany(rpc::Directory::Client &at,
+                                    const std::vector<std::string> &names, size_t from, size_t to,
+                                    base::Channel &directory, uint64_t &device, bool &walks,
+                                    size_t &stopped) {
+  if (!walks || (to < from + 2) || (from == stopped)) {
+    co_return 0;
+  }
+
+  auto request = at.walkRequest();
+  auto list = request.initNames(static_cast<unsigned>(to - from));
+  for (size_t index = from; index < to; ++index) {
+    list.set(static_cast<unsigned>(index - from), names[index].c_str());
+  }
+
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    walks = false;
+    co_return 0;
+  }
+
+  auto consumed = std::min<size_t>(answer.results().getConsumed(), to - from);
+  if (!consumed || !answer.handles.directory.valid()) {
+    stopped = from;
+    co_return 0;
+  }
+
+  if (consumed < to - from) {
+    stopped = from + consumed;
+  }
+  if (auto changed = answer.results().getDevice()) {
+    device = changed;
+  }
+  directory = answer.handles.directory.take();
+  co_return consumed;
+}
+
 // A client for a directory opened on the way: on `executor`, or blocking without one.
 static std::unique_ptr<base::rpc::Client> connect(base::Executor *executor, base::Channel channel) {
   auto transport = executor ? std::make_unique<base::rpc::Client>(*executor, std::move(channel),
@@ -171,8 +214,24 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
 
   auto *at = resume ? resume->directory : &from;
   unsigned follows = 0;
+  auto walks = true;
+  size_t stopped = SIZE_MAX;
 
   for (size_t index = resume ? resume->depth : 0; index < names.size();) {
+    // The directories before the last name, in one call where the file system walks.
+    if (index + 1 < names.size()) {
+      base::Channel reached;
+      auto consumed = co_await walkMany(*at, names, index, names.size() - 1, reached, opened.device,
+                                        walks, stopped);
+      if (consumed) {
+        walked.push_back(connect(executor, std::move(reached)));
+        clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
+        at = clients.back().get();
+        index += consumed;
+        continue;
+      }
+    }
+
     std::string name = names[index];
     bool restart = false;
 
@@ -335,7 +394,29 @@ static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directo
     parent.status = SystemCallError::kSuccess;
   }
 
+  auto walks = true;
+  size_t stopped = SIZE_MAX;
   for (size_t index = 0; index < names.size();) {
+    // Every directory to the parent, in one call where the file system walks. The last is returned
+    // without a client, as below.
+    {
+      base::Channel reached;
+      auto consumed = co_await walkMany(*at, names, index, names.size(), reached, parent.device,
+                                        walks, stopped);
+      if (consumed && (index + consumed == names.size())) {
+        parent.status = SystemCallError::kSuccess;
+        parent.directory = std::move(reached);
+        break;
+      }
+      if (consumed) {
+        walked.push_back(connect(executor, std::move(reached)));
+        clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
+        at = clients.back().get();
+        index += consumed;
+        continue;
+      }
+    }
+
     std::string name = names[index];
     bool restart = false;
 

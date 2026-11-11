@@ -12777,6 +12777,20 @@ static int measureManyFiles() {
   failures += write(sync, "x", 1) != 1;
   failures += fsync(sync) != 0;
 
+  // A file as deep as a browser's cache entries are below a volume's root.
+  auto deep = root;
+  for (const char *step : {"/a", "/b", "/c", "/d", "/e", "/f"}) {
+    deep += step;
+    failures += mkdir(deep.c_str(), 0755) != 0;
+  }
+  auto deepest = deep;
+  deep += "/probe";
+  auto made = open(deep.c_str(), O_CREAT | O_WRONLY, 0644);
+  failures += made < 0;
+  if (made >= 0) {
+    close(made);
+  }
+
   auto measure = [&](const char *when) {
     struct Case {
       const char *name;
@@ -12786,6 +12800,14 @@ static int measureManyFiles() {
         {"opening and closing a file",
          [&](int) {
            auto opened = open(probe.c_str(), O_RDONLY);
+           failures += opened < 0;
+           if (opened >= 0) {
+             close(opened);
+           }
+         }},
+        {"opening and closing a file six directories down",
+         [&](int) {
+           auto opened = open(deep.c_str(), O_RDONLY);
            failures += opened < 0;
            if (opened >= 0) {
              close(opened);
@@ -12908,6 +12930,10 @@ static int measureManyFiles() {
 
   close(sync);
   failures += unlink(probe.c_str()) != 0;
+  failures += unlink(deep.c_str()) != 0;
+  for (auto at = deepest; at.size() > root.size(); at.resize(at.rfind('/'))) {
+    failures += rmdir(at.c_str()) != 0;
+  }
   failures += rmdir(root.c_str()) != 0;
   return failures;
 }

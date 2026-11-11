@@ -112,6 +112,26 @@ or `kPeerClosed`; the walk then forgets the table and starts again from the root
 it could not open as asked, since a [file view](#file-views) can be widened after a channel was
 opened under it and a read-only one kept, and starting again picks up the wider view.
 
+### Walking a path
+
+On a volume, a walk asks for the directories before a path's last name with one
+`Directory.walk` rather than an `openDirectory` each
+([vfs.cpp](../library/base-cpp/vfs.cpp)), and so does a walk to a parent. The file
+system opens them in turn and serves one channel, for the last, rather than one for
+each. It stops at the first name that is not a directory it reaches on its own, such
+as a link, a missing name or a mount point, and says how many it opened, and the walk
+goes on from there a call at a time, which reports what that name is. The namespace's
+own directories and a file system that does not walk answer `kNotFound`, and the
+walk then goes a call at a time to its end. A directory of a [file view](#file-views)
+walks as far as the view sees, passing one walk to the file system below, and stops at
+the first directory the view holds whole, which comes back as the file system's own
+channel.
+
+Measured with `measure=manyfiles` ([storage.md](storage.md#many-files)) on 2026-11-10,
+under Hypervisor.framework on an Apple M4 Mac mini: opening and closing a file six
+directories below `/Home` took a median of 74 µs and 44 µs of DesktopFs, against
+211 µs and 134 µs a directory at a time, and 69 µs for a file in `/Home` itself.
+
 A directory descriptor keeps its own channel too, and a walk relative to it starts there, so
 `fstatat(descriptor, name)` costs a lookup in that directory and reaches it however the path to
 it has changed. A path's own `..` is the exception: it is removed as text

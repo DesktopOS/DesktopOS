@@ -1457,6 +1457,7 @@ public:
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
+  base::rpc::Handled walk(WalkContext context) override;
 
   base::rpc::Handled readLink(ReadLinkContext context) override {
     std::string name = context.params().getName().cStr();
@@ -1814,6 +1815,85 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
   if (place_ != Place::kInside) {
     context.results().setDevice(device);
   }
+  context.reply();
+  co_return;
+}
+
+// openDirectory a name at a time, as one walk of the file system below: as far as the view sees,
+// and no further than the first directory it holds whole, whose channel is the file system's own.
+// The root and /Volumes hold mount points, which the caller crosses with openDirectory.
+base::rpc::Handled ViewDirectory::walk(WalkContext context) {
+  if (place_ != Place::kInside) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  std::vector<std::string> names;
+  std::vector<std::string> paths;
+  auto path = path_;
+  for (auto name : context.params().getNames()) {
+    auto child =
+        (path == "/") ? ("/" + std::string(name.cStr())) : (path + "/" + std::string(name.cStr()));
+    if (!filesystem::view::visible(*view_, child)) {
+      break;
+    }
+
+    names.emplace_back(name.cStr());
+    paths.push_back(child);
+    path = child;
+    if (filesystem::view::covered(*view_, child) && !filesystem::view::divided(*view_, child)) {
+      break;
+    }
+  }
+
+  // A file system that does not walk leaves the caller to go a name at a time, through
+  // openDirectory here.
+  uint32_t consumed = 0;
+  base::Channel opened;
+  if (!names.empty()) {
+    auto request = real_->walkRequest();
+    auto list = request.initNames(static_cast<unsigned>(names.size()));
+    for (size_t index = 0; index < names.size(); ++index) {
+      list.set(static_cast<unsigned>(index), names[index].c_str());
+    }
+
+    auto answer = co_await request.send();
+    if (answer.ok() && answer.results().getConsumed()) {
+      consumed =
+          std::min<uint32_t>(answer.results().getConsumed(), static_cast<uint32_t>(names.size()));
+      opened = answer.handles.directory.take();
+    }
+  }
+
+  if (!consumed || !opened.valid()) {
+    context.results().setConsumed(0);
+    context.reply();
+    co_return;
+  }
+
+  // What openDirectory gives for the directory reached.
+  const auto &child = paths[consumed - 1];
+  if (filesystem::view::covered(*view_, child) && !filesystem::view::divided(*view_, child)) {
+    if (!filesystem::view::writable(*view_, child)) {
+      base::rpc::Client transport(owner_.executor(), std::move(opened),
+                                  rpc::Directory::kInterfaceId);
+      rpc::Directory::Client whole(transport);
+      transport.start();
+      auto made = co_await whole.restrictRequest().send();
+      transport.stop();
+      if (!made.ok()) {
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      opened = made.handles.directory.take();
+    }
+    context.handles.directory = std::move(opened);
+  } else {
+    context.handles.directory = base::Channel(owner_.serveView(std::make_unique<ViewDirectory>(
+        owner_, view_, child, ViewDirectory::Place::kInside, std::move(opened), device_)));
+  }
+
+  context.results().setConsumed(consumed);
   context.reply();
   co_return;
 }
