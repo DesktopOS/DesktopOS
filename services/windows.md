@@ -688,10 +688,11 @@ The float button is the leftmost caption button, and a dialog has none. Each tab
 window, as Super+F does on the focused one, and it is latched while its window floats.
 
 Whichever way a person floats a window or puts one back in the tree, by Super+F, the float
-button or by dropping it, is remembered for its application: its next window opens floating, in
-the middle at half the size until its client sizes it, or tiled. This holds in every
-workspace and whether or not the application has other windows open, and overrides
-where it would otherwise go back to.
+button or by dropping it, is remembered for its application in the workspace holding the window:
+the application's next window there opens floating, in the middle at half the size until its
+client sizes it, or tiled. This holds whether or not the application has other windows open, and
+overrides where it would otherwise go back to. Another workspace keeps its own choice, or none,
+for the same application. Each workspace keeps at most 64, forgetting the oldest choice.
 
 A program can ask for a window to open floating with `Compositor.createWindow`'s
 `presentation` (`window::Presentation::kFloating` in the window library), for a window
@@ -888,7 +889,7 @@ goes back there: into that stack, which takes back its space if it had collapsed
 at that area, where the first size its client asks for with `Window.setSize` is kept for later
 rather than applied. A window of an application with one already open there joins the focused
 stack, as does any window when nothing is remembered or the stack has gone. A
-person's choice to float or tile the application's windows (see
+person's choice to float or tile the application's windows in that workspace (see
 [Floating windows](#floating-windows)) overrides both.
 
 Whether the window opens fullscreen follows the same memory, ahead of its client's
@@ -900,8 +901,8 @@ Otherwise it is fullscreen only if its client asked.
 Nothing is learned and nothing prompts: a workspace is always its current arrangement. It
 remembers at most 64 applications, forgetting the one remembered longest ago and
 the stack only it kept. Reset Arrangement in the shell's workspace menu, which is
-`Compositor.resetWorkspace`, forgets them all and the collapsed stacks with them, leaving its
-windows where they are. Collapsed stacks are not shown, so a drag cannot target one, and are
+`Compositor.resetWorkspace`, forgets them all, with the workspace's float choices and its
+collapsed stacks, leaving its windows where they are. Collapsed stacks are not shown, so a drag cannot target one, and are
 not forgotten after a time. `Workspaces::open` and `forget` decide all of this, tested on the
 build machine.
 
@@ -909,8 +910,8 @@ build machine.
 
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
 name and tree of stacks, with their dividers, where each application goes back to in it and
-whether fullscreen, which
-is shown, and the float choices in `/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
+whether fullscreen, and its float choices, with which is shown, in
+`/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
 several of one application's, the one last focused in its workspace, or else the first in

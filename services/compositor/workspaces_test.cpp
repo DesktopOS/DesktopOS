@@ -345,6 +345,24 @@ int main() {
     workspaces.forget(1);
     check("floating it overrides the stack it was in",
           workspaces.open(6, "Editor", 5, middle) == Workspaces::Opened::kFloating);
+
+    workspaces.create();
+    workspaces.show(1);
+    workspaces.open(7, "Clock", 0, middle);
+    check("a choice made in one workspace does not apply in another",
+          workspaces.open(8, "Editor", 7, middle) == Workspaces::Opened::kTiled);
+    workspaces.at(1).layout.remove(7);
+    workspaces.at(1).floating.add(7, {10, 20, 300, 200});
+    workspaces.floated(7, true);
+    workspaces.show(0);
+    check("nor does one made there apply back in the first",
+          workspaces.open(9, "Clock", 5, middle) == Workspaces::Opened::kTiled);
+    check("which keeps its own",
+          workspaces.open(10, "Editor", 5, middle) == Workspaces::Opened::kFloating);
+
+    workspaces.reset(0);
+    check("a reset forgets the workspace's float choices",
+          workspaces.all()[0].floats.empty() && workspaces.all()[1].floats.size() == 1);
   }
 
   // A window that asks to float, such as an application's settings window, floats whatever is
@@ -422,9 +440,9 @@ int main() {
     here.layout.add(7, 1);
     workspaces.floated(7, false);
     saved = workspaces.save();
+    const auto &choices = *saved.find("workspaces")->asArray()[0].find("floats");
     check("a newer choice replaces the choice made under another spelling",
-          saved.find("floats")->asObject().size() == 1 &&
-              !saved.find("floats")->asObject()[0].second.asBoolean());
+          choices.asObject().size() == 1 && !choices.asObject()[0].second.asBoolean());
     check("tiling through another spelling overrides floating",
           workspaces.open(8, name, 1, middle) == Workspaces::Opened::kTiled);
   }
@@ -446,8 +464,9 @@ int main() {
         .set("remembered",
              Value(Value::Object{{"Terminal", Value(Value::Object{{"stack", Value(left)}})},
                                  {"terminal", Value(Value::Object{{"stack", Value(right)}})}}));
-    saved.set("floats",
-              Value(Value::Object{{"Terminal", Value(true)}, {"terminal", Value(false)}}));
+    saved.find("workspaces")
+        ->asArray()[0]
+        .set("floats", Value(Value::Object{{"Terminal", Value(true)}, {"terminal", Value(false)}}));
 
     std::string text;
     desktop::settings::Diagnostic error;
@@ -470,7 +489,7 @@ int main() {
     auto merged = restored.save();
     check("the next save contains one placement and one float choice",
           merged.find("workspaces")->asArray()[0].find("remembered")->asObject().size() == 1 &&
-              merged.find("floats")->asObject().size() == 1);
+              merged.find("workspaces")->asArray()[0].find("floats")->asObject().size() == 1);
 
     Workspaces again;
     again.resize(1000, 800);

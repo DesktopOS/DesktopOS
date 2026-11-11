@@ -287,7 +287,7 @@ Workspaces::Opened Workspaces::place(uint32_t window, std::string_view applicati
   }
   applications_[window] = std::string(application);
 
-  auto choice = choiceFor(application);
+  auto choice = here.floatsFor(application);
   auto another = std::ranges::any_of(applications_, [&](const auto &entry) {
     return entry.first != window && filesystem::sameName(entry.second, application) &&
            here.holds(entry.first);
@@ -367,25 +367,18 @@ void Workspaces::release(Workspace &workspace, uint32_t stack) {
 
 void Workspaces::floated(uint32_t window, bool floats) {
   auto found = applications_.find(window);
-  if (found == applications_.end()) {
+  auto *workspace = holding(window);
+  if (found == applications_.end() || workspace == nullptr) {
     return;
   }
-  std::erase_if(choices_, [&](const auto &choice) {
+  auto &choices = workspace->floats;
+  std::erase_if(choices, [&](const auto &choice) {
     return filesystem::sameName(choice.first, found->second);
   });
-  choices_.emplace_back(found->second, floats);
-  if (choices_.size() > kMaximumChoices) {
-    choices_.erase(choices_.begin());
+  choices.emplace_back(found->second, floats);
+  if (choices.size() > kMaximumChoices) {
+    choices.erase(choices.begin());
   }
-}
-
-std::optional<bool> Workspaces::choiceFor(std::string_view application) const {
-  for (const auto &[name, floats] : choices_) {
-    if (filesystem::sameName(name, application)) {
-      return floats;
-    }
-  }
-  return std::nullopt;
 }
 
 std::string_view Workspaces::applicationOf(uint32_t window) const {
@@ -399,6 +392,7 @@ bool Workspaces::reset(size_t position) {
   }
   auto &workspace = workspaces_[position];
   workspace.remembered.clear();
+  workspace.floats.clear();
   for (auto stack : workspace.layout.stacks()) {
     workspace.layout.keep(stack, false);
   }
@@ -460,19 +454,19 @@ settings::Value Workspaces::save() const {
       saved.emplace_back("tree", shapeValue(*shape));
     }
     saved.emplace_back("remembered", Value(std::move(places)));
-    workspaces.push_back(Value(std::move(saved)));
-  }
 
-  Value::Object choices;
-  for (const auto &[application, floats] : choices_) {
-    choices.emplace_back(application, Value(floats));
+    Value::Object choices;
+    for (const auto &[application, floats] : workspace.floats) {
+      choices.emplace_back(application, Value(floats));
+    }
+    saved.emplace_back("floats", Value(std::move(choices)));
+    workspaces.push_back(Value(std::move(saved)));
   }
 
   Value::Object document;
   document.emplace_back("version", Value(kSavedVersion));
   document.emplace_back("shown", Value(static_cast<int64_t>(shown_)));
   document.emplace_back("workspaces", Value(std::move(workspaces)));
-  document.emplace_back("floats", Value(std::move(choices)));
   return Value(std::move(document));
 }
 
@@ -545,23 +539,25 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     for (auto stack : stacks) {
       release(workspace, stack);
     }
-    restored.push_back(std::move(workspace));
-  }
 
-  std::vector<std::pair<std::string, bool>> choices;
-  if (const auto *floats = saved.find("floats")) {
-    if (!floats->isObject() || floats->asObject().size() > kMaximumChoices) {
-      return refuse("the float choices are not a short object");
-    }
-    for (const auto &[application, floats] : floats->asObject()) {
-      if (!floats.isBoolean()) {
-        return refuse("a float choice is not true or false");
+    if (const auto *floats = value.find("floats")) {
+      if (!floats->isObject() || floats->asObject().size() > kMaximumChoices) {
+        return refuse("a workspace's float choices are not a short object");
       }
-      std::erase_if(choices, [&](const auto &choice) {
-        return filesystem::sameName(choice.first, application);
-      });
-      choices.emplace_back(application, floats.asBoolean());
+      for (const auto &[application, floats] : floats->asObject()) {
+        if (!floats.isBoolean()) {
+          return refuse("a float choice is not true or false");
+        }
+        if (application.empty()) {
+          return refuse("a float choice has no application");
+        }
+        std::erase_if(workspace.floats, [&](const auto &choice) {
+          return filesystem::sameName(choice.first, application);
+        });
+        workspace.floats.emplace_back(application, floats.asBoolean());
+      }
     }
+    restored.push_back(std::move(workspace));
   }
 
   // Windows already open, to be placed again: tiled ones by their applications, floating ones
@@ -587,7 +583,6 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
   }
   workspaces_ = std::move(restored);
   shown_ = *position;
-  choices_ = std::move(choices);
   ++generation_;
 
   // A window that floats by its application's choice floats in the middle, at half the size.

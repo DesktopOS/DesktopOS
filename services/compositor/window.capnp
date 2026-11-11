@@ -392,9 +392,9 @@ interface Compositor {
   # that one is shown if it was. kNotFound for an unknown workspace, and kInvalid for the only one.
   deleteWorkspace @10 (workspace :UInt32) -> ();
 
-  # Forgets where applications' windows go back to in a workspace, and its collapsed stacks. Its
-  # windows stay where they are. kNotFound for an unknown workspace. See services/windows.md,
-  # Where windows go back to.
+  # Forgets where applications' windows go back to in a workspace, whether they float there, and
+  # its collapsed stacks. Its windows stay where they are. kNotFound for an unknown workspace. See
+  # services/windows.md, Where windows go back to.
   resetWorkspace @11 (workspace :UInt32) -> ();
 
   # How long it has been since the last keyboard or pointer input, a brightness key or the machine

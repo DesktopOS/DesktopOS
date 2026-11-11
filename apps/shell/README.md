@@ -86,7 +86,7 @@ Pressing a workspace's button shows it. Pressing the shown one's opens a menu be
 Delete Workspace, which is disabled while there is only one, Reset Arrangement, a separator, and New
 Workspace. A secondary press on any workspace's button opens the same menu at the pointer, acting on
 that workspace. Delete Workspace deletes it, its windows joining the workspace before it; Reset
-Arrangement forgets where applications' windows go back to in it
+Arrangement forgets where applications' windows go back to in it, and whether they float there
 ([windows.md](../../services/windows.md#where-windows-go-back-to)); and New Workspace makes one
 with a default name and shows it. The menu below the button is an
 [anchored popup](../../services/windows.md#anchored-popups) and closes when it loses focus.
