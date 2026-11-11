@@ -389,6 +389,13 @@ struct Volume::State {
   // Rereads a directory after a change so what is served next is current.
   base::Async<bool> refresh(Directory &directory);
 
+  // After a name in a directory changed: its entries as the format lists them. `removed` is a
+  // stored spelling gone, and `added` the entry the format gave for a name it made, which replaces
+  // one spelled the same in another case. Only that entry changes where the format gives entries as
+  // it lists them (Format::entriesAsListed); otherwise the directory is listed again.
+  base::Async<bool> changeEntries(Directory &directory, const std::string *removed,
+                                  const Entry *added);
+
   // Applies what the format reported about a file after changing it to every cached copy: the file
   // and its parent directory's entry.
   //
@@ -506,7 +513,7 @@ public:
     }
     volume_.startFlushing();
 
-    auto refreshed = co_await volume_.refresh(directory_);
+    auto refreshed = co_await volume_.changeEntries(directory_, nullptr, &made);
     directory_.changes.record(name, ::ChangeKind::ADDED);
     if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
@@ -589,7 +596,7 @@ public:
     }
     volume_.startFlushing();
 
-    auto refreshed = co_await volume_.refresh(directory_);
+    auto refreshed = co_await volume_.changeEntries(directory_, nullptr, &made);
     directory_.changes.record(name, ::ChangeKind::ADDED);
     if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
@@ -759,9 +766,9 @@ public:
       volume_.forget(displaced.inode);
     }
 
-    auto refreshed = co_await volume_.refresh(directory_);
+    auto refreshed = co_await volume_.changeEntries(directory_, &from, moving ? nullptr : &renamed);
     if (moving) {
-      refreshed = co_await volume_.refresh(*into) && refreshed;
+      refreshed = co_await volume_.changeEntries(*into, nullptr, &renamed) && refreshed;
     }
     directory_.changes.record(from, ::ChangeKind::REMOVED);
     into->changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
@@ -880,7 +887,7 @@ public:
     }
     volume_.startFlushing();
 
-    auto refreshed = co_await volume_.refresh(directory_);
+    auto refreshed = co_await volume_.changeEntries(directory_, &stored, nullptr);
     directory_.changes.record(stored, ::ChangeKind::REMOVED);
     if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
@@ -1659,6 +1666,42 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
     file.modified = entry.modified;
     file.readOnly = entry.readOnly;
     file.state.publish(file.shown.of(file.size), file.modified);
+  }
+
+  co_return true;
+}
+
+base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::string *removed,
+                                               const Entry *added) {
+  if (!format->entriesAsListed()) {
+    co_return co_await refresh(directory);
+  }
+
+  auto &entries = directory.entries;
+  if (removed) {
+    std::erase_if(entries, [removed](const Entry &entry) { return entry.name == *removed; });
+  }
+
+  if (added) {
+    std::erase_if(entries, [added](const Entry &entry) {
+      return filesystem::sameName(entry.name, added->name);
+    });
+    entries.push_back(*added);
+
+    // As refresh() does for every name: an open file under this one learns its attributes.
+    for (auto index : filesIn(directory.inode)) {
+      auto &file = *files[index];
+      if (file.name != added->name) {
+        continue;
+      }
+      if (file.inode != added->inode) {
+        placeFile(index, file.parent, file.name, added->inode);
+      }
+      file.size = added->size;
+      file.modified = added->modified;
+      file.readOnly = added->readOnly;
+      file.state.publish(file.shown.of(file.size), file.modified);
+    }
   }
 
   co_return true;

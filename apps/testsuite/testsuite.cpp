@@ -12911,6 +12911,28 @@ static int measureManyFiles() {
           static_cast<unsigned long long>(spent / times.size()));
     }
 
+    // And making and removing a name there, which changes the directory.
+    times.clear();
+    spent = desktopFsMicroseconds();
+    for (int round = 0; round < kRounds; ++round) {
+      auto name = crowded + "/new-" + std::to_string(round);
+      auto began = nowMicroseconds();
+      auto made = open(name.c_str(), O_CREAT | O_WRONLY, 0644);
+      failures += made < 0;
+      if (made >= 0) {
+        close(made);
+      }
+      failures += unlink(name.c_str()) != 0;
+      times.push_back(nowMicroseconds() - began);
+    }
+    spent = desktopFsMicroseconds() - spent;
+    std::sort(times.begin(), times.end());
+    desktop::base::logInfo(
+        "Measuring many files: creating and removing a file among %d: median %llu us, DesktopFs "
+        "%llu us of processor time a round.",
+        kCrowd, static_cast<unsigned long long>(times[times.size() / 2]),
+        static_cast<unsigned long long>(spent / times.size()));
+
     for (int file = 0; file < kCrowd; ++file) {
       unlink((crowded + "/" + std::to_string(file)).c_str());
     }

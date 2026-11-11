@@ -51,9 +51,14 @@ from a zero-length extent at end of file.
 Directories contain eight-byte-aligned variable-length records that do not cross
 block boundaries. Zero record length ends a block; zero object identity marks a
 removed record. Listings skip removed records and references to absent objects.
-Mutations rewrite packed directory contents, one at a time, since each reads the
-records and writes them back. Lookup is a scan of a cached listing,
-without an on-disk name index.
+DesktopFs reads a directory's records once and keeps them, with where each is and an
+index of names with case folded (`DesktopFormat::Listing`), so a lookup does not scan
+them and a change reads nothing. A removed name's record becomes a hole and a new one
+goes after the last, in a block of its own when it does not fit, and only the blocks a
+change touches are written. Once holes are half of a directory, it is packed afresh.
+Changes to one directory are made one at a time; see `naming_`. A rename packs both
+directories afresh. There is no name index on disk: a directory is read whole the
+first time it is used.
 
 Names are UTF-8: `Directory.create` and `Directory.rename` refuse any other name with
 `kIllegalSequence` (`EILSEQ`), on every format. They are matched by Unicode simple case
@@ -344,15 +349,17 @@ the file's object number, which desktopfs finds the file by, rather than by read
 its directory (`DesktopFormat::objectOf`). The library reaps the channels it serves
 once their list has doubled since it last did, not on every open.
 
-A directory still costs in proportion to its size for a change to its names: creating,
-removing or renaming reads its records, checking each names an object, and rewrites
-them, and the library lists it again (see [Desktopfs layout](#desktopfs-layout)). A
-lookup scans its cached listing. Memory still grows with every file a volume has seen.
+After a name is made, removed or renamed, the library changes that one entry of its
+copy of the directory rather than listing it again, for a format whose `create` and
+`rename` give the entries `list` would (`Format::entriesAsListed`, which desktopfs is).
+A rename still packs its directories afresh, and the library still finds a name by
+scanning its copy. Memory still grows with every file a volume has seen.
 
 `tools/run.py test aarch64 --headless --command-line measure=manyfiles` times opening
 and closing a file, and one six directories down, creating and removing one, and appending 100 bytes and calling
 `fsync`, then makes 20,000 empty files in 100 directories and times the three again,
-then appends 4 KB at a time to a file among 2,000 in one directory, logging each
+then appends 4 KB at a time to a file among 2,000 in one directory, and creates and
+removes one there, logging each
 median and the processor time DesktopFs spent a round; see `measureManyFiles` in
 [testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-11-10,
 under Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, two runs gave:
@@ -364,7 +371,9 @@ under Hypervisor.framework on an Apple M4 Mac mini with QEMU 11.1.2, two runs ga
 | Appending and `fsync` | 0.08 ms of DesktopFs | 0.08 ms |
 
 Appending 4 KB to a file among 2,000 took a median of 37 µs and 19 µs of DesktopFs a
-write, in one run the same day.
+write, in one run the same day, and creating and removing a file among them 959 µs and
+411 µs of DesktopFs, against 3,570 µs and 1,551 µs before a directory's records were
+kept and changed in place.
 
 What grows in creating and removing is the directory that is done in, which then
 holds the 100 others.

@@ -13,6 +13,7 @@
 #include <base/trace.h>
 #include <desktop/lz4.h>
 #include <filesystem/name.h>
+#include <set>
 #include <string.h>
 #include <utility>
 
@@ -1031,41 +1032,68 @@ base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
     co_return false;
   }
 
-  std::vector<uint8_t> bytes;
-  if (!co_await readBytes(reader, *object, bytes)) {
-    co_return false;
+  // Read once and kept: every change to the directory's names comes through setRecords, which
+  // keeps it as it writes.
+  if (!object->listing) {
+    std::vector<uint8_t> bytes;
+    if (!co_await readBytes(reader, *object, bytes)) {
+      co_return false;
+    }
+
+    // The object again, since reading awaited: a removal meanwhile replaces it.
+    object = co_await objectAt(reader, directory);
+    if (!object || (object->header.type != desktopfs::kTypeDirectory)) {
+      co_return false;
+    }
+
+    auto listing = std::make_unique<Listing>();
+    for (size_t start = 0; start + desktopfs::kBlockSize <= bytes.size();
+         start += desktopfs::kBlockSize) {
+      listing->blocks.emplace_back(bytes.begin() + static_cast<long>(start),
+                                   bytes.begin() +
+                                       static_cast<long>(start + desktopfs::kBlockSize));
+      const auto *block = listing->blocks.back().data();
+      size_t offset = 0;
+      desktopfs::Record record;
+      for (auto at = offset; desktopfs::readRecord(block, offset, record); at = offset) {
+        // A removed record is a hole in the block, not its end. One naming an object the table
+        // lacks outlived its object, and is a hole too: a name that cannot be looked up must not
+        // block creating that name, and the next packing drops it.
+        if (!record.object || !co_await objectAt(reader, record.object)) {
+          if (record.object) {
+            desktop::base::logWarning(
+                "A directory names object %llu, which is not in the object table.",
+                static_cast<unsigned long long>(record.object));
+          }
+          listing->dead += record.length;
+          continue;
+        }
+
+        listing->spellings[folded(record.name)] = record.name;
+        listing->slots[record.name] = {listing->blocks.size() - 1, at, record.length};
+      }
+      listing->ends.push_back(offset);
+    }
+
+    // Kept only if nothing changed the directory while it was read.
+    if (!object->listing) {
+      object->listing = std::move(listing);
+    }
   }
 
-  for (size_t start = 0; start + desktopfs::kBlockSize <= bytes.size();
-       start += desktopfs::kBlockSize) {
-    const auto *block = bytes.data() + start;
+  // In the order the blocks hold them, which is the order they were made in.
+  const auto &listing = *object->listing;
+  for (size_t index = 0; index < listing.blocks.size(); ++index) {
+    const auto *block = listing.blocks[index].data();
     size_t offset = 0;
     desktopfs::Record record;
-
-    while (desktopfs::readRecord(block, offset, record)) {
-      // A removed record is a hole in the block, not its end. It is dropped rather than kept, since
-      // this returns the directory's contents and the packing is rebuilt from scratch on every
-      // change.
-      if (!record.object) {
-        continue;
+    for (auto at = offset; desktopfs::readRecord(block, offset, record); at = offset) {
+      // The record its name's slot names, not a hole spelled the same.
+      auto slot = listing.slots.find(record.name);
+      if (record.object && (slot != listing.slots.end()) && (slot->second.block == index) &&
+          (slot->second.offset == at)) {
+        into.push_back(std::move(record));
       }
-
-      // A record naming an object the table lacks outlived its object. Dropped for the same reason:
-      // a name that cannot be looked up must not block creating that name, and the next change to
-      // this directory packs it away. One already loaded is checked without a call, since this runs
-      // for every name on every change to the directory.
-      auto loaded = objects_.find(record.object);
-      auto present = (loaded != objects_.end())
-                         ? (loaded->second->header.type != desktopfs::kTypeNone)
-                         : (co_await objectAt(reader, record.object) != nullptr);
-      if (!present) {
-        desktop::base::logWarning(
-            "A directory names object %llu, which is not in the object table.",
-            static_cast<unsigned long long>(record.object));
-        continue;
-      }
-
-      into.push_back(record);
     }
   }
 
@@ -1084,6 +1112,58 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     co_return false;
   }
 
+  // Edited where the directory is held, as changeRecords edits it, a name at a time: what `from`
+  // lacks removed, what differs replaced, and what is new added. Packed afresh when it has no
+  // blocks yet, and when changeRecords finds holes half of it.
+  if (!object->blocks.empty()) {
+    auto *listing = co_await listingOf(reader, directory);
+    if (!listing) {
+      co_return false;
+    }
+
+    std::unordered_map<std::string_view, const desktopfs::Record *> wanted;
+    for (const auto &record : from) {
+      wanted.emplace(record.name, &record);
+    }
+
+    std::vector<std::string> gone;
+    std::vector<const desktopfs::Record *> changing;
+    for (const auto &[name, slot] : listing->slots) {
+      auto found = wanted.find(name);
+      if (found == wanted.end()) {
+        gone.push_back(name);
+        continue;
+      }
+
+      desktopfs::Record was;
+      auto offset = slot.offset;
+      (void)desktopfs::readRecord(listing->blocks[slot.block].data(), offset, was);
+      const auto &record = *found->second;
+      if ((was.object != record.object) || (was.type != record.type) ||
+          (was.flags != record.flags)) {
+        gone.push_back(name);
+        changing.push_back(&record);
+      }
+    }
+    for (const auto &record : from) {
+      if (!listing->slots.contains(record.name)) {
+        changing.push_back(&record);
+      }
+    }
+
+    for (const auto &name : gone) {
+      if (!co_await changeRecords(reader, directory, &name, nullptr, freeing)) {
+        co_return false;
+      }
+    }
+    for (const auto *record : changing) {
+      if (!co_await changeRecords(reader, directory, nullptr, record, freeing)) {
+        co_return false;
+      }
+    }
+    co_return true;
+  }
+
   std::vector<std::vector<uint8_t>> blocks;
   if (!packRecords(from, blocks)) {
     co_return false;
@@ -1093,10 +1173,188 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
                                  freeing);
 }
 
+std::string DesktopFormat::folded(std::string_view name) {
+  std::string key;
+  key.reserve(name.size());
+  for (size_t at = 0; at < name.size();) {
+    auto character = filesystem::nextFolded(name, at);
+    for (unsigned byte = 0; byte < 4; ++byte) {
+      key.push_back(static_cast<char>(character >> (8 * byte)));
+    }
+  }
+  return key;
+}
+
+base::Async<DesktopFormat::Listing *> DesktopFormat::listingOf(Reader &reader, Inode directory) {
+  auto *object = co_await objectAt(reader, directory);
+  if (!object || (object->header.type != desktopfs::kTypeDirectory)) {
+    co_return nullptr;
+  }
+
+  if (!object->listing && !object->blocks.empty()) {
+    std::vector<desktopfs::Record> ignored;
+    if (!co_await records(reader, directory, ignored)) {
+      co_return nullptr;
+    }
+    object = co_await objectAt(reader, directory);
+  }
+
+  // A directory with no blocks yet has no names.
+  if (object && !object->listing && object->header.size == 0) {
+    object->listing = std::make_unique<Listing>();
+  }
+  co_return object ? object->listing.get() : nullptr;
+}
+
+base::Async<bool> DesktopFormat::findRecord(Reader &reader, Inode directory,
+                                            const std::string &name, desktopfs::Record &into) {
+  auto *listing = co_await listingOf(reader, directory);
+  if (!listing) {
+    co_return false;
+  }
+
+  auto spelled = listing->spellings.find(folded(name));
+  if (spelled == listing->spellings.end()) {
+    co_return false;
+  }
+
+  const auto &slot = listing->slots.at(spelled->second);
+  auto offset = slot.offset;
+  co_return desktopfs::readRecord(listing->blocks[slot.block].data(), offset, into);
+}
+
+base::Async<bool> DesktopFormat::changeRecords(Reader &reader, Inode directory,
+                                               const std::string *removed,
+                                               const desktopfs::Record *added, bool freeing) {
+  auto *object = co_await objectAt(reader, directory);
+  if (!object || !co_await load(reader, *object)) {
+    co_return false;
+  }
+  auto *listing = co_await listingOf(reader, directory);
+  object = co_await objectAt(reader, directory);
+  if (!listing || !object) {
+    co_return false;
+  }
+
+  // Edited in place, under naming_, so no reader sees it part way. A removed name's record becomes
+  // a hole; an added one goes after the last record, in a new block if it does not fit there. A
+  // failure drops the listing, since the blocks it describes were not installed, and the next
+  // reader reads the directory as it is.
+  auto &edited = *listing;
+  auto abandon = [this, directory]() {
+    auto known = objects_.find(directory);
+    if (known != objects_.end()) {
+      known->second->listing.reset();
+    }
+  };
+  std::set<size_t> touched;
+  if (removed) {
+    auto slot = edited.slots.find(*removed);
+    if (slot == edited.slots.end()) {
+      abandon();
+      co_return false;
+    }
+    memset(edited.blocks[slot->second.block].data() + slot->second.offset, 0, 8);
+    edited.dead += slot->second.length;
+    touched.insert(slot->second.block);
+    edited.spellings.erase(folded(*removed));
+    edited.slots.erase(slot);
+  }
+
+  if (added) {
+    auto length = (desktopfs::kDirectoryRecordSize + added->name.size() + 7) & ~size_t{7};
+    if ((length > desktopfs::kBlockSize) || edited.slots.contains(added->name)) {
+      abandon();
+      co_return false;
+    }
+    if (edited.blocks.empty() || (edited.ends.back() + length > desktopfs::kBlockSize)) {
+      edited.blocks.emplace_back(desktopfs::kBlockSize, 0);
+      edited.ends.push_back(0);
+    }
+
+    auto block = edited.blocks.size() - 1;
+    auto *to = edited.blocks[block].data() + edited.ends[block];
+    for (unsigned byte = 0; byte < 8; ++byte) {
+      to[byte] = static_cast<uint8_t>(added->object >> (8 * byte));
+    }
+    for (unsigned byte = 0; byte < 4; ++byte) {
+      to[8 + byte] = static_cast<uint8_t>(length >> (8 * byte));
+    }
+    to[12] = static_cast<uint8_t>(added->name.size());
+    to[13] = static_cast<uint8_t>(added->name.size() >> 8);
+    to[14] = static_cast<uint8_t>(added->type);
+    to[15] = static_cast<uint8_t>(added->flags);
+    memcpy(to + desktopfs::kDirectoryRecordSize, added->name.data(), added->name.size());
+    edited.slots[added->name] = {block, edited.ends[block], length};
+    edited.spellings[folded(added->name)] = added->name;
+    edited.ends[block] += length;
+    touched.insert(block);
+  }
+
+  // Half holes: packed afresh from what it names, in the order the blocks hold them.
+  auto bytes = edited.blocks.size() * desktopfs::kBlockSize;
+  if ((edited.dead * 2 > bytes) && (edited.blocks.size() > 1)) {
+    std::vector<desktopfs::Record> kept;
+    for (size_t index = 0; index < edited.blocks.size(); ++index) {
+      size_t offset = 0;
+      desktopfs::Record record;
+      for (auto at = offset; desktopfs::readRecord(edited.blocks[index].data(), offset, record);
+           at = offset) {
+        auto slot = edited.slots.find(record.name);
+        if (record.object && (slot != edited.slots.end()) && (slot->second.block == index) &&
+            (slot->second.offset == at)) {
+          kept.push_back(std::move(record));
+        }
+      }
+    }
+
+    std::vector<std::vector<uint8_t>> packed;
+    if (!packRecords(kept, packed)) {
+      abandon();
+      co_return false;
+    }
+    co_return co_await setContents(reader, *object, packed, packed.size() * desktopfs::kBlockSize,
+                                   freeing);
+  }
+
+  // Each changed block into a new one, and the one it replaces freed when installed, as a file's
+  // are: nothing is written twice.
+  std::vector<std::pair<size_t, desktopfs::Pointer>> written;
+  for (auto index : touched) {
+    auto where = co_await obtain(reader, object, freeing);
+    desktopfs::Pointer pointer;
+    if (!where || !co_await writeBlock(reader, where, edited.blocks[index].data(), pointer)) {
+      if (where) {
+        untake(where);
+      }
+      for (const auto &[_, made] : written) {
+        untake(made.block);
+      }
+      abandon();
+      co_return false;
+    }
+    written.emplace_back(index, pointer);
+  }
+
+  object = co_await objectAt(reader, directory);
+  if (!object) {
+    co_return false;
+  }
+  object->blocks.resize(edited.blocks.size());
+  for (const auto &[index, pointer] : written) {
+    give(object->blocks[index]);
+    object->blocks[index] = pointer;
+    object->changed.insert(index);
+  }
+  object->header.size = bytes;
+  object->loaded = true;
+  changed(*object);
+  co_return true;
+}
+
 bool DesktopFormat::packRecords(const std::vector<desktopfs::Record> &from,
                                 std::vector<std::vector<uint8_t>> &blocks) {
-  // Packed afresh rather than edited in place. A directory is a few blocks and copy-on-write would
-  // rewrite it anyway, so a free-record list would add bookkeeping for no benefit.
+  // Packed afresh, for a directory with no blocks yet and one setRecords finds half holes.
   blocks.clear();
   blocks.emplace_back(desktopfs::kBlockSize, 0);
   size_t at = 0;
@@ -1181,6 +1439,7 @@ base::Async<bool> DesktopFormat::writeContents(Reader &reader, const Object &obj
 
 void DesktopFormat::installContents(Object &object, std::vector<desktopfs::Pointer> written,
                                     uint64_t size) {
+  object.listing.reset();
   release(object.blocks);
   object.blocks = std::move(written);
   for (uint64_t index = 0; index < object.blocks.size(); ++index) {
@@ -1760,12 +2019,9 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
   // A directory's records are read, changed and written back with awaits between; see naming_.
   auto naming = co_await naming_->lock();
 
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
-    co_return false;
-  }
-
-  if (indexOf(held, name) != held.size()) {
+  desktopfs::Record existing;
+  if (!co_await listingOf(reader, directory) ||
+      co_await findRecord(reader, directory, name, existing)) {
     co_return false;
   }
 
@@ -1803,15 +2059,15 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
     }
   }
 
-  held.push_back(desktopfs::Record{
+  desktopfs::Record record{
       .object = number,
       .length = 0,
       .type = type,
       .flags = 0,
       .name = name,
-  });
+  };
 
-  if (!co_await setRecords(reader, directory, held)) {
+  if (!co_await changeRecords(reader, directory, nullptr, &record, false)) {
     forgetObject(number, *object);
     co_return false;
   }
@@ -1827,17 +2083,12 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // A directory's records are read, changed and written back with awaits between; see naming_.
   auto naming = co_await naming_->lock();
 
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
+  desktopfs::Record found;
+  if (!co_await findRecord(reader, directory, name, found)) {
     co_return false;
   }
 
-  auto at = indexOf(held, name);
-  if (at == held.size()) {
-    co_return false;
-  }
-
-  auto number = held[at].object;
+  auto number = found.object;
   auto *object = co_await objectAt(reader, number);
   if (!object) {
     co_return false;
@@ -1846,12 +2097,12 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // A non-empty directory is refused rather than emptied, since its contents are for their owners
   // to remove.
   if (object->header.type == desktopfs::kTypeDirectory) {
-    std::vector<desktopfs::Record> inside;
-    if (!co_await records(reader, number, inside)) {
+    auto *inside = co_await listingOf(reader, number);
+    if (!inside || !inside->slots.empty()) {
       co_return false;
     }
-
-    if (!inside.empty()) {
+    object = co_await objectAt(reader, number);
+    if (!object) {
       co_return false;
     }
   }
@@ -1864,11 +2115,11 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // The directory record is removed first, since it is the last step that can fail. Clearing the
   // object first would, on failure, leave a record naming nothing: a name that could be neither
   // looked up nor created again.
-  held.erase(held.begin() + static_cast<long>(at));
-  if (!co_await setRecords(reader, directory, held, true)) {
+  // Nothing awaited between the two: the object keeps its number while a name holds it, so the
+  // pointer is still its.
+  if (!co_await changeRecords(reader, directory, &found.name, nullptr, true)) {
     co_return false;
   }
-
   forgetObject(number, *object);
   co_return true;
 }
@@ -1878,17 +2129,12 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
   // A directory's records are read, changed and written back with awaits between; see naming_.
   auto naming = co_await naming_->lock();
 
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
+  desktopfs::Record found;
+  if (!co_await findRecord(reader, directory, name, found)) {
     co_return false;
   }
 
-  auto at = indexOf(held, name);
-  if (at == held.size()) {
-    co_return false;
-  }
-
-  auto number = held[at].object;
+  auto number = found.object;
   auto *object = co_await objectAt(reader, number);
   if (!object || (object->header.type != desktopfs::kTypeFile)) {
     co_return false;
@@ -1900,8 +2146,7 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
     co_return false;
   }
 
-  held.erase(held.begin() + static_cast<long>(at));
-  if (!co_await setRecords(reader, directory, held, true)) {
+  if (!co_await changeRecords(reader, directory, &found.name, nullptr, true)) {
     co_return false;
   }
 
@@ -1941,6 +2186,7 @@ void DesktopFormat::forgetObject(Inode number, Object &object) {
   }
 
   object.blocks.clear();
+  object.listing.reset();
   object.tree = {};
   object.unsettled.clear();
   object.unwritten.clear();

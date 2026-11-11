@@ -509,6 +509,12 @@ public:
     co_return true;
   }
 
+  // Whether create(), createLink() and rename() give the entry list() would for the name they make,
+  // so that after one the library changes that entry rather than listing the directory again, which
+  // costs what the directory holds. False, the default, for a format that may store a name other
+  // than as given, as FAT can.
+  virtual bool entriesAsListed() const { return false; }
+
   // Whether rename() can move a name into another directory. A format that cannot is asked only to
   // rename within one, and the library answers a move with kNoCall.
   virtual bool moves() const { return false; }

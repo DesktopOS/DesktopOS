@@ -74,6 +74,7 @@ public:
   base::Async<bool> release(Reader &reader, Inode orphan) override;
   bool moves() const override { return true; }
   bool replaces() const override { return true; }
+  bool entriesAsListed() const override { return true; }
   base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name, Inode into,
                            const std::string &to, bool replace, Entry &renamed,
                            Inode &displaced) override;
@@ -144,12 +145,39 @@ private:
   //
   // The block list is loaded only when the object is about to change, since readers use the leaf
   // cache below, and a file that is only read should not cost 24 bytes per block of memory.
+  // A directory's blocks as on the volume, with where each name's record is, so that a change to
+  // its names reads nothing and writes only the blocks it touches. See setRecords().
+  struct Listing {
+    std::vector<std::vector<uint8_t>> blocks;
+
+    // Where each block's records end, which is where one added to it goes.
+    std::vector<size_t> ends;
+
+    struct Slot {
+      size_t block = 0;
+      size_t offset = 0;
+      size_t length = 0;
+    };
+    std::unordered_map<std::string, Slot> slots;
+
+    // Each name's stored spelling by its folded one (folded()), since names are matched with case
+    // folded and looking one up should not compare it with every other.
+    std::unordered_map<std::string, std::string> spellings;
+
+    // Bytes held by removed records, which a change leaves as holes until they are half the
+    // directory, when it is packed afresh.
+    size_t dead = 0;
+  };
+
   struct Object {
     // Its number, which is its key in objects_.
     Inode number = 0;
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
+
+    // A directory's records, once read; dropped by anything that replaces its blocks otherwise.
+    std::unique_ptr<Listing> listing;
 
     // While loaded, the tree as last published. A commit in progress takes it (see Publication).
     Tree tree;
@@ -275,6 +303,23 @@ private:
   // `freeing` is takeData's.
   base::Async<bool> setRecords(Reader &reader, Inode directory,
                                const std::vector<desktopfs::Record> &from, bool freeing = false);
+
+  // A directory's listing, read once and then kept (records() reads it). Null if it is not a
+  // directory or could not be read.
+  base::Async<Listing *> listingOf(Reader &reader, Inode directory);
+
+  // The record a name finds in a directory, matched as names are, without going through every
+  // other. False if there is none.
+  base::Async<bool> findRecord(Reader &reader, Inode directory, const std::string &name,
+                               desktopfs::Record &into);
+
+  // Removes the record of a stored spelling, adds one, or both, writing only the blocks they touch,
+  // as setRecords does for a whole list. The caller holds naming_.
+  base::Async<bool> changeRecords(Reader &reader, Inode directory, const std::string *removed,
+                                  const desktopfs::Record *added, bool freeing);
+
+  // The key names are matched by: each character as sameName() compares it.
+  static std::string folded(std::string_view name);
 
   // A directory's records packed into blocks, as setRecords writes them. False if a name cannot fit
   // in a block.
