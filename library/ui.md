@@ -231,7 +231,7 @@ The next increments are proposals:
 1. **Framework:** [incremental updates](#incremental-updates-proposal).
 2. **Native integration:** submenus (which nested
    [anchored popups](../services/windows.md#anchored-popups) can carry), composed text and
-   proportional multi-line text, drag and drop, and an accessibility provider. Implement
+   proportional multi-line text, and an accessibility provider. Implement
    services independently of the toolkit so other clients can consume them.
 3. **Second client:** exercise those protocols from a small client without the
    toolkit, then implement an Ozone backend when Chromium's runtime foundations

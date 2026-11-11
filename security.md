@@ -259,7 +259,10 @@ a dialog of the application's window and widens its file view, rather than handi
 capability, since the C library's descriptors are paths; and it keeps grants under tokens. **Built**
 for "open with" too: Files opens the application a person chose with the file, which the Loader adds
 to what it sees ([handlers](services/open.md#choosing-an-application)), and keeps no token. Drag and
-drop is not built.
+drop hands what is dragged only to the window it is dropped on, and only once it is
+([drag and drop](services/windows.md#drag-and-drop)), but adds nothing to what that application
+sees: a confined application dropped a file's path cannot read it unless its view already holds
+the file. That part is not built.
 
 ### Revocation
 
