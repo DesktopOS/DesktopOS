@@ -96,8 +96,9 @@ a device:
   passed, is kept duplicated and waited for until it is readable, rechecked every 2 ms. A
   syncobj itself has no descriptor, so `OPAQUE_FD` semaphores cannot be shared, and an
   export of a syncobj that waits for sync files from elsewhere as well as submissions
-  waits for those first, on the processor. This side has been compiled but has not yet
-  run on the laptop; libgpu's is checked by the suite.
+  waits for those first, on the processor. vkinfo hands a sync file from one RADV device
+  to another in the suite ([apps/testsuite](../../apps/testsuite/README.md)), which has not
+  yet run on the laptop with it; libgpu's side is checked by the suite under Venus.
 - [radv_desktop.c](radv_desktop.c) replaces RADV's DRM enumeration. It opens the first `gpu`
   device speaking the native-context protocol, and makes the physical device down the path
   RADV takes for `AMD_FORCE_VPIPE`, with no file descriptor. A machine without such a

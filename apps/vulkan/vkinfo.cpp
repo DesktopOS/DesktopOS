@@ -8,7 +8,10 @@
  **********************************************************/
 #include <base/process.h>
 #include <dlfcn.h>
+#include <poll.h>
 #include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 #include <vector>
 
 #define VK_NO_PROTOTYPES
@@ -18,9 +21,12 @@
 //
 // The loader is opened at run time, as a drawing client would, so the program also runs on a
 // machine with no ICD and says so. With a device it creates a logical device, submits an empty
-// command buffer and waits on its fence, which crosses the whole guest-to-host path once.
+// command buffer and waits on its fence, which crosses the whole guest-to-host path once. Where
+// the device gives and takes semaphores as sync files, as RADV does, it then hands one from a
+// submission on this device to a submission on a second device, as Chromium's GPU process hands
+// work between ANGLE's device and Dawn's (library/gpu/README.md#sync-files).
 //
-// Exits 0 when the submission completed, 2 when there is no Vulkan device, and 1 on any failure.
+// Exits 0 when the submissions completed, 2 when there is no Vulkan device, and 1 on any failure.
 namespace {
 constexpr int kNoDevice = 2;
 
@@ -52,12 +58,219 @@ const char *typeName(VkPhysicalDeviceType type) {
   }
 }
 
-// Creates a device on the first queue family with graphics, and runs one empty submission to
-// completion.
-int exercise(VkInstance instance, VkPhysicalDevice physical) {
-  auto getQueueFamilies = VK_LOOKUP(instance, vkGetPhysicalDeviceQueueFamilyProperties);
+// Whether the device gives and takes semaphores' payloads as sync files.
+bool offersSyncFiles(VkInstance instance, VkPhysicalDevice physical) {
+  auto extensions = VK_LOOKUP(instance, vkEnumerateDeviceExtensionProperties);
+  auto semaphoreProperties = VK_LOOKUP(instance, vkGetPhysicalDeviceExternalSemaphoreProperties);
+  uint32_t count = 0;
+  extensions(physical, nullptr, &count, nullptr);
+  std::vector<VkExtensionProperties> offered(count);
+  extensions(physical, nullptr, &count, offered.data());
+  bool found = false;
+  for (const auto &extension : offered) {
+    found = found || !strcmp(extension.extensionName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+  }
+  if (!found || !semaphoreProperties) {
+    return false;
+  }
+  VkPhysicalDeviceExternalSemaphoreInfo info{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+      .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+  VkExternalSemaphoreProperties properties{.sType =
+                                               VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
+  semaphoreProperties(physical, &info, &properties);
+  constexpr VkExternalSemaphoreFeatureFlags kBothWays =
+      VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
+  return (properties.externalSemaphoreFeatures & kBothWays) == kBothWays;
+}
+
+// One logical device with a graphics queue, an empty command buffer and a fence, and the calls
+// made on them.
+struct Device {
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkCommandBuffer commands = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  PFN_vkDestroyDevice destroyDevice = nullptr;
+  PFN_vkDestroyCommandPool destroyPool = nullptr;
+  PFN_vkDestroyFence destroyFence = nullptr;
+  PFN_vkResetFences resetFences = nullptr;
+  PFN_vkQueueSubmit submit = nullptr;
+  PFN_vkWaitForFences wait = nullptr;
+  PFN_vkCreateSemaphore createSemaphore = nullptr;
+  PFN_vkDestroySemaphore destroySemaphore = nullptr;
+  PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
+  PFN_vkImportSemaphoreFdKHR importSemaphoreFd = nullptr;
+
+  ~Device() {
+    if (fence) {
+      destroyFence(device, fence, nullptr);
+    }
+    if (pool) {
+      destroyPool(device, pool, nullptr);
+    }
+    if (device) {
+      destroyDevice(device, nullptr);
+    }
+  }
+
+  // Submits the empty command buffer, waiting for `waitFor` and signaling `signal` if they are
+  // given, and waits for its fence.
+  VkResult run(VkSemaphore waitFor, VkSemaphore signal) {
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo info{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                      .waitSemaphoreCount = waitFor ? 1u : 0u,
+                      .pWaitSemaphores = &waitFor,
+                      .pWaitDstStageMask = &stage,
+                      .commandBufferCount = 1,
+                      .pCommandBuffers = &commands,
+                      .signalSemaphoreCount = signal ? 1u : 0u,
+                      .pSignalSemaphores = &signal};
+    VkResult result;
+    if ((result = resetFences(device, 1, &fence)) != VK_SUCCESS ||
+        (result = submit(queue, 1, &info, fence)) != VK_SUCCESS) {
+      return result;
+    }
+    return wait(device, 1, &fence, VK_TRUE, 10'000'000'000ull);
+  }
+};
+
+// Opens a device on `family`, with sync file semaphores if `syncFiles`, and records an empty
+// command buffer on it.
+int openDevice(VkInstance instance, VkPhysicalDevice physical, uint32_t family, bool syncFiles,
+               Device &opened) {
   auto createDevice = VK_LOOKUP(instance, vkCreateDevice);
   auto getDeviceProcAddr = VK_LOOKUP(instance, vkGetDeviceProcAddr);
+  float priority = 1.0f;
+  const char *extension = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+  VkDeviceQueueCreateInfo queueInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                    .queueFamilyIndex = family,
+                                    .queueCount = 1,
+                                    .pQueuePriorities = &priority};
+  VkDeviceCreateInfo deviceInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                                .queueCreateInfoCount = 1,
+                                .pQueueCreateInfos = &queueInfo,
+                                .enabledExtensionCount = syncFiles ? 1u : 0u,
+                                .ppEnabledExtensionNames = &extension};
+  if (auto result = createDevice(physical, &deviceInfo, nullptr, &opened.device);
+      result != VK_SUCCESS) {
+    return fail("vkCreateDevice", result);
+  }
+  auto device = opened.device;
+  auto get = [&]<typename Function>(Function, const char *name) {
+    return reinterpret_cast<Function>(getDeviceProcAddr(device, name));
+  };
+#define VK_DEVICE(name) get(PFN_##name{}, #name)
+  opened.destroyDevice = VK_DEVICE(vkDestroyDevice);
+  opened.destroyPool = VK_DEVICE(vkDestroyCommandPool);
+  opened.destroyFence = VK_DEVICE(vkDestroyFence);
+  opened.resetFences = VK_DEVICE(vkResetFences);
+  opened.submit = VK_DEVICE(vkQueueSubmit);
+  opened.wait = VK_DEVICE(vkWaitForFences);
+  opened.createSemaphore = VK_DEVICE(vkCreateSemaphore);
+  opened.destroySemaphore = VK_DEVICE(vkDestroySemaphore);
+  if (syncFiles) {
+    opened.getSemaphoreFd = VK_DEVICE(vkGetSemaphoreFdKHR);
+    opened.importSemaphoreFd = VK_DEVICE(vkImportSemaphoreFdKHR);
+  }
+  auto getQueue = VK_DEVICE(vkGetDeviceQueue);
+  auto createPool = VK_DEVICE(vkCreateCommandPool);
+  auto allocate = VK_DEVICE(vkAllocateCommandBuffers);
+  auto begin = VK_DEVICE(vkBeginCommandBuffer);
+  auto end = VK_DEVICE(vkEndCommandBuffer);
+  auto createFence = VK_DEVICE(vkCreateFence);
+#undef VK_DEVICE
+  getQueue(device, family, 0, &opened.queue);
+
+  VkCommandPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                   .queueFamilyIndex = family};
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkCommandBufferAllocateInfo allocateInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                           .commandBufferCount = 1};
+  VkCommandBufferBeginInfo beginInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  VkResult result;
+  if ((result = createPool(device, &poolInfo, nullptr, &opened.pool)) != VK_SUCCESS) {
+    return fail("vkCreateCommandPool", result);
+  }
+  if ((result = createFence(device, &fenceInfo, nullptr, &opened.fence)) != VK_SUCCESS) {
+    return fail("vkCreateFence", result);
+  }
+  allocateInfo.commandPool = opened.pool;
+  if ((result = allocate(device, &allocateInfo, &opened.commands)) != VK_SUCCESS) {
+    return fail("vkAllocateCommandBuffers", result);
+  }
+  if ((result = begin(opened.commands, &beginInfo)) != VK_SUCCESS ||
+      (result = end(opened.commands)) != VK_SUCCESS) {
+    return fail("recording a command buffer", result);
+  }
+  return 0;
+}
+
+// A submission on `first` signals a semaphore whose payload is taken as a sync file, which must
+// become readable, and a submission on `second` waits for it, imported into a semaphore there.
+int handOver(Device &first, Device &second) {
+  VkExportSemaphoreCreateInfo exportInfo{.sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+                                         .handleTypes =
+                                             VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+  VkSemaphoreCreateInfo exported{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                                 .pNext = &exportInfo};
+  VkSemaphoreCreateInfo plain{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  VkSemaphore signaled = VK_NULL_HANDLE;
+  VkSemaphore imported = VK_NULL_HANDLE;
+  int descriptor = -1;
+  auto status = 1;
+  VkResult result;
+  if ((result = first.createSemaphore(first.device, &exported, nullptr, &signaled)) != VK_SUCCESS ||
+      (result = second.createSemaphore(second.device, &plain, nullptr, &imported)) != VK_SUCCESS) {
+    fail("vkCreateSemaphore", result);
+  } else if ((result = first.run(VK_NULL_HANDLE, signaled)) != VK_SUCCESS) {
+    fail("a submission signaling a semaphore", result);
+  } else {
+    VkSemaphoreGetFdInfoKHR getInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+                                    .semaphore = signaled,
+                                    .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT};
+    struct pollfd watch{};
+    if ((result = first.getSemaphoreFd(first.device, &getInfo, &descriptor)) != VK_SUCCESS) {
+      fail("vkGetSemaphoreFdKHR", result);
+    } else if (watch = {descriptor, POLLIN, 0};
+               (descriptor >= 0) && ((poll(&watch, 1, 10'000) != 1) || !(watch.revents & POLLIN))) {
+      fprintf(stderr, "vkinfo: the sync file of a completed submission is not readable\n");
+    } else {
+      // The import takes the descriptor.
+      VkImportSemaphoreFdInfoKHR importInfo{.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+                                            .semaphore = imported,
+                                            .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+                                            .handleType =
+                                                VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                                            .fd = descriptor};
+      if ((result = second.importSemaphoreFd(second.device, &importInfo)) != VK_SUCCESS) {
+        fail("vkImportSemaphoreFdKHR", result);
+      } else if (descriptor = -1; (result = second.run(imported, VK_NULL_HANDLE)) != VK_SUCCESS) {
+        fail("a submission waiting for an imported sync file", result);
+      } else {
+        printf("A sync file from one device's submission was waited for by another's.\n");
+        status = 0;
+      }
+    }
+  }
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  if (signaled) {
+    first.destroySemaphore(first.device, signaled, nullptr);
+  }
+  if (imported) {
+    second.destroySemaphore(second.device, imported, nullptr);
+  }
+  return status;
+}
+
+// Creates a device on the first queue family with graphics, and runs one empty submission to
+// completion; then, where the device offers them, hands a sync file to a second device.
+int exercise(VkInstance instance, VkPhysicalDevice physical) {
+  auto getQueueFamilies = VK_LOOKUP(instance, vkGetPhysicalDeviceQueueFamilyProperties);
 
   uint32_t count = 0;
   getQueueFamilies(physical, &count, nullptr);
@@ -75,82 +288,26 @@ int exercise(VkInstance instance, VkPhysicalDevice physical) {
     return 1;
   }
 
-  float priority = 1.0f;
-  VkDeviceQueueCreateInfo queueInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                                    .queueFamilyIndex = family,
-                                    .queueCount = 1,
-                                    .pQueuePriorities = &priority};
-  VkDeviceCreateInfo deviceInfo{.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                                .queueCreateInfoCount = 1,
-                                .pQueueCreateInfos = &queueInfo};
-  VkDevice device;
-  if (auto result = createDevice(physical, &deviceInfo, nullptr, &device); result != VK_SUCCESS) {
-    return fail("vkCreateDevice", result);
+  const bool syncFiles = offersSyncFiles(instance, physical);
+  Device first;
+  if (auto failed = openDevice(instance, physical, family, syncFiles, first)) {
+    return failed;
   }
   printf("Device created on queue family %u.\n", family);
-
-  auto get = [&]<typename Function>(Function, const char *name) {
-    return reinterpret_cast<Function>(getDeviceProcAddr(device, name));
-  };
-#define VK_DEVICE(name) get(PFN_##name{}, #name)
-  auto destroyDevice = VK_DEVICE(vkDestroyDevice);
-  auto getQueue = VK_DEVICE(vkGetDeviceQueue);
-  auto createPool = VK_DEVICE(vkCreateCommandPool);
-  auto destroyPool = VK_DEVICE(vkDestroyCommandPool);
-  auto allocate = VK_DEVICE(vkAllocateCommandBuffers);
-  auto begin = VK_DEVICE(vkBeginCommandBuffer);
-  auto end = VK_DEVICE(vkEndCommandBuffer);
-  auto createFence = VK_DEVICE(vkCreateFence);
-  auto destroyFence = VK_DEVICE(vkDestroyFence);
-  auto submit = VK_DEVICE(vkQueueSubmit);
-  auto wait = VK_DEVICE(vkWaitForFences);
-#undef VK_DEVICE
-
-  VkQueue queue;
-  getQueue(device, family, 0, &queue);
-
-  auto status = 1;
-  VkCommandPool pool = VK_NULL_HANDLE;
-  VkFence fence = VK_NULL_HANDLE;
-  VkCommandPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-                                   .queueFamilyIndex = family};
-  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  VkCommandBuffer commands;
-  VkCommandBufferAllocateInfo allocateInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-                                           .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-                                           .commandBufferCount = 1};
-  VkCommandBufferBeginInfo beginInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-  VkSubmitInfo submitInfo{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                          .commandBufferCount = 1,
-                          .pCommandBuffers = &commands};
-  VkResult result;
-  if ((result = createPool(device, &poolInfo, nullptr, &pool)) != VK_SUCCESS) {
-    fail("vkCreateCommandPool", result);
-  } else if ((result = createFence(device, &fenceInfo, nullptr, &fence)) != VK_SUCCESS) {
-    fail("vkCreateFence", result);
-  } else if (allocateInfo.commandPool = pool;
-             (result = allocate(device, &allocateInfo, &commands)) != VK_SUCCESS) {
-    fail("vkAllocateCommandBuffers", result);
-  } else if ((result = begin(commands, &beginInfo)) != VK_SUCCESS ||
-             (result = end(commands)) != VK_SUCCESS) {
-    fail("recording a command buffer", result);
-  } else if ((result = submit(queue, 1, &submitInfo, fence)) != VK_SUCCESS) {
-    fail("vkQueueSubmit", result);
-  } else if ((result = wait(device, 1, &fence, VK_TRUE, 10'000'000'000ull)) != VK_SUCCESS) {
-    fail("vkWaitForFences", result);
-  } else {
-    printf("A fenced submission completed.\n");
-    status = 0;
+  if (auto result = first.run(VK_NULL_HANDLE, VK_NULL_HANDLE); result != VK_SUCCESS) {
+    return fail("a fenced submission", result);
   }
+  printf("A fenced submission completed.\n");
 
-  if (fence) {
-    destroyFence(device, fence, nullptr);
+  if (!syncFiles) {
+    printf("Sync files are not offered.\n");
+    return 0;
   }
-  if (pool) {
-    destroyPool(device, pool, nullptr);
+  Device second;
+  if (auto failed = openDevice(instance, physical, family, syncFiles, second)) {
+    return failed;
   }
-  destroyDevice(device, nullptr);
-  return status;
+  return handOver(first, second);
 }
 } // namespace
 

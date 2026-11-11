@@ -129,6 +129,10 @@ the [Graphite test](graphite.cpp) then read `graphics=` from the boot command li
 from [vkinfo](../vulkan/vkinfo.cpp), libgpu calls from four threads at once all succeeding,
 and Graphite drawing that matches the CPU. vkinfo and Graphite also expect a device where the
 AMD GPU driver serves one, for RADV. Otherwise they require each to report no device cleanly.
+Where the device gives and takes semaphores as sync files, as RADV does and Venus does not,
+vkinfo also hands one from a submission on one device to a submission on another, which must
+both complete. The [GPU sync files test](gpu.cpp) checks libgpu's sync files on whichever GPU
+libgpu opens, without submitting anything.
 
 `useVaapi` loads radeonsi's VA driver on x86-64, the only architecture that installs it, and
 runs [vainfo](../video/vainfo.cpp), which must set up decoding with each profile the driver
