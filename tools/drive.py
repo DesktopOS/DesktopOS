@@ -27,6 +27,10 @@ A step file is a JSON list of steps, each an object with one action:
                                                          count 2 for a double click
     {"move": [x, y]}                                     move the pointer there
     {"drag": [[x, y], [x, y]], "button": "left"}         press at the first pixel and release at the second
+    {"press": [x, y], "button": "left"}                  move to a pixel and press, holding the button
+    {"release": [x, y], "button": "left"}                move there in steps from where the pointer last went, as
+                                                         drag does, and let go: with press, a drag the steps
+                                                         between can move and photograph while it is held
     {"resize": [width, height]}                          ask the display for this size, through QEMU's VNC server,
                                                          and wait until the guest has taken it
     {"screenshot": "shot.png"}                           write the screen as a PNG; a relative path is from the
@@ -157,6 +161,8 @@ ACTIONS = {
     "click": {"button", "count"},
     "move": set(),
     "drag": {"button"},
+    "press": {"button"},
+    "release": {"button"},
     "resize": set(),
     "screenshot": set(),
     "golden": {"ignore", "timeout"},
@@ -166,6 +172,13 @@ ACTIONS = {
 
 class StepError(Exception):
     pass
+
+
+def button_of(step) -> str:
+    name = step.get("button", "left")
+    if name not in ("left", "right", "middle"):
+        raise StepError("button is left, right or middle")
+    return name
 
 
 def action_of(step) -> str:
@@ -512,6 +525,7 @@ class Machine:
                 ]
             },
         )
+        self.at = (x, y)
         time.sleep(0.03)
 
     def arrive(self, x: int, y: int) -> None:
@@ -543,12 +557,26 @@ class Machine:
         if not (isinstance(value, list) and len(value) == 2):
             raise StepError("drag takes [[x, y], [x, y]]")
         (x0, y0), (x1, y1) = point(value[0]), point(value[1])
-        name = step.get("button", "left")
+        name = button_of(step)
         self.arrive(x0, y0)
         self.button(name, True)
         for index in range(1, 11):
             self.pointer(x0 + (x1 - x0) * index // 10, y0 + (y1 - y0) * index // 10)
         self.button(name, False)
+        return ""
+
+    def do_press(self, value, step) -> str:
+        x, y = point(value)
+        self.arrive(x, y)
+        self.button(button_of(step), True)
+        return ""
+
+    def do_release(self, value, step) -> str:
+        x1, y1 = point(value)
+        x0, y0 = getattr(self, "at", (x1, y1))
+        for index in range(1, 11):
+            self.pointer(x0 + (x1 - x0) * index // 10, y0 + (y1 - y0) * index // 10)
+        self.button(button_of(step), False)
         return ""
 
     def do_sleep(self, value, step) -> str:
