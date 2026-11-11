@@ -7,8 +7,11 @@
  * virtio-gpu device node, and DRM syncobjs kept in the process. */
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "vdrm.h"
 
@@ -37,10 +40,21 @@ struct desktop_token {
   uint64_t completion;
 };
 
-/* What a syncobj point waits for: the submissions still running. Empty once signaled. */
+/* A sync file this context did not make, such as another process's or one Chromium merged, waited
+ * for by its readiness: it is signaled once readable. Shared by every fence waiting for it, and
+ * closed with the last. Guarded by sync_lock. */
+struct desktop_external {
+  uint32_t references;
+  int descriptor;
+};
+
+/* What a syncobj point waits for: the submissions still running, and the sync files from elsewhere
+ * not yet readable. Empty once signaled. */
 struct desktop_fence {
   uint32_t count;
   struct desktop_token *tokens;
+  uint32_t external_count;
+  struct desktop_external **externals;
 };
 
 struct desktop_point {
@@ -99,6 +113,33 @@ static bool token_done(struct desktop_device *device, const struct desktop_token
   return desktop_gpu_completed(device->context, token->timeline, token->completion) != 0;
 }
 
+/* Whether a sync file has been signaled, without waiting. One that cannot be watched counts as
+ * signaled, so that nothing waits for it forever. */
+static bool external_done(const struct desktop_external *external) {
+  struct pollfd watch = {.fd = external->descriptor, .events = POLLIN};
+  int ready = poll(&watch, 1, 0);
+  return ready != 0;
+}
+
+static void external_release(struct desktop_external *external) {
+  if (--external->references)
+    return;
+  close(external->descriptor);
+  free(external);
+}
+
+static bool fence_empty(const struct desktop_fence *fence) {
+  return !fence->count && !fence->external_count;
+}
+
+static void fence_free(struct desktop_fence *fence) {
+  for (uint32_t i = 0; i < fence->external_count; i++)
+    external_release(fence->externals[i]);
+  free(fence->externals);
+  free(fence->tokens);
+  *fence = (struct desktop_fence){0};
+}
+
 static void fence_prune(struct desktop_device *device, struct desktop_fence *fence) {
   uint32_t kept = 0;
   for (uint32_t i = 0; i < fence->count; i++) {
@@ -106,6 +147,15 @@ static void fence_prune(struct desktop_device *device, struct desktop_fence *fen
       fence->tokens[kept++] = fence->tokens[i];
   }
   fence->count = kept;
+
+  kept = 0;
+  for (uint32_t i = 0; i < fence->external_count; i++) {
+    if (external_done(fence->externals[i]))
+      external_release(fence->externals[i]);
+    else
+      fence->externals[kept++] = fence->externals[i];
+  }
+  fence->external_count = kept;
 }
 
 static bool fence_append(struct desktop_fence *fence, const struct desktop_token *tokens,
@@ -122,9 +172,27 @@ static bool fence_append(struct desktop_fence *fence, const struct desktop_token
   return true;
 }
 
+/* Adds another fence's sync files from elsewhere, sharing them. */
+static bool fence_append_externals(struct desktop_fence *fence, struct desktop_external **externals,
+                                   uint32_t count) {
+  if (!count)
+    return true;
+  struct desktop_external **grown =
+      realloc(fence->externals, (fence->external_count + count) * sizeof(*fence->externals));
+  if (!grown)
+    return false;
+  for (uint32_t i = 0; i < count; i++) {
+    externals[i]->references++;
+    grown[fence->external_count + i] = externals[i];
+  }
+  fence->externals = grown;
+  fence->external_count += count;
+  return true;
+}
+
 static void syncobj_clear(struct desktop_syncobj *syncobj) {
   for (uint32_t i = 0; i < syncobj->count; i++)
-    free(syncobj->points[i].fence.tokens);
+    fence_free(&syncobj->points[i].fence);
   free(syncobj->points);
   syncobj->points = NULL;
   syncobj->count = 0;
@@ -136,9 +204,9 @@ static void syncobj_prune(struct desktop_device *device, struct desktop_syncobj 
   for (uint32_t i = 0; i < syncobj->count; i++)
     fence_prune(device, &syncobj->points[i].fence);
   uint32_t dropped = 0;
-  while (dropped + 1 < syncobj->count && !syncobj->points[dropped].fence.count) {
+  while (dropped + 1 < syncobj->count && fence_empty(&syncobj->points[dropped].fence)) {
     syncobj->signaled = MAX2(syncobj->signaled, syncobj->points[dropped].point);
-    free(syncobj->points[dropped].fence.tokens);
+    fence_free(&syncobj->points[dropped].fence);
     dropped++;
   }
   if (dropped) {
@@ -153,8 +221,7 @@ static void syncobj_prune(struct desktop_device *device, struct desktop_syncobj 
  * signaled. */
 static bool syncobj_fence(const struct desktop_syncobj *syncobj, uint64_t point,
                           struct desktop_fence *fence) {
-  fence->count = 0;
-  fence->tokens = NULL;
+  *fence = (struct desktop_fence){0};
   if (point && point <= syncobj->signaled)
     return true;
   if (!syncobj->count)
@@ -168,10 +235,10 @@ static bool syncobj_fence(const struct desktop_syncobj *syncobj, uint64_t point,
       return false;
   }
   for (uint32_t i = 0; i <= last; i++) {
-    if (!fence_append(fence, syncobj->points[i].fence.tokens, syncobj->points[i].fence.count)) {
-      free(fence->tokens);
-      fence->count = 0;
-      fence->tokens = NULL;
+    const struct desktop_fence *from = &syncobj->points[i].fence;
+    if (!fence_append(fence, from->tokens, from->count) ||
+        !fence_append_externals(fence, from->externals, from->external_count)) {
+      fence_free(fence);
       return false;
     }
   }
@@ -184,7 +251,7 @@ static void syncobj_replace(struct desktop_syncobj *syncobj, struct desktop_fenc
   syncobj_clear(syncobj);
   if (!point) {
     /* The fence is then waited for no longer than it has already run. */
-    free(fence.tokens);
+    fence_free(&fence);
     return;
   }
   point->point = 0;
@@ -199,7 +266,7 @@ static int syncobj_add(struct desktop_syncobj *syncobj, uint64_t value,
   struct desktop_point *grown =
       realloc(syncobj->points, (syncobj->count + 1) * sizeof(*syncobj->points));
   if (!grown) {
-    free(fence.tokens);
+    fence_free(&fence);
     return -ENOMEM;
   }
   syncobj->points = grown;
@@ -255,7 +322,8 @@ static int sync_destroy(struct util_sync_provider *p, uint32_t handle) {
   return 0;
 }
 
-/* Syncobjs live in this process, so none has a file descriptor. */
+/* A syncobj itself lives in this process, so it has no file descriptor of its own, which
+ * VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD would share. What it waits for does: a sync file. */
 static int sync_handle_to_fd(struct util_sync_provider *p, uint32_t handle, int *fd) {
   return fail(ENOTSUP);
 }
@@ -264,12 +332,131 @@ static int sync_fd_to_handle(struct util_sync_provider *p, int fd, uint32_t *han
   return fail(ENOTSUP);
 }
 
+/* Replaces the syncobj's fence with what a sync file waits for, as a binary signal does. One that
+ * libgpu made for this context becomes its submissions, which work on their own timeline needs no
+ * wait for; any other is waited for by its readiness, on a duplicate the fence keeps. -1 is a
+ * signaled one, as Vulkan has it. */
 static int sync_import_sync_file(struct util_sync_provider *p, uint32_t handle, int fd) {
-  return fail(ENOTSUP);
+  struct desktop_device *device = provider_device(p);
+  struct desktop_fence fence = {0};
+  if (fd >= 0) {
+    uint32_t timelines[4];
+    uint64_t completions[4];
+    int count = desktop_gpu_sync_file_submissions(device->context, fd, timelines, completions,
+                                                  ARRAY_SIZE(timelines));
+    uint32_t *more_timelines = NULL;
+    uint64_t *more_completions = NULL;
+    if (count > (int)ARRAY_SIZE(timelines)) {
+      more_timelines = malloc(count * sizeof(*more_timelines));
+      more_completions = malloc(count * sizeof(*more_completions));
+      int again = (more_timelines && more_completions)
+                      ? desktop_gpu_sync_file_submissions(device->context, fd, more_timelines,
+                                                          more_completions, count)
+                      : -1;
+      /* Signaled meanwhile; it cannot gain submissions. */
+      count = MIN2(again, count);
+    }
+    const uint32_t *from_timelines = more_timelines ? more_timelines : timelines;
+    const uint64_t *from_completions = more_completions ? more_completions : completions;
+    for (int i = 0; i < count; i++) {
+      struct desktop_token token = {from_timelines[i], from_completions[i]};
+      if (!fence_append(&fence, &token, 1)) {
+        count = -1;
+        break;
+      }
+    }
+    free(more_timelines);
+    free(more_completions);
+
+    if (count < 0) {
+      fence_free(&fence);
+      struct desktop_external *external = calloc(1, sizeof(*external));
+      if (!external)
+        return fail(ENOMEM);
+      external->descriptor = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+      if (external->descriptor < 0) {
+        const int error = errno;
+        free(external);
+        return fail(error == EBADF ? EINVAL : error);
+      }
+      /* The fence takes the only reference. */
+      if (!fence_append_externals(&fence, &external, 1)) {
+        close(external->descriptor);
+        free(external);
+        return fail(ENOMEM);
+      }
+    }
+  }
+
+  simple_mtx_lock(&device->sync_lock);
+  struct desktop_syncobj *syncobj = syncobj_find(device, handle);
+  if (syncobj)
+    syncobj_replace(syncobj, fence);
+  simple_mtx_unlock(&device->sync_lock);
+  if (!syncobj) {
+    simple_mtx_lock(&device->sync_lock);
+    fence_free(&fence);
+    simple_mtx_unlock(&device->sync_lock);
+    return fail(EINVAL);
+  }
+  return 0;
 }
 
+/* Waits on the processor until every sync file from elsewhere in `fence` is readable. */
+static void fence_wait_externals(const struct desktop_fence *fence) {
+  for (uint32_t i = 0; i < fence->external_count; i++) {
+    struct pollfd watch = {.fd = fence->externals[i]->descriptor, .events = POLLIN};
+    while (poll(&watch, 1, -1) < 0 && errno == EINTR)
+      ;
+  }
+}
+
+/* A sync file for what the syncobj's fence waits for, as DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD with
+ * EXPORT_SYNC_FILE gives: libgpu's, for its submissions, which becomes readable as they complete.
+ * Sync files from elsewhere that it also waits for are waited for here first, unless one is all it
+ * waits for, which is given back duplicated. EINVAL if nothing has been submitted to signal it. */
 static int sync_export_sync_file(struct util_sync_provider *p, uint32_t handle, int *fd) {
-  return fail(ENOTSUP);
+  struct desktop_device *device = provider_device(p);
+  struct desktop_fence fence;
+  int error = 0;
+  simple_mtx_lock(&device->sync_lock);
+  struct desktop_syncobj *syncobj = syncobj_find(device, handle);
+  if (!syncobj) {
+    error = EINVAL;
+  } else {
+    syncobj_prune(device, syncobj);
+    if (!syncobj_fence(syncobj, 0, &fence))
+      error = EINVAL;
+  }
+  simple_mtx_unlock(&device->sync_lock);
+  if (error)
+    return fail(error);
+
+  if (!fence.count && fence.external_count == 1) {
+    *fd = fcntl(fence.externals[0]->descriptor, F_DUPFD_CLOEXEC, 0);
+    error = *fd < 0 ? ENOMEM : 0;
+  } else {
+    fence_wait_externals(&fence);
+    uint32_t *timelines = malloc(MAX2(fence.count, 1) * sizeof(*timelines));
+    uint64_t *completions = malloc(MAX2(fence.count, 1) * sizeof(*completions));
+    if (!timelines || !completions) {
+      error = ENOMEM;
+    } else {
+      for (uint32_t i = 0; i < fence.count; i++) {
+        timelines[i] = fence.tokens[i].timeline;
+        completions[i] = fence.tokens[i].completion;
+      }
+      if (desktop_gpu_sync_file_export(device->context, timelines, completions, fence.count, fd))
+        error = ENOMEM;
+    }
+    free(timelines);
+    free(completions);
+  }
+
+  simple_mtx_lock(&device->sync_lock);
+  fence_free(&fence);
+  simple_mtx_unlock(&device->sync_lock);
+  return error ? fail(error) : 0;
 }
 
 /* Waits as DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT does, for points of `handles` (0 for each if `points`
@@ -295,8 +482,8 @@ static int sync_wait_points(struct desktop_device *device, const uint32_t *handl
       struct desktop_fence fence;
       const bool submitted = syncobj_fence(syncobj, points ? points[i] : 0, &fence);
       const bool signaled =
-          submitted && (!fence.count || (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE));
-      free(fence.tokens);
+          submitted && (fence_empty(&fence) || (flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE));
+      fence_free(&fence);
       if (!submitted && !(flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT)) {
         error = EINVAL;
         break;
@@ -387,7 +574,8 @@ static int sync_query(struct util_sync_provider *p, uint32_t *handles, uint64_t 
     syncobj_prune(device, syncobj);
     uint64_t value = syncobj->signaled;
     for (uint32_t j = 0; j < syncobj->count; j++) {
-      if (!(flags & DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED) && syncobj->points[j].fence.count)
+      if (!(flags & DRM_SYNCOBJ_QUERY_FLAGS_LAST_SUBMITTED) &&
+          !fence_empty(&syncobj->points[j].fence))
         break;
       value = MAX2(value, syncobj->points[j].point);
     }
@@ -459,7 +647,8 @@ struct util_sync_provider *vdrm_desktop_get_sync(struct vdrm_device *vdev) {
 /* Waits until every syncobj point a submission on `timeline` depends on has been reached. The
  * service queues work only once its dependencies are met, so this waits in the process. Work on
  * the same timeline needs no wait, since a ring runs its submissions in order, as the DRM
- * scheduler does not wait for its own entity's fences. */
+ * scheduler does not wait for its own entity's fences. A sync file from elsewhere is waited for
+ * until it is readable, rechecked at each slice. */
 static int desktop_wait_dependencies(struct desktop_device *device,
                                      const struct vdrm_execbuf_params *p) {
   for (;;) {
@@ -483,7 +672,8 @@ static int desktop_wait_dependencies(struct desktop_device *device,
       }
       for (uint32_t j = 0; j < fence.count; j++)
         waiting |= fence.tokens[j].timeline != (uint32_t)p->ring_idx;
-      free(fence.tokens);
+      waiting |= fence.external_count != 0;
+      fence_free(&fence);
     }
     simple_mtx_unlock(&device->sync_lock);
     if (error)

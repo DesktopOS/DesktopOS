@@ -9,9 +9,12 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/readiness.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/event.h>
 #include <base/system/futex.h>
+#include <base/system/object.h>
 #include <base/vmar.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -23,6 +26,7 @@
 #include <service_registry.rpc.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -32,11 +36,22 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace {
 struct Completion;
+
+// A sync file not yet made readable: the other end of the event pair whose watched end its
+// descriptors hold, and the submissions it waits for. See desktop_gpu_sync_file_export.
+struct PendingSyncFile {
+  // The watched end's object ID, by which a descriptor holding it is recognized.
+  uint64_t id = 0;
+  desktop::EventHandle signaler;
+  std::vector<uint32_t> timelines;
+  std::vector<uint64_t> completions;
+};
 } // namespace
 
 // Every RPC runs on `executor`, which whichever thread is making a call drives while no other
@@ -90,6 +105,14 @@ struct desktop_gpu_context {
   desktop::base::Pageset progressPages;
   desktop::base::Vmar progressMapping;
   desktop_gpu_progress *progress = nullptr;
+
+  // Sync files not yet readable, and the thread that makes them so as their submissions complete,
+  // started with the first. Guarded by syncLock.
+  std::mutex syncLock;
+  std::condition_variable syncAdded;
+  std::vector<PendingSyncFile> pendingSyncFiles;
+  std::thread syncWatcher;
+  bool syncStopping = false;
 };
 
 struct desktop_gpu_resource {
@@ -632,6 +655,84 @@ void stopCalls(desktop_gpu &gpu) {
   gpu.executor.drain();
 }
 
+// Whether every submission a sync file waits for has completed, counting a lost context's as
+// completed, as desktop_gpu_completed does by not answering 0.
+bool syncFileDone(desktop_gpu_context &context, const PendingSyncFile &file) {
+  for (size_t index = 0; index < file.timelines.size(); ++index) {
+    if (!desktop_gpu_completed(&context, file.timelines[index], file.completions[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Makes a sync file readable and lets its signaling end go. A holder that has already closed every
+// descriptor of it leaves no peer, which is no error.
+void signalSyncFile(PendingSyncFile &file) {
+  (void)desktop::base::eventSignalPeer(file.signaler, 0, desktop::base::kReadinessReadable);
+  (void)desktop::base::handleClose(file.signaler);
+  file.signaler = desktop::EventHandle();
+}
+
+// Makes readable, and forgets, every pending sync file whose submissions have completed, or every
+// one with `all`. Called holding syncLock.
+void signalCompletedSyncFiles(desktop_gpu_context &context, bool all) {
+  std::erase_if(context.pendingSyncFiles, [&](PendingSyncFile &file) {
+    if (!all && !syncFileDone(context, file)) {
+      return false;
+    }
+    signalSyncFile(file);
+    return true;
+  });
+}
+
+// The longest the sync file thread waits for progress before looking again. Stopping it wakes the
+// progress word without changing it, which a thread about to wait would miss, so this bounds how
+// long destroying a context can take.
+constexpr uint64_t kSyncFileWatchSlice = 100'000'000; // nanoseconds
+
+// The context's sync file thread: waits for progress while any sync file is pending and makes those
+// whose submissions have completed readable. The generation is read before the check, so a
+// completion after the check ends the wait; a sync file added meanwhile was checked by the thread
+// that added it, after adding it.
+void watchSyncFiles(desktop_gpu_context *context) {
+  std::unique_lock held(context->syncLock);
+  while (!context->syncStopping) {
+    if (context->pendingSyncFiles.empty()) {
+      context->syncAdded.wait(held);
+      continue;
+    }
+    auto generation = desktop_gpu_progress_generation(context);
+    signalCompletedSyncFiles(*context, false);
+    if (context->pendingSyncFiles.empty()) {
+      continue;
+    }
+    held.unlock();
+    (void)desktop_gpu_wait_progress(context, generation, kSyncFileWatchSlice);
+    held.lock();
+  }
+}
+
+// Ends the sync file thread, making every sync file still pending readable, since the context's
+// submissions count as completed once it is gone. The thread may be waiting for progress, so the
+// progress page's word is woken, which needs only that it can be read; one about to wait misses
+// that and notices within kSyncFileWatchSlice.
+void stopSyncFiles(desktop_gpu_context &context) {
+  {
+    std::lock_guard held(context.syncLock);
+    context.syncStopping = true;
+    signalCompletedSyncFiles(context, true);
+  }
+  context.syncAdded.notify_all();
+  if (context.progress) {
+    (void)desktop::base::futexWake(reinterpret_cast<int *>(&context.progress->generation),
+                                   std::numeric_limits<size_t>::max());
+  }
+  if (context.syncWatcher.joinable()) {
+    context.syncWatcher.join();
+  }
+}
+
 } // namespace
 
 desktop_gpu *desktop_gpu_open(uint32_t protocol) {
@@ -728,6 +829,7 @@ void desktop_gpu_context_destroy(desktop_gpu_context *context) {
   if (!context) {
     return;
   }
+  stopSyncFiles(*context);
   auto &gpu = *context->gpu;
   bool okay = false;
   call(gpu, [&](Completion &done) { return destroyContext(*context, okay, done); });
@@ -953,4 +1055,113 @@ int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation,
   auto status = desktop::base::futexWait(reinterpret_cast<int *>(&context->progress->generation),
                                          static_cast<int>(generation), deadline);
   return status == desktop::SystemCallError::kTimedOut ? 1 : 0;
+}
+
+int desktop_gpu_sync_file_export(desktop_gpu_context *context, const uint32_t *timelines,
+                                 const uint64_t *completions, size_t count, int *descriptor) {
+  const auto *files = desktop::base::fileOperations();
+  if (!context || !descriptor || (count && (!timelines || !completions)) || !files ||
+      !files->wrapHandle) {
+    return -1;
+  }
+  PendingSyncFile file;
+  try {
+    file.timelines.assign(timelines, timelines + count);
+    file.completions.assign(completions, completions + count);
+  } catch (const std::bad_alloc &) {
+    return -1;
+  }
+  if (std::ranges::any_of(file.timelines, [](uint32_t timeline) {
+        return timeline >= DESKTOP_GPU_MAX_TIMELINES;
+      })) {
+    return -1;
+  }
+
+  // The descriptor holds the watched end with only the rights to watch it and pass it on, so its
+  // holders cannot set its bits.
+  desktop::EventHandle watched;
+  if (desktop::base::eventCreate(&watched, &file.signaler) != desktop::SystemCallError::kSuccess) {
+    return -1;
+  }
+  desktop::ObjectInfo about{};
+  desktop::Handle held;
+  const auto rights = desktop::HandleRights(desktop::base::kReadinessWatchRights);
+  const bool made =
+      (desktop::base::objectInfo(watched, &about) == desktop::SystemCallError::kSuccess) &&
+      (desktop::base::handleDuplicate(watched, rights, &held) ==
+       desktop::SystemCallError::kSuccess);
+  (void)desktop::base::handleClose(watched);
+  if (!made) {
+    (void)desktop::base::handleClose(file.signaler);
+    return -1;
+  }
+  // wrapHandle takes the handle whether or not it succeeds.
+  if (files->wrapHandle(held, rights, descriptor)) {
+    (void)desktop::base::handleClose(file.signaler);
+    return -1;
+  }
+  file.id = about.id;
+
+  if (syncFileDone(*context, file)) {
+    signalSyncFile(file);
+    return 0;
+  }
+
+  std::lock_guard locked(context->syncLock);
+  try {
+    if (!context->syncWatcher.joinable()) {
+      context->syncWatcher = std::thread(watchSyncFiles, context);
+    }
+    context->pendingSyncFiles.push_back(std::move(file));
+  } catch (const std::exception &) {
+    // With no thread to make it readable, it is made readable now: waiting on it then orders
+    // nothing, which is better than waiting forever.
+    desktop::base::logWarning("A GPU sync file could not be watched, so it is signaled at once.");
+    signalSyncFile(file);
+    return 0;
+  }
+  // Completed since the check above, perhaps after the thread last looked.
+  signalCompletedSyncFiles(*context, false);
+  context->syncAdded.notify_all();
+  return 0;
+}
+
+int desktop_gpu_sync_file_submissions(desktop_gpu_context *context, int descriptor,
+                                      uint32_t *timelines, uint64_t *completions, size_t capacity) {
+  const auto *files = desktop::base::fileOperations();
+  if (!context || (capacity && (!timelines || !completions)) || !files || !files->readHandle) {
+    return -1;
+  }
+  desktop::Handle held;
+  desktop::HandleRights rights;
+  if (files->readHandle(descriptor, &held, &rights)) {
+    return -1;
+  }
+  desktop::ObjectInfo about{};
+  uint32_t signals = 0;
+  const bool known =
+      (desktop::base::objectInfo(held, &about) == desktop::SystemCallError::kSuccess) &&
+      (about.type == desktop::ObjectType::kEvent) &&
+      (desktop::base::objectSignals(held, &signals) == desktop::SystemCallError::kSuccess);
+  (void)desktop::base::handleClose(held);
+  if (!known) {
+    return -1;
+  }
+
+  {
+    std::lock_guard locked(context->syncLock);
+    for (const auto &file : context->pendingSyncFiles) {
+      if (file.id != about.id) {
+        continue;
+      }
+      const auto count = std::min(capacity, file.timelines.size());
+      std::copy_n(file.timelines.begin(), count, timelines);
+      std::copy_n(file.completions.begin(), count, completions);
+      return static_cast<int>(file.timelines.size());
+    }
+  }
+
+  // Not pending here: readable already, whoever made it, or another's to wait for. The signals were
+  // read before the list, so one this context made readable after the read is found readable then.
+  return (desktop::base::readinessOf(signals) & desktop::base::kReadinessReadable) ? 0 : -1;
 }

@@ -1,14 +1,20 @@
 #include <atomic>
 #include <base/executor.h>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/readiness.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/event.h>
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <gpu/native.h>
+#include <gpu/progress.h>
+#include <poll.h>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace desktop {
@@ -167,6 +173,98 @@ int testGpuThreads(bool accelerated) {
 
   base::logInfo("GPU threads: %d threads made %d blob rounds each, %d failure(s).", kThreads,
                 kRounds, failures.load());
+  return failures;
+}
+
+// Sync files (library/gpu/README.md#sync-files), on whichever GPU libgpu opens: Venus under UTM,
+// the AMD GPU on the laptop, and none elsewhere, where there is nothing to check. Nothing is
+// submitted, so a sync file waits either for nothing or for a completion the context never reaches,
+// and destroying the context is what makes the second kind readable.
+int testGpuSyncFiles() {
+  const char *which = "Venus";
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
+  if (!gpu) {
+    which = "the AMD GPU";
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  }
+  if (!gpu) {
+    return 0;
+  }
+  auto *context = desktop_gpu_context_create(gpu, "suite-sync-files", 1);
+  if (!context) {
+    desktop_gpu_close(gpu);
+    base::logError("GPU sync files: no context.");
+    return 1;
+  }
+
+  int failures = 0;
+  auto readable = [](int descriptor, int timeout) {
+    struct pollfd watch = {descriptor, POLLIN, 0};
+    return (poll(&watch, 1, timeout) == 1) && (watch.revents & POLLIN);
+  };
+  uint32_t timelines[2] = {};
+  uint64_t completions[2] = {};
+
+  // Waiting for nothing, or for what has completed, it is readable at once and names nothing.
+  const uint32_t first = 0;
+  const uint64_t done = 0;
+  int empty = -1;
+  int finished = -1;
+  failures += desktop_gpu_sync_file_export(context, nullptr, nullptr, 0, &empty) != 0;
+  failures += desktop_gpu_sync_file_export(context, &first, &done, 1, &finished) != 0;
+  failures += !readable(empty, 0) || !readable(finished, 0);
+  failures += desktop_gpu_sync_file_submissions(context, finished, timelines, completions, 2) != 0;
+
+  // Waiting for a completion not yet reached, it is not readable, and its context can name what it
+  // waits for, through any duplicate.
+  const uint64_t later = 0x7fffffff;
+  int pending = -1;
+  int abandoned = -1;
+  failures += desktop_gpu_sync_file_export(context, &first, &later, 1, &pending) != 0;
+  failures += desktop_gpu_sync_file_export(context, &first, &later, 1, &abandoned) != 0;
+  auto copy = dup(pending);
+  failures += (copy < 0) || readable(pending, 0);
+  failures += (desktop_gpu_sync_file_submissions(context, copy, timelines, completions, 2) != 1) ||
+              (timelines[0] != first) || (completions[0] != later);
+
+  // A timeline the context cannot have is refused, and an event end this context did not make is
+  // another's to wait for.
+  const uint32_t beyond = DESKTOP_GPU_MAX_TIMELINES;
+  int refused = -1;
+  failures += desktop_gpu_sync_file_export(context, &beyond, &later, 1, &refused) != -1;
+  desktop::EventHandle watched;
+  desktop::EventHandle signaler;
+  int foreign = -1;
+  const auto *files = base::fileOperations();
+  if ((base::eventCreate(&watched, &signaler) != SystemCallError::kSuccess) || !files ||
+      files->wrapHandle(watched, HandleRights(base::kReadinessWatchRights), &foreign)) {
+    ++failures;
+  } else {
+    failures +=
+        desktop_gpu_sync_file_submissions(context, foreign, timelines, completions, 2) != -1;
+    close(foreign);
+  }
+  if (signaler.isValid()) {
+    base::handleClose(signaler);
+  }
+
+  // Every descriptor of one may be closed before it is signaled. Destroying the context makes the
+  // rest readable.
+  close(abandoned);
+  desktop_gpu_context_destroy(context);
+  failures += !readable(pending, 1000) || !readable(copy, 0);
+  desktop_gpu_close(gpu);
+
+  for (auto descriptor : {empty, finished, pending, copy}) {
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+  }
+  if (failures) {
+    base::logError("GPU sync files: %d failed check(s) on %s.", failures, which);
+  } else {
+    base::logInfo("GPU sync files: checked on %s.", which);
+  }
   return failures;
 }
 } // namespace desktop

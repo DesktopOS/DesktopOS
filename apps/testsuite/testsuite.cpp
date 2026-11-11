@@ -219,6 +219,7 @@ int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuDevices(bool accelerated);
 int testGpuThreads(bool accelerated);
+int testGpuSyncFiles();
 int testAmdGpuNative();
 int testAmdGpuPresentation(uint32_t width, uint32_t height);
 } // namespace desktop
@@ -28937,6 +28938,10 @@ int main(int argc, char *argv[], char *[]) {
   if (auto result = runTest("GPU threads", [] {
         return desktop::testGpuThreads(bootOption("graphics", "auto") == "vulkan");
       })) {
+    return result;
+  }
+
+  if (auto result = runTest("GPU sync files", desktop::testGpuSyncFiles)) {
     return result;
   }
 

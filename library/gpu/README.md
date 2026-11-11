@@ -64,6 +64,37 @@ the driver. The library releases its virtual mapping before asking the driver to
 revoke and recycle the aperture range. Closing a context closes its remaining
 resource capabilities.
 
-The interface contains no Vulkan or Skia types. Mesa's Venus backend owns the
-translation from Vulkan allocations, submissions and synchronization to these
+The interface contains no Vulkan or Skia types. Mesa's Venus backend and RADV's transport own
+the translation from Vulkan allocations, submissions and synchronization to these
 operations.
+
+## Sync files
+
+`desktop_gpu_sync_file_export` gives a sync file for submissions of a context: a
+descriptor that becomes readable once each has completed, as a Linux `sync_file` does once
+its fence has signaled. It is a [handle descriptor](../../services/files.md#handle-descriptors)
+holding one end of an event pair, with only the rights to watch it and pass it on, so `poll`
+and epoll watch it, `dup` shares it, and it can be passed to another process, whose
+holders cannot signal it. The library keeps the other end and the submissions, and a
+thread of its own for each context with sync files waiting, started with the first, waits
+on the progress page and sets the readable bit on each as its submissions complete, then
+closes its end. A lost context's submissions count as completed, and destroying a context
+makes every sync file it made readable, so nothing waits on one forever. One for
+submissions already completed, or none, is readable at once.
+
+`desktop_gpu_sync_file_submissions` turns a sync file the context made back into its
+submissions while it is still waiting, so a client can order its own later work after them
+as it orders work on one timeline, rather than wait on the processor; for any other sync
+file, such as another context's or another process's, it says so, and the caller waits for
+its readiness instead. This is how Mesa's RADV takes and gives Vulkan's `SYNC_FD` semaphores
+and fences ([the port](../../ports/mesa/README.md#radv)), which lets two Vulkan devices of one
+process, such as ANGLE's and Dawn's in Chromium's GPU process, order their work on an image
+they share without waiting on the processor. Venus makes none.
+
+The thread waits for progress in slices of at most 100 ms, since destroying a context
+wakes it without changing the word it waits on, which a thread about to wait would miss.
+Only the readable bit and the other end's closing are set: a sync file reports no error,
+unlike Linux's, and none ever stops being readable. The suite's `GPU sync files`
+([gpu.cpp](../../apps/testsuite/gpu.cpp)) checks them on whichever GPU libgpu opens, without
+submitting anything: one readable at once, one waiting for a completion its context never
+reaches until the context is destroyed, its submissions, and the refusals.

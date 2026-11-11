@@ -80,12 +80,24 @@ a device:
   for.
 - The same file keeps DRM syncobjs in the process as chains of points, binary syncobjs as
   point 0, each point waiting for the submissions still running. It offers everything
-  the Vulkan runtime's syncobj type uses, including timelines and `WAIT_AVAILABLE`, but no
-  file descriptors, so nothing is imported or exported. The service queues a submission
-  only once its dependencies have completed, so a submission first waits in the process
-  for the syncobjs it waits on. Those on its own ring are not waited for, since a ring
-  runs its work in order. The runtime submits only once every wait has been submitted,
-  so that wait is for the GPU alone, but it holds vdrm's submission lock meanwhile.
+  the Vulkan runtime's syncobj type uses, including timelines and `WAIT_AVAILABLE`. The
+  service queues a submission only once its dependencies have completed, so a submission
+  first waits in the process for the syncobjs it waits on. Those on its own ring are not
+  waited for, since a ring runs its work in order. The runtime submits only once every
+  wait has been submitted, so that wait is for the GPU alone, but it holds vdrm's
+  submission lock meanwhile.
+- What a syncobj waits for leaves the driver as a sync file, which is how RADV gives and
+  takes Vulkan's `SYNC_FD` semaphores and fences: exporting one gives libgpu's
+  [sync file](../../library/gpu/README.md#sync-files) for its submissions, and importing one
+  this context made gives its submissions back, so a device in the same process waits for
+  another's work as for its own, without the processor where both are on one ring.
+  Because `amdgpu_virtio` gives a process one device, every RADV device in it shares the
+  one context. Any other sync file, such as one radeonsi's context made or another process
+  passed, is kept duplicated and waited for until it is readable, rechecked every 2 ms. A
+  syncobj itself has no descriptor, so `OPAQUE_FD` semaphores cannot be shared, and an
+  export of a syncobj that waits for sync files from elsewhere as well as submissions
+  waits for those first, on the processor. This side has been compiled but has not yet
+  run on the laptop; libgpu's is checked by the suite.
 - [radv_desktop.c](radv_desktop.c) replaces RADV's DRM enumeration. It opens the first `gpu`
   device speaking the native-context protocol, and makes the physical device down the path
   RADV takes for `AMD_FORCE_VPIPE`, with no file descriptor. A machine without such a

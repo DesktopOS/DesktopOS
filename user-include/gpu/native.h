@@ -74,6 +74,25 @@ Export uint32_t desktop_gpu_progress_generation(desktop_gpu_context *context);
 Export int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation,
                                      uint64_t timeout);
 
+// A sync file: a descriptor that becomes readable once each of `count` submissions of `context`,
+// named by the timelines and completions desktop_gpu_submit gave, has completed, as a Linux
+// sync_file does once its fence has signaled. It holds an event end, so it can be duplicated,
+// watched by poll() and epoll, and passed to another process, and its holders can watch it but not
+// signal it. A thread of this library's makes it readable. A lost context's submissions count as
+// completed, and so does every submission of a destroyed context. With no submissions, or only
+// completed ones, it is readable at once. -1 on failure. See library/gpu/README.md#sync-files.
+Export int desktop_gpu_sync_file_export(desktop_gpu_context *context, const uint32_t *timelines,
+                                        const uint64_t *completions, size_t count, int *descriptor);
+
+// The submissions a sync file from desktop_gpu_sync_file_export on `context` waits for, so that
+// work submitted on the same context can be ordered after them, as a submission on their own
+// timeline already is, rather than waited for on the processor. Writes up to `capacity` of them
+// and returns how many there are, 0 once it is readable. -1 if the descriptor is not a sync file
+// this context made, which the caller waits for by its readiness instead.
+Export int desktop_gpu_sync_file_submissions(desktop_gpu_context *context, int descriptor,
+                                             uint32_t *timelines, uint64_t *completions,
+                                             size_t capacity);
+
 Export desktop_gpu_resource *desktop_gpu_resource_create(desktop_gpu_context *context,
                                                          uint32_t memory, uint32_t flags,
                                                          uint64_t blob_id, uint64_t size);
