@@ -702,6 +702,76 @@ base::Async<bool> Window::clipboardFormats(std::vector<std::string> &into) {
   co_return true;
 }
 
+base::Async<bool> Window::drag(std::vector<ClipboardItem> items, uint8_t actions, DragIcon size,
+                               Window *icon) {
+  size_t bytes = 0;
+  for (const auto &item : items) {
+    bytes += item.data.size();
+  }
+  auto drawn = size.width && size.height;
+  if (!valid() || bytes > kMaximumClipboardBytes || items.size() > kMaximumClipboardFormats ||
+      (drawn && (!icon || icon->state_ || icon->acquiring_))) {
+    co_return false;
+  }
+  auto request = state_->window.dragRequest();
+  auto list = request.initItems(static_cast<unsigned>(items.size()));
+  for (unsigned i = 0; i < items.size(); ++i) {
+    list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
+    list[i].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(items[i].data.data()),
+                                        items[i].data.size()));
+  }
+  request.setActions(actions);
+  request.setIconWidth(drawn ? size.width : 0);
+  request.setIconHeight(drawn ? size.height : 0);
+  request.setHotspotX(size.hotspotX);
+  request.setHotspotY(size.hotspotY);
+  auto answer = co_await request.send();
+  if (!answer.ok() || !valid()) {
+    co_return false;
+  }
+  if (drawn) {
+    // The drag has started whether or not its icon opens here; without it, the cursor shows it.
+    (void)co_await icon->attach(answer.handles.icon.take());
+  }
+  co_return true;
+}
+base::Async<bool> Window::acceptDrag(uint8_t action) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.acceptDragRequest();
+  request.setAction(action);
+  auto answer = co_await request.send();
+  co_return answer.ok() && valid();
+}
+base::Async<bool> Window::dropped(std::vector<ClipboardItem> &into) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto answer = co_await state_->window.droppedRequest().send();
+  if (!answer.ok() || !valid()) {
+    co_return false;
+  }
+  auto items = answer.results().getItems();
+  if (items.size() > kMaximumClipboardFormats) {
+    co_return false;
+  }
+  into.clear();
+  for (auto item : items) {
+    auto data = item.getData();
+    into.push_back({std::string(item.getFormat().cStr(), item.getFormat().size()),
+                    std::string(reinterpret_cast<const char *>(data.begin()), data.size())});
+  }
+  co_return true;
+}
+base::Async<bool> Window::cancelDrag() {
+  if (!valid()) {
+    co_return false;
+  }
+  auto answer = co_await state_->window.cancelDragRequest().send();
+  co_return answer.ok() && valid();
+}
+
 namespace {
 
 Input kindOf(::InputKind kind) {
@@ -752,6 +822,16 @@ Input kindOf(::InputKind kind) {
     return Input::kHidden;
   case ::InputKind::SELECT_ALL:
     return Input::kSelectAll;
+  case ::InputKind::DRAG_ENTER:
+    return Input::kDragEnter;
+  case ::InputKind::DRAG_MOTION:
+    return Input::kDragMotion;
+  case ::InputKind::DRAG_LEAVE:
+    return Input::kDragLeave;
+  case ::InputKind::DROP:
+    return Input::kDrop;
+  case ::InputKind::DRAG_ENDED:
+    return Input::kDragEnded;
   }
 
   return Input::kMotion;
@@ -794,6 +874,11 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.dismissedPopup = event.getDismissedPopup();
     carried.text = event.getText().cStr();
     carried.time = event.getTime();
+    carried.dragActions = event.getDragActions();
+    carried.dragAction = event.getDragAction();
+    for (auto format : event.getFormats()) {
+      carried.formats.emplace_back(format.cStr(), format.size());
+    }
     input_ = std::max(input_, carried.time);
     into.push_back(carried);
   }

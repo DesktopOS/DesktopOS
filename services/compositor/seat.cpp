@@ -9,6 +9,7 @@
 #include "seat.h"
 
 #include <icons/cursors.h>
+#include <window/drag.h>
 
 namespace desktop::compositor {
 namespace {
@@ -288,9 +289,15 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   // Pointer focus follows the pointer. A window that moved out from under a stationary pointer
   // counts as a leave. A grab holds focus in place: a dragged window moves out from under the
   // pointer every frame, and that is not leaving it.
-  if (placed_ && !grabbed_ && !relativeOwner_) {
+  if (placed_ && !grabbed_ && !relativeOwner_ && !drag_.source) {
     repoint();
     enter(insideOf(x_, y_), into);
+  }
+
+  // A drag follows the content under the pointer the same way: a target that went, or moved away,
+  // hears it leave, and what took its place hears it come.
+  if (drag_.source) {
+    retarget(false, into);
   }
 }
 
@@ -311,7 +318,7 @@ bool Seat::setRelativePointer(uint32_t window, bool enabled, std::vector<Deliver
     return true;
   }
   auto *owner = placementOf(window);
-  if (!owner || owner->modal || focus_ != window || blockedCapture_ == window ||
+  if (!owner || owner->modal || focus_ != window || blockedCapture_ == window || drag_.source ||
       (grabbed_ && (grabbed_ != window || grab_ != Part::kContent))) {
     return false;
   }
@@ -437,6 +444,43 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // it, since the position determines the window.
     return gesture;
   }
+  // A drag of content owns the pointer until its release: the content under it hears the drag
+  // rather than the pointer, and the release drops it there.
+  if (drag_.source) {
+    retarget(x_ != was || y_ != wasY, into);
+    if ((scrollVertical || scrollHorizontal) && drag_.target) {
+      if (const auto *placement = placementOf(drag_.target)) {
+        Event event;
+        event.kind = Input::kScroll;
+        event.x = x_;
+        event.y = y_;
+        localTo(*placement, event.x, event.y);
+        event.scrollVertical = scrollVertical;
+        event.scrollHorizontal = scrollHorizontal;
+        into.push_back({drag_.target, event});
+      }
+    }
+    if (button == kLeftButton && action == kRelease) {
+      gesture.dragEnded = true;
+      const auto *placement = drag_.target ? placementOf(drag_.target) : nullptr;
+      if (placement && drag_.accepted) {
+        Event event;
+        event.kind = Input::kDrop;
+        event.x = x_;
+        event.y = y_;
+        localTo(*placement, event.x, event.y);
+        event.dragAction = drag_.accepted;
+        into.push_back({drag_.target, event});
+        gesture.dropTarget = drag_.target;
+        gesture.dropAction = drag_.accepted;
+        endDrag(drag_.accepted, into);
+      } else {
+        cancelDrag(into);
+      }
+    }
+    return gesture;
+  }
+
   if (button == kLeftButton && action == kPress && insideOf(x_, y_) == blockedCapture_) {
     blockedCapture_ = 0;
   }
@@ -646,6 +690,137 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   }
 
   return gesture;
+}
+
+bool Seat::startDrag(uint32_t window, uint8_t actions, std::vector<std::string> formats,
+                     std::vector<Delivery> &into) {
+  actions &= window::kDragActions;
+  if (!actions || !canDrag(window)) {
+    return false;
+  }
+
+  // The press that began it is the drag's now: its release drops, and reaches no one as a button.
+  grabbed_ = 0;
+  grab_ = Part::kNone;
+  dragging_ = false;
+  leave(into);
+  pointing_ = {};
+
+  drag_ = {};
+  drag_.source = window;
+  drag_.offered = actions;
+  drag_.actions = window::narrowDrag(actions, shift_, control_);
+  drag_.formats = std::move(formats);
+  retarget(false, into);
+  return true;
+}
+
+void Seat::retarget(bool moved, std::vector<Delivery> &into) {
+  auto window = placed_ ? insideOf(x_, y_) : 0;
+  const auto *placement = window ? placementOf(window) : nullptr;
+
+  // A window with a dialog over it takes no presses, and no drops either.
+  if (placement && placement->modal) {
+    window = 0;
+    placement = nullptr;
+  }
+
+  if (window != drag_.target) {
+    if (drag_.target) {
+      Event event;
+      event.kind = Input::kDragLeave;
+      into.push_back({drag_.target, event});
+    }
+    drag_.target = window;
+    drag_.accepted = 0;
+    if (placement) {
+      Event event;
+      event.kind = Input::kDragEnter;
+      event.x = x_;
+      event.y = y_;
+      localTo(*placement, event.x, event.y);
+      event.dragActions = drag_.actions;
+      event.formats = drag_.formats;
+      into.push_back({window, event});
+    }
+    return;
+  }
+
+  if (moved && placement) {
+    Event event;
+    event.kind = Input::kDragMotion;
+    event.x = x_;
+    event.y = y_;
+    localTo(*placement, event.x, event.y);
+    event.dragActions = drag_.actions;
+    into.push_back({window, event});
+  }
+}
+
+bool Seat::acceptDrag(uint32_t window, uint8_t action) {
+  if (!drag_.source || !window || window != drag_.target ||
+      (action && (!window::singleDrag(action) || !(action & drag_.actions)))) {
+    return false;
+  }
+  drag_.accepted = action;
+  return true;
+}
+
+void Seat::dragModifiers(bool shift, bool control, std::vector<Delivery> &into) {
+  shift_ = shift;
+  control_ = control;
+  if (!drag_.source) {
+    return;
+  }
+
+  auto actions = window::narrowDrag(drag_.offered, shift, control);
+  if (actions == drag_.actions) {
+    return;
+  }
+  drag_.actions = actions;
+  if (!(drag_.accepted & actions)) {
+    drag_.accepted = 0;
+  }
+
+  // Where it already is, offered something else, so the target answers again.
+  if (const auto *placement = drag_.target ? placementOf(drag_.target) : nullptr) {
+    Event event;
+    event.kind = Input::kDragMotion;
+    event.x = x_;
+    event.y = y_;
+    localTo(*placement, event.x, event.y);
+    event.dragActions = actions;
+    into.push_back({drag_.target, event});
+  }
+}
+
+void Seat::cancelDrag(std::vector<Delivery> &into) {
+  if (!drag_.source) {
+    return;
+  }
+  if (drag_.target) {
+    Event event;
+    event.kind = Input::kDragLeave;
+    into.push_back({drag_.target, event});
+  }
+  endDrag(window::kDragNone, into);
+}
+
+void Seat::endDrag(uint8_t action, std::vector<Delivery> &into) {
+  Event event;
+  event.kind = Input::kDragEnded;
+  event.dragAction = action;
+  into.push_back({drag_.source, event});
+  drag_ = {};
+
+  // A drag canceled while the button is down still owns its release, which reaches no one.
+  suppressedButtons_ |= buttons_;
+
+  // The pointer is simply over whatever is under it again.
+  if (placed_ && !relativeOwner_) {
+    repoint();
+    enter(insideOf(x_, y_), into);
+  }
 }
 
 void Seat::focusOn(uint32_t window, std::vector<Delivery> &into) {

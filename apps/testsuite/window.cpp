@@ -740,6 +740,133 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.executor.stop();
 }
 
+// Drag and drop at the Window protocol: what the service checks before the compositor sees a drag,
+// and what the window library sends and reads. Where a drag goes is the seat's, which the build
+// machine's input routing test checks.
+base::Task dragTests(Harness &test) {
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach drag channel");
+  test.check(!co_await test.window.drag({{"text/plain", "a"}}, window::kDragMove),
+             "a service without drag and drop refuses a drag");
+
+  struct Started {
+    std::vector<window::ClipboardItem> items;
+    uint8_t actions = 0;
+    unsigned calls = 0;
+  } started;
+  uint8_t accepted = 0xff;
+  bool accepting = true;
+  std::vector<window::ClipboardItem> dropped{{"text/uri-list", "file:///Home/a\r\n"}};
+  bool holding = false;
+  unsigned canceled = 0;
+  test.service.allowDrag(
+      [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t, uint32_t, uint32_t,
+          uint32_t, desktop::ChannelHandle &, SystemCallError &) {
+        started.items = std::move(items);
+        started.actions = actions;
+        ++started.calls;
+        return true;
+      },
+      [&](uint8_t action, SystemCallError &error) {
+        accepted = action;
+        error = SystemCallError::kNotReady;
+        return accepting;
+      },
+      [&]() -> const std::vector<window::ClipboardItem> * { return holding ? &dropped : nullptr; },
+      [&] { ++canceled; });
+
+  test.check(co_await test.window.drag({{"text/uri-list", "file:///Home/a"}, {"text/plain", "a"}},
+                                       window::kDragCopy | window::kDragMove) &&
+                 started.calls == 1 && started.actions == 3 && started.items.size() == 2 &&
+                 started.items[0].format == "text/uri-list",
+             "a drag reaches the compositor with its items and actions");
+  auto rawDrag = [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t width,
+                     uint32_t height) {
+    auto request = test.raw.dragRequest();
+    auto list = request.initItems(static_cast<unsigned>(items.size()));
+    for (unsigned i = 0; i < items.size(); ++i) {
+      list[i].setFormat(items[i].format.c_str());
+      list[i].setData(capnp::Data::Reader(
+          reinterpret_cast<const capnp::byte *>(items[i].data.data()), items[i].data.size()));
+    }
+    request.setActions(actions);
+    request.setIconWidth(width);
+    request.setIconHeight(height);
+    return request.send();
+  };
+  auto none = co_await rawDrag({{"text/plain", "a"}}, 0, 0, 0);
+  auto unknown = co_await rawDrag({{"text/plain", "a"}}, 8, 0, 0);
+  auto wide = co_await rawDrag({{"text/plain", "a"}}, 1, window::kMaximumDragIcon + 1, 8);
+  auto flat = co_await rawDrag({{"text/plain", "a"}}, 1, 8, 0);
+  auto latin = co_await rawDrag({{"text/plain", "caf\xe9"}}, 1, 0, 0);
+  auto large = co_await rawDrag(
+      {{"text/plain", std::string(window::kMaximumClipboardBytes + 1, 'x')}}, 1, 0, 0);
+  test.check(
+      none.status() == SystemCallError::kInvalid && unknown.status() == SystemCallError::kInvalid &&
+          wide.status() == SystemCallError::kInvalid && flat.status() == SystemCallError::kInvalid,
+      "the service refuses a drag offering nothing, an unknown action or a bad icon size");
+  test.check(latin.status() == SystemCallError::kIllegalSequence &&
+                 large.status() == SystemCallError::kInvalid && started.calls == 1,
+             "and items the clipboard would refuse, before the compositor sees them");
+
+  test.check(co_await test.window.acceptDrag(window::kDragMove) && accepted == window::kDragMove,
+             "an answer reaches the compositor");
+  accepting = false;
+  test.check(!co_await test.window.acceptDrag(window::kDragCopy),
+             "and its refusal reaches the window");
+
+  std::vector<window::ClipboardItem> read{{"unchanged", ""}};
+  test.check(!co_await test.window.dropped(read) && read.size() == 1 &&
+                 read[0].format == "unchanged",
+             "nothing dropped reads as a failure, leaving what was there");
+  holding = true;
+  test.check(co_await test.window.dropped(read) && read.size() == 1 &&
+                 read[0].format == "text/uri-list" && read[0].data == dropped[0].data,
+             "what was dropped is read, bytes as they are");
+  test.check(co_await test.window.cancelDrag() && canceled == 1, "a cancel reaches the compositor");
+
+  // The drag's events carry their actions and formats through the protocol.
+  compositor::Event enter;
+  enter.kind = compositor::Input::kDragEnter;
+  enter.x = 7;
+  enter.y = 9;
+  enter.dragActions = window::kDragCopy | window::kDragLink;
+  enter.formats = {"text/uri-list", "text/plain"};
+  test.service.post(enter);
+  compositor::Event drop;
+  drop.kind = compositor::Input::kDrop;
+  drop.dragAction = window::kDragLink;
+  test.service.post(drop);
+  std::vector<window::Event> events;
+  test.check(co_await test.window.input(events) && events.size() == 2 &&
+                 events[0].kind == window::Input::kDragEnter && events[0].x == 7 &&
+                 events[0].dragActions == 5 && events[0].formats == enter.formats &&
+                 events[1].kind == window::Input::kDrop &&
+                 events[1].dragAction == window::kDragLink,
+             "drag events arrive with their actions and formats");
+
+  // Many entries carrying the most formats there can be still arrive, over several reads, each of
+  // which fits a message.
+  enter.formats.clear();
+  for (size_t index = 0; index < window::kMaximumClipboardFormats; ++index) {
+    enter.formats.push_back(std::string(window::kMaximumClipboardFormat - 1, 'a') +
+                            static_cast<char>('0' + index));
+  }
+  for (int index = 0; index < 40; ++index) {
+    test.service.post(enter);
+  }
+  size_t reads = 0, entered = 0;
+  while (entered < 40 && co_await test.window.input(events)) {
+    ++reads;
+    for (const auto &event : events) {
+      entered += event.kind == window::Input::kDragEnter && event.formats == enter.formats;
+    }
+  }
+  test.check(entered == 40 && reads > 1,
+             "a run of entries too large for one message is read in several");
+  test.executor.stop();
+}
+
 base::Task watch(Harness &test, bool &finished) {
   (void)co_await test.window.reconfigured();
   finished = true;
@@ -1926,6 +2053,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(titleTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(dragTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

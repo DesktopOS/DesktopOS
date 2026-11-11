@@ -62,6 +62,14 @@ enum class Input {
 
   // Super+A: select everything in what has focus, ordered with other input.
   kSelectAll,
+
+  // Drag and drop; see Seat::startDrag. A drag entered this window's content, moved in it, or left
+  // it; it was dropped here; and, to the window it came from, it ended.
+  kDragEnter,
+  kDragMotion,
+  kDragLeave,
+  kDrop,
+  kDragEnded,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -90,6 +98,13 @@ struct Event {
 
   // For kKey, the text it types; see window.capnp's InputEvent.
   std::string text;
+
+  // For kDragEnter and kDragMotion, the actions the drop may take now, as window/drag.h's bits; for
+  // kDrop and kDragEnded, the one it took, or none. kDragEnter carries what the drag holds, by
+  // format.
+  uint8_t dragActions = 0;
+  uint8_t dragAction = 0;
+  std::vector<std::string> formats;
 
   // When the input behind it reached the machine, or zero; see window.capnp's InputEvent.
   uint64_t time = 0;
@@ -151,6 +166,12 @@ struct Gesture {
   // caption was pressed, moved as far as the pointer has. A floating window follows it.
   int32_t left = 0;
   int32_t top = 0;
+
+  // A drag of content (Seat::startDrag) ended on this report's release: dropped on `dropTarget`
+  // with `dropAction`, or, with neither, on nothing that took it. The deliveries tell both ends.
+  bool dragEnded = false;
+  uint32_t dropTarget = 0;
+  uint8_t dropAction = 0;
 };
 
 // The pointer's effect on a frame, which determines how the frame is drawn.
@@ -296,6 +317,42 @@ public:
   // and until it is dropped or leaves the screen, or zero.
   uint32_t dragged() const;
 
+  // Drag and drop between windows' content. `window`, holding the left button it pressed in its
+  // content, starts carrying what it offers: `actions`, window/drag.h's bits, and the `formats`
+  // its items are in. Its grab ends and it hears the pointer leave, and from then until the release
+  // the content under the pointer, the source's own included, hears kDragEnter, kDragMotion and
+  // kDragLeave rather than the pointer's motion and buttons, offered the actions Shift and Control
+  // leave (window::narrowDrag). A window with a dialog over it is not a target. The target answers
+  // with acceptDrag. The release drops on the target if it took one of the actions, which hears
+  // kDrop, and the source hears kDragEnded with the action, or none. Scrolling still reaches the
+  // content under the pointer. False, changing nothing, for a window not holding such a press, or
+  // while a drag or relative capture is under way. See services/windows.md, Drag and drop.
+  bool startDrag(uint32_t window, uint8_t actions, std::vector<std::string> formats,
+                 std::vector<Delivery> &into);
+  // Whether startDrag would accept `window`, given some action to offer.
+  bool canDrag(uint32_t window) const {
+    return window && !drag_.source && !relativeOwner_ && grabbed_ == window &&
+           grab_ == Part::kContent;
+  }
+
+  // The target's answer for where the drag is: one of the actions it was last offered, or none.
+  // False for a window that is not the target, or an action it was not offered.
+  bool acceptDrag(uint32_t window, uint8_t action);
+
+  // Shift and Control as they now are, which narrow what a drag offers; a target offered something
+  // else hears kDragMotion where the drag is, and must answer again.
+  void dragModifiers(bool shift, bool control, std::vector<Delivery> &into);
+
+  // Ends a drag without dropping, as Escape or its source going does: the target hears it leave
+  // and the source that it ended with none. Nothing without a drag.
+  void cancelDrag(std::vector<Delivery> &into);
+
+  // The window a drag came from, or zero while there is none; the content it is over, if that is a
+  // target; and the action that target last chose there, which the release would take.
+  uint32_t dragSource() const { return drag_.source; }
+  uint32_t dragTarget() const { return drag_.target; }
+  uint8_t dragAction() const { return drag_.accepted; }
+
 private:
   // The window whose frame contains a point, or zero. Searches topmost first.
   uint32_t windowAt(int32_t x, int32_t y) const;
@@ -324,6 +381,12 @@ private:
   void enter(uint32_t window, std::vector<Delivery> &into);
   void leave(std::vector<Delivery> &into);
   void refocus(uint32_t window, std::vector<Delivery> &into);
+
+  // Follows a drag to the content under the pointer, telling the target it left and the next that
+  // it came, or the target where it moved when `moved`.
+  void retarget(bool moved, std::vector<Delivery> &into);
+  // The end of a drag, dropped with `action` or ended with none.
+  void endDrag(uint8_t action, std::vector<Delivery> &into);
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;
@@ -366,5 +429,19 @@ private:
   int32_t grabX_ = 0;
   int32_t grabY_ = 0;
   Rectangle grabFrame_;
+
+  // A drag of content: the window it came from (zero for none), what it offers and holds, what the
+  // keys leave of that, the content under the pointer that hears it, and that window's answer.
+  struct Drag {
+    uint32_t source = 0;
+    uint8_t offered = 0;
+    uint8_t actions = 0;
+    std::vector<std::string> formats;
+    uint32_t target = 0;
+    uint8_t accepted = 0;
+  };
+  Drag drag_;
+  bool shift_ = false;
+  bool control_ = false;
 };
 } // namespace desktop::compositor

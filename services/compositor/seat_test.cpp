@@ -10,6 +10,7 @@
 #include "seat.h"
 
 #include <icons/cursors.h>
+#include <window/drag.h>
 
 #include <stdio.h>
 #include <vector>
@@ -85,6 +86,16 @@ const char *nameOf(Input kind) {
     return "shown";
   case Input::kHidden:
     return "hidden";
+  case Input::kDragEnter:
+    return "dragEnter";
+  case Input::kDragMotion:
+    return "dragMotion";
+  case Input::kDragLeave:
+    return "dragLeave";
+  case Input::kDrop:
+    return "drop";
+  case Input::kDragEnded:
+    return "dragEnded";
   }
 
   return "?";
@@ -1045,6 +1056,139 @@ int main() {
       button |= event.window == 1 && event.event.kind == Input::kButton;
     }
     check("panel receives its launcher press", button);
+  }
+
+  // Drag and drop: only a window holding a press in its content starts one; the content under the
+  // pointer hears it come, move and go and answers; the release drops where the answer was yes.
+  {
+    using namespace desktop::window;
+    Seat seat;
+    seat.attach(400, 300, 240);
+    seat.axes(true, 400, 300);
+    std::vector<Delivery> out;
+    Placement left{1, {0, 0, 200, 300}, {0, 0, 200, 300}, 240};
+    Placement right{2, {200, 0, 200, 300}, {200, 0, 200, 300}, 240};
+    seat.place({left, right}, out);
+    seat.pointer(kAbsolute, 20, 40, 0, 0, 0, 0, out);
+    out.clear();
+    check("no drag starts without a press", !seat.startDrag(1, kDragMove, {"text/plain"}, out));
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    check("nor from a window not holding it", !seat.startDrag(2, kDragMove, {"text/plain"}, out));
+    check("nor offering nothing", !seat.startDrag(1, kDragNone, {"text/plain"}, out));
+    out.clear();
+    check("the window holding a press in its content can",
+          seat.startDrag(1, kDragCopy | kDragMove, {"text/plain", "text/uri-list"}, out));
+    checkValue("and is the source", seat.dragSource(), 1);
+    check("a second drag waits for the first", !seat.startDrag(1, kDragMove, {}, out));
+    checkDelivery("the source hears the pointer leave", out, 0, 1, Input::kLeave);
+    checkDelivery("and the drag come, since it is over it", out, 1, 1, Input::kDragEnter);
+    check("at its own units, with what is offered and held",
+          out.size() > 1 && out[1].event.x == 10 && out[1].event.y == 20 &&
+              out[1].event.dragActions == (kDragCopy | kDragMove) &&
+              out[1].event.formats.size() == 2 && out[1].event.formats[1] == "text/uri-list");
+    checkValue("the source's content is the target", seat.dragTarget(), 1);
+
+    out.clear();
+    seat.pointer(kAbsolute, 30, 40, 0, 0, 0, 0, out);
+    checkDelivery("moving tells the target", out, 0, 1, Input::kDragMotion);
+    checkValue("and nothing else", static_cast<long>(out.size()), 1);
+    check("a window that is not the target cannot answer", !seat.acceptDrag(2, kDragMove));
+    check("nor can the target choose what is not offered", !seat.acceptDrag(1, kDragLink));
+    check("or two actions at once", !seat.acceptDrag(1, kDragCopy | kDragMove));
+    check("it chooses one offered", seat.acceptDrag(1, kDragMove));
+    checkValue("which a release would take", seat.dragAction(), kDragMove);
+
+    out.clear();
+    seat.pointer(kAbsolute, 300, 40, 0, 0, 0, 0, out);
+    checkDelivery("leaving one window tells it", out, 0, 1, Input::kDragLeave);
+    checkDelivery("and the next hears it come", out, 1, 2, Input::kDragEnter);
+    checkValue("whose answer starts as none", seat.dragAction(), kDragNone);
+    check("the new target answers", seat.acceptDrag(2, kDragMove));
+
+    out.clear();
+    seat.dragModifiers(false, true, out);
+    checkDelivery("Control asks for a copy, which the target hears where it is", out, 0, 2,
+                  Input::kDragMotion);
+    check("offered the copy alone",
+          !out.empty() && out[0].event.dragActions == kDragCopy && out[0].event.x == 50);
+    checkValue("so the move it chose is gone", seat.dragAction(), kDragNone);
+    check("and it chooses the copy", seat.acceptDrag(2, kDragCopy));
+    out.clear();
+    seat.dragModifiers(false, false, out);
+    check("letting go offers both again", !out.empty() && out[0].event.dragActions == 3);
+    checkValue("keeping the copy chosen", seat.dragAction(), kDragCopy);
+
+    out.clear();
+    seat.pointer(kNone, 0, 0, 0, 0, 120, 0, out);
+    checkDelivery("the wheel reaches the target", out, 0, 2, Input::kScroll);
+
+    out.clear();
+    auto gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("the release ends the drag", gesture.dragEnded && seat.dragSource() == 0);
+    check("dropped on the target with its choice",
+          gesture.dropTarget == 2 && gesture.dropAction == kDragCopy);
+    checkDelivery("which hears the drop", out, 0, 2, Input::kDrop);
+    check("where it was, with the action", !out.empty() && out[0].event.x == 50 &&
+                                               out[0].event.y == 20 &&
+                                               out[0].event.dragAction == kDragCopy);
+    checkDelivery("then the source hears it ended", out, 1, 1, Input::kDragEnded);
+    check("in a copy", out.size() > 1 && out[1].event.dragAction == kDragCopy);
+    checkDelivery("and the pointer is over the target again", out, 2, 2, Input::kEnter);
+    checkValue("with no button event", static_cast<long>(out.size()), 3);
+
+    // A target that never answers yes gets no drop, and the source hears none.
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    out.clear();
+    check("a window can drag again", seat.startDrag(2, kDragMove, {"text/plain"}, out));
+    out.clear();
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("released unanswered, nothing is dropped", gesture.dragEnded && !gesture.dropTarget);
+    checkDelivery("the target hears the drag leave", out, 0, 2, Input::kDragLeave);
+    checkDelivery("and the source that it ended", out, 1, 2, Input::kDragEnded);
+    check("with none", out.size() > 1 && out[1].event.dragAction == kDragNone);
+
+    // Escape cancels while the button is down; its release then reaches no one.
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    seat.startDrag(2, kDragMove, {}, out);
+    out.clear();
+    seat.cancelDrag(out);
+    checkDelivery("a cancel tells the target it left", out, 0, 2, Input::kDragLeave);
+    checkDelivery("and the source it ended", out, 1, 2, Input::kDragEnded);
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    checkValue("the release afterward is no one's", static_cast<long>(out.size()), 0);
+
+    // A window with a dialog over it is not a target, and a layout moving the target away follows
+    // the drag to what is under the pointer now.
+    seat.pointer(kAbsolute, 20, 40, kLeft, kPress, 0, 0, out);
+    seat.startDrag(1, kDragMove, {}, out);
+    right.modal = 3;
+    out.clear();
+    seat.pointer(kAbsolute, 300, 40, 0, 0, 0, 0, out);
+    seat.place({left, right}, out);
+    checkValue("a window with a dialog is no target", seat.dragTarget(), 0);
+    right.modal = 0;
+    out.clear();
+    seat.place({left, right}, out);
+    checkDelivery("without one it is", out, 0, 2, Input::kDragEnter);
+    out.clear();
+    seat.place({left}, out);
+    checkDelivery("a target that goes hears it leave", out, 0, 2, Input::kDragLeave);
+    checkValue("leaving none", seat.dragTarget(), 0);
+    check("relative capture waits for the drag", !seat.setRelativePointer(1, true, out));
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    checkValue("and the drag ends with the release", seat.dragSource(), 0);
+  }
+
+  // What Shift and Control leave of a drag's actions.
+  {
+    using namespace desktop::window;
+    checkValue("neither leaves all", narrowDrag(kDragActions, false, false), kDragActions);
+    checkValue("Control asks for a copy", narrowDrag(kDragActions, false, true), kDragCopy);
+    checkValue("Shift for a move", narrowDrag(kDragActions, true, false), kDragMove);
+    checkValue("both for a link", narrowDrag(kDragActions, true, true), kDragLink);
+    checkValue("none where the source does not offer it", narrowDrag(kDragMove, false, true),
+               kDragNone);
   }
 
   // The cursor for each frame part: a resize arrow along edges it moves, the client's cursor over

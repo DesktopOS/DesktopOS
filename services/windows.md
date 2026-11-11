@@ -1073,7 +1073,8 @@ Writes whose data together exceed
 `kMaximumClipboardFormat` (255 bytes), return `kInvalid` and leave the stored value unchanged;
 plain text that is not UTF-8 returns `kIllegalSequence`. The bounds leave space for RPC framing in
 a channel message. A service without shared clipboard storage returns `kNoCall`. There are no lazy
-ownership callbacks, change notifications, history, persistence or drag-and-drop support.
+ownership callbacks, change notifications, history or persistence. A drag carries data the same
+way; see [Drag and drop](#drag-and-drop).
 
 The client helpers [`Window::writeClipboard`, `Window::readClipboard` and
 `Window::clipboardFormats`](../user-include/window/window.h) write a list of formats or plain text
@@ -1082,6 +1083,57 @@ They return false on refusal, transport failure or stopping the Window. Reads an
 caller's string or list unchanged on failure. Pending calls follow Window's stop/drain/close
 lifetime. Toolkit integration and single-line paste policy are described in
 [text editing](../library/ui/README.md#text-editing).
+
+### Drag and drop
+
+A window drags data to another, or within itself, through the compositor, which moves the pointer
+and so knows what is under it ([seat.h](compositor/seat.h), tested on the build machine).
+`Window.drag` starts one from a window holding the left button it pressed in its content, so a
+client cannot start a drag the person did not begin; it is refused with `kNotReady` once the
+button has come up, during another drag, during relative pointer capture, or while the
+[trusted window](#the-trusted-path) is open, and opening that window ends a drag. The drag
+offers items in formats, as a clipboard write does, under the same bounds and checks, and the
+actions their drop may take ([window/drag.h](../user-include/window/drag.h)): copy, move and link.
+
+From then until the release, the press is the drag's. The source hears the pointer leave, and the
+content of whichever window is under the pointer, the source's own included, hears `dragEnter` with
+where it is, the actions offered and the formats held, then `dragMotion` as it moves and `dragLeave`
+when it goes, in place of the pointer's motion and buttons; scrolling still reaches it, so a list
+can be scrolled with the wheel while something is held over it. A window with a dialog over it is
+no target. The target answers each `dragEnter` and `dragMotion` with `Window.acceptDrag`: one
+action offered, or none. The cursor shows the last answer: `drag-move`, `drag-copy` or
+`drag-link`, and `not-allowed` for none or no target. A layout change moves the drag as it moves
+the pointer's focus: a target that goes or moves away hears it leave, and what is now under the
+pointer hears it come.
+
+Shift and Control narrow what is offered, as in Windows: Control asks for a copy, Shift for a move
+and both for a link, so a target is offered only that, or nothing when the source does not offer
+it, and neither leaves the target to choose its own default among them all. A change while the
+drag is over a target sends it `dragMotion` with the new actions, and an answer no longer offered
+is dropped until it answers again. Escape ends the drag without a drop.
+
+The release drops on the target if its last answer was an action: it hears `drop`, with where and
+which action, and then reads the items with `Window.dropped`, in every format, until another drag
+starts. Only the window dropped on can read them, and nothing reads them before the drop, so
+holding something over a window shows it the formats and nothing else. The source then hears
+`dragEnded` with the action taken, or none when the release found no target that took it, Escape
+or `Window.cancelDrag` ended it, or the source closed. The action is what the target last
+accepted; nothing reports whether the target then did it. A move leaves the source to remove what
+it moved where the target has not, as dragging selected text does; a file manager's target moves
+the files itself.
+
+A drag may have an icon: given a size, at most `window::kMaximumDragIcon` (256) units a side, and
+the point on it that rides on the pointer's tip, `Window.drag` returns a window the compositor
+shows there, above every other window and taking no input, until the drag ends, when it is taken
+off the screen and asked to close. Its client draws it as any window, translucent if it likes
+([translucent windows](#translucent-windows)). It is held on the screen as an overlay is, so near
+an edge it slides along it rather than leaving. Without one the cursor alone shows the drag.
+
+The input queue's events carry the formats on `dragEnter`, so an answer to `Window.input` stops
+short of 64 events once their text and formats reach 32 KiB, and the rest follow on the next read.
+A queue overflow loses drag events as it loses others; a client treats `reset` as the drag having
+left. The suite's window presentation test checks what the service refuses and what the window
+library sends and reads; the build machine's input routing test checks where a drag goes.
 
 ### Relative pointer capture
 
@@ -1335,6 +1387,7 @@ Which one is shown depends on the part of the window under the pointer:
 | Under the pointer | Cursor |
 |---|---|
 | A window's content | The one its client chose with `Window.setCursor`, or its picture from `Window.setCursorImage`; the arrow until it chooses |
+| Anything, while a window's data is dragged | What dropping it there would do: `drag-move`, `drag-copy`, `drag-link` or `not-allowed` ([Drag and drop](#drag-and-drop)) |
 | A frame edge or corner that moves a divider | The resize arrow for the edges it moves (`resize-ew`, `resize-ns`, `resize-nwse`, `resize-nesw`) |
 | An edge of the screen, the caption, its buttons, or nothing | `arrow` |
 

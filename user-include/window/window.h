@@ -20,6 +20,7 @@
 #include <vector>
 #include <window/clipboard.h>
 #include <window/cursor.h>
+#include <window/drag.h>
 #include <window/geometry.h>
 
 // The client side of services/compositor/window.capnp: connecting to the compositor, creating
@@ -110,6 +111,22 @@ enum class Input {
   // Super+A asked for everything in what has focus to be selected, a standard request like copy
   // and paste.
   kSelectAll,
+
+  // A drag (Window::drag) came over this window's content, offered `dragActions` and holding
+  // `formats`; moved in it, or was offered other actions as Shift and Control changed; or left it
+  // or ended without a drop. Answer each kDragEnter and kDragMotion with acceptDrag. The pointer's
+  // motion and buttons do not arrive meanwhile.
+  kDragEnter,
+  kDragMotion,
+  kDragLeave,
+
+  // The drag was dropped here with the action last accepted, in `dragAction`; read what it holds
+  // with dropped.
+  kDrop,
+
+  // To the window a drag came from: it ended, with the action the target took in `dragAction`, or
+  // none. See services/windows.md, Drag and drop.
+  kDragEnded,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -142,6 +159,20 @@ struct Event {
   // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero
   // for an event the compositor made; see window.capnp's InputEvent.
   uint64_t time = 0;
+  // kDragEnter and kDragMotion: the actions a drop may take now, as window/drag.h's bits. kDrop and
+  // kDragEnded: the one taken, or kDragNone. kDragEnter: the formats the drag holds.
+  uint8_t dragActions = 0;
+  uint8_t dragAction = 0;
+  std::vector<std::string> formats;
+};
+
+// A drag's icon: its size in logical units, at most kMaximumDragIcon a side, and the point of it
+// on the pointer's tip. No size means no icon.
+struct DragIcon {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t hotspotX = 0;
+  uint32_t hotspotY = 0;
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a
@@ -396,6 +427,20 @@ public:
   base::Async<bool> readClipboard(std::string &into);
   base::Async<bool> readClipboard(std::string_view format, std::string &into);
   base::Async<bool> clipboardFormats(std::vector<std::string> &into);
+  // Drag and drop (services/windows.md, Drag and drop). drag starts dragging `items`, held to the
+  // clipboard's bounds, out of this window, offering `actions` (window/drag.h's bits) for their
+  // drop; the window must hold the left button it pressed in its content, as one that saw the
+  // pointer go far enough from a press does. With an icon size, `icon`, which must not be open, is
+  // opened as the window shown under the pointer until the drag ends, for the caller to draw and to
+  // close once it hears kDragEnded. False on refusal, as when the button has already come up.
+  // acceptDrag answers a kDragEnter or kDragMotion with the action a drop there would take, or
+  // kDragNone. dropped reads what a drag dropped here holds, after kDrop, leaving `into` as it
+  // was on failure. cancelDrag ends a drag this window started without a drop.
+  base::Async<bool> drag(std::vector<ClipboardItem> items, uint8_t actions, DragIcon size = {},
+                         Window *icon = nullptr);
+  base::Async<bool> acceptDrag(uint8_t action);
+  base::Async<bool> dropped(std::vector<ClipboardItem> &into);
+  base::Async<bool> cancelDrag();
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   // Another channel to this window, for code that draws it on its own thread, such as a Vulkan

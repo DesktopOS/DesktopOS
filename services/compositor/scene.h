@@ -58,11 +58,12 @@ struct Buffer {
 // and can be tested on the build machine.
 class Scene {
 public:
-  // Only surfaces above the tiled desktop cast shadows. All windows except the panel fade in
-  // with their first visible buffer and out when forgotten. Geometry and input stay immediate.
-  // A trusted window shades the whole output beneath it, with or without effects, since that shade
-  // is what no client's window can draw; see services/windows.md, The trusted path.
-  enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel, kTrusted };
+  // Only surfaces above the tiled desktop cast shadows. All windows except the panel and a drag's
+  // icon fade in with their first visible buffer and out when forgotten. Geometry and input stay
+  // immediate. A trusted window shades the whole output beneath it, with or without effects, since
+  // that shade is what no client's window can draw; see services/windows.md, The trusted path. A
+  // drag's icon follows the pointer, with no shadow; see services/windows.md, Drag and drop.
+  enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel, kTrusted, kIcon };
 
   // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
   // redraws the screen without shadows, dimming, attention or drop confirmation; no animation

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 23 23">
+  <!-- The arrow carrying a box, for something dragged that a drop here would move. The box is
+       white in a black rule on the white outline the arrow has. -->
+  <path d="M1 1 L1 17 L5.07 15.15 L7.57 20.16 L10.26 18.82 L7.8 13.91 L12 12 Z"
+        fill="#ffffff" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M1 1 L1 17 L5.07 15.15 L7.57 20.16 L10.26 18.82 L7.8 13.91 L12 12 Z" fill="#000000"/>
+  <rect x="11.5" y="13.5" width="10" height="8" fill="#ffffff" stroke="#ffffff" stroke-width="3"/>
+  <rect x="11.5" y="13.5" width="10" height="8" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+</svg>

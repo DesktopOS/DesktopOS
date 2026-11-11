@@ -84,6 +84,7 @@
 #include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
+#include <window/drag.h>
 #include <window/keymap.h>
 
 // Owns the display and decides what is on screen. See services/windows.md.
@@ -644,11 +645,32 @@ public:
 
   // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud. `menu`
   // makes an owned popup its owner's menu, which takes setSize; see openMenu.
+  //
+  // `dragIcon` makes the overlay the icon of the drag under way, at `popup`, which follows the
+  // pointer until the drag ends; see startDrag.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
                                       Rectangle popup = {}, bool tooltip = false,
                                       ::Presentation presentation = ::Presentation::NORMAL,
-                                      const Hud *hud = nullptr, bool menu = false);
+                                      const Hud *hud = nullptr, bool menu = false,
+                                      bool dragIcon = false);
+
+  // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
+  // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
+  // screen holds its items until a drop hands them to the window it lands on, and an icon size
+  // makes `icon` a window drawn under the pointer, its hotspot on the pointer's tip. False with
+  // `error` set for a drag that cannot start. acceptDrag and cancelDrag handle Window.acceptDrag
+  // and Window.cancelDrag; dropped is what the last drop on `window` holds, or null.
+  bool startDrag(uint32_t window, std::string application, Payer payer,
+                 std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
+                 uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY,
+                 desktop::ChannelHandle &icon, desktop::SystemCallError &error);
+  bool acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallError &error);
+  const std::vector<desktop::window::ClipboardItem> *dropped(uint32_t window) const {
+    return window && window == dropTarget_ ? &dropItems_ : nullptr;
+  }
+  // Ends the drag under way without a drop: any drag for zero, or only one `source` started.
+  void cancelDrag(uint32_t source = 0);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
@@ -1170,6 +1192,8 @@ private:
     uint32_t popupScale = 0;
     bool withdrawn = false;
     bool tooltip = false; // Drawn in the scene, excluded from the seat and keyboard focus.
+    // The icon of the drag under way, which follows the pointer, passive as a tooltip is.
+    bool dragIcon = false;
     // A popup its client hid (Window.setPopupShown), out of the scene and the seat but still open,
     // and the place it asked for last, which showing it again uses.
     bool hidden = false;
@@ -1333,6 +1357,33 @@ private:
 
   Scene scene_;
   std::vector<desktop::window::ClipboardItem> clipboard_;
+
+  // The drag under way: what it holds, and the window drawing its icon, if it has one, with the
+  // icon's size and the point of it on the pointer's tip, in logical units. Then what the last drag
+  // dropped, and the window it was dropped on, which may read it until another drag starts. See
+  // services/windows.md, Drag and drop.
+  std::vector<desktop::window::ClipboardItem> dragItems_;
+  uint32_t dragIcon_ = 0;
+  uint32_t dragIconWidth_ = 0;
+  uint32_t dragIconHeight_ = 0;
+  uint32_t dragHotspotX_ = 0;
+  uint32_t dragHotspotY_ = 0;
+  std::vector<desktop::window::ClipboardItem> dropItems_;
+  uint32_t dropTarget_ = 0;
+
+  // Where a drag's icon goes for the pointer where it is now, in logical units, held on screen.
+  Rectangle dragIconArea() const;
+  // Moves the icon to follow the pointer, drawing it above everything.
+  void moveDragIcon();
+  // A drag ended: its icon is taken off the screen, and its items go to `target` if it was dropped
+  // there, or nowhere.
+  void endDrag(uint32_t target);
+
+  // Which Shift and Control keys are down, which narrow what a drag offers.
+  bool leftShift_ = false;
+  bool rightShift_ = false;
+  bool leftControl_ = false;
+  bool rightControl_ = false;
 
   // Every window with a frame, in the tree or floating in one of these, and which is shown. See
   // services/windows.md, Workspaces.
@@ -1622,8 +1673,8 @@ Screen::~Screen() = default;
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip,
-                                            ::Presentation presentation, const Hud *hud,
-                                            bool menu) {
+                                            ::Presentation presentation, const Hud *hud, bool menu,
+                                            bool dragIcon) {
   auto panel = role == ::WindowRole::PANEL;
   auto trusted = role == ::WindowRole::TRUSTED;
   // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
@@ -1631,6 +1682,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   if ((panel && panel_) || (trusted && trusted_)) {
     return {};
+  }
+
+  // Nothing is dragged while the system asks the person something.
+  if (trusted) {
+    cancelDrag();
   }
 
   // Bounded so a client cannot fill the screen with overlays. A menu with a few submenus beside the
@@ -1650,7 +1706,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   auto identifier = nextWindow_++;
   WindowService::Reposition placer;
-  if (overlay && !popupOwner && !hud && !trusted) {
+  if (overlay && !popupOwner && !hud && !trusted && !dragIcon) {
     placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
       return reposition(identifier, x, y, width, height);
     };
@@ -1752,6 +1808,23 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   service->setClipboardGate([this, application] { return focusedProgram(application); });
+
+  // Any window that can hold a press can drag; a drag's icon takes none.
+  if (!dragIcon) {
+    service->allowDrag(
+        [this, identifier, application,
+         payer](std::vector<desktop::window::ClipboardItem> items, uint8_t actions, uint32_t width,
+                uint32_t height, uint32_t hotspotX, uint32_t hotspotY, desktop::ChannelHandle &icon,
+                desktop::SystemCallError &error) {
+          return startDrag(identifier, application, payer, std::move(items), actions, width, height,
+                           hotspotX, hotspotY, icon, error);
+        },
+        [this, identifier](uint8_t action, desktop::SystemCallError &error) {
+          return acceptDrag(identifier, action, error);
+        },
+        [this, identifier] { return dropped(identifier); },
+        [this, identifier] { cancelDrag(identifier); });
+  }
   service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -1766,6 +1839,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto previousFocus = seat_.focus();
   windows_.push_back(Entry{std::move(service), std::move(server)});
   windows_.back().tooltip = tooltip;
+  windows_.back().dragIcon = dragIcon;
+  if (dragIcon) {
+    dragIcon_ = identifier;
+  }
   windows_.back().application = application;
   windows_.back().icon = iconFor(application);
   if (hud) {
@@ -1812,9 +1889,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   } else if (overlay) {
     // Outside the layout, so it takes no space from other windows. Owned popups start at their
     // granted placement. Independent overlays start small at the top left until setGeometry.
-    overlays_.push_back(Overlay{
-        identifier,
-        (popupOwner || hud) ? popup : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
+    overlays_.push_back(
+        Overlay{identifier, (popupOwner || hud || dragIcon)
+                                ? popup
+                                : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
     // Where its application's last window was, or a tab of the stack being typed at, or floating
     // in the middle when it asks to, so opening a window moves nothing else. Always in the
@@ -2194,6 +2272,17 @@ void Screen::reap() {
     if (trusted_ == identifier) {
       trusted_ = 0;
     }
+    if (dragIcon_ == identifier) {
+      dragIcon_ = 0;
+    }
+    if (dropTarget_ == identifier) {
+      dropTarget_ = 0;
+      dropItems_.clear();
+    }
+    // A drag whose window went ends with it.
+    if (seat_.dragSource() == identifier) {
+      cancelDrag(identifier);
+    }
 
     std::erase_if(overlays_,
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
@@ -2298,6 +2387,118 @@ bool Screen::pictureCursor(uint32_t identifier, std::shared_ptr<const Scene::Pic
   return true;
 }
 
+bool Screen::startDrag(uint32_t window, std::string application, Payer payer,
+                       std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
+                       uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX,
+                       uint32_t hotspotY, desktop::ChannelHandle &icon,
+                       desktop::SystemCallError &error) {
+  if (trusted_ || !seat_.canDrag(window)) {
+    error = desktop::SystemCallError::kNotReady;
+    return false;
+  }
+
+  // The icon first, so a drag that cannot have the icon it asked for does not start.
+  dragIconWidth_ = iconWidth;
+  dragIconHeight_ = iconHeight;
+  dragHotspotX_ = std::min(hotspotX, iconWidth);
+  dragHotspotY_ = std::min(hotspotY, iconHeight);
+  if (iconWidth && iconHeight) {
+    reap();
+    icon = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer), 0, 0,
+                        dragIconArea(), true, ::Presentation::NORMAL, nullptr, false, true);
+    if (!icon.isValid()) {
+      error = desktop::SystemCallError::kNoMemory;
+      return false;
+    }
+  }
+
+  std::vector<std::string> formats;
+  for (const auto &item : items) {
+    formats.push_back(item.format);
+  }
+  std::vector<Delivery> deliveries;
+  seat_.startDrag(window, actions, std::move(formats), deliveries);
+  dragItems_ = std::move(items);
+  dropItems_.clear();
+  dropTarget_ = 0;
+  deliver(deliveries);
+  drawn_ = seat_.pointing();
+  redecorate();
+  recursor();
+  return true;
+}
+
+bool Screen::acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallError &error) {
+  if (seat_.dragTarget() != window) {
+    error = desktop::SystemCallError::kNotReady;
+    return false;
+  }
+  if (!seat_.acceptDrag(window, action)) {
+    error = desktop::SystemCallError::kInvalid;
+    return false;
+  }
+  recursor();
+  return true;
+}
+
+void Screen::cancelDrag(uint32_t source) {
+  if (!seat_.dragSource() || (source && seat_.dragSource() != source)) {
+    return;
+  }
+  std::vector<Delivery> deliveries;
+  seat_.cancelDrag(deliveries);
+  deliver(deliveries);
+  endDrag(0);
+}
+
+Rectangle Screen::dragIconArea() const {
+  auto x = logicalPoint(seat_.x(), scale_) - static_cast<int32_t>(dragHotspotX_);
+  auto y = logicalPoint(seat_.y(), scale_) - static_cast<int32_t>(dragHotspotY_);
+  return hold(x, y, dragIconWidth_, dragIconHeight_);
+}
+
+void Screen::moveDragIcon() {
+  auto found = std::ranges::find_if(
+      overlays_, [this](const Overlay &overlay) { return overlay.window == dragIcon_; });
+  if (!dragIcon_ || found == overlays_.end()) {
+    return;
+  }
+  auto area = dragIconArea();
+  if (area == found->area) {
+    return;
+  }
+  found->area = area;
+
+  // Only the icon moves, so it is placed again on its own rather than arranging every window.
+  Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_),
+                  desktop::compositor::pixelsFor(area.y, scale_),
+                  desktop::compositor::pixelsFor(area.width, scale_),
+                  desktop::compositor::pixelsFor(area.height, scale_)};
+  scene_.place(dragIcon_, frame, frame, Scene::Surface::kIcon);
+  scene_.raise(dragIcon_);
+  wake();
+}
+
+void Screen::endDrag(uint32_t target) {
+  if (target) {
+    dropItems_ = std::move(dragItems_);
+    dropTarget_ = target;
+  }
+  dragItems_.clear();
+
+  // Off the screen at once; its client closes it once it hears the drag ended.
+  if (auto *entry = entryFor(dragIcon_)) {
+    entry->withdrawn = true;
+    entry->service->close();
+    scene_.place(dragIcon_, {}, {});
+    wake();
+  }
+  dragIcon_ = 0;
+  drawn_ = seat_.pointing();
+  redecorate();
+  recursor();
+}
+
 bool Screen::capturePointer(uint32_t identifier, bool enabled) {
   std::vector<Delivery> deliveries;
   auto accepted = seat_.setRelativePointer(identifier, enabled, deliveries);
@@ -2344,6 +2545,25 @@ void Screen::recursor() {
   if (seat_.relativeOwner()) {
     name = {};
     picture.reset();
+  }
+
+  // A drag shows what dropping it where it is would do.
+  if (seat_.dragSource()) {
+    picture.reset();
+    switch (seat_.dragAction()) {
+    case desktop::window::kDragMove:
+      name = desktop::icons::cursors::kDragMove;
+      break;
+    case desktop::window::kDragCopy:
+      name = desktop::icons::cursors::kDragCopy;
+      break;
+    case desktop::window::kDragLink:
+      name = desktop::icons::cursors::kDragLink;
+      break;
+    default:
+      name = desktop::icons::cursors::kNotAllowed;
+      break;
+    }
   }
   if (picture) {
     if (shownPicture_ && *shownPicture_ == *picture) {
@@ -2541,6 +2761,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   auto gesture =
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
+
+  // A drag's icon follows the pointer, and goes when the release ends it, its items to the window
+  // it was dropped on, which reads them once it hears the drop.
+  if (gesture.dragEnded) {
+    endDrag(gesture.dropTarget);
+  } else if (seat_.dragSource()) {
+    moveDragIcon();
+  }
   if (button && action == static_cast<uint8_t>(::ButtonAction::PRESS)) {
     // The menu focus was in, through any of its submenus, unless focus is in it still.
     const Entry *menu = nullptr;
@@ -2684,7 +2912,36 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 void Screen::key(uint16_t code, uint8_t action) {
   // Before anything can keep the key, so Shift and Caps Lock are followed whatever they did.
   auto text = keymap_.key(code, action);
+  auto down = action != static_cast<uint8_t>(::KeyAction::RELEASE);
+  switch (static_cast<::Key>(code)) {
+  case ::Key::LEFT_SHIFT:
+    leftShift_ = down;
+    break;
+  case ::Key::RIGHT_SHIFT:
+    rightShift_ = down;
+    break;
+  case ::Key::LEFT_CONTROL:
+    leftControl_ = down;
+    break;
+  case ::Key::RIGHT_CONTROL:
+    rightControl_ = down;
+    break;
+  default:
+    break;
+  }
+  {
+    std::vector<Delivery> deliveries;
+    seat_.dragModifiers(leftShift_ || rightShift_, leftControl_ || rightControl_, deliveries);
+    deliver(deliveries);
+  }
   if (!idle_.passKey(code, action)) {
+    return;
+  }
+
+  // Escape ends a drag without a drop, and goes no further. Its release does, so a window that saw
+  // it pressed before the drag sees it let go.
+  if (seat_.dragSource() && code == static_cast<uint16_t>(::Key::ESCAPE) && down) {
+    cancelDrag();
     return;
   }
 
@@ -3371,7 +3628,7 @@ bool Screen::visible(uint32_t window) {
   if (!entry || entry->withdrawn || entry->hidden) {
     return false;
   }
-  if (entry->hud || entry->trusted) {
+  if (entry->hud || entry->trusted || entry->dragIcon) {
     return true;
   }
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
@@ -3695,6 +3952,7 @@ void Screen::arrange(uint32_t successor) {
     }
 
     auto surface = fullscreen                               ? Scene::Surface::kFlat
+                   : entry.dragIcon                         ? Scene::Surface::kIcon
                    : entry.trusted                          ? Scene::Surface::kTrusted
                    : identifier == panel_                   ? Scene::Surface::kPanel
                    : overlayFor(identifier)                 ? Scene::Surface::kPopup
@@ -3760,6 +4018,10 @@ void Screen::arrange(uint32_t successor) {
   // meant for it.
   if (trusted_) {
     toTop(trusted_);
+  }
+  // A drag's icon goes above even that, under the pointer it follows.
+  if (dragIcon_) {
+    toTop(dragIcon_);
   }
 
   // The seat is updated last, since which window is under the pointer depends on where the windows

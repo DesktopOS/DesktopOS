@@ -113,6 +113,24 @@ enum InputKind {
   # Super+A was pressed while this window or its popup had focus: select everything in what has
   # keyboard focus. A standard request like copy, ordered with other input.
   selectAll @22;
+
+  # A drag (Window.drag) came over this window's content, at `x` and `y`, offered `dragActions`,
+  # with `formats` naming what it holds; moved within it, or was offered other actions as Shift and
+  # Control changed; or left it, or ended without a drop. The window answers each dragEnter and
+  # dragMotion with Window.acceptDrag. The pointer's motion and buttons do not reach the window
+  # meanwhile. See services/windows.md, Drag and drop.
+  dragEnter @23;
+  dragMotion @24;
+  dragLeave @25;
+
+  # The drag was dropped here, at `x` and `y`, with the action this window last chose, in
+  # `dragAction`. What it holds is read with Window.dropped.
+  drop @26;
+
+  # To the window a drag came from: it ended, with the action the target took in `dragAction`, or
+  # none when nothing took it or it was canceled. A move leaves the source to remove what it moved,
+  # where the target has not.
+  dragEnded @27;
 }
 
 # One input event.
@@ -172,6 +190,14 @@ struct InputEvent {
   # Zero for events the compositor makes itself, such as focus changes and close requests. A window
   # passes the newest it has read back with its next commit; see commit.
   time @14 :UInt64;
+
+  # For dragEnter and dragMotion, the actions the drop may take now: window/drag.h's bits, copy 1,
+  # move 2 and link 4. For drop and dragEnded, the one taken, or 0 for none.
+  dragActions @15 :UInt8;
+  dragAction @16 :UInt8;
+
+  # For dragEnter, the formats the drag holds, as Window.drag's items name them.
+  formats @17 :List(Text);
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -719,4 +745,36 @@ interface Window {
   # that is hidden or, for an interactive popup, unfocused; and kInvalid for showing one whose anchor
   # its owner no longer reaches. See services/windows.md, Anchored popups.
   setPopupShown @24 (shown :Bool) -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
+
+  # Starts dragging `items` out of this window, which must hold the left button it pressed in its
+  # content, offering `actions` (window/drag.h's bits) for their drop. From here until the release
+  # the content under the pointer, this window's included, hears the drag rather than the pointer
+  # (InputKind.dragEnter) and answers with acceptDrag; the release drops it where the answer was
+  # an action, and this window hears dragEnded. Escape or cancelDrag ends it without a drop. Only
+  # the window it is dropped on reads `items`, and only after the drop (dropped).
+  #
+  # With an icon size, `icon` is a window of that many logical units the compositor shows under the
+  # pointer, its point (`hotspotX`, `hotspotY`) on the pointer's tip, above every other window
+  # and taking no input, until the drag ends; the client draws it as any window, translucent if it
+  # likes. Without one, `icon` is no channel and the cursor alone shows the drag.
+  #
+  # The items are held to the clipboard's bounds and checked as writeClipboard checks them, with
+  # the same errors. kInvalid also for no action, or an icon over window::kMaximumDragIcon a side;
+  # kNotReady for a window not holding a press in its content, or while a drag or relative pointer
+  # capture is under way; kNoCall where the compositor has no drag and drop; and kNoMemory if the
+  # icon cannot be made. See services/windows.md, Drag and drop.
+  drag @25 (items :List(ClipboardItem), actions :UInt8, iconWidth :UInt32, iconHeight :UInt32,
+            hotspotX :UInt32, hotspotY :UInt32) -> (icon :UInt32 $Rpc.handle(channel));
+
+  # The answer to a dragEnter or dragMotion: the action a drop where the drag is now would take, one
+  # of those offered, or 0 for none, which the cursor shows. kNotReady for a window the drag is not
+  # over, and kInvalid for more than one action or one not offered.
+  acceptDrag @26 (action :UInt8) -> ();
+
+  # What the drag last dropped on this window holds, in every format it was dragged in, until
+  # another drag starts. kNotFound for a window no drag was dropped on.
+  dropped @27 () -> (items :List(ClipboardItem));
+
+  # Ends a drag this window started without a drop, as Escape does. Nothing while it has none.
+  cancelDrag @28 () -> ();
 }

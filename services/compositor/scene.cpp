@@ -277,8 +277,8 @@ Scene::Window *Scene::find(uint32_t window) {
 
 void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
                   Surface surface, uint32_t parent, bool stationary) {
-  stationary |=
-      surface == Surface::kPanel || surface == Surface::kPopup || surface == Surface::kTrusted;
+  stationary |= surface == Surface::kPanel || surface == Surface::kPopup ||
+                surface == Surface::kTrusted || surface == Surface::kIcon;
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
@@ -375,7 +375,8 @@ void Scene::forget(uint32_t window, uint64_t now) {
     }
 
     damage(footprint(*entry));
-    if (effects_ && entry->shown() && entry->surface != Surface::kPanel) {
+    if (effects_ && entry->shown() && entry->surface != Surface::kPanel &&
+        entry->surface != Surface::kIcon) {
       entry->opacity.to(0, now, kFadeDuration);
       if (entry->opacity.value > 0) {
         entry->closing = true;
@@ -392,7 +393,7 @@ void Scene::appear(Window &window) {
     return;
   }
   window.appeared = true;
-  if (effects_ && window.surface != Surface::kPanel) {
+  if (effects_ && window.surface != Surface::kPanel && window.surface != Surface::kIcon) {
     window.opacity.set(0);
     window.opacity.target = 1;
     window.opacity.duration = kFadeDuration;

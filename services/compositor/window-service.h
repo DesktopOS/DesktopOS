@@ -27,6 +27,7 @@
 #include <window.rpc.h>
 #include <window/clipboard.h>
 #include <window/cursor.h>
+#include <window/drag.h>
 #include <window/fence.h>
 #include <window/window.h>
 
@@ -98,10 +99,25 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::HIDDEN;
     case desktop::compositor::Input::kSelectAll:
       return ::InputKind::SELECT_ALL;
+    case desktop::compositor::Input::kDragEnter:
+      return ::InputKind::DRAG_ENTER;
+    case desktop::compositor::Input::kDragMotion:
+      return ::InputKind::DRAG_MOTION;
+    case desktop::compositor::Input::kDragLeave:
+      return ::InputKind::DRAG_LEAVE;
+    case desktop::compositor::Input::kDrop:
+      return ::InputKind::DROP;
+    case desktop::compositor::Input::kDragEnded:
+      return ::InputKind::DRAG_ENDED;
     }
 
     return ::InputKind::MOTION;
   }
+
+  // How many bytes of text and formats one input answer carries beyond the events' own fields,
+  // past which the rest wait for the next read, so a run of drags entering with many formats
+  // still fits a message.
+  static constexpr size_t kInputVariableBytes = 32 * 1024;
 
 public:
   // Positions an overlay, or returns false for a window that does not choose its own position.
@@ -163,6 +179,51 @@ public:
   // afterwards, or returns false with the error to report. See Window.setFullscreen.
   using Fullscreen = std::function<bool(bool, bool &, desktop::SystemCallError &)>;
 
+  // Starts a drag of this window's (Window.drag) with items already checked, its actions, and its
+  // icon's size and hotspot in logical units, setting the icon's channel, which is invalid without
+  // one; or returns false with the error to report.
+  using Drag =
+      std::function<bool(std::vector<window::ClipboardItem>, uint8_t, uint32_t, uint32_t, uint32_t,
+                         uint32_t, desktop::ChannelHandle &, desktop::SystemCallError &)>;
+
+  // This window's answer to the drag over it (Window.acceptDrag), or false with the error.
+  using AcceptDrag = std::function<bool(uint8_t, desktop::SystemCallError &)>;
+
+  // What the drag last dropped on this window holds, or null for none (Window.dropped).
+  using Dropped = std::function<const std::vector<window::ClipboardItem> *()>;
+
+  // Checks items offered to the clipboard or a drag against window/clipboard.h's bounds, and
+  // converts them, or returns false with the error: kInvalid past the bounds or for a format named
+  // twice or unnamed, and kIllegalSequence for plain text that is not UTF-8.
+  static bool checkItems(capnp::List<::ClipboardItem>::Reader items,
+                         std::vector<window::ClipboardItem> &checked,
+                         desktop::SystemCallError &error) {
+    if (items.size() > window::kMaximumClipboardFormats) {
+      error = desktop::SystemCallError::kInvalid;
+      return false;
+    }
+    size_t bytes = 0;
+    for (auto item : items) {
+      std::string_view format(item.getFormat().cStr(), item.getFormat().size());
+      auto data = item.getData();
+      bytes += data.size();
+      bool repeated = std::any_of(checked.begin(), checked.end(),
+                                  [&](const auto &other) { return other.format == format; });
+      if (format.empty() || format.size() > window::kMaximumClipboardFormat || repeated ||
+          bytes > window::kMaximumClipboardBytes) {
+        error = desktop::SystemCallError::kInvalid;
+        return false;
+      }
+      std::string_view value(reinterpret_cast<const char *>(data.begin()), data.size());
+      if (format == window::kClipboardText && !desktop::text::valid(value)) {
+        error = desktop::SystemCallError::kIllegalSequence;
+        return false;
+      }
+      checked.push_back({std::string(format), std::string(value)});
+    }
+    return true;
+  }
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -222,6 +283,15 @@ public:
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
   void setClipboardGate(std::function<bool()> gate) { clipboardGate_ = std::move(gate); }
+
+  // Lets this window drag and drop: start and cancel a drag, answer one over it, and read one
+  // dropped on it. Without these, each call is kNoCall. See services/windows.md, Drag and drop.
+  void allowDrag(Drag drag, AcceptDrag accept, Dropped dropped, std::function<void()> cancel) {
+    drag_ = std::move(drag);
+    acceptDrag_ = std::move(accept);
+    dropped_ = std::move(dropped);
+    cancelDrag_ = std::move(cancel);
+  }
 
   // The client process that pays for this window's buffers; see Compositor.createWindow. Shared by
   // the windows one connection makes, and the dialogs and popups they open.
@@ -460,30 +530,11 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    auto items = context.params().getItems();
-    if (items.size() > window::kMaximumClipboardFormats) {
-      context.fail(desktop::SystemCallError::kInvalid);
-      co_return;
-    }
     std::vector<window::ClipboardItem> written;
-    size_t bytes = 0;
-    for (auto item : items) {
-      std::string_view format(item.getFormat().cStr(), item.getFormat().size());
-      auto data = item.getData();
-      bytes += data.size();
-      bool repeated = std::any_of(written.begin(), written.end(),
-                                  [&](const auto &other) { return other.format == format; });
-      if (format.empty() || format.size() > window::kMaximumClipboardFormat || repeated ||
-          bytes > window::kMaximumClipboardBytes) {
-        context.fail(desktop::SystemCallError::kInvalid);
-        co_return;
-      }
-      std::string_view value(reinterpret_cast<const char *>(data.begin()), data.size());
-      if (format == window::kClipboardText && !desktop::text::valid(value)) {
-        context.fail(desktop::SystemCallError::kIllegalSequence);
-        co_return;
-      }
-      written.push_back({std::string(format), std::string(value)});
+    auto error = desktop::SystemCallError::kSuccess;
+    if (!checkItems(context.params().getItems(), written, error)) {
+      context.fail(error);
+      co_return;
     }
     *clipboard_ = std::move(written);
     context.reply();
@@ -523,6 +574,80 @@ public:
       const auto &format = (*clipboard_)[i].format;
       formats.set(i, capnp::Text::Reader(format.data(), format.size()));
     }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled drag(DragContext context) override {
+    if (!drag_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto params = context.params();
+    auto actions = params.getActions();
+    auto width = params.getIconWidth(), height = params.getIconHeight();
+    std::vector<window::ClipboardItem> items;
+    auto error = desktop::SystemCallError::kSuccess;
+    if (!(actions & window::kDragActions) || (actions & ~window::kDragActions) ||
+        width > window::kMaximumDragIcon || height > window::kMaximumDragIcon ||
+        (!width != !height)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!checkItems(params.getItems(), items, error)) {
+      context.fail(error);
+      co_return;
+    }
+    desktop::ChannelHandle icon;
+    if (!drag_(std::move(items), actions, width, height, params.getHotspotX(), params.getHotspotY(),
+               icon, error)) {
+      context.fail(error);
+      co_return;
+    }
+    if (icon.isValid()) {
+      context.handles.icon = desktop::base::Channel(icon);
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled acceptDrag(AcceptDragContext context) override {
+    auto error = desktop::SystemCallError::kNoCall;
+    if (!acceptDrag_ || !acceptDrag_(context.params().getAction(), error)) {
+      context.fail(error);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled dropped(DroppedContext context) override {
+    if (!dropped_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    const auto *items = dropped_();
+    if (!items) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    auto built = context.results().initItems(static_cast<unsigned>(items->size()));
+    for (unsigned index = 0; index < built.size(); ++index) {
+      const auto &item = (*items)[index];
+      built[index].setFormat(capnp::Text::Reader(item.format.data(), item.format.size()));
+      built[index].setData(capnp::Data::Reader(
+          reinterpret_cast<const capnp::byte *>(item.data.data()), item.data.size()));
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled cancelDrag(CancelDragContext context) override {
+    if (!cancelDrag_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    cancelDrag_();
     context.reply();
     co_return;
   }
@@ -1159,6 +1284,21 @@ private:
   void answer(InputContext &context) {
     auto wanted = context.params().getCount();
     auto count = wanted < input_.size() ? wanted : static_cast<uint32_t>(input_.size());
+
+    // Past the budget for text and formats, the rest wait, though the first always goes.
+    size_t variable = 0;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto &event = input_[index];
+      auto bytes = event.text.size();
+      for (const auto &format : event.formats) {
+        bytes += format.size() + 8;
+      }
+      if (index && variable + bytes > kInputVariableBytes) {
+        count = index;
+        break;
+      }
+      variable += bytes;
+    }
     auto events = context.results().initEvents(count);
 
     for (uint32_t index = 0; index < count; ++index) {
@@ -1175,6 +1315,15 @@ private:
       built.setCaptured(event.captured);
       built.setDismissedPopup(event.dismissedPopup);
       built.setTime(event.time);
+      built.setDragActions(event.dragActions);
+      built.setDragAction(event.dragAction);
+      if (!event.formats.empty()) {
+        auto formats = built.initFormats(static_cast<unsigned>(event.formats.size()));
+        for (unsigned each = 0; each < formats.size(); ++each) {
+          const auto &format = event.formats[each];
+          formats.set(each, capnp::Text::Reader(format.data(), format.size()));
+        }
+      }
 
       // Converts the seat's numeric codes back to the device classes' enums; the kind says which
       // one `code` holds.
@@ -1223,6 +1372,10 @@ private:
   Fullscreen fullscreenRequest_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;
+  Drag drag_;
+  AcceptDrag acceptDrag_;
+  Dropped dropped_;
+  std::function<void()> cancelDrag_;
   uint32_t identifier_;
   std::string title_;
 
