@@ -28,6 +28,16 @@ public:
   bool plumbPending() const { return plumb_.has_value(); }
   std::string takePlumb() { return std::exchange(plumb_, std::nullopt).value_or(std::string()); }
 
+  // A drag over the window (library/ui/README.md#drag-and-drop): accept asks the tree what a drop
+  // where the drag is would do, and the owning input coroutine then answers the compositor with
+  // drag(), which also reads what a drop holds and gives it to the tree. Pending as clipboard work
+  // is, and kept alive the same way. The answer reports whether the drop changed anything.
+  bool dragPending() const { return answer_.has_value() || dropping_.has_value(); }
+  base::Async<bool> drag(Tree &tree, window::Window &window);
+  // Asks the tree again where the drag last was, as after a table scrolled under it, and whether
+  // that changed how anything looks; an answer that changed is pending for drag().
+  bool redrag(Tree &tree);
+
 private:
   struct ClipboardRequest {
     Tree::Edit kind;
@@ -37,6 +47,18 @@ private:
   std::vector<std::string> copies_;
   uint64_t clipboardGeneration_ = 0;
   std::optional<std::string> plumb_;
+  // The drag over the window: what it offers, where it last was, the answer to send and the one
+  // sent, and a drop whose items are still to be read.
+  struct Dropping {
+    float x = 0, y = 0;
+    uint8_t action = 0;
+  };
+  bool dragOver(Tree &tree, float x, float y, bool entered);
+  std::optional<DragOffer> offer_;
+  float dragX_ = 0, dragY_ = 0;
+  std::optional<uint8_t> answer_;
+  uint8_t answered_ = 0;
+  std::optional<Dropping> dropping_;
   uint64_t clickTime_ = 0;
   int32_t clickX_ = 0, clickY_ = 0;
   unsigned clicks_ = 0;

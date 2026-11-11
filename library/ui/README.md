@@ -183,8 +183,18 @@ focus dots around it while the table has focus in a focused window, and `inactiv
 its name on `face` otherwise. With nothing selected, a focused table draws the focus dots around
 its first row. To an accessibility provider a table's value is the selected row's name and its
 range the rows; `Increment` and `Decrement` move the selection and `Activate` opens it. Rows are not
-nodes of their own. Multiple selection, fitting a column to its contents and drag and drop remain
-future work.
+nodes of their own. Multiple selection and fitting a column to its contents remain future work.
+
+A table [drags](#drag-and-drop) its rows out when it declares `Table::drag`: a press on a row
+selects it and holds the pointer, and once the pointer has gone `Tree::kDragThreshold` (4) units
+from the press, `drag` is asked what the row carries, once, and the drag starts with its icon
+keeping the press's place on the row's picture; a press let go sooner is a click. A table that
+declares `Table::dropping` takes drops on its rows: as a drag moves over them, `dropping` is asked
+what a drop on the row under the pointer, or below the last row, would do with what the drag
+offers, and the row its answer names is drawn as a selection with focus while the answer is an
+action. The header and the scroll bar take no drops. A drag held within a row of the top or
+bottom of the rows scrolls them a row at a time on the scroll bar's schedule, and the wheel
+scrolls them too. `Table::dropped` gets the drop: the row it landed on, the action and the items.
 
 ## Interaction
 
@@ -305,6 +315,42 @@ menu in its node's `ContextMenuState` and has the overlay's painting and input p
 menu takes every key while open. Choosing an item closes the menu first and then runs the item's
 action, so the action may replace the tree; Escape, Tab, a click outside, owner placement changes,
 or input or focus loss dismiss it without one. There is no key that opens a context menu.
+
+### Drag and drop
+
+Controls drag data between windows, and within one, through the compositor's
+[drag and drop](../../services/windows.md#drag-and-drop), which carries a drag's items in formats
+as the clipboard holds them and hands them only to the window they are dropped on.
+
+A control that captured the pointer with a press asks to drag (`Tree::requestDrag`) once the
+pointer has gone `Tree::kDragThreshold` units from the press, with a
+[`DragOut`](../../user-include/ui/controls.h): the items, the actions their drop may take, and a
+picture and label for the icon, with the point of it on the pointer's tip. Whatever reads the
+window's input takes the request after each event (`Tree::takeDrag`) and starts the drag; a
+[window host](#window-host) draws the icon. The capture is the drag's from then on: the compositor
+sends no release, and when the drag ends, or could not start because the button came up first,
+the reader calls `Tree::dragEnded`, which gives the control its release where the pointer was last
+seen. `Tree::dragging` is what a drag started in this tree carries until then.
+
+A drag over the window goes to the tree as `Tree::dragOver` with a
+[`DragOffer`](../../user-include/ui/controls.h): the formats the drag holds and the actions a drop
+may take, which Shift and Control narrow in the compositor. The innermost enabled control under
+the pointer, or else the nearest container around it, that answers with one of those actions
+(`Control::dragOver`) is the target, and its answer is what the reader tells the compositor; a
+control may draw where the drop would go, as a table draws the row. Nothing reads a drag's items
+before the drop, except that a drag this tree started lends its own (`DragOffer::own`), so a
+target can refuse a drop that would change nothing, such as a folder on itself. `Tree::dragLeave`
+is the drag going elsewhere. On the drop, the reader reads the items and gives them to the target
+with the action (`Tree::drop`, `Control::drop`), whose declaration's callback may replace the
+tree.
+
+[`Input`](../../user-include/ui/input.h) does this for a window's events: `dragEnter` and
+`dragMotion` ask the tree, `drop` and `dragLeave` end what is over the window, `dragEnded` calls
+`Tree::dragEnded`, and `reset` does all of that. The answers to send and a drop's items to read are
+pending (`Input::dragPending`) until the owning input coroutine awaits `Input::drag`, as it does
+for clipboard work: the first entry over the window is always answered, and after it only a
+change. `Input::redrag` asks the tree again where the drag last was, after a table has scrolled
+under it. Of the controls, only the [table](#tables) drags and takes drops.
 
 ### Combo boxes
 
@@ -600,7 +646,10 @@ a `TooltipPopup` when `Options::tooltips` is set, and shows the tree's overlay a
 popups in [popups](#popups) of its own. After an event that changed the tree, it calls the view function again and updates the tree. It
 services clipboard requests, sends what Super+O asked for to `Open.plumb` with
 `Options::plumbFolder` and tells `Options::plumbed` the answer, sets the cursor the tree asks for, and repeats a held scroll arrow
-or channel on the scroll bar's schedule. A changed configuration drops a held press and
+or channel on the scroll bar's schedule. It starts the drags controls ask for and answers drags over
+the window ([drag and drop](#drag-and-drop)), drawing a drag's icon in the window the compositor
+gives it: the picture beside the label on the selection color, at about two thirds opacity, at
+most `window::kMaximumDragIcon` units wide, until the drag ends. A changed configuration drops a held press and
 rebuilds. Each frame measures text with the faces sized for the window's scale, lays the tree
 out at the window's size less `Options::footer`, finds what changed with a
 [`Damage`](#drawing-and-shutdown), paints that and what the acquired buffer lacks, lets

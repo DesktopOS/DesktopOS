@@ -249,6 +249,16 @@ public:
   // anything, such as opening a context menu as its overlay.
   virtual bool context(Tree &tree, Node &node, float x, float y) const;
 
+  // A drag over it (Tree::dragOver): what a drop at the point would do with what is offered, one of
+  // its actions or none, setting `changed` if it now looks different, as a table drawing the row a
+  // drop would land on does. dragLeave is the drag going elsewhere, and drop its landing with the
+  // action last answered; each returns whether it changed anything. Unless overridden: none.
+  virtual uint8_t dragOver(Tree &tree, Node &node, float x, float y, const DragOffer &offer,
+                           bool &changed) const;
+  virtual bool dragLeave(Tree &tree, Node &node) const;
+  virtual bool drop(Tree &tree, Node &node, float x, float y, uint8_t action,
+                    std::vector<window::ClipboardItem> items) const;
+
   // Where a popup showing its open overlay hangs from, in the tree's logical units, and the size it
   // asks for, or empty to draw the overlay in its window. With `toggles`, the anchor's own control
   // opens and closes it, so a press there that dismisses the popup is consumed rather than

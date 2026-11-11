@@ -845,6 +845,53 @@ base::Task dragTests(Harness &test) {
                  events[1].dragAction == window::kDragLink,
              "drag events arrive with their actions and formats");
 
+  // The toolkit's reader answers a drag over a table with what the table chooses, and gives it what
+  // a drop there holds.
+  std::vector<std::string> landed;
+  ui::State<std::optional<size_t>> chosen(std::nullopt);
+  ui::State<ui::TableSort> order(ui::TableSort{"name", false});
+  ui::Table rows;
+  rows.columns = {{"name", "Name"}};
+  rows.count = 2;
+  rows.row = [](size_t) { return ui::TableRow{ui::Icon::File, {"row"}}; };
+  rows.selected = chosen.bind();
+  rows.sort = order.bind();
+  rows.dropping = [](std::optional<size_t> row, const ui::DragOffer &offer) {
+    return offer.holds("text/uri-list") ? ui::TableDrop{window::kDragCopy, row} : ui::TableDrop{};
+  };
+  rows.dropped = [&](std::optional<size_t>, uint8_t, std::vector<window::ClipboardItem> items) {
+    for (auto &item : items) {
+      landed.push_back(item.data);
+    }
+  };
+  ui::Tree tree;
+  tree.update(ui::table("rows", std::move(rows)));
+  tree.layout(160, 120);
+  ui::Input reader;
+  auto row = ui::TableGeometry::of(*tree.find("rows")).row(0);
+  window::Event over;
+  over.kind = window::Input::kDragEnter;
+  over.x = static_cast<int32_t>(row.x + 10);
+  over.y = static_cast<int32_t>(row.y + 9);
+  over.formats = {"text/uri-list"};
+  over.dragActions = window::kDragCopy | window::kDragMove;
+  accepting = true;
+  accepted = 0xff;
+  reader.accept(tree, over);
+  test.check(reader.dragPending(), "a drag over the table has an answer to send");
+  (void)co_await reader.drag(tree, test.window);
+  test.check(accepted == window::kDragCopy && !reader.dragPending(),
+             "the toolkit answers a drag over a table with the table's choice");
+  window::Event landing;
+  landing.kind = window::Input::kDrop;
+  landing.x = over.x;
+  landing.y = over.y;
+  landing.dragAction = window::kDragCopy;
+  reader.accept(tree, landing);
+  test.check(reader.dragPending() && co_await reader.drag(tree, test.window) &&
+                 landed == std::vector<std::string>{dropped[0].data},
+             "and gives the table what was dropped on it");
+
   // Many entries carrying the most formats there can be still arrive, over several reads, each of
   // which fits a message.
   enter.formats.clear();

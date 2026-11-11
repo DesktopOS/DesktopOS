@@ -23,6 +23,13 @@ struct WindowHost::Work {
     host.checkIdle();
   }
 };
+// A drag's icon: a window the compositor shows under the pointer while the drag lasts, which this
+// host draws what the dragging control asked for in, translucent.
+struct WindowHost::DragIcon {
+  explicit DragIcon(base::Executor &executor) : window(executor) {}
+  window::Window window;
+  bool running = true;
+};
 struct WindowHost::Changed {
   WindowHost &host;
   bool await_ready() const { return host.dirty_ || !host.running_; }
@@ -498,6 +505,7 @@ void WindowHost::stop() {
   if (tooltip_) {
     tooltip_->stop();
   }
+  endDragIcon();
   window_.stop();
   repeatTimer_.close();
   if (waiter_) {
@@ -606,8 +614,20 @@ base::Task WindowHost::input() {
       changed = input_.accept(tree_, event, trigger_) || changed;
       edited();
       syncOverlay();
+      if (auto out = tree_.takeDrag()) {
+        startDrag(std::move(*out));
+      }
+      if (event.kind == window::Input::kDragEnded || event.kind == window::Input::kReset) {
+        endDragIcon();
+      }
       if (input_.clipboardPending()) {
         changed = co_await input_.clipboard(tree_, window_) || changed;
+        if (!running_) {
+          co_return;
+        }
+      }
+      if (input_.dragPending()) {
+        changed = co_await input_.drag(tree_, window_) || changed;
         if (!running_) {
           co_return;
         }
@@ -632,6 +652,94 @@ base::Task WindowHost::input() {
       (void)co_await window_.setCursor(wanted);
     }
   }
+}
+
+void WindowHost::startDrag(DragOut out) {
+  if (!running_) {
+    tree_.dragEnded();
+    return;
+  }
+  endDragIcon();
+  dragIcon_ = std::make_shared<DragIcon>(executor_);
+  ++work_;
+  executor_.spawn(dragging(dragIcon_, std::move(out)));
+}
+
+void WindowHost::endDragIcon() {
+  if (dragIcon_) {
+    dragIcon_->running = false;
+    dragIcon_->window.stop();
+    dragIcon_.reset();
+  }
+}
+
+// The icon is the dragged picture beside its label, on the selection as a selected row's name is,
+// at the opacity of a ghost of what is dragged, and its hotspot is where the press was on it.
+base::Task WindowHost::dragging(std::shared_ptr<DragIcon> icon, DragOut out) {
+  Work held(*this);
+  constexpr float kPicture = 16, kGap = 2, kHeight = 18;
+  auto *faces = fonts_.current();
+  float label = faces ? std::ceil(faces->measure(out.label)) : 0;
+  float picture = out.icon == Icon::None ? 0 : kPicture + kGap;
+  auto width = static_cast<uint32_t>(
+      std::min<float>(window::kMaximumDragIcon, picture + (label > 0 ? label + 4 : 0)));
+  auto height = static_cast<uint32_t>(kHeight);
+  window::DragIcon size;
+  if (width > 0) {
+    size = {width, height,
+            static_cast<uint32_t>(std::clamp(out.hotspotX, 0.0f, static_cast<float>(width))),
+            static_cast<uint32_t>(std::clamp(out.hotspotY, 0.0f, static_cast<float>(height)))};
+  }
+  auto started = co_await window_.drag(std::move(out.items), out.actions, size, &icon->window);
+  if (!started) {
+    // Refused, as when the button came up first: the press is simply over.
+    if (running_ && tree_.dragEnded()) {
+      invalidate();
+    }
+    icon->window.stop();
+    icon->window.close();
+    co_return;
+  }
+  icon->window.setTranslucent(true);
+  while (icon->running && icon->window.valid()) {
+    auto frame = co_await icon->window.acquire();
+    if (!icon->running || !frame.valid()) {
+      break;
+    }
+    auto configuration = frame.configuration();
+    auto *sized = fonts_.at(configuration.scale);
+    auto surface = frame.surface();
+    auto raster = drawing::wrapRaster(
+        {surface.pixels, surface.width, surface.height, surface.stride, surface.premultiplied});
+    if (!sized || !raster) {
+      break;
+    }
+    auto &canvas = *raster->getCanvas();
+    canvas.clear(SK_ColorTRANSPARENT);
+    auto scale = static_cast<float>(configuration.scale) / window::kUnitScale;
+    canvas.scale(scale, scale);
+    canvas.saveLayerAlpha(nullptr, 0xa0);
+    Painter painter(canvas, *sized, pictures_, colors_);
+    if (const auto *drawn = picture > 0 ? pictures_.of(out.icon) : nullptr) {
+      painter.picture(*drawn, {0, 1, kPicture, kPicture}, colors_.text);
+    }
+    if (label > 0) {
+      painter.box({picture, 1, label + 4, kHeight - 2}, colors_.selection);
+      painter.text(out.label, picture + 2, 0, kHeight, colors_.selectionText);
+    }
+    canvas.restore();
+    window::Rectangle damage{0, 0, surface.width, surface.height};
+    auto outcome = co_await icon->window.commit(std::move(frame), &damage, 1);
+    if (outcome == window::CommitResult::kFailed) {
+      break;
+    }
+    // Drawn again only at another size or scale, until the drag ends and stops it.
+    if (outcome == window::CommitResult::kPresented && !co_await icon->window.reconfigured()) {
+      break;
+    }
+  }
+  icon->window.stop();
+  icon->window.close();
 }
 
 // A newly held scroll arrow or channel starts the repeat's first, longer delay.
@@ -674,7 +782,15 @@ base::Task WindowHost::repeat() {
       break;
     }
     if (tree_.repeat()) {
+      // What a drag held near a table's edge is over moved under it.
+      input_.redrag(tree_);
       invalidate();
+    }
+    if (input_.dragPending()) {
+      (void)co_await input_.drag(tree_, window_);
+      if (!running_) {
+        break;
+      }
     }
     repeatTimer_.setAfter(std::chrono::microseconds(ScrollBar::kRepeatInterval));
   }

@@ -12,7 +12,9 @@ and a status line counting them. Each folder in the table has a triangle that sh
 beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, and cutting, copying, pasting and deleting
 files, which [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete)
-describes.
+describes, and dragging files to move them, or with Control held to copy them, into a folder in
+the same window or another, which
+[Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes.
 
 The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
 for every Files window, by column key, and read as a window opens.

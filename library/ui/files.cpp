@@ -204,6 +204,45 @@ std::optional<FileList> parseClipboard(std::string_view data) {
   return result;
 }
 
+std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths) {
+  auto items = clipboardItems({false, paths});
+  constexpr char kHex[] = "0123456789ABCDEF";
+  std::string uris;
+  for (const auto &path : paths) {
+    uris += "file://";
+    for (unsigned char c : path) {
+      bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+      if (plain || c == '/' || c == '-' || c == '.' || c == '_' || c == '~') {
+        uris += static_cast<char>(c);
+      } else {
+        uris += '%';
+        uris += kHex[c >> 4];
+        uris += kHex[c & 15];
+      }
+    }
+    uris += "\r\n";
+  }
+  items.insert(items.begin() + 1, {std::string(kUriList), std::move(uris)});
+  return items;
+}
+
+namespace {
+// Of files dropped into a folder, those that a drop would change: a folder is not put into itself
+// or a folder within it, and a move leaves those already in the folder where they are.
+std::vector<std::string> landed(const std::vector<std::string> &paths, std::string_view folder,
+                                bool move) {
+  std::vector<std::string> result;
+  for (const auto &path : paths) {
+    auto holder = parent(path);
+    if (within(folder, path) || (move && within(holder, folder) && within(folder, holder))) {
+      continue;
+    }
+    result.push_back(path);
+  }
+  return result;
+}
+} // namespace
+
 bool Filter::matches(std::string_view file) const {
   if (extensions.empty()) {
     return true;
@@ -593,6 +632,74 @@ Element Browser::toolbar(std::string key, const Lifetime &owner) {
              {std::move(back), std::move(forward), std::move(up), std::move(address)});
 }
 
+Browser::Landing Browser::landing(std::optional<size_t> row) const {
+  if (!row || *row >= shown_.size()) {
+    return {folder_, std::nullopt};
+  }
+  const auto &item = shown_[*row];
+  if (item.folder) {
+    return {item.path, row};
+  }
+  // A file opened beneath a folder in the outline is in that folder, which is the row above it one
+  // level out.
+  for (auto above = *row; item.depth > 0 && above-- > 0;) {
+    if (shown_[above].depth < item.depth) {
+      return {shown_[above].path, above};
+    }
+  }
+  return {parent(item.path), std::nullopt};
+}
+
+TableDrop Browser::dropping(std::optional<size_t> row, const DragOffer &offer) const {
+  if (!options_.dropped || !offer.holds(kClipboardFiles)) {
+    return {};
+  }
+  auto action = (offer.actions & window::kDragMove)   ? window::kDragMove
+                : (offer.actions & window::kDragCopy) ? window::kDragCopy
+                                                      : window::kDragNone;
+  if (action == window::kDragNone) {
+    return {};
+  }
+  auto where = landing(row);
+  // A drag from this window shows what it carries, so a drop that would change nothing is refused
+  // while it is held there.
+  if (offer.own) {
+    for (const auto &item : *offer.own) {
+      if (item.format != kClipboardFiles) {
+        continue;
+      }
+      auto files = parseClipboard(item.data);
+      if (files && landed(files->paths, where.folder, action == window::kDragMove).empty()) {
+        return {};
+      }
+    }
+  }
+  return {action, where.row};
+}
+
+void Browser::drop(std::optional<size_t> row, uint8_t action,
+                   std::vector<window::ClipboardItem> items) {
+  if (!options_.dropped || (action != window::kDragMove && action != window::kDragCopy)) {
+    return;
+  }
+  for (const auto &item : items) {
+    if (item.format != kClipboardFiles) {
+      continue;
+    }
+    auto files = parseClipboard(item.data);
+    if (!files) {
+      return;
+    }
+    auto where = landing(row);
+    files->cut = action == window::kDragMove;
+    files->paths = landed(files->paths, where.folder, files->cut);
+    if (!files->paths.empty()) {
+      options_.dropped(std::move(*files), std::move(where.folder));
+    }
+    return;
+  }
+}
+
 Element Browser::table(std::string key, const Lifetime &owner) {
   Table table;
   table.columns = {{std::string(kName), "Name"},
@@ -627,6 +734,25 @@ Element Browser::table(std::string key, const Lifetime &owner) {
     }
   };
   table.menu = options_.menu;
+  if (options_.drag) {
+    table.drag = [this](size_t index) -> std::optional<DragOut> {
+      if (index >= shown_.size()) {
+        return std::nullopt;
+      }
+      const auto &item = shown_[index];
+      return DragOut{dragItems({item.path}), window::kDragCopy | window::kDragMove,
+                     item.folder ? Icon::Folder : Icon::File, item.name};
+    };
+  }
+  if (options_.dropped) {
+    table.dropping = [this](std::optional<size_t> row, const DragOffer &offer) {
+      return dropping(row, offer);
+    };
+    table.dropped = [this](std::optional<size_t> row, uint8_t action,
+                           std::vector<window::ClipboardItem> items) {
+      drop(row, action, std::move(items));
+    };
+  }
   table.resized = {owner.token(), [this] {
                      if (options_.resized) {
                        options_.resized();

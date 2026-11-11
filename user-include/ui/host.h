@@ -134,6 +134,7 @@ public:
 
 private:
   struct Work;
+  struct DragIcon;
   struct Changed;
   struct Presented;
   struct Session;
@@ -163,6 +164,10 @@ private:
   base::Task clipboard();
   base::Task plumb(std::string text);
   void plumbIfAsked();
+  // Starts a drag a control asked for (Tree::takeDrag) and draws its icon until it ends.
+  void startDrag(DragOut out);
+  base::Task dragging(std::shared_ptr<DragIcon> icon, DragOut out);
+  void endDragIcon();
   base::Async<bool> renderOverlay();
   base::Task input();
   base::Task render();
@@ -200,6 +205,8 @@ private:
   Id trigger_;
   // Declared after the window and tree it holds, so it is destroyed first.
   std::unique_ptr<TooltipPopup> tooltip_;
+  // The icon of a drag this window started, while it lasts.
+  std::shared_ptr<DragIcon> dragIcon_;
   base::Timer repeatTimer_;
 
   // Declared popups being shown, opened or released, and the IDs of those dismissed while their

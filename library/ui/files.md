@@ -9,7 +9,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, which the Open service shows as the whole of a dialog window, or an owner declares as a [dialog](README.md#declared-popups) of its own window. |
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
-| Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste or a delete. |
+| Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
@@ -122,6 +122,32 @@ everything in it at once; nothing is kept to restore it from. Closing the window
 between one file and the next, and a delete between one entry and the next, waiting for the one
 under way.
 
+## Dragging and dropping
+
+A browser made with `Options::drag` lets its rows be [dragged](README.md#drag-and-drop) out, each
+carrying its entry (`dragItems`) in three formats: the clipboard's `kClipboardFiles`, marked `copy`
+since the drop's action rather than the mark says whether it moves; `text/uri-list` (`kUriList`),
+a `file:` URI a line, each line ending in CR LF, with every byte but a letter, digit, slash and
+`-._~` percent-encoded, for programs that take URIs; and plain text with the path. The drag offers
+a move or a copy. One entry is dragged at a time, since the table selects one.
+
+A browser made with `Options::dropped` takes drops of `kClipboardFiles` on its table, from itself
+or another window (`dropping`, `drop`). A drop on a folder's row goes into that folder, which is
+drawn as the target; a drop on a file goes into the folder holding it, drawn on that folder's row
+when it is one opened in the outline; and a drop below the rows goes into the folder shown
+(`landing`). It moves the files when the drag offers a move, so unless Control asks for a copy,
+which then copies them; a link is not taken. The target cannot see what is dragged until it is
+dropped, so unlike Windows it does not choose a copy for files from another volume; a move
+between volumes copies and then deletes, as a paste does. A drag from the same window shows what
+it carries, so a folder held over itself or a folder within it, or files held where a move would
+leave them where they are, is refused while it is held there. A drop leaves out a folder dropped
+into itself, and a move of files into the folder they are in does nothing; the rest goes to
+`Options::dropped` as a `FileList`, `cut` for a move, with the folder.
+
+The Files application moves or copies what is dropped with `Operations::paste`, as it pastes, so
+a name already taken gets a copy name and nothing is replaced, and the status line says what it is
+doing and why it stopped short. File dialogs neither drag nor take drops.
+
 ## Dialogs
 
 A program shows an open or save dialog by keeping a `SystemFileDialog` and calling `show` with a
@@ -161,7 +187,7 @@ cannot do so where it was given only that file; it writes the file itself.
 ## Limitations
 
 - Only the details view exists, with one selection; there is no icon view, multiple selection,
-  renaming, undo or drag and drop, and deleting keeps nothing to restore.
+  renaming or undo, and deleting keeps nothing to restore. Dragging carries one entry.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.

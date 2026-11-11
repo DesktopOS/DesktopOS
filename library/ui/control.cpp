@@ -69,6 +69,14 @@ bool Control::act(Tree &tree, Node &node, Act act) const {
 }
 
 bool Control::context(Tree &, Node &, float, float) const { return false; }
+uint8_t Control::dragOver(Tree &, Node &, float, float, const DragOffer &, bool &) const {
+  return window::kDragNone;
+}
+bool Control::dragLeave(Tree &, Node &) const { return false; }
+bool Control::drop(Tree &, Node &, float, float, uint8_t,
+                   std::vector<window::ClipboardItem>) const {
+  return false;
+}
 std::optional<Control::OverlayPopup> Control::overlayPopup(const Tree &, const Node &) const {
   return {};
 }

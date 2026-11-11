@@ -72,6 +72,18 @@ struct TableState : ContextMenuState {
   // What typing has looked for, and when the last letter was typed.
   std::string typed;
   std::chrono::steady_clock::time_point typedAt;
+
+  // A press on a row that becomes a drag once the pointer goes far enough from it: the row, where
+  // the press was, and whether the drag has been asked for.
+  std::optional<size_t> dragFrom;
+  float pressX = 0, pressY = 0;
+  bool dragged = false;
+
+  // A drag over the rows: whether a drop there would land, the row drawn as where it goes, and
+  // where the drag is, which held near the top or bottom of the rows scrolls them.
+  bool dropping = false;
+  std::optional<size_t> dropRow;
+  float dragY = 0;
 };
 
 class TableControl : public ContextMenuControl {
@@ -163,7 +175,7 @@ public:
     if (table_.header) {
       paintHeader(p, state, geometry, shown, pointed);
     }
-    paintRows(p, geometry, shown);
+    paintRows(p, state, geometry, shown);
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
   }
 
@@ -217,6 +229,15 @@ public:
       return Grip::Taken;
     }
     bool again = index && press.clicks == 2 && table_.selected.get() == index;
+    // A row that can be dragged holds the pointer until the release, in case it moves far enough.
+    if (index && !again && table_.drag) {
+      state.dragFrom = index;
+      state.pressX = press.x;
+      state.pressY = press.y;
+      state.dragged = false;
+      select(tree, node, index);
+      return Grip::Capture;
+    }
     auto opened = again ? node.element.action : Action{};
     select(tree, node, index);
     opened.invoke();
@@ -225,6 +246,22 @@ public:
   bool drag(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
+    if (state.dragFrom) {
+      if (!state.dragged && (std::abs(x - state.pressX) >= Tree::kDragThreshold ||
+                             std::abs(y - state.pressY) >= Tree::kDragThreshold)) {
+        state.dragged = true;
+        if (*state.dragFrom < table_.count) {
+          if (auto out = table_.drag(*state.dragFrom)) {
+            // The icon keeps where the press was on the row's picture.
+            auto r = geometry.row(*state.dragFrom);
+            out->hotspotX = state.pressX - pictureLeft(geometry, *state.dragFrom);
+            out->hotspotY = state.pressY - r.y;
+            tree.requestDrag(std::move(*out));
+          }
+        }
+      }
+      return false;
+    }
     if (state.divider) {
       return resize(tree, node, state, geometry, x);
     }
@@ -248,6 +285,10 @@ public:
     auto &state = *stateOf<TableState>(node);
     state.part = ScrollPart::None;
     state.sunk = false;
+    if (std::exchange(state.dragFrom, std::nullopt)) {
+      state.dragged = false;
+      return false;
+    }
     if (state.divider) {
       state.divider.reset();
       if (std::exchange(state.resized, false)) {
@@ -279,7 +320,11 @@ public:
     if (ContextMenuControl::repeating(tree, node)) {
       return true;
     }
-    auto part = stateOf<TableState>(node)->part;
+    const auto &state = *stateOf<TableState>(node);
+    if (edge(state, geometryOf(node, state.offset)) != 0) {
+      return true;
+    }
+    auto part = state.part;
     return part != ScrollPart::None && part != ScrollPart::Thumb;
   }
   bool repeat(Tree &tree, Node &node) const override {
@@ -288,6 +333,9 @@ public:
     }
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
+    if (auto direction = edge(state, geometry)) {
+      return by(tree, node, direction * TableGeometry::kRow);
+    }
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
       return onArrow(tree, state, geometry) && step(tree, node);
     }
@@ -319,6 +367,46 @@ public:
     auto items = table_.menu();
     if (!items.empty()) {
       openMenu(tree, node, x, y, std::move(items));
+    }
+    return true;
+  }
+
+  // A drag over the rows asks the declaration what a drop there would do, and draws the row it
+  // names as where the drop goes. The header and the bar take no drops.
+  uint8_t dragOver(Tree &, Node &node, float x, float y, const DragOffer &offer,
+                   bool &changed) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    TableDrop answer;
+    if (table_.dropping && geometry.body.contains(x, y) &&
+        !(geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
+      answer = table_.dropping(geometry.rowAt(x, y), offer);
+      if (!window::singleDrag(answer.action) || !(answer.action & offer.actions)) {
+        answer = {};
+      }
+    }
+    bool dropping = answer.action != window::kDragNone;
+    auto row = dropping && answer.row && *answer.row < table_.count ? answer.row : std::nullopt;
+    changed = state.dropping != dropping || state.dropRow != row;
+    state.dropping = dropping;
+    state.dropRow = row;
+    state.dragY = y;
+    return answer.action;
+  }
+  bool dragLeave(Tree &, Node &node) const override {
+    auto &state = *stateOf<TableState>(node);
+    state.dropRow.reset();
+    return std::exchange(state.dropping, false);
+  }
+  bool drop(Tree &, Node &node, float x, float y, uint8_t action,
+            std::vector<window::ClipboardItem> items) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto row = geometryOf(node, state.offset).rowAt(x, y);
+    state.dropping = false;
+    state.dropRow.reset();
+    if (table_.dropped) {
+      auto dropped = table_.dropped;
+      dropped(row, action, std::move(items));
     }
     return true;
   }
@@ -584,6 +672,34 @@ private:
     return true;
   }
 
+  // Where a row's first cell draws its picture, past its indent and triangle in an outline.
+  float pictureLeft(const TableGeometry &geometry, size_t index) const {
+    float x = geometry.columns.empty() ? geometry.body.x : geometry.columns.front().x + kInset;
+    if (table_.outline) {
+      auto triangle = geometry.disclosure(index, table_.row(index).depth);
+      x = triangle.x + triangle.width;
+    }
+    return x;
+  }
+
+  // Which way a drag held within a row of the top or bottom of the rows scrolls them, -1 up, 1
+  // down, or 0 for neither, as when they are already there.
+  static int edge(const TableState &state, const TableGeometry &geometry) {
+    if (!state.dropping || state.part != ScrollPart::None) {
+      return 0;
+    }
+    const auto &body = geometry.body;
+    float scrollable =
+        std::max(0.0f, static_cast<float>(geometry.count) * TableGeometry::kRow - body.height);
+    if (state.dragY < body.y + TableGeometry::kRow && geometry.offset > 0) {
+      return -1;
+    }
+    if (state.dragY >= body.y + body.height - TableGeometry::kRow && geometry.offset < scrollable) {
+      return 1;
+    }
+    return 0;
+  }
+
   long at(const TableGeometry &geometry, float x, float y) const {
     if (geometry.bar.shown && geometry.bar.bar.contains(x, y)) {
       return kBar;
@@ -693,8 +809,10 @@ private:
   }
 
   // The rows in view. The selected row is tinted, and its first cell's text is on the selection
-  // while the table has focus in a focused window, and on the face otherwise.
-  void paintRows(Painter &p, const TableGeometry &geometry, const Shown &shown) const {
+  // while the table has focus in a focused window, and on the face otherwise. The row a drag would
+  // drop on is drawn as a selection with focus.
+  void paintRows(Painter &p, const TableState &state, const TableGeometry &geometry,
+                 const Shown &shown) const {
     const auto &colors = p.colors;
     if (table_.count == 0 || geometry.body.height <= 0) {
       return;
@@ -716,10 +834,12 @@ private:
     for (auto index = first; index < last; ++index) {
       auto row = table_.row(index);
       auto r = geometry.row(index);
-      bool chosen = selected == index;
+      bool target = state.dropping && state.dropRow == index;
+      bool chosen = selected == index || target;
+      bool focused = shown.focused || target;
       if (chosen) {
         p.box({r.x, r.y, right - r.x, r.height},
-              shown.focused ? colors.selectionRow : colors.inactiveSelectionRow);
+              focused ? colors.selectionRow : colors.inactiveSelectionRow);
       }
       for (size_t c = 0; c < table_.columns.size(); ++c) {
         const auto &column = table_.columns[c];
@@ -762,9 +882,9 @@ private:
         }
         if (c == 0 && chosen) {
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
-          p.box(label, shown.focused ? colors.selection : colors.face);
-          p.text(text, x, cell.y, cell.height, shown.focused ? colors.selectionText : colors.text);
-          if (shown.focused) {
+          p.box(label, focused ? colors.selection : colors.face);
+          p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text);
+          if (shown.focused && !target) {
             p.dotted(label, colors.selectionText);
           }
         } else {

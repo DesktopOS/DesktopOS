@@ -13,6 +13,8 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <window/clipboard.h>
+#include <window/drag.h>
 
 class SkCanvas;
 
@@ -390,6 +392,40 @@ struct TableSort {
   bool operator==(const TableSort &) const = default;
 };
 
+// Drag and drop; see library/ui/README.md#drag-and-drop.
+//
+// What a drag over the window offers: the formats what it carries is in, and the actions a drop
+// may take (window/drag.h's bits). A drag this window's own tree started also lends its items,
+// which a target may read to refuse a drop that would do nothing, such as a folder on itself; no
+// other drag's items are readable until the drop.
+struct DragOffer {
+  std::vector<std::string> formats;
+  uint8_t actions = window::kDragNone;
+  const std::vector<window::ClipboardItem> *own = nullptr;
+
+  bool holds(std::string_view format) const {
+    return std::find(formats.begin(), formats.end(), format) != formats.end();
+  }
+};
+
+// What a control drags out: items in formats as the clipboard holds them, the actions their drop
+// may take, and the icon that follows the pointer, a picture and a label, with the point of it on
+// the pointer's tip in logical units from its top left corner.
+struct DragOut {
+  std::vector<window::ClipboardItem> items;
+  uint8_t actions = window::kDragNone;
+  Icon icon = Icon::None;
+  std::string label;
+  float hotspotX = 0, hotspotY = 0;
+};
+
+// Where a drop on a table would land: what it would do, one of the actions offered or none, and
+// the row drawn as where it goes, if any.
+struct TableDrop {
+  uint8_t action = window::kDragNone;
+  std::optional<size_t> row;
+};
+
 // The widths a person has given a table's columns by dragging the dividers between their headers,
 // by column key, in logical units.
 using TableWidths = std::map<std::string, float, std::less<>>;
@@ -437,6 +473,20 @@ struct Table {
   // The press selects the row under it first, or no row below the rows, so the items can act on
   // the selection. Without it, or with no items, there is no menu.
   std::function<std::vector<Element>()> menu;
+
+  // Dragging rows out: asked what the row at an index carries once a press on it has moved
+  // Tree::kDragThreshold units, or nothing to leave the press a press. See
+  // library/ui/README.md#drag-and-drop.
+  std::function<std::optional<DragOut>(size_t index)> drag;
+
+  // Dropping on the table: asked, while a drag is over the rows, what a drop on the row at an
+  // index, or on none below the rows, would do with what it offers, which the table shows by
+  // drawing the row it names as the target; and given the drop, at the same place, with the action
+  // and the items. Without `dropping` nothing is dropped on the table.
+  std::function<TableDrop(std::optional<size_t> row, const DragOffer &offer)> dropping;
+  std::function<void(std::optional<size_t> row, uint8_t action,
+                     std::vector<window::ClipboardItem> items)>
+      dropped;
 };
 
 // A list view of rows in columns, under a header whose items sort by their column: rows 18 units
@@ -865,6 +915,29 @@ public:
   // takes after each event too and writes. A later request replaces one not yet taken.
   void requestCopy(std::string text) { copy_ = std::move(text); }
   std::optional<std::string> takeCopy() { return std::exchange(copy_, std::nullopt); }
+
+  // Drag and drop (library/ui/README.md#drag-and-drop). A control that captured the pointer asks
+  // to drag what its press holds once the pointer has gone kDragThreshold units from it, and
+  // whatever reads the window's input takes the request after each event and starts the drag, as
+  // it carries out an edit. The capture is the drag's until dragEnded, which the reader calls when
+  // the drag ends or could not start; the control hears its release then. dragging() is what a
+  // drag started here carries until then.
+  static constexpr float kDragThreshold = 4;
+  void requestDrag(DragOut out) { drag_ = std::move(out); }
+  std::optional<DragOut> takeDrag();
+  bool dragEnded();
+  const std::vector<window::ClipboardItem> *dragging() const {
+    return dragging_ ? &*dragging_ : nullptr;
+  }
+  // A drag over the window at a point: the innermost enabled control there, or the nearest
+  // container around it, that answers with an action is the target, and the action is what a drop
+  // there would do, which the reader tells the compositor. `changed` says whether that changed how
+  // anything looks. dragLeave is the drag going elsewhere, and drop its landing on the target with
+  // the action and the items, which the reader fetched; whether either changed anything.
+  uint8_t dragOver(float x, float y, const DragOffer &offer, bool &changed);
+  bool dragLeave();
+  bool drop(float x, float y, uint8_t action, std::vector<window::ClipboardItem> items);
+  const Id &dropTarget() const { return dropTarget_; }
   // The wheel, `distance` units down, or up for a negative distance, given to the innermost enabled
   // control under the pointer that takes it (Control::wheel): a slider, or the scroll region around
   // what does not. A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region
@@ -988,9 +1061,10 @@ public:
 
   // A held scroll arrow or channel keeps scrolling until it is released. The tree has no clock, so
   // its owner calls repeat() on ScrollBar's schedule for as long as repeating() says one is held,
-  // which it asks the overlay's control and the capturing control (Control::repeating). Each call
-  // moves one more row or page if the pointer is still over the arrow, or still in the channel on
-  // the side of the thumb the press was, and returns whether anything moved. Off the arrow, the
+  // which it asks the overlay's control, the capturing control and the control a drag over the
+  // window is on, which scrolls while the drag is held near its edge (Control::repeating). Each
+  // call moves one more row or page if the pointer is still over the arrow, or still in the channel
+  // on the side of the thumb the press was, and returns whether anything moved. Off the arrow, the
   // arrow is drawn raised; either way repeating pauses until the pointer returns, and a channel
   // press stops once the thumb reaches the pointer. The pointer on a region's bar makes the region
   // hovered(), which raises the bar's arrows and darkens its thumb.
@@ -1056,7 +1130,10 @@ private:
   bool overlayHosted_ = false;
   std::optional<Edit> edit_;
   std::optional<std::string> copy_;
-  Id wheeled_; // the control the wheel last stepped, and the distance not yet stepped
+  std::optional<DragOut> drag_;                                // a drag a control asked for
+  std::optional<std::vector<window::ClipboardItem>> dragging_; // what a drag started here carries
+  Id dropTarget_; // the control a drag over the window last asked, while it answers an action
+  Id wheeled_;    // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;

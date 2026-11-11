@@ -49,7 +49,12 @@ public:
                   .outline = true,
                   .outlined = [this] { folders_.outline(browser_); },
                   .menu = [this] { return contextMenu(); },
-                  .resized = [this] { saveWidths(); }}),
+                  .resized = [this] { saveWidths(); },
+                  .drag = true,
+                  .dropped =
+                      [this](ui::files::FileList files, std::string folder) {
+                        transfer(std::move(files), std::move(folder));
+                      }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
@@ -485,23 +490,31 @@ private:
       browser_.report("The clipboard holds no files to paste.");
       co_return true;
     }
-    auto named = files->paths.size() == 1 ? ui::files::leaf(files->paths.front())
-                                          : std::to_string(files->paths.size()) + " items";
-    browser_.busy((files->cut ? "Moving " : "Copying ") + named + "...");
-    operations_.paste(*files, folder, [this, files = *files](ui::files::Operations::Result done) {
-      browser_.busy({});
-      if (!done.ok()) {
-        browser_.report(done.failure);
-      }
-      // Files cut are pasted once: what the clipboard held goes, unless something else is there.
-      if (files.cut && done.ok()) {
-        held(std::nullopt);
-        host.perform([this, files] { return clearClipboard(files); });
-      }
-      browser_.refresh();
-      host.invalidate();
-    });
+    transfer(std::move(*files), std::move(folder), true);
     co_return true;
+  }
+
+  // Moves files cut, or dragged and dropped to be moved, into a folder, or copies them, saying so
+  // in the status line meanwhile. Files cut from the clipboard are pasted once: what it held goes,
+  // unless something else is there by then.
+  void transfer(ui::files::FileList files, std::string folder, bool pasted = false) {
+    auto named = files.paths.size() == 1 ? ui::files::leaf(files.paths.front())
+                                         : std::to_string(files.paths.size()) + " items";
+    browser_.busy((files.cut ? "Moving " : "Copying ") + named + "...");
+    auto moved = files;
+    operations_.paste(std::move(moved), std::move(folder),
+                      [this, files = std::move(files), pasted](ui::files::Operations::Result done) {
+                        browser_.busy({});
+                        if (!done.ok()) {
+                          browser_.report(done.failure);
+                        }
+                        if (pasted && files.cut && done.ok()) {
+                          held(std::nullopt);
+                          host.perform([this, files] { return clearClipboard(files); });
+                        }
+                        browser_.refresh();
+                        host.invalidate();
+                      });
   }
   base::Async<bool> clearClipboard(ui::files::FileList files) {
     std::string data;

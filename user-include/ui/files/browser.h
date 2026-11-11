@@ -98,6 +98,15 @@ Export std::vector<window::ClipboardItem> clipboardItems(const FileList &files);
 // The files kClipboardFiles data names, or nothing when it names none.
 Export std::optional<FileList> parseClipboard(std::string_view data);
 
+// file: URIs, one a line, each line ending in CR LF, as RFC 2483 lists them for other programs.
+inline constexpr std::string_view kUriList = "text/uri-list";
+
+// What dragging files carries (library/ui/files.md#dragging-and-dropping): the files in
+// kClipboardFiles, marked "copy" since a drop's action, not the mark, says whether they move; their
+// file: URIs in kUriList, with every byte but a letter, digit, slash and "-._~" percent-encoded;
+// and their paths as plain text, a line each.
+Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths);
+
 // A kind of file a dialog offers, by its name's extension: "Pictures" for png, jpg, jpeg and bmp.
 // No extensions means every file.
 struct Filter {
@@ -162,6 +171,15 @@ public:
 
     // Dragging a divider changed the columns' widths (columnWidths()).
     std::function<void()> resized;
+
+    // Rows dragged out of the table carry their entries (dragItems), to be moved or copied.
+    bool drag = false;
+
+    // Files dropped on the table, dragged from this browser or another window: those that would
+    // not stay where they are, the folder they go into, and, as a paste has it, whether they move
+    // (`cut`) or are copied. Without it nothing is dropped on the table. See
+    // library/ui/files.md#dragging-and-dropping.
+    std::function<void(FileList files, std::string folder)> dropped;
 
     // How names sort and sizes and times are written: en-US by default. An owner following the
     // region settings gives it theirs, and conventions() gives it a change.
@@ -246,6 +264,22 @@ public:
 
   // Opens the selected entry: a folder is shown, and a file goes to `opened`.
   void open();
+
+  // Where files dropped on the table go, for the row at an index or for none below the rows: into a
+  // folder, into the folder holding a file, and into the folder shown below the rows. `row` is the
+  // folder's row, drawn as where they go, and none for the folder shown.
+  struct Landing {
+    std::string folder;
+    std::optional<size_t> row;
+  };
+  Landing landing(std::optional<size_t> row) const;
+
+  // What a drop of what `offer` holds on the row at an index would do: a move when it is offered,
+  // and otherwise a copy, of files in kClipboardFiles. None without Options::dropped, and where a
+  // drag from this window would leave every file where it is or put a folder into itself.
+  TableDrop dropping(std::optional<size_t> row, const DragOffer &offer) const;
+  // The drop itself, which goes to Options::dropped.
+  void drop(std::optional<size_t> row, uint8_t action, std::vector<window::ClipboardItem> items);
 
   TableSort sorting() const { return sort_.get(); }
   void sortBy(TableSort by);

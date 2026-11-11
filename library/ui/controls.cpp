@@ -803,7 +803,7 @@ bool Tree::keyUp(Key key) {
   return true;
 }
 bool Tree::repeating() const {
-  for (const auto *id : {&overlay_, &captured_}) {
+  for (const auto *id : {&overlay_, &captured_, &dropTarget_}) {
     const auto *node = id->empty() ? nullptr : find(*id);
     if (node && node->element.control->repeating(*this, *node)) {
       return true;
@@ -812,7 +812,7 @@ bool Tree::repeating() const {
   return false;
 }
 bool Tree::repeat() {
-  for (const auto *id : {&overlay_, &captured_}) {
+  for (const auto *id : {&overlay_, &captured_, &dropTarget_}) {
     auto *node = id->empty() ? nullptr : findMutable(*id);
     if (node && node->element.control->repeating(*this, *node)) {
       return node->element.control->repeat(*this, *node);
@@ -977,6 +977,82 @@ bool Tree::exchangeHover(Id id) {
   }
   hovered_ = std::move(id);
   return true;
+}
+std::optional<DragOut> Tree::takeDrag() {
+  auto out = std::exchange(drag_, std::nullopt);
+  // What it carries is this tree's until the drag ends, and only one is under way at a time.
+  if (out && (captured_.empty() || dragging_)) {
+    return std::nullopt;
+  }
+  if (out) {
+    dragging_ = out->items;
+  }
+  return out;
+}
+bool Tree::dragEnded() {
+  drag_.reset();
+  bool ended = dragging_.has_value();
+  dragging_.reset();
+  if (captured_.empty()) {
+    return ended;
+  }
+  // The press that began the drag is over, so its control hears its release where the pointer was
+  // last seen.
+  auto held = std::exchange(captured_, {});
+  if (auto *node = findMutable(held); node && node->element.control) {
+    node->element.control->release(*this, *node, pointerX_, pointerY_);
+  }
+  return true;
+}
+uint8_t Tree::dragOver(float x, float y, const DragOffer &offer, bool &changed) {
+  changed = false;
+  // The innermost enabled control under the point that answers with an action, or else the
+  // nearest container around it that does. One answering none still hears that the drag left it.
+  // A drop target is usually not the window being typed at, so it takes drags whether or not the
+  // tree is active.
+  std::vector<Node *> nodes;
+  under(root_, x, y, nodes);
+  Id answered;
+  uint8_t action = window::kDragNone;
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    auto &node = **it;
+    if (!node.element.control || !enabled(node.element)) {
+      continue;
+    }
+    bool looks = false;
+    action = node.element.control->dragOver(*this, node, x, y, offer, looks);
+    changed = changed || looks;
+    if (action != window::kDragNone) {
+      answered = node.id;
+      break;
+    }
+    if (node.id == dropTarget_) {
+      changed = node.element.control->dragLeave(*this, node) || changed;
+      dropTarget_.clear();
+    }
+  }
+  if (answered != dropTarget_) {
+    if (auto *previous = dropTarget_.empty() ? nullptr : findMutable(dropTarget_);
+        previous && previous->element.control) {
+      changed = previous->element.control->dragLeave(*this, *previous) || changed;
+    }
+    dropTarget_ = std::move(answered);
+  }
+  return action;
+}
+bool Tree::dragLeave() {
+  auto target = std::exchange(dropTarget_, {});
+  auto *node = target.empty() ? nullptr : findMutable(target);
+  return node && node->element.control && node->element.control->dragLeave(*this, *node);
+}
+bool Tree::drop(float x, float y, uint8_t action, std::vector<window::ClipboardItem> items) {
+  // Dropped where the target last answered; its action may replace the tree.
+  auto target = std::exchange(dropTarget_, {});
+  auto *node = target.empty() ? nullptr : findMutable(target);
+  if (!node || !node->element.control || !enabled(node->element)) {
+    return false;
+  }
+  return node->element.control->drop(*this, *node, x, y, action, std::move(items));
 }
 bool Tree::wheel(float x, float y, float distance) {
   if (auto *open = findMutable(overlay_); open && open->element.control) {

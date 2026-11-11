@@ -2523,6 +2523,107 @@ void tableOutlines() {
         "Left and Right do nothing on a row with nothing beneath it at the top");
 }
 
+// Drag and drop on a table: a press on a row that moves far enough asks to drag it, once, keeping
+// where the press was on the row's picture; a drag over the rows asks the declaration what a drop
+// would do and draws the row it names; the drop gives it the items.
+void tableDrags() {
+  using namespace desktop::window;
+  std::vector<std::string> rows = {"Folder", "file", "other"};
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
+  std::vector<size_t> dragged;
+  struct Landed {
+    std::optional<size_t> row;
+    uint8_t action;
+    std::string data;
+  };
+  std::vector<Landed> landed;
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}};
+    table.count = rows.size();
+    table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {rows[index]}}; };
+    table.selected = selected.bind();
+    table.sort = sort.bind();
+    table.drag = [&](size_t index) -> std::optional<ui::DragOut> {
+      dragged.push_back(index);
+      return ui::DragOut{{{"text/plain", rows[index]}}, kDragMove, ui::Icon::File, rows[index]};
+    };
+    table.dropping = [&](std::optional<size_t> row, const ui::DragOffer &offer) -> ui::TableDrop {
+      return offer.holds("text/plain") ? ui::TableDrop{kDragCopy, row} : ui::TableDrop{};
+    };
+    table.dropped = [&](std::optional<size_t> row, uint8_t action,
+                        std::vector<ClipboardItem> items) {
+      landed.push_back({row, action, items.empty() ? std::string() : items[0].data});
+    };
+    return ui::table("rows", std::move(table));
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  auto geometry = ui::TableGeometry::of(*tree.find("rows"));
+  auto first = geometry.row(0);
+  float x = first.x + 30, y = first.y + 9;
+  tree.press(x, y);
+  check(!tree.captured().empty() && selected.get() == 0,
+        "a press on a row that can be dragged selects it and holds the pointer");
+  tree.hover(x + 2, y + 1);
+  check(!tree.takeDrag(), "moving less than the threshold is still a press");
+  tree.hover(x + ui::Tree::kDragThreshold, y);
+  auto out = tree.takeDrag();
+  check(out && dragged == std::vector<size_t>{0} && out->label == "Folder" && out->hotspotX == 26 &&
+            out->hotspotY == 9 && tree.dragging() && (*tree.dragging())[0].data == "Folder",
+        "moving far enough asks to drag the row, keeping the press's place on its picture");
+  tree.hover(x + 40, y + 20);
+  check(!tree.takeDrag() && dragged.size() == 1, "and asks once");
+  check(tree.dragEnded() && tree.captured().empty() && !tree.dragging(),
+        "the drag's end lets go of the press");
+  auto second = geometry.row(1);
+  check(click(tree, x, second.y + 9) && !tree.takeDrag() && tree.captured().empty() &&
+            selected.get() == 1,
+        "a press let go before it moves far is a click");
+
+  // A drop's target is usually not the window being typed at.
+  tree.focusWindow(false);
+  ui::DragOffer offer{{"text/plain"}, kDragCopy | kDragMove};
+  bool changed = false;
+  check(tree.dragOver(x, second.y + 9, offer, changed) == kDragCopy && changed &&
+            ui::names(tree.dropTarget(), "rows"),
+        "a drag over a row the declaration takes would drop there, focused or not");
+  check(tree.dragOver(x, second.y + 10, offer, changed) == kDragCopy && !changed,
+        "and moving within the row changes nothing drawn");
+  check(tree.dragOver(x, geometry.header.y + 5, offer, changed) == kDragNone && changed &&
+            tree.dropTarget().empty(),
+        "the header takes no drop");
+  ui::DragOffer picture{{"image/png"}, kDragCopy};
+  check(tree.dragOver(x, second.y + 9, picture, changed) == kDragNone && !changed,
+        "nor do rows the declaration refuses");
+  tree.dragOver(x, second.y + 9, offer, changed);
+  check(tree.dragLeave() && tree.dropTarget().empty(), "leaving takes the target away");
+  ui::DragOffer linking{{"text/plain"}, kDragLink};
+  check(tree.dragOver(x, second.y + 9, linking, changed) == kDragNone,
+        "an answer the drag does not offer is none");
+  tree.dragOver(x, second.y + 9, offer, changed);
+  check(tree.drop(x, second.y + 9, kDragCopy, {{"text/plain", "dropped"}}) && landed.size() == 1 &&
+            landed[0].row == 1 && landed[0].action == kDragCopy && landed[0].data == "dropped" &&
+            tree.dropTarget().empty(),
+        "the drop gives the declaration where, which action and the items");
+  check(!tree.drop(x, second.y + 9, kDragCopy, {}), "and only once");
+
+  // Held near the bottom of rows that go on, a drag scrolls them, and stops at the end.
+  rows.assign(40, "row");
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  geometry = ui::TableGeometry::of(*tree.find("rows"));
+  float bottom = geometry.body.y + geometry.body.height - 2;
+  tree.dragOver(x, bottom, offer, changed);
+  check(tree.repeating() && tree.repeat() && ui::TableGeometry::of(*tree.find("rows")).offset > 0,
+        "a drag held at the bottom of the rows scrolls them");
+  tree.dragOver(x, geometry.body.y + geometry.body.height / 2, offer, changed);
+  check(!tree.repeating(), "and one in the middle does not");
+  tree.dragLeave();
+}
+
 // A table drawn whole matches one drawn only where Damage says it changed, through hovering a
 // header, selecting a row and scrolling; and its pictures, header and selection draw.
 void tablePainting(const char *output) {
@@ -2876,6 +2977,82 @@ void browsing() {
             !files::parseClipboard(std::string("move\0/a", 7)),
         "clipboard data naming no files reads as none");
 
+  // Dragging and dropping files: what a row carries, where a drop lands, and what one from this
+  // window refuses.
+  using desktop::window::kDragCopy;
+  using desktop::window::kDragLink;
+  using desktop::window::kDragMove;
+  using desktop::window::kDragNone;
+  auto carried = files::dragItems({"/Home/a b%.txt"});
+  check(carried.size() == 3 && carried[0].format == files::kClipboardFiles &&
+            carried[0].data == std::string("copy\0/Home/a b%.txt", 19) &&
+            carried[1].format == files::kUriList &&
+            carried[1].data == "file:///Home/a%20b%25.txt\r\n" &&
+            carried[2].format == "text/plain" && carried[2].data == "/Home/a b%.txt",
+        "dragged files are carried as files, as file: URIs and as their paths");
+  std::vector<std::pair<files::FileList, std::string>> drops;
+  files::Browser carrier(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .outline = true,
+       .drag = true,
+       .dropped = [&](files::FileList files,
+                      std::string folder) { drops.emplace_back(std::move(files), folder); }});
+  auto carry = [&](std::vector<files::Entry> listed) {
+    auto [path, request] = asked.back();
+    carrier.listed(request, {files::Listing::Status::Listed, std::move(listed)});
+  };
+  carrier.go("/Home");
+  carry(entries);
+  carrier.disclose("/Home/Alpha", true);
+  carry({{"inner", true, 0, 1}, {"b.txt", false, 1, 1}});
+  // Alpha, inner, b.txt, zed, .hidden, alpha.txt, beta.txt, Gamma.txt.
+  check(carrier.landing(0).folder == "/Home/Alpha" && carrier.landing(0).row == 0 &&
+            carrier.landing(2).folder == "/Home/Alpha" && carrier.landing(2).row == 0 &&
+            carrier.landing(5).folder == "/Home" && !carrier.landing(5).row &&
+            carrier.landing(std::nullopt).folder == "/Home" && !carrier.landing(std::nullopt).row,
+        "a drop goes into a folder, into the folder holding a file, or into the folder shown");
+  ui::DragOffer offer{{std::string(files::kClipboardFiles), "text/plain"}, kDragCopy | kDragMove};
+  check(carrier.dropping(3, offer).action == kDragMove && carrier.dropping(3, offer).row == 3,
+        "files are moved where a move is offered, drawn on the folder they go into");
+  offer.actions = kDragCopy;
+  check(carrier.dropping(3, offer).action == kDragCopy, "and copied where only a copy is");
+  offer.actions = kDragLink;
+  ui::DragOffer text{{"text/plain"}, kDragCopy | kDragMove};
+  check(carrier.dropping(3, offer).action == kDragNone &&
+            carrier.dropping(3, text).action == kDragNone,
+        "a link, or a drag of something other than files, is not dropped");
+  auto own = files::dragItems({"/Home/Alpha"});
+  offer = {offer.formats, kDragCopy | kDragMove, &own};
+  check(carrier.dropping(0, offer).action == kDragNone &&
+            carrier.dropping(1, offer).action == kDragNone &&
+            carrier.dropping(std::nullopt, offer).action == kDragNone &&
+            carrier.dropping(3, offer).action == kDragMove,
+        "a folder dragged here is refused on itself, within itself and where it already is");
+  offer.actions = kDragCopy;
+  check(carrier.dropping(std::nullopt, offer).action == kDragCopy,
+        "but may be copied beside itself");
+  carrier.drop(3, kDragMove, files::dragItems({"/Home/Alpha", "/Home/zed", "/Home/beta.txt"}));
+  check(drops.size() == 1 && drops[0].second == "/Home/zed" && drops[0].first.cut &&
+            drops[0].first.paths == std::vector<std::string>{"/Home/Alpha", "/Home/beta.txt"},
+        "a drop moves the files into the folder, leaving out one dropped on itself");
+  carrier.drop(std::nullopt, kDragMove, files::dragItems({"/Home/beta.txt"}));
+  check(drops.size() == 1, "a move into the folder a file is already in does nothing");
+  carrier.drop(std::nullopt, kDragCopy, files::dragItems({"/Home/beta.txt"}));
+  check(drops.size() == 2 && !drops[1].first.cut && drops[1].second == "/Home",
+        "a copy there is made");
+  ui::Tree carrierTree;
+  ui::Lifetime carrierOwner;
+  carrierTree.update(carrier.view("browser", carrierOwner));
+  carrierTree.layout(400, 300, 0);
+  auto zed = ui::TableGeometry::of(*carrierTree.find("files")).row(3);
+  carrierTree.press(zed.x + 40, zed.y + 9);
+  carrierTree.hover(zed.x + 60, zed.y + 9);
+  auto out = carrierTree.takeDrag();
+  check(out && out->label == "zed" && out->icon == ui::Icon::Folder &&
+            out->actions == (kDragCopy | kDragMove) &&
+            out->items[0].data == std::string("copy\0/Home/zed", 14),
+        "a row dragged out of the table carries its entry");
+
   // The dialogs.
   std::vector<std::string> chosen;
   int canceled = 0;
@@ -2942,6 +3119,7 @@ void browsing() {
 int tests(const char *output) {
   tables();
   tableOutlines();
+  tableDrags();
   browsing();
   {
     ui::State<std::string> value("WWWW");

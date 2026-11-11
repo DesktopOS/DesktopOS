@@ -93,8 +93,40 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     }
     if (event.kind == window::Input::kReset) {
       tree.unhover();
+      // Lost input may have held a drag's end, so a drag over the window or from it is over.
+      offer_.reset();
+      answer_.reset();
+      dropping_.reset();
+      tree.dragLeave();
+      tree.dragEnded();
     }
     return true;
+  }
+  // A drag over the window, from another or from this one: the tree says what a drop would do,
+  // which drag() tells the compositor, and a drop's items are read there too.
+  if (event.kind == window::Input::kDragEnter) {
+    offer_ = DragOffer{event.formats, event.dragActions, tree.dragging()};
+    return dragOver(tree, static_cast<float>(event.x), static_cast<float>(event.y), true);
+  }
+  if (event.kind == window::Input::kDragMotion) {
+    if (!offer_) {
+      return false;
+    }
+    offer_->actions = event.dragActions;
+    return dragOver(tree, static_cast<float>(event.x), static_cast<float>(event.y), false);
+  }
+  if (event.kind == window::Input::kDragLeave || event.kind == window::Input::kDrop) {
+    if (event.kind == window::Input::kDrop && offer_) {
+      dropping_ =
+          Dropping{static_cast<float>(event.x), static_cast<float>(event.y), event.dragAction};
+    }
+    offer_.reset();
+    answer_.reset();
+    answered_ = window::kDragNone;
+    return event.kind == window::Input::kDragLeave && tree.dragLeave();
+  }
+  if (event.kind == window::Input::kDragEnded) {
+    return tree.dragEnded();
   }
   // A secret field's text is never sent anywhere.
   if (event.kind == window::Input::kPlumb) {
@@ -232,6 +264,39 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   chord.key = Key::Character;
   chord.text = event.text;
   return tree.key(chord);
+}
+
+bool Input::dragOver(Tree &tree, float x, float y, bool entered) {
+  dragX_ = x;
+  dragY_ = y;
+  offer_->own = tree.dragging();
+  bool changed = false;
+  auto action = tree.dragOver(x, y, *offer_, changed);
+  // Every entry is answered, since the compositor forgets an answer as the drag leaves; after
+  // that, only a change.
+  if (entered || action != (answer_ ? *answer_ : answered_)) {
+    answer_ = action;
+  }
+  return changed;
+}
+
+bool Input::redrag(Tree &tree) { return offer_ && dragOver(tree, dragX_, dragY_, false); }
+
+base::Async<bool> Input::drag(Tree &tree, window::Window &window) {
+  if (auto answer = std::exchange(answer_, std::nullopt)) {
+    answered_ = *answer;
+    (void)co_await window.acceptDrag(*answer);
+  }
+  auto dropping = std::exchange(dropping_, std::nullopt);
+  if (!dropping) {
+    co_return false;
+  }
+  std::vector<window::ClipboardItem> items;
+  if (!co_await window.dropped(items)) {
+    tree.dragLeave();
+    co_return true;
+  }
+  co_return tree.drop(dropping->x, dropping->y, dropping->action, std::move(items));
 }
 
 void Input::copy(std::string text) {
