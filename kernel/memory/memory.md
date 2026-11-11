@@ -352,6 +352,13 @@ The page must already be present, since producing one takes the same lock, so
 [the syscall path](../syscall/futex.cpp) touches the address, locks, and retries if
 reclamation removed the page in between. Waking needs only the key.
 
+Each bucket counts its waiters, so a wake on a bucket nobody waits in takes no lock: a
+waiter counts itself before reading the word, and a waker reads the count after changing
+it, each across a full barrier, so if the waiter read the old word the waker sees it
+counted ([futex.cpp](../sync/futex.cpp)). Finding a waker's key holds the address
+space's region lock shared. A mutex unlock that had a waiter at some point calls a wake
+whether or not one is still queued, so most of those find the bucket empty.
+
 Two cases leave a waiter to its timeout: unmapping the word while a thread waits on it,
 and `vmarAlloc` over a pageset mapping, which turns a shared word into a private one.
 Both mean the program is tearing down memory it is using as a lock.

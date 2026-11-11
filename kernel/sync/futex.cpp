@@ -29,6 +29,12 @@ struct FutexBucket {
   // Stamps each waiter as it joins, so a wake taking threads in several batches takes only those
   // that were queued when it began.
   uint64_t joined = 0;
+
+  // How many threads are queued or about to be, read without the lock so a wake with nobody to
+  // wake, as most unlocks are, takes none. A waiter counts itself before it reads the word and a
+  // waker reads this after changing the word, each across a full barrier, so if the waiter read the
+  // old word, the waker sees it counted. See futexWake.
+  std::atomic<size_t> waiting{0};
 };
 
 // How many threads a wake takes per visit to the bucket lock. It signals them outside the lock, so
@@ -56,10 +62,15 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
   auto &bucket = bucketOf(key);
   Spinlock::Region lock(bucket.lock);
 
+  // Counted before the word is read, so a waker that changes the word after this read sees the
+  // count and takes the lock below.
+  bucket.waiting.fetch_add(1, std::memory_order_seq_cst);
+
   // Read under the bucket lock, which closes the race this call exists for: a waker changes the
   // word and then takes this lock, so a still-matching value means the wake has not happened and
   // this thread will be queued in time.
   if (__atomic_load_n(value, __ATOMIC_ACQUIRE) != expected) {
+    bucket.waiting.fetch_sub(1, std::memory_order_relaxed);
     return SystemCallError::kNotReady;
   }
 
@@ -67,6 +78,7 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
   // number of threads, and one taken by a thread that was only checking the word is one a real
   // waiter misses.
   if (!timeout) {
+    bucket.waiting.fetch_sub(1, std::memory_order_relaxed);
     return SystemCallError::kTimedOut;
   }
 
@@ -91,6 +103,7 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
     // Otherwise it is a timeout, or the thread was pulled out of the wait to be terminated.
     if (waiter.is_linked()) {
       bucket.waiters.erase(bucket.waiters.s_iterator_to(waiter));
+      bucket.waiting.fetch_sub(1, std::memory_order_relaxed);
       return woken ? SystemCallError::kSuccess : SystemCallError::kTimedOut;
     }
   }
@@ -108,6 +121,14 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
 
 void futexWake(const FutexKey &key, size_t count) {
   auto &bucket = bucketOf(key);
+
+  // Nobody queued on this bucket, so nobody to wake, without taking its lock. The word was changed
+  // before this call, and the barrier orders that before reading the count; see `waiting`.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (!bucket.waiting.load(std::memory_order_relaxed)) {
+    return;
+  }
+
   std::optional<uint64_t> latest;
 
   while (count) {
@@ -133,6 +154,7 @@ void futexWake(const FutexKey &key, size_t count) {
 
         taken[number++] = SemaphoreRef(&itr->thread->parking());
         itr = bucket.waiters.erase(itr);
+        bucket.waiting.fetch_sub(1, std::memory_order_relaxed);
         --count;
       }
     }

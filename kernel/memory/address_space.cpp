@@ -573,7 +573,9 @@ bool AddressSpace::futexKey(void *address, FutexKey &key) {
     return false;
   }
 
-  Spinlock::Region lock(regionLock_);
+  // Shared: finding the key only reads the reservations, so wakes in one process do not queue
+  // behind each other or behind its other system calls' lookups.
+  Spinlock::Region lock(regionLock_, Spinlock::Access::kShared);
   return futexKeyLocked(address, key);
 }
 
