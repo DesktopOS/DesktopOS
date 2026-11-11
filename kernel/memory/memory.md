@@ -10,9 +10,9 @@ or enforced commit limit.
 
 ## Reclamation
 
-[reclaim.cpp](reclaim.cpp) runs a low-priority sweep every 250 ms. When free pages
-fall below a fixed threshold of one sixteenth of free memory at reclaimer startup,
-it tries to recover the shortfall:
+[reclaim.cpp](reclaim.cpp) runs a low-priority sweep. When free pages fall below a
+fixed low-water mark of one sixteenth of free memory at reclaimer startup, it tries
+to recover the shortfall:
 
 1. Compress private anonymous pages, then eligible anonymous pagesets. Compression
    is skipped when free pages are below half the sweep's low-water mark.
@@ -23,6 +23,18 @@ it tries to recover the shortfall:
 Thus the background sweep tries compression before traversing the reclaim list;
 volatile pages are not a separate step before compression. Dirty file pages remain
 resident until the pager collects them.
+
+The sweep runs every 250 ms while there is anything for it to do: free pages below
+the mark, a [pressure level](#volatile-memory-and-pressure) other than normal, or the
+`compress` trace category on, whose counters it writes. Otherwise it waits, so an
+idle machine with memory to spare never wakes for it. The allocator wakes it when
+memory runs short: each time the free count falls, or an allocation is refused, it
+checks whether free pages are below the mark, or free pages and the cache below
+where the level would leave normal. So does withdrawing a volatile offer, which
+takes pages out of the cache without freeing any. Each wakes the sweep through a
+deferred call, since the allocator may run under the scheduler's locks. After a wake the sweep
+runs at its interval at least once before it waits again, so allocations that keep
+crossing the mark wake it no more often than the interval.
 
 The fault path in [address_space.cpp](address_space.cpp) differs: after allocation
 failure it tries reclamation once, then process termination once, and retries when

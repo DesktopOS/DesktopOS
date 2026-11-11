@@ -1789,6 +1789,10 @@ bool Pageset::setVolatile(bool wanted) {
 
   reclaimableRemove(*this);
 
+  // The withdrawn pages leave the memory counted as available without the free count changing, so
+  // no allocation has told the sweep, which may be waiting for one.
+  wakeReclaimIfShort();
+
   // A sweep may have emptied a slot before the offer was withdrawn and not yet unmapped the page,
   // which the program can still write through the old mapping. Such a write would be lost when the
   // unmap lands, so the memory is not the program's again until every such unmap has. No new one

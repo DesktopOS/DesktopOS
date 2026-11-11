@@ -15,6 +15,7 @@
 #include <kernel/pressure.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/semaphore.h>
 #include <kernel/trace.h>
 #include <vector>
 
@@ -31,11 +32,8 @@ void compressibleRotate(Pageset &pageset);
 
 namespace {
 
-// Sweep interval, in microseconds.
-//
-// The sweep polls rather than being signalled: signalling would have to come from inside the
-// allocator, which runs under the fault path's innermost lock. A wakeup every quarter second that
-// finds nothing to do is cheaper than getting that wrong.
+// Sweep interval while memory is short, in microseconds. While it is plentiful the sweep waits for
+// the allocator to say otherwise instead; see waitForShortage.
 constexpr uint64_t kSweepInterval = 250000;
 
 // The low-water mark is 1/16 of the memory free when the sweep starts, about 128 MB of a 2 GB QEMU
@@ -56,7 +54,7 @@ uint64_t CompressCursor = 0;
 // Number of faults that had to reclaim from the file cache before they could be satisfied.
 //
 // Otherwise invisible: a fault that reclaims and continues looks exactly like one that never lacked
-// memory, and the sweep would have freed the same pages a quarter second later.
+// memory, and the sweep would have freed the same pages moments later.
 std::atomic<uint64_t> FaultReclaims;
 
 // Pressure level thresholds, as divisors of total memory.
@@ -76,6 +74,19 @@ constexpr uint64_t kCriticalLeave = 16;
 constexpr int64_t kKillTimeout = 2000000;
 
 std::atomic<MemoryPressure> Level = MemoryPressure::kNormal;
+
+// Whether the sweep is waiting for memory to run short. Whoever clears it owns the wake: the
+// allocator, which then releases Shortage, or the sweep itself, which then does not wait.
+std::atomic_bool Waiting;
+
+// Released once for each wake the allocator owns.
+SemaphoreRef Shortage;
+
+// Releases Shortage from a deferred call. The allocator runs under its callers' locks, which may
+// include the scheduler's or the one guarding the semaphore, so it cannot wake a thread directly.
+// Queueing takes only the processor's queue lock, which nothing else nests inside.
+void releaseShortage(void *) { Shortage->release(); }
+Dpc ShortageDpc(releaseShortage);
 
 // Pages to pretend are unavailable; see setSimulatedShortage in memory.h.
 //
@@ -131,6 +142,28 @@ MemoryPressure levelFor(MemoryPressure current, uint64_t available, uint64_t tot
   return MemoryPressure::kNormal;
 }
 
+// Whether the sweep has work: free pages below the low-water mark, or free pages and the cache
+// below where the level would leave normal.
+bool memoryShort() {
+  return (shortOf(freePageCount()) < LowWater) ||
+         (shortOf(freePageCount() + cachedPageCount()) < totalPageCount() / kWarningEnter);
+}
+
+// Waits until memory is short, or returns at once if it already is.
+//
+// The flag is set before memory is checked, and the allocator checks the flag after changing the
+// free count, each with a full barrier between, so at least one of them sees the other's change and
+// a shortage arriving now is not missed.
+void waitForShortage() {
+  Waiting.store(true, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (memoryShort() && Waiting.exchange(false, std::memory_order_relaxed)) {
+    return;
+  }
+
+  Shortage->wait();
+}
+
 // Updates the level if it changed, and reports it once.
 //
 // Called from the sweep and from faults that had to reclaim, neither holding any lock, so it can
@@ -167,8 +200,23 @@ int reclaimThread(void *) {
   processLargestSelfTest();
 #endif
 
+  // Whether the last wait was for a shortage. The sweep then runs at its interval at least once
+  // before waiting for another, so allocations that keep crossing the mark wake it no more often
+  // than polling would.
+  bool woken = false;
+
   for (;;) {
-    sleep(kSweepInterval);
+    // Waits only while nothing needs doing: the level is normal and the free pages are above the
+    // mark. The level falls back only when a sweep reevaluates it, so a raised one keeps the
+    // interval. So does tracing compression, whose counters are written every sweep.
+    if (!woken && (Level.load(std::memory_order_relaxed) == MemoryPressure::kNormal) &&
+        (shortOf(freePageCount()) >= LowWater) && !traceEnabled(TraceCategory::kCompress)) {
+      waitForShortage();
+      woken = true;
+    } else {
+      sleep(kSweepInterval);
+      woken = false;
+    }
 
     evaluatePressure();
 
@@ -200,12 +248,20 @@ int reclaimThread(void *) {
 }
 } // namespace
 
+void wakeReclaimIfShort() {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (Waiting.load(std::memory_order_relaxed) && memoryShort() &&
+      Waiting.exchange(false, std::memory_order_relaxed)) {
+    ShortageDpc.queue();
+  }
+}
+
 void countFaultReclaim() {
   FaultReclaims.fetch_add(1, std::memory_order_relaxed);
 
   // A fault that had to reclaim is the earliest and clearest sign of a shortage, and arrives with
-  // no lock held. Waiting for the sweep would report it up to a quarter second late, after a burst
-  // is over.
+  // no lock held. The sweep runs at low priority, so leaving it to the sweep could report the
+  // shortage after a burst is over.
   evaluatePressure();
 }
 
@@ -215,8 +271,9 @@ uint64_t setSimulatedShortage(uint64_t pages) {
   auto previous = SimulatedShortage.exchange(pages, std::memory_order_relaxed);
 
   // Evaluate now rather than waiting for the next sweep, since the caller is about to wait for the
-  // level to change.
+  // level to change. No allocation reports a pretended shortage, so the sweep is woken here.
   evaluatePressure();
+  wakeReclaimIfShort();
   return previous;
 }
 
@@ -379,6 +436,7 @@ size_t reclaimPages(size_t wanted) {
 
 void createReclaimer() {
   LowWater = freePageCount() / kLowWaterFraction;
+  Shortage = Semaphore::create(0, 1);
 
   auto sweep = Thread::create(reclaimThread);
 

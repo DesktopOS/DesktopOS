@@ -1126,9 +1126,9 @@ static int offersVolatileMemory() {
 static int purgesVolatileUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
 
-  // How long to wait for the sweep, which runs every 250 ms. Only one tick is needed, but the sweep
-  // runs at low priority and a busy emulated machine can delay it; the bound costs nothing when the
-  // sweep is prompt, since the wait ends as soon as it has run.
+  // How long to wait for the sweep, which runs every 250 ms while memory is short. Only one tick is
+  // needed, but the sweep runs at low priority and a busy emulated machine can delay it; the bound
+  // costs nothing when the sweep is prompt, since the wait ends as soon as it has run.
   constexpr int kSweepAttempts = 600;
   constexpr long kSweepPause = 50 * 1000 * 1000;
 
@@ -1346,9 +1346,9 @@ static int compressionStoresChild() {
   constexpr char kPattern = 0x11;
   constexpr uint64_t kFilled = 0x11;
 
-  // The sweep runs every 250 ms, and a store is lost on the first sweep that reaches the pageset if
-  // it is lost at all, so about four sweeps past that one are enough. The bound only matters if no
-  // sweep ever does.
+  // The sweep runs every 250 ms while memory is short, and a store is lost on the first sweep that
+  // reaches the pageset if it is lost at all, so about four sweeps past that one are enough. The
+  // bound only matters if no sweep ever does.
   constexpr int kTicks = 200;
   constexpr int kTicksOnceReached = 20;
   constexpr long kTick = 50 * 1000 * 1000;

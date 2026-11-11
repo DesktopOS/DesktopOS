@@ -172,7 +172,7 @@ void publishFreePages() {
 
 // The locked part of allocation. Returns zero rather than throwing, so the caller can drain the
 // magazines before giving up.
-static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
+static physaddr_t takeFromRegions(unsigned order, physaddr_t limit, bool reserve) {
   Spinlock::Region lock(regionLock);
 
   // The last pages are reserved for code that frees memory. Refusing here turns a shortage into an
@@ -218,6 +218,14 @@ static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
   }
 
   return 0;
+}
+
+// Takes a block from the regions, the only place the free count falls. The reclaim sweep waits
+// while memory is plentiful, so each take, and each refusal, checks whether to wake it.
+static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
+  auto address = takeFromRegions(order, limit, reserve);
+  wakeReclaimIfShort();
+  return address;
 }
 
 // The locked part of freePage, once the address is known to be in a region. Separate so a magazine

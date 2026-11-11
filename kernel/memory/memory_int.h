@@ -138,6 +138,10 @@ PageInfo *getPageInfo(physaddr_t address);
 // Publishes every page boot did not claim to the allocator and reports totals. Called once from
 // initializeMemory, before anything allocates.
 void publishFreePages();
+
+// Wakes the reclaim sweep if it is waiting and memory has run short, by a deferred call, so the
+// allocator can call it under any of its callers' locks. Defined in reclaim.cpp.
+void wakeReclaimIfShort();
 void dumpPhysicalMemory();
 
 // Fills `into` with region descriptions for the system call and returns how many were written.
