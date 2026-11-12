@@ -55,6 +55,9 @@
 #define HAVE_MEMCPY 1
 #define HAVE_MEMMOVE 1
 #define HAVE_MKTIME 1
+// zsh makes its temporary files, such as the one fc and r edit, with mkstemp(). Without it, it
+// names them with mktemp(), which the C library does not have.
+#define HAVE_MKSTEMP 1
 #define HAVE_MMAP 1
 #define HAVE_MUNMAP 1
 #define HAVE_NL_LANGINFO 1

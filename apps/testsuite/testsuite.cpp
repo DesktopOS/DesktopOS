@@ -7965,6 +7965,11 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "false | /Desktop/Apps/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
       "inner() { print -- function-piped }; outer() { inner | /Desktop/Apps/sed 's/^/nested-/' }; "
       "outer; print -- pipeline-nested-status:$?; "
+      // fc writes the lines it edits to a temporary file, which the editor changes and the shell
+      // then runs. With no history file read, the last line added counts as the one being typed,
+      // which fc leaves out.
+      "print -s 'print -- fc-edited:before'; print -s current; "
+      "fc -e '/Desktop/Apps/sed -i s/before/after/'; print -- fc-status:$?; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -8173,6 +8178,8 @@ static int useZsh() {
       "pipeline-cursh-first:1,0:0",
       "nested-function-piped",
       "pipeline-nested-status:0",
+      "fc-edited:after",
+      "fc-status:0",
       "redir-last",
   };
   for (auto fragment : expected) {
