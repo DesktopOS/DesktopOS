@@ -61,13 +61,17 @@ can narrow it further:
 | Started from | Declaration |
 |---|---|
 | The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or none |
+| A symbolic link in `/Desktop/Apps` or `/Desktop/Services` | The catalog declaration of the program its target names beside it, or none for a target with a slash |
 | A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or none; see [Application bundles](#application-bundles) |
 | Further inside a bundle, such as `<dir>/<name>/libexec/<helper>` | The same bundle's `Manifest.json`, or none |
 | Any other path | None |
 
 A program with no declaration has its launcher's authority. So a program copied to
 `/tmp/curl` does not borrow the installed `curl`'s grants: it has what whatever started
-it has.
+it has. A link's own name declares nothing either, so the toybox commands, links to `toybox`
+named like `logger` and `time`, do not take the Logger's or the Time service's declaration; the
+Loader reads the link's target from the walk to it (`followed` in
+[vfs.h](../user-include/base/vfs.h)).
 Program, bundle and directory names here match ignoring case, as the file
 system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed

@@ -1898,6 +1898,8 @@ public:
     if (path.empty()) {
       co_return nullptr;
     }
+    // The text of the link the path ends in, if it is one. See the declaration below.
+    auto linked = opened.followed;
     // A directory, or a path naming none at all such as "/", is not a program: a caller's mistake,
     // such as a person running a folder from the launcher, refused as a missing program is.
     if ((opened.ok() && !opened.file.valid()) || (opened.status == SystemCallError::kInvalid)) {
@@ -1963,10 +1965,18 @@ public:
     // runs with its launcher's authority, so a program elsewhere cannot borrow an installed one's
     // declaration by taking its name. Names are matched ignoring case, as the file system matched
     // them to reach the program, and an installed program takes its declared spelling.
+    //
+    // A link there declares nothing by its own name: the program it names beside it does, and a
+    // link to anything else has no declaration. So a toybox command, a link to toybox, runs with
+    // its launcher's authority even when it is named like a service, as `logger` and `time` are.
+    auto declaredAs = linked.empty() ? name : linked;
+    if (!linked.empty() && (linked.find('/') != std::string::npos)) {
+      declaredAs.clear();
+    }
     auto declared = loader::fullAccess();
     std::optional<loader::Declaration> declaration;
-    if (installed) {
-      if (const auto *found = catalogDeclaration(name)) {
+    if (installed && !declaredAs.empty()) {
+      if (const auto *found = catalogDeclaration(declaredAs)) {
         name = found->program;
         declaration = *found;
       }

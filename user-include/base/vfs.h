@@ -56,6 +56,11 @@ struct Opened {
   uint64_t inode = 0;
   bool readOnly = false;
 
+  // When the path's own last component was a symbolic link the walk followed, the link's text, as
+  // `target` would hold it unfollowed; a link it leads to in turn is not recorded. Empty otherwise.
+  // The Loader decides a linked program's declaration by it (library/loader.md#declared-use).
+  std::string followed;
+
   // For a directory: where it is from the root, with every link on the way replaced by its target,
   // which is what a walk resuming from it needs. See Resume.
   std::string path;

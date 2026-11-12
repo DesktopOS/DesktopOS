@@ -214,6 +214,7 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
 
   auto *at = resume ? resume->directory : &from;
   unsigned follows = 0;
+  bool followedLast = false;
   auto walks = true;
   size_t stopped = SIZE_MAX;
 
@@ -296,6 +297,13 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
             opened.readOnly = link.results().getReadOnly();
             opened.inode = link.results().getInode();
             break;
+          }
+
+          // Only the first: the path's own last component stays last while earlier links are
+          // followed, and whatever is last after following it came from its target.
+          if (!followedLast) {
+            followedLast = true;
+            opened.followed = target;
           }
 
           if (!follow(names, index, target, follows, restart)) {

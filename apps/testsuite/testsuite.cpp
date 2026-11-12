@@ -12900,7 +12900,9 @@ static desktop::base::Task readLogFrom(desktop::base::Executor &executor,
 // A line is written under the program the Loader started, whatever tag it asks for, and a message
 // cannot start a line of its own under another. See Logger.write in logger.capnp. syslog() writes
 // the same way, under the identity openlog() names, after its mask
-// (library/README.md#the-c-library).
+// (library/README.md#the-c-library). And a program started through a link is not given the
+// declaration, and so the name, of the program the link is named like: toybox's logger is not the
+// Logger (library/loader.md#declared-use).
 static int logUnderIdentity() {
   if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
     debugf("  Info lines are not kept, so there is nothing to read back.\n");
@@ -12939,9 +12941,30 @@ static int logUnderIdentity() {
   closelog();
   desktop::base::logSync();
 
-  executor.spawn(readLogFrom(executor, logger, position, text, failures));
-  executor.run();
+  long linkedCode = -1;
+  runToybox({"logger", "-t", "Linked", "Linked identity check."}, linkedCode, failures);
+  if (linkedCode) {
+    debugf("  toybox logger exited with %ld.\n", linkedCode);
+    ++failures;
+  }
+
+  // logger's line was sent from another process, without this one's sync, so it may reach the log
+  // a little after logger has ended.
+  constexpr char kLinked[] = "INFO logger (Linked): Linked identity check.\n";
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    executor.spawn(readLogFrom(executor, logger, position, text, failures));
+    executor.run();
+    if (text.find(kLinked) != std::string::npos) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
   transport.close();
+
+  if (text.find(kLinked) == std::string::npos) {
+    debugf("  toybox's logger, a link named like the Logger, did not log under its own name.\n");
+    ++failures;
+  }
 
   if (text.find("INFO TestSuite (Vfs): Identity check.\n") == std::string::npos) {
     debugf("  The line asking to be tagged Vfs was not written under TestSuite.\n");
