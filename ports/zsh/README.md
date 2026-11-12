@@ -101,6 +101,14 @@ At a prompt, a window change or Ctrl-C reported by a terminal read runs zsh's `S
 [interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes)).
 Ctrl-D is a raw byte handled by ZLE.
 
+## Time and regular expressions
+
+`zsh/datetime` and `zsh/regex` are linked in as well. The first gives `$EPOCHSECONDS`,
+`$EPOCHREALTIME`, `$epochtime` and the `strftime` builtin, and loads the first time one of them is
+used. `strftime -r` parses with the C library's `strptime()`. The second is what `[[ string =~
+regex ]]` loads: a POSIX extended regular expression, compiled and matched by the C library's
+`regcomp()` and `regexec()`. `zsh/pcre` is not built, so `=~` is an error with `RE_MATCH_PCRE` set.
+
 ## Jobs
 
 The job table is upstream's, and with job control on, as it is in an interactive shell, so are

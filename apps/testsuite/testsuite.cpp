@@ -7887,6 +7887,15 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
       // environment said.
       "userHome=~user; print -- user:$USERNAME:$userHome:$HOME; "
+      // The linked-in zsh/datetime, which its parameters and strftime load by name, and zsh/regex,
+      // which =~ loads, over the C library's strptime() and regcomp().
+      "print -- datetime-now:${EPOCHSECONDS:+seconds}:${EPOCHREALTIME:+real}; "
+      "TZ=UTC strftime -s day '%Y-%m-%d %H:%M:%S' 1000000000; print -- datetime-format:$day; "
+      "TZ=UTC strftime -r -s back '%Y-%m-%d %H:%M:%S' '2001-09-09 01:46:40'; "
+      "print -- datetime-parse:$back; "
+      "[[ zsh-users/antigen.git =~ '^([^/]+)/(.*)[.]git$' ]] && "
+      "  print -- regex-match:$MATCH:$match[1]:$match[2]; "
+      "[[ antigen =~ '^[0-9]+$' ]] || print -- regex-miss; "
       // Command substitution, run in this shell where upstream forks a subshell: the output split
       // into words without its trailing newlines, the status of what ran, and what a subshell keeps
       // to itself: an exit, a break, the working directory, the parameters it declares and the
@@ -8062,6 +8071,11 @@ static int useZsh() {
       "find-delete:gone",
       "link-resolved:/Desktop/Test/Sectors.txt",
       "user:user:/Home:/",
+      "datetime-now:seconds:real",
+      "datetime-format:2001-09-09 01:46:40",
+      "datetime-parse:1000000000",
+      "regex-match:zsh-users/antigen.git:zsh-users:antigen",
+      "regex-miss",
       "subst-external:one two",
       "subst-lines:2:a,b",
       "subst-backtick:tick",

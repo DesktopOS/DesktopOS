@@ -86,6 +86,9 @@
 #define HAVE_STDLIB_H 1
 #define HAVE_STRERROR 1
 #define HAVE_STRFTIME 1
+// zsh/datetime's `strftime -r`, over the C library's own strptime(), which leaves the fields the
+// input does not name as they were, as zsh_system.h asks with _STRPTIME_DONTZERO.
+#define HAVE_STRPTIME 1
 #define HAVE_STRINGS_H 1
 #define HAVE_STRING_H 1
 #define HAVE_STRSTR 1
