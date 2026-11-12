@@ -39,12 +39,12 @@ Say which mode (`test` or `production`) and architecture you ran, whether in QEM
 hardware, the commit, and what you did. Attach the console log: a headless run writes it to
 `out/<arch>/<mode>/run.log`.
 
-DesktopOS has no security model yet (see [Security](README.md#security)), so a security problem can
-be reported as an ordinary issue.
+DesktopOS's security model is only partly built (see [Security](README.md#security)), so a
+security problem can be reported as an ordinary issue.
 
 ## License
 
 By contributing, you agree that your contribution is released under the project's
 [MIT License](LICENSE), and you confirm you have the right to release it that way. Code from
 another project keeps its own license and notices; bring it in as a submodule under `external/`
-where you can, and see [Licenses](README.md#licenses) for what the system image must carry.
+where you can, and see [licenses.md](licenses.md) for what the system image must carry.

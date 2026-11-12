@@ -11,7 +11,7 @@ carry it, then every LICENSE, LICENCE or COPYING file in a directory between a l
 may defer to one. A file's notice is its first comment, before any code, that mentions a copyright or a license and is
 not DesktopOS's own header, so a DesktopOS file holding another project's work names that project's notice after its
 own header. Revision tags such as $OpenBSD$ are dropped so that files differing only in them share one entry. A file
-with no such comment contributes nothing. See README.md#licenses.
+with no such comment contributes nothing. See licenses.md.
 """
 
 from __future__ import annotations

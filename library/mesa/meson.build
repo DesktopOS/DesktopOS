@@ -47,7 +47,7 @@ if mesa_radv
 endif
 
 # The license notices of the sources the ICDs are linked from, which the system volume carries
-# under /Desktop/Licenses; see README.md#licenses.
+# under /Desktop/Licenses; see licenses.md.
 mesa_notices_index = mesa_outputs.length()
 mesa_outputs += ['mesa-notices.txt', 'libdrm-notices.txt']
 mesa_notices_arguments = [

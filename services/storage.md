@@ -840,7 +840,7 @@ replaced with `--remove /Apps/Doom --tree /Apps/Doom ...` keeps none of its old
 copy's files; `ports.py install` in the ports repository does that (see
 [library/sdk.md](../library/sdk.md#ports)). The build replaces that copy of `Data.img`, discarding what
 was added, only when it makes a new image, which is when the image's own inputs change (see
-[README.md](../README.md#the-build-directories)).
+[building.md](../building.md#the-build-directories)).
 
 ### A persistent user volume
 

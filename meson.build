@@ -62,7 +62,7 @@ endif
 # checks (trap_sanitizer_flags), which program the Loader starts once the system volume is mounted,
 # the log level, and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
 # shell once it has passed; "production" is the product, and boots the shell. Each mode's media are
-# staged in out/<arch>/<mode>; see README.md#the-build-directories.
+# staged in out/<arch>/<mode>; see building.md#the-build-directories.
 build_modes = ['test', 'production']
 
 # Where the build puts what it makes for people and tools: out/<arch>/sdk and out/<arch>/<mode>.
@@ -2243,7 +2243,7 @@ desktop_command += [
 ]
 
 # The license notices that the system's own code and the third-party code built into the image
-# require in a binary copy, installed under /Desktop/Licenses. README.md#licenses gives the rule and
+# require in a binary copy, installed under /Desktop/Licenses. licenses.md gives the rule and
 # names the components that need none. The fonts' and the firmware's licenses are installed beside
 # them instead.
 #

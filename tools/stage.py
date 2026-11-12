@@ -14,7 +14,7 @@ volume moved here by hand, is kept until then.
 
 Copies are clones where the file system can make them, as APFS can, so copying an image takes no time or space until
 one of the two is written. Each replaces the old file rather than rewriting it, so a QEMU still running keeps the file
-it opened. See README.md#the-build-directories."""
+it opened. See building.md#the-build-directories."""
 
 from __future__ import annotations
 

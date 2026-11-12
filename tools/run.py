@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and boot DesktopOS under QEMU.
 Builds in build/<arch>, stages the mode's media in out/<arch>/<mode>, and boots them there with the QEMU arguments the
-build wrote; see README.md#the-build-directories. --fresh starts from a new data volume.
+build wrote; see building.md#the-build-directories. --fresh starts from a new data volume.
 --headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --tests runs only the named suites of the test build; see apps/testsuite/README.md.

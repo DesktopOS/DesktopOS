@@ -1,4 +1,4 @@
-"""Where the build keeps its work and where it puts what it makes; see README.md#the-build-directories.
+"""Where the build keeps its work and where it puts what it makes; see building.md#the-build-directories.
 
 build/<arch>/            one Meson build per architecture, holding both modes
 build/toolchain/         the compiler, linker, debugger and Rust that tools/toolchain.py builds

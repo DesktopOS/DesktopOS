@@ -10,7 +10,7 @@ symbols
 /.cache/
 
 # The builds, one Meson directory per architecture and the toolchain's, and what they make; see
-# README.md#the-build-directories
+# building.md#the-build-directories
 /build/
 /out/
 
@@ -21,5 +21,5 @@ __pycache__/
 # Ruff's incremental cache
 .ruff_cache/
 
-# The build's Python environment; see README.md#requirements
+# The build's Python environment; see README.md#try-it
 /.venv/
