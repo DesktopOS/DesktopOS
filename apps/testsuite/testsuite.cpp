@@ -7139,7 +7139,7 @@ static int useVulkan() {
 
 // Runs a program from the volume with its output captured, and checks it exits with `expected`.
 // What it printed is logged either way, as errors when it failed, so a headless console says why.
-static int runProgram(const char *program, long expected) {
+static int runProgram(const char *program, long expected, std::vector<std::string> arguments = {}) {
   desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
@@ -7167,7 +7167,7 @@ static int runProgram(const char *program, long expected) {
 
   long code = -1;
   executor.spawn(redirectedLauncher(executor, loader, program, output.second.release(),
-                                    errors.second.release(), code, failures));
+                                    errors.second.release(), code, failures, std::move(arguments)));
   executor.run();
   transport.close();
 
@@ -7196,7 +7196,7 @@ static int runProgram(const char *program, long expected) {
 // Checks VA-API: that the installed VA driver loads, where one is installed, and that vainfo, which
 // sets up decoding with every profile the driver decodes, succeeds where the AMD GPU driver serves
 // a GPU and otherwise reports no driver. Only x86-64 installs one, radeonsi's; see
-// drivers/video.md.
+// drivers/video.md. gpupower's report and a second of its watch must succeed and fail alike.
 static int useVaapi() {
   int failures = 0;
 #if defined(__x86_64__)
@@ -7223,7 +7223,8 @@ static int useVaapi() {
   auto expected = gpu ? 0 : kNoDriver;
   debugf("Running vainfo, %s:\n", gpu ? "expecting a driver" : "expecting no driver");
   failures += runProgram("vainfo", expected);
-  return failures + runProgram("gpupower", expected);
+  failures += runProgram("gpupower", expected);
+  return failures + runProgram("gpupower", expected, {"watch", "1"});
 }
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.

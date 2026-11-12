@@ -605,6 +605,7 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context, boo
     co_return;
   }
 
+  native->vm().setOwner(client.application);
   base::logInfo("GPU context %u for %s in VMID %u, made by %s.", nextId_, name.cStr(),
                 native->vm().vmid(), who);
   auto pair = base::Channel::create();
@@ -659,6 +660,16 @@ ResourceService *NativeServer::serving(uint64_t channel) {
 base::rpc::Handled NativeServer::powerReport(PowerReportContext context) {
   auto report = powerReport_ ? powerReport_() : std::string();
   context.results().setReport(report.c_str());
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NativeServer::powerSample(PowerSampleContext context) {
+  if (!powerSample_) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  powerSample_(context.results());
   context.reply();
   co_return;
 }

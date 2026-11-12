@@ -499,6 +499,15 @@ public:
     server->powerReport(std::move(context));
   }
 
+  base::rpc::Handled powerSample(PowerSampleContext context) override {
+    auto *server = co_await gate_.server();
+    if (!server) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server->powerSample(std::move(context));
+  }
+
 private:
   Gate &gate_;
   const bool presents_;
@@ -2563,6 +2572,58 @@ private:
     return std::min(answer.value, uint32_t{100});
   }
 
+  // Gpu.powerSample's answer: the clocks and load now, and the graphics ring's accounting.
+  void powerSample(::Gpu::PowerSampleResults::Builder results) const {
+    Smu smu(mmio_);
+    auto graphics = smu.send(smu10::kGetGfxclkFrequency);
+    auto fabric = smu.send(smu10::kGetFclkFrequency);
+    auto busy = graphicsBusy();
+    results.setGraphicsClock(graphics.ok() ? graphics.value : 0);
+    results.setFabricClock(fabric.ok() ? fabric.value : 0);
+    results.setBusy(busy ? static_cast<int8_t>(*busy) : int8_t{-1});
+    results.setGraphicsOn(gfxOff_ ? gfxOff_->state().engineOn : true);
+    if (!gfxSubmitter_) {
+      return;
+    }
+
+    const auto &ring = *gfxSubmitter_;
+    results.setPending(static_cast<uint32_t>(ring.pending()));
+    if (auto now = ring.idleNow()) {
+      results.setIdleNow(static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(now->since).count()));
+      results.setIdleAfter(now->after->c_str());
+    }
+
+    size_t pairs = 0;
+    for (const auto &[before, afters] : ring.idle()) {
+      pairs += afters.size();
+    }
+    auto idle = results.initIdle(static_cast<unsigned>(pairs));
+    unsigned index = 0;
+    for (const auto &[before, afters] : ring.idle()) {
+      for (const auto &[after, times] : afters) {
+        auto entry = idle[index++];
+        entry.setBefore(before.c_str());
+        entry.setAfter(after.c_str());
+        entry.setCount(times.count);
+        entry.setMicroseconds(times.microseconds);
+        auto lengths = entry.initLengths(static_cast<unsigned>(times.lengths.size()));
+        for (unsigned bucket = 0; bucket < lengths.size(); ++bucket) {
+          lengths.set(bucket, times.lengths[bucket]);
+        }
+      }
+    }
+
+    auto work = results.initWork(static_cast<unsigned>(ring.work().size()));
+    index = 0;
+    for (const auto &[application, times] : ring.work()) {
+      auto entry = work[index++];
+      entry.setApplication(application.c_str());
+      entry.setSubmissions(times.submissions);
+      entry.setMicroseconds(times.microseconds);
+    }
+  }
+
   std::string powerReport() const {
     std::string report;
     auto status = mmio_.read(kPwrMiscCntlStatus);
@@ -3915,6 +3976,8 @@ private:
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
     server_->onPowerReport([this] { return powerReport(); });
+    server_->onPowerSample(
+        [this](::Gpu::PowerSampleResults::Builder results) { powerSample(results); });
 
     // Last, since the checks above touch the engine's registers throughout, and from here every
     // access goes through the guard.

@@ -50,6 +50,57 @@ Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabiliti
 // more than was written, or -1 if the driver has none to give.
 Export int desktop_gpu_power_report(desktop_gpu *gpu, char *report, size_t capacity);
 
+// How long a GPU's graphics ring sat empty between the work of one program, `before`, and the next
+// submission, `after`'s, since its driver started: how many stretches, how long in all, and how
+// many lasted under 0.1, 0.5, 1, 2, 5, 10 and 20 ms, and longer. A program is named as the driver
+// knows the maker of its context, cut to fit; an empty name is the driver's own work.
+#define DESKTOP_GPU_IDLE_LENGTHS 8
+typedef struct desktop_gpu_ring_idle {
+  char before[64];
+  char after[64];
+  uint64_t count;
+  uint64_t microseconds;
+  uint64_t lengths[DESKTOP_GPU_IDLE_LENGTHS];
+} desktop_gpu_ring_idle;
+
+// How many submissions one program made to a GPU's graphics ring since its driver started, and
+// how long they held it, each from reaching the head of the ring to the driver learning it had
+// completed.
+typedef struct desktop_gpu_ring_work {
+  char application[64];
+  uint64_t submissions;
+  uint64_t microseconds;
+} desktop_gpu_ring_work;
+
+// A GPU's clocks and load now, and what its graphics ring has done since its driver started, for a
+// watcher to difference. The caller sets `idle` and `work` to arrays of `idle_capacity` and
+// `work_capacity` entries, either of which may be zero; desktop_gpu_power_sample fills up to that
+// many and sets the counts to how many there are.
+typedef struct desktop_gpu_power_reading {
+  // In MHz, zero where unknown.
+  uint32_t graphics_mhz;
+  uint32_t fabric_mhz;
+  // The percent of recent time the graphics engine was busy, as the GPU's firmware reports it, or
+  // -1.
+  int32_t busy;
+  // Whether the graphics engine is powered, and how many submissions its ring holds.
+  uint32_t graphics_on;
+  uint32_t pending;
+  // How long the ring has been empty, in microseconds, zero while it holds work, since the work of
+  // `idle_after` finished. A stretch is counted in `idle` only once it ends.
+  uint64_t idle_now;
+  char idle_after[64];
+  desktop_gpu_ring_idle *idle;
+  size_t idle_capacity;
+  size_t idle_count;
+  desktop_gpu_ring_work *work;
+  size_t work_capacity;
+  size_t work_count;
+} desktop_gpu_power_reading;
+
+// Fills `reading`, as desktop_gpu_power_reading describes. -1 if the driver has none to give.
+Export int desktop_gpu_power_sample(desktop_gpu *gpu, desktop_gpu_power_reading *reading);
+
 Export desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,
                                                        uint32_t timelines);
 Export void desktop_gpu_context_destroy(desktop_gpu_context *context);

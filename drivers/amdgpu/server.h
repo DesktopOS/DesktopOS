@@ -47,6 +47,7 @@ public:
   using CreateContextContext = rpc::Gpu::Service::CreateContextContext;
   using AdoptContext = rpc::Gpu::Service::AdoptContext;
   using PowerReportContext = rpc::Gpu::Service::PowerReportContext;
+  using PowerSampleContext = rpc::Gpu::Service::PowerSampleContext;
 
   NativeServer(Device &device, std::string name);
   ~NativeServer();
@@ -64,9 +65,14 @@ public:
   base::rpc::Handled createContext(CreateContextContext context, bool presents, Client client);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
   base::rpc::Handled powerReport(PowerReportContext context);
+  base::rpc::Handled powerSample(PowerSampleContext context);
 
   // Gives the text of Gpu.powerReport, which the driver that owns the engines composes.
   void onPowerReport(std::function<std::string()> report) { powerReport_ = std::move(report); }
+  // Fills Gpu.powerSample's answer, which the driver that owns the engines does.
+  void onPowerSample(std::function<void(::Gpu::PowerSampleResults::Builder)> sample) {
+    powerSample_ = std::move(sample);
+  }
 
   // How many contexts clients hold.
   size_t contextCount() const { return contexts_.size(); }
@@ -119,6 +125,7 @@ private:
   std::vector<uint8_t> capset_;
   std::vector<Entry> contexts_;
   std::function<std::string()> powerReport_;
+  std::function<void(::Gpu::PowerSampleResults::Builder)> powerSample_;
   uint32_t nextId_ = 1;
   std::set<std::string> barred_;
 };

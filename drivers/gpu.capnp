@@ -46,8 +46,39 @@ interface Gpu {
   adopt @2 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
 
   # What of the device is powered, what keeps it on and how it is clocked, in a few lines for a
-  # person to read: `gpupower` prints them. kNoCall where the driver has nothing to report.
+  # person to read: `gpupower` prints them. Fails where the driver has nothing to report.
   powerReport @3 () -> (report :Text);
+
+  # The device's clocks and load now, and what its graphics ring has done since the driver started,
+  # for `gpupower watch`, which samples this and differences the counts. Clocks are in MHz, zero
+  # where unknown. `busy` is the percent of recent time the graphics engine was busy, as the GPU's
+  # own firmware reports it, or -1. `graphicsOn` is whether the engine is powered, and `pending`
+  # how many submissions its ring holds. `idleNow` is how long the ring has been empty, in
+  # microseconds, zero while it holds work, since the work of `idleAfter` finished; a stretch is
+  # counted in `idle` only once it ends. Fails where the driver has none.
+  powerSample @4 () -> (graphicsClock :UInt32, fabricClock :UInt32, busy :Int8, graphicsOn :Bool,
+                        pending :UInt32, idleNow :UInt64, idleAfter :Text,
+                        idle :List(GpuRingIdle), work :List(GpuRingWork));
+}
+
+# How long a GPU's graphics ring sat empty between the work of one program, `before`, and the next
+# submission, `after`'s, since the driver started. A program is named as the driver knows the
+# maker of its context: the application, or empty for the driver's own work.
+struct GpuRingIdle {
+  before @0 :Text;
+  after @1 :Text;
+  count @2 :UInt64;
+  microseconds @3 :UInt64;
+  # How many of the stretches lasted under 0.1, 0.5, 1, 2, 5, 10 and 20 ms, and how many longer.
+  lengths @4 :List(UInt64);
+}
+
+# How long one program's submissions held a GPU's graphics ring since the driver started, each
+# from reaching the head of the ring to retiring, which is when the driver learns it completed.
+struct GpuRingWork {
+  application @0 :Text;
+  submissions @1 :UInt64;
+  microseconds @2 :UInt64;
 }
 
 interface GpuContext {

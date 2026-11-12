@@ -1,1 +1,1 @@
-{ "program": "gpupower", "uses": ["devices:gpu"] }
+{ "program": "gpupower", "uses": ["devices:gpu", "stats"] }

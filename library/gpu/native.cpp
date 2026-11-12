@@ -309,6 +309,55 @@ desktop::base::Task powerReport(desktop_gpu &gpu, std::string &text, bool &okay,
   done.signal();
 }
 
+// Copies a name into one of the C interface's fixed buffers, cut to fit.
+template <size_t N> void copyName(char (&into)[N], capnp::Text::Reader name) {
+  auto copied = std::min(name.size(), N - 1);
+  memcpy(into, name.cStr(), copied);
+  into[copied] = 0;
+}
+
+desktop::base::Task powerSample(desktop_gpu &gpu, desktop_gpu_power_reading &sample, bool &okay,
+                                Completion &done) {
+  auto answer = co_await gpu.client->powerSampleRequest().send();
+  okay = answer.ok();
+  if (okay) {
+    auto results = answer.results();
+    sample.graphics_mhz = results.getGraphicsClock();
+    sample.fabric_mhz = results.getFabricClock();
+    sample.busy = results.getBusy();
+    sample.graphics_on = results.getGraphicsOn() ? 1 : 0;
+    sample.pending = results.getPending();
+    sample.idle_now = results.getIdleNow();
+    copyName(sample.idle_after, results.getIdleAfter());
+
+    auto idle = results.getIdle();
+    sample.idle_count = idle.size();
+    for (size_t index = 0; index < std::min(sample.idle_count, sample.idle_capacity); ++index) {
+      auto &into = sample.idle[index];
+      auto from = idle[static_cast<unsigned>(index)];
+      copyName(into.before, from.getBefore());
+      copyName(into.after, from.getAfter());
+      into.count = from.getCount();
+      into.microseconds = from.getMicroseconds();
+      auto lengths = from.getLengths();
+      for (size_t bucket = 0; bucket < DESKTOP_GPU_IDLE_LENGTHS; ++bucket) {
+        into.lengths[bucket] = bucket < lengths.size() ? lengths[static_cast<unsigned>(bucket)] : 0;
+      }
+    }
+
+    auto work = results.getWork();
+    sample.work_count = work.size();
+    for (size_t index = 0; index < std::min(sample.work_count, sample.work_capacity); ++index) {
+      auto &into = sample.work[index];
+      auto from = work[static_cast<unsigned>(index)];
+      copyName(into.application, from.getApplication());
+      into.submissions = from.getSubmissions();
+      into.microseconds = from.getMicroseconds();
+    }
+  }
+  done.signal();
+}
+
 desktop::base::Task destroyContext(desktop_gpu_context &context, bool &okay, Completion &done) {
   auto destroyed = co_await context.client->destroyRequest().send();
   okay = destroyed.ok();
@@ -813,6 +862,16 @@ int desktop_gpu_power_report(desktop_gpu *gpu, char *report, size_t capacity) {
   memcpy(report, text.data(), copied);
   report[copied] = 0;
   return static_cast<int>(text.size());
+}
+
+int desktop_gpu_power_sample(desktop_gpu *gpu, desktop_gpu_power_reading *sample) {
+  if (!gpu || !sample || (sample->idle_capacity && !sample->idle) ||
+      (sample->work_capacity && !sample->work)) {
+    return -1;
+  }
+  bool okay = false;
+  call(*gpu, [&](Completion &done) { return powerSample(*gpu, *sample, okay, done); });
+  return okay ? 0 : -1;
 }
 
 desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,

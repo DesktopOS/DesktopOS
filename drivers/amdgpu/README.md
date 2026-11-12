@@ -417,6 +417,26 @@ installs those notices as `/Desktop/Licenses/amdgpu`.
 
 QEMU emulates no AMD GPU, so this driver runs only on hardware.
 
+## Watching the GPU
+
+`Gpu.powerSample` gives what `gpupower watch` samples ten times a second: the graphics and fabric
+clocks and how busy the SMU finds the graphics engine, as `Gpu.powerReport` gives them, whether
+GFXOFF has the engine off, how many submissions the graphics ring holds, and what the ring has
+done since the driver started. The ring counts how long it sat empty, from the interrupt that
+retired the last submission to the next submission, by the application whose work that was and
+the one whose submission ended the stretch, with how many lasted under 0.1, 0.5, 1, 2, 5, 10 and
+20 ms; and how many submissions each application made and how long they held the ring, each from
+reaching its head to retiring. Applications are named as each context's client was when it made
+the context, and the driver's own work by an empty name. A stretch is counted once it ends, and the
+one under way is given apart, so a watcher can tell idle time within its own window. A stretch
+the device spent suspended or resetting is not counted.
+
+`gpupower watch [seconds]` prints the clocks, load, idle time and package power for each second,
+then how the clocks were spread, the stretches that ended while it watched by the two
+applications on either side, and each application's work. Idle time is as the driver sees it,
+from handling the interrupt to taking the next submission, so the GPU sits idle a little longer
+than it counts.
+
 ## Clock limits
 
 The SMU picks the graphics, data fabric, SoC and video engine clocks itself. The driver gives it

@@ -15,8 +15,11 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::amdgpu {
@@ -65,8 +68,11 @@ public:
                    std::function<void()> retired = {});
 
   // While the device is suspended or being reset: hasRoom answers false, so callers wait, until
-  // release().
-  void hold() { held_ = true; }
+  // release(). The ring is not counted idle meanwhile.
+  void hold() {
+    held_ = true;
+    idleSince_.reset();
+  }
   void release() { held_ = false; }
   bool held() const { return held_; }
 
@@ -129,6 +135,36 @@ public:
   };
   std::optional<Overdue> overdue(std::chrono::steady_clock::duration limit);
 
+  // How many stretches the ring sat empty, in total and by length: under 0.1, 0.5, 1, 2, 5, 10 and
+  // 20 ms, and longer.
+  static constexpr size_t kIdleLengths = 8;
+  struct IdleTimes {
+    uint64_t count = 0;
+    uint64_t microseconds = 0;
+    std::array<uint64_t, kIdleLengths> lengths{};
+  };
+  // How many submissions a program made and how long they held the ring, each from reaching its
+  // head to retiring.
+  struct WorkTimes {
+    uint64_t submissions = 0;
+    uint64_t microseconds = 0;
+  };
+
+  // Since the ring was made: the stretches it sat empty, by the owner (Context::owner) of the work
+  // that ran last and then of the submission that ended the stretch, and each owner's work. A
+  // stretch is counted when it ends; one spanning a hold() is not counted.
+  using Idle = std::map<std::string, std::map<std::string, IdleTimes, std::less<>>, std::less<>>;
+  const Idle &idle() const { return idleTimes_; }
+  const std::map<std::string, WorkTimes, std::less<>> &work() const { return workTimes_; }
+
+  // How long the ring has been empty, and the owner of the work that ran last, or nothing while it
+  // holds work or has not run any since it was made or held.
+  struct IdleNow {
+    std::chrono::steady_clock::duration since;
+    const std::string *after;
+  };
+  std::optional<IdleNow> idleNow() const;
+
 private:
   // Loses and abandons every pending submission, as drop and restarted do.
   size_t abandon();
@@ -161,5 +197,11 @@ private:
   std::function<bool()> wake_;
   std::function<void()> idle_;
   bool held_ = false;
+
+  // What idle() and work() give, and when the ring last emptied, after whose work.
+  Idle idleTimes_;
+  std::map<std::string, WorkTimes, std::less<>> workTimes_;
+  std::optional<std::chrono::steady_clock::time_point> idleSince_;
+  std::string idleAfter_;
 };
 } // namespace desktop::amdgpu

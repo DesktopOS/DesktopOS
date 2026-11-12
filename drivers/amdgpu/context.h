@@ -24,6 +24,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace desktop::amdgpu {
@@ -127,6 +128,9 @@ public:
   Context &operator=(const Context &) = delete;
 
   uint32_t vmid() const { return vmid_; }
+  // The application that made the context, as its client named it, or empty for the driver's own.
+  const std::string &owner() const { return owner_; }
+  void setOwner(std::string owner) { owner_ = std::move(owner); }
   MemoryHub &hub() const { return hub_; }
   // Whether the context's VMID translates through `hub`.
   bool on(const MemoryHub &hub) const { return (&hub == &hub_) || (&hub == videoHub_); }
@@ -284,6 +288,7 @@ private:
   // What GTT buffers are allocated through.
   base::DeviceRef device_;
   uint32_t vmid_ = 0;
+  std::string owner_;
   PageTables tables_;
   std::list<Held> buffers_;
   std::vector<Mapping> mappings_;
