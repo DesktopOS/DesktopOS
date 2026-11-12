@@ -372,8 +372,9 @@ a span named `input to photon`, recorded in the compositor's process.
 3. **The window's next commit carries back** the newest stamp it has read. The window library
    sends it with every commit ([windows.md](../services/windows.md)).
 4. **The first frame carrying a stamp** is the one that showed that input. When the frame
-   reaches the display, the compositor records the span from the stamp to then, and answers
-   the commit with the time.
+   reaches the display, the compositor records the span from the stamp to then. It may have
+   answered the commit already, once it drew the frame
+   ([windows.md](../services/windows.md#backends)).
 
 ```sh
 tools/drive.py run aarch64 STEPS.json --command-line "trace=ui,rpc"

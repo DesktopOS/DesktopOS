@@ -466,10 +466,6 @@ public:
   // frame is the one that shows that input; see library/trace.md#input-to-photon.
   base::Async<CommitResult> commit(Frame frame, const Rectangle *damage, size_t count);
 
-  // When the last frame commit presented reached the display, in microseconds on the monotonic
-  // clock, or zero if it was not shown, as while the window is hidden.
-  uint64_t presented() const { return presented_; }
-
   // The latest, in microseconds on the monotonic clock, the next commit can arrive and make the
   // next refresh, as the last commit's answer predicted, or zero where nothing predicts one. See
   // Window.commit.
@@ -490,9 +486,8 @@ private:
   std::vector<std::shared_ptr<Frame::Storage>> buffers_;
   // Commits presented on this connection, numbering them for Frame::age.
   uint64_t commits_ = 0;
-  // The newest input time input() returned, and when the last frame was shown.
+  // The newest input time input() returned, and the last commit's deadline.
   uint64_t input_ = 0;
-  uint64_t presented_ = 0;
   uint64_t deadline_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;

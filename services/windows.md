@@ -76,8 +76,7 @@ refresh plus the waiting thread's latency, so one slightly later than predicted 
 the prediction.
 
 `Compositor.passes` gives each pass's margin and whether it missed. A commit's answer gives
-when its frame reached the screen, and `deadline`: the latest the window's next commit can
-arrive and be drawn for the next refresh. The deadline is the start of the pass the Pacing
+`deadline`: the latest the window's next commit can arrive and be drawn for the next refresh. The deadline is the start of the pass the Pacing
 predicts, so it holds only as well as the prediction does; zero means no pass is paced, as
 on the CPU.
 
@@ -85,11 +84,24 @@ A pass acquires one of the swapchain's three images without waiting and damages 
 image missed since it was last drawn. It composites the Scene into the image with Graphite,
 then queues the image to be shown and returns. If every image is shown or queued, the pass
 draws nothing and its damage waits. `GpuBackend`'s own thread waits for each present to
-reach the screen and wakes the coroutine awaiting it through a `Delivery`. The commits a pass carried
-are answered then, so a buffer replaced in the pass is no longer sampled by the time its
-client may reuse it. A pass that draws nothing answers its commits with the newest queued
-present, which may still sample a buffer they replaced, or at once if none is queued. A
-present reaching the screen frees an image, and wakes a pass that found none.
+reach the screen and wakes the coroutine awaiting it through a `Delivery`.
+
+A pass's commits are answered as soon as it has queued its present. Since a pass that draws
+starts only once every earlier present is on the screen, every earlier pass has been drawn by
+then, and a buffer the commits replaced is sampled by nothing, so its client may draw into it
+while the frame that replaced it waits for the refresh. That keeps a program the GPU limits
+fed with three swapchain images, as Wayland compositors do by answering when they draw a frame.
+Answering only once the frame reached the screen would hold each buffer a refresh longer, and
+leave the GPU idle while such a client waited for one (see
+[the AMD driver's clock limits](../drivers/amdgpu/README.md#clock-limits)). Two things still
+read a replaced buffer after that, and while either may, the pass's commits are answered once
+it is on the screen: the display, when it is showing one of a window's buffers
+[as it is](#showing-a-buffer-as-it-is), until a later present replaces it; and a
+[workspace snapshot](#workspace-transitions), whose copy is submitted before the next pass and
+finishes before that pass is on the screen. A pass that draws nothing answers its commits with
+the newest queued present, which may still sample a buffer they replaced, or at once if none is
+queued. Input to photon is measured once the frame is on the screen either way. A present
+reaching the screen frees an image, and wakes a pass that found none.
 
 Nothing is drawn while the display is dark, from a blank request until an unblank is
 answered, since presenting fails then. A blank waits until the queued presents are shown.
@@ -337,15 +349,14 @@ stride rather than assume tightly packed rows.
 `commit` submits a buffer, render scale, configuration generation and damage list
 as one operation. A stale generation or zero scale returns `kInvalid` before
 changing the scene. One commit may be outstanding per window; another returns
-`kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and
-says when the frame reached the display, or zero if it was not shown.
+`kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and gives the
+deadline for the next commit; see [Backends](#backends) for when it comes.
 
 Each input event carries when the input that made it reached the machine, the
 interrupt its driver stamped, and a commit carries the newest such time the window had
 read. The compositor measures from it to the frame's presentation; see
 [input to photon](../library/trace.md#input-to-photon). The window library sends the
-newest time `input` returned with every commit and keeps the presentation time for
-`Window::presented`; the C surface API for Vulkan sends none.
+newest time `input` returned with every commit; the C surface API for Vulkan sends none.
 `release` disposes of an allocation, returning `kNotReady` while it is displayed
 or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
 Recommitting the current buffer remains allowed by the raw protocol and releases
@@ -387,9 +398,10 @@ window's commit; the compositor has no deadline for it. Closing the window aband
 wait.
 
 There is no release fence. The reply names released buffers only once nothing in the
-compositor reads them: on the CPU path after the flush, and on the GPU path after the
-present that replaced them reached the screen. Any producer, including a GPU, may
-write a released buffer as soon as the reply arrives.
+compositor reads them: on the CPU path after the flush, and on the GPU path once the pass
+that replaced them is queued, or on the screen where something may still read them (see
+[Backends](#backends)). Any producer, including a GPU, may write a released buffer as soon
+as the reply arrives.
 
 An event pair is the fence because it already exists, a port waits on it like anything
 else on the compositor's executor, and its `kSignalPeerClosed` tells a waiter that the
@@ -548,9 +560,11 @@ presented ([drivers/gpu.md](../drivers/gpu.md)).
 
 A pass that finds such a buffer takes the Scene's damage and presents the buffer instead of a
 swapchain image, through the same queue: the backend's thread presents it and waits until it is
-on the screen, and the pass's commits are answered then, as for a composed frame. A commit of
-another of the window's buffers is shown even when it damaged nothing, since the display goes on
-reading the buffer it replaces, which the commit's answer gives back. The buffer on the screen is
+on the screen. The pass's commits are answered as for a composed frame, except that while the
+display shows one of the window's buffers as it is, the next pass's commits are answered only
+once that pass is on the screen, since the display goes on reading the buffer they replace until
+then. A commit of another of the window's buffers is shown even when it damaged nothing, since
+the display goes on reading the buffer it replaces, which the commit's answer gives back. The buffer on the screen is
 kept until a later present replaces it. Composing again redraws each swapchain image in full,
 since none holds what the screen showed meanwhile.
 
@@ -1761,8 +1775,9 @@ from the last run of the day. Medians:
 
 On the GPU a line or square draws twice its pixels, once where it changed and once as the
 other swapchain image's catch-up. A whole-screen redraw costs the compositor 1.1 ms of CPU
-time on the GPU path against 3.8 ms on the CPU path. Commits on the GPU are answered once
-their frame is on the screen, about a frame. While `ui-demo` animated, the compositor
+time on the GPU path against 3.8 ms on the CPU path. In that build commits on the GPU were
+answered once their frame was on the screen, about a frame; see [Backends](#backends) for when
+they are answered. While `ui-demo` animated, the compositor
 answered calls after a median of 32 us (at most 2.7 ms).
 
 The whole-screen CPU figure fills the desktop only where no window is, and draws each

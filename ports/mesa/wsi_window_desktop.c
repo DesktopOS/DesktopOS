@@ -15,9 +15,10 @@
  *
  * vkQueuePresentKHR queues the image and returns. The swapchain's present thread takes queued
  * images in order, waits for each frame's rendering on the CPU, then commits the image and waits
- * until the compositor has shown it, which is when it says which buffer that frame replaced and so
- * may be drawn again. Presenting is FIFO, paced by the compositor. A commit refused because the
- * window's configuration changed since the swapchain was made puts the swapchain out of date. */
+ * for the compositor's answer, which comes once it has drawn the frame for the screen and says
+ * which buffer that frame replaced and so may be drawn again. Presenting is FIFO, paced by the
+ * compositor. A commit refused because the window's configuration changed since the swapchain was
+ * made puts the swapchain out of date. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -273,7 +274,7 @@ struct wsi_window_swapchain {
   bool started;
   bool stopping;
 
-  /* The highest present ID the compositor has shown. */
+  /* The highest present ID the compositor has answered: drawn for the screen. */
   uint64_t displayed;
   /* VK_SUCCESS, or why the swapchain can present no more, which later calls return. */
   VkResult status;
@@ -390,7 +391,7 @@ static struct wsi_window_image *wsi_window_image_for(struct wsi_window_swapchain
 }
 
 /* Commits queued images in order, each once its rendering has finished, and returns from each once
- * the compositor has shown it. Stops at the first failure, which every later call then reports. */
+ * the compositor has answered it. Stops at the first failure, which later calls then report. */
 static int wsi_window_present_thread(void *argument) {
   struct wsi_window_swapchain *chain = argument;
   mtx_lock(&chain->lock);
@@ -439,7 +440,8 @@ static int wsi_window_present_thread(void *argument) {
   return 0;
 }
 
-/* Waits for the present with this ID to be shown, rather than for its rendering. */
+/* Waits until the compositor has answered the present with this ID, having drawn it for the screen
+ * or, where it answers that late, shown it; not merely for its rendering. */
 static VkResult wsi_window_wait_for_present(struct wsi_swapchain *drv_chain, uint64_t waitValue,
                                             uint64_t timeout) {
   struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;

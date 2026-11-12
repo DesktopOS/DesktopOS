@@ -1064,7 +1064,8 @@ private:
   void rewallpaper();
 
   // Composites and presents the result. On the CPU it answers the commits the pass carried once
-  // flushed; on the GPU, once shown() says the present reached the screen.
+  // flushed. On the GPU, once the pass is queued, if nothing reads the buffers they replaced
+  // (composed()), and otherwise once shown() says the present reached the screen.
   desktop::base::Task present();
 
   // Keeps a pass in the record Compositor.passes reads.
@@ -1073,6 +1074,10 @@ private:
   // Answers the commits and redraws carried by passes up to `pass`, which reached the display at
   // `presented`, or zero if they did not.
   void answer(uint64_t pass, uint64_t presented);
+
+  // Answers the commits carried by passes up to `pass`, a pass on the GPU just queued, before it
+  // reaches the screen; redraws wait for that.
+  void composed(uint64_t pass);
 
   // The GPU presents up to `present` are on the screen: records their passes and answers what they
   // carried.
@@ -1289,6 +1294,9 @@ private:
   // The buffer the latest present showed as it is, if it did; see scanout(). The window whose it
   // is, while the screen shows a window's buffer, and the last window that was logged.
   std::weak_ptr<desktop::compositor::Scanout> onScreen_;
+  // The first pass after a workspace snapshot that may still be copying window buffers, until that
+  // pass reaches the screen, or zero.
+  uint64_t snapshotPass_ = 0;
   uint32_t scanning_ = 0;
   uint32_t scanLogged_ = 0;
   uint32_t refusalLogged_ = 0;
@@ -3227,6 +3235,7 @@ bool Screen::showWorkspace(size_t position) {
     scene_.advance(now);
     bool failed = false;
     outgoing = gpu_->snapshotWorkspace(scene_, area, failed);
+    snapshotPass_ = nextPass_;
     if (failed) {
       fallBack("the workspace snapshot could not be submitted");
     }
@@ -4434,6 +4443,7 @@ void Screen::stopGpu(const std::string &why) {
   presentsQueued_.clear();
   awaitingImage_ = false;
   pacing_.clear();
+  snapshotPass_ = 0;
   answer(UINT64_MAX, 0);
   if (blankWhenShown_) {
     blankWhenShown_ = false;
@@ -4682,11 +4692,16 @@ desktop::base::Task Screen::present() {
     }
 
     if (gpu) {
-      // Queued, and answered once on the screen, which keeps the release rule: a buffer replaced
-      // in this pass may be sampled until then. A pass that presents nothing is answered with the
-      // newest present, which may still sample a buffer its commits replaced, or now if there is
-      // none. A failed present leaves nothing on the screen, and the CPU path draws everything
-      // again.
+      // A pass starts drawing only once every earlier present is on the screen, so every earlier
+      // pass has been drawn, and a buffer this pass's commits replaced is read by nothing: unless
+      // the display is showing one of a window's buffers as it is, which it goes on reading until
+      // this pass reaches the screen, or a workspace snapshot submitted since may still be copying
+      // it. Its commits are then answered once it is queued, so the client has the buffer back a
+      // refresh sooner, and otherwise once it is on the screen. A pass that presents nothing is
+      // answered with the newest present, which may still sample a buffer its commits replaced, or
+      // now if there is none. A failed present leaves nothing on the screen, and the CPU path draws
+      // everything again.
+      auto early = presentsQueued_.empty() && !onScreen_.lock() && !snapshotPass_;
       auto refresh = std::exchange(plan_, {}).refresh;
       if (direct) {
         presentsQueued_.push_back(
@@ -4713,12 +4728,16 @@ desktop::base::Task Screen::present() {
             desktop::base::logDebug("Composing the screen again.");
           }
         } else {
+          early = false;
           fallBack("presenting failed");
         }
       } else if (!presentsQueued_.empty()) {
         presentsQueued_.push_back({presentsQueued_.back().present, pass.sequence, 0, {}});
       } else {
         answer(pass.sequence, dark_ ? 0 : monotonicNow());
+      }
+      if (early && (direct || drew)) {
+        composed(pass.sequence);
       }
 
       // Nothing was awaited, so nothing arrived meanwhile, and what arrives next waits for this
@@ -4857,6 +4876,14 @@ void Screen::answer(uint64_t pass, uint64_t presented) {
   });
 }
 
+void Screen::composed(uint64_t pass) {
+  auto deadline = dark_ ? 0 : pacing_.deadline(monotonicNow());
+  for (auto &entry : windows_) {
+    auto shown = visible(entry.service->identifier());
+    entry.service->composed(pass, shown ? deadline : 0);
+  }
+}
+
 void Screen::shown(uint64_t present) {
   auto now = monotonicNow();
   std::vector<Queued> done;
@@ -4904,6 +4931,9 @@ void Screen::shown(uint64_t present) {
   }
   if (upTo) {
     answer(upTo, presented);
+    if (snapshotPass_ && (upTo >= snapshotPass_)) {
+      snapshotPass_ = 0;
+    }
   }
 
   // A buffer the display would not show as it is left the screen as it was, older than the passes

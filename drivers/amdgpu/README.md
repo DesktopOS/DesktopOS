@@ -452,8 +452,28 @@ reads `041e5d00`), and tells the SMU nothing when the machine moves between AC a
 amdgpu's `notify_ac_dc` has no SMU 10 implementation. Stopping the video engine lowers its
 ceiling for a moment (see [The video engine](#the-video-engine)). `gpupower` reports the limits.
 
-Untested on the laptop as of 2026-11-10: whether the SMU takes these limits, and how the clocks
-it picks change with them.
+On the laptop the SMU answers every limit OK, and its range in force is the full one, on AC and
+on battery. The firmware tells the SMU itself which the machine runs on: every evaluation of the
+AC adapter's `_PSR` calls `ALIB` function 1, which sends the SMU's other mailbox `0x18` on AC or
+`0x19` on battery, so under Linux it is in the same state. On battery the SMU kept the graphics
+clock at its floor for the first several seconds of load in every run measured, and held it high
+only when the engine had few idle stretches as long as a refresh. Chromium drawing a WebGL page
+into a window had about two such stretches a second while the compositor answered a commit only
+once its frame was on the screen: it waited for a swapchain image to come free, and never got a
+high clock. Giving it a fourth image, to draw ahead while it waited, got one, which is what
+answering when the frame is drawn does with three
+([Backends](../../services/windows.md#backends)). The same page on battery, sampled ten times a
+second for 20 s by a temporary build (2026-11-11):
+
+| | Graphics clock | Busy | Idle from the compositor's pass to Chromium's next work | Package power |
+|---|---|---|---|---|
+| Three images | 200 to 870 MHz, mean 557, never held | 94% | 39 times, mean 9.8 ms | 11.2 W |
+| Four images | 200 MHz for 4 s, then about 1100 MHz | 95% | 9 times, mean 10.9 ms | 15.0 W, 17 to 20 W once fast |
+| Linux (Omarchy, kernel 7.2.5) | 200 MHz for 6 s, then about 1070 MHz | 99% | not measured | about 20 W once fast |
+
+Both DesktopOS rows answered commits once their frames were on the screen; three images with
+commits answered when drawn have not yet been measured on the laptop. On AC the SMU held about
+1000 MHz with three images.
 
 ## The video engine
 

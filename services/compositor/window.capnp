@@ -477,8 +477,10 @@ interface Window {
   # Submit buffer, rendered scale, configuration generation and damage atomically.
   # The scale can differ from the configured scale. Stale generations and zero scale
   # return kInvalid without changing the scene. An overlapping commit returns kNotReady.
-  # The reply follows presentation work and names buffers no longer being read.
-  # Reuse released buffers for tear-free rendering.
+  # The reply comes once the compositor has drawn the frame for the screen, or, where something may
+  # still read a buffer it replaced, once the frame is on the screen, and names the buffers no
+  # longer being read. Reuse released buffers for tear-free rendering. See services/windows.md,
+  # Backends.
   #
   # Recommitting the current buffer is allowed and releases nothing. Clients using
   # this raw protocol must not modify displayed buffers if they require safe ownership.
@@ -493,9 +495,7 @@ interface Window {
   #
   # `input` is the newest InputEvent time the window had read when it drew the frame, or zero. The
   # first frame to carry a time is the one that showed that input, and the compositor measures from
-  # the time to the frame's presentation; see library/trace.md#input-to-photon. `presented` is when
-  # the frame reached the display, on the monotonic clock, or zero if it did not, as for a hidden
-  # window.
+  # the time to the frame's presentation; see library/trace.md#input-to-photon.
   #
   # `deadline` is the latest, on the monotonic clock, that the window's next commit can arrive and
   # still be drawn for the next refresh, so a client can start drawing as late as it dares. A commit
@@ -505,7 +505,7 @@ interface Window {
   # Backends.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
              ready :UInt32 $Rpc.handle(event), input :UInt64)
-      -> (released :List(UInt32), presented :UInt64, deadline :UInt64);
+      -> (released :List(UInt32), deadline :UInt64);
 
   # Events since the last call.
   #

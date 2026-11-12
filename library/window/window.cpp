@@ -929,7 +929,6 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
     co_return CommitResult::kFailed;
   }
   buffer->ownership.present(++commits_, configuration.generation);
-  presented_ = shown.results().getPresented();
   deadline_ = shown.results().getDeadline();
   for (auto identifier : shown.results().getReleased()) {
     for (auto &candidate : buffers_) {

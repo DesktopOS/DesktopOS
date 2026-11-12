@@ -295,8 +295,6 @@ base::Task rawTests(Harness &test) {
   auto presented = co_await pending;
   test.check(presented.ok() && presented.results().getReleased().size() == 0,
              "first presentation releases nothing");
-  test.check(presented.ok() && (presented.results().getPresented() == test.presentedAt),
-             "a commit's answer says when it reached the display");
 
   auto secondRequest = test.raw.acquireRequest();
   secondRequest.setWidth(40);
@@ -385,6 +383,42 @@ base::Task rawTests(Harness &test) {
   test.check(!stillShown.ok() && stillShown.status() == SystemCallError::kNotReady,
              "an abandoned fence leaves the shown buffer");
   test.check((co_await dispose(id)).ok(), "an abandoned commit's buffer can be disposed");
+
+  // Answered once its pass is drawn, before the frame reaches the display, as the GPU path answers
+  // where nothing reads the buffer it replaced: that buffer comes back then, and the input the
+  // commit carried is measured only once the frame is shown.
+  auto lastRequest = test.raw.acquireRequest();
+  lastRequest.setWidth(40);
+  lastRequest.setHeight(30);
+  auto last = co_await lastRequest.send();
+  test.check(last.ok(), "fourth raw allocation");
+  if (!last.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset lastPages{last.handles.pages.release()};
+  auto early = [&] {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(last.results().getBuffer());
+    request.setScale(120);
+    request.setGeneration(1);
+    request.setInput(500000);
+    return request.send();
+  }();
+  co_await test.submitted;
+  ++test.pass;
+  test.service.carry(test.pass);
+  test.service.composed(test.pass, 920000);
+  auto answered = co_await early;
+  test.check(answered.ok() && answered.results().getReleased().size() == 1 &&
+                 answered.results().getReleased()[0] == drawn &&
+                 answered.results().getDeadline() == 920000,
+             "a commit answered once its pass is drawn releases the buffer it replaced");
+  test.check(test.service.measured() == 0, "its input waits for the frame to be shown");
+  test.service.presented(test.pass, 950000);
+  test.check(test.service.measured() == 500000, "its input is measured once the frame is shown");
+  test.check((co_await dispose(drawn)).ok(), "a buffer answered before its frame is shown can be "
+                                             "disposed");
   test.executor.stop();
 }
 
@@ -442,17 +476,15 @@ base::Task inputTimeTests(Harness &test) {
                  (events.front().time == 400000),
              "an event's input time reaches the window");
 
-  // Not shown: nothing is measured, and the answer says so.
+  // Not shown: nothing is measured.
   test.presentedAt = 0;
   (void)co_await presentColor(test, 0x404040);
-  test.check((test.service.measured() == 0) && (test.window.presented() == 0),
-             "a frame that was not shown measures nothing");
+  test.check(test.service.measured() == 0, "a frame that was not shown measures nothing");
 
   test.presentedAt = 900000;
   test.deadlineAt = 910000;
   (void)co_await presentColor(test, 0x505050);
-  test.check((test.service.measured() == 400000) && (test.window.presented() == 900000),
-             "the frame after an input is measured showing it");
+  test.check(test.service.measured() == 400000, "the frame after an input is measured showing it");
   test.check(test.window.deadline() == 910000, "a commit's answer says when the next is due");
   test.deadlineAt = 0;
 

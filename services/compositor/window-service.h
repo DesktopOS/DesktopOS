@@ -342,9 +342,9 @@ public:
   }
 
   // Marks the commits whose damage pass `pass` has taken, which no earlier pass carried. A commit
-  // arriving afterward belongs to a later pass; answering it with this one would tell the client
-  // its frame is on screen before it is drawn. A commit waiting for its ready fence is not in the
-  // scene yet, so no pass carries it. Passes count from 1.
+  // arriving afterward belongs to a later pass; answering it with this one would answer it before
+  // its frame is drawn. A commit waiting for its ready fence is not in the scene yet, so no pass
+  // carries it. Passes count from 1.
   void carry(uint64_t pass) {
     for (auto &pending : committing_) {
       if (!pending.carried && !pending.held) {
@@ -457,36 +457,32 @@ public:
     sweep();
   }
 
-  // Answers the commits carried by passes up to `pass`, now that their frames are on screen, which
-  // they reached at `at`, or zero if this window's were not shown. `deadline` is the commit's own
-  // answer: the latest the window's next commit can arrive and make the next refresh, or zero.
+  // Answers the commits carried by passes up to `pass` before their frames reach the screen, now
+  // that nothing reads the buffers they replaced: every earlier pass has been drawn, and none
+  // showed one of this window's buffers as it is. `deadline` is the answer's: the latest the
+  // window's next commit can arrive and make the next refresh, or zero. presented() measures them
+  // once their passes reach the display.
+  void composed(uint64_t pass, uint64_t deadline = 0) { answerCarried(pass, deadline); }
+
+  // The passes up to `pass` reached the display at `at`, or zero if this window's frames were not
+  // shown. Answers the commits they carried that composed() did not, with `deadline`.
   //
   // The first frame carrying an input time newer than any before it is the one that showed that
   // input, so it is measured, from the input reaching the machine to the frame reaching the
   // display, as a ui span named "input to photon". See library/trace.md#input-to-photon.
   void presented(uint64_t pass, uint64_t at, uint64_t deadline = 0) {
-    for (auto pending = committing_.begin(); pending != committing_.end();) {
-      if (!pending->carried || (pending->carried > pass)) {
-        ++pending;
+    answerCarried(pass, deadline);
+    for (auto frame = answered_.begin(); frame != answered_.end();) {
+      if (frame->pass > pass) {
+        ++frame;
         continue;
       }
-
-      auto released =
-          pending->context.results().initReleased(static_cast<unsigned>(pending->released.size()));
-      for (unsigned index = 0; index < released.size(); ++index) {
-        released.set(index, pending->released[index]);
+      if (at && (frame->input > measured_) && (frame->input <= at)) {
+        measured_ = frame->input;
+        desktop::base::traceInterval(desktop::TraceCategory::kUi, "input to photon", frame->input,
+                                     at);
       }
-      pending->context.results().setPresented(at);
-      pending->context.results().setDeadline(deadline);
-
-      auto input = pending->context.params().getInput();
-      if (at && (input > measured_) && (input <= at)) {
-        measured_ = input;
-        desktop::base::traceInterval(desktop::TraceCategory::kUi, "input to photon", input, at);
-      }
-
-      pending->context.reply();
-      pending = committing_.erase(pending);
+      frame = answered_.erase(frame);
     }
     sweep();
   }
@@ -1158,6 +1154,13 @@ public:
   }
 
 private:
+  // A commit answered before its pass reached the display: the pass, and the input time it
+  // carried, which presented() measures.
+  struct Answered {
+    uint64_t pass;
+    uint64_t input;
+  };
+
   struct Pending {
     CommitContext context;
     uint32_t buffer = 0;
@@ -1214,6 +1217,29 @@ private:
 
     held->held = false;
     show(*held);
+  }
+
+  // Answers the commits carried by passes up to `pass`, giving back the buffers they replaced, and
+  // keeps their input times for presented().
+  void answerCarried(uint64_t pass, uint64_t deadline) {
+    for (auto pending = committing_.begin(); pending != committing_.end();) {
+      if (!pending->carried || (pending->carried > pass)) {
+        ++pending;
+        continue;
+      }
+
+      auto released =
+          pending->context.results().initReleased(static_cast<unsigned>(pending->released.size()));
+      for (unsigned index = 0; index < released.size(); ++index) {
+        released.set(index, pending->released[index]);
+      }
+      pending->context.results().setDeadline(deadline);
+      answered_.push_back({pending->carried, pending->context.params().getInput()});
+
+      pending->context.reply();
+      pending = committing_.erase(pending);
+    }
+    sweep();
   }
 
   // Puts a commit's buffer in the scene and asks for a pass to draw it.
@@ -1397,6 +1423,8 @@ private:
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;
+  // Answered commits whose passes have not yet reached the display, oldest first.
+  std::vector<Answered> answered_;
 
   // The newest input time a presented frame has carried, so each input is measured once.
   uint64_t measured_ = 0;

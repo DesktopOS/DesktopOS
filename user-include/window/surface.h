@@ -56,10 +56,11 @@ Export int desktop_window_surface_release(desktop_window_surface *surface, uint3
 #define DESKTOP_WINDOW_RECONFIGURED 1
 
 // Shows a buffer, whose pixels must be finished, drawn at `scale` for configuration `generation`,
-// all `width` by `height` of it changed, and waits until it is on the screen. Up to `capacity`
-// buffers the compositor no longer reads are written to `released`, and how many to
-// `released_count`; a commit releases at most the buffer it replaced. 0 on success,
-// DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has gone or refused it.
+// all `width` by `height` of it changed, and waits until the compositor has drawn it for the
+// screen, or until it is on the screen where a buffer it replaced may be read until then (see
+// Window.commit). Up to `capacity` buffers the compositor no longer reads are written to
+// `released`, and how many to `released_count`; a commit releases at most the buffer it replaced. 0
+// on success, DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has gone or refused it.
 Export int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer,
                                          uint32_t scale, uint32_t generation, uint32_t width,
                                          uint32_t height, uint32_t *released, size_t capacity,
