@@ -391,6 +391,20 @@ def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "if host_machine.system() == 'managarm'\n  files_vulkan_wsi += files('wsi_window_desktop.c')\nendif\n\n"
         "if with_platform_macos\n  files_vulkan_wsi += files('wsi_common_metal.c'",
     )
+    # Nothing here waits for a buffer implicitly, so an acquired image's semaphore and fence are
+    # signaled with a dummy sync. Waiting for several syncs takes them all to be of a device's one
+    # sync type, when it has one, without looking, which a dummy is not: a submission waiting for an
+    # acquired image and for anything else, such as a sync file ANGLE imported, would hand the dummy
+    # to the syncobj's wait. Every wait's type is checked.
+    replace_once(
+        destination / "src/vulkan/runtime/vk_sync.c",
+        "   /* If we only have one sync type, there's no need to check everything */\n"
+        "   if (device->physical->supported_sync_types[1] == NULL) {\n"
+        "      assert(waits[0].sync->type == device->physical->supported_sync_types[0]);\n"
+        "      return true;\n"
+        "   }\n\n",
+        "",
+    )
 
 
 def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:

@@ -166,7 +166,12 @@ the image and returns. The swapchain's present thread takes queued images in ord
 on the CPU for the fence Mesa's WSI signals behind each frame's rendering, since nothing here
 waits for a buffer implicitly. Then it presents the image and waits until it is on the
 screen. An image is free again once another has replaced it on the screen, and an acquire
-waits for that, so the WSI asks for at least three images. `vkWaitForPresentKHR` waits for a
+waits for that, so the WSI asks for at least three images; the semaphore and fence an acquire
+signals hold a dummy sync, which is already signaled. Mesa's runtime takes every sync a
+submission or a wait for several waits on to be of the device's one sync type, when it has only
+one, so [mesa-port.py](../../tools/mesa-port.py) has it check each: a submission waiting for an
+acquired image and for anything else, such as a sync file ANGLE imported, otherwise handed the
+dummy to the syncobj's wait, which stops on an assertion. `vkWaitForPresentKHR` waits for a
 present to reach the screen, which the present thread records, not only for its rendering.
 Under Venus the same backend presents through VirtioGpu, whose only layout is linear. The
 swapchain's images must be exportable, which needs a host that can export Venus memory, as
