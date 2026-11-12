@@ -9001,6 +9001,126 @@ static int useSsh() {
   return failures;
 }
 
+// rsync (ports/rsync/README.md): a local copy, for which rsync starts this system's rsync as its
+// server; a second one after bytes are inserted near the start of a file, which must match most of
+// the file at its moved offsets rather than send it, as it did not with plain char unsigned on
+// AArch64 (--no-whole-file, since a local copy otherwise sends whole files, as rsync's does); and
+// --checksum, which failed every file of a directory. With the SSH fixture, a push to the host's
+// own rsync through ssh and a pull back, which ended in an assertion.
+static int useRsync() {
+  int failures = 0;
+  auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
+    long code = -1;
+    auto printed = runToybox(command, code, failures);
+    if (code != wanted || (contains && printed.find(contains) == std::string::npos)) {
+      desktop::base::logError("%s %s exited %ld, wanted %ld; output: %s", command.front().c_str(),
+                              command[1].c_str(), code, wanted, printed.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+  auto read = [](const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  auto write = [](const std::string &path, const std::string &bytes) {
+    std::ofstream(path, std::ios::binary | std::ios::trunc) << bytes;
+  };
+
+  const auto directory = onTestData("/rsync");
+  const auto source = directory + "/source";
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+  std::filesystem::create_directories(source + "/inner", ignored);
+
+  // Bytes of every value, many above 0x7f, where signed and unsigned char differ.
+  std::string large(256 * 1024, '\0');
+  uint32_t state = 1;
+  for (auto &byte : large) {
+    state = state * 1103515245 + 12345;
+    byte = static_cast<char>(state >> 24);
+  }
+  const std::string small = "a small file\n";
+  write(source + "/large", large);
+  write(source + "/inner/small", small);
+  auto same = [&](const std::string &copy, const std::string &wanted, const char *what) {
+    if (read(copy + "/large") != wanted || read(copy + "/inner/small") != small) {
+      desktop::base::logError("rsync %s did not copy the files.", what);
+      ++failures;
+    }
+  };
+
+  const auto copy = directory + "/copy";
+  run({"rsync", "-a", source + "/", copy}, 0, nullptr);
+  same(copy, large, "-a");
+
+  const auto changed = large.substr(0, 1000) + "inserted" + large.substr(1000);
+  write(source + "/large", changed);
+  const std::string marker = "Matched data: ";
+  auto printed =
+      run({"rsync", "-a", "--no-whole-file", "--stats", source + "/", copy}, 0, marker.c_str());
+  auto at = printed.find(marker);
+  auto matched =
+      (at == std::string::npos) ? 0 : strtoull(&printed[at + marker.size()], nullptr, 10);
+  if (matched < large.size() / 2) {
+    desktop::base::logError("rsync sent the changed file rather than what changed: %s",
+                            printed.c_str());
+    ++failures;
+  }
+  same(copy, changed, "--stats");
+
+  run({"rsync", "-ac", source + "/", copy}, 0, nullptr);
+
+  auto port = desktop::base::commandLineOption("netssh");
+  auto user = desktop::base::commandLineOption("netsshuser");
+  auto remote = desktop::base::commandLineOption("netsshdir");
+  auto http = desktop::base::commandLineOption("nethttp");
+  if (!port || port->empty() || !user || !remote || !http) {
+    desktop::base::logInfo("No SSH server was named; skipping rsync through ssh.");
+    std::filesystem::remove_all(directory, ignored);
+    return failures;
+  }
+
+  // The fixture's keys and a known_hosts line for it, as useSsh has them.
+  const auto key = directory + "/client";
+  const auto hostKey = directory + "/host.pub";
+  const auto fixture = "http://10.0.2.2:" + *http + "/ssh/";
+  run({"curl", "-sS", "-o", key, fixture + "client"}, 0, nullptr);
+  run({"curl", "-sS", "-o", hostKey, fixture + "host.pub"}, 0, nullptr);
+  auto host = read(hostKey);
+  host = host.substr(0, host.rfind(' '));
+  const auto known = directory + "/known_hosts";
+  std::ofstream(known, std::ios::trunc) << "[10.0.2.2]:" << *port << " " << host << "\n";
+  const std::vector<std::string> options{"-F", "none",
+                                         "-o", "BatchMode=yes",
+                                         "-o", "StrictHostKeyChecking=yes",
+                                         "-o", "UserKnownHostsFile=" + known,
+                                         "-o", "IdentitiesOnly=yes",
+                                         "-i", key,
+                                         "-p", *port};
+  std::string shell = "ssh";
+  std::vector<std::string> check{"ssh", "-n"};
+  for (const auto &option : options) {
+    shell += " " + option;
+    check.push_back(option);
+  }
+  check.insert(check.end(), {"-l", *user, "10.0.2.2", "command -v rsync"});
+
+  long code = -1;
+  runToybox(check, code, failures);
+  if (code == 0) {
+    const auto there = *user + "@10.0.2.2:" + *remote + "/rsync/";
+    const auto back = directory + "/back";
+    run({"rsync", "-a", "-e", shell, source + "/", there}, 0, nullptr);
+    run({"rsync", "-a", "-e", shell, there, back}, 0, nullptr);
+    same(back, changed, "through ssh");
+  } else {
+    desktop::base::logInfo("The host has no rsync; skipping rsync through ssh.");
+  }
+  std::filesystem::remove_all(directory, ignored);
+  return failures;
+}
+
 // The key agent (services/keys.md): /dev/ssh-agent is a service socket; keys the Keys interface
 // makes and ssh-add adds from a file sign through the ssh-agent protocol, as ssh-add -T checks
 // against each public key; and a program reaches only the keys its scopes name, none without keys,
@@ -29375,6 +29495,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useSsh", useSsh)) {
+    return result;
+  }
+  if (auto result = runTest("useRsync", useRsync)) {
     return result;
   }
 

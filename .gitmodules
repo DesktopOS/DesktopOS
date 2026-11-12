@@ -118,3 +118,6 @@
 [submodule "external/libva"]
 	path = external/libva
 	url = https://github.com/intel/libva.git
+[submodule "external/openrsync"]
+	path = external/openrsync
+	url = https://github.com/kristapsdz/openrsync.git

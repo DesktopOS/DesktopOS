@@ -117,14 +117,14 @@ A few more that have no short contrast:
 | Graphics and UI | A compositor that can draw on the GPU, a native UI framework drawing with Skia, HarfBuzz and ICU for text | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
 | Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
-| Ports | zsh, toybox, Python, OpenSSH, curl, jq, SQLite | [ports/](ports) |
+| Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite | [ports/](ports) |
 
 ### More software
 
 The ports above are part of the system image. Software that is not lives in the separate
 [DesktopOS-Ports](https://github.com/<owner>/DesktopOS-Ports) repository, which builds with the
 [SDK](library/sdk.md) and installs each port as an application bundle on the user volume. It
-holds Chromium, Git, FFmpeg, openrsync, a VNC client, eza (a Rust program), the Quake3e engine for
+holds Chromium, Git, FFmpeg, a VNC client, eza (a Rust program), the Quake3e engine for
 Quake III Arena, and Doom, and grows as more software is brought over.
 
 ### Where it runs

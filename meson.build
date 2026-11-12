@@ -784,6 +784,7 @@ subdir('services')
 subdir('drivers')
 subdir('apps')
 subdir('ports/jq')
+subdir('ports/rsync')
 
 program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
   '-fmacro-prefix-map=../services/=',
@@ -2317,6 +2318,27 @@ license_notices = {
       '--output',
       '@OUTPUT@',
       src_root / 'external/openbsd/sys',
+    ],
+  ),
+  # openrsync, whose license file names only its author. compats.c and the config.h ports/rsync
+  # generates each join several projects' sources, so every notice in them counts.
+  'openrsync': custom_target(
+    'openrsync-notices',
+    output: 'openrsync-notices.txt',
+    input: rsync_notice_sources + [rsync_generated[0]],
+    command: [
+      license_notices_tool,
+      '--title',
+      'openrsync',
+      '--root',
+      rsync_root,
+      '--output',
+      '@OUTPUT@',
+      '--every',
+      rsync_root / 'compats.c',
+      '--every',
+      rsync_generated[0],
+      rsync_notice_sources,
     ],
   ),
   # HACL*, which the interpreter's hash modules are built from. refresh.sh records its revision.
