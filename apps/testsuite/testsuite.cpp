@@ -7944,6 +7944,24 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "false | /Desktop/Apps/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
       "inner() { print -- function-piped }; outer() { inner | /Desktop/Apps/sed 's/^/nested-/' }; "
       "outer; print -- pipeline-nested-status:$?; "
+      // antigen, installed for the system's settings to source, run by a shell of its own as a
+      // .zshrc runs it, which a script would not be taken for without _ANTIGEN_INTERACTIVE. The
+      // first run defers the bundle to `antigen apply`, which loads it, runs compinit and writes
+      // the cache that the second run loads in place of antigen. The bundle is a local directory,
+      // which needs no clone, so git need only be found.
+      "/Desktop/Apps/cat > $dir/antigen.zsh <<'EOF'\n"
+      "hash git=/Desktop/Apps/true\n"
+      "ADOTDIR=$1/antigen ANTIGEN_AUTO_CONFIG=false _ANTIGEN_INTERACTIVE=false\n"
+      "ANTIGEN_DEBUG_LOG=/dev/null\n"
+      "source /Desktop/Data/Zsh/antigen.zsh\n"
+      "antigen bundle $1/bundle --no-local-clone\n"
+      "antigen apply\n"
+      "bundled $2:${+functions[antigen-bundle]}\n"
+      "EOF\n"
+      "/Desktop/Apps/mkdir -p $dir/bundle; "
+      "print -r -- 'bundled() { print -- antigen-$1 }' > $dir/bundle/bundle.plugin.zsh; "
+      "/Desktop/Apps/zsh -f $dir/antigen.zsh $dir applied; "
+      "/Desktop/Apps/zsh -f $dir/antigen.zsh $dir cached; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -8140,6 +8158,8 @@ static int useZsh() {
       "pipeline-cursh-first:1,0:0",
       "nested-function-piped",
       "pipeline-nested-status:0",
+      "antigen-applied:1",
+      "antigen-cached:0",
       "redir-last",
   };
   for (auto fragment : expected) {

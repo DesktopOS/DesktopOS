@@ -220,6 +220,8 @@ endforeach
 # read-only. See the Data section below and ports/zsh/README.md.
 zsh_system_zshrc = files('ports/zsh/zshrc')[0]
 zsh_default_zshrc = files('ports/zsh/home.zshrc')[0]
+# antigen, which the system's settings source: upstream's single-file release, unchanged.
+zsh_antigen = files('external/antigen/bin/antigen.zsh')[0]
 
 # mtools formats and fills the volume image's FAT partition. Checked here so a missing tool is a
 # configuration error naming the install command, rather than a build failing partway through
@@ -2214,10 +2216,12 @@ desktop_inputs += locale_archive
 desktop_command += ['--entry', '/Data/Types.json', types_registry]
 desktop_inputs += types_registry
 
-# zsh's settings, which the seeded .zshrc sources, and its function library, completion included,
-# the directory its fpath starts with; see ports/zsh/README.md.
+# zsh's settings, which the seeded .zshrc sources, antigen, which they source, and its function
+# library, completion included, the directory its fpath starts with; see ports/zsh/README.md.
 desktop_command += ['--entry', '/Data/Zsh/zshrc', zsh_system_zshrc]
 desktop_inputs += zsh_system_zshrc
+desktop_command += ['--entry', '/Data/Zsh/antigen.zsh', zsh_antigen]
+desktop_inputs += zsh_antigen
 desktop_command += ['--tree', '/Data/Zsh/Functions', zsh_functions_directory]
 desktop_inputs += zsh_functions
 
@@ -2250,6 +2254,7 @@ desktop_command += [
 # First, each component's own license file, by the name it is installed under.
 license_files = {
   'DesktopOS': 'LICENSE',
+  'antigen': 'external/antigen/LICENSE',
   'brotli': 'external/brotli/LICENSE',
   'capnproto': 'external/capnproto/LICENSE',
   'curl': 'external/curl/COPYING',

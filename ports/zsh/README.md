@@ -163,10 +163,46 @@ them; users edit or replace that line without changing the sealed system install
 made before the system file existed keeps the `.zshrc` it was seeded with.
 
 The system file configures `HISTFILE`, `HISTSIZE`, `SAVEHIST`, incremental append history, the
-prompt and `compinit`, and tells the terminal what the shell is doing, which the Terminal uses for
-[shell integration](../../services/terminal.md#shell-integration): OSC 7 for the working directory
-and OSC 133 for each prompt, command and exit status. History is written as commands are entered, subject to filesystem
-writeback; it is not a guarantee of durability after sudden power loss.
+prompt, [antigen](#antigen) and `compinit`, and tells the terminal what the shell is doing, which
+the Terminal uses for [shell integration](../../services/terminal.md#shell-integration): OSC 7 for
+the working directory and OSC 133 for each prompt, command and exit status. History is written as
+commands are entered, subject to filesystem writeback; it is not a guarantee of durability after
+sudden power loss.
 
 Test shells use `HOME=/` and read neither startup file. The modules named above are linked
 into the binary; none are installed to be loaded at run time.
+
+## Antigen
+
+[antigen](https://github.com/zsh-users/antigen), the plugin manager, is pinned in
+`external/antigen` and installed as `/Desktop/Data/Zsh/antigen.zsh`, upstream's single-file
+release, unchanged. The system's [zshrc](zshrc) sources it, so a `.zshrc` can name bundles after
+the line that sources the system's settings and load them:
+
+```zsh
+antigen bundle zsh-users/zsh-syntax-highlighting
+antigen apply
+```
+
+The first `antigen apply` clones what is missing into `$ADOTDIR`, `/Home/.antigen` unless set,
+loads it, runs its own `compinit` and writes a cache, which later shells load in place of antigen.
+Antigen clones with git, which is the `git` port's bundle: the system's zshrc puts `/User/Apps/git`
+on the path when it is there, and without git it defines an `antigen` that only says git is
+missing. Antigen's `( ... )` and `{ ... } &!` run as [subshells](#subshells) do here.
+
+The system's zshrc changes three of antigen's defaults, each unless it is set before then, as in
+`.zshenv`:
+
+- `ANTIGEN_DEBUG_LOG` is `/dev/null`, where upstream's release logs everything it does.
+- `_ANTIGEN_BUILTIN_EXTENSIONS` leaves out `parallel`, which clones bundles with functions in the
+  background, gaining nothing here, and waits for them with `ps -o pid= -p`, which the system's
+  `ps` does not take, so it would never stop waiting. Bundles are cloned one after another.
+- `ANTIGEN_CLONE_OPTS` leaves out `--recursive`, since the git bundle has no `git submodule`, so a
+  bundle's submodules are not cloned and `antigen update` does not update them.
+
+`antigen selfupdate` cannot update the installed copy, which is not a git clone and is on the
+read-only system volume.
+
+The system's zshrc sources antigen before its own `compinit`. Antigen replaces `compdef` with one
+that holds definitions until `antigen apply`, and `compinit` puts the real one back, so a `.zshrc`
+that never applies keeps its `compdef` calls; one that does runs `compinit` twice.
