@@ -16,33 +16,9 @@ setopt INC_APPEND_HISTORY
 # command starts in the terminal defaults even if the prompt is interrupted or redrawn.
 PROMPT='%F{cyan}%m%f %F{green}%~%f %# '
 
-# antigen, the plugin manager (ports/zsh/README.md#antigen), so that a .zshrc can name bundles
-# with `antigen bundle`, `antigen use` and `antigen theme` and load them with `antigen apply`. It
-# clones bundles with git, which is a bundle of its own that zsh does not search, so that goes on
-# the path when it is installed; without it, `antigen` says so. Each setting below holds unless set
-# before this runs, as in .zshenv:
-# - Upstream's release writes a debug log of what it does, so that goes to /dev/null.
-# - Its parallel installs gain nothing here, where a function put in the background runs before the
-#   shell goes on, and wait for one with `ps -o pid= -p`, which the system's ps does not take. So
-#   the extensions are upstream's but that one.
-# - The git bundle has no `git submodule`, so clones are not --recursive.
-[[ -x /User/Apps/git/git ]] && path+=(/User/Apps/git)
-if (( $+commands[git] )); then
-  : ${ANTIGEN_DEBUG_LOG:=/dev/null}
-  : ${_ANTIGEN_BUILTIN_EXTENSIONS:='lock defer cache'}
-  : ${ANTIGEN_CLONE_OPTS:='--single-branch --depth=1'}
-  source /Desktop/Data/Zsh/antigen.zsh
-else
-  antigen() {
-    print -u2 'antigen: git is needed and was found neither on the path nor as /User/Apps/git'
-    return 1
-  }
-fi
-
 # The completion system, whose functions are installed where fpath starts. compinit checks that
 # nobody else could have changed them, then writes a dump to $HOME/.zcompdump that later shells
-# start from. After antigen, which defines a compdef that holds definitions back for its own
-# compinit at `antigen apply`: this one replaces it, so a .zshrc that never applies loses none.
+# start from.
 autoload -Uz compinit
 compinit
 

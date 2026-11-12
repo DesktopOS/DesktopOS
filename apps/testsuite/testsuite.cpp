@@ -7892,7 +7892,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/mkdir -p $dir/tree/inner; print -- leaf > $dir/tree/inner/leaf; "
       "/Desktop/Apps/find $dir/tree -delete; "
       "[[ -e $dir/tree ]] && print -- find-delete:left || print -- find-delete:gone; "
-      // And awk, selecting fields by a field's value, as antigen lists its cloned bundles.
+      // And awk, selecting a field by another's value.
       "print -l 'one true' 'two false' | /Desktop/Apps/awk '$2 == \"true\" {print \"awk:\" $1}'; "
       // :A follows a symbolic link on the system volume, through the C library's readlink.
       "link=/Desktop/Test/Relative.txt; print -- link-resolved:${link:A}; "
@@ -7905,9 +7905,9 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "TZ=UTC strftime -s day '%Y-%m-%d %H:%M:%S' 1000000000; print -- datetime-format:$day; "
       "TZ=UTC strftime -r -s back '%Y-%m-%d %H:%M:%S' '2001-09-09 01:46:40'; "
       "print -- datetime-parse:$back; "
-      "[[ zsh-users/antigen.git =~ '^([^/]+)/(.*)[.]git$' ]] && "
+      "[[ zsh-users/zsh.git =~ '^([^/]+)/(.*)[.]git$' ]] && "
       "  print -- regex-match:$MATCH:$match[1]:$match[2]; "
-      "[[ antigen =~ '^[0-9]+$' ]] || print -- regex-miss; "
+      "[[ zsh =~ '^[0-9]+$' ]] || print -- regex-miss; "
       // The function library beside the completion functions, where fpath starts.
       "autoload -Uz is-at-least add-zsh-hook; is-at-least 5.9 && print -- autoload-version; "
       "add-zsh-hook precmd true && print -- autoload-hook:$precmd_functions; "
@@ -7944,24 +7944,6 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "false | /Desktop/Apps/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
       "inner() { print -- function-piped }; outer() { inner | /Desktop/Apps/sed 's/^/nested-/' }; "
       "outer; print -- pipeline-nested-status:$?; "
-      // antigen, installed for the system's settings to source, run by a shell of its own as a
-      // .zshrc runs it, which a script would not be taken for without _ANTIGEN_INTERACTIVE. The
-      // first run defers the bundle to `antigen apply`, which loads it, runs compinit and writes
-      // the cache that the second run loads in place of antigen. The bundle is a local directory,
-      // which needs no clone, so git need only be found.
-      "/Desktop/Apps/cat > $dir/antigen.zsh <<'EOF'\n"
-      "hash git=/Desktop/Apps/true\n"
-      "ADOTDIR=$1/antigen ANTIGEN_AUTO_CONFIG=false _ANTIGEN_INTERACTIVE=false\n"
-      "ANTIGEN_DEBUG_LOG=/dev/null\n"
-      "source /Desktop/Data/Zsh/antigen.zsh\n"
-      "antigen bundle $1/bundle --no-local-clone\n"
-      "antigen apply\n"
-      "bundled $2:${+functions[antigen-bundle]}\n"
-      "EOF\n"
-      "/Desktop/Apps/mkdir -p $dir/bundle; "
-      "print -r -- 'bundled() { print -- antigen-$1 }' > $dir/bundle/bundle.plugin.zsh; "
-      "/Desktop/Apps/zsh -f $dir/antigen.zsh $dir applied; "
-      "/Desktop/Apps/zsh -f $dir/antigen.zsh $dir cached; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -8130,7 +8112,7 @@ static int useZsh() {
       "datetime-now:seconds:real",
       "datetime-format:2001-09-09 01:46:40",
       "datetime-parse:1000000000",
-      "regex-match:zsh-users/antigen.git:zsh-users:antigen",
+      "regex-match:zsh-users/zsh.git:zsh-users:zsh",
       "regex-miss",
       "autoload-version",
       "autoload-hook:true",
@@ -8158,8 +8140,6 @@ static int useZsh() {
       "pipeline-cursh-first:1,0:0",
       "nested-function-piped",
       "pipeline-nested-status:0",
-      "antigen-applied:1",
-      "antigen-cached:0",
       "redir-last",
   };
   for (auto fragment : expected) {

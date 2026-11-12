@@ -71,9 +71,9 @@ ZLE = [
 # machinery), zsh/complist (menu selection and colored listings), zsh/parameter (the shell's tables
 # as associative arrays, such as $commands and $functions) and zsh/zutil (zstyle and zparseopts).
 # zsh/datetime gives the shell the time ($EPOCHSECONDS, $EPOCHREALTIME and strftime) and zsh/regex
-# the =~ condition, through the C library's regcomp(); antigen uses both. zsh/zleparameter is the
-# line editor's tables as associative arrays, $widgets and $keymaps, which add-zle-hook-widget and
-# the plugins that wrap widgets read.
+# the =~ condition, through the C library's regcomp(). zsh/zleparameter is the line editor's tables
+# as associative arrays, $widgets and $keymaps, which add-zle-hook-widget and the plugins that wrap
+# widgets read.
 COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
 COMPCTL = ["compctl"]
 COMPUTIL = ["computil"]
