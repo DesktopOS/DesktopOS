@@ -10373,10 +10373,48 @@ static int useNetworkUtilities() {
   }
 
   if (required) {
-    // Which ethernet device QEMU's network is depends on the machine's enumeration order: test runs
-    // also attach the simulated radio's uplink, which the network service leaves alone.
-    expect({"net"}, 0, {"ethernet/", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
-    expect({"sysctl", "-n", "net.interface.0.name"}, 0, {"ethernet/"});
+    // Which ethernet device QEMU's network is depends on the machine's enumeration order, and its
+    // position among the interfaces sysctl numbers on the order the network service took them: test
+    // runs also attach the simulated radio, which comes first once useEthernet has given QEMU's
+    // device back, and the radio's uplink, which the service leaves alone. net names the device
+    // above the address QEMU leased it.
+    auto summary = expect(
+        {"net"}, 0, {"ethernet/", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
+    std::string device;
+    std::string heading;
+    for (size_t start = 0; start < summary.size();) {
+      auto end = std::min(summary.find('\n', start), summary.size());
+      auto line = summary.substr(start, end - start);
+      if (!line.empty() && line.front() != ' ') {
+        heading = line.substr(0, line.find(' '));
+      } else if (line.find("10.0.2.15/24") != std::string::npos) {
+        device = heading;
+        break;
+      }
+      start = end + 1;
+    }
+
+    auto trimmed = [](std::string text) {
+      while (!text.empty() && isspace(static_cast<unsigned char>(text.back()))) {
+        text.pop_back();
+      }
+      return text;
+    };
+    std::string interface;
+    auto count =
+        strtoull(expect({"sysctl", "-n", "net.interface.count"}, 0, {}).c_str(), nullptr, 10);
+    for (unsigned long long index = 0; index < count && interface.empty(); ++index) {
+      auto key = "net.interface." + std::to_string(index);
+      if (!device.empty() && trimmed(expect({"sysctl", "-n", key + ".name"}, 0, {})) == device) {
+        interface = key;
+      }
+    }
+    if (interface.empty()) {
+      desktop::base::logError("sysctl numbered no interface \"%s\", which net shows leased "
+                              "10.0.2.15.",
+                              device.c_str());
+      ++failures;
+    }
 
     // Through the host's echo server, with input from a pipe: what is sent comes back, and the
     // end of input half-closes the connection, which is what ends the server's side and then net.
@@ -10384,10 +10422,13 @@ static int useNetworkUtilities() {
       expect({"zsh", "-fc", "toybox echo connect-echo | net connect 10.0.2.2 " + *echo}, 0,
              {"Connected to 10.0.2.2 port", "connect-echo", "The other end closed"});
     }
-    auto received = expect({"sysctl", "-n", "net.interface.0.received.frames"}, 0, {});
-    if (strtoull(received.c_str(), nullptr, 10) == 0) {
-      desktop::base::logError("sysctl reported no frames received: %s", received.c_str());
-      ++failures;
+    if (!interface.empty()) {
+      auto received = expect({"sysctl", "-n", interface + ".received.frames"}, 0, {});
+      if (strtoull(received.c_str(), nullptr, 10) == 0) {
+        desktop::base::logError("sysctl reported no frames received on %s: %s", device.c_str(),
+                                received.c_str());
+        ++failures;
+      }
     }
   }
 
