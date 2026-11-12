@@ -18,6 +18,7 @@
 #include <ethernet.rpc.h>
 #include <functional>
 #include <lwip/ip4_addr.h>
+#include <lwip/ip_addr.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
 #include <string>
@@ -215,4 +216,11 @@ bool preferredRoute(const netif *candidate, const netif *chosen);
 // Where off-link IPv6 traffic leaves: the preferred interface whose link is up, with an address
 // beyond link-local and a router advertised to it. Null when none has both.
 netif *ipv6Default();
+
+// Whether traffic from `local` reaches `remote`, as a connect asks before it is made, and the
+// address it would leave from: `local` unless that is the unspecified address, else the one lwIP
+// chooses. lwIP sends what it has no route for through the default interface, where it is dropped
+// for want of a gateway or router; this reports that as unreachable, as is an off-link IPv6
+// destination with only a link-local address to send from, which no router forwards.
+bool route(const ip_addr_t &local, const ip_addr_t &remote, ip_addr_t &source);
 } // namespace desktop::network

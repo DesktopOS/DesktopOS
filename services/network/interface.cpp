@@ -566,6 +566,79 @@ netif *ipv6Default() {
   }
   return chosen;
 }
+
+namespace {
+// Whether `destination` is on the link `netif` is on: in one of its addresses' /64s, as lwIP keeps
+// them, or in a prefix a router advertised there as on-link.
+bool onLink(const netif *netif, const ip6_addr_t *destination) {
+  for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
+    if (ip6_addr_isvalid(netif_ip6_addr_state(netif, index)) &&
+        ip6_addr_net_eq(destination, netif_ip6_addr(netif, index))) {
+      return true;
+    }
+  }
+  for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
+    if (prefix_list[slot].netif == netif && prefix_list[slot].invalidation_timer &&
+        ip6_addr_net_eq(destination, &prefix_list[slot].prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool advertisedRouter(const netif *netif) {
+  for (int slot = 0; slot < LWIP_ND6_NUM_ROUTERS; ++slot) {
+    auto *router = default_router_list[slot].neighbor_entry;
+    if (router && router->netif == netif && default_router_list[slot].invalidation_timer) {
+      return true;
+    }
+  }
+  return false;
+}
+} // namespace
+
+bool route(const ip_addr_t &local, const ip_addr_t &remote, ip_addr_t &source) {
+  // ip_route reads the source as the destination's family, and an unbound pcb's may be the other's.
+  auto ipv6 = IP_IS_V6_VAL(remote);
+  ip_addr_t from = local;
+  if (ip_addr_isany_val(local) || (IP_IS_V6_VAL(local) != ipv6)) {
+    from = ipv6 ? *IP6_ADDR_ANY : *IP4_ADDR_ANY;
+  }
+
+  auto *netif = ip_route(&from, &remote);
+  if (!netif) {
+    return false;
+  }
+
+  auto offLink = false;
+  if (ipv6) {
+    auto *destination = ip_2_ip6(&remote);
+    offLink = !ip6_addr_islinklocal(destination) && !ip6_addr_ismulticast(destination) &&
+              !ip6_addr_isloopback(destination) && !onLink(netif, destination);
+    if (offLink && !advertisedRouter(netif)) {
+      return false;
+    }
+  } else {
+    auto *destination = ip_2_ip4(&remote);
+    offLink = !ip4_addr_isbroadcast(destination, netif) && !ip4_addr_ismulticast(destination) &&
+              !ip4_addr_islinklocal(destination) && !ip4_addr_isloopback(destination) &&
+              !ip4_addr_net_eq(destination, netif_ip4_addr(netif), netif_ip4_netmask(netif));
+    if (offLink && ip4_addr_isany_val(*netif_ip4_gw(netif))) {
+      return false;
+    }
+  }
+
+  if (!ip_addr_isany_val(from)) {
+    ip_addr_copy(source, from);
+    return true;
+  }
+  auto *chosen = ip_netif_get_local_ip(netif, &remote);
+  if (!chosen || (ipv6 && offLink && ip6_addr_islinklocal(ip_2_ip6(chosen)))) {
+    return false;
+  }
+  ip_addr_copy(source, *chosen);
+  return true;
+}
 } // namespace desktop::network
 
 // lwIP passes the netif that accepted the packet, which for a reply to an interface with no address

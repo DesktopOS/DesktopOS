@@ -9,6 +9,7 @@
 #include "stack.h"
 
 #include "interface.h"
+#include "socket.h"
 #include "timeouts.h"
 
 #include <base/log.h>
@@ -16,7 +17,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <errno.h>
+#include <iterator>
 #include <lwip/def.h>
 #include <lwip/inet_chksum.h>
 #include <lwip/init.h>
@@ -99,17 +103,129 @@ u8_t receivedEcho(Stack &stack, pbuf *packet, uint16_t headerLength, uint8_t rep
   return 1;
 }
 
+uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
+
+uint32_t get32(const uint8_t *at) {
+  return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
+}
+
+// The errno a connection being made fails with for each code of an ICMP Destination Unreachable,
+// as Linux has them, or zero for one that ends nothing: fragmentation needed is lwIP's path MTU
+// matter.
+constexpr int kUnreachable[] = {
+    ENETUNREACH,  EHOSTUNREACH, ENOPROTOOPT, ECONNREFUSED, 0,           EOPNOTSUPP,   ENETUNREACH,
+    EHOSTDOWN,    ENONET,       ENETUNREACH, EHOSTUNREACH, ENETUNREACH, EHOSTUNREACH, EHOSTUNREACH,
+    EHOSTUNREACH, EHOSTUNREACH,
+};
+
+// The same for ICMPv6's codes: no route, administratively prohibited, beyond the source's scope,
+// address unreachable, port unreachable, failed policy and rejected route.
+constexpr int kUnreachable6[] = {
+    ENETUNREACH, EACCES, EHOSTUNREACH, EHOSTUNREACH, ECONNREFUSED, EACCES, EACCES,
+};
+
+// Ends the connection being made whose SYN an ICMP error quotes: `quoted` is the first eight bytes
+// of its TCP header, and the addresses are the ones it was sent with.
+void quotedSyn(const ip_addr_t &local, const ip_addr_t &remote, const uint8_t *quoted, int error) {
+  Socket::unreachable(local, get16(quoted), remote, get16(quoted + 2), get32(quoted + 4), error);
+}
+
+// An ICMP Destination Unreachable ends the connection being made that it quotes, rather than
+// leaving it to time out: a host that refuses the connection, or a network with no route to the
+// peer, is told at once. `headerLength` is where the ICMP message starts. lwIP's own ICMP handling
+// still sees the message, and ignores it.
+void receivedUnreachable(pbuf *packet, uint16_t headerLength) {
+  // The type, the code, the checksum and four unused bytes, then as much of the packet as fits.
+  constexpr size_t kHeader = 8;
+  uint8_t kind[2] = {};
+  if ((packet->tot_len < headerLength + kHeader + IP_HLEN + 8) ||
+      (pbuf_copy_partial(packet, kind, 2, headerLength) != 2) || (kind[0] != ICMP_DUR) ||
+      (kind[1] >= std::size(kUnreachable)) || !kUnreachable[kind[1]]) {
+    return;
+  }
+  std::vector<uint8_t> message(packet->tot_len - headerLength);
+  if ((pbuf_copy_partial(packet, message.data(), static_cast<u16_t>(message.size()),
+                         headerLength) != message.size()) ||
+      inet_chksum(message.data(), static_cast<u16_t>(message.size()))) {
+    return;
+  }
+
+  const auto *inner = &message[kHeader];
+  size_t innerLength = size_t{inner[0] & 0x0fu} * 4;
+  if ((inner[0] >> 4) != 4 || innerLength < IP_HLEN || kHeader + innerLength + 8 > message.size() ||
+      inner[9] != IP_PROTO_TCP) {
+    return;
+  }
+
+  ip_addr_t local{};
+  ip_addr_t remote{};
+  IP_SET_TYPE_VAL(local, IPADDR_TYPE_V4);
+  IP_SET_TYPE_VAL(remote, IPADDR_TYPE_V4);
+  memcpy(&ip_2_ip4(&local)->addr, inner + 12, 4);
+  memcpy(&ip_2_ip4(&remote)->addr, inner + 16, 4);
+  quotedSyn(local, remote, inner + innerLength, kUnreachable[message[1]]);
+}
+
 u8_t receivedIcmp(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
   if (packet->len < IP_HLEN) {
     return 0;
   }
 
   auto header = static_cast<const ip_hdr *>(packet->payload);
+  receivedUnreachable(packet, IPH_HL_BYTES(header));
   return receivedEcho(*static_cast<Stack *>(state), packet, IPH_HL_BYTES(header), ICMP_ER);
 }
 
-uint32_t get32(const uint8_t *at) {
-  return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
+// The ICMPv6 message after a packet's fixed header, put behind the pseudo-header of the addresses,
+// the length and the next header that its checksum covers, if the checksum holds. A raw socket sees
+// the packet before lwIP has checked it.
+bool summedIcmp6(pbuf *packet, ip6_hdr &header, std::vector<uint8_t> &summed) {
+  if (pbuf_copy_partial(packet, &header, IP6_HLEN, 0) != IP6_HLEN) {
+    return false;
+  }
+  size_t length = IP6H_PLEN(&header);
+  if ((IP6_HLEN + length > packet->tot_len) || (40 + length > 0xffff)) {
+    return false;
+  }
+  summed.assign(40 + length, 0);
+  memcpy(&summed[0], &header.src, 16);
+  memcpy(&summed[16], &header.dest, 16);
+  summed[34] = static_cast<uint8_t>(length >> 8);
+  summed[35] = static_cast<uint8_t>(length);
+  summed[39] = IP6_NEXTH_ICMP6;
+  pbuf_copy_partial(packet, &summed[40], static_cast<u16_t>(length), IP6_HLEN);
+  return !inet_chksum(summed.data(), static_cast<u16_t>(summed.size()));
+}
+
+// receivedUnreachable's counterpart for an ICMPv6 Destination Unreachable.
+void receivedUnreachable6(pbuf *packet) {
+  ip6_hdr header;
+  std::vector<uint8_t> summed;
+  constexpr size_t kHeader = 8;
+  if (!summedIcmp6(packet, header, summed) || summed.size() < 40 + kHeader + IP6_HLEN + 8) {
+    return;
+  }
+
+  const auto *message = &summed[40];
+  if (message[0] != ICMP6_TYPE_DUR || message[1] >= std::size(kUnreachable6)) {
+    return;
+  }
+
+  // What this machine sends a SYN in carries no extension headers.
+  const auto *inner = &message[kHeader];
+  if ((inner[0] >> 4) != 6 || inner[6] != IP6_NEXTH_TCP) {
+    return;
+  }
+
+  ip_addr_t local{};
+  ip_addr_t remote{};
+  IP_SET_TYPE_VAL(local, IPADDR_TYPE_V6);
+  IP_SET_TYPE_VAL(remote, IPADDR_TYPE_V6);
+  memcpy(ip_2_ip6(&local)->addr, inner + 8, 16);
+  memcpy(ip_2_ip6(&remote)->addr, inner + 24, 16);
+  ip6_addr_clear_zone(ip_2_ip6(&local));
+  ip6_addr_clear_zone(ip_2_ip6(&remote));
+  quotedSyn(local, remote, inner + IP6_HLEN, kUnreachable6[message[1]]);
 }
 
 // Reads the DNS servers a router advertisement's RDNSS options name (RFC 8106) and gives them to
@@ -123,29 +239,15 @@ void receivedAdvertisement(pbuf *packet) {
   }
 
   ip6_hdr header;
-  if (pbuf_copy_partial(packet, &header, IP6_HLEN, 0) != IP6_HLEN || IP6H_HOPLIM(&header) != 255 ||
+  std::vector<uint8_t> summed;
+  if (!summedIcmp6(packet, header, summed) || IP6H_HOPLIM(&header) != 255 ||
       !ip6_addr_islinklocal(ip6_current_src_addr())) {
     return;
   }
 
-  // The ICMPv6 checksum covers a pseudo-header of the addresses, the length and the next header.
-  auto length = IP6H_PLEN(&header);
-  if (length < sizeof(ra_header) || IP6_HLEN + length > packet->tot_len) {
-    return;
-  }
-  std::vector<uint8_t> summed(40 + length);
-  memcpy(&summed[0], &header.src, 16);
-  memcpy(&summed[16], &header.dest, 16);
-  summed[34] = static_cast<uint8_t>(length >> 8);
-  summed[35] = static_cast<uint8_t>(length);
-  summed[39] = IP6_NEXTH_ICMP6;
-  pbuf_copy_partial(packet, &summed[40], length, IP6_HLEN);
-  if (inet_chksum(summed.data(), static_cast<u16_t>(summed.size()))) {
-    return;
-  }
-
+  auto length = summed.size() - 40;
   const auto *message = &summed[40];
-  if (message[1]) {
+  if (length < sizeof(ra_header) || message[1]) {
     return;
   }
 
@@ -173,16 +275,21 @@ void receivedAdvertisement(pbuf *packet) {
   }
 }
 
-// IPv6 packets reach a raw socket with their fixed header. An echo reply or a router
-// advertisement carries no extension headers, so anything else is neither.
+// IPv6 packets reach a raw socket with their fixed header. An echo reply, a router advertisement
+// or a Destination Unreachable carries no extension headers, so anything else is none of them.
 u8_t receivedIcmp6(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
   if (packet->len < IP6_HLEN + 1 ||
       IP6H_NEXTH(static_cast<const ip6_hdr *>(packet->payload)) != IP6_NEXTH_ICMP6) {
     return 0;
   }
 
-  if (static_cast<const uint8_t *>(packet->payload)[IP6_HLEN] == ICMP6_TYPE_RA) {
+  auto type = static_cast<const uint8_t *>(packet->payload)[IP6_HLEN];
+  if (type == ICMP6_TYPE_RA) {
     receivedAdvertisement(packet);
+    return 0;
+  }
+  if (type == ICMP6_TYPE_DUR) {
+    receivedUnreachable6(packet);
     return 0;
   }
 

@@ -161,6 +161,21 @@ or one arriving to accept, is reported in the shared pages and on the event, and
 C library waits for it. Failures are errno values. Addresses are always the
 `Network.Address` union.
 
+**Reaching the peer.** `connect` fails with `ENETUNREACH` when no route reaches the
+destination, as `route` in [interface.h](network/interface.h) decides: no interface is
+up with an address of the family, or the destination is off the link and the interface
+has no gateway, for IPv4, or no advertised router and no address beyond link-local to
+send from, for IPv6. lwIP alone would send such traffic through the default interface,
+where it is dropped. `getsockname` on a connected datagram socket that was never bound
+gives the address its route sends from, which is how Chromium tells whether IPv6
+reaches beyond the link. An ICMP or ICMPv6 Destination Unreachable that quotes a SYN
+not yet answered ends that connection at once: [stack.cpp](network/stack.cpp) reads
+them from its raw ICMP sockets, and `connect` fails with the errno Linux gives for the
+code, such as `ENETUNREACH` for no route, `EHOSTUNREACH` for an unreachable address and
+`ECONNREFUSED` for an unreachable port. Like Linux, the service checks that the quoted
+sequence number is one the connection sent, and leaves established connections to
+their own timeouts.
+
 **The pages.** [user-include/network/socket.h](../user-include/network/socket.h) is the
 layout both sides use: a header with the ring indices, the state flags and a recorded
 error, then a receive ring the service fills and a transmit ring the client fills, each
@@ -228,6 +243,8 @@ restores connections.
   interface for it.
 - A UDP send that lwIP refuses, for want of a route or memory, fails after `sendto`
   has returned; the error is recorded for `SO_ERROR` only.
+- ICMP errors reach only a TCP connection still being made. A datagram socket is not
+  told of them, connected or not; Linux tells a connected one.
 - No `SIGPIPE`: a send on a closed stream fails with `EPIPE`, as with `MSG_NOSIGNAL`.
 - No raw sockets, ICMP sockets, multicast options or ancillary data. `AF_UNIX` sockets
   and `socketpair` are not the network service's; see [local sockets](local-sockets.md).
@@ -241,7 +258,12 @@ edge-triggered epoll set, `FIONREAD`, `MSG_PEEK`, receive timeouts and the end o
 stream, UDP with and without `connect` including a truncated
 60000-byte datagram, and an exchange over `::1`. With a network attached,
 `tools/run.py` starts a TCP echo server on the host's loopback and passes its port as
-`netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back.
+`netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back,
+and checks that connected datagram sockets are named by the lease and, beyond the link,
+by the address autoconfigured in QEMU's IPv6 prefix. Ending a connection on an ICMP
+error is checked by hand: QEMU's network answers a connection its host cannot make
+with one, so on a Mac with no IPv6 route `net connect 2001:db8::1 80` fails at once
+with `EHOSTUNREACH`.
 
 ## Name resolution
 

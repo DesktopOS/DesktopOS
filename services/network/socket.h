@@ -76,6 +76,14 @@ public:
   base::rpc::Handled setOption(SetOptionContext context) override;
   base::rpc::Handled getOption(GetOptionContext context) override;
 
+  // Ends the connection being made from `local` and `localPort` to `remote` and `remotePort` whose
+  // SYN carried `sequence`, failing its connect with `error`, when an ICMP or ICMPv6 Destination
+  // Unreachable quotes that SYN. Established connections are left to time out: the error may pass,
+  // and Linux too ends a connection on one only during its handshake. The stack's raw ICMP sockets
+  // call this.
+  static void unreachable(const ip_addr_t &local, uint16_t localPort, const ip_addr_t &remote,
+                          uint16_t remotePort, uint32_t sequence, int error);
+
 private:
   static void ended(void *state);
   static err_t received(void *state, tcp_pcb *pcb, pbuf *packet, err_t error);
@@ -103,6 +111,8 @@ private:
 
   // Records a failure the client will see, as an errno.
   void fail(int error);
+  // The stream's pcb is gone: fails with `error`, and finishes if the client has gone too.
+  void lost(int error);
 
   // Sets the client's bits: `extra`, and the readiness the state implies.
   void notify(uint32_t extra);

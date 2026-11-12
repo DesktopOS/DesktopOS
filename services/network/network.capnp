@@ -201,7 +201,8 @@ interface Socket {
   bind @0 (local :Endpoint) -> ();
 
   # A stream socket starts connecting and answers; the state's connected or failed flag says how it
-  # ended. A datagram socket records the peer it sends to and accepts from, and is done.
+  # ended. A datagram socket records the peer it sends to and accepts from, and is done. Either fails
+  # with ENETUNREACH when no route reaches the peer.
   connect @1 (remote :Endpoint) -> ();
 
   # Stream sockets only. An unbound socket is bound to an unused port first.
@@ -217,7 +218,8 @@ interface Socket {
   # the stream.
   shutdown @4 (receive :Bool, send :Bool) -> ();
 
-  # The local endpoint, and the remote one when `connected`.
+  # The local endpoint, and the remote one when `connected`. A connected datagram socket that was
+  # never bound gives the address its route sends from.
   names @5 () -> (local :Endpoint, remote :Endpoint, connected :Bool);
 
   # Every option but trafficClass is a flag, set by any nonzero value and reported as 0 or 1.

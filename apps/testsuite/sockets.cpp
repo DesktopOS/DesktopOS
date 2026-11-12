@@ -25,8 +25,9 @@
 #include <vector>
 
 // BSD sockets through the C library and the network service: TCP and UDP over loopback, which need
-// nothing outside the guest, and a TCP exchange with the echo server tools/run.py starts on the
-// host when the run has a network. See services/network.md#sockets.
+// nothing outside the guest, and, when the run has a network, a TCP exchange with the echo server
+// tools/run.py starts on the host and the addresses connected datagram sockets send from. See
+// services/network.md#sockets.
 namespace desktop::sockets_test {
 namespace {
 // Every blocking call in these checks gives up after this long, so a lost wakeup fails a check
@@ -587,6 +588,48 @@ void hostEcho(Checks &checks, uint16_t port) {
                "the host echoed everything intact");
   ::close(client);
 }
+
+// A connected datagram socket that was never bound is named by the address its route sends from:
+// QEMU's lease over IPv4, and over IPv6 one in the prefix QEMU's router advertises. Until
+// autoconfiguration has that address there is no route beyond the link, and connecting fails.
+void routedSources(Checks &checks) {
+  auto v4 = open(AF_INET, SOCK_DGRAM);
+  sockaddr_in host{};
+  host.sin_family = AF_INET;
+  host.sin_port = htons(53);
+  inet_pton(AF_INET, kHost, &host.sin_addr);
+  in_addr lease{};
+  inet_pton(AF_INET, "10.0.2.15", &lease);
+  sockaddr_in named{};
+  socklen_t length = sizeof(named);
+  checks.check(!connect(v4, reinterpret_cast<sockaddr *>(&host), sizeof(host)) &&
+                   !getsockname(v4, reinterpret_cast<sockaddr *>(&named), &length) &&
+                   named.sin_addr.s_addr == lease.s_addr && named.sin_port,
+               "a connected IPv4 datagram socket is named by the lease");
+  ::close(v4);
+
+  // A documentation address, which nothing is sent to.
+  auto v6 = open(AF_INET6, SOCK_DGRAM);
+  sockaddr_in6 beyond{};
+  beyond.sin6_family = AF_INET6;
+  beyond.sin6_port = htons(53);
+  inet_pton(AF_INET6, "2001:db8::1", &beyond.sin6_addr);
+  auto connected = false;
+  for (int tries = 0; tries < kTimeoutSeconds * 10; ++tries) {
+    connected = !connect(v6, reinterpret_cast<sockaddr *>(&beyond), sizeof(beyond));
+    if (connected || errno != ENETUNREACH) {
+      break;
+    }
+    usleep(100'000);
+  }
+  constexpr uint8_t kSitePrefix[8] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0};
+  sockaddr_in6 source{};
+  length = sizeof(source);
+  checks.check(connected && !getsockname(v6, reinterpret_cast<sockaddr *>(&source), &length) &&
+                   !memcmp(source.sin6_addr.s6_addr, kSitePrefix, 8) && source.sin6_port,
+               "a connected IPv6 datagram socket is named by its autoconfigured address");
+  ::close(v6);
+}
 } // namespace
 } // namespace desktop::sockets_test
 
@@ -607,6 +650,7 @@ int useSockets() {
   auto echo = desktop::base::commandLineOption("netecho");
   if (echo && !echo->empty()) {
     hostEcho(checks, static_cast<uint16_t>(strtoul(echo->c_str(), nullptr, 10)));
+    routedSources(checks);
   } else if (desktop::base::commandLineOption("nettest") == "required") {
     checks.check(false, "the run attached a network but named no echo server");
   }

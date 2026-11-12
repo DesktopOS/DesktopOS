@@ -8,6 +8,8 @@
  **********************************************************/
 #include "socket.h"
 
+#include "interface.h"
+
 #include <algorithm>
 #include <base/error.h>
 #include <base/log.h>
@@ -561,7 +563,6 @@ void Socket::failed(void *state, err_t error) {
     return;
   }
 
-  socket->tcp_ = nullptr;
   auto connecting = socket->header_->state.load(std::memory_order_relaxed) & kSocketConnecting;
 
   // A reset answering the handshake is a refusal; giving up on the handshake is a timeout.
@@ -571,10 +572,46 @@ void Socket::failed(void *state, err_t error) {
   } else if (connecting && error == ERR_ABRT) {
     code = ETIMEDOUT;
   }
-  socket->fail(code);
+  socket->lost(code);
+}
 
-  if (socket->clientGone_) {
-    socket->finish();
+void Socket::lost(int error) {
+  tcp_ = nullptr;
+  fail(error);
+  if (clientGone_) {
+    finish();
+  }
+}
+
+void Socket::unreachable(const ip_addr_t &local, uint16_t localPort, const ip_addr_t &remote,
+                         uint16_t remotePort, uint32_t sequence, int error) {
+  auto same = [](const ip_addr_t &pcb, const ip_addr_t &quoted) {
+    if (IP_IS_V6_VAL(pcb) != IP_IS_V6_VAL(quoted)) {
+      return false;
+    }
+    return IP_IS_V6_VAL(pcb) ? ip6_addr_zoneless_eq(ip_2_ip6(&pcb), ip_2_ip6(&quoted))
+                             : ip4_addr_eq(ip_2_ip4(&pcb), ip_2_ip4(&quoted));
+  };
+
+  for (auto *pcb = tcp_active_pcbs; pcb; pcb = pcb->next) {
+    if ((pcb->local_port != localPort) || (pcb->remote_port != remotePort) ||
+        !same(pcb->local_ip, local) || !same(pcb->remote_ip, remote)) {
+      continue;
+    }
+
+    // Only a sequence number this pcb has sent and not had acknowledged, as Linux checks, which an
+    // error forged off the path would have to guess. lwIP sends a SYN numbered `lastack`.
+    if ((pcb->state != SYN_SENT) || (pcb->errf != failed) || !pcb->callback_arg ||
+        !TCP_SEQ_GEQ(sequence, pcb->lastack) || !TCP_SEQ_LT(sequence, pcb->snd_nxt)) {
+      return;
+    }
+
+    // Without a reset: the error says nothing would reach the peer.
+    auto *socket = static_cast<Socket *>(pcb->callback_arg);
+    detach(pcb);
+    tcp_abandon(pcb, 0);
+    socket->lost(error);
+    return;
   }
 }
 
@@ -810,8 +847,19 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
     co_return;
   }
 
+  // A destination no route reaches fails now, as on other systems, rather than at the first send
+  // or after a handshake that never leaves.
+  auto routed = [&](const ip_addr_t &local) {
+    ip_addr_t source;
+    return (destination == Destination::kHost) || route(local, address, source);
+  };
+
   auto state = header_->state.load(std::memory_order_relaxed);
   if (udp_) {
+    if (!routed(udp_->local_ip)) {
+      context.fail(errorOf(ENETUNREACH));
+      co_return;
+    }
     auto connected = udp_connect(udp_, &address, port);
     if (connected != ERR_OK) {
       context.fail(errorOf(errnoOf(connected)));
@@ -852,6 +900,10 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
     }
   }
 
+  if (!routed(tcp_->local_ip)) {
+    context.fail(errorOf(ENETUNREACH));
+    co_return;
+  }
   auto started = tcp_connect(tcp_, &address, port, connected);
   if (started != ERR_OK) {
     context.fail(errorOf(errnoOf(started)));
@@ -974,6 +1026,13 @@ base::rpc::Handled Socket::names(NamesContext context) {
       ip_addr_copy(remoteAddress_, udp_->remote_ip);
       remotePort_ = udp_->remote_port;
       connected = true;
+
+      // An unbound socket sends from the address its route gives, which is what it is named by,
+      // as on other systems. lwIP chooses it for each datagram, so it follows address changes.
+      ip_addr_t source;
+      if (ip_addr_isany_val(local) && route(local, remoteAddress_, source)) {
+        ip_addr_copy(local, source);
+      }
     }
   } else if (tcp_) {
     ip_addr_copy(local, tcp_->local_ip);
