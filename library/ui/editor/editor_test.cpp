@@ -344,6 +344,16 @@ void clipboard() {
   f.tree.selectAll();
   target = f.tree.textTarget();
   check(f.tree.edit(*target, Tree::Edit::Cut) && f.text().empty(), "a cut deletes the selection");
+
+  for (auto keys : {Keys::Standard, Keys::Vi, Keys::Emacs}) {
+    Options options;
+    options.keys = keys;
+    Fixture all("one\ntwo\n", options);
+    all.tree.selectAll();
+    target = all.tree.textTarget();
+    check(target && all.tree.edit(*target, Tree::Edit::Paste, "three") && all.text() == "three",
+          "whichever the keys, a paste after Super+A replaces everything");
+  }
 }
 
 void pointer() {

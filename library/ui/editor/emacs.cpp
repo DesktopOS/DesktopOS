@@ -177,7 +177,8 @@ public:
     return shown;
   }
 
-  // C-y's text, or Super+V's: what another program copied joins the kill ring first.
+  // C-y's text, or Super+V's: what another program copied joins the kill ring first. Super+V
+  // replaces an active region, as typing does; C-y yanks at point.
   bool pasted(Session &s, std::optional<std::string> text) override {
     if (text && *text != copied_ && !ahead_) {
       push(*text);
@@ -187,9 +188,12 @@ public:
       if (!text) {
         return false;
       }
-      deactivate(s);
+      if (!active_) {
+        s.selection.anchor = s.selection.caret;
+      }
       s.close();
       s.insert(*text);
+      deactivate(s);
       s.close();
       return true;
     }

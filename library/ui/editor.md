@@ -104,9 +104,9 @@ does nothing while the status line's prompt is open.
 ## The clipboard
 
 The editor gives the window's clipboard its selection as its [text target](README.md#text-editing):
-Super+C copies it and Super+X cuts it, and Super+V pastes, with line endings made newlines. Super+O
-[plumbs](../../services/open.md#plumbing) the selection, or with none the run of characters around
-the caret that are not white space, as a path and a line a compiler printed are.
+Super+C copies it, Super+X cuts it, and Super+V pastes over it, with line endings made newlines.
+Super+O [plumbs](../../services/open.md#plumbing) the selection, or with none the run of characters
+around the caret that are not white space, as a path and a line a compiler printed are.
 
 vi's unnamed register and Emacs's kill ring follow the clipboard: what they take is copied to it
 (`Tree::requestCopy`), and vi's `p` and Emacs's `C-y` read it first (`Tree::requestEdit`), so text
@@ -230,8 +230,8 @@ Emacs's keys, with Alt as Meta. The status line shows a prefix or argument still
 | `C-x C-q`, `<insert>` | Read-only mode; overwrite mode |
 | `M-x` | A command by name, with `TAB` completing: `goto-line`, `replace-string`, `replace-regexp`, `query-replace`, `query-replace-regexp`, `toggle-truncate-lines`, `display-line-numbers-mode`, `whitespace-mode`, `indent-tabs-mode`, `read-only-mode`, `sort-lines`, `delete-trailing-whitespace`, `upcase-region`, `downcase-region`, `undo`, `undo-redo`, `save-buffer`, `write-file`, `find-file`, `revert-buffer`, `kill-emacs` |
 
-A region is active while it is being made, as in `transient-mark-mode`: typing replaces it, and a
-change or `C-g` ends it. The kill ring holds 60 kills. Not implemented: rectangles, registers,
+A region is active while it is being made, as in `transient-mark-mode`: typing and Super+V replace
+it, `C-y` yanks at point, and a change or `C-g` ends it. The kill ring holds 60 kills. Not implemented: rectangles, registers,
 keyboard macros, sentences, s-expressions, and any mode's own keys.
 
 ## Accessibility
