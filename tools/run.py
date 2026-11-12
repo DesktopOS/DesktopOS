@@ -406,6 +406,24 @@ def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool
     return output
 
 
+# The most of a command line a machine keeps, in bytes: the kernel's buffer (kernel/kernel/commandline.cpp) and the PC
+# loader's (kBootInfoCommandLine, kernel/machine/pc/include/machine/boot_info.h) hold 512 with the terminator, and both
+# drop the rest without saying so.
+COMMAND_LINE_CAPACITY = 511
+
+
+def check_command_line(line: str) -> None:
+    """Refuses a command line the machine would cut short. The options a run adds come after --tests, so a long list of
+    tests would otherwise boot without the suite's network servers and fail in ways that point elsewhere."""
+    encoded = line.encode("utf-8")
+    if len(encoded) > COMMAND_LINE_CAPACITY:
+        lost = encoded[COMMAND_LINE_CAPACITY:].decode("utf-8", errors="replace")
+        raise SystemExit(
+            f"The boot command line is {len(encoded)} bytes, and the machine keeps the first {COMMAND_LINE_CAPACITY}, "
+            f"losing: {lost}\nName fewer tests, or a shorter --command-line, and run the rest separately."
+        )
+
+
 def set_command_line(
     directory: str, architecture: str, command: list[str], line: str, medium: str = "Boot.disk"
 ) -> None:
@@ -417,7 +435,10 @@ def set_command_line(
 
     Written on every run, even when empty. The build does not know the image was modified, so a line left by an earlier
     run would silently apply again, and the first symptom of a run still tracing unintentionally is a test timeout.
+
+    A line longer than the machine keeps is refused (check_command_line).
     """
+    check_command_line(line)
     if architecture != "x86_64":
         command += ["-append", line]
         return
@@ -894,6 +915,7 @@ def make_install_disk(directory: str) -> str:
 def spend_boot_count(disk: str, line: str) -> None:
     """Spends the boot count of the build in Install.disk's \\EFI\\BOOT\\, so its loader starts the build kept in
     \\EFI\\BOOT.previous\\ instead, and gives that build `line` as its command line. See kernel/boot.md#falling-back."""
+    check_command_line(line)
     with open(disk + ".map.json", encoding="utf-8") as source:
         esp = next(partition for partition in json.load(source)["partitions"] if partition["kind"] == "esp")
     environment = dict(os.environ, MTOOLS_SKIP_CHECK="1")

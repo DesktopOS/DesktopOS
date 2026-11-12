@@ -89,7 +89,10 @@ uses the image's arguments, `update --image` copies the image's arguments, and
 
 [commandline.cpp](../kernel/kernel/commandline.cpp) copies the firmware string into
 a fixed 512-byte buffer before its source memory becomes unavailable. Longer
-strings are truncated. The kernel stores the text without parsing the options.
+strings are truncated, as they are by the PC's EFI loader, which reads the file into a
+buffer of the same size. `tools/run.py` and `tools/drive.py` refuse a line longer than
+511 bytes rather than boot with its last options lost. The kernel stores the text
+without parsing the options.
 
 `systemCommandLine(buffer, length)` is unprivileged. `length` is the buffer's
 capacity on entry; the whole NUL-terminated line is copied when it fits, and

@@ -24,7 +24,11 @@ python3 tools/run.py test aarch64 --headless --tests "useExecutorQueue,channel c
 ```
 
 It becomes the boot option `tests=`, which the suite reads (see
-[commandline.md](../../library/commandline.md)). Names are compared with case ignored and
+[commandline.md](../../library/commandline.md)). The options `run.py` adds for the
+network, the simulated radio and how the run ends follow it, and the whole line must fit
+in the 511 bytes the machine keeps. Those options take about 300 bytes, depending on
+this machine's paths, so a list much over 200 characters is refused; run a long
+selection in parts. Names are compared with case ignored and
 everything but letters and digits dropped, since the boot command line ends a word at a
 space; `run.py` turns spaces into hyphens. A pass ends with `All selected system tests
 passed.`, and a name that matched no test that ran fails the run, so a misspelling or a
