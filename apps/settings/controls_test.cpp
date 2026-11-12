@@ -123,6 +123,10 @@ void editing() {
   tree.key(ui::Key::Enter);
   check(tree.takeEdit() == ui::Tree::Edit::Paste,
         "without a selection, Cut and Copy are disabled and Down reaches Paste");
+  tree.selectAll();
+  check(tree.context(x(22), 12) && tree.textTarget()->selected == value.get(),
+        "context click past the text keeps a selection that reaches its end");
+  tree.key(ui::Key::Escape);
   tree.key(ui::Key::Home);
   tree.key(ui::Key::Right, true);
   tree.key(ui::Key::Right, true);

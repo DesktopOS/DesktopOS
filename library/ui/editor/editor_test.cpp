@@ -387,6 +387,16 @@ void menu() {
   f.tree.key(Key::Enter);
   check(f.tree.overlay().empty() && shown->text() == "two" && f.text() == "onex",
         "Undo undoes the document the editor shows when it is chosen");
+
+  // Below the text of a file that ends in a newline is the end of the document, where Select All's
+  // selection ends.
+  Fixture all("one\ntwo\n");
+  all.clipboard = "three";
+  all.tree.selectAll();
+  check(all.tree.context(all.x(1), all.y(4)) && all.selected() == "one\ntwo\n",
+        "a secondary press at the end of a selection keeps it");
+  all.keys("<Down><Down><Down><CR>");
+  check(all.text() == "three", "so the menu's Paste replaces everything selected");
 }
 
 void wrapping() {

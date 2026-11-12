@@ -95,7 +95,9 @@ vi keeps its cursor on a row shown. The scroll bar works as a scroll region's do
 I-beam over the text.
 
 A secondary press keeps a selection it lands in, or places the caret, and opens Undo, Redo, Cut,
-Copy, Paste, Delete and Select All, a [context menu](README.md#context-menus). Super+A selects
+Copy, Paste, Delete and Select All, a [context menu](README.md#context-menus). A press at either
+end of the selection is in it, so one below the text keeps a selection that runs to the end of the
+document, as Select All's does, and the menu's Paste replaces it. Super+A selects
 everything whichever keys the editor uses, leaving vi in visual mode and Emacs's mark active, and
 does nothing while the status line's prompt is open.
 

@@ -308,6 +308,7 @@ public:
 
   // A secondary press places the caret as a click does, keeping a selection it lands in, without
   // starting a drag, and opens Cut, Copy and Paste at the pointer. Cut and Copy need a selection.
+  // Past the text is its end, so a selection that reaches the end, as Select All's does, is kept.
   bool context(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TextState>(node);
     sync(state);
@@ -319,7 +320,8 @@ public:
       return tree.measureText(std::string_view(state.editing.value).substr(0, count));
     };
     float along = x - box(node).x - 4 + state.offset;
-    if (first == last || along < width(first) || along >= width(last)) {
+    bool beyond = along >= width(last) && last < state.editing.value.size();
+    if (first == last || along < width(first) || beyond) {
       state.caret = state.anchor = at;
     }
     tree.hoverOn(node.id);

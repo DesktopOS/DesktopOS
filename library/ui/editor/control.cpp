@@ -343,7 +343,8 @@ public:
   }
 
   // A secondary press keeps a selection it lands in, or places the caret, and opens Undo, Redo,
-  // Cut, Copy, Paste, Delete and Select All.
+  // Cut, Copy, Paste, Delete and Select All. Both ends of the selection are in it, so a press below
+  // the text keeps a selection that runs to the end of the document, as Select All's does.
   bool context(Tree &tree, Node &node, float x, float y) const override {
     auto document = document_.lock();
     if (!document) {
@@ -357,7 +358,7 @@ public:
     }
     auto at = hit(session, x, y);
     auto range = session.selectedRange();
-    if (session.selection.empty() || at < range.first || at >= range.last) {
+    if (session.selection.empty() || at < range.first || at > range.last) {
       session.moveTo(at);
       session.span = Span::Characters;
       session.keymap->pointed(session, false);
