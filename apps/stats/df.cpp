@@ -26,10 +26,12 @@
 // accurately. -v prints a note about it, and services/storage.md explains in detail.
 namespace {
 
-void usage() {
-  printf("usage: df [-v] [target]\n");
-  printf("  -v  also explain what the free figure means\n");
-  printf("With a target, reports only the volume mounted there.\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: df [-v] [target]\n");
+  fprintf(out, "  -v  also explain what the free figure means\n");
+  fprintf(out, "With a target, reports only the volume mounted there.\n");
+  return status;
 }
 } // namespace
 
@@ -41,12 +43,10 @@ int main(int argc, char *argv[], char *[]) {
     if (!strcmp(argv[argument], "-v")) {
       verbose = true;
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else if (argv[argument][0] == '-') {
       fprintf(stderr, "df: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     } else {
       only = argv[argument];
     }

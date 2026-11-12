@@ -2,7 +2,9 @@
 
 Services and drivers use `logInfo`, `logError` and the other logging functions.
 Applications use standard output and standard error for results intended for their
-caller.
+caller. A command-line program writes its usage to standard output when asked for it,
+as with `--help`, and to standard error when reminding the caller after a mistake, so a
+script reading a mistyped command's output does not take the usage for the result.
 
 ```text
 kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=<path>)

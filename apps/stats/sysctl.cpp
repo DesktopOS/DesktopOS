@@ -24,10 +24,12 @@
 // would make it the real interface. Here it is one program's index into typed data.
 namespace {
 
-void usage() {
-  printf("usage: sysctl [-n] [name]\n");
-  printf("  -n  print values without their names\n");
-  printf("With no name, prints everything. A name that is a prefix prints its subtree.\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: sysctl [-n] [name]\n");
+  fprintf(out, "  -n  print values without their names\n");
+  fprintf(out, "With no name, prints everything. A name that is a prefix prints its subtree.\n");
+  return status;
 }
 } // namespace
 
@@ -39,12 +41,10 @@ int main(int argc, char *argv[], char *[]) {
     if (!strcmp(argv[argument], "-n")) {
       bare = true;
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else if (argv[argument][0] == '-') {
       fprintf(stderr, "sysctl: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     } else if (name) {
       fprintf(stderr, "sysctl: one name at a time.\n");
       return 1;

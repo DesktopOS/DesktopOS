@@ -21,10 +21,12 @@
 // can report but not act. Ending a process is up to whatever holds a handle to it.
 namespace {
 
-void usage() {
-  printf("usage: ps [-a] [-t pid]\n");
-  printf("  -a      include the kernel and exiting processes\n");
-  printf("  -t pid  list that process's threads instead\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: ps [-a] [-t pid]\n");
+  fprintf(out, "  -a      include the kernel and exiting processes\n");
+  fprintf(out, "  -t pid  list that process's threads instead\n");
+  return status;
 }
 
 const char *threadStateName(desktop::stats::ThreadState state) {
@@ -85,12 +87,10 @@ int main(int argc, char *argv[], char *[]) {
 
       return listThreads(argv[argument]);
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else {
       fprintf(stderr, "ps: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     }
   }
 

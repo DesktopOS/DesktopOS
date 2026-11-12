@@ -37,14 +37,16 @@ namespace {
 constexpr unsigned kDefaultDelayMilliseconds = 1500;
 constexpr int kHeaderLines = 7;
 
-void usage() {
-  printf("usage: top [-n count] [-d seconds] [-b]\n");
-  printf("  -n count    redraw this many times and stop\n");
-  printf("  -d seconds  wait this long between redraws, default 1.5\n");
-  printf("  -b          print one plain screen and stop (the default when output is not a "
-         "terminal)\n");
-  printf("Press q to quit.\n");
-  printf("CPU usage: 100%% is one processor; processes can exceed 100%%.\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: top [-n count] [-d seconds] [-b]\n");
+  fprintf(out, "  -n count    redraw this many times and stop\n");
+  fprintf(out, "  -d seconds  wait this long between redraws, default 1.5\n");
+  fprintf(out, "  -b          print one plain screen and stop (the default when output is not a "
+               "terminal)\n");
+  fprintf(out, "Press q to quit.\n");
+  fprintf(out, "CPU usage: 100%% is one processor; processes can exceed 100%%.\n");
+  return status;
 }
 
 // Restores the terminal's original mode.
@@ -245,12 +247,10 @@ int main(int argc, char *argv[], char *[]) {
     } else if (!strcmp(argv[argument], "-d") && ((argument + 1) < argc)) {
       delay = static_cast<unsigned>(strtod(argv[++argument], nullptr) * 1000);
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else {
       fprintf(stderr, "top: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     }
   }
 

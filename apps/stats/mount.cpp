@@ -21,11 +21,14 @@
 // automatically. There is nothing for a caller to request, so this takes no source or target.
 namespace {
 
-void usage() {
-  printf("usage: mount [-v]\n");
-  printf("  -v  also show each volume's label and stable identity\n");
-  printf("Reports what the namespace assembled. Volumes are probed and mounted automatically\n");
-  printf("as they appear; this command does not mount anything.\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: mount [-v]\n");
+  fprintf(out, "  -v  also show each volume's label and stable identity\n");
+  fprintf(out,
+          "Reports what the namespace assembled. Volumes are probed and mounted automatically\n");
+  fprintf(out, "as they appear; this command does not mount anything.\n");
+  return status;
 }
 } // namespace
 
@@ -36,12 +39,10 @@ int main(int argc, char *argv[], char *[]) {
     if (!strcmp(argv[argument], "-v")) {
       verbose = true;
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else {
       fprintf(stderr, "mount: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     }
   }
 

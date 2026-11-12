@@ -21,10 +21,13 @@
 // claims have no name to list under; that gap is outside this program's scope.
 namespace {
 
-void usage() {
-  printf("usage: lsdev [-v] [class]\n");
-  printf("  -v  also show each device's identifiers\n");
-  printf("With a class, shows only devices of it: block, display, keyboard, pointer, entropy.\n");
+int usage(int status) {
+  auto *out = status ? stderr : stdout;
+  fprintf(out, "usage: lsdev [-v] [class]\n");
+  fprintf(out, "  -v  also show each device's identifiers\n");
+  fprintf(out,
+          "With a class, shows only devices of it: block, display, keyboard, pointer, entropy.\n");
+  return status;
 }
 } // namespace
 
@@ -36,12 +39,10 @@ int main(int argc, char *argv[], char *[]) {
     if (!strcmp(argv[argument], "-v")) {
       verbose = true;
     } else if (!strcmp(argv[argument], "-h") || !strcmp(argv[argument], "--help")) {
-      usage();
-      return 0;
+      return usage(0);
     } else if (argv[argument][0] == '-') {
       fprintf(stderr, "lsdev: %s is not an option.\n", argv[argument]);
-      usage();
-      return 1;
+      return usage(1);
     } else {
       deviceClass = argv[argument];
     }

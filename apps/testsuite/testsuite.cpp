@@ -8630,7 +8630,11 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
 
 // One command from start to finish. A separate launch per command rather than one shell running
 // several, so this tests toybox and the Loader but not zsh.
-static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures) {
+//
+// Returns both streams together, unless `errors` is given, which then receives standard error and
+// leaves only standard output in the result.
+static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures,
+                             std::string *errors = nullptr) {
   desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
@@ -8643,8 +8647,9 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
     return {};
   }
 
-  // A channel for each stream, with one capture behind both. A failing command explains why on
-  // stderr, and capturing only stdout would show an unexplained failure.
+  // A channel for each stream, with one capture behind both unless the caller wants them apart. A
+  // failing command explains why on stderr, and capturing only stdout would show an unexplained
+  // failure.
   //
   // Two channels, not one duplicated handle: the descriptor table builds a client per standard
   // stream, each with its own transaction numbering, so two on one endpoint would issue colliding
@@ -8654,8 +8659,10 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   auto error = desktop::base::Channel::create();
 
   CapturedStream captured;
+  CapturedStream capturedErrors;
   desktop::rpc::Stream::Server outServer(executor, std::move(out.first), captured);
-  desktop::rpc::Stream::Server errorServer(executor, std::move(error.first), captured);
+  desktop::rpc::Stream::Server errorServer(executor, std::move(error.first),
+                                           errors ? capturedErrors : captured);
   outServer.start();
   errorServer.start();
 
@@ -8668,6 +8675,9 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   executor.run();
   transport.close();
 
+  if (errors) {
+    *errors = capturedErrors.captured();
+  }
   return captured.captured();
 }
 
@@ -10255,6 +10265,25 @@ static int useStatsUtilities() {
   // checked from outside; see services/power.md. This checks that the program is installed, starts
   // and parses its arguments, which the real shutdown cannot report.
   expect({"shutdown", "--help"}, 0, {"usage: shutdown", "--reboot", "--halt"});
+
+  // Usage asked for is the output. After a mistake it goes to standard error with the complaint, so
+  // a script reading a mistyped command's output does not take the usage for it.
+  for (const char *program : {"ps", "top", "sysctl", "mount", "lsdev", "df"}) {
+    std::string errors;
+    auto asked = runToybox({program, "--help"}, code, failures, &errors);
+    if ((code != 0) || !contains(asked, "usage: ") || !errors.empty()) {
+      debugf("  %s --help exited %ld, wrote \"%s\" and \"%s\" to standard error.\n", program, code,
+             asked.c_str(), errors.c_str());
+      ++failures;
+    }
+
+    auto mistaken = runToybox({program, "--nonsense"}, code, failures, &errors);
+    if ((code != 1) || !mistaken.empty() || !contains(errors, "usage: ")) {
+      debugf("  %s --nonsense exited %ld, wrote \"%s\" and \"%s\" to standard error.\n", program,
+             code, mistaken.c_str(), errors.c_str());
+      ++failures;
+    }
+  }
 
   expect(
       {"free"}, 0,
