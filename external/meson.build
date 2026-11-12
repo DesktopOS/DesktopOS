@@ -1324,7 +1324,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # lookup.cpp is replaced by library/base/mlibc/lookup.cpp, which libbase_port builds: host name
     # lookups go to the network service's resolver. Both time.cpp files are replaced by
     # library/base/mlibc/time.cpp, for local time from services/time.md's zones and for writing and
-    # reading times with library/base/mlibc/timeformat.cpp.
+    # reading times with library/base/mlibc/timeformat.cpp. syslog.cpp is replaced by
+    # library/base/mlibc/syslog.cpp, which writes to the Logger rather than a daemon on /dev/log.
     if path == 'options/internal/generic/allocator.cpp'
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
     elif path == 'options/posix/generic/netdb.cpp'
@@ -1379,6 +1380,7 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       'options/posix/generic/lookup.cpp',
       'options/ansi/generic/time.cpp',
       'options/posix/generic/time.cpp',
+      'options/posix/generic/syslog.cpp',
     ]
       sources += files(mlibc / path)
     endif
@@ -1485,14 +1487,9 @@ endif
 # -Wno-unused-template is for ffs_generic in options/posix/generic/strings.cpp, the fallback for
 # targets whose __builtin_ffs calls back into ffs (RISC-V). Neither architecture here is one, so
 # nothing instantiates the template.
-#
-# -Wno-unused-but-set-global is for log_options in syslog.cpp, which openlog() assigns and nothing
-# reads; the variable actually used is log_opt, four lines below. The file says it is largely taken
-# from musl, which has the same pair.
 mlibc_libc_warning_flags = mlibc_common_warning_flags + [
   '-Wno-unknown-pragmas',
   '-Wno-unused-template',
-  '-Wno-unused-but-set-global',
 ]
 
 mlibc_libc_base_flags = mlibc_common_flags + [

@@ -107,6 +107,14 @@ rewritten where this system has no POSIX equivalent underneath
   [thread.cpp](base/mlibc/thread.cpp). At thread exit each key's value is cleared before its
   destructor is called, as POSIX has it, so a value the destructor sets is seen by the keys after
   it and handed to it again on the next pass.
+- **System log.** `syslog` and `vsyslog` write to the Logger, as `logTagged` in
+  [log.h](../user-include/base/log.h) does, rather than to a daemon on `/dev/log`
+  ([syslog.cpp](base/mlibc/syslog.cpp)). `LOG_ERR` and the three above it are written as
+  errors, `LOG_WARNING` as a warning, `LOG_NOTICE` and `LOG_INFO` as information and `LOG_DEBUG`
+  for debugging, so the Logger's level filters them as it does any other line. The identity
+  `openlog` names is the line's tag, and the Logger still records which program wrote it.
+  `setlogmask` drops priorities before that, and `LOG_PERROR` also writes the message to standard
+  error; the facility and the other options change nothing.
 - **Temporary names.** `mkstemp`, `mkostemps`, `tmpfile` and `mkdtemp` replace a template's six
   X's with random letters and digits from `getentropy`, trying up to 100 names before failing with
   `EEXIST` ([temporary.cpp](base/mlibc/temporary.cpp)).

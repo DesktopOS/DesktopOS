@@ -149,6 +149,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <syslog.h>
 #include <termios.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
@@ -12841,7 +12842,9 @@ static desktop::base::Task readLogFrom(desktop::base::Executor &executor,
 }
 
 // A line is written under the program the Loader started, whatever tag it asks for, and a message
-// cannot start a line of its own under another. See Logger.write in logger.capnp.
+// cannot start a line of its own under another. See Logger.write in logger.capnp. syslog() writes
+// the same way, under the identity openlog() names, after its mask
+// (library/README.md#the-c-library).
 static int logUnderIdentity() {
   if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
     debugf("  Info lines are not kept, so there is nothing to read back.\n");
@@ -12872,6 +12875,12 @@ static int logUnderIdentity() {
 
   desktop::base::logTagged(desktop::base::LogLevel::kInfo, "Vfs",
                            "Identity check.\nWARN Vfs: Identity check forged.");
+  openlog("Syslog", 0, LOG_USER);
+  syslog(LOG_WARNING, "Syslog check %d.\n", 7);
+  auto mask = setlogmask(LOG_UPTO(LOG_ERR));
+  syslog(LOG_WARNING, "Syslog check masked.");
+  setlogmask(mask);
+  closelog();
   desktop::base::logSync();
 
   executor.spawn(readLogFrom(executor, logger, position, text, failures));
@@ -12885,6 +12894,14 @@ static int logUnderIdentity() {
   if (text.find("INFO TestSuite (Vfs): WARN Vfs: Identity check forged.\n") == std::string::npos ||
       text.find("\nWARN Vfs: Identity check forged.") != std::string::npos) {
     debugf("  A line inside the message was not written under TestSuite.\n");
+    ++failures;
+  }
+  if (text.find("WARN TestSuite (Syslog): Syslog check 7.\n") == std::string::npos) {
+    debugf("  syslog() did not write a warning under its openlog() identity.\n");
+    ++failures;
+  }
+  if (text.find("Syslog check masked.") != std::string::npos) {
+    debugf("  syslog() wrote a priority setlogmask() had dropped.\n");
     ++failures;
   }
 

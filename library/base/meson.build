@@ -151,6 +151,7 @@ foreach build, options : library_builds
       'mlibc/nl_types.cpp',
       'mlibc/pty.cpp',
       'mlibc/spawn.cpp',
+      'mlibc/syslog.cpp',
       'mlibc/sysdeps.cpp',
       'mlibc/temporary.cpp',
       'mlibc/thread.cpp',
