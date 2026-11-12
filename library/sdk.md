@@ -267,8 +267,7 @@ Third-party software, starting with Doom, is built in a separate repository,
 own build system where it can, carrying changes to upstream as `git format-patch`
 files, and stages bundles into its `out/<arch>`, each with the `Manifest.json` declaring
 what its program uses (see [bundles](loader.md#application-bundles)). Its README
-describes the commands and the recipe interface; each port's README records the OS
-commit it last built and ran against. `ports.py install` replaces a bundle in a data volume of the OS build
+describes the commands and the recipe interface. `ports.py install` replaces a bundle in a data volume of the OS build
 it used, `out/<arch>/production/Data.img` unless told otherwise, through `tools/mkdesktopfs.py --update` (see
 [storage.md](../services/storage.md#adding-files-from-the-host)).
 

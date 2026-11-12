@@ -62,8 +62,8 @@ struct SpawnRestriction {
 // This is the Loader's launch (services/loader/loader.capnp) with one translation for POSIX
 // callers: the Loader gives a child channels and pipe ends, while a caller here has descriptors.
 // Each stream below is either one of this process's descriptors, given to the child as itself if it
-// is a pipe end or a local socket and served to it otherwise, or -1 to pass on this process's own
-// stream.
+// is a pipe or pseudoterminal end or a local socket and served to it otherwise, or -1 to pass on
+// this process's own stream.
 //
 // It is not fork() and cannot become one: the child is never a copy of the caller, so there is no
 // pre-exec hook, no shared memory, and no descriptor beyond these three that the request does not
@@ -122,12 +122,13 @@ struct SpawnRequest {
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a
 // pid.
 //
-// A pipe end or a local socket is the child's to read, write and poll directly, and this process is
-// not involved once the child has it. Each other descriptor, such as a file, is relayed by a thread
-// in this process, one per stream, for as long as the child holds it. One each rather than one
-// shared: if the child's standard input were a stream nobody had written to, a shared thread
-// blocked reading it would leave standard output unserviced, a deadlock. A child polling a relayed
-// stream sees the descriptor's readiness event, or always ready for one with none, such as a file.
+// A pipe or pseudoterminal end or a local socket is the child's to read, write and poll directly,
+// and this process is not involved once the child has it. Each other descriptor, such as a file, is
+// relayed by a thread in this process, one per stream, for as long as the child holds it. One each
+// rather than one shared: if the child's standard input were a stream nobody had written to, a
+// shared thread blocked reading it would leave standard output unserviced, a deadlock. A child
+// polling a relayed stream sees the descriptor's readiness event, or always ready for one with
+// none, such as a file.
 //
 // Returns zero or an errno: ENOENT if the Loader cannot resolve the name or start what it names,
 // EACCES if this process may not start programs or the restriction asks for more than the child may
