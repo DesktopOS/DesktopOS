@@ -349,9 +349,11 @@ at the moment it is asked, for telling what draws power while the processor's co
 graphics engine on or off with GFXOFF's state and holds and the submissions pending, the video
 engine on or off with its watcher, its starts and idle power-downs for clients, the submissions
 pending on its rings and its two power registers, the graphics and fabric clocks the SMU reports,
-the [clock limits](#clock-limits) the driver gave it, how many contexts clients hold, and how many
-hangs the driver has recovered from, by a reset or by killing a context's waves. Reading it wakes
-neither engine.
+with the graphics clock's range in force and how busy the SMU finds the graphics engine where its
+firmware says (`GetGfxBusy`, `0x3d`, which amdgpu asks of Picasso from 4.30.59 and of Raven from
+30.85.0 but never of Raven2), the [clock limits](#clock-limits) the driver gave it, how many
+contexts clients hold, and how many hangs the driver has recovered from, by a reset or by killing
+a context's waves. Reading it wakes neither engine.
 
 On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
 2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in

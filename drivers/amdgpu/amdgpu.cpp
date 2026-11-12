@@ -2544,6 +2544,25 @@ private:
 
   // Gpu.powerReport's text. The power status registers are outside the engines they describe, so
   // reading them wakes neither, and the SMU answers whether they are on or off.
+  // The graphics engine's recent activity in percent, as the SMU reports it, on firmware that
+  // answers.
+  std::optional<uint32_t> graphicsBusy() const {
+    const auto &chip = variant();
+    if (&chip == &kRaven2) {
+      return std::nullopt;
+    }
+    auto minimum =
+        (chip.device == 0x15d8) ? smu10::kGfxBusyVersionPicasso : smu10::kGfxBusyVersionRaven;
+    if (smuVersion_ < minimum) {
+      return std::nullopt;
+    }
+    auto answer = Smu(mmio_).send(smu10::kGetGfxBusy);
+    if (!answer.ok()) {
+      return std::nullopt;
+    }
+    return std::min(answer.value, uint32_t{100});
+  }
+
   std::string powerReport() const {
     std::string report;
     auto status = mmio_.read(kPwrMiscCntlStatus);
@@ -2583,7 +2602,13 @@ private:
     Smu smu(mmio_);
     auto clock = smu.send(smu10::kGetGfxclkFrequency);
     auto fabric = smu.send(smu10::kGetFclkFrequency);
-    appendLine(report, "Clocks: graphics %u MHz, fabric %u MHz", clock.ok() ? clock.value : 0,
+    auto minimum = smu.send(smu10::kGetMinGfxclkFrequency);
+    auto maximum = smu.send(smu10::kGetMaxGfxclkFrequency);
+    auto busy = graphicsBusy();
+    appendLine(report, "Clocks: graphics %u MHz of %u-%u, %s busy; fabric %u MHz",
+               clock.ok() ? clock.value : 0, minimum.ok() ? minimum.value : 0,
+               maximum.ok() ? maximum.value : 0,
+               busy ? (std::to_string(*busy) + "%").c_str() : "unknown",
                fabric.ok() ? fabric.value : 0);
     appendLine(report, "Clock limits: %s",
                clockLimits_ ? clockLimits_->describe().c_str() : "as firmware set them");

@@ -1059,6 +1059,12 @@ inline constexpr uint16_t kSetDriverDramAddrHigh = 0x1a;
 inline constexpr uint16_t kSetDriverDramAddrLow = 0x1b;
 inline constexpr uint16_t kTransferTableSmu2Dram = 0x1c;
 inline constexpr uint32_t kTableDpmClocks = 4;
+// The graphics engine's recent activity, in percent (smu10_read_sensor's
+// AMDGPU_PP_SENSOR_GPU_LOAD), and the oldest firmware that answers it: Picasso's 4.30.59 and
+// Raven's 30.85.0. amdgpu does not ask Raven2.
+inline constexpr uint16_t kGetGfxBusy = 0x3d;
+inline constexpr uint32_t kGfxBusyVersionPicasso = 0x041e3b00;
+inline constexpr uint32_t kGfxBusyVersionRaven = 0x001e5500;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 // smu10_asic_reset's message, and the mode amdgpu_dpm_mode2_reset asks for: the graphics, SDMA and
 // video engines reset, with the memory controller and the carve-out's contents kept.
