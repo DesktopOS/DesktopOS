@@ -88,6 +88,12 @@ its dump in `$HOME/.zcompdump`. A completion function that runs a command for it
 which is how `_pick_variant` tells GNU tools from others and `_arguments` reads a command's
 `--help`.
 
+The rest of upstream's function library is in the same directory, as upstream installs it with the
+modules built: the shell's own functions, such as `add-zsh-hook`, `is-at-least`, `colors`, `zmv`,
+`promptinit` and `vcs_info`, the line editor's widgets, such as `edit-command-line` and
+`bracketed-paste-magic`, and `zsh/datetime`'s calendar. Each is loaded with `autoload`, as upstream.
+No help pages are installed for `run-help` to show.
+
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)
 for mode, escape and resize behavior.

@@ -200,9 +200,10 @@ zsh_generated = custom_target(
   ],
 )
 
-# The completion functions compinit loads, in the directory fpath starts with: upstream's
-# Completion/Base, Zsh and Unix in one directory, as its install does. Staged by tools/zsh-port.py.
-# See ports/zsh/README.md.
+# The functions autoload finds, in the directory fpath starts with: the completion functions
+# compinit loads, upstream's Completion/Base, Zsh and Unix, and the function library upstream
+# installs with the modules built, in one directory, as its install does. Staged by
+# tools/zsh-port.py. See ports/zsh/README.md.
 zsh_functions_directory = meson.current_build_dir() / 'zsh-functions'
 zsh_functions = custom_target(
   'zsh-functions',

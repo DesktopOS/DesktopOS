@@ -1208,10 +1208,27 @@ def builtin_modules(source_root: pathlib.Path) -> str:
 FUNCTION_DIRECTORIES = ["Completion/Base", "Completion/Zsh", "Completion/Unix"]
 FUNCTION_FILES = ["Completion/compinit", "Completion/compaudit", "Completion/compdump", "Completion/compinstall"]
 
+# The rest of the function library, which upstream installs with the modules whose .mdd names it:
+# the shell's own (Src/zsh.mdd), such as add-zsh-hook, is-at-least, colors, zmv, promptinit and
+# vcs_info, the line editor's widgets (Src/Zle/zle.mdd), such as edit-command-line and
+# bracketed-paste-magic, and zsh/datetime's calendar (Src/Modules/datetime.mdd).
+FUNCTION_LIBRARY = [
+    "Functions/Chpwd",
+    "Functions/Exceptions",
+    "Functions/Math",
+    "Functions/Misc",
+    "Functions/MIME",
+    "Functions/Prompts",
+    "Functions/VCS_Info",
+    "Functions/VCS_Info/Backends",
+    "Functions/Zle",
+    "Functions/Calendar",
+]
+
 
 def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: pathlib.Path) -> None:
-    """Copies the completion functions into one directory, as upstream's install.fns does, where
-    the image builder installs them as a tree."""
+    """Copies the functions into one directory, as upstream's install.fns does without
+    --enable-function-subdirs, where the image builder installs them as a tree."""
     if directory.exists():
         for stale in directory.iterdir():
             stale.unlink()
@@ -1220,8 +1237,17 @@ def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: p
     sources = [source_root / name for name in FUNCTION_FILES]
     for group in FUNCTION_DIRECTORIES:
         sources.extend(sorted((source_root / group).glob("*/_*")))
+    for group in FUNCTION_LIBRARY:
+        # As upstream's glob, `Functions/Misc/*`, which leaves out .distfiles.
+        sources.extend(
+            sorted(path for path in (source_root / group).iterdir() if path.is_file() and path.name[0] != ".")
+        )
+    names = [source.name for source in sources]
+    if len(set(names)) != len(names):
+        raise RuntimeError("two zsh functions would be installed under one name")
     for source in sources:
-        (directory / source.name).write_text(source.read_text())
+        # install.fns fills in where run-help's pages are. None are installed, so it finds none.
+        (directory / source.name).write_text(source.read_text().replace("@runhelpdir@", ""))
     stamp.write_text(f"{len(sources)} functions\n")
 
 

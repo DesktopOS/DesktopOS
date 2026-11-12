@@ -2214,8 +2214,8 @@ desktop_inputs += locale_archive
 desktop_command += ['--entry', '/Data/Types.json', types_registry]
 desktop_inputs += types_registry
 
-# zsh's settings, which the seeded .zshrc sources, and its completion functions, the directory its
-# fpath starts with; see ports/zsh/README.md.
+# zsh's settings, which the seeded .zshrc sources, and its function library, completion included,
+# the directory its fpath starts with; see ports/zsh/README.md.
 desktop_command += ['--entry', '/Data/Zsh/zshrc', zsh_system_zshrc]
 desktop_inputs += zsh_system_zshrc
 desktop_command += ['--tree', '/Data/Zsh/Functions', zsh_functions_directory]
