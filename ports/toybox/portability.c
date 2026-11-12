@@ -50,7 +50,8 @@ int spawn_command(pid_t *pid, const posix_spawn_file_actions_t *actions, char *f
 // compressed stream it cannot seek back in, and xvdaemon() use it.
 //
 // A callback runs code in the child before it starts the command, which needs a copy of this
-// process, so it is refused. No built command passes one.
+// process, so it is refused. No built command passes one: timeout's, the only one, is rewritten
+// away (TIMEOUT_CHILD in tools/toybox-port.py).
 pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
   posix_spawn_file_actions_t actions;
   int made[4] = {-1, -1, -1, -1}, error;

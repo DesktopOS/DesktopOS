@@ -58,9 +58,11 @@ ssize_t xattr_fget(int __fd, const char *__name, void *__value, size_t __size);
 ssize_t xattr_flist(int __fd, char *__list, size_t __size);
 ssize_t xattr_fset(int __fd, const char *__name, const void *__value, size_t __size, int __flags);
 
-// mlibc provides memmem, but declares it as a GNU extension, and this port builds against the POSIX
-// surface. Hexedit uses the function without needing the other GNU declarations.
+// mlibc provides memmem and strcasestr, but declares them as GNU extensions, and this port builds
+// against the POSIX surface. hexedit uses the one and wget the other, without needing the other
+// GNU declarations.
 void *memmem(const void *haystack, size_t haystackLength, const void *needle, size_t needleLength);
+char *strcasestr(const char *haystack, const char *needle);
 
 // Give up the controlling terminal. There is no controlling terminal or tty layer, and ioctl()
 // returns ENOTTY for any request it does not know, which this becomes. Defined here rather than in
@@ -69,7 +71,8 @@ void *memmem(const void *haystack, size_t haystackLength, const void *needle, si
 #define TIOCNOTTY 0x5422
 #endif
 
-// Starts a command with posix_spawn, since there is no fork or exec. xpopen_setup() and env use it;
+// Starts a command with posix_spawn, since there is no fork or exec. xpopen_setup() and the
+// commands tools/toybox-port.py rewrites to start their command as a child use it;
 // ports/toybox/portability.c describes how the name is resolved.
 #include <spawn.h>
 int spawn_command(pid_t *__pid, const posix_spawn_file_actions_t *__actions, char *__file,

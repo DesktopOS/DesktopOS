@@ -63,9 +63,15 @@ class CommandsTest(unittest.TestCase):
             "shuf",
             "pwgen",
             "watch",
+            "cpio",
+            "timeout",
+            "nohup",
+            "netcat",
+            "nproc",
         }
         self.assertLessEqual(expected, commands)
-        self.assertTrue({"timeout", "less"}.isdisjoint(commands))
+        # Each has a first-party program of the same name, or cannot work here.
+        self.assertTrue({"ps", "mount", "kill", "sh", "less"}.isdisjoint(commands))
 
 
 if __name__ == "__main__":

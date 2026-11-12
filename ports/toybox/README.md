@@ -13,8 +13,9 @@ selects the installed command.
 ## Supported behavior
 
 The port includes text processing, checksums, file inspection and mutation, archives
-and compression, simple editors and pagers. Consult the miniconfig for the complete list
-rather than maintaining a second list here.
+and compression, simple editors and pagers, and network clients and servers. Consult the
+miniconfig for the complete list rather than maintaining a second list here, and
+[Excluded commands](#excluded-commands) for what is left out.
 
 `gzip`, `zcat` and the compression `tar -z` runs use the system's [zlib](../zlib/README.md).
 `tar` starts its compressor or decompressor as a child, found by name. When it reads an archive of
@@ -30,6 +31,41 @@ command as a child and signals only that child. `nice` maps its niceness onto th
 levels ([niceness](../../kernel/scheduling.md#niceness)) and starts its command as a child, which
 starts at the lowered level. `fallocate` calls `posix_fallocate`
 ([files.md](../../services/files.md#writes-and-durability)).
+
+`timeout` sends its signal to the command alone, since there are no process groups, and learns
+that the command ended from `SIGCHLD` interrupting its wait. `nohup` ignores a hang-up and waits
+for its command; a hang-up a shell passes on reaches only the job's process, nohup, not the
+command it started ([terminal.md](../../services/terminal.md#interrupts-and-window-changes)).
+`setsid` starts its command outside the job its shell passes the terminal's signals to, and
+returns at once unless `-w` has it wait; `-c` and `-d` change nothing, since a terminal's session
+is set from its master end. A standard stream that `nohup`, `setsid` or `netcat` serve to their
+command rather than pass on (see [Starting children](#starting-children)) ends when they do.
+`nproc` reports every processor the kernel started, with or without `--all`, since a program's
+threads may run on any of them.
+
+The network commands use the C library's sockets
+([network.md](../../services/network.md#sockets)): `wget` over HTTP (it is built without TLS, so
+an `https` URL fails), `ftpget`, `ftpput`, `telnet`, `tftp` and `netcat` as clients, and `netcat
+-l` or `-L` to accept connections. With a command, `netcat` starts it as a child for each
+connection with the connection as its standard streams, so `nc -l -p 8080 httpd DIR` serves `DIR`;
+`httpd` and `nbd-server` serve one connection on their standard streams, as under inetd. Without
+`-p`, `netcat -l` prints the port it bound and stays in the foreground. `sntp` asks a time server
+the time: `-s` fails with `EPERM`, since only the network service may set the clock
+([network.md](../../services/network.md#the-clock)), `-a` fails with `ENOSYS`, since nothing
+slews it, and `-d` continues in a child that restarts toybox.
+
+`logger` writes through `syslog()`, which the C library sends to the Logger
+([the C library](../../library/README.md#the-c-library)). `hostname` reports the machine's name,
+`desktop`, and cannot change it. `getconf` reports what `sysconf()`, `pathconf()` and `confstr()`
+answer, and "undefined" for a name the C library does not know. `stty` shows and changes what a
+pseudoterminal's line discipline implements ([terminal.md](../../services/terminal.md)), and
+exits with an error when a setting does not hold, as `stty raw` and `stty sane` do, since each
+changes flags the discipline does not keep. `blkid` and `fstype` identify the format of an image file; with
+no argument, `blkid` looks for disks in Linux's `/proc/partitions`, which does not exist. `man` reads pages
+from `-M` or `MANPATH`, and none are installed. `memeater` needs `-M`, since `mlock()` fails with
+`ENOSYS`. `shred` overwrites a file through its file system, which on desktopfs, a copy-on-write
+file system ([storage.md](../../services/storage.md)), writes new blocks and leaves the old ones,
+and any snapshot holding them, as they were.
 
 `tail -f` follows each regular file with a
 [directory watch](../../services/files.md#watching-directories) on its resolved path (see
@@ -50,15 +86,46 @@ accepted but not stored. Attribute lists are empty; attribute get/set returns
 with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard links
 (`ln` without `-s`) and special files are unsupported.
 
+## Excluded commands
+
+Every command upstream ships is built except those its `android` and `example` directories hold,
+which are Android's and upstream's samples, and those below. Most of what remains reaches Linux
+interfaces that have no counterpart here.
+
 | Excluded commands | Reason |
 |---|---|
-| `timeout` | Sets its child up through a callback in the child (`xpopen_setup()`), which needs a copy of the running process |
+| `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `df` | First-party programs of the same names in `apps/stats` report from the [Stats service](../../services/stats.md) |
+| `iotop`, `pgrep`, `pkill`, `pidof`, `pmap`, `pwdx`, `lsof`, `vmstat`, `netstat` | Read Linux's `/proc`, which does not exist; the Stats service reports processes and the system |
+| `kill`, `killall`, `killall5` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
 | `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)), as for `kill` |
-| `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
+| `ulimit`, `prlimit` | Set another process's limits by its ID, by default the shell's; zsh's `ulimit` builtin sets the shell's own |
+| `chrt`, `taskset`, `ionice`, `iorenice`, `uclampset`, `linux32` | Linux's scheduling policies, processor affinity, I/O priorities and personalities, which have no counterpart ([scheduling.md](../../kernel/scheduling.md)) |
 | `flock` | Locks a descriptor number its shell opened, and a descriptor on a file never reaches a child, so the lock would be the command's own and end with it ([whole-file locks](../../services/files.md#whole-file-locks)) |
-| `nohup` | Replaces itself with the command, and there is no `exec` |
-| `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |
-| `w` | No login-session model |
+| `reboot`, `halt`, `poweroff` | Linux's `reboot()`; the first-party `shutdown` asks the [Power service](../../services/power.md) |
+| `dmesg`, `klogd`, `syslogd` | Read Linux's kernel log or stand in for a syslog daemon; programs and `syslog()` write to the Logger ([output.md](../../services/output.md)), and `logview` reads the log |
+| `umount` | Programs do not mount or unmount: the namespace mounts each volume as it appears ([files.md](../../services/files.md#namespace-and-mounting)) |
+| `ifconfig`, `ip`, `ipaddr`, `iplink`, `iproute`, `iprule`, `iptunnel`, `route`, `arp`, `arping`, `brctl`, `tunctl`, `vconfig`, `rfkill`, `dhcp`, `dhcp6`, `dhcpd`, `dumpleases` | Configure Linux's network interfaces through ioctls, netlink or raw sockets; the network service configures its interfaces, and `net` shows and changes its settings ([network.md](../../services/network.md)) |
+| `ping`, `ping6`, `traceroute`, `traceroute6` | Need ICMP or raw sockets, which programs are not offered; `net ping` sends echoes from the network service |
+| `host` | Builds DNS queries itself with `res_mkquery()` and reads servers from `/etc/resolv.conf`, neither of which exists; `net lookup` asks the resolver |
+| `dnsdomainname` | Looks the machine's name up in DNS, which does not know it |
+| `tftpd` | Reads datagrams, and who sent them, from a UDP socket given as standard input, which a child here is given only as a stream ([the C library](../../library/README.md#the-c-library)) |
+| `telnetd`, `tcpsvd`, `udpsvd` | `telnetd` logs a user in for each connection, and the other two fork for each; upstream builds them only with fork |
+| `login`, `sulogin`, `getty`, `su`, `passwd`, `chsh`, `useradd`, `adduser`, `userdel`, `deluser`, `groupadd`, `addgroup`, `groupdel`, `delgroup`, `who`, `w`, `last`, `mkpasswd` | There is one user and no logins: the [user database](../../library/README.md#the-c-library) is fixed and nothing records sessions; `mkpasswd` also needs `crypt()`, which the C library does not have |
+| `init`, `oneit`, `chroot`, `pivot_root`, `switch_root`, `nsenter`, `unshare` | Start the system, or change a process's root or Linux namespaces; the Loader starts every process with the namespace its launcher gives it ([loader.md](../../library/loader.md)) |
+| `insmod`, `rmmod`, `lsmod`, `modinfo`, `modprobe`, `mdev` | Linux's kernel modules and device nodes; drivers are programs the Device Manager starts ([drivers](../../drivers/README.md)) |
+| `hwclock`, `rtcwake`, `devmem`, `gpiodetect`, `gpiofind`, `gpioget`, `gpioinfo`, `gpioset`, `i2cdetect`, `i2cdump`, `i2cget`, `i2cset`, `i2ctransfer`, `mix`, `microcom`, `openvt`, `chvt`, `deallocvt`, `watchdog`, `acpi`, `lsusb`, `lspci`, `ucsicontrol` | Open Linux's device files or read `/sys`; a device belongs to its driver, `lsdev` lists them and `battery` reports the battery |
+| `blockdev`, `blkdiscard`, `losetup`, `freeramdisk`, `fsfreeze`, `partprobe`, `eject`, `fdisk`, `fsck`, `nbd-client`, `makedevs`, `mknod`, `mkfifo` | Act on block devices through Linux's ioctls or its kernel, or make device nodes and FIFOs; programs reach disks only through the volumes the namespace mounts, and no file system makes special files |
+| `mkswap`, `swapon`, `swapoff` | Linux's swap; memory is compressed rather than swapped ([compression.md](../../kernel/memory/compression.md)) |
+| `link` | Makes a hard link, which no file system supports |
+| `chattr`, `lsattr`, `setfattr`, `getfattr`, `chcon` | Inode flags, extended attributes and SELinux contexts, which no file system stores |
+| `inotifyd` | Reports Linux's inotify events by kind; a [directory watch](../../services/files.md#watching-directories) reports which names changed, not how |
+| `readahead` | Linux's `readahead()`; a file's pages are read when its mapping is touched |
+| `iconv` | The C library has no `iconv()` |
+| `ipcs`, `ipcrm` | System V IPC, which the C library does not implement |
+| `strace` | Linux's `ptrace()`; `DESKTOP_TRACE_MESSAGES` traces a program's messages ([trace.md](../../library/trace.md)) |
+| `crond`, `crontab`, `bootchartd` | `crond` runs each job with `/bin/sh`, which does not exist, in a vforked child; upstream builds the other two only with fork |
+| `sh`, `toysh`, `bash` and toysh's builtins (`cd`, `export`, `[[` and the rest) | toysh, which upstream lists as unfinished, runs pipelines and subshells in vforked children; [zsh](../zsh/README.md) is the shell |
+| `gitclone`, `gitinit`, `gitremote`, `gitfetch`, `gitcheckout` | Upstream's prototype, which fetches only toybox's own repository, over HTTPS |
 | `less` | Absent from the pinned Toybox source |
 
 ## Starting children
@@ -71,10 +138,15 @@ actions. `xargs` vforks itself, so its child setup is rewritten into a call to t
 `env` with a command would replace itself with it, so it is rewritten to start the command as a
 child with the environment it built, wait for it and exit with its status. As upstream's does, it
 exits with 127 when the command is not found and 126 when it cannot be started for another
-reason. `nice` would replace itself with its command too, and `time` would exec in a vforked
-child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`), `xargs`, `env`,
-`nice`, `time`, `watch`, `tar`'s compressors and the restarts of `tar` and `cpio -p` are the
-built commands that start children.
+reason. `nice` and `nohup` would replace themselves with their command too, `time` would exec in
+a vforked child and `setsid` would make a session, forking first if it had to, and exec; each is
+rewritten the same way as `env`, though `setsid` waits only with `-w`. `netcat` serving a command
+forks for each connection under `-L` and execs; it starts the command as a child with the
+connection as its standard streams instead, waiting for it under `-l`. `timeout` puts its child in
+its own process group from a callback, which is dropped, since a process is its own group here.
+`find -exec` (through `xrun()`), `xargs`, `env`, `nice`, `nohup`, `time`, `timeout`, `setsid`,
+`watch`, `netcat`, `man`'s decompressor, `tar`'s compressors and the restarts of `tar`, `cpio -p`
+and `sntp -d` are the built commands that start children.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
@@ -93,25 +165,35 @@ built commands that start children.
   The child is given the same descriptors and working directory as any other.
 - An `xpopen_setup()` callback runs code in the child before it starts its command, which needs a
   copy of the running process. It is refused with an error; no built command passes one.
+- A child is given the standard streams its parent was given, and pipe and pseudoterminal ends
+  and local sockets, as they are. Anything else on descriptors 0 to 2, such as a file, a network
+  connection or `/dev/null`, is served to it by the parent
+  ([the C library](../../library/README.md#the-c-library)), so it ends when the parent does.
 
 ## Compatibility code
 
-- `include/` supplies headers unavailable in the POSIX-only mlibc configuration.
+- `include/` supplies headers unavailable in the POSIX-only mlibc configuration, and three the C
+  library does not have at all: `arpa/telnet.h`'s protocol codes, `linux/tty.h`'s count of line
+  disciplines and `sys/timex.h`'s clock adjustment.
 - `desktop.h` is force-included before upstream portability checks and defines the
   local `statfs` compatibility structure.
 - `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`;
   its `spawn_command()` resolves and starts every child, and its `xnotify` functions follow files
   for `tail -f`.
 - [toybox-port.py](../../tools/toybox-port.py) compiles `lib/xwrap.c` without its
-  `xpopen_setup()`, and `env.c`, `nice.c`, `time.c` and `xargs.c` with their child setup
-  replaced, from rewritten copies. Each replacement must find its text exactly once, so an
-  upstream change fails the build.
-- `tar.c` is rewritten too, for an upstream bug: reading a compressed archive from standard input
-  that it cannot seek back in, it moves the decompressor's input pipe onto descriptor zero, which
-  was the archive's, and so passes on only the first 512 bytes. The rewrite moves the archive's
-  descriptor first. Upstream's tests use archives smaller than that.
+  `xpopen_setup()`, and `env.c`, `netcat.c`, `nice.c`, `nohup.c`, `setsid.c`, `time.c`,
+  `timeout.c` and `xargs.c` with their child setup replaced, from rewritten copies that `--rewritten`
+  lists. `taskset.c`, which also holds `nproc`, has its Linux system calls replaced, and
+  `getconf.c` defines the names it lists that the C library does not, as upstream does for macOS.
+  Each replacement must find its text exactly once, so an upstream change fails the build.
+- Two rewrites fix upstream bugs. `tar`, reading a compressed archive from standard input that it
+  cannot seek back in, moves the decompressor's input pipe onto descriptor zero, which was the
+  archive's, and so passes on only the first 512 bytes; the rewrite moves the archive's descriptor
+  first. `hexdump` prints a short last line only for a file named last, so not from standard
+  input. Upstream's tests use inputs too small or too plain to show either.
 - `watch.h` and `watch.cpp` follow paths with `vfs::PathWatch` for `tail -f`.
-- `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
+- `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers, and an
+  `adjtimex()` that fails with `ENOSYS`.
 
 Keep upstream's `-funsigned-char` and `-fno-strict-aliasing` flags. Byte comparisons
 in UTF-8 and file-type code depend on unsigned char behavior.

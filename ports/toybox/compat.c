@@ -9,10 +9,11 @@
 #include "toys.h"
 
 #include <sys/statvfs.h>
+#include <sys/timex.h>
 
 // C library functions toybox needs, kept separate from ports/toybox/portability.c, toybox's
-// per-system file. mlibc declares neither statfs() nor cfsetspeed() when only its POSIX option
-// group is built, and toybox calls all three.
+// per-system file. mlibc declares none of statfs(), fstatfs(), cfsetspeed() and adjtimex() when
+// only its POSIX option group is built, and toybox calls all four.
 //
 // This follows the approach of the ioctl() entry point at the end of
 // library/base/mlibc/sysdeps.cpp: supply the single function a program needs beside the C library
@@ -62,4 +63,13 @@ int cfsetspeed(struct termios *termios, speed_t speed) {
     return -1;
 
   return cfsetospeed(termios, speed);
+}
+
+// Slews the clock, which nothing here does; see ports/toybox/include/sys/timex.h. `sntp -a` is the
+// only caller.
+int adjtimex(struct timex *buf) {
+  (void)buf;
+  errno = ENOSYS;
+
+  return -1;
 }

@@ -25,8 +25,15 @@ HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 # apps/meson.build reads this list with --rewritten.
 REWRITTEN = (
     "lib/xwrap.c",
+    "toys/net/netcat.c",
+    "toys/other/setsid.c",
+    "toys/other/taskset.c",
+    "toys/other/timeout.c",
+    "toys/pending/hexdump.c",
     "toys/posix/env.c",
+    "toys/posix/getconf.c",
     "toys/posix/nice.c",
+    "toys/posix/nohup.c",
     "toys/posix/tar.c",
     "toys/posix/time.c",
     "toys/posix/xargs.c",
@@ -376,11 +383,13 @@ TIME_CHILD = (
 )
 
 
-# nice changes its own niceness and replaces itself with the command. It starts the command as a
-# child instead, which starts at nice's lowered level (childPriority() in user-include/base/spawn.h),
-# waits, and exits with the child's status, or with upstream's 126 or 127 when the command cannot be
-# started, as env does.
-NICE_CHILD = (
+# nice changes its own niceness and nohup ignores SIGHUP, and each replaces itself with the command.
+# Each starts the command as a child instead, waits, and exits with the child's status, or with
+# upstream's 126 or 127 when the command cannot be started, as env does. nice's child starts at its
+# lowered level (childPriority() in user-include/base/spawn.h). nohup's does not inherit the ignored
+# SIGHUP, but a hang-up a shell passes on reaches only nohup, the job's process, and not what it
+# starts (services/terminal.md#interrupts-and-window-changes).
+EXEC_AS_CHILD = (
     """  xexec(toys.optargs);
 """,
     """  pid_t pid;
@@ -414,6 +423,401 @@ TAR_STANDARD_INPUT = (
 )
 
 
+# timeout ends its wait for the command with a SIGCHLD handler that reads the status from its
+# siginfo_t and leaves by siglongjmp(), and puts the command in its own process group from a
+# callback in the child. A handler here must return and is told only the signal number
+# (kernel/attention.md#the-c-library), and there are no process groups, so a negated ID already
+# names the one process. Here the handler does nothing but interrupt the poll(), and the loop
+# collects the command with waitpid() when it has ended. Without -i, nothing is polled and poll()
+# only waits for the time to run out; upstream polls the write end of a pipe nobody writes to. The
+# remaining time is kept as a deadline, since an interrupted poll() starts again. A command that
+# cannot be started exits with 127, as one the port starts otherwise counts.
+TIMEOUT_CHILD = (
+    """static void handler(int sig, siginfo_t *si)
+{
+  TT.rc = si->si_status + ((si->si_code!=CLD_EXITED)<<7);
+  siglongjmp(TT.sj, 1);
+}
+
+static long nantomil(struct timespec *ts)
+{
+  return ts->tv_sec*1000+ts->tv_nsec/1000000;
+}
+
+static void callback(char *argv[])
+{
+  if (!FLAG(foreground)) setpgid(0, 0);
+}
+
+void timeout_main(void)
+{
+  int ii, ms, nextsig = SIGTERM;
+  struct timespec tts, kts;
+
+  // Use same ARGFAIL value for any remaining parsing errors
+  toys.exitval = 125;
+  xparsetimespec(*toys.optargs, &tts);
+  if (TT.k) xparsetimespec(TT.k, &kts);
+  if (TT.s && -1==(nextsig = sig_to_num(TT.s))) error_exit("bad -s: '%s'",TT.s);
+
+  toys.exitval = 0;
+  TT.pfd.events = POLLIN;
+  TT.fds[1] = -1;
+  if (sigsetjmp(TT.sj, 1)) goto done;
+  xsignal_flags(SIGCHLD, handler, SA_NOCLDSTOP|SA_SIGINFO);
+
+  TT.pid = xpopen_setup(toys.optargs+1, FLAG(i) ? TT.fds : 0, callback);
+  xsignal(SIGTTIN, SIG_IGN);
+  xsignal(SIGTTOU, SIG_IGN);
+  xsignal(SIGTSTP, SIG_IGN);
+  if (!FLAG(i)) xpipe(TT.fds);
+  TT.pfd.fd = TT.fds[1];
+  ms = nantomil(&tts);
+  for (;;) {
+    if (1 != xpoll(&TT.pfd, 1, ms)) {
+      if (FLAG(v))
+        perror_msg("sending signal %s to command %s", num_to_sig(nextsig),
+          toys.optargs[1]);
+      toys.exitval = (nextsig==9) ? 137 : 124;
+      kill(FLAG(foreground) ? TT.pid : -TT.pid, nextsig);
+      if (!TT.k || nextsig==SIGKILL) break;
+      nextsig = SIGKILL;
+      ms = nantomil(&kts);
+
+      continue;
+    }
+    if (TT.pfd.revents&POLLIN) {
+      errno = 0;
+      if (1>(ii = read(TT.fds[1], toybuf, sizeof(toybuf)))) {
+        if (errno==EINTR) continue;
+        break;
+      }
+      writeall(1, toybuf, ii);
+    }
+    if (TT.pfd.revents&POLLHUP) break;
+  }
+done:
+  xpclose_both(TT.pid, TT.fds);
+
+  if (FLAG(preserve_status) || !toys.exitval) toys.exitval = TT.rc;
+}
+""",
+    """// ported: see TIMEOUT_CHILD in tools/toybox-port.py.
+static void handler(int sig)
+{
+}
+
+static long nantomil(struct timespec *ts)
+{
+  return ts->tv_sec*1000+ts->tv_nsec/1000000;
+}
+
+void timeout_main(void)
+{
+  int ii, nextsig = SIGTERM, status, watched = FLAG(i);
+  long long period, deadline, ms;
+  struct timespec tts, kts;
+
+  // Use same ARGFAIL value for any remaining parsing errors
+  toys.exitval = 125;
+  xparsetimespec(*toys.optargs, &tts);
+  if (TT.k) xparsetimespec(TT.k, &kts);
+  if (TT.s && -1==(nextsig = sig_to_num(TT.s))) error_exit("bad -s: '%s'",TT.s);
+
+  toys.exitval = 0;
+  TT.pfd.events = POLLIN;
+  TT.fds[1] = -1;
+  xsignal_flags(SIGCHLD, handler, SA_NOCLDSTOP|SA_RESTART);
+
+  if (!(TT.pid = xpopen_setup(toys.optargs+1, FLAG(i) ? TT.fds : 0, 0))) {
+    toys.exitval = 127;
+    return;
+  }
+  xsignal(SIGTTIN, SIG_IGN);
+  xsignal(SIGTTOU, SIG_IGN);
+  xsignal(SIGTSTP, SIG_IGN);
+  TT.pfd.fd = TT.fds[1];
+  deadline = millitime()+(period = nantomil(&tts));
+  for (;;) {
+    if (TT.pid == waitpid(TT.pid, &status, WNOHANG)) {
+      TT.rc = WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status)+128;
+      TT.pid = 0;
+      break;
+    }
+    if (0>(ms = deadline-millitime())) ms = 0;
+    if (-1 == (ii = poll(&TT.pfd, watched, ms))) {
+      if (errno==EINTR) continue;
+      perror_exit("poll");
+    }
+    if (!ii) {
+      if (FLAG(v))
+        perror_msg("sending signal %s to command %s", num_to_sig(nextsig),
+          toys.optargs[1]);
+      toys.exitval = (nextsig==9) ? 137 : 124;
+      kill(FLAG(foreground) ? TT.pid : -TT.pid, nextsig);
+      if (!TT.k || nextsig==SIGKILL) break;
+      nextsig = SIGKILL;
+      deadline = millitime()+(period = nantomil(&kts));
+
+      continue;
+    }
+    if (TT.pfd.revents&POLLIN) {
+      errno = 0;
+      if (1>(ii = read(TT.fds[1], toybuf, sizeof(toybuf)))) {
+        if (errno==EINTR) continue;
+        break;
+      }
+      writeall(1, toybuf, ii);
+      deadline = millitime()+period;
+    }
+    if (TT.pfd.revents&POLLHUP) break;
+  }
+
+  if (TT.pid) TT.rc = xpclose_both(TT.pid, TT.fds);
+  else if (TT.fds[1]>1) close(TT.fds[1]);
+
+  if (FLAG(preserve_status) || !toys.exitval) toys.exitval = TT.rc;
+}
+""",
+)
+
+
+# setsid makes a session and replaces itself with the command, forking first when it already leads
+# one. There are no sessions: a terminal's signals reach the process its master end names, which a
+# shell passes on only to the processes of its job (services/terminal.md#interrupts-and-window-changes).
+# So setsid starts the command as a child, which is outside that job, and exits, or with -w waits
+# and exits with the command's status. A terminal's session is set from its master end, so -c and
+# -d change nothing, as upstream's ioctls would not from this side.
+SETSID_CHILD = (
+    """  // setsid() fails if we're already session leader, ala "exec setsid" from sh.
+  // Second call can't fail, so loop won't continue endlessly.
+  while (setsid()<0) {
+    pid_t pid;
+
+    // This must be before vfork() or tcsetpgrp() will hang waiting for parent.
+    setpgid(0, 0);
+
+    pid = XVFORK();
+    if (pid) {
+      i = 0;
+      if (FLAG(w)) {
+        i = 127;
+        if (pid>0) i = xwaitpid(pid);
+      }
+      _exit(i);
+    }
+  }
+
+  if (FLAG(c)) {
+    ioctl(0, TIOCSCTTY, TT.c>1);
+    tcsetpgrp(0, getpid());
+  } if (FLAG(d) && (i = open("/dev/tty", O_RDONLY)) != -1) {
+    ioctl(i, TIOCNOTTY);
+    close(i);
+  }
+  xexec(toys.optargs);
+""",
+    """  pid_t pid;
+
+  // ported: see SETSID_CHILD in tools/toybox-port.py.
+  if ((i = spawn_command(&pid, 0, *toys.optargs, toys.optargs, environ))) {
+    errno = i;
+    perror_msg("exec %s", *toys.optargs);
+    toys.exitval = 126+(i == ENOENT);
+    return;
+  }
+  if (FLAG(w)) toys.exitval = xwaitpid(pid);
+""",
+)
+
+
+# netcat, listening with a command, forks for each connection under -L and execs the command with
+# the connection as its standard streams. It starts the command as a child with those streams
+# instead, which this process serves to it (library/README.md#the-c-library), and under -L goes on
+# to the next connection; under -l it waits and exits with the command's status, or with upstream's
+# 126 or 127 when it cannot be started. SIGCHLD is ignored only under -L, where nothing collects the
+# children: ignoring it would leave none for -l to collect. Without -p, -l and -L print the port
+# and stay in the foreground, as upstream does without fork.
+NETCAT_CHILD = (
+    (
+        """  xsignal(SIGCHLD, SIG_IGN);
+""",
+        """  if (FLAG(L)) xsignal(SIGCHLD, SIG_IGN);
+""",
+    ),
+    (
+        """        // Fork a child as necessary. Parent cleans up and continues here.
+        if (toys.optc && FLAG(L)) NOEXIT(child = XVFORK());
+        if (child) {
+          close(in1);
+          continue;
+        }
+
+        if (FLAG(u))
+          xconnect(in1, (void *)toybuf, sizeof(struct sockaddr_storage));
+
+        // Cleanup and redirect for exec
+        if (toys.optc) {
+          // Do we need a tty?
+// TODO nommu and -t only affects server mode...
+//        if (FLAG(t)) child = forkpty(&fdout, NULL, NULL, NULL);
+
+          close(sockfd);
+          dup2(in1, 0);
+          dup2(in1, 1);
+          if (FLAG(E)) dup2(in1, 2);
+          if (in1>2) close(in1);
+          xexec(toys.optargs);
+""",
+        """        if (FLAG(u))
+          xconnect(in1, (void *)toybuf, sizeof(struct sockaddr_storage));
+
+        // ported: see NETCAT_CHILD in tools/toybox-port.py.
+        if (toys.optc) {
+          posix_spawn_file_actions_t actions;
+          int error;
+
+          posix_spawn_file_actions_init(&actions);
+          posix_spawn_file_actions_adddup2(&actions, in1, 0);
+          posix_spawn_file_actions_adddup2(&actions, in1, 1);
+          if (FLAG(E)) posix_spawn_file_actions_adddup2(&actions, in1, 2);
+          error = spawn_command(&child, &actions, *toys.optargs, toys.optargs,
+            environ);
+          posix_spawn_file_actions_destroy(&actions);
+          close(in1);
+          if (error) {
+            errno = error;
+            perror_msg("exec %s", *toys.optargs);
+            if (!FLAG(L)) toys.exitval = 126+(error == ENOENT);
+          } else if (!FLAG(L)) toys.exitval = xwaitpid(child);
+""",
+    ),
+)
+
+
+# taskset.c holds nproc as well as taskset, and reaches the affinity calls through Linux system call
+# numbers, which nothing here has. taskset is not built: it sets another process's affinity by ID,
+# and there is no affinity for a program to set. A program's threads run on any processor the
+# kernel started, so nproc reports that many, as sysconf() counts them, with or without --all.
+TASKSET_AFFINITY = (
+    (
+        """#define sched_setaffinity(pid, size, cpuset) \\
+  syscall(__NR_sched_setaffinity, (pid_t)pid, (size_t)size, (void *)cpuset)
+#define sched_getaffinity(pid, size, cpuset) \\
+  syscall(__NR_sched_getaffinity, (pid_t)pid, (size_t)size, (void *)cpuset)
+""",
+        """// ported: see TASKSET_AFFINITY in tools/toybox-port.py.
+#define sched_setaffinity(pid, size, cpuset) (errno = ENOSYS, -1)
+#define sched_getaffinity(pid, size, cpuset) (errno = ENOSYS, -1)
+""",
+    ),
+    (
+        """void nproc_main(void)
+{
+  unsigned i, j, nproc = 0;
+  DIR *dd;
+
+  // This can only detect 32768 processors. Call getaffinity and count bits.
+  if (!toys.optflags && -1!=sched_getaffinity(getpid(), 4096, toybuf))
+    for (i = 0; i<4096; i++)
+      if (toybuf[i]) for (j=0; j<8; j++) if (toybuf[i]&(1<<j)) nproc++;
+
+  // If getaffinity failed or --all, count cpu entries in sysfs
+  // (/proc/cpuinfo filters out hot-unplugged CPUs, sysfs doesn't)
+  if (!nproc && (dd = opendir("/sys/devices/system/cpu"))) {
+    struct dirent *de;
+    char *ss;
+
+    while ((de = readdir(dd))) {
+      if (smemcmp(de->d_name, "cpu", 3)) continue;
+      for (ss = de->d_name+3; isdigit(*ss); ss++);
+      if (!*ss) nproc++;
+    }
+    closedir(dd);
+  }
+
+  xprintf("%u\\n", nproc ? : 1);
+}
+""",
+        """void nproc_main(void)
+{
+  // ported: see TASKSET_AFFINITY in tools/toybox-port.py.
+  long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+
+  xprintf("%ld\\n", nproc>0 ? nproc : 1);
+}
+""",
+    ),
+)
+
+
+# getconf lists every name POSIX gives sysconf() and pathconf(), and the C library defines most but
+# not all of them. Upstream answers "undefined" for those macOS lacks by defining them as -1, which
+# sysconf() and pathconf() refuse, and the rest are defined the same way here.
+GETCONF_NAMES = (
+    """// This is missing on glibc (bionic has it).
+#ifndef _SC_XOPEN_UUCP
+#define _SC_XOPEN_UUCP -1
+#endif
+""",
+    """// This is missing on glibc (bionic has it).
+#ifndef _SC_XOPEN_UUCP
+#define _SC_XOPEN_UUCP -1
+#endif
+
+// ported: see GETCONF_NAMES in tools/toybox-port.py.
+#ifndef _PC_ASYNC_IO
+#define _PC_ASYNC_IO -1
+#endif
+#ifndef _PC_PRIO_IO
+#define _PC_PRIO_IO -1
+#endif
+#ifndef _PC_SYNC_IO
+#define _PC_SYNC_IO -1
+#endif
+#ifndef _SC_TRACE_EVENT_NAME_MAX
+#define _SC_TRACE_EVENT_NAME_MAX -1
+#endif
+#ifndef _SC_TRACE_NAME_MAX
+#define _SC_TRACE_NAME_MAX -1
+#endif
+#ifndef _SC_TRACE_SYS_MAX
+#define _SC_TRACE_SYS_MAX -1
+#endif
+#ifndef _SC_TRACE_USER_EVENT_MAX
+#define _SC_TRACE_USER_EVENT_MAX -1
+#endif
+#ifndef _SC_V7_ILP32_OFF32
+#define _SC_V7_ILP32_OFF32 -1
+#endif
+#ifndef _SC_V7_ILP32_OFFBIG
+#define _SC_V7_ILP32_OFFBIG -1
+#endif
+#ifndef _SC_V7_LP64_OFF64
+#define _SC_V7_LP64_OFF64 -1
+#endif
+#ifndef _SC_V7_LPBIG_OFFBIG
+#define _SC_V7_LPBIG_OFFBIG -1
+#endif
+#ifndef _SC_XOPEN_STREAMS
+#define _SC_XOPEN_STREAMS -1
+#endif
+""",
+)
+
+
+# hexdump prints a last line shorter than 16 bytes only once the file it is in is the last named,
+# which it tells by the count of files read so far equaling the count of arguments. Standard input
+# is read with no arguments, so a short last line from it is never printed: `printf hello | hexdump
+# -C` prints only the offset. Reaching the count is enough.
+HEXDUMP_LAST_LINE = (
+    """    if (TT.pos + TT.bc == TT.s+TT.n || TT.fn == toys.optc || TT.bc == 16) {
+""",
+    """    if (TT.pos + TT.bc == TT.s+TT.n || TT.fn >= toys.optc || TT.bc == 16) {
+""",
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -438,7 +842,40 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
 
     nice = ""
     if re.search(r"^CONFIG_NICE=y", resolved, re.MULTILINE):
-        nice = replace_once(read(source_root / "toys" / "posix" / "nice.c"), *NICE_CHILD)
+        nice = replace_once(read(source_root / "toys" / "posix" / "nice.c"), *EXEC_AS_CHILD)
+
+    nohup = ""
+    if re.search(r"^CONFIG_NOHUP=y", resolved, re.MULTILINE):
+        nohup = replace_once(read(source_root / "toys" / "posix" / "nohup.c"), *EXEC_AS_CHILD)
+
+    timeout = ""
+    if re.search(r"^CONFIG_TIMEOUT=y", resolved, re.MULTILINE):
+        timeout = replace_once(read(source_root / "toys" / "other" / "timeout.c"), *TIMEOUT_CHILD)
+
+    setsid = ""
+    if re.search(r"^CONFIG_SETSID=y", resolved, re.MULTILINE):
+        setsid = replace_once(read(source_root / "toys" / "other" / "setsid.c"), *SETSID_CHILD)
+
+    netcat = ""
+    if re.search(r"^CONFIG_NETCAT=y", resolved, re.MULTILINE):
+        netcat = read(source_root / "toys" / "net" / "netcat.c")
+        for old, new in NETCAT_CHILD:
+            netcat = replace_once(netcat, old, new)
+
+    getconf = ""
+    if re.search(r"^CONFIG_GETCONF=y", resolved, re.MULTILINE):
+        getconf = replace_once(read(source_root / "toys" / "posix" / "getconf.c"), *GETCONF_NAMES)
+
+    hexdump = ""
+    if re.search(r"^CONFIG_HEXDUMP=y", resolved, re.MULTILINE):
+        hexdump = replace_once(read(source_root / "toys" / "pending" / "hexdump.c"), *HEXDUMP_LAST_LINE)
+
+    # One file for both commands, built if either is.
+    taskset = ""
+    if re.search(r"^CONFIG_(TASKSET|NPROC)=y", resolved, re.MULTILINE):
+        taskset = read(source_root / "toys" / "other" / "taskset.c")
+        for old, new in TASKSET_AFFINITY:
+            taskset = replace_once(taskset, old, new)
 
     time = ""
     if re.search(r"^CONFIG_TIME=y", resolved, re.MULTILINE):
@@ -448,7 +885,21 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
     if re.search(r"^CONFIG_TAR=y", resolved, re.MULTILINE):
         tar = replace_once(read(source_root / "toys" / "posix" / "tar.c"), *TAR_STANDARD_INPUT)
 
-    return {"xwrap": xwrap, "env": env, "nice": nice, "tar": tar, "time": time, "xargs": xargs}
+    return {
+        "xwrap": xwrap,
+        "netcat": netcat,
+        "setsid": setsid,
+        "taskset": taskset,
+        "timeout": timeout,
+        "hexdump": hexdump,
+        "env": env,
+        "getconf": getconf,
+        "nice": nice,
+        "nohup": nohup,
+        "tar": tar,
+        "time": time,
+        "xargs": xargs,
+    }
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:
@@ -554,6 +1005,8 @@ def main() -> None:
             "help": run([str(work / "kconfig"), "-h"], cwd=work),
         }
         rewritten = rewritten_sources(source_root, resolved)
+        if set(rewritten) != {pathlib.PurePath(name).stem for name in REWRITTEN}:
+            raise SystemExit("toybox-port: rewritten_sources() and REWRITTEN name different files")
 
     outputs = {path.name: path for path in arguments.outputs}
     write_outputs(outputs, generated)

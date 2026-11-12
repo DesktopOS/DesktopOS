@@ -7911,6 +7911,16 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/cat $dir/packed.tgz | /Desktop/Apps/tar x -C $dir/untarred; "
       "/Desktop/Apps/cmp $dir/untarred/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
       "tar-piped:same; "
+      // netcat accepting one connection on loopback and serving it to httpd, a child given the
+      // connection as its standard streams, and wget fetching through them. wget tries again
+      // until netcat listens, and timeout ends netcat if nothing ever connects.
+      "/Desktop/Apps/timeout 30 /Desktop/Apps/nc -s 127.0.0.1 -l -p 8123 "
+      "/Desktop/Apps/httpd /Desktop/Test & served=$!; "
+      "for try in 1 2 3 4 5 6 7 8 9 10; do "
+      "/Desktop/Apps/wget -O $dir/fetched http://127.0.0.1:8123/Sectors.txt 2>/dev/null && break; "
+      "/Desktop/Apps/sleep 0.2; done; "
+      "wait $served; print -- netcat-served:$?; "
+      "/Desktop/Apps/cmp $dir/fetched /Desktop/Test/Sectors.txt && print -- wget-fetched:same; "
       // :A follows a symbolic link on the system volume, through the C library's readlink.
       "link=/Desktop/Test/Relative.txt; print -- link-resolved:${link:A}; "
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
@@ -8150,6 +8160,8 @@ static int useZsh() {
       "awk:one",
       "cpio-pass:same",
       "tar-piped:same",
+      "netcat-served:0",
+      "wget-fetched:same",
       "link-resolved:/Desktop/Test/Sectors.txt",
       "user:user:/Home:/",
       "datetime-now:seconds:real",
@@ -11125,6 +11137,9 @@ static int useToybox() {
   const std::string resolvedHome =
       realpath("/Home", homeResolved) ? std::string(homeResolved) + "\n" : "realpath failed";
 
+  // What nproc should report: every processor the kernel started.
+  const std::string processors = std::to_string(sysconf(_SC_NPROCESSORS_ONLN)) + "\n";
+
   const Expectation expectations[] = {
       // Dispatch on argv[1], and that arguments reach the command.
       {"echo", {"toybox", "echo", "toybox-is-running"}, "toybox-is-running", 0},
@@ -11273,6 +11288,29 @@ static int useToybox() {
 
       // id lists the groups getgroups() reports, which are none beyond the one group.
       {"id", {"toybox", "id"}, "uid=0(user) gid=0(user) groups=0(user)", 0},
+
+      // timeout stops waiting when its command ends, which it learns from SIGCHLD interrupting
+      // its poll(): finishing well inside the ten seconds shows the signal arrived. And it ends a
+      // command that outlasts the time with SIGTERM. See TIMEOUT_CHILD in tools/toybox-port.py.
+      {"timeout, ending with its command",
+       {"toybox", "time", "-p", "toybox", "timeout", "10", "toybox", "true"},
+       "real 0.",
+       0},
+      {"timeout exit status", {"toybox", "timeout", "10", "toybox", "false"}, "", 1},
+      {"timeout expiring", {"toybox", "timeout", "0.2", "toybox", "sleep", "10"}, "", 124},
+
+      // Commands that would replace themselves with their command start it as a child instead.
+      {"setsid -w", {"toybox", "setsid", "-w", "toybox", "false"}, "", 1},
+      {"nohup", {"toybox", "nohup", "toybox", "echo", "nohup-ran"}, "nohup-ran", 0},
+      {"nproc", {"toybox", "nproc"}, processors.c_str(), 0},
+
+      // A mount point is a directory on another device than its parent's (stat()'s st_dev).
+      {"mountpoint", {"toybox", "mountpoint", "/Desktop"}, "/Desktop is a mountpoint", 0},
+      {"mountpoint within a volume",
+       {"toybox", "mountpoint", "/Desktop/Apps"},
+       "is not a mountpoint",
+       1},
+
       {"rm copied trees",
        {"toybox", "rm", "-rf", onTestData("/toys/linked"), onTestData("/toys/preserved"),
         onTestData("/toys/configuration"), onTestData("/toys/below"), onTestData("/toys/installed"),
