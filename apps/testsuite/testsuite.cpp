@@ -7810,11 +7810,13 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- last > $dir/out > $dir/appended; "
       "read multios < $dir/appended; print -- redir-multios:$multios; "
       // Still rejected, before anything is opened: process substitution needs a second process
-      // joined by a pipe, and a subshell is a clone of this one. Under eval, since the diagnostic
-      // is an error, which would end a -c script; eval recovers so the rest can run.
+      // joined by a pipe. Under eval, since the diagnostic is an error, which would end a -c
+      // script; eval recovers so the rest can run.
       "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
       "print -- redir-substitution:$?; "
-      "eval '( print -- sub ) > $dir/out'; print -- redir-subshell:$?; "
+      // A subshell runs in this shell, its redirection around it.
+      "( print -- sub ) > $dir/out; print -- redir-subshell:$?; "
+      "read subshelled < $dir/out; print -- redir-subshelled:$subshelled; "
       // A here-string and a here-document, one path in zsh, implemented here as an in-memory
       // descriptor rather than a temporary file.
       "read here <<< 'string'; print -- redir-herestring:$here; "
@@ -7870,8 +7872,16 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/printf 'background\\n' > $dir/background & wait $!; "
       "print -- background-status:$?; read background < $dir/background; "
       "print -- background:$background; "
-      // A builtin cannot be put in the background.
-      "eval 'print nope &'; print -- background-builtin:$?; "
+      // A builtin, function or compound command in the background runs here, to completion, as a
+      // subshell would, and joins the job table as a process that has already ended, so wait
+      // reports its status. Disowned, it is not waited for.
+      "print -- builtin-behind > $dir/background & wait $!; print -- background-builtin:$?; "
+      "read background < $dir/background; print -- background-builtin-output:$background; "
+      "behind() { print -- $1 > $dir/background; return 5 }; "
+      "behind function-behind & wait $!; print -- background-function:$?; "
+      "read background < $dir/background; print -- background-function-output:$background; "
+      "{ cd /; print -- compound-behind:$PWD > $dir/background } &!; "
+      "read background < $dir/background; print -- background-compound:$background:${PWD:t}; "
       // Characters rather than bytes: the C library is UTF-8, so the length counts e acute once
       // and the case conversion reaches it. See library/text.md.
       "word=$'\\u00e9t\\u00e9'; print -- multibyte:${#word}:${(U)word}; "
@@ -7915,6 +7925,21 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "out=$(exec > /dev/null; print gone); print -- subst-exec:${out:-empty}; "
       "print -- named > $dir/$(print substituted); read named < $dir/substituted; "
       "print -- subst-redirect:$named; "
+      // A subshell, run in this shell where upstream forks one, keeps the same to itself as a
+      // command substitution does, and its status is the job's.
+      "here=$PWD; ( cd /Desktop/Apps; typeset inner=set; print -- subshell:$PWD; exit 4 ); "
+      "print -- subshell-status:$?:${PWD:t}:${inner:-unset}; "
+      "for word in a b; do ( break ); print -- subshell-loop:$word; done; "
+      "print -- piped | ( read line; print -- subshell-last:$line ); "
+      "( print -- first; /Desktop/Apps/printf 'second\\n' ) | /Desktop/Apps/sed "
+      "'s/^/subshell-first:/'; "
+      "print -- subshell-nested:$( (print inner) ); "
+      // A builtin, function or compound command before a pipe joins the pipeline's job as an
+      // ended process, so its status is in $pipestatus and the last stage's is $?.
+      "print -- x | /Desktop/Apps/false; print -- pipeline-cursh-status:${(j:,:)pipestatus}:$?; "
+      "false | /Desktop/Apps/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
+      "inner() { print -- function-piped }; outer() { inner | /Desktop/Apps/sed 's/^/nested-/' }; "
+      "outer; print -- pipeline-nested-status:$?; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -8048,7 +8073,8 @@ static int useZsh() {
       "redir-closed:0",
       "redir-multios:last",
       "redir-substitution:1",
-      "redir-subshell:1",
+      "redir-subshell:0",
+      "redir-subshelled:sub",
       "redir-herestring:string",
       "redir-heredoc:first",
       "redir-heredoc:second",
@@ -8068,7 +8094,11 @@ static int useZsh() {
       "stage-middle-file:middle",
       "background-status:0",
       "background:background",
-      "background-builtin:1",
+      "background-builtin:0",
+      "background-builtin-output:builtin-behind",
+      "background-function:5",
+      "background-function-output:function-behind",
+      "background-compound:compound-behind:/:System",
       "multibyte:3:\xc3\x89T\xc3\x89",
       "sed-in-place:after",
       "find-delete:gone",
@@ -8092,6 +8122,18 @@ static int useZsh() {
       "subst-cwd:/Desktop/Apps:unset",
       "subst-exec:empty",
       "subst-redirect:named",
+      "subshell:/Desktop/Apps",
+      "subshell-status:4:System:unset",
+      "subshell-loop:a",
+      "subshell-loop:b",
+      "subshell-last:piped",
+      "subshell-first:first",
+      "subshell-first:second",
+      "subshell-nested:inner",
+      "pipeline-cursh-status:0,1:1",
+      "pipeline-cursh-first:1,0:0",
+      "nested-function-piped",
+      "pipeline-nested-status:0",
       "redir-last",
   };
   for (auto fragment : expected) {

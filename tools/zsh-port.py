@@ -136,11 +136,12 @@ def patched_exec(source: str) -> str:
     applied to the shell's own descriptors, the child is spawned with them, and fixfds() puts them
     back. The child goes into the job table as a forked one would, and execpline() waits for the job,
     or leaves it in the background, so pipelines, `&`, Ctrl-Z, `fg`, `bg`, `jobs`, `wait` and
-    `kill %n` are upstream's own. A builtin, function or compound command before a pipe runs in the
-    shell first, its output held in a file for the next stage, and so does a command substitution,
-    with what a subshell would keep to itself put back afterwards. What cannot be done without a
-    copy of the shell is refused: a subshell, process substitution, and a builtin, function or
-    compound command in the background. See ports/zsh/README.md.
+    `kill %n` are upstream's own. What upstream forks a copy of the shell for runs here, in the
+    shell, to completion, with what a subshell would keep to itself put back afterwards: a subshell,
+    a command substitution, and a builtin, function or compound command in the background or before a
+    pipe, whose output is held in a file for the next stage. Each but the substitution joins the job
+    as a process that has already ended. Process substitution, which needs the copy to run beside the
+    shell, is refused. See ports/zsh/README.md.
     """
     desktop_spawn = r"""
 #ifdef DESKTOPOS_NATIVE_SPAWN
@@ -192,19 +193,20 @@ desktop_redirection_supported(LinkList redir)
 }
 
 /*
- * What execute() started, for execcmd_exec() to put into the job table once the shell's
- * descriptors are its own again: the child's process ID, or for a command that could not be
- * started, the status a forked child would have exited with.
+ * What execcmd_exec() puts into the job table once the shell's descriptors are its own again: the
+ * process ID of the child execute() started, or the status of a command that ended without a process
+ * to wait for. That is one that could not be started, with the status a forked child would have
+ * exited with, or one run here in the shell where upstream forks for it, with its own. -1 for none.
  */
 static pid_t desktop_spawned;
-static int desktop_unstarted;
+static int desktop_ended = -1;
 
 /*
- * Process IDs for the commands that were never started, counting down from the largest a pid_t
+ * Process IDs for the commands that ended without a process, counting down from the largest a pid_t
  * holds, which no process here has: kill() of one fails with ESRCH, which killjb() ignores, and no
  * waitpid() returns one.
  */
-static pid_t desktop_unstarted_pid = INT_MAX;
+static pid_t desktop_ended_pid = INT_MAX;
 
 /*
  * The output of a builtin, function or compound command before a pipe, which runs here in the shell
@@ -230,9 +232,9 @@ desktop_capture_file(void)
 
 /*
  * The parent's half of execcmd_fork(): the new process joins the job, as one in a pipeline, in the
- * background or alone. A command that was not started joins it already ended with the status its
- * child would have had, so that $pipestatus and PIPEFAIL see it as they would upstream;
- * desktop_settle() finishes a job of nothing else.
+ * background or alone. A command that ended without a process joins it already ended with the
+ * status its child would have had, so that $?, $pipestatus, PIPEFAIL and `wait` see it as they
+ * would upstream; desktop_settle() finishes a job of nothing else.
  */
 
 /**/
@@ -242,24 +244,28 @@ desktop_join_job(int how, char *text)
     struct timeval now;
     struct timezone dummy_tz;
     Process pn;
+    pid_t pid;
 
-    if (!desktop_spawned && !desktop_unstarted)
+    if (!desktop_spawned && desktop_ended < 0)
 	return;
 
     gettimeofday(&now, &dummy_tz);
-    if (desktop_spawned) {
-	if (how & Z_ASYNC)
-	    lastpid = (zlong) desktop_spawned;
-	addproc(desktop_spawned, text, 0, &now, -1, -1);
+    pid = desktop_spawned ? desktop_spawned : desktop_ended_pid--;
+    if (how & Z_ASYNC)
+	lastpid = (zlong) pid;
+    addproc(pid, text, 0, &now, -1, -1);
+    if (desktop_spawned)
 	pipecleanfilelist(jobtab[thisjob].filelist, 1);
-    } else {
-	addproc(desktop_unstarted_pid--, text, 0, &now, -1, -1);
+    else {
 	for (pn = jobtab[thisjob].procs; pn->next; pn = pn->next)
 	    ;
-	pn->status = desktop_unstarted << 8;
+	pn->status = (desktop_ended & 0377) << 8;
+	/* What the SIGCHLD handler records when it collects a background child. */
+	if ((how & (Z_ASYNC | Z_DISOWN)) == Z_ASYNC)
+	    addbgstatus(pid, desktop_ended & 0377);
     }
     desktop_spawned = 0;
-    desktop_unstarted = 0;
+    desktop_ended = -1;
 }
 
 /*
@@ -282,15 +288,126 @@ desktop_settle(int job)
 }
 
 /*
- * How many command substitutions are running, one inside another. In one, what would end a
- * subshell ends the substitution instead: see desktop_subshell_exit().
+ * How many commands are running here as subshells, one inside another (desktop_subshell_enter()).
+ * In one, what would end a subshell ends the command instead: see desktop_subshell_exit().
  */
 static int desktop_subshells;
 
 /*
- * Ends the innermost command substitution with `status`, as an exit would end the subshell
- * upstream runs it in: the functions it is in return, and desktop_getoutput() takes the status.
- * Zero, doing nothing, outside one, where the caller exits the shell.
+ * What a subshell keeps to itself, saved while a command upstream forks one for runs here in the
+ * shell instead, and put back once it is done.
+ */
+struct desktop_subshell {
+    int breaks, contflag, retflag, emulation;
+    int numpipestats, pipestats[MAX_PIPESTATS];
+    int fds[3], table[3];
+    char opts[OPT_SIZE];
+    char *pwd, *oldpwd;
+};
+
+/*
+ * Starts running something here as the subshell upstream forks for it: the working directory, the
+ * options, descriptors 0, 1 and 2, $pipestatus and the loop and return flags are saved, to be put
+ * back by desktop_subshell_leave(), and parameters declared from here on are local. Job control is
+ * off, as in a subshell, so an exit does not stop to warn about jobs.
+ *
+ * No prototype from makepro.awk, which would name the struct before it is declared.
+ */
+
+static void
+desktop_subshell_enter(struct desktop_subshell *saved)
+{
+    int fd;
+
+    fflush(stdout);
+    fflush(stderr);
+    for (fd = 0; fd < 3; fd++) {
+	saved->table[fd] = fdtable[fd];
+	saved->fds[fd] = movefd(dup(fd));
+    }
+    saved->pwd = ztrdup(pwd);
+    saved->oldpwd = ztrdup(oldpwd);
+    memcpy(saved->opts, opts, OPT_SIZE);
+    saved->numpipestats = numpipestats;
+    memcpy(saved->pipestats, pipestats, sizeof(int) * numpipestats);
+    saved->breaks = breaks;
+    saved->contflag = contflag;
+    saved->retflag = retflag;
+    saved->emulation = emulation;
+
+    opts[MONITOR] = 0;
+    breaks = contflag = retflag = 0;
+    desktop_subshells++;
+    zsh_subshell++;
+    startparamscope();
+}
+
+/*
+ * Finishes what desktop_subshell_enter() started, and returns the status the subshell would have
+ * exited with: that of an exit, or 1 for an error, which ends here rather than in the shell, or
+ * otherwise $?.
+ *
+ * No prototype from makepro.awk, which would name the struct before it is declared.
+ */
+
+static int
+desktop_subshell_leave(struct desktop_subshell *saved)
+{
+    int fd, status = lastval;
+
+    if (exit_pending && exit_level >= locallevel) {
+	status = exit_val;
+	exit_pending = 0;
+    }
+    if (errflag & ERRFLAG_ERROR) {
+	errflag &= ~ERRFLAG_ERROR;
+	if (!status)
+	    status = 1;
+    }
+    endparamscope();
+    zsh_subshell--;
+    desktop_subshells--;
+    breaks = saved->breaks;
+    contflag = saved->contflag;
+    retflag = saved->retflag;
+
+    numpipestats = saved->numpipestats;
+    memcpy(pipestats, saved->pipestats, sizeof(int) * numpipestats);
+    saved->opts[PRIVILEGED] = opts[PRIVILEGED];
+    saved->opts[RESTRICTED] = opts[RESTRICTED];
+    memcpy(opts, saved->opts, OPT_SIZE);
+    emulation = saved->emulation;
+
+    if (strcmp(pwd, saved->pwd) ||
+	(oldpwd && saved->oldpwd && strcmp(oldpwd, saved->oldpwd))) {
+	if (strcmp(pwd, saved->pwd) && chdir(unmeta(saved->pwd)) < 0)
+	    zwarn("cannot return to %s: %e", saved->pwd, errno);
+	zsfree(pwd);
+	pwd = saved->pwd;
+	zsfree(oldpwd);
+	oldpwd = saved->oldpwd;
+	set_pwd_env();
+    } else {
+	zsfree(saved->pwd);
+	zsfree(saved->oldpwd);
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    for (fd = 0; fd < 3; fd++) {
+	if (saved->fds[fd] >= 0)
+	    redup(saved->fds[fd], fd);
+	else
+	    zclose(fd);
+	fdtable[fd] = saved->table[fd];
+    }
+    return status;
+}
+
+/*
+ * Ends the innermost command running as a subshell with `status`, as an exit would end the
+ * subshell upstream runs it in: the functions it is in return, and desktop_subshell_leave() takes
+ * the status. Zero, doing nothing, outside one, where the caller exits the shell.
  */
 
 /**/
@@ -308,25 +425,17 @@ desktop_subshell_exit(int status)
 }
 
 /*
- * $(...) and `...`, run here in the shell where upstream forks a subshell for them. The output goes
+ * $(...) and `...`, run here in the shell as a subshell (desktop_subshell_enter()). The output goes
  * to an unlinked file in /tmp, as a captured pipeline stage's does, and is read once the command is
- * done. What the subshell would have kept to itself is put back afterwards: the working directory,
- * the options, descriptors 0, 1 and 2, $pipestatus, and the parameters it declares, which are local
- * to it. An exit, ERR_EXIT, `exec` of a builtin, `return`, `break` or error ends the substitution
- * rather than the shell or the loop around it. Anything else it changes stays changed: parameters
- * it assigns without declaring them, functions, aliases, traps and the directory stack.
+ * done.
  */
 
 /**/
 static LinkList
 desktop_getoutput(Eprog prog, int qt)
 {
-    int held, fd, saved[3], table[3], status;
-    int obreaks = breaks, ocontflag = contflag, oretflag = retflag;
-    int onumpipestats = numpipestats, opipestats[MAX_PIPESTATS];
-    int oemulation = emulation;
-    char oopts[OPT_SIZE];
-    char *opwd, *ooldpwd;
+    struct desktop_subshell saved;
+    int held, status;
     LinkList retval;
 
     cmdoutpid = 0;
@@ -335,74 +444,12 @@ desktop_getoutput(Eprog prog, int qt)
 	return NULL;
     }
 
-    fflush(stdout);
-    fflush(stderr);
-    for (fd = 0; fd < 3; fd++) {
-	table[fd] = fdtable[fd];
-	saved[fd] = movefd(dup(fd));
-    }
+    desktop_subshell_enter(&saved);
     redup(movefd(dup(held)), 1);
-
-    opwd = ztrdup(pwd);
-    ooldpwd = ztrdup(oldpwd);
-    memcpy(oopts, opts, sizeof(oopts));
-    memcpy(opipestats, pipestats, sizeof(int) * numpipestats);
-
-    /* A subshell does no job control, so an exit in it does not stop to warn about jobs. */
-    opts[MONITOR] = 0;
-    breaks = contflag = retflag = 0;
-    desktop_subshells++;
-    zsh_subshell++;
-    startparamscope();
     cmdpush(CS_CMDSUBST);
     execode(prog, 1, 0, "cmdsubst");
     cmdpop();
-    status = lastval;
-    if (exit_pending && exit_level >= locallevel) {
-	status = exit_val;
-	exit_pending = 0;
-    }
-    if (errflag & ERRFLAG_ERROR) {
-	errflag &= ~ERRFLAG_ERROR;
-	if (!status)
-	    status = 1;
-    }
-    endparamscope();
-    zsh_subshell--;
-    desktop_subshells--;
-    breaks = obreaks;
-    contflag = ocontflag;
-    retflag = oretflag;
-
-    numpipestats = onumpipestats;
-    memcpy(pipestats, opipestats, sizeof(int) * numpipestats);
-    oopts[PRIVILEGED] = opts[PRIVILEGED];
-    oopts[RESTRICTED] = opts[RESTRICTED];
-    memcpy(opts, oopts, sizeof(oopts));
-    emulation = oemulation;
-
-    if (strcmp(pwd, opwd) || (oldpwd && ooldpwd && strcmp(oldpwd, ooldpwd))) {
-	if (strcmp(pwd, opwd) && chdir(unmeta(opwd)) < 0)
-	    zwarn("cannot return to %s: %e", opwd, errno);
-	zsfree(pwd);
-	pwd = opwd;
-	zsfree(oldpwd);
-	oldpwd = ooldpwd;
-	set_pwd_env();
-    } else {
-	zsfree(opwd);
-	zsfree(ooldpwd);
-    }
-
-    fflush(stdout);
-    fflush(stderr);
-    for (fd = 0; fd < 3; fd++) {
-	if (saved[fd] >= 0)
-	    redup(saved[fd], fd);
-	else
-	    zclose(fd);
-	fdtable[fd] = table[fd];
-    }
+    status = desktop_subshell_leave(&saved);
 
     lseek(held, 0, SEEK_SET);
     retval = readoutput(held, qt, NULL);
@@ -459,8 +506,8 @@ desktop_getoutput(Eprog prog, int qt)
         "exec.c",
     )
 
-    # And a builtin or function writing to a pipe runs here too, its output held for the next stage
-    # (desktop_captured), where upstream forks for it.
+    # And a builtin or function writing to a pipe runs here too, as a subshell, where upstream forks
+    # for it.
     source = replaced(
         source,
         "\t    (((is_builtin || is_shfunc) && output) ||",
@@ -470,7 +517,7 @@ desktop_getoutput(Eprog prog, int qt)
 
     # Upstream forks here, before it knows what the command is, for anything in the background or
     # writing to a pipe. Nothing forks: it is decided below, once is_cursh says whether the command
-    # is a program to start or something this shell would have to run beside itself.
+    # is a program to start or something this shell runs as a subshell.
     source = replaced(
         source,
         "    if ((how & Z_ASYNC) || output ||\n\t(last1 == 2 && input && EMULATION(EMULATE_SH))) {",
@@ -482,6 +529,24 @@ desktop_getoutput(Eprog prog, int qt)
         "exec.c",
     )
 
+    # What upstream forks a copy of the shell for, once it knows what the command is, runs here as a
+    # subshell would (desktop_subshell_enter()): a subshell itself, and a builtin, function or
+    # compound command in the background or before a pipe, its output held for the next stage
+    # (desktop_captured). Until it is done, the job it will join is kept: it is list_pipe_job, which
+    # execcursh() and execshfunc() leave alone although it has no process yet, and STAT_NOPRINT, so
+    # that `wait` inside does not wait for it. At done: below, it joins the job as a process that
+    # has already ended.
+    source = replaced(
+        source,
+        "    LinkList preargs;\n\n    doneps4 = 0;",
+        "    LinkList preargs;\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    struct desktop_subshell desktop_saved;\n"
+        "    int desktop_contained = 0, desktop_list_pipe_job = 0, desktop_noprint = 0;\n"
+        "#endif\n\n"
+        "    doneps4 = 0;",
+        "exec.c",
+    )
     source = replaced(
         source,
         "    /* This is nonzero if the command is a current shell procedure? */\n"
@@ -489,28 +554,94 @@ desktop_getoutput(Eprog prog, int qt)
         "    /* This is nonzero if the command is a current shell procedure? */\n"
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
-        "    if (type == WC_SUBSH || !desktop_redirection_supported(redir)) {\n"
-        '        zerr("subshells and process substitution are not supported");\n'
+        "    if (!desktop_redirection_supported(redir)) {\n"
+        '        zerr("process substitution is not supported");\n'
         "        lastval = 1;\n"
         "        return;\n"
         "    }\n"
-        "    if (is_cursh && (how & Z_ASYNC)) {\n"
-        '        zerr("a shell builtin, function or compound command cannot run in the background; "\n'
-        '             "use an external command");\n'
-        "        lastval = 1;\n"
-        "        return;\n"
-        "    }\n"
-        "    if (is_cursh && output) {\n"
-        "        int held = desktop_capture_file();\n"
-        "        if (held < 0) {\n"
-        '            zerr("cannot hold this command\'s output for the next stage: %e", errno);\n'
-        "            lastval = 1;\n"
-        "            return;\n"
+        "    if (type == WC_SUBSH || (is_cursh && ((how & Z_ASYNC) || output))) {\n"
+        "        if (output) {\n"
+        "            int held = desktop_capture_file();\n"
+        "            if (held < 0) {\n"
+        '                zerr("cannot hold this command\'s output for the next stage: %e", errno);\n'
+        "                lastval = 1;\n"
+        "                return;\n"
+        "            }\n"
+        "            output = movefd(dup(held));\n"
+        "            desktop_captured = held;\n"
         "        }\n"
-        "        output = movefd(dup(held));\n"
-        "        desktop_captured = held;\n"
+        "        is_cursh = desktop_contained = 1;\n"
+        "        desktop_list_pipe_job = list_pipe_job;\n"
+        "        list_pipe_job = thisjob;\n"
+        "        desktop_noprint = jobtab[thisjob].stat & STAT_NOPRINT;\n"
+        "        jobtab[thisjob].stat |= STAT_NOPRINT;\n"
+        "        desktop_subshell_enter(&desktop_saved);\n"
         "    }\n"
         "#endif",
+        "exec.c",
+    )
+    # Upstream marks the job of a command that runs in the shell as such, which makes the shell's own
+    # status the job's last. A command run as a subshell is a process of the job instead.
+    source = replaced(
+        source,
+        "\t    jobtab[thisjob].stat |= STAT_CURSH;\n\t    if (!jobtab[thisjob].procs)\n"
+        "\t\tjobtab[thisjob].stat |= STAT_NOPRINT;\n\t    if (is_builtin)\n"
+        "\t\tjobtab[thisjob].stat |= STAT_BUILTIN;\n\t} else {",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t    if (!desktop_contained) {\n"
+        "#endif\n"
+        "\t    jobtab[thisjob].stat |= STAT_CURSH;\n\t    if (!jobtab[thisjob].procs)\n"
+        "\t\tjobtab[thisjob].stat |= STAT_NOPRINT;\n\t    if (is_builtin)\n"
+        "\t\tjobtab[thisjob].stat |= STAT_BUILTIN;\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t    }\n"
+        "#endif\n"
+        "\t} else {",
+        "exec.c",
+    )
+    # A subshell's list, which upstream runs in the forked child and exits, runs here as execcursh()
+    # runs a { ... } list, to return to the shell.
+    source = replaced(
+        source,
+        "\t\tlist_pipe = 0;\n\t\tpipecleanfilelist(filelist, 0);\n"
+        "\t\t/* If we're forked (and we should be), no need to return */\n"
+        '\t\tDPUTS(last1 != 1 && !forked, "BUG: not exiting?");\n'
+        '\t\tDPUTS(type != WC_SUBSH, "Not sure what we\'re doing.");\n'
+        "\t\t/* Skip word only used for try/always blocks */\n"
+        "\t\tstate->pc++;\n\t\texeclist(state, 0, 1);",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\tWordcode end = state->pc + WC_SUBSH_SKIP(state->pc[-1]);\n"
+        "\t\tstate->pc++;\n"
+        "\t\tcmdpush(CS_SUBSH);\n"
+        "\t\texeclist(state, 1, 0);\n"
+        "\t\tcmdpop();\n"
+        "\t\tstate->pc = end;\n"
+        "#else\n"
+        "\t\tlist_pipe = 0;\n\t\tpipecleanfilelist(filelist, 0);\n"
+        "\t\t/* If we're forked (and we should be), no need to return */\n"
+        '\t\tDPUTS(last1 != 1 && !forked, "BUG: not exiting?");\n'
+        '\t\tDPUTS(type != WC_SUBSH, "Not sure what we\'re doing.");\n'
+        "\t\t/* Skip word only used for try/always blocks */\n"
+        "\t\tstate->pc++;\n\t\texeclist(state, 0, 1);\n"
+        "#endif",
+        "exec.c",
+    )
+    # Every way out of a command run as a subshell comes here, its redirections already undone. An
+    # error, a redirection's included, ended the subshell, not the shell.
+    source = replaced(
+        source,
+        " done:\n    if (isset(POSIXBUILTINS) &&",
+        " done:\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    if (desktop_contained) {\n"
+        "\tdesktop_ended = lastval = desktop_subshell_leave(&desktop_saved);\n"
+        "\tredir_err = 0;\n"
+        "\tlist_pipe_job = desktop_list_pipe_job;\n"
+        "\tjobtab[thisjob].stat = (jobtab[thisjob].stat & ~STAT_NOPRINT) | desktop_noprint;\n"
+        "\tdesktop_join_job(how, text);\n"
+        "    }\n"
+        "#endif\n"
+        "    if (isset(POSIXBUILTINS) &&",
         "exec.c",
     )
     source = replaced(
@@ -540,7 +671,7 @@ desktop_getoutput(Eprog prog, int qt)
         "        fflush(stderr);\n"
         "        if (!command) {\n"
         '            zwarn("command not found: %s", arg0);\n'
-        "            desktop_unstarted = 127;\n"
+        "            desktop_ended = 127;\n"
         "            return;\n"
         "        }\n"
         "        for (pp = argv; *pp; pp++)\n"
@@ -550,7 +681,7 @@ desktop_getoutput(Eprog prog, int qt)
         "        if (desktop_spawned < 0) {\n"
         "            desktop_spawned = 0;\n"
         '            zwarn("%e: %s", error, arg0);\n'
-        "            desktop_unstarted = (error == EACCES) ? 126 : 127;\n"
+        "            desktop_ended = (error == EACCES) ? 126 : 127;\n"
         "        }\n"
         "        return;\n"
         "    }\n"

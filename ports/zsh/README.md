@@ -3,7 +3,7 @@
 The port installs `/Desktop/Apps/zsh` from the pinned upstream source. Local build
 generation in [zsh-port.py](../../tools/zsh-port.py) replaces Autoconf and target-side
 build tools. It includes shell syntax, variables, functions, builtins, pathname
-expansion, sourced scripts, redirection, pipelines, background jobs and job control.
+expansion, sourced scripts, redirection, pipelines, subshells, background jobs and job control.
 
 ## Starting commands
 
@@ -36,8 +36,8 @@ Differences from upstream behavior:
 - `MULTIOS` is off; the last redirection wins instead of spawning a tee process.
 - A descriptor 0, 1 or 2 closed with `>&-` is `/dev/null` for a child, so its writes are
   discarded rather than failing; the shell's own descriptor is closed normally.
-- Process substitution, subshells and other constructs requiring `fork` are refused.
-  Command substitution is not one of them; see [Command substitution](#command-substitution).
+- Process substitution in a redirection, such as `< <(cmd)`, is refused before anything is
+  opened; see [Subshells](#subshells).
 
 ## Pipelines
 
@@ -49,26 +49,37 @@ An upstream producer whose consumer exits early ends with status 141 when its ne
 `SIGPIPE`.
 
 As upstream, the last stage runs in the shell when it is a builtin, function or compound command,
-so `cmd | read var` sets `var`. One before a pipe, which upstream forks for, runs in the shell
-first and to completion, its output held in an unlinked file in `/tmp`, which the next stage then
-reads in place of the pipe. So such a stage does not stream: the next stage starts only once it is
-done, one that never finishes never lets the next start, and what it changes in the shell, such as
-a variable, stays changed.
+so `cmd | read var` sets `var`. One before a pipe, which upstream forks for, runs first, as a
+[subshell](#subshells) does here, its output held in an unlinked file in `/tmp`, which the next
+stage then reads in place of the pipe. So such a stage does not stream: the next stage starts only
+once it is done, and one that never finishes never lets the next start.
 
-## Command substitution
+## Subshells
 
-`$(...)` and backquotes run in the shell, where upstream forks a subshell for them, with the
-command's output going to an unlinked file in `/tmp` that the shell reads once the command is done,
-so `/tmp` needs room for all of it.
+What upstream forks a copy of the shell to run, the shell runs itself, to completion, before it
+goes on: a subshell, `( ... )`, a command substitution, and a builtin, function or compound
+command in the background or before a pipe. Each runs as a subshell would, with what a subshell
+keeps to itself put back once it is done: the working directory, the options, descriptors 0, 1 and
+2, `$pipestatus`, and parameters it declares with `typeset` or `local`. An `exit`, `ERR_EXIT`,
+`exec` of a builtin, `return`, `break` or error ends it, with its status, rather than the shell or
+the loop around it. Anything else it changes stays changed, unlike upstream: parameters it assigns
+without declaring them, functions, aliases, traps, the directory stack, and descriptors above 2.
+Job control is off while it runs, as in a subshell, and `$ZSH_SUBSHELL` counts it.
 
-What a subshell would keep to itself is put back once the command is done: the working directory,
-the options, descriptors 0, 1 and 2, `$pipestatus`, and parameters it declares with `typeset` or
-`local`. An `exit`, `ERR_EXIT`, `exec` of a builtin, `return`, `break` or error ends the
-substitution, with its status as `$?`, rather than the shell or the loop around it. Anything else
-it changes stays changed, unlike upstream: parameters it assigns without declaring them, functions,
-aliases, traps, the directory stack, and descriptors above 2.
+All but a command substitution then join their job as a process that has already ended with that
+status, under a process ID no process has, counting down from the largest a `pid_t` holds. So
+`$?`, `$pipestatus`, `PIPEFAIL` and `wait` see the status as they would a forked child's. In the
+background, `$!` names it, but `&` does not let it run beside the shell, which waits for it as it
+would for one in the foreground.
 
-`$(< file)` reads the file without running anything, as upstream does.
+Process substitution does not work: `<(...)` and `>(...)` need their command to run beside the one
+that reads or writes it, and `=(...)` is run by forking, which fails.
+
+### Command substitution
+
+`$(...)` and backquotes run as a subshell does here, with the command's output going to an
+unlinked file in `/tmp` that the shell reads once the command is done, so `/tmp` needs room for all
+of it. The status is `$?`. `$(< file)` reads the file without running anything, as upstream does.
 
 ## Editing and completion
 
@@ -120,7 +131,8 @@ regex ]]` loads: a POSIX extended regular expression, compiled and matched by th
 The job table is upstream's, and with job control on, as it is in an interactive shell, so are
 `&`, `jobs`, `fg`, `bg`, `wait`, `kill %n`, `disown` and the notices of jobs that stop or end.
 Each child's `SIGCHLD` reaches zsh's handler, which collects it with `waitpid`. A builtin, function
-or compound command cannot be put in the background, since it would have to run beside the shell.
+or compound command put in the background runs to completion first, as a
+[subshell](#subshells), and its job has ended by the time the shell goes on.
 
 The shell is its terminal's session, so Ctrl-C, Ctrl-Z, window changes and the window closing reach
 it as attention events, not the job in front of the terminal (see
