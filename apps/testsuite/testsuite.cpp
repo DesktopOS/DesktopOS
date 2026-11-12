@@ -7892,6 +7892,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/mkdir -p $dir/tree/inner; print -- leaf > $dir/tree/inner/leaf; "
       "/Desktop/Apps/find $dir/tree -delete; "
       "[[ -e $dir/tree ]] && print -- find-delete:left || print -- find-delete:gone; "
+      // And awk, selecting fields by a field's value, as antigen lists its cloned bundles.
+      "print -l 'one true' 'two false' | /Desktop/Apps/awk '$2 == \"true\" {print \"awk:\" $1}'; "
       // :A follows a symbolic link on the system volume, through the C library's readlink.
       "link=/Desktop/Test/Relative.txt; print -- link-resolved:${link:A}; "
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
@@ -8104,6 +8106,7 @@ static int useZsh() {
       "multibyte:3:\xc3\x89T\xc3\x89",
       "sed-in-place:after",
       "find-delete:gone",
+      "awk:one",
       "link-resolved:/Desktop/Test/Sectors.txt",
       "user:user:/Home:/",
       "datetime-now:seconds:real",

@@ -22,6 +22,7 @@ CONFIG_TOYBOX_LSM_NONE=y
 # stores. Decompression would work either way.
 CONFIG_TOYBOX_LIBZ=y
 
+CONFIG_AWK=y
 CONFIG_BASE32=y
 CONFIG_BASE64=y
 CONFIG_BASENAME=y
