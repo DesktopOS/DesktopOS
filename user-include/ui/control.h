@@ -106,7 +106,9 @@ enum class Grip {
 // The behavior of a kind of element: how it is measured, painted and operated. An element's
 // `control` is shared and immutable, holding what the declaration said that only its kind uses,
 // such as a binding or a range; anything that has to last between declarations is the node's
-// state, which a new declaration keeps only while its control is of the same type. See
+// state, which a new declaration keeps only while its control is of the same type. Each declaration
+// brings a control of its own, so a callback that outlives the call that made it, as a context
+// menu item's does, finds its node again and uses the control the node holds then. See
 // library/ui/README.md#controls.
 //
 // Methods that change things return whether anything changed, as Tree's input methods do. Actions

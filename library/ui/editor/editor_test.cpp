@@ -370,6 +370,25 @@ void pointer() {
   check(f.selected() == "ne two three\nfo", "a drag selects across lines");
 }
 
+// A context menu item acts on the editor as it is declared when the item is chosen, since every
+// rebuild while the menu is open brings a new control.
+void menu() {
+  Fixture f("one");
+  f.keys("<C-End>x");
+  check(f.tree.context(f.x(1), f.y(0)) && !f.tree.overlay().empty(),
+        "a secondary press opens the menu");
+  auto shown = std::make_shared<Document>("two");
+  shown->replace(3, 3, "y", {3, 3});
+  shown->close({4, 4});
+  f.tree.update(view("editor", shown, f.options));
+  f.tree.relayout();
+  check(!f.tree.overlay().empty(), "the menu stays open through a rebuild");
+  f.tree.key(Key::Down);
+  f.tree.key(Key::Enter);
+  check(f.tree.overlay().empty() && shown->text() == "two" && f.text() == "onex",
+        "Undo undoes the document the editor shows when it is chosen");
+}
+
 void wrapping() {
   Options options;
   options.wrap = true;
@@ -526,6 +545,7 @@ int main(int argc, char **argv) {
   requests();
   clipboard();
   pointer();
+  menu();
   wrapping();
   scrolling();
   painting(argc > 1 ? argv[1] : nullptr);

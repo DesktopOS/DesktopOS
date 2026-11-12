@@ -306,9 +306,9 @@ which is how a combo box and the Shell's menu and slider buttons close their pop
 ### Context menus
 
 A secondary press, the right button's (`Tree::context`), focuses the enabled control under it and
-asks its control (`Control::context`) to open a context menu, which a text field and a table with
-a declared menu do. A [`ContextMenu`](../../user-include/ui/control.h) is a [menu](#menus) in a
-tree of its own, opened at the pointer as the control's overlay, which a
+asks its control (`Control::context`) to open a context menu, which a text field, an editor and a
+table with a declared menu do. A [`ContextMenu`](../../user-include/ui/control.h) is a
+[menu](#menus) in a tree of its own, opened at the pointer as the control's overlay, which a
 [window host](#window-host) shows in a [popup](#popups) hanging from the pointer; without one it
 is drawn over the window, kept inside it. A control deriving from `ContextMenuControl` keeps the
 menu in its node's `ContextMenuState` and has the overlay's painting and input passed to it. The

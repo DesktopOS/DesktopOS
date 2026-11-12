@@ -363,12 +363,18 @@ public:
       session.keymap->pointed(session, false);
     }
     tree.hoverOn(node.id);
-    auto act = [&tree, id = node.id, this](std::function<void(Tree &, Node &)> run) {
-      return [&tree, id, this, run = std::move(run)] {
-        if (auto *found = tree.node(id)) {
-          run(tree, *found);
-          this->after(tree, *found, *stateOf<EditorState>(*found));
+    // An item runs after the rebuilds made while the menu was open, each of which replaces this
+    // control with its declaration's, so it finds the node again and uses the control it holds.
+    auto act = [&tree, id = node.id](void (*use)(Session &)) {
+      return [&tree, id, use] {
+        auto *found = tree.node(id);
+        const auto *control =
+            found ? dynamic_cast<const EditorControl *>(found->element.control.get()) : nullptr;
+        if (!control) {
+          return;
         }
+        control->withSession(*found, use);
+        control->after(tree, *found, *stateOf<EditorState>(*found));
       };
     };
     auto token = state.menuLifetime.token();
@@ -377,24 +383,17 @@ public:
     };
     bool selected = !session.selection.empty() || session.span != Span::Characters;
     bool editable = session.editable();
-    auto undo = Action{token, act([this](Tree &, Node &found) {
-                         withSession(found, [](Session &s) { s.undo(); });
-                       })};
-    auto redo = Action{token, act([this](Tree &, Node &found) {
-                         withSession(found, [](Session &s) { s.redo(); });
-                       })};
-    auto remove = Action{token, act([this](Tree &, Node &found) {
-                           withSession(found, [](Session &s) {
-                             auto range = s.selectedRange();
-                             s.close();
-                             s.replace(range.first, range.last, {});
-                             s.moveTo(range.first);
-                             s.span = Span::Characters;
-                             s.close();
-                           });
+    auto undo = Action{token, act([](Session &s) { s.undo(); })};
+    auto redo = Action{token, act([](Session &s) { s.redo(); })};
+    auto remove = Action{token, act([](Session &s) {
+                           auto range = s.selectedRange();
+                           s.close();
+                           s.replace(range.first, range.last, {});
+                           s.moveTo(range.first);
+                           s.span = Span::Characters;
+                           s.close();
                          })};
-    auto all =
-        Action{token, act([this](Tree &, Node &found) { withSession(found, selectEverything); })};
+    auto all = Action{token, act(selectEverything)};
     openMenu(
         tree, node, x, y,
         {menuItem("undo", "Undo", undo, editable && document->canUndo()),
