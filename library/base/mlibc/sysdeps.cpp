@@ -178,6 +178,12 @@ uid_t Sysdeps<GetEuid>::operator()() { return 0; }
 gid_t Sysdeps<GetGid>::operator()() { return 0; }
 gid_t Sysdeps<GetEgid>::operator()() { return 0; }
 
+// There is one group, every process's own (see GetGid), so none has a supplementary group.
+int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *count) {
+  *count = 0;
+  return 0;
+}
+
 int Sysdeps<GetHostname>::operator()(char *buffer, size_t size) {
   constexpr const char *kName = "desktop";
   if (size <= strlen(kName)) {

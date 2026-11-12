@@ -11270,6 +11270,9 @@ static int useToybox() {
       // time starts its command as a child and reads its processor time from wait4().
       {"time", {"toybox", "time", "-p", "toybox", "true"}, "user ", 0},
       {"time exit status", {"toybox", "time", "toybox", "false"}, "real", 1},
+
+      // id lists the groups getgroups() reports, which are none beyond the one group.
+      {"id", {"toybox", "id"}, "uid=0(user) gid=0(user) groups=0(user)", 0},
       {"rm copied trees",
        {"toybox", "rm", "-rf", onTestData("/toys/linked"), onTestData("/toys/preserved"),
         onTestData("/toys/configuration"), onTestData("/toys/below"), onTestData("/toys/installed"),
