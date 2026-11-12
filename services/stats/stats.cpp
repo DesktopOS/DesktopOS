@@ -269,6 +269,7 @@ public:
       listed[index].setThreads(entry.threadCount);
       listed[index].setProcessorMicroseconds(entry.processorMicroseconds +
                                              uncharged(read, entry.id));
+      listed[index].setCreatedMicroseconds(entry.createdNanoseconds / 1000);
       listed[index].setResidentPages(entry.residentPages);
       listed[index].setPrivatePages(entry.privatePages);
       listed[index].setTablePages(entry.tablePages);

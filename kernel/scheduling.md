@@ -147,7 +147,8 @@ rather than something enforced: any program may start one at normal.
 ### Niceness
 
 The C library's `getpriority`, `setpriority` and `nice` map Unix niceness onto the
-levels ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)):
+levels, and `ps -o nice` reports a process's level the same way
+([niceness.h](../user-include/base/niceness.h)):
 
 | Niceness | Level | Reported as |
 |---|---|---:|

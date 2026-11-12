@@ -141,6 +141,7 @@ Snapshot sample() {
        .priority = 4,
        .threads = 1,
        .processorMicroseconds = 1500000,
+       .createdMicroseconds = 2000000,
        .residentPages = 200,
        .privatePages = 120,
        .tablePages = 8},
@@ -211,6 +212,23 @@ void checkShare() {
   check("time ran backwards", text::formatShare(2000, 1000, 1000000), "0.0%");
 
   check("no time passed", text::formatShare(0, 1000, 0), "0.0%");
+}
+
+// What ps -o writes, in the forms POSIX gives, which scripts parse.
+void checkPosix() {
+  check("no processor time", text::formatPosixTime(0), "00:00:00");
+  check("seconds are truncated", text::formatPosixTime(1990000), "00:00:01");
+  check("an hour four minutes five", text::formatPosixTime(3845000000ull), "01:04:05");
+  check("days of processor time", text::formatPosixTime(183845000000ull), "2-03:04:05");
+
+  check("just created", text::formatPosixElapsed(0), "00:00");
+  check("minutes without hours", text::formatPosixElapsed(245000000), "04:05");
+  check("hours once there are some", text::formatPosixElapsed(3845000000ull), "01:04:05");
+  check("days since creation", text::formatPosixElapsed(183845000000ull), "2-03:04:05");
+
+  check("no life yet", text::formatPosixShare(1000, 0), "0.0");
+  check("a quarter of a processor", text::formatPosixShare(250000, 1000000), "25.0");
+  check("past one processor", text::formatPosixShare(3000000, 2000000), "150.0");
 }
 
 void checkSummary() {
@@ -314,6 +332,8 @@ void checkNames() {
   check("process name value", value, "Vfs");
   check("pages become bytes", text::namedValue(from, "process.1.resident", value), true);
   check("resident value", value, std::to_string(200ull * 4096));
+  check("a creation time", text::namedValue(from, "process.1.created", value), true);
+  check("in microseconds", value, "2000000");
 
   // What does not resolve. A name nothing answers to, an index past the end of the list, a group
   // that exists with a leaf that does not, and a prefix on its own.
@@ -384,8 +404,8 @@ void checkEnumeration() {
       ++failures;
     }
   });
-  // Fifteen names each, and process.count.
-  check("both processes are enumerated", underProcess == (2 * 15) + 1, true);
+  // Sixteen names each, and process.count.
+  check("both processes are enumerated", underProcess == (2 * 16) + 1, true);
 
   size_t underMount = 0;
   text::eachNamedValue(from, "mount", [&](const std::string &name, const std::string &) {
@@ -537,6 +557,7 @@ int main() {
   checkDuration();
   checkPercent();
   checkShare();
+  checkPosix();
   checkSummary();
   checkNames();
   checkMounts();

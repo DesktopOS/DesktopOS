@@ -42,6 +42,13 @@ std::string formatPercent(uint64_t part, uint64_t whole);
 // whose in-flight corrections make the total go backwards.
 std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds);
 
+// The forms POSIX gives ps's -o fields, which scripts parse. Times are in whole seconds, truncated:
+// processor time as "[dd-]hh:mm:ss" and time since creation as "[[dd-]hh:]mm:ss". A share of one
+// processor is a bare percentage to one decimal, "12.3", uncapped as formatShare's is.
+std::string formatPosixTime(uint64_t microseconds);
+std::string formatPosixElapsed(uint64_t microseconds);
+std::string formatPosixShare(uint64_t part, uint64_t whole);
+
 // Memory figures, computed once.
 //
 // `used` is memory neither free nor reclaimable. The cache is counted separately, since the machine

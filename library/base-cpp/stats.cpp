@@ -162,6 +162,7 @@ base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats
           .system = entry.getSystem(),
           .threads = entry.getThreads(),
           .processorMicroseconds = entry.getProcessorMicroseconds(),
+          .createdMicroseconds = entry.getCreatedMicroseconds(),
           .residentPages = entry.getResidentPages(),
           .privatePages = entry.getPrivatePages(),
           .tablePages = entry.getTablePages(),

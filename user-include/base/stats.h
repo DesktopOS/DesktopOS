@@ -115,6 +115,10 @@ struct Process {
   // Already corrected for the process's current quantum by the service, so callers need not know
   // the kernel only charges a thread when it gives up the processor.
   uint64_t processorMicroseconds = 0;
+
+  // When it was created, on the uptime's clock (Snapshot::upMicroseconds), which is the C library's
+  // CLOCK_MONOTONIC.
+  uint64_t createdMicroseconds = 0;
   uint64_t residentPages = 0;
   uint64_t privatePages = 0;
   uint64_t tablePages = 0;

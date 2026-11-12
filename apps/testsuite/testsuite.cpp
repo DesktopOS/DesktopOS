@@ -10358,6 +10358,44 @@ static int useStatsUtilities() {
   expect({"ps", "-t", "999999"}, 1, {});
   expect({"ps", "-t", "notanumber"}, 1, {});
 
+  // POSIX's -p and -o. With every header empty the output is only the values, which is what
+  // scripts read, so it is compared whole.
+  auto same = [&](const std::string &got, const std::string &wanted) {
+    if (got != wanted) {
+      debugf("  ps printed \"%s\", wanted \"%s\".\n", got.c_str(), wanted.c_str());
+      ++failures;
+    }
+  };
+  same(expect({"ps", "-p", self, "-o", "pid="}, 0, {}), self + "\n");
+  // Arguments in the option's own word, as POSIX allows.
+  same(expect({"ps", "-o", "pid=", "-o", "ppid=", "-ocomm=", "-p" + self}, 0, {}),
+       self + " " + std::to_string(parentId) + " TestSuite\n");
+  expect({"ps", "-p", self, "-o", "pid,comm"}, 0, {"PID", "COMMAND", "TestSuite"});
+  // A header runs to the end of its argument, so this is one column.
+  same(expect({"ps", "-p", self, "-o", "comm=NAME,pid"}, 0, {}), "NAME,pid\nTestSuite\n");
+
+  // Named, the kernel is listed without -a.
+  same(expect({"ps", "-p", "0", "-o", "comm="}, 0, {}), "Kernel\n");
+  // Two processes, the list separated by a blank, with numbers aligned right.
+  same(expect({"ps", "-o", "pid=", "-p", "0 " + self}, 0, {}),
+       std::string(self.size() - 1, ' ') + "0\n" + self + "\n");
+
+  // What the C library reports, from outside.
+  same(expect({"ps", "-p", self, "-o", "nice="}, 0, {}),
+       std::to_string(getpriority(PRIO_PROCESS, 0)) + "\n");
+  const auto *user = getpwuid(getuid());
+  same(expect({"ps", "-p", self, "-o", "user="}, 0, {}),
+       std::string(user ? user->pw_name : "") + "\n");
+  expect({"ps", "-p", self, "-o", "time,etime,pcpu"}, 0, {"TIME", "ELAPSED", "%CPU", ":", "."});
+
+  // Naming only processes that do not exist fails, which is how a script asks whether one does.
+  expect({"ps", "-p", "999999"}, 1, {});
+  expect({"ps", "-p", "notanumber"}, 1, {});
+  expect({"ps", "-p"}, 1, {});
+  expect({"ps", "-o", "nonsense"}, 1, {});
+  expect({"ps", "-t", self, "-o", "pid"}, 1, {});
+  expect({"ps", "stray"}, 1, {});
+
   // top into a pipe prints one plain screen, since a redraw loop into a non-terminal would produce
   // a file full of escapes. The check is that no escape appears.
   auto screen =

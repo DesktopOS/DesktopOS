@@ -12,6 +12,7 @@
 #include <base/files.h>
 #include <base/log.h>
 #include <base/memory.h>
+#include <base/niceness.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/readiness.h>
@@ -204,49 +205,14 @@ int Sysdeps<SetPgid>::operator()(pid_t, pid_t) { return 0; }
 
 void Sysdeps<Yield>::operator()() { desktop::base::threadYield(); }
 
-// Unix niceness over the scheduler's levels (kernel/scheduling.md#from-user-space). There are five
-// levels rather than forty values, and each is strictly above the ones below it rather than a
-// weight, so a value means the level whose own value is nearest, ties going toward normal, and a
-// level reports its own value: nice(1) changes nothing, and nice(10) makes a process run only when
-// nothing at normal can.
 namespace {
 
-struct NiceLevel {
-  int nice;
-  desktop::ProcessPriority level;
-};
-
-constexpr NiceLevel kNiceLevels[] = {
-    {-20, desktop::ProcessPriority::kHigh}, {-10, desktop::ProcessPriority::kAboveNormal},
-    {0, desktop::ProcessPriority::kNormal}, {10, desktop::ProcessPriority::kLow},
-    {19, desktop::ProcessPriority::kIdle},
-};
-
-desktop::ProcessPriority levelOfNice(int nice) {
-  nice = (nice < -20) ? -20 : ((nice > 19) ? 19 : nice);
-  auto distance = [nice](const NiceLevel &entry) {
-    return (entry.nice > nice) ? entry.nice - nice : nice - entry.nice;
-  };
-  const auto *nearest = &kNiceLevels[2];
-  for (const auto &entry : kNiceLevels) {
-    auto closer = distance(entry) < distance(*nearest);
-    auto tied = (distance(entry) == distance(*nearest)) &&
-                (((entry.nice < 0) ? -entry.nice : entry.nice) <
-                 ((nearest->nice < 0) ? -nearest->nice : nearest->nice));
-    if (closer || tied) {
-      nearest = &entry;
-    }
-  }
-  return nearest->level;
-}
-
-int niceOfLevel(uint8_t level) {
-  for (const auto &entry : kNiceLevels) {
-    if (static_cast<uint8_t>(entry.level) == level) {
-      return entry.nice;
-    }
-  }
-  return 0;
+// The niceness of a process's own level, which is always one a process can be given; see
+// <base/niceness.h>.
+int niceOf(uint8_t level) {
+  int nice = 0;
+  desktop::base::niceOfLevel(level, nice);
+  return nice;
 }
 
 // The process `which` and `who` name, as a handle the caller closes unless it is kCurrentProcess:
@@ -313,7 +279,7 @@ int Sysdeps<GetPriority>::operator()(int which, id_t who, int *value) {
   auto error = levelOf(process, level);
   releaseTarget(process);
   if (!error) {
-    *value = niceOfLevel(level);
+    *value = niceOf(level);
   }
   return error;
 }
@@ -324,7 +290,7 @@ int Sysdeps<SetPriority>::operator()(int which, id_t who, int prio) {
     return error;
   }
 
-  auto error = setLevel(process, levelOfNice(prio));
+  auto error = setLevel(process, desktop::base::levelOfNice(prio));
   releaseTarget(process);
   return error;
 }
@@ -338,14 +304,15 @@ int Sysdeps<Nice>::operator()(int increment, int *value) {
 
   // Clamped first, so a huge increment cannot overflow.
   increment = (increment < -40) ? -40 : ((increment > 40) ? 40 : increment);
-  auto error = setLevel(desktop::kCurrentProcess, levelOfNice(niceOfLevel(level) + increment));
+  auto error =
+      setLevel(desktop::kCurrentProcess, desktop::base::levelOfNice(niceOf(level) + increment));
   if (error) {
     return (error == EACCES) ? EPERM : error;
   }
   if ((error = levelOf(desktop::kCurrentProcess, level))) {
     return error;
   }
-  *value = niceOfLevel(level);
+  *value = niceOf(level);
   return 0;
 }
 

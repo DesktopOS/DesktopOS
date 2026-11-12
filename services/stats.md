@@ -79,6 +79,30 @@ process list. With no user/kernel split, all of it is reported as user time, and
 `rusage` field is counted. `RUSAGE_CHILDREN` and the children's fields of `times` count the
 children this process has collected, not their own children.
 
+## ps
+
+`ps` lists running processes, leaving out the kernel and exiting processes unless
+`-a` asks for them or `-p` names them. `-p` and `-o` are POSIX's: `-p` lists only the
+processes whose IDs it is given, and `ps` exits with 1 when none of them exists. `-o`
+writes the fields it names, aligned in columns, in place of the usual ones; a field
+named as `field=header` takes the rest of the argument as its header, and when every
+header is empty no header line is written, so `ps -o comm= -p $$` prints only the
+name. The fields are POSIX's, and some report what this system has rather than what
+Unix does:
+
+| Field | Reports |
+|---|---|
+| `user`, `ruser`, `group`, `rgroup` | The one user and group, as `getuid` and `getgid` report in every process |
+| `pgid` | The process's own ID, since each process is its own group |
+| `pcpu` | Processor time over the time since the process was created, one processor being 100 |
+| `nice` | The niceness its level reports ([scheduling](../kernel/scheduling.md#niceness)) |
+| `etime` | The time since it was created, which `sysctl process.N.created` gives on the uptime's clock |
+| `vsz` | `-`, since no virtual size is recorded |
+| `tty` | `?`, since there are no sessions and nothing records which terminal a process holds |
+| `args` | The name, as `comm` does, since arguments are not recorded |
+
+`ps -t <pid>` lists one process's threads instead, and takes neither `-p` nor `-o`.
+
 ## Memory and allocators
 
 Free memory is the allocator's current count, not a guarantee for future allocations.

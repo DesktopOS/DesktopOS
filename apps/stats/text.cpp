@@ -245,6 +245,7 @@ constexpr NamedProcess kProcessNames[] = {
     {"priority", [](const Process &of, uint64_t) { return decimal(of.priority); }},
     {"threads", [](const Process &of, uint64_t) { return decimal(of.threads); }},
     {"time", [](const Process &of, uint64_t) { return decimal(of.processorMicroseconds); }},
+    {"created", [](const Process &of, uint64_t) { return decimal(of.createdMicroseconds); }},
     {"resident", [](const Process &of, uint64_t page) { return decimal(of.residentPages * page); }},
     {"private", [](const Process &of, uint64_t page) { return decimal(of.privatePages * page); }},
     {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
@@ -427,15 +428,43 @@ std::string formatDuration(uint64_t microseconds) {
 }
 
 namespace {
-std::string percent(uint64_t part, uint64_t whole) {
+// A percentage to one decimal, without the sign.
+std::string percentage(uint64_t part, uint64_t whole) {
   if (!whole) {
-    return "0.0%";
+    return "0.0";
   }
 
   auto tenths = (part * 1000 + (whole / 2)) / whole;
   char buffer[32];
-  snprintf(buffer, sizeof(buffer), "%llu.%llu%%", static_cast<unsigned long long>(tenths / 10),
+  snprintf(buffer, sizeof(buffer), "%llu.%llu", static_cast<unsigned long long>(tenths / 10),
            static_cast<unsigned long long>(tenths % 10));
+  return buffer;
+}
+
+std::string percent(uint64_t part, uint64_t whole) { return percentage(part, whole) + "%"; }
+
+// "[dd-]hh:mm:ss", leaving out the hours when there are none and `hours` is false.
+std::string clockTime(uint64_t microseconds, bool hours) {
+  auto seconds = microseconds / kMicrosecondsPerSecond;
+  auto days = seconds / 86400;
+  hours = hours || days || (seconds >= 3600);
+
+  char buffer[64];
+  if (days) {
+    snprintf(buffer, sizeof(buffer), "%llu-", static_cast<unsigned long long>(days));
+  } else {
+    buffer[0] = 0;
+  }
+
+  auto used = strlen(buffer);
+  if (hours) {
+    snprintf(buffer + used, sizeof(buffer) - used,
+             "%02llu:", static_cast<unsigned long long>((seconds / 3600) % 24));
+    used = strlen(buffer);
+  }
+  snprintf(buffer + used, sizeof(buffer) - used, "%02llu:%02llu",
+           static_cast<unsigned long long>((seconds / 60) % 60),
+           static_cast<unsigned long long>(seconds % 60));
   return buffer;
 }
 } // namespace
@@ -451,6 +480,12 @@ std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicrose
 
   return percent(after - before, elapsedMicroseconds);
 }
+
+std::string formatPosixTime(uint64_t microseconds) { return clockTime(microseconds, true); }
+
+std::string formatPosixElapsed(uint64_t microseconds) { return clockTime(microseconds, false); }
+
+std::string formatPosixShare(uint64_t part, uint64_t whole) { return percentage(part, whole); }
 
 MemorySummary summarise(const Memory &memory) {
   MemorySummary summary;

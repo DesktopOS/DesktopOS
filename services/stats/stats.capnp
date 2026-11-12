@@ -136,6 +136,10 @@ struct ProcessInfo {
   # in-flight time so callers need not.
   processorMicroseconds @7 :UInt64;
 
+  # When it was created, on the clock `processors` reads the uptime from, which is the monotonic
+  # clock; the difference is how long it has existed.
+  createdMicroseconds @16 :UInt64;
+
   # As processMemoryInfo reports them, and zero for a process far enough through exiting to have
   # released its address space.
   residentPages @8 :UInt64;

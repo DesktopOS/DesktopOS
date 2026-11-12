@@ -228,7 +228,8 @@ struct ProcessListEntry {
   uint32_t threadCount;
   ProcessListState state;
 
-  // A ProcessPriority value, or eight for the kernel's critical level.
+  // A ProcessPriority value. The kernel's is kNormal; its threads set their own levels (see
+  // kernel/scheduling.md).
   uint8_t priority;
 
   // Whether this is the kernel: ID zero, not a process anything can act on.
