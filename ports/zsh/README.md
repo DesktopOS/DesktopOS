@@ -86,7 +86,9 @@ of it. The status is `$?`. `$(< file)` reads the file without running anything, 
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
 and Vi mode. The terminal's Delete sequence removes the character at the cursor, and Home and End
 move to the start and end of the line, in the default Emacs and Vi keymaps. Alt or Control with
-Left or Right moves a word back or forward.
+Left or Right moves a word back or forward. `zsh/zleparameter`, also linked in, gives its widgets
+and keymaps as `$widgets` and `$keymaps`, which `add-zle-hook-widget` and plugins that wrap
+widgets read.
 
 `zsh/complete` and `zsh/compctl` give a shell without `compinit` basic command, path and
 shell-name completion. The function-based completion system is installed too: upstream's

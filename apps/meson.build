@@ -58,8 +58,8 @@ zsh_zle_names = [
 ]
 
 # The core completion engine and its default completion frontend, which ZLE's expand-or-complete
-# widget loads the first time TAB is pressed, the modules compinit's function library uses, and
-# zsh/datetime and zsh/regex. See tools/zsh-port.py for what each is for.
+# widget loads the first time TAB is pressed, the modules compinit's function library uses,
+# zsh/zleparameter, zsh/datetime and zsh/regex. See tools/zsh-port.py for what each is for.
 zsh_complete_names = [
   'complete',
   'compcore',
@@ -68,6 +68,7 @@ zsh_complete_names = [
 ]
 zsh_compctl_names = ['compctl']
 zsh_completion_module_names = ['computil', 'complist']
+zsh_zle_module_names = ['zleparameter']
 zsh_module_names = ['parameter', 'zutil', 'datetime', 'regex']
 
 zsh_upstream_sources = []
@@ -83,7 +84,7 @@ foreach source : zsh_zle_names
     zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
   endif
 endforeach
-foreach source : zsh_complete_names + zsh_compctl_names + zsh_completion_module_names
+foreach source : zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_zle_module_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
 endforeach
 foreach source : zsh_module_names
@@ -133,7 +134,7 @@ zsh_generated_outputs = [
   'desktop-jobs.c',
   'desktop-signals.c',
 ]
-zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_module_names
+zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_zle_module_names + zsh_module_names
 foreach source : zsh_epro_names + zsh_zle_names + zsh_module_sources
   zsh_generated_outputs += source + '.epro'
 endforeach
@@ -152,6 +153,7 @@ zsh_generated_outputs += [
   'zutil.mdh',
   'datetime.mdh',
   'regex.mdh',
+  'zleparameter.mdh',
   'zle_things.h',
   'zle_widget.h',
   'thingies.list',
@@ -183,6 +185,7 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'Zle' / 'compctl.mdd',
     zsh_source_root / 'Src' / 'Zle' / 'computil.mdd',
     zsh_source_root / 'Src' / 'Zle' / 'complist.mdd',
+    zsh_source_root / 'Src' / 'Zle' / 'zleparameter.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'parameter.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'zutil.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'datetime.mdd',

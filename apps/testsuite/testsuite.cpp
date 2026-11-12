@@ -7909,6 +7909,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // The function library beside the completion functions, where fpath starts.
       "autoload -Uz is-at-least add-zsh-hook; is-at-least 5.9 && print -- autoload-version; "
       "add-zsh-hook precmd true && print -- autoload-hook:$precmd_functions; "
+      // The line editor's tables, which zsh/zleparameter loads with the editor itself.
+      "print -- zleparameter:$widgets[accept-line]:${keymaps[(r)emacs]}; "
       // Command substitution, run in this shell where upstream forks a subshell: the output split
       // into words without its trailing newlines, the status of what ran, and what a subshell keeps
       // to itself: an exit, a break, the working directory, the parameters it declares and the
@@ -8111,6 +8113,7 @@ static int useZsh() {
       "regex-miss",
       "autoload-version",
       "autoload-hook:true",
+      "zleparameter:builtin:emacs",
       "subst-external:one two",
       "subst-lines:2:a,b",
       "subst-backtick:tick",

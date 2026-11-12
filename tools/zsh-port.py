@@ -71,7 +71,9 @@ ZLE = [
 # machinery), zsh/complist (menu selection and colored listings), zsh/parameter (the shell's tables
 # as associative arrays, such as $commands and $functions) and zsh/zutil (zstyle and zparseopts).
 # zsh/datetime gives the shell the time ($EPOCHSECONDS, $EPOCHREALTIME and strftime) and zsh/regex
-# the =~ condition, through the C library's regcomp(); antigen uses both.
+# the =~ condition, through the C library's regcomp(); antigen uses both. zsh/zleparameter is the
+# line editor's tables as associative arrays, $widgets and $keymaps, which add-zle-hook-widget and
+# the plugins that wrap widgets read.
 COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
 COMPCTL = ["compctl"]
 COMPUTIL = ["computil"]
@@ -80,7 +82,8 @@ PARAMETER = ["parameter"]
 ZUTIL = ["zutil"]
 DATETIME = ["datetime"]
 REGEX = ["regex"]
-ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL + COMPUTIL + COMPLIST
+ZLEPARAMETER = ["zleparameter"]
+ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL + COMPUTIL + COMPLIST + ZLEPARAMETER
 MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL + DATETIME + REGEX
 
 # The modules linked in after zsh/main, each with the .mdd that names its dependencies and the
@@ -95,6 +98,7 @@ LINKED_MODULES = [
     ("zsh/zutil", "Src/Modules/zutil.mdd"),
     ("zsh/datetime", "Src/Modules/datetime.mdd"),
     ("zsh/regex", "Src/Modules/regex.mdd"),
+    ("zsh/zleparameter", "Src/Zle/zleparameter.mdd"),
 ]
 
 
@@ -1422,7 +1426,7 @@ def main() -> None:
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
-    for name in COMPLETE + COMPCTL + COMPUTIL + COMPLIST:
+    for name in COMPLETE + COMPCTL + COMPUTIL + COMPLIST + ZLEPARAMETER:
         exported, local = generate_prototypes(source_root, source_root / f"Src/Zle/{name}.c", name)
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
@@ -1458,6 +1462,9 @@ def main() -> None:
     outputs["zutil.mdh"].write_text(linked_module_header("zsh/zutil", ZUTIL, [("zsh/complete", "complete.mdh")], []))
     for module, sources in (("zsh/datetime", DATETIME), ("zsh/regex", REGEX)):
         outputs[f"{sources[0]}.mdh"].write_text(linked_module_header(module, sources, [("zsh/main", "zsh.mdh")], []))
+    outputs["zleparameter.mdh"].write_text(
+        linked_module_header("zsh/zleparameter", ZLEPARAMETER, [("zsh/zle", "zle.mdh")], [])
+    )
 
     outputs["zsh.mdh"].write_text(module_header())
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
