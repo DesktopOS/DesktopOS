@@ -256,7 +256,6 @@ it, except that a path written as a directory (ending in `/`, `.` or `..`) alway
 follows. `open` with `O_NOFOLLOW` fails with `ELOOP` at a link, `O_CREAT | O_EXCL`
 counts a link as an existing name, and `O_CREAT` alone through a link to a missing
 file creates that file. `rmdir` of a link fails with `ENOTDIR` whatever it leads to.
-Hard links are not supported: `link()` returns `ENOSYS`.
 
 ## Renaming and moving
 

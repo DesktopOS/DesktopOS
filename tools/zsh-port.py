@@ -143,19 +143,21 @@ def patched_exec(source: str) -> str:
     `kill %n` are upstream's own. What upstream forks a copy of the shell for runs here, in the
     shell, to completion, with what a subshell would keep to itself put back afterwards: a subshell,
     a command substitution, and a builtin, function or compound command in the background or before a
-    pipe, whose output is held in a file for the next stage. Each but the substitution joins the job
-    as a process that has already ended. Process substitution, which needs the copy to run beside the
-    shell, is refused. See ports/zsh/README.md.
+    pipe, whose output is held in a file for the next stage, and the command of <(...) or =(...),
+    whose output is held in a file for the command that names it. Each but the substitutions joins
+    the job as a process that has already ended. >(...), whose command has to run beside the one
+    writing to it, is refused. See ports/zsh/README.md.
     """
     desktop_spawn = r"""
 #ifdef DESKTOPOS_NATIVE_SPAWN
 /*
- * Whether a word holds a process substitution, which needs a copy of the shell.
+ * Whether a word holds >(...), whose command reads what another writes as it is written, so needs a
+ * copy of the shell running beside it.
  */
 
 /**/
 static int
-desktop_word_has_process_substitution(char *word)
+desktop_word_has_output_substitution(char *word)
 {
     char *scan;
 
@@ -163,17 +165,16 @@ desktop_word_has_process_substitution(char *word)
 	return 0;
 
     for (scan = word; *scan; scan++) {
-	if ((*scan == Inang || *scan == OutangProc ||
-	     (scan == word && *scan == Equals)) && scan[1] == Inpar)
+	if (*scan == OutangProc && scan[1] == Inpar)
 	    return 1;
     }
     return 0;
 }
 
 /*
- * Whether every redirection here is one this shell can perform on itself, which is all of them but
- * process substitution: `< <(cmd)` and `> >(cmd)` arrive as their own redirection types, and a
- * substitution inside an ordinary redirection's name is the same thing one expansion later.
+ * Whether every redirection here is one this shell can perform, which is all of them but one to
+ * >(...): `> >(cmd)` arrives as a redirection type of its own, and >(...) inside an ordinary
+ * redirection's name is the same thing one expansion later. Checked before any is opened.
  */
 
 /**/
@@ -188,9 +189,9 @@ desktop_redirection_supported(LinkList redir)
     for (node = firstnode(redir); node; incnode(node)) {
 	Redir fn = (Redir)getdata(node);
 
-	if (fn->type == REDIR_INPIPE || fn->type == REDIR_OUTPIPE)
+	if (fn->type == REDIR_OUTPIPE)
 	    return 0;
-	if (desktop_word_has_process_substitution(fn->name))
+	if (desktop_word_has_output_substitution(fn->name))
 	    return 0;
     }
     return 1;
@@ -463,6 +464,62 @@ desktop_getoutput(Eprog prog, int qt)
     lastval = cmdoutval = status;
     return retval;
 }
+
+/*
+ * The command of a process substitution, <(...) or =(...), run here to completion as a subshell
+ * (desktop_subshell_enter()), its output going to `fd`. Upstream runs it in a process of its own,
+ * so what it leaves in $? and in the status a command of nothing but assignments takes is put back.
+ */
+
+/**/
+static void
+desktop_substitute(Eprog prog, int fd, char *context)
+{
+    struct desktop_subshell saved;
+    int status = lastval, output_status = cmdoutval;
+
+    desktop_subshell_enter(&saved);
+    redup(movefd(dup(fd)), 1);
+    cmdpush(CS_CMDSUBST);
+    execode(prog, 1, 0, context);
+    cmdpop();
+    (void)desktop_subshell_leave(&saved);
+    lastval = status;
+    cmdoutval = output_status;
+}
+
+/*
+ * The file a <(...) or =(...) command's output is left in for the command that names it, as
+ * upstream names one for =(...): $TMPPREFIX, six random characters and, if `suffixed`,
+ * $TMPSUFFIX, unless that holds a slash. Readable by this user alone. Upstream gives =(...) its
+ * suffix by linking a second name to the file, which fails here, where there are no hard links, so
+ * the file is made with it. The name goes in `name`, on the heap; the caller adds it to the job's
+ * files, which removes it once the job is done.
+ */
+
+/**/
+static int
+desktop_substitution_file(int suffixed, char **name)
+{
+    char *prefix = getsparam("TMPPREFIX"), *suffix = suffixed ? getsparam("TMPSUFFIX") : NULL;
+    int fd, suffix_length = 0;
+    mode_t mask;
+
+    if (!prefix)
+	prefix = DEFAULT_TMPPREFIX;
+    *name = dyncat(unmeta(prefix), "XXXXXX");
+    if (suffix && *suffix && !strchr(suffix, '/')) {
+	suffix = unmeta(suffix);
+	suffix_length = strlen(suffix);
+	*name = dyncat(*name, suffix);
+    }
+    queue_signals();
+    mask = umask(0177);
+    fd = mkstemps(*name, suffix_length);
+    umask(mask);
+    unqueue_signals();
+    return fd;
+}
 #endif
 
 """
@@ -559,7 +616,7 @@ desktop_getoutput(Eprog prog, int qt)
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "    if (!desktop_redirection_supported(redir)) {\n"
-        '        zerr("process substitution is not supported");\n'
+        '        zerr("process substitution >(...) is not supported");\n'
         "        lastval = 1;\n"
         "        return;\n"
         "    }\n"
@@ -828,6 +885,116 @@ desktop_getoutput(Eprog prog, int qt)
         "#endif\n"
         "    if (mpipe(pipes) < 0) {\n\terrflag |= ERRFLAG_ERROR;\n\tcmdoutpid = 0;\n\treturn NULL;\n    }\n"
         "    child_block();\n    cmdoutval = 0;",
+        "exec.c",
+    )
+
+    # =(...) runs here in the shell too, as a subshell (desktop_substitute), with its output going to
+    # the file upstream names for it, which desktop_substitution_file makes: gettempname() calls
+    # mktemp(), which the C library does not have.
+    source = replaced(
+        source,
+        "    if (!(nam = gettempname(NULL, 1)))\n\treturn NULL;\n\n"
+        "    if ((s = simple_redir_name(prog, REDIR_HERESTR))) {",
+        "#ifndef DESKTOPOS_NATIVE_SPAWN\n"
+        "    if (!(nam = gettempname(NULL, 1)))\n\treturn NULL;\n"
+        "#endif\n\n"
+        "    if ((s = simple_redir_name(prog, REDIR_HERESTR))) {",
+        "exec.c",
+    )
+    source = replaced(
+        source,
+        "    if (!s)             /* Unclear why we need to do this before open() */\n",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    if ((fd = desktop_substitution_file(1, &nam)) < 0) {\n"
+        '\tzerr("process substitution failed: %e", errno);\n'
+        "\treturn NULL;\n"
+        "    }\n"
+        "#else\n"
+        "    if (!s)             /* Unclear why we need to do this before open() */\n",
+        "exec.c",
+    )
+    source = replaced(
+        source,
+        "    addfilelist(nam, 0);\n\n    if (s) {\n\t/* optimised here-string */",
+        "#endif\n    addfilelist(nam, 0);\n\n    if (s) {\n\t/* optimised here-string */",
+        "exec.c",
+    )
+    source = replaced(
+        source,
+        "    if ((cmdoutpid = pid = zfork(NULL)) == -1) {\n\t/* fork error */\n\tclose(fd);",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    (void)pid;\n"
+        '    desktop_substitute(prog, fd, "equalsubst");\n'
+        "    close(fd);\n"
+        "    return nam;\n"
+        "#endif\n"
+        "    if ((cmdoutpid = pid = zfork(NULL)) == -1) {\n\t/* fork error */\n\tclose(fd);",
+        "exec.c",
+    )
+
+    # <(...) is =(...) here, without the suffix: the command runs first, and its output is left in a
+    # file the job removes, whose name is the word. Upstream's runs beside the command that names it,
+    # joined to it by a pipe, which >(...) needs and so is refused.
+    source = replaced(
+        source,
+        "#if !defined(HAVE_FIFOS) && !defined(PATH_DEV_FD)\n"
+        '    zerr("doesn\'t look like your system supports FIFOs.");\n'
+        "    return NULL;\n#else\n    Eprog prog;\n    int out = *cmd == Inang;",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    Eprog prog;\n"
+        "    char *name;\n"
+        "    int fd;\n\n"
+        "    if (*cmd != Inang) {\n"
+        '\tzerr("process substitution >(...) is not supported");\n'
+        "\treturn NULL;\n"
+        "    }\n"
+        "    if (thisjob == -1) {\n"
+        '\tzerr("process substitution %s cannot be used here", cmd);\n'
+        "\treturn NULL;\n"
+        "    }\n"
+        "    if (!(prog = parsecmd(cmd, eptr)))\n"
+        "\treturn NULL;\n"
+        "    if ((fd = desktop_substitution_file(0, &name)) < 0) {\n"
+        '\tzerr("process substitution failed: %e", errno);\n'
+        "\treturn NULL;\n"
+        "    }\n"
+        "    addfilelist(name, 0);\n"
+        '    desktop_substitute(prog, fd, "insubst");\n'
+        "    close(fd);\n"
+        "    return name;\n"
+        "#elif !defined(HAVE_FIFOS) && !defined(PATH_DEV_FD)\n"
+        '    zerr("doesn\'t look like your system supports FIFOs.");\n'
+        "    return NULL;\n#else\n    Eprog prog;\n    int out = *cmd == Inang;",
+        "exec.c",
+    )
+
+    # And `< <(...)`, a redirection from the file, which is unlinked and given as a descriptor, as a
+    # captured pipeline stage's output is (desktop_capture_file).
+    source = replaced(
+        source,
+        '\tzerr("invalid syntax for process substitution in redirection");\n\treturn -1;\n    }\n'
+        "    if (mpipe(pipes) < 0)\n\treturn -1;",
+        '\tzerr("invalid syntax for process substitution in redirection");\n\treturn -1;\n    }\n'
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    (void)nullexec;\n"
+        "    (void)pid;\n"
+        "    (void)bgtime;\n"
+        "    (void)pipes;\n"
+        "    if (!out) {\n"
+        '\tzerr("process substitution >(...) is not supported");\n'
+        "\treturn -1;\n"
+        "    } else {\n"
+        "\tint held = desktop_capture_file();\n\n"
+        "\tif (held < 0) {\n"
+        '\t    zerr("process substitution failed: %e", errno);\n'
+        "\t    return -1;\n"
+        "\t}\n"
+        '\tdesktop_substitute(prog, held, "insubst");\n'
+        "\tlseek(held, 0, SEEK_SET);\n"
+        "\treturn held;\n"
+        "    }\n"
+        "#endif\n"
+        "    if (mpipe(pipes) < 0)\n\treturn -1;",
         "exec.c",
     )
 

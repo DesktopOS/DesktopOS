@@ -7809,11 +7809,14 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // MULTIOS is off, so the last redirection wins rather than a tee being forked.
       "print -- last > $dir/out > $dir/appended; "
       "read multios < $dir/appended; print -- redir-multios:$multios; "
-      // Still rejected, before anything is opened: process substitution needs a second process
-      // joined by a pipe. Under eval, since the diagnostic is an error, which would end a -c
-      // script; eval recovers so the rest can run.
-      "eval '/Desktop/Apps/cat < <(/Desktop/Apps/true)'; "
-      "print -- redir-substitution:$?; "
+      // A process substitution's output, read from the file that holds it. One a command writes
+      // into, which would have to run beside it, is rejected before anything is opened. Under
+      // eval, since the diagnostic is an error, which would end a -c script; eval recovers so the
+      // rest can run.
+      "/Desktop/Apps/sed 's/^/redir-substitution:/' < <(print -- read); "
+      "eval 'print -- lost > $dir/unopened > >(/Desktop/Apps/cat)'; refused=$?; "
+      "[[ -e $dir/unopened ]] && opened=opened || opened=unopened; "
+      "print -- redir-output-substitution:$refused:$opened; "
       // A subshell runs in this shell, its redirection around it.
       "( print -- sub ) > $dir/out; print -- redir-subshell:$?; "
       "read subshelled < $dir/out; print -- redir-subshelled:$subshelled; "
@@ -7929,6 +7932,24 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "out=$(exec > /dev/null; print gone); print -- subst-exec:${out:-empty}; "
       "print -- named > $dir/$(print substituted); read named < $dir/substituted; "
       "print -- subst-redirect:$named; "
+      // Process substitution, run in this shell as command substitution is, its output left in a
+      // file in /tmp: <(...) and =(...) are the file's name, read here by one external command,
+      // and through a function, which the files outlast, and `< <(...)` is the file itself. Its
+      // status is not $?, the file is gone once the job that named it is done, and =(...) is given
+      // $TMPSUFFIX. =(<<<string) holds the string. >(...) is still rejected.
+      "/Desktop/Apps/paste -d , <(print -- procsubst-names) =(print -- equals); "
+      "pasted() { /Desktop/Apps/paste -d , $@ }; "
+      "pasted <(print -- procsubst-function) =(print -- kept); "
+      "while read word; do print -- procsubst-while:$word; done < <(print -l a b); "
+      "read line < <(print -- builtin); print -- procsubst-read:$line; "
+      "source <(print -- 'sourced=yes'); print -- procsubst-source:$sourced; "
+      "/Desktop/Apps/true <(print kept; exit 3); print -- procsubst-status:$?; "
+      "name=$(print -- <(true)); [[ -e $name ]] && print -- procsubst-removed:no || "
+      "  print -- procsubst-removed:${name:h}; "
+      "TMPSUFFIX=.txt; name=$(print -- =(true)); print -- procsubst-suffix:${name:e}; "
+      "unset TMPSUFFIX; "
+      "/Desktop/Apps/cat =(<<< procsubst-herestring); "
+      "eval '/Desktop/Apps/cat >(true)'; print -- procsubst-output:$?; "
       // A subshell, run in this shell where upstream forks one, keeps the same to itself as a
       // command substitution does, and its status is the job's.
       "here=$PWD; ( cd /Desktop/Apps; typeset inner=set; print -- subshell:$PWD; exit 4 ); "
@@ -8076,7 +8097,8 @@ static int useZsh() {
       "redir-through:one",
       "redir-closed:0",
       "redir-multios:last",
-      "redir-substitution:1",
+      "redir-substitution:read",
+      "redir-output-substitution:1:unopened",
       "redir-subshell:0",
       "redir-subshelled:sub",
       "redir-herestring:string",
@@ -8128,6 +8150,17 @@ static int useZsh() {
       "subst-cwd:/Desktop/Apps:unset",
       "subst-exec:empty",
       "subst-redirect:named",
+      "procsubst-names,equals",
+      "procsubst-function,kept",
+      "procsubst-while:a",
+      "procsubst-while:b",
+      "procsubst-read:builtin",
+      "procsubst-source:yes",
+      "procsubst-status:0",
+      "procsubst-removed:/tmp",
+      "procsubst-suffix:txt",
+      "procsubst-herestring",
+      "procsubst-output:1",
       "subshell:/Desktop/Apps",
       "subshell-status:4:System:unset",
       "subshell-loop:a",
