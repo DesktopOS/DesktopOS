@@ -656,24 +656,34 @@ toybox_sources_result = run_command(
 )
 toybox_upstream_sources = files(toybox_sources_result.stdout().strip().split('\n'))
 
+# The upstream sources compiled from rewritten copies, such as lib/xwrap.c, which starts children
+# with posix_spawn; --sources leaves out the originals. The script lists them, so they are named in
+# one place.
+toybox_rewritten = run_command(
+  toybox_port_tool,
+  toybox_source_root,
+  toybox_port_root,
+  '--rewritten',
+  check: true,
+).stdout().strip().split('\n')
+
 # Flat, since meson forbids path separators in output names while toys.h includes these as
 # "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside them,
-# which the include path below finds. The five sources are upstream's lib/xwrap.c, env.c, nice.c,
-# time.c and xargs.c, rewritten to start children with posix_spawn; --sources leaves out the
-# originals.
-toybox_generated_outputs = [
+# which the include path below finds. The rewritten sources follow the headers, as toybox-<stem>.c.
+toybox_generated_headers = [
   'toybox-config.h',
   'toybox-newtoys.h',
   'toybox-flags.h',
   'toybox-globals.h',
   'toybox-tags.h',
   'toybox-help.h',
-  'toybox-xwrap.c',
-  'toybox-env.c',
-  'toybox-nice.c',
-  'toybox-time.c',
-  'toybox-xargs.c',
 ]
+toybox_generated_outputs = toybox_generated_headers
+toybox_rewritten_inputs = []
+foreach path : toybox_rewritten
+  toybox_generated_outputs += 'toybox-' + fs.stem(path) + '.c'
+  toybox_rewritten_inputs += files(toybox_source_root / path)
+endforeach
 
 toybox_generated = custom_target(
   'toybox-port-generated',
@@ -683,12 +693,7 @@ toybox_generated = custom_target(
     toybox_source_root / 'Config.in',
     toybox_source_root / 'scripts' / 'kconfig.c',
     toybox_source_root / 'scripts' / 'mkflags.c',
-    toybox_source_root / 'lib' / 'xwrap.c',
-    toybox_source_root / 'toys' / 'posix' / 'env.c',
-    toybox_source_root / 'toys' / 'posix' / 'nice.c',
-    toybox_source_root / 'toys' / 'posix' / 'time.c',
-    toybox_source_root / 'toys' / 'posix' / 'xargs.c',
-  ) + toybox_upstream_sources,
+  ) + toybox_rewritten_inputs + toybox_upstream_sources,
   output: toybox_generated_outputs,
   command: [
     toybox_port_tool,
@@ -722,16 +727,13 @@ toybox_sources = [
   files(toybox_port_root / 'watch.cpp'),
 ]
 
+toybox_rewritten_sources = []
+foreach index : range(toybox_generated_headers.length(), toybox_generated_outputs.length())
+  toybox_rewritten_sources += toybox_generated[index]
+endforeach
+
 program_sources += {'toybox': toybox_sources}
-program_upstream_sources += {
-  'toybox': toybox_upstream_sources + [
-    toybox_generated[6],
-    toybox_generated[7],
-    toybox_generated[8],
-    toybox_generated[9],
-    toybox_generated[10],
-  ],
-}
+program_upstream_sources += {'toybox': toybox_upstream_sources + toybox_rewritten_sources}
 program_schemas += {
   'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

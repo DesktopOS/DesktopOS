@@ -8,9 +8,10 @@
 # The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
 # the commands that change what is there are in -- and refuse on /Desktop, which is mounted
 # read-only. Children start with posix_spawn, so the commands that run one and wait for it are in
-# (xargs, find -exec, nice, time, watch, tar's compressors); timeout, which sets its child up from
-# inside it, is not. The port reports an empty extended-attribute set so ordinary copies work
-# without pretending attributes are stored.
+# (xargs, find -exec, nice, time, watch, tar's compressors), as are those that restart themselves
+# in one (cpio -p, tar from a pipe); timeout, which sets its child up from inside it, is not. The
+# port reports an empty extended-attribute set so ordinary copies work without pretending
+# attributes are stored.
 # ports/toybox/README.md describes the supported subset and what remains deferred.
 
 CONFIG_TOYBOX=y
@@ -21,6 +22,10 @@ CONFIG_TOYBOX_LSM_NONE=y
 # gzip, zcat and tar's -z through the system's zlib (ports/zlib), since upstream's own deflate only
 # stores. Decompression would work either way.
 CONFIG_TOYBOX_LIBZ=y
+# There is no fork, so upstream's build for systems without one: a command that needs a copy of
+# itself in a child, such as cpio -p, runs the binary again, and main() recognizes the restart.
+# ports/toybox/portability.c's xpopen_setup() starts it.
+CONFIG_TOYBOX_FORCE_NOMMU=y
 
 CONFIG_AWK=y
 CONFIG_BASE32=y
@@ -36,6 +41,7 @@ CONFIG_CMP=y
 CONFIG_COMM=y
 CONFIG_COUNT=y
 CONFIG_CP=y
+CONFIG_CPIO=y
 CONFIG_CRC32=y
 CONFIG_CUT=y
 CONFIG_DATE=y

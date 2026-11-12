@@ -17,10 +17,12 @@ and compression, simple editors and pagers. Consult the miniconfig for the compl
 rather than maintaining a second list here.
 
 `gzip`, `zcat` and the compression `tar -z` runs use the system's [zlib](../zlib/README.md).
-`tar` starts its compressor or decompressor as a child, found by name, except when it reads an
-archive of a kind it has to detect from a stream it cannot seek back in, such as `tar x` from a
-pipe without `-z`: then it restarts itself in a child, which is refused. Hard links in an archive
-are not made, and device nodes and FIFOs are not created.
+`tar` starts its compressor or decompressor as a child, found by name. When it reads an archive of
+a kind it has to detect from a stream it cannot seek back in, such as `tar x` from a pipe without
+`-z`, it also restarts itself in a child to unpack what the decompressor produces, and feeds the
+decompressor itself (see [Starting children](#starting-children)). `cpio -p` restarts itself the
+same way, to read in the target directory the archive it writes. Neither `tar` nor `cpio` makes
+the hard links an archive records, and neither creates device nodes or FIFOs.
 
 `time` reports the processor time the C library reads from the kernel, all of it as user time
 (see `GetRusage` in [sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp)). `watch` reruns its
@@ -51,7 +53,6 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 | Excluded commands | Reason |
 |---|---|
 | `timeout` | Sets its child up through a callback in the child (`xpopen_setup()`), which needs a copy of the running process |
-| `cpio` | Restarts itself in a child to copy file data, which needs a copy of the running process |
 | `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)), as for `kill` |
 | `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
 | `flock` | Locks a descriptor number its shell opened, and a descriptor on a file never reaches a child, so the lock would be the command's own and end with it ([whole-file locks](../../services/files.md#whole-file-locks)) |
@@ -72,7 +73,8 @@ child with the environment it built, wait for it and exit with its status. As up
 exits with 127 when the command is not found and 126 when it cannot be started for another
 reason. `nice` would replace itself with its command too, and `time` would exec in a vforked
 child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`), `xargs`, `env`,
-`nice`, `time`, `watch` and `tar`'s compressors are the built commands that start children.
+`nice`, `time`, `watch`, `tar`'s compressors and the restarts of `tar` and `cpio -p` are the
+built commands that start children.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
@@ -84,9 +86,13 @@ child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`)
   exited with 127.
 - `xargs` and `find -exec +` size command lines from `sysconf(_SC_ARG_MAX)`, which is 32 KiB
   because the arguments and environment travel to the Loader in one message.
-- Upstream's two in-child hooks, an `xpopen_setup()` callback and restarting the current command
-  when `argv` is null, need a copy of the running process. They are refused with an error; no
-  built command uses them.
+- A command that restarts itself in a child (`xpopen_setup()` with no `argv`) runs the toybox
+  binary again with the same arguments and the high bit of the first byte of `argv[0]` set, as
+  upstream's build for systems without fork does with `CONFIG_TOYBOX_FORCE_NOMMU`. `main()`
+  clears the bit and leaves `toys.stacktop` null, which is how the command knows it is the child.
+  The child is given the same descriptors and working directory as any other.
+- An `xpopen_setup()` callback runs code in the child before it starts its command, which needs a
+  copy of the running process. It is refused with an error; no built command passes one.
 
 ## Compatibility code
 
@@ -100,6 +106,10 @@ child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`)
   `xpopen_setup()`, and `env.c`, `nice.c`, `time.c` and `xargs.c` with their child setup
   replaced, from rewritten copies. Each replacement must find its text exactly once, so an
   upstream change fails the build.
+- `tar.c` is rewritten too, for an upstream bug: reading a compressed archive from standard input
+  that it cannot seek back in, it moves the decompressor's input pipe onto descriptor zero, which
+  was the archive's, and so passes on only the first 512 bytes. The rewrite moves the archive's
+  descriptor first. Upstream's tests use archives smaller than that.
 - `watch.h` and `watch.cpp` follow paths with `vfs::PathWatch` for `tail -f`.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
 

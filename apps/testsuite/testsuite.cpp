@@ -7898,6 +7898,19 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "[[ -e $dir/tree ]] && print -- find-delete:left || print -- find-delete:gone; "
       // And awk, selecting a field by another's value.
       "print -l 'one true' 'two false' | /Desktop/Apps/awk '$2 == \"true\" {print \"awk:\" $1}'; "
+      // Toybox restarting itself in a child, as it does without fork: cpio -p copies by writing an
+      // archive to a copy of itself in the target directory, and tar reading a compressed stream
+      // it cannot seek back in feeds the decompressor and unpacks its output in another
+      // (ports/toybox/README.md#starting-children).
+      "/Desktop/Apps/mkdir $dir/cpio-copy; "
+      "(cd /Desktop/Test && print Sectors.txt | /Desktop/Apps/cpio -pd $dir/cpio-copy); "
+      "/Desktop/Apps/cmp $dir/cpio-copy/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
+      "cpio-pass:same; "
+      "/Desktop/Apps/tar czf $dir/packed.tgz -C /Desktop/Test Sectors.txt; "
+      "/Desktop/Apps/mkdir $dir/untarred; "
+      "/Desktop/Apps/cat $dir/packed.tgz | /Desktop/Apps/tar x -C $dir/untarred; "
+      "/Desktop/Apps/cmp $dir/untarred/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
+      "tar-piped:same; "
       // :A follows a symbolic link on the system volume, through the C library's readlink.
       "link=/Desktop/Test/Relative.txt; print -- link-resolved:${link:A}; "
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
@@ -8135,6 +8148,8 @@ static int useZsh() {
       "sed-in-place:after",
       "find-delete:gone",
       "awk:one",
+      "cpio-pass:same",
+      "tar-piped:same",
       "link-resolved:/Desktop/Test/Sectors.txt",
       "user:user:/Home:/",
       "datetime-now:seconds:real",

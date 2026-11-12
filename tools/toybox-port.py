@@ -3,8 +3,9 @@
 Use upstream kconfig.c and mkflags.c for configuration and flag assignments;
 implement the remaining source transformations in Python. Read upstream sources
 as Latin-1 to preserve their bytes.
---sources prints compile inputs; --commands prints applet names; the default
-mode writes generated headers and the rewritten upstream sources."""
+--sources prints compile inputs; --commands prints applet names; --rewritten prints
+the upstream sources compiled from rewritten copies; the default mode writes
+generated headers and those copies."""
 
 from __future__ import annotations
 
@@ -21,10 +22,12 @@ import tempfile
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 
 # Upstream sources compiled from a rewritten copy, written as toybox-<stem>.c, in place of the original.
+# apps/meson.build reads this list with --rewritten.
 REWRITTEN = (
     "lib/xwrap.c",
     "toys/posix/env.c",
     "toys/posix/nice.c",
+    "toys/posix/tar.c",
     "toys/posix/time.c",
     "toys/posix/xargs.c",
 )
@@ -394,6 +397,23 @@ NICE_CHILD = (
 )
 
 
+# tar reading a compressed archive it cannot seek back in moves the decompressor's input pipe to
+# descriptor zero, so the copy of itself that unpacks the decompressor's output does not inherit a
+# spare end of it, and then reads the rest of the archive from TT.fd. When the archive is standard
+# input, TT.fd is that zero, now the pipe's write end, so only the 512 bytes read to detect the
+# compression reach the decompressor. Upstream's tests pass because their archives are smaller than
+# that. The archive's descriptor is kept by moving it first.
+TAR_STANDARD_INPUT = (
+    """        // dirty trick: move gzip input pipe to stdin so child closes spare copy
+        dup2(pipefd[0], 0);
+""",
+    """        // dirty trick: move gzip input pipe to stdin so child closes spare copy
+        if (!TT.fd) TT.fd = xdup(0);
+        dup2(pipefd[0], 0);
+""",
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -424,7 +444,11 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
     if re.search(r"^CONFIG_TIME=y", resolved, re.MULTILINE):
         time = replace_once(read(source_root / "toys" / "posix" / "time.c"), *TIME_CHILD)
 
-    return {"xwrap": xwrap, "env": env, "nice": nice, "time": time, "xargs": xargs}
+    tar = ""
+    if re.search(r"^CONFIG_TAR=y", resolved, re.MULTILINE):
+        tar = replace_once(read(source_root / "toys" / "posix" / "tar.c"), *TAR_STANDARD_INPUT)
+
+    return {"xwrap": xwrap, "env": env, "nice": nice, "tar": tar, "time": time, "xargs": xargs}
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:
@@ -481,11 +505,16 @@ def main() -> None:
     parser.add_argument("--target-cc", default="")
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--commands", action="store_true")
+    parser.add_argument("--rewritten", action="store_true")
     parser.add_argument("outputs", nargs="*", type=pathlib.Path)
 
     # Intermixed, since meson passes the outputs after --host-cc, which parse_args() would reject
     # once the first two positionals have been matched.
     arguments = parser.parse_intermixed_args()
+
+    if arguments.rewritten:
+        print("\n".join(REWRITTEN))
+        return
 
     # kconfig and the preprocessor passes run in their own working directory, so every path passed to them must be
     # absolute.

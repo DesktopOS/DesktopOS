@@ -20,8 +20,9 @@
 // surfaces immediately.
 
 // There is no fork. Creating a process means asking the Loader to load an image
-// (services/loader/loader.capnp), which cannot copy a running one. Upstream calls this only from
-// xpopen_setup(), which the port replaces below, so nothing built reaches it.
+// (services/loader/loader.capnp), which cannot copy a running one. Upstream calls this only where
+// CFG_TOYBOX_FORK is set, which the miniconfig's CONFIG_TOYBOX_FORCE_NOMMU turns off, so nothing
+// built reaches it.
 pid_t xfork(void) { error_exit("no fork"); }
 
 // Starts FILE with ARGV and ENVP, returning posix_spawnp()'s error. A toybox command runs in a new
@@ -42,15 +43,20 @@ int spawn_command(pid_t *pid, const posix_spawn_file_actions_t *actions, char *f
 // cannot be started, which waits as a child that exited with 127: waitpid(0) is ECHILD here, and
 // xwaitpid() starts from 127.
 //
-// Two of upstream's uses run code in the child before it execs, which needs a copy of this process:
-// no argv, which restarts the current command (cpio, tar's compressors, sh), and a callback (sh,
-// timeout). None of those commands are built, so both are refused rather than emulated.
+// No argv restarts the current command in the child, which upstream's own build for a system
+// without fork does by running the binary again with its arguments and the high bit of the first
+// byte set. main() clears the bit and leaves toys.stacktop null, which tells the command it is the
+// child; the miniconfig's CONFIG_TOYBOX_FORCE_NOMMU builds that check in. cpio -p, tar reading a
+// compressed stream it cannot seek back in, and xvdaemon() use it.
+//
+// A callback runs code in the child before it starts the command, which needs a copy of this
+// process, so it is refused. No built command passes one.
 pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
   posix_spawn_file_actions_t actions;
   int made[4] = {-1, -1, -1, -1}, error;
   pid_t pid = 0;
 
-  if (!argv || callback)
+  if (callback)
     error_exit("%s needs a forked child", toys.which->name);
 
   posix_spawn_file_actions_init(&actions);
@@ -73,11 +79,18 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
       posix_spawn_file_actions_adddup2(&actions, out, 1);
   }
 
-  error = spawn_command(&pid, &actions, *argv, argv, environ);
+  if (argv)
+    error = spawn_command(&pid, &actions, *argv, argv, environ);
+  else {
+    // The arguments are copied into the request, so the bit is cleared again at once.
+    **toys.argv |= 0x80;
+    error = posix_spawnp(&pid, "toybox", &actions, 0, toys.argv, environ);
+    **toys.argv &= 0x7f;
+  }
   posix_spawn_file_actions_destroy(&actions);
   if (error) {
     errno = error;
-    perror_msg("exec %s", *argv);
+    perror_msg("exec %s", argv ? *argv : "toybox");
     pid = 0;
   }
 
