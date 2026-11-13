@@ -6,9 +6,11 @@
 #
 #   sudo tools/capture-bluetooth-linux.sh [--trace] [--seconds 60] [directory]
 #
-# --trace stops Bluetooth while btusb reloads. To capture pairing as well, remove the mouse with
-# `bluetoothctl remove <address>` first and pair it again inside the window. The trace holds the
-# bonds' keys; keep it within this work.
+# --trace stops Bluetooth while btusb reloads, then records the paired devices again into
+# after-trace/. A reload finds the controller's firmware still running; to record its download,
+# boot once with modprobe.blacklist=btusb. To record pairing, remove the mouse with
+# `bluetoothctl remove <address>` inside the window and pair it again. The trace holds the bonds'
+# keys; keep it within this work.
 set -u
 
 trace=0
@@ -18,7 +20,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --trace) trace=1 ;;
     --seconds) seconds="$2"; shift ;;
-    -h|--help) sed -n 3,11p "$0"; exit 0 ;;
+    -h|--help) sed -n 3,13p "$0"; exit 0 ;;
     *) directory="$1" ;;
   esac
   shift
@@ -86,24 +88,26 @@ if command -v hciconfig > /dev/null; then
   capture hciconfig-features.txt hciconfig hci0 features
 fi
 
-# Paired devices, and what each says about itself.
-bluetoothctl devices Paired > paired.txt 2>&1
-mkdir -p devices
-while read -r _ address _; do
-  [ -n "$address" ] && capture "devices/${address//:/-}.txt" bluetoothctl info "$address"
-done < <(grep '^Device ' paired.txt)
-
-# The report descriptors of Bluetooth HID devices (bus 0005 in the HID identifier).
-mkdir -p hid
-for node in /sys/class/hidraw/hidraw*; do
-  [ -e "$node" ] || continue
-  if grep -q '^HID_ID=0005:' "$node/device/uevent" 2>/dev/null; then
-    name=$(basename "$node")
-    cp "$node/device/uevent" "hid/$name.uevent"
-    cp "$node/device/report_descriptor" "hid/$name.descriptor"
-    od -An -tx1 -v "hid/$name.descriptor" > "hid/$name.descriptor.txt"
-  fi
-done
+# Paired devices, what each says about itself, and the report descriptors of the Bluetooth HID
+# devices connected now (bus 0005 in the HID identifier), into the directory given.
+paired_devices() {
+  local into="$1"
+  mkdir -p "$into/devices" "$into/hid"
+  bluetoothctl devices Paired > "$into/paired.txt" 2>&1
+  while read -r _ address _; do
+    [ -n "$address" ] && capture "$into/devices/${address//:/-}.txt" bluetoothctl info "$address"
+  done < <(grep '^Device ' "$into/paired.txt")
+  for node in /sys/class/hidraw/hidraw*; do
+    [ -e "$node" ] || continue
+    if grep -q '^HID_ID=0005:' "$node/device/uevent" 2>/dev/null; then
+      name=$(basename "$node")
+      cp "$node/device/uevent" "$into/hid/$name.uevent"
+      cp "$node/device/report_descriptor" "$into/hid/$name.descriptor"
+      od -An -tx1 -v "$into/hid/$name.descriptor" > "$into/hid/$name.descriptor.txt"
+    fi
+  done
+}
+paired_devices .
 
 if [ "$trace" -eq 1 ]; then
   if ! command -v btmon > /dev/null; then
@@ -113,12 +117,14 @@ if [ "$trace" -eq 1 ]; then
     btmon -w trace.btsnoop > /dev/null 2>&1 &
     monitor=$!
     sleep 2
-    modprobe -r btusb && modprobe btusb
+    modprobe -r btusb 2>/dev/null
+    modprobe btusb
     sleep "$seconds"
     kill -INT "$monitor"
     wait "$monitor" 2>/dev/null
     btmon -r trace.btsnoop > trace.txt 2>&1
     capture dmesg-after.txt sh -c "dmesg | grep -iE 'bluetooth|btusb|btintel' | tail -50"
+    paired_devices after-trace
   fi
 fi
 

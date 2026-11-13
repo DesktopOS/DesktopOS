@@ -1,29 +1,31 @@
 # Bluetooth
 
-This is a proposal for Bluetooth, starting with a mouse. It covers the Bluetooth half of the
-laptop's Intel Wireless-AC 9260, tested first against a virtual controller under QEMU. Nothing
-here is implemented. It follows the [Wi-Fi plan](wireless.md) in splitting the work: mechanism
-lives in a driver that owns the radio, and policy in a service that remembers the person's devices
-and keeps their keys in the [key agent](../services/keys.md).
+This is a proposal for Bluetooth, starting with a mouse: the person's Logitech MX Master 3S,
+through the Bluetooth half of the laptop's Intel Wireless-AC 9260, tested first against a virtual
+controller under QEMU. Nothing here is implemented. It follows the [Wi-Fi plan](wireless.md) in
+splitting the work: mechanism lives in a driver that owns the radio, and policy in a service that
+remembers the person's devices and keeps their keys in the [key agent](../services/keys.md).
 
 ## The hardware
 
-From the card's Linux identity in btusb and from FreeBSD's
-[iwmbtfw](https://github.com/freebsd/freebsd-src/tree/main/usr.sbin/bluetooth/iwmbtfw). None of
-this has been read from the laptop yet; [Data from Linux](#data-from-linux) checks it.
+Read from the laptop's Linux on 2026-11-13 ([Data from Linux](#data-from-linux)), and from
+FreeBSD's [iwmbtfw](https://github.com/freebsd/freebsd-src/tree/main/usr.sbin/bluetooth/iwmbtfw).
 
 | | |
 |---|---|
-| Device | USB `8087:0025`, Intel "Thunder Peak": the Bluetooth 5.1 half of the 9260, hardware variant `0x12` |
-| Interfaces | 0: a control endpoint for HCI commands, interrupt IN for events, bulk IN and OUT for ACL data. 1: isochronous alternate settings for SCO voice |
-| Firmware | Linux loads `intel/ibt-18-<hw_revision>-<fw_revision>.sfi` and its `.ddc`, which linux-firmware has as `ibt-18-16-1` and `ibt-18-0-1`; the capture says which |
-| Boot | Starts in a bootloader. Firmware is loaded through Intel vendor commands, then the controller boots it and reports with a vendor event |
+| Device | USB `8087:0025`, Intel "Thunder Peak": the Bluetooth 5.1 half of the 9260, hardware variant `0x12`. It runs at full speed behind the laptop's internal USB 2.0 hub (Genesys Logic `05e3:0610`, which also holds the fingerprint reader), on the xHCI at PCI `04:00.4` |
+| Interfaces | 0: HCI commands on the control endpoint, events on interrupt IN `0x81`, and ACL data on bulk OUT `0x02` and bulk IN `0x82`, all in 64-byte packets. 1: alternate settings 1 to 6, with isochronous endpoints for SCO voice |
+| Firmware | `intel/ibt-18-16-1.sfi` and its `.ddc`, build 201 of week 12 2024. The name is the hardware variant, then the hardware revision (`0x10`) and firmware revision (`0x01`) from Read Version. linux-firmware's `ibt-18-0-1` is for another revision |
+| Boot | Starts in a bootloader (build 42 of week 52 2015) with secure boot and its OTP and API locks on. Firmware is loaded through Intel vendor commands, then the controller boots it and reports with a vendor event. Linux's download took 1.43 s and the boot 17 ms. The firmware keeps running across a reload of the driver: loading Linux's btusb again found it running and skipped the download |
 | Coexistence | Shares the antenna with Wi-Fi. iwm already sends the Wi-Fi firmware its Bluetooth coexistence configuration (`iwm_send_bt_init_conf`) |
 
-The Intel sequence, read from iwmbtfw and checked against BTstack's `chipset/intel`:
+The Intel sequence, read from iwmbtfw and checked against BTstack's `chipset/intel` and the Linux
+trace:
 
-1. Read Version (`0xFC05`). Firmware variant `0x06` means the bootloader is running, and `0x23`
-   means operational firmware.
+1. Read Version (`0xFC05`) without parameters. Firmware variant `0x06` means the bootloader is
+   running. `0x23` means operational firmware, and the download is skipped, as Linux skips it. The
+   operational firmware also answers Intel's newer TLV form of the command (parameter `0xff`), but
+   Linux uses the older form for this hardware variant, and so does the loader.
 2. Read Boot Params (`0xFC0D`).
 3. Secure Send (`0xFC09`) the `.sfi` file's RSA header, and then its payload, in fragments of
    whole embedded commands. While the bootloader runs, these go out on the bulk OUT endpoint and
@@ -33,6 +35,54 @@ The Intel sequence, read from iwmbtfw and checked against BTstack's `chipset/int
    command. It gets no Command Complete. Wait for vendor event `0xFF` with sub-code `0x02`, which
    says the firmware booted.
 6. Read Version again, then send the `.ddc` records with `0xFC8B`.
+7. Intel Set Event Mask (`0xFC52`) with Linux's mask, `0x0c87`, so that the controller reports its
+   fatal and system exceptions as vendor events. The driver logs them.
+
+## The mouse
+
+The Logitech MX Master 3S is an LE-only mouse, using HID over GATT. This is from the Linux trace
+of it reconnecting after Linux had paired it:
+
+- **Identity.** A static random address. Its PnP ID gives USB vendor `046d`, product `b034`,
+  version 3.
+- **Bond.** From LE Secure Connections: the long-term key reaches the controller with a zero EDIV
+  and Rand. Linux keeps a long-term key and an identity resolving key for it.
+- **Reconnection.** When it wakes, the mouse sends directed advertisements (`ADV_DIRECT_IND`) to the
+  host's public address, and the host connects. A host sees them only while it scans. Linux scans
+  passively for 30 ms in every 60 ms, and its link was encrypted 0.11 s after the advertisement
+  it saw.
+- **Connection.** Its Peripheral Preferred Connection Parameters ask for a 7.5 to 11.25 ms
+  interval, a peripheral latency of 44 and a 2.16 s supervision timeout. Linux connects at 7.5 ms,
+  and a moving mouse then sends a report about every 8 ms. The ATT MTU stays at the mouse's 23. Its
+  link layer has the 2M PHY but not data length extension, and the connection stayed on the 1M
+  PHY.
+- **Subscriptions kept with the bond.** The mouse keeps its input reports' Client Characteristic
+  Configuration with the bond, so it sends reports as soon as the link is encrypted, before the
+  host has looked at its services.
+- **A GATT client too.** It reads the host's device name and Device Information PnP ID. Sapphire's
+  GATT server answers; a Device Information service is ours to add if the mouse turns out to need
+  one.
+
+Its services:
+
+| Handles | Service | What the host uses |
+|---|---|---|
+| `0x0001`–`0x0007` | Generic Access | Device Name, Peripheral Preferred Connection Parameters |
+| `0x000a`–`0x000d` | Generic Attribute | Service Changed |
+| `0x000e`–`0x001a` | Device Information | PnP ID |
+| `0x001b`–`0x001e` | Battery | Battery Level, notified |
+| `0x001f`–`0x0035` | HID | HID Information (HID 1.11, remote wake, normally connectable), a 97-byte Report Map, input report 2 at `0x0028`, input and output report `0x11` at `0x002c` and `0x0030`, and Protocol Mode, in report mode |
+| `0x0036`–`0x0042` | Logitech (`0xfd72`) | |
+| from `0x0043` | Logitech (`00010000-0000-1000-8000-011f2000046d`) | |
+
+The Report Map has two application collections:
+
+- **The mouse, report 2:** 16 buttons, X and Y as 12-bit relative values from −2047 to 2047, the
+  wheel in 8 bits, and the thumb wheel in 8 bits as Consumer AC Pan. The trace has buttons 1 to 5.
+- **Vendor page `0xff43`, usage `0x0202`, report `0x11`:** 19 bytes in each direction, carrying
+  Logitech's HID++ 2.0. On every connection, Linux's `hid-logitech-hidpp` finds the hi-res wheel
+  feature (`0x2121`) through it and switches the wheel to high resolution, after which the wheel
+  counts fifteenths of a notch. It also reads the battery (`0x1004`).
 
 ## Decisions
 
@@ -150,6 +200,13 @@ the transport knows a device is Bluetooth.
   pointer keeps one name through every sleep and wake. Otherwise the device would get a new name
   at each reconnection, since names are never reused in a boot. The report map is cached with the
   bond, as HOGP expects of a bonded host. Forgetting the device removes it.
+- **Reports before discovery are lost.** Sapphire looks at a peer's services afresh on each
+  connection and drops notifications from services it hasn't discovered, while the MX Master 3S
+  sends reports from the moment of encryption. So the first motion after each wake is lost while
+  the HID service is discovered. Linux's check of its cached copy of the mouse's services took
+  0.39 s at the mouse's interval, and discovering the HID service needs a similar number of
+  exchanges. Subscribing at once from handles kept with the bond is a Sapphire change, under
+  [Later](#later).
 
 This needs class drivers for mice and keyboards on the HID layer. Only HidTouchpad exists, because
 UsbPointer and UsbKeyboard read their USB interfaces themselves. Making USB HID publish
@@ -177,9 +234,13 @@ The service, `services/bluetooth`, follows the wireless service:
 - **Keys** in the key agent behind a new `keys:bluetooth` scope, modeled on `keys:wireless` and
   declared only by this service. They are a bond's long-term key, identity resolving key and
   Classic link key, per controller and peer identity address.
-- **Reconnection.** Bonded LE devices go in the controller's accept list and are reconnected when
-  they advertise. Classic devices page the host, which stays connectable while a bonded device
-  wants it.
+- **Reconnection.** Sapphire connects to a bonded LE device it sees advertising while its
+  background scan runs, and the driver keeps that scan on while a bonded device that should
+  reconnect is disconnected. The scan's duty decides how soon a woken mouse connects. Sapphire's
+  passive scan listens for 11.25 ms in every 1.28 s, and Linux's for 30 ms in every 60 ms. The
+  first choice is Linux's, which the MX Master 3S is known to work with, and [power](#later) work
+  revisits it. Classic devices page the host, which stays connectable while a bonded device wants
+  it.
 - **The `bt` command:** `scan`, `pair`, `connect`, `disconnect`, `forget`, `status`, `on` and
   `off`.
 - **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
@@ -191,6 +252,11 @@ secure simple pairing both proceed without confirmation. That protects against e
 not against impersonation. So pairing happens only while the person has asked for it, through `bt
 pair` or the bar item, and never in the background. Keyboards come later, with passkey entry shown
 somewhere a program cannot imitate.
+
+Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
+mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
+DesktopOS pairs on a channel Linux doesn't use. Whether the mouse keeps bonds for one address on
+two channels is untested. If it doesn't, the fallback is an LE identity address of DesktopOS's own.
 
 ## Testing under QEMU
 
@@ -204,7 +270,7 @@ guest: Bluetooth driver (H4) ── virtio-console port ── chardev socket �
                                          RootCanal on the Mac: one virtual controller per connection,
                                          and a simulated radio between them
                                                                         ^
-Bumble mouse script (HOGP, or Classic HID) ── TCP ──────────────────────┘
+Bumble mouse script (HOGP) ── TCP ──────────────────────────────────────┘
       ^ the suite steers it over TCP at 10.0.2.2
 ```
 
@@ -215,7 +281,9 @@ Bumble mouse script (HOGP, or Classic HID) ── TCP ────────�
   since Sapphire computes ECDH itself.
 - **[Bumble](https://github.com/google/bumble)** is Google's Bluetooth stack in Python, also
   Apache-2.0. Its examples include a Classic HID device and an LE keyboard over GATT, from which a
-  HOGP mouse script is a report map away. It connects to RootCanal as a second controller.
+  HOGP mouse script is a report map away. The script plays the MX Master 3S: its Report Map,
+  Report References, PnP ID and preferred connection parameters, subscriptions kept with the bond,
+  and directed advertising when it wakes. It connects to RootCanal as a second controller.
 - **Independent implementations.** Because the controller and the mouse aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
   is, would share our misreadings.
@@ -244,18 +312,9 @@ What the suite checks, on both architectures:
 - The mouse sleeps and wakes. It reconnects without pairing, under the same device name.
 - A restarted guest reconnects to it from the stored bond.
 - After `bt forget`, the device is gone and the mouse can't reconnect.
-- The same for the Classic HID mouse, in its phase.
 
-What QEMU can't check: the USB transport, the Intel firmware, a real radio and real mice's quirks,
-coexistence with Wi-Fi, and power.
-
-Two optional loops on the Mac close some of that gap before the laptop. Both need a USB dongle and
-root, since libusb on macOS takes a device from the system only with root:
-
-- **A real radio through the same H4 path.** `bumble-hci-bridge` joins the guest's port to a
-  dongle, so the person's own mouse can be tried against our host early.
-- **The USB transport.** QEMU's `usb-host` passes a dongle through to the guest's xHCI. A
-  Broadcom BCM20702A1 dongle, such as ASUS's USB-BT400, runs from ROM and needs no firmware.
+What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
+the real mouse, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
@@ -264,21 +323,26 @@ lock, and time out after five seconds ([Device removal and USB](README.md#device
 A bulk IN read that waits for ACL data would therefore hold up every HCI command, and it would be
 abandoned every five seconds. Bulk endpoints get their own buffer and lock, as interrupt endpoints
 have, and a bulk IN transfer may wait indefinitely until it is cancelled. USB storage tests the
-change under QEMU.
+change under QEMU. Xhci already enumerates devices behind hubs, with the transaction translator
+that a full-speed device behind a high-speed hub needs.
 
-The firmware goes in `firmware/intel-bluetooth`. It comes from linux-firmware at the tag the
-other firmware came from, with its license, after checking it against what Linux loaded.
+The firmware goes in `firmware/intel-bluetooth`: `ibt-18-16-1.sfi` and `.ddc` from linux-firmware
+at the tag the other firmware came from, with its license, after checking them against what Linux
+loaded.
 
 Each step is a netboot with [kept logs](../services/output.md#kept-logs), compared against the
 Linux trace of the same step:
 
-1. Xhci publishes interface 0 of `8087:0025`. Bluetooth binds it, and Read Version reports the
-   bootloader.
+1. Xhci publishes interface 0 of `8087:0025`, behind the internal hub. Bluetooth binds it, and
+   Read Version reports the bootloader, or firmware still running from before a restart.
 2. The firmware download, the boot event, and Read Version reporting operational firmware. Then
-   the DDC.
+   the DDC and the event mask.
 3. Sapphire initializes, and the controller's address matches Linux's.
-4. A scan finds the mouse. It pairs, and the cursor moves.
-5. Reconnection after the mouse sleeps, and after a reboot.
+4. A scan finds the mouse on an Easy-Switch channel Linux doesn't use. It pairs, the connection
+   moves to the mouse's 7.5 ms interval, and the cursor moves, with the wheel in whole notches.
+5. Reconnection after the mouse sleeps, after it is switched off and on, and after a reboot. Then
+   Linux on its own channel, which says whether the mouse keeps a bond per channel for one
+   address.
 6. Wi-Fi under load with the mouse in use.
 7. Suspend and resume, with the firmware reloaded after S3, and the radio off.
 
@@ -293,18 +357,22 @@ phases need from the laptop's Linux:
 - **The controller.** Its address, version and supported features.
 - **Paired devices.** For each device, whether it is LE or Classic, its name, appearance and
   services, and the report descriptor Linux read from it.
-- **With `--trace`,** a btmon capture across reloading btusb, which is the firmware download, and
-  across the mouse reconnecting. Removing the mouse and pairing it again inside the window adds
-  the pairing.
+- **With `--trace`,** a btmon capture across reloading btusb and the mouse reconnecting, followed
+  by the paired devices and report descriptors again.
+
+Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#the-hardware) and
+[The mouse](#the-mouse). Two things they lack can be captured when a step needs them:
+
+- **A download from the bootloader.** Linux loads btusb at boot, before a trace can start, and a
+  reload finds the firmware running. Booting Linux once with `modprobe.blacklist=btusb` leaves the
+  controller in its bootloader for `--trace` to load.
+- **Pairing.** The mouse was paired before the trace. Removing it with `bluetoothctl remove` and
+  pairing it again inside the window records the pairing exchange.
 
 **The trace holds keys.** A pairing exchanges the bond's keys, and a reconnection hands the
 long-term key to the controller. Keep the trace within this work.
 
 ## Phases
-
-### 0. Data and decisions
-
-Run the capture script on the laptop, and answer the [open questions](#open-questions).
 
 ### 1. The HID layer for USB
 
@@ -312,7 +380,8 @@ Run the capture script on the laptop, and answer the [open questions](#open-ques
 - `HidPointer` and `HidKeyboard` replace UsbPointer and UsbKeyboard.
 - `HidDevice.read` gains each report's arrival time.
 - Tests: the hardware device set on both architectures (`usb-kbd`, `usb-tablet`, and `usb-mouse`
-  for relative motion), and the build machine's HID report tests.
+  for relative motion), and the build machine's HID report tests, with the MX Master 3S's Report
+  Map and reports from the Linux trace among their fixtures.
 
 This is useful without Bluetooth, and it lets every later phase publish only `HidDevice`.
 
@@ -335,7 +404,7 @@ This is useful without Bluetooth, and it lets every later phase publish only `Hi
 - Pairing, and the HOGP profile.
 - The `HidDevice` publication that persists across reconnections.
 - Bonds handed out.
-- Tests: pointer events from the Bumble mouse, and reconnection within a boot.
+- Tests: pointer events from the Bumble MX Master 3S, and reconnection within a boot.
 
 ### 5. The bluetooth service
 
@@ -350,35 +419,24 @@ This is useful without Bluetooth, and it lets every later phase publish only `Hi
 - The firmware.
 - The [laptop steps](#on-the-laptop).
 
-### 7. A Classic mouse
-
-- Secure simple pairing, the SDP query, and HIDP.
-- Tests: Bumble's Classic HID device in the suite, and a Classic mouse on the laptop if there is
-  one to try.
-
-Phases 4 and 7 swap if the first real mouse is a Classic one.
-
 ## Later
 
+- **Classic HID:** secure simple pairing, the SDP query and HIDP, for Classic mice and keyboards
+  such as Apple's. Bumble's Classic HID device tests it in the suite.
 - **Keyboards:** passkey pairing in a trusted surface, and output reports for their lights.
+- **HID++** for Logitech devices: the wheel at high resolution, the thumb wheel's and buttons'
+  settings, and the battery's charging state. Linux's `hid-logitech-hidpp` and Solaar (both GPL)
+  are references for reading only.
+- **Battery levels** in the bar item, from the Battery service the MX Master 3S has.
+- **Subscribing from kept handles:** a bonded LE peer's attribute handles kept with its bond in
+  Sapphire, so reports flow from the moment of encryption.
 - **Audio.**
   - An A2DP source published as an `audio-output` device, with AVDTP, AVRCP and an SBC encoder.
     Android's SBC encoder is Apache-2.0.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
-- **Power:** the radio off when nothing is wanted, sniff mode and subrating, and waking from
-  suspend on a Bluetooth keyboard or mouse.
+- **Power:** the radio off when nothing is wanted, sniff mode and subrating, a background scan
+  that costs less than Linux's, and waking from suspend on a Bluetooth keyboard or mouse.
 - **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
   dongles. The Raspberry Pi 4's UART-attached Broadcom controller, over a PL011 driver and H4.
-
-## Open questions
-
-- **Which mouse is the first target, and does it pair over LE or Classic?** Most current mice
-  are LE (Logitech's MX range, Microsoft's Bluetooth Mouse). Apple's Magic Mouse is Classic. The
-  answer orders phases 4 and 7.
-- **Is a pinned Python virtual environment acceptable for test runs?** It would hold RootCanal
-  and Bumble from PyPI, and the headless suite would then depend on it.
-- **Is a USB dongle worth buying** for the optional real-radio loops on the Mac?
-- **Does `8087:0025` appear on the laptop's USB bus under Linux?** If it doesn't, the M.2
-  card's Bluetooth disable line, or a BIOS setting, is holding it off. The capture answers this.
