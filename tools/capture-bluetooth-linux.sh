@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+#
+# Collects what the Bluetooth plan (drivers/bluetooth.md) needs from Linux on the laptop: the
+# controller's USB description, firmware and identity, the paired devices and their report
+# descriptors, and with --trace, a btmon capture across reloading btusb and the mouse reconnecting.
+#
+#   sudo tools/capture-bluetooth-linux.sh [--trace] [--seconds 60] [directory]
+#
+# --trace stops Bluetooth while btusb reloads. To capture pairing as well, remove the mouse with
+# `bluetoothctl remove <address>` first and pair it again inside the window. The trace holds the
+# bonds' keys; keep it within this work.
+set -u
+
+trace=0
+seconds=60
+directory=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --trace) trace=1 ;;
+    --seconds) seconds="$2"; shift ;;
+    -h|--help) sed -n 3,11p "$0"; exit 0 ;;
+    *) directory="$1" ;;
+  esac
+  shift
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run as root: the USB descriptors, btmgmt and btmon need it." >&2
+  exit 1
+fi
+
+directory="${directory:-bluetooth-capture-$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$directory"
+cd "$directory" || exit 1
+echo "Writing to $PWD"
+
+# Runs a command into a file, recording a failure in the file rather than stopping.
+capture() {
+  local file="$1"; shift
+  { echo "\$ $*"; "$@" 2>&1 || echo "(exit status $?)"; } > "$file"
+}
+
+# The device: every USB interface of class e0 (wireless controller), and the device it belongs to.
+capture uname.txt uname -a
+capture lsusb.txt lsusb
+capture lsusb-tree.txt lsusb -t
+: > usb-devices.txt
+for interface in /sys/bus/usb/devices/*:*; do
+  [ "$(cat "$interface/bInterfaceClass" 2>/dev/null)" = "e0" ] || continue
+  device=$(dirname "$(readlink -f "$interface")")
+  id="$(cat "$device/idVendor"):$(cat "$device/idProduct")"
+  echo "$(basename "$interface") is $id at $device, driver $(basename "$(readlink -f "$interface/driver")" 2>/dev/null)" \
+    >> usb-devices.txt
+  grep -qx "$id" usb-ids.txt 2>/dev/null || echo "$id" >> usb-ids.txt
+done
+if [ -s usb-ids.txt ]; then
+  while read -r id; do
+    capture "lsusb-v-${id/:/-}.txt" lsusb -v -d "$id"
+  done < usb-ids.txt
+else
+  echo "No Bluetooth interface on USB: check rfkill.txt and the BIOS's wireless settings." | tee -a usb-devices.txt
+fi
+capture rfkill.txt rfkill list
+capture dmesg-bluetooth.txt sh -c "dmesg | grep -iE 'bluetooth|btusb|btintel|hci[0-9]'"
+capture modinfo.txt sh -c 'modinfo btusb; modinfo btintel'
+capture module-parameters.txt sh -c \
+  'for f in /sys/module/btusb/parameters/* /sys/module/btintel/parameters/*; do
+     echo "$f = $(cat "$f" 2>/dev/null)"; done'
+
+# The firmware Linux loaded, by the names in its log, and every Intel Bluetooth file installed.
+{
+  echo "Named in the log:"
+  dmesg | grep -oE 'intel/ibt-[^ ]*\.(sfi|ddc)' | sort -u
+  for path in /lib/firmware/intel /usr/lib/firmware/intel; do
+    for file in "$path"/ibt-18-*; do
+      [ -e "$file" ] && sha256sum "$file"
+    done
+  done
+} > firmware.txt 2>&1
+
+# The controller.
+capture btmgmt-info.txt btmgmt info
+capture bluetoothctl-show.txt bluetoothctl show
+if command -v hciconfig > /dev/null; then
+  capture hciconfig.txt hciconfig -a
+  capture hciconfig-features.txt hciconfig hci0 features
+fi
+
+# Paired devices, and what each says about itself.
+bluetoothctl devices Paired > paired.txt 2>&1
+mkdir -p devices
+while read -r _ address _; do
+  [ -n "$address" ] && capture "devices/${address//:/-}.txt" bluetoothctl info "$address"
+done < <(grep '^Device ' paired.txt)
+
+# The report descriptors of Bluetooth HID devices (bus 0005 in the HID identifier).
+mkdir -p hid
+for node in /sys/class/hidraw/hidraw*; do
+  [ -e "$node" ] || continue
+  if grep -q '^HID_ID=0005:' "$node/device/uevent" 2>/dev/null; then
+    name=$(basename "$node")
+    cp "$node/device/uevent" "hid/$name.uevent"
+    cp "$node/device/report_descriptor" "hid/$name.descriptor"
+    od -An -tx1 -v "hid/$name.descriptor" > "hid/$name.descriptor.txt"
+  fi
+done
+
+if [ "$trace" -eq 1 ]; then
+  if ! command -v btmon > /dev/null; then
+    echo "--trace needs btmon, from BlueZ." >&2
+  else
+    echo "Tracing for $seconds seconds. btusb reloads now; once it is back, move the mouse to wake it."
+    btmon -w trace.btsnoop > /dev/null 2>&1 &
+    monitor=$!
+    sleep 2
+    modprobe -r btusb && modprobe btusb
+    sleep "$seconds"
+    kill -INT "$monitor"
+    wait "$monitor" 2>/dev/null
+    btmon -r trace.btsnoop > trace.txt 2>&1
+    capture dmesg-after.txt sh -c "dmesg | grep -iE 'bluetooth|btusb|btintel' | tail -50"
+  fi
+fi
+
+echo "Done: $PWD"

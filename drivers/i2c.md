@@ -201,6 +201,8 @@ Each remaining step can be tested on the laptop on its own.
 
 **USB HID on the HID layer.** Xhci's HID interfaces published as HID devices, so a USB
 touchpad needs no second driver and UsbPointer becomes a class driver for mouse collections.
+It is also the first phase of [Bluetooth](bluetooth.md#1-the-hid-layer-for-usb), whose HID
+devices are published the same way.
 
 **An active-multiplexing 8042.** I8042 publishing one port per multiplexed device, so the
 pointing stick is its own pointer and the touchpad's PS/2 interface is not merged with it.

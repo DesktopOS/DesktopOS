@@ -31,8 +31,9 @@ The home network is four access points (one SSID) offering WPA2-PSK only: no SAE
 protected management frames off. Linux joined one on channel 36 at 160 MHz, VHT
 MCS 9, two streams, 1733 Mb/s, signal -31 dBm.
 
-The card's Bluetooth half is a separate USB device with no driver here, although the
-Wi-Fi firmware's coexistence settings have to leave it alone.
+The card's Bluetooth half is a separate USB device with no driver yet, although the
+Wi-Fi firmware's coexistence settings have to leave it alone; [Bluetooth](bluetooth.md)
+proposes one.
 
 ## Decisions
 
