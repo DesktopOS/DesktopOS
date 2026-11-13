@@ -17,19 +17,9 @@ program_sources += {
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp', 'block/buffers.cpp'),
-  # Two programs over one report parser, as with the two virtio input drivers: keyboards and
-  # pointers are the same interface class on the same bus, so which takes an interface is decided by
-  # what the device says it reports, not by its identifiers.
-  'UsbKeyboard': files(
-    'usbhid/usbkeyboard.cpp',
-    'usbhid/interface.cpp',
-    'hid/report.cpp',
-  ),
-  'UsbPointer': files(
-    'usbhid/usbpointer.cpp',
-    'usbhid/interface.cpp',
-    'hid/report.cpp',
-  ),
+  # The HID transport for USB, which publishes each HID interface as a HID device for the class
+  # drivers below; see drivers/i2c.md#hid-devices.
+  'UsbHid': files('usbhid/usbhid.cpp', 'usbhid/interface.cpp', 'hid/report.cpp'),
   'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
@@ -47,8 +37,10 @@ program_sources += {
   # asking what it can produce, since a keyboard and a tablet are both pci:1af4:1052; each declines
   # the other's devices.
   'VirtioPointer': files('virtiopointer/virtiopointer.cpp'),
-  # A class driver for HID devices any transport publishes; see drivers/i2c.md.
+  # Class drivers for HID devices any transport publishes; see drivers/i2c.md#hid-devices.
   'HidTouchpad': files('hidtouchpad/hidtouchpad.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
+  'HidPointer': files('hidpointer/hidpointer.cpp', 'hid/report.cpp', 'hid/pointer.cpp'),
+  'HidKeyboard': files('hidkeyboard/hidkeyboard.cpp', 'hid/report.cpp', 'hid/keyboard.cpp'),
 }
 
 # The transport, the queue and the capability programming are shared libraries, libvirtio.so and
@@ -204,8 +196,7 @@ program_schemas += {
   'PciBus': ['device', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
-  'UsbKeyboard': ['device', 'usb', 'keyboard', 'service_registry', 'logger'],
-  'UsbPointer': ['device', 'usb', 'pointer', 'service_registry', 'logger'],
+  'UsbHid': ['device', 'usb', 'hid', 'service_registry', 'logger'],
   'Hda': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioSound': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
@@ -217,6 +208,8 @@ program_schemas += {
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
   'HidTouchpad': ['device', 'hid', 'touchpad', 'service_registry', 'logger'],
+  'HidPointer': ['device', 'hid', 'pointer', 'service_registry', 'logger'],
+  'HidKeyboard': ['device', 'hid', 'keyboard', 'service_registry', 'logger'],
 }
 
 service_programs += [
@@ -226,8 +219,7 @@ service_programs += [
   'PciBus',
   'Xhci',
   'UsbStorage',
-  'UsbKeyboard',
-  'UsbPointer',
+  'UsbHid',
   'Hda',
   'VirtioSound',
   'VirtioEntropy',
@@ -239,6 +231,8 @@ service_programs += [
   'VirtioKeyboard',
   'VirtioPointer',
   'HidTouchpad',
+  'HidPointer',
+  'HidKeyboard',
 ]
 
 package_manifests += files(
@@ -248,8 +242,7 @@ package_manifests += files(
   'pcibus/pcibus.json',
   'xhci/xhci.json',
   'usbstorage/usbstorage.json',
-  'usbhid/usbkeyboard.json',
-  'usbhid/usbpointer.json',
+  'usbhid/usbhid.json',
   'hda/hda.json',
   'virtiosound/virtiosound.json',
   'virtioentropy/virtioentropy.json',
@@ -261,13 +254,21 @@ package_manifests += files(
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',
   'hidtouchpad/hidtouchpad.json',
+  'hidpointer/hidpointer.json',
+  'hidkeyboard/hidkeyboard.json',
 )
 
-# Report descriptors and touchpad reports are pure layout, tested on the build machine against what
-# real devices sent.
+# Report descriptors and touchpad, pointer and keyboard reports are pure layout, tested on the build
+# machine against what real and emulated devices sent.
 hid_test = executable(
   'hid-test',
-  files('hid/hid_test.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
+  files(
+    'hid/hid_test.cpp',
+    'hid/report.cpp',
+    'hid/touchpad.cpp',
+    'hid/pointer.cpp',
+    'hid/keyboard.cpp',
+  ),
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )

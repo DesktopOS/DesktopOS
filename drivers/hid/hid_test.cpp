@@ -3,12 +3,15 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   HID report descriptor and touchpad tests
+ *   HID report descriptor, touchpad, pointer and keyboard tests
  **********************************************************/
+#include "keyboard.h"
+#include "pointer.h"
 #include "touchpad.h"
 
 #include <cassert>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace {
@@ -180,11 +183,147 @@ void testFrames() {
   auto later = frames.add(report, 11011500);
   assert(later && (later->time == 1011200 + (11011500 - 1011000)));
 }
+
+// The report map of a Logitech MX Master 3S, 046d:b034, read over Bluetooth LE: a mouse collection
+// (report 2) with 16 buttons, 12-bit X and Y, the wheel and the thumb wheel as AC Pan, then a
+// vendor collection (report 0x11) carrying Logitech's HID++.
+const uint8_t kMxMaster3s[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x95, 0x10,
+    0x75, 0x01, 0x15, 0x00, 0x25, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x10, 0x81, 0x02,
+    0x05, 0x01, 0x16, 0x01, 0xf8, 0x26, 0xff, 0x07, 0x75, 0x0c, 0x95, 0x02, 0x09, 0x30,
+    0x09, 0x31, 0x81, 0x06, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x09, 0x38,
+    0x81, 0x06, 0x95, 0x01, 0x05, 0x0c, 0x0a, 0x38, 0x02, 0x81, 0x06, 0xc0, 0xc0, 0x06,
+    0x43, 0xff, 0x0a, 0x02, 0x02, 0xa1, 0x01, 0x85, 0x11, 0x75, 0x08, 0x95, 0x13, 0x15,
+    0x00, 0x26, 0xff, 0x00, 0x09, 0x02, 0x81, 0x00, 0x09, 0x02, 0x91, 0x00, 0xc0,
+};
+
+// An absolute pointer laid out as QEMU's usb-tablet: three buttons, X and Y from 0 to 0x7fff, and a
+// wheel.
+const uint8_t kQemuTablet[] = {
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
+    0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05,
+    0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x35, 0x00,
+    0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81,
+    0x25, 0x7f, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+};
+
+// A boot keyboard: eight modifier bits, a reserved byte, five LED bits going the other way, and six
+// slots each naming a key that is down.
+const uint8_t kBootKeyboard[] = {
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
+    0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
+    0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
+};
+
+void testIdentifiers() {
+  ReportMap reports;
+  assert(reports.parse(kMxMaster3s, sizeof(kMxMaster3s)));
+  auto identifiers = deviceIdentifiers(0x046d, 0xb034, reports);
+  assert((identifiers == std::vector<std::string>{"hid:046d:b034", "hid-collection:0001:0002",
+                                                  "hid-collection:ff43:0202"}));
+
+  // A touchpad's digitizer collections come before its mouse collection.
+  ReportMap touchpad;
+  assert(touchpad.parse(kSynaptics82f5, sizeof(kSynaptics82f5)));
+  identifiers = deviceIdentifiers(0x06cb, 0x82f5, touchpad);
+  assert(identifiers.size() == 5);
+  assert(identifiers[1] == "hid-collection:000d:0005");
+  assert(identifiers[3] == "hid-collection:0001:0002");
+}
+
+void testMouse() {
+  ReportMap reports;
+  assert(reports.parse(kMxMaster3s, sizeof(kMxMaster3s)));
+  PointerLayout layout;
+  assert(layout.describe(reports));
+  assert(layout.reportId() == 2);
+  assert(!layout.absolute() && !layout.width() && !layout.height());
+  assert(layout.hasWheel() && layout.hasPan());
+
+  // Report bodies as the mouse sent them over GATT, which leaves the ID out.
+  PointerReport report;
+  const uint8_t moved[] = {0x00, 0x00, 0xf3, 0x8f, 0xf8, 0x00, 0x00};
+  assert(layout.decode(2, moved, sizeof(moved), report));
+  assert((report.x == -13) && (report.y == -120) && !report.buttons && !report.wheel);
+
+  const uint8_t left[] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  assert(layout.decode(2, left, sizeof(left), report));
+  assert((report.buttons == 1) && !report.x && !report.y);
+
+  const uint8_t forward[] = {0x10, 0x00, 0x03, 0x40, 0x00, 0x00, 0x00};
+  assert(layout.decode(2, forward, sizeof(forward), report));
+  assert((report.buttons == 0x10) && (report.x == 3) && (report.y == 4));
+
+  const uint8_t wheel[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0xfd, 0x00};
+  assert(layout.decode(2, wheel, sizeof(wheel), report));
+  assert((report.wheel == -3) && !report.pan);
+
+  const uint8_t thumb[] = {0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x01};
+  assert(layout.decode(2, thumb, sizeof(thumb), report));
+  assert((report.pan == 1) && (report.y == 1) && !report.x);
+
+  // HID++ and short reports are not the pointer's.
+  const uint8_t hidpp[19] = {0xff, 0x04, 0x00, 0x01, 0x01, 0x01};
+  assert(!layout.decode(0x11, hidpp, sizeof(hidpp), report));
+  assert(!layout.decode(2, moved, 4, report));
+}
+
+void testTablet() {
+  ReportMap reports;
+  assert(reports.parse(kQemuTablet, sizeof(kQemuTablet)));
+  PointerLayout layout;
+  assert(layout.describe(reports));
+  assert(layout.absolute() && (layout.width() == 0x8000) && (layout.height() == 0x8000));
+
+  PointerReport report;
+  const uint8_t placed[] = {0x02, 0x00, 0x40, 0xff, 0x7f, 0x01};
+  assert(layout.decode(0, placed, sizeof(placed), report));
+  assert((report.buttons == 2) && (report.x == 0x4000) && (report.y == 0x7fff) &&
+         (report.wheel == 1));
+
+  // The touchpad's mouse collection is a pointer too, which is why its digitizer comes first.
+  ReportMap touchpad;
+  assert(touchpad.parse(kSynaptics82f5, sizeof(kSynaptics82f5)));
+  assert(layout.describe(touchpad) && (layout.reportId() == 2));
+
+  // A keyboard is not.
+  ReportMap keyboard;
+  assert(keyboard.parse(kBootKeyboard, sizeof(kBootKeyboard)));
+  assert(!layout.describe(keyboard));
+}
+
+void testKeyboard() {
+  ReportMap reports;
+  assert(reports.parse(kBootKeyboard, sizeof(kBootKeyboard)));
+  KeyboardLayout layout;
+  assert(layout.describe(reports));
+  assert(layout.keys() == 14);
+
+  // Left Shift and A, then too many keys to list, which names no key.
+  KeysDown down;
+  const uint8_t shiftA[] = {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
+  assert(layout.decode(0, shiftA, sizeof(shiftA), down));
+  assert(down.count() == 2 && down[0xe1] && down[0x04]);
+  const uint8_t rollover[] = {0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01};
+  assert(layout.decode(0, rollover, sizeof(rollover), down));
+  assert(down.none());
+  assert(!layout.decode(0, shiftA, 4, down));
+
+  // The mouse has no keys, and its reports carry none.
+  ReportMap mouse;
+  assert(mouse.parse(kMxMaster3s, sizeof(kMxMaster3s)));
+  assert(!layout.describe(mouse));
+}
 } // namespace
 
 int main() {
   testCollections();
   testLayout();
   testFrames();
+  testIdentifiers();
+  testMouse();
+  testTablet();
+  testKeyboard();
   return 0;
 }

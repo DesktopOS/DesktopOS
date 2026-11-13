@@ -18534,31 +18534,23 @@ static int measureComposition() {
 }
 
 // The pointer device class. The compositor turns its events into a cursor (see
-// services/windows.md); this checks the device.
+// services/windows.md); this checks the device. `absolute` is what it reports, for the caller to
+// compare with what the device set asked for.
 static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
-                                         desktop::rpc::Pointer::Client &pointer, int &failures,
-                                         bool relative) {
+                                         desktop::rpc::Pointer::Client &pointer, const char *name,
+                                         int &failures, bool &absolute) {
   auto axes = co_await pointer.axesRequest().send();
   if (!axes.ok()) {
-    debugf("  asking pointer/0 what it reports in failed with %ld.\n",
+    debugf("  asking %s what it reports in failed with %ld.\n", name,
            static_cast<long>(axes.status()));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  auto absolute = axes.results().getAbsolute();
+  absolute = axes.results().getAbsolute();
   auto width = axes.results().getWidth();
   auto height = axes.results().getHeight();
-
-  // The kind of device is decided by which driver bound it. Every device set except the PC's
-  // hardware set asks for a tablet, which reports absolute positions; the PC's hardware set has a
-  // PS/2 mouse. A device reporting the other kind was matched to the wrong driver.
-  if (absolute == relative) {
-    debugf("  pointer/0 reports %s motion, and the build asks for the other.\n",
-           absolute ? "absolute" : "relative");
-    ++failures;
-  }
 
   // An absolute device with no range cannot be scaled onto a screen, so the driver should not have
   // published it; a relative device has no range.
@@ -18570,12 +18562,12 @@ static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
 
   // Nothing is read: no one types in a headless run, so a read would never return. Event handling
   // is checked with the cursor, not here.
-  debugf("  pointer/0 is %s in %ux%u.\n", absolute ? "absolute" : "relative", width, height);
+  debugf("  %s is %s in %ux%u.\n", name, absolute ? "absolute" : "relative", width, height);
   executor.stop();
 }
 
-// Parses USB HID report descriptors, using drivers/usbhid's parser compiled in here. The two QEMU
-// devices exercise only two descriptors, so report ids, sixteen-bit fields and negative ranges are
+// Parses HID report descriptors, using drivers/hid's parser compiled in here. The QEMU devices
+// exercise only a few descriptors, so report ids, sixteen-bit fields and negative ranges are
 // checked against descriptors written out by hand.
 static int readHidReports() {
   debugf("Reading HID report descriptors:\n");
@@ -18727,7 +18719,7 @@ static int readHidReports() {
 }
 
 static int usePointer() {
-  debugf("Asking the pointer what it is:\n");
+  debugf("Asking the pointers what they are:\n");
 
   desktop::base::Channel channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
@@ -18740,50 +18732,83 @@ static int usePointer() {
     return 1;
   }
 
+  struct Bound {
+    std::string name;
+    std::string driver;
+  };
   int failures = 0;
-  bool relative = false;
-  desktop::base::Channel device;
+  std::vector<Bound> pointers;
 
-  {
-    desktop::base::rpc::Client transport(executor, std::move(channel),
-                                         desktop::rpc::DeviceRegistry::kInterfaceId);
-    desktop::rpc::DeviceRegistry::Client devices(transport);
-    transport.start();
-    executor.spawn([](desktop::base::Executor &executor,
-                      desktop::rpc::DeviceRegistry::Client &devices, bool &relative,
-                      int &failures) -> desktop::base::Task {
-      auto request = devices.describeRequest();
-      request.setClass("pointer");
-      auto response = co_await request.send();
-      if (!response.ok() || response.results().getDevices().size() != 1) {
-        desktop::base::logError("Expected exactly one bound pointer.");
-        ++failures;
-      } else {
-        auto name = response.results().getDevices()[0].getDriver();
-        relative = std::string_view(name.cStr()) == "driver.ps2-mouse";
-        desktop::base::logInfo("Pointer test driver: %s", name.cStr());
+  desktop::base::rpc::Client registry(executor, std::move(channel),
+                                      desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(registry);
+  registry.start();
+  executor.spawn([](desktop::base::Executor &executor,
+                    desktop::rpc::DeviceRegistry::Client &devices, std::vector<Bound> &pointers,
+                    int &failures) -> desktop::base::Task {
+    auto request = devices.describeRequest();
+    request.setClass("pointer");
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      desktop::base::logError("Describing the pointers failed with %ld.",
+                              static_cast<long>(response.status()));
+      ++failures;
+    } else {
+      for (auto device : response.results().getDevices()) {
+        pointers.push_back({device.getName().cStr(), device.getDriver().cStr()});
+        desktop::base::logInfo("Pointer test driver: %s for %s", device.getDriver().cStr(),
+                               device.getName().cStr());
       }
-      executor.stop();
-    }(executor, devices, relative, failures));
-    executor.run();
-    executor.spawn(openDevice(executor, devices, "pointer/0", device, failures));
-    executor.run();
-    transport.stop();
-  }
-
-  if (!device.valid()) {
-    debugf("  nothing answers to pointer/0, and the build gives both machines one.\n");
-    return 1;
-  }
-
-  desktop::base::rpc::Client transport(executor, std::move(device),
-                                       desktop::rpc::Pointer::kInterfaceId);
-  desktop::rpc::Pointer::Client pointer(transport);
-  transport.start();
-  executor.spawn(pointerCaller(executor, pointer, failures, relative));
+    }
+    executor.stop();
+  }(executor, devices, pointers, failures));
   executor.run();
 
-  transport.close();
+  // Every device set has a pointer. The kind of each is decided by which driver bound it: the
+  // virtio sets' tablet reports positions and the PC's hardware set's PS/2 mouse reports movement.
+  // The HID class driver reports what the device describes, and the only set with HID pointers,
+  // aarch64's hardware set, has a USB tablet and a USB mouse, so it must have found one of each.
+  if (pointers.empty()) {
+    debugf("  no pointer is bound, and the build gives every machine one.\n");
+    ++failures;
+  }
+  unsigned absolutes = 0;
+  unsigned relatives = 0;
+  bool hid = false;
+  for (const auto &bound : pointers) {
+    desktop::base::Channel device;
+    executor.spawn(openDevice(executor, devices, bound.name.c_str(), device, failures));
+    executor.run();
+    if (!device.valid()) {
+      continue;
+    }
+
+    bool absolute = false;
+    desktop::base::rpc::Client transport(executor, std::move(device),
+                                         desktop::rpc::Pointer::kInterfaceId);
+    desktop::rpc::Pointer::Client pointer(transport);
+    transport.start();
+    executor.spawn(pointerCaller(executor, pointer, bound.name.c_str(), failures, absolute));
+    executor.run();
+    transport.close();
+
+    ++(absolute ? absolutes : relatives);
+    if (bound.driver == "driver.hid-pointer") {
+      hid = true;
+    } else if (absolute != (bound.driver != "driver.ps2-mouse")) {
+      debugf("  %s reports %s motion, and %s should report the other.\n", bound.name.c_str(),
+             absolute ? "absolute" : "relative", bound.driver.c_str());
+      ++failures;
+    }
+  }
+  if (hid && (!absolutes || !relatives)) {
+    debugf("  the HID pointers are %u absolute and %u relative, where the build asks for a tablet "
+           "and a mouse.\n",
+           absolutes, relatives);
+    ++failures;
+  }
+
+  registry.stop();
   return failures;
 }
 

@@ -9,6 +9,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 // Shared by every HID transport and class driver, since a report descriptor does not depend on the
@@ -95,6 +96,10 @@ public:
   const std::vector<Application> &applications() const { return applications_; }
   const std::vector<Collection> &collections() const { return collections_; }
 
+  // The top-level collection that collection `index` is in, which is the application it belongs
+  // to: an index into collections(), or kNoCollection for kNoCollection.
+  uint16_t outermost(uint16_t index) const;
+
   // Whether reports start with an ID byte. A descriptor declaring no report IDs describes one
   // report, starting at the first field.
   bool identified() const { return identified_; }
@@ -133,4 +138,11 @@ private:
 // allows negative values. `report` is a report body, after any ID. Zero if the report is too short
 // to contain the field, which devices may legitimately send.
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index = 0);
+
+// The identifiers a transport publishes a HID device under: `hid:<vendor>:<product>`, then
+// `hid-collection:<page>:<usage>` for each application collection, in four hex digits apiece.
+// Digitizer collections come first, since a touchpad's mouse collection is only its compatibility
+// mode, so a class driver for touchpads is offered the device before one for mice.
+std::vector<std::string> deviceIdentifiers(uint16_t vendor, uint16_t product,
+                                           const ReportMap &reports);
 } // namespace desktop::hid

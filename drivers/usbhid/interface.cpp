@@ -27,8 +27,13 @@ constexpr uint8_t kSubclassBoot = 1;
 constexpr unsigned kTransferInterrupt = 3;
 
 constexpr uint8_t kRequestGetDescriptor = 6;
+constexpr uint8_t kRequestGetReport = 0x01;
+constexpr uint8_t kRequestSetReport = 0x09;
 constexpr uint8_t kRequestSetIdle = 0x0a;
 constexpr uint8_t kRequestSetProtocol = 0x0b;
+
+// Get_Report's and Set_Report's report types, in the high byte of the request's value.
+constexpr uint16_t kReportFeature = 3;
 
 constexpr uint8_t kDescriptorConfiguration = 2;
 constexpr uint8_t kDescriptorInterface = 4;
@@ -151,7 +156,44 @@ base::Async<bool> Interface::readReportDescriptor(size_t length) {
   if (!got.ok() || !got.transferred) {
     co_return false;
   }
-  co_return reports_.parse(memory_ + kControlOffset, got.transferred);
+  descriptor_.assign(memory_ + kControlOffset, memory_ + kControlOffset + got.transferred);
+  co_return reports_.parse(descriptor_.data(), descriptor_.size());
+}
+
+base::Async<std::optional<std::vector<uint8_t>>> Interface::getFeature(uint8_t id) {
+  auto length = reports_.featureLength(id);
+  if (!length) {
+    co_return std::nullopt;
+  }
+
+  // The device sends the report as it would an input report, so with its ID first where the
+  // descriptor declares IDs.
+  auto identified = reports_.identified() ? 1u : 0u;
+  auto held = co_await control_.lock();
+  auto got = co_await control(0xa1, kRequestGetReport, (kReportFeature << 8) | id, number_,
+                              kControlOffset, std::min(length + identified, kControlSize));
+  if (!got.ok() || (got.transferred < identified)) {
+    co_return std::nullopt;
+  }
+  const auto *bytes = memory_ + kControlOffset;
+  co_return std::vector<uint8_t>(bytes + identified, bytes + got.transferred);
+}
+
+base::Async<bool> Interface::setFeature(uint8_t id, const std::vector<uint8_t> &body) {
+  auto identified = reports_.identified() ? 1u : 0u;
+  if (body.size() + identified > kControlSize) {
+    co_return false;
+  }
+
+  auto held = co_await control_.lock();
+  auto *bytes = memory_ + kControlOffset;
+  if (identified) {
+    bytes[0] = id;
+  }
+  std::copy(body.begin(), body.end(), bytes + identified);
+  auto put = co_await control(0x21, kRequestSetReport, (kReportFeature << 8) | id, number_,
+                              kControlOffset, body.size() + identified);
+  co_return put.ok();
 }
 
 base::Async<bool> Interface::open(std::string name, base::Channel transport) {
@@ -177,6 +219,7 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   }
   vendor_ = interface.getDeviceVendor();
   product_ = interface.getDeviceProduct();
+  release_ = interface.getDeviceRelease();
   number_ = interface.getInterfaceNumber();
   subclass_ = interface.getInterfaceSubclass();
 
@@ -208,7 +251,7 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
 
   auto described = co_await reportDescriptorLength();
   if (!described || !(co_await readReportDescriptor(described))) {
-    base::logWarning("%s has no interrupt IN endpoint for reports.", name_.c_str());
+    base::logWarning("%s gave no report descriptor this driver can read.", name_.c_str());
     co_return false;
   }
 
@@ -216,6 +259,8 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
 }
 
 base::Async<bool> Interface::configure() {
+  auto held = co_await control_.lock();
+
   // Report protocol, since the report descriptor read at open describes it. A boot-capable
   // interface may have been left in boot protocol by earlier software, and a device in the wrong
   // protocol sends an unexpected layout.
@@ -252,16 +297,10 @@ base::Async<size_t> Interface::read() {
     co_return 0;
   }
   arrived_ = got.arrived;
-
-  // Where the descriptor declares report IDs, the first byte is the ID and the body follows.
-  auto identified = reports_.identified() ? 1u : 0u;
-  identifier_ = identified ? memory_[kReportOffset] : 0;
-  co_return got.transferred - identified;
+  co_return got.transferred;
 }
 
-const uint8_t *Interface::report() const {
-  return memory_ + kReportOffset + (reports_.identified() ? 1 : 0);
-}
+const uint8_t *Interface::data() const { return memory_ + kReportOffset; }
 
 void Interface::detach() {
   if (!online_) {

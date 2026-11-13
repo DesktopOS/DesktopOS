@@ -9,6 +9,7 @@
 #include "report.h"
 
 #include <algorithm>
+#include <cstdio>
 
 namespace desktop::hid {
 namespace {
@@ -384,5 +385,35 @@ int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, uns
     return static_cast<int32_t>(value | (0xffffffffu << field.size));
   }
   return static_cast<int32_t>(value);
+}
+uint16_t ReportMap::outermost(uint16_t index) const {
+  // Parents come before their children, so a walk up ends; the bound guards a corrupt table.
+  for (size_t steps = 0; (index < collections_.size()) && (steps <= collections_.size()); ++steps) {
+    auto parent = collections_[index].parent;
+    if (parent == kNoCollection) {
+      return index;
+    }
+    index = parent;
+  }
+  return kNoCollection;
+}
+
+std::vector<std::string> deviceIdentifiers(uint16_t vendor, uint16_t product,
+                                           const ReportMap &reports) {
+  std::vector<std::string> identifiers;
+  char text[40];
+  snprintf(text, sizeof(text), "hid:%04x:%04x", vendor, product);
+  identifiers.emplace_back(text);
+  for (auto digitizers : {true, false}) {
+    for (const auto &application : reports.applications()) {
+      if ((application.usagePage == kPageDigitizer) != digitizers) {
+        continue;
+      }
+      snprintf(text, sizeof(text), "hid-collection:%04x:%04x", application.usagePage,
+               application.usage);
+      identifiers.emplace_back(text);
+    }
+  }
+  return identifiers;
 }
 } // namespace desktop::hid

@@ -3,23 +3,25 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   USB HID pointer driver
+ *   HID pointer driver
  *   Desktop Drivers
  **********************************************************/
-#include "../hid/report.h"
-#include "interface.h"
+#include "../hid/pointer.h"
 
 #include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
 #include <memory>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
@@ -29,19 +31,18 @@
 #include <utility>
 #include <vector>
 
-namespace desktop::usb_hid {
+// A class driver for the mouse and pointer collections of HID devices any transport publishes:
+// USB's, I2C's and Bluetooth's alike. See drivers/i2c.md#hid-devices.
+namespace desktop::hid_pointer {
 namespace {
 constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
+constexpr uint32_t kReportBatch = 64;
 
-// How many button changes one report may carry before the rest are dropped: three, the number of
-// buttons this interface defines.
-constexpr size_t kMaximumButtons = 3;
-
-// The button page's buttons, in the specification's numbering.
-constexpr uint32_t kUsageButtonLeft = 1;
-constexpr uint32_t kUsageButtonRight = 2;
-constexpr uint32_t kUsageButtonMiddle = 3;
+// The buttons Pointer names, as the button page numbers them from one. The rest are dropped, as
+// pointer.capnp asks.
+constexpr ::Button kButtons[] = {::Button::LEFT, ::Button::RIGHT, ::Button::MIDDLE};
+constexpr size_t kMaximumButtons = sizeof(kButtons) / sizeof(kButtons[0]);
 
 struct BufferedEvent {
   ::Motion motion = ::Motion::NONE;
@@ -78,107 +79,27 @@ struct Report {
     return motion == ::Motion::NONE && !buttons && !scrollVertical && !scrollHorizontal;
   }
 };
-
-// The report fields this driver reads. Copies rather than pointers into the descriptor, since only
-// a few bit ranges are needed.
-struct Layout {
-  uint8_t reportId = 0;
-  bool hasX = false;
-  bool hasY = false;
-  bool hasWheel = false;
-  bool hasPan = false;
-  Field x;
-  Field y;
-  Field wheel;
-  Field pan;
-  Field buttons[kMaximumButtons];
-  bool hasButton[kMaximumButtons] = {};
-};
-
-::Button buttonOf(size_t index) {
-  switch (index) {
-  case 0:
-    return ::Button::LEFT;
-  case 1:
-    return ::Button::RIGHT;
-  default:
-    return ::Button::MIDDLE;
-  }
-}
-
-// Finds the pointing controls in the report that carries a position. A device with several reports
-// is read through the one that moves; other reports, such as a mouse's extra keys, are not the
-// pointer's concern.
-bool describe(const ReportMap &reports, Layout &layout) {
-  for (const auto &field : reports.fields()) {
-    if (!field.variable || (field.usagePage != kPageGenericDesktop)) {
-      continue;
-    }
-    if ((field.usage == kUsageX) || (field.usage == kUsageY)) {
-      layout.reportId = field.reportId;
-      break;
-    }
-  }
-
-  for (const auto &field : reports.fields()) {
-    if (!field.variable || (field.reportId != layout.reportId)) {
-      continue;
-    }
-
-    if (field.usagePage == kPageGenericDesktop) {
-      if (field.usage == kUsageX) {
-        layout.x = field;
-        layout.hasX = true;
-      } else if (field.usage == kUsageY) {
-        layout.y = field;
-        layout.hasY = true;
-      } else if (field.usage == kUsageWheel) {
-        layout.wheel = field;
-        layout.hasWheel = true;
-      }
-    } else if ((field.usagePage == kPageConsumer) && (field.usage == kUsageAcPan)) {
-      layout.pan = field;
-      layout.hasPan = true;
-    } else if (field.usagePage == kPageButton) {
-      switch (field.usage) {
-      case kUsageButtonLeft:
-        layout.buttons[0] = field;
-        layout.hasButton[0] = true;
-        break;
-      case kUsageButtonRight:
-        layout.buttons[1] = field;
-        layout.hasButton[1] = true;
-        break;
-      case kUsageButtonMiddle:
-        layout.buttons[2] = field;
-        layout.hasButton[2] = true;
-        break;
-      default:
-        break;
-      }
-    }
-  }
-
-  // Two axes and a button. The button indicates a pointer and keeps keyboard interfaces from being
-  // published as pointers, the mirror of the keys the keyboard driver checks to exclude tablets.
-  return layout.hasX && layout.hasY && layout.hasButton[0];
-}
+} // namespace
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : interface(executor), ready(executor) {}
+  BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
+      : name(std::move(name)),
+        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId), hid(transport),
+        ready(executor) {
+    transport.start();
+  }
 
-  Interface interface;
-  Layout layout;
+  std::string name;
+  base::rpc::Client transport;
+  rpc::HidDevice::Client hid;
+  bool online = true;
+
+  hid::ReportMap reports;
+  hid::PointerLayout layout;
   std::deque<BufferedEvent> events;
 
   // Reads waiting for an event, woken when one is queued and when the device goes.
   base::Waiters ready;
-
-  // The device's coordinate range. An absolute device reports in its own units and the compositor
-  // scales them to its screen, so the range is reported rather than a pixel size.
-  bool absolute = false;
-  uint32_t axisWidth = 0;
-  uint32_t axisHeight = 0;
 
   // The absolute device's last position, and whether it has reported one. Kept across reports so a
   // report with no movement can be told from one that moved back.
@@ -192,8 +113,7 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Pointer::Server>> callers;
 };
 
-void signalEvents(BoundDevice &device) { device.ready.notify(); }
-
+namespace {
 void push(BoundDevice &device, const BufferedEvent &event) {
   // A reader only wants the current position, so an unread absolute position is replaced rather
   // than queued. Only absolute: a relative report is a distance, and dropping one would move the
@@ -207,20 +127,18 @@ void push(BoundDevice &device, const BufferedEvent &event) {
   if (device.events.size() == kBufferedEvents) {
     device.events.pop_front();
   }
-
   device.events.push_back(event);
 }
 
 // One report, unless several buttons changed; then the motion goes with the first, since it
 // happened once.
-void flush(BoundDevice &device, const Report &report) {
+void flush(BoundDevice &device, const Report &report, uint64_t time) {
   if (report.empty()) {
     return;
   }
 
   for (size_t emitted = 0; emitted == 0 || emitted < report.buttons; ++emitted) {
     BufferedEvent event;
-
     if (emitted == 0) {
       event.motion = report.motion;
       event.x = report.x;
@@ -228,108 +146,106 @@ void flush(BoundDevice &device, const Report &report) {
       event.scrollVertical = report.scrollVertical;
       event.scrollHorizontal = report.scrollHorizontal;
     }
-
     if (emitted < report.buttons) {
       event.button = report.button[emitted];
       event.action = report.action[emitted];
     }
-
-    event.time = device.interface.arrived();
+    event.time = time;
     push(device, event);
   }
-
-  signalEvents(device);
+  device.ready.notify();
 }
 
 // Converts one HID report into this interface's report.
-void accept(BoundDevice &device, const uint8_t *bytes, size_t length) {
-  const auto &layout = device.layout;
-
-  // A device with several reports sends the others too, with different layouts: reading a keypad's
-  // report as a position would move the pointer arbitrarily. A report shorter than the descriptor
-  // says has the same problem, with unread axes reading as zero.
-  if ((device.interface.identifier() != layout.reportId) ||
-      (length < device.interface.reports().length(layout.reportId))) {
-    return;
-  }
-
+void accept(BoundDevice &device, const hid::PointerReport &decoded, uint64_t time) {
   Report report;
-  auto x = fieldValue(layout.x, bytes, length);
-  auto y = fieldValue(layout.y, bytes, length);
-
-  if (device.absolute) {
-    // Offset from the axis minimum, since this interface reports a range starting at zero and the
-    // device may start anywhere.
-    auto placeX =
-        std::clamp(x - layout.x.logicalMinimum, 0, static_cast<int32_t>(device.axisWidth) - 1);
-    auto placeY =
-        std::clamp(y - layout.y.logicalMinimum, 0, static_cast<int32_t>(device.axisHeight) - 1);
-    if (!device.positioned || (placeX != device.absoluteX) || (placeY != device.absoluteY)) {
+  if (device.layout.absolute()) {
+    if (!device.positioned || (decoded.x != device.absoluteX) || (decoded.y != device.absoluteY)) {
       report.motion = ::Motion::ABSOLUTE;
-      report.x = placeX;
-      report.y = placeY;
-      device.absoluteX = placeX;
-      device.absoluteY = placeY;
+      report.x = decoded.x;
+      report.y = decoded.y;
+      device.absoluteX = decoded.x;
+      device.absoluteY = decoded.y;
       device.positioned = true;
     }
-  } else if (x || y) {
+  } else if (decoded.x || decoded.y) {
     report.motion = ::Motion::RELATIVE;
-    report.x = x;
-    report.y = y;
+    report.x = decoded.x;
+    report.y = decoded.y;
   }
-
-  if (layout.hasWheel) {
-    report.scrollVertical = fieldValue(layout.wheel, bytes, length);
-  }
-  if (layout.hasPan) {
-    report.scrollHorizontal = fieldValue(layout.pan, bytes, length);
-  }
+  report.scrollVertical = decoded.wheel;
+  report.scrollHorizontal = decoded.pan;
 
   for (size_t i = 0; i < kMaximumButtons; ++i) {
-    if (!layout.hasButton[i]) {
-      continue;
-    }
-    auto down = fieldValue(layout.buttons[i], bytes, length) != 0;
+    auto down = (decoded.buttons & (1u << i)) != 0;
     if (down == device.down[i]) {
       continue;
     }
     device.down[i] = down;
-    report.button[report.buttons] = buttonOf(i);
+    report.button[report.buttons] = kButtons[i];
     report.action[report.buttons] = down ? ::ButtonAction::PRESS : ::ButtonAction::RELEASE;
     ++report.buttons;
   }
 
-  flush(device, report);
+  flush(device, report, time);
 }
 
 // Releases every button held down, for a reader that will hear nothing more about them: a reader
 // that saw a press must see its release, or the button stays down indefinitely.
-void releaseHeld(BoundDevice &device) {
+void releaseHeld(BoundDevice &device, uint64_t time) {
   Report report;
   for (size_t i = 0; i < kMaximumButtons; ++i) {
     if (device.down[i]) {
       device.down[i] = false;
-      report.button[report.buttons] = buttonOf(i);
+      report.button[report.buttons] = kButtons[i];
       report.action[report.buttons] = ::ButtonAction::RELEASE;
       ++report.buttons;
     }
   }
-  flush(device, report);
+  flush(device, report, time);
 }
 
+// Reads reports from the transport until it goes away.
 base::Task pump(BoundDevice &device) {
-  while (device.interface.online()) {
-    auto length = co_await device.interface.read();
-    if (!device.interface.online()) {
+  auto identified = device.reports.identified();
+  uint64_t last = 0;
+  while (device.online) {
+    auto request = device.hid.readRequest();
+    request.setCount(kReportBatch);
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      if (received.status() != SystemCallError::kCanceled) {
+        base::logWarning("Reading %s stopped with %ld.", device.name.c_str(),
+                         static_cast<long>(received.status()));
+      }
       break;
     }
-    if (length) {
-      accept(device, device.interface.report(), length);
+
+    for (auto report : received.results().getReports()) {
+      auto data = report.getData();
+      const auto *body = data.begin();
+      auto length = data.size();
+      uint8_t id = 0;
+      if (identified) {
+        if (!length) {
+          continue;
+        }
+        id = body[0];
+        ++body;
+        --length;
+      }
+
+      hid::PointerReport decoded;
+      if (device.layout.decode(id, body, length, decoded)) {
+        last = report.getTime();
+        accept(device, decoded, last);
+      }
     }
   }
 
-  releaseHeld(device);
-  signalEvents(device);
+  device.online = false;
+  releaseHeld(device, last);
+  device.ready.notify();
 }
 } // namespace
 
@@ -338,33 +254,30 @@ public:
   explicit PointerService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled axes(AxesContext context) override {
-    context.results().setAbsolute(device_.absolute);
-    context.results().setWidth(device_.axisWidth);
-    context.results().setHeight(device_.axisHeight);
+    context.results().setAbsolute(device_.layout.absolute());
+    context.results().setWidth(device_.layout.width());
+    context.results().setHeight(device_.layout.height());
     context.reply();
     co_return;
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    auto wanted = context.params().getCount();
+    auto wanted = std::min(context.params().getCount(), kReadBatch);
     if (!wanted) {
       context.results().initEvents(0);
       context.reply();
       co_return;
     }
-    if (wanted > kReadBatch) {
-      wanted = kReadBatch;
-    }
 
     while (device_.events.empty()) {
-      if (!device_.interface.online()) {
+      if (!device_.online) {
         context.fail(SystemCallError::kCanceled);
         co_return;
       }
       co_await device_.ready;
     }
 
-    auto count = wanted < device_.events.size() ? wanted : device_.events.size();
+    auto count = std::min<size_t>(wanted, device_.events.size());
     auto events = context.results().initEvents(static_cast<unsigned>(count));
     for (size_t i = 0; i < count; ++i) {
       const auto &event = device_.events.front();
@@ -378,7 +291,6 @@ public:
       events[i].setTime(event.time);
       device_.events.pop_front();
     }
-
     context.reply();
     co_return;
   }
@@ -393,7 +305,7 @@ public:
       : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    if (!device_.interface.online()) {
+    if (!device_.online) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -408,19 +320,21 @@ public:
   // A button held as the machine sleeps is released, since the device's power-on state after
   // waking is every button up, and it reports nothing until one changes.
   base::rpc::Handled suspend(SuspendContext context) override {
-    releaseHeld(device_);
+    releaseHeld(device_, 0);
     context.reply();
     co_return;
   }
 
+  // The transport brought the device back before this, as the manager resumes a bus first.
   base::rpc::Handled resume(ResumeContext context) override {
-    (void)co_await device_.interface.resume();
     context.reply();
     co_return;
   }
 
   base::rpc::Handled detach(DetachContext context) override {
-    device_.interface.detach();
+    device_.online = false;
+    device_.transport.stop();
+    device_.ready.notify();
     context.reply();
     co_return;
   }
@@ -431,59 +345,56 @@ private:
   PointerService service_;
 };
 
-class UsbPointer : public rpc::DriverProvider::Service {
+class HidPointer : public rpc::DriverProvider::Service {
 public:
-  explicit UsbPointer(base::Executor &executor) : executor_(executor) {}
+  explicit HidPointer(base::Executor &executor) : executor_(executor) {}
 
   base::rpc::Handled bind(BindContext context) override {
-    auto device = std::make_unique<BoundDevice>(executor_);
     std::string name = context.params().getDevice().getName().cStr();
-    if (!(co_await device->interface.open(name, context.paramHandles.transport.take()))) {
-      device->interface.detach();
+    auto channel = context.paramHandles.transport.take();
+    if (!channel.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    if (!describe(device->interface.reports(), device->layout)) {
-      device->interface.detach();
+    auto device = std::make_unique<BoundDevice>(executor_, name, std::move(channel));
+    auto described = co_await device->hid.describeRequest().send();
+    if (!described.ok()) {
+      device->transport.stop();
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    // Absolute is decided by the axis, not by whether the device reports anything relative: a
-    // tablet reports its wheel as relative while its position is absolute.
-    device->absolute = !device->layout.x.relative;
-    if (device->absolute) {
-      auto width = static_cast<int64_t>(device->layout.x.logicalMaximum) -
-                   device->layout.x.logicalMinimum + 1;
-      auto height = static_cast<int64_t>(device->layout.y.logicalMaximum) -
-                    device->layout.y.logicalMinimum + 1;
+    auto descriptor = described.results().getReportDescriptor();
+    if (!device->reports.parse(descriptor.begin(), descriptor.size()) ||
+        !device->layout.describe(device->reports)) {
+      device->transport.stop();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
 
-      // An absolute device whose axes describe no range cannot be scaled to a screen, so it is
-      // declined rather than guessed.
-      if ((width < 2) || (height < 2) || (width > 0xffffffff) || (height > 0xffffffff)) {
-        device->interface.detach();
-        context.fail(SystemCallError::kNotFound);
-        co_return;
-      }
-      device->axisWidth = static_cast<uint32_t>(width);
-      device->axisHeight = static_cast<uint32_t>(height);
+    // An absolute device whose axes describe no range cannot be scaled to a screen, so it is
+    // declined rather than guessed.
+    if (device->layout.absolute() && (!device->layout.width() || !device->layout.height())) {
+      device->transport.stop();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
     }
 
     executor_.spawn(pump(*device));
-    auto pair = base::Channel::create();
     servers_.push_back(std::make_unique<PointerDeviceServer>(executor_, *device));
+    auto pair = base::Channel::create();
     device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    if (device->absolute) {
-      base::logInfo("Took %s: USB pointer %04x:%04x, absolute in %ux%u.", name.c_str(),
-                    device->interface.vendor(), device->interface.product(), device->axisWidth,
-                    device->axisHeight);
+    auto vendor = described.results().getVendor();
+    auto product = described.results().getProduct();
+    if (device->layout.absolute()) {
+      base::logInfo("Took %s: HID pointer %04x:%04x, absolute in %ux%u.", name.c_str(), vendor,
+                    product, device->layout.width(), device->layout.height());
     } else {
-      base::logInfo("Took %s: USB pointer %04x:%04x, relative.", name.c_str(),
-                    device->interface.vendor(), device->interface.product());
+      base::logInfo("Took %s: HID pointer %04x:%04x, relative.", name.c_str(), vendor, product);
     }
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
@@ -497,10 +408,9 @@ private:
   std::vector<std::unique_ptr<PointerDeviceServer>> servers_;
 };
 
-class PointerProvider : public rpc::Provider::Service {
+class Provider : public rpc::Provider::Service {
 public:
-  PointerProvider(base::Executor &executor, UsbPointer &driver)
-      : executor_(executor), driver_(driver) {}
+  Provider(base::Executor &executor, HidPointer &driver) : executor_(executor), driver_(driver) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
@@ -513,10 +423,10 @@ public:
 
 private:
   base::Executor &executor_;
-  UsbPointer &driver_;
+  HidPointer &driver_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
-} // namespace desktop::usb_hid
+} // namespace desktop::hid_pointer
 
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
@@ -531,8 +441,8 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  desktop::usb_hid::UsbPointer driver(executor);
-  desktop::usb_hid::PointerProvider answering(executor, driver);
+  desktop::hid_pointer::HidPointer driver(executor);
+  desktop::hid_pointer::Provider answering(executor, driver);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();

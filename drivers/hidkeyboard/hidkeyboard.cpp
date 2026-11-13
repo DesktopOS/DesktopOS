@@ -3,17 +3,17 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   USB HID keyboard driver
+ *   HID keyboard driver
  *   Desktop Drivers
  **********************************************************/
-#include "../hid/report.h"
-#include "interface.h"
+#include "../hid/keyboard.h"
 
-#include <array>
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
@@ -22,6 +22,8 @@
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <memory>
@@ -31,14 +33,13 @@
 #include <utility>
 #include <vector>
 
-namespace desktop::usb_hid {
+// A class driver for the keyboard collections of HID devices any transport publishes: USB's, I2C's
+// and Bluetooth's alike. See drivers/i2c.md#hid-devices.
+namespace desktop::hid_keyboard {
 namespace {
 constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
-
-// The most keys one keyboard report may report pressed or released at once. The boot report holds
-// six, and a descriptor claiming far more describes something other than a keyboard.
-constexpr unsigned kMaximumSlots = 64;
+constexpr uint32_t kReportBatch = 64;
 
 // A HID keyboard reports which keys are down, not that one is repeating: a held key is the same
 // report again, or, once Set_Idle has asked it to report only changes, no report at all. So this
@@ -47,8 +48,7 @@ constexpr uint64_t kRepeatDelay = 500 * 1000;
 constexpr uint64_t kRepeatInterval = 33 * 1000;
 
 // The usages a keyboard sends, which stay inside the driver; callers see the transport-independent
-// Key enum from keyboard.capnp. Usages below four signal a non-report (most commonly, too many keys
-// down to list) and are never keys.
+// Key enum from keyboard.capnp.
 constexpr uint32_t kUsageFirstKey = 0x04;
 constexpr uint32_t kUsageCapsLock = 0x39;
 constexpr uint32_t kUsageScrollLock = 0x47;
@@ -272,11 +272,23 @@ struct BufferedEvent {
   // When the report that brought it arrived, or for a repeat, when it was made; see keyboard.capnp.
   uint64_t time = 0;
 };
+} // namespace
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : interface(executor), ready(executor) {}
+  BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
+      : name(std::move(name)),
+        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId), hid(transport),
+        ready(executor) {
+    transport.start();
+  }
 
-  Interface interface;
+  std::string name;
+  base::rpc::Client transport;
+  rpc::HidDevice::Client hid;
+  bool online = true;
+
+  hid::ReportMap reports;
+  hid::KeyboardLayout layout;
   std::deque<BufferedEvent> events;
 
   // Reads waiting for an event, woken when one is queued and when the device goes.
@@ -284,7 +296,7 @@ struct BoundDevice {
 
   // The usages the last report listed as down. HID keyboards report their whole state each time, so
   // presses and releases are the difference between consecutive reports.
-  std::array<bool, kUsageCount> down = {};
+  hid::KeysDown down;
 
   // The repeating usage, and the current repeat generation: a task started for an earlier key sees
   // the generation has moved on and stops rather than repeating over its replacement.
@@ -295,8 +307,7 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
 };
 
-void signalEvents(BoundDevice &device) { device.ready.notify(); }
-
+namespace {
 void push(BoundDevice &device, ::Key key, ::KeyAction action, uint64_t time) {
   if (key == ::Key::UNKNOWN) {
     return;
@@ -314,48 +325,19 @@ base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint
     timer.setAfter(std::chrono::microseconds(wait));
     auto status = co_await base::Awaitable(executor, timer.handle());
     if ((status != SystemCallError::kSuccess) || (device.generation != generation) ||
-        !device.interface.online()) {
+        !device.online) {
       co_return;
     }
 
     push(device, key, ::KeyAction::REPEAT, now());
-    signalEvents(device);
+    device.ready.notify();
     wait = kRepeatInterval;
   }
 }
 
 // Computes what changed since the last report.
-void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report, size_t length) {
-  // A report shorter than the descriptor says leaves fields unread, which taken literally would
-  // release every key in them at once, so the report is ignored.
-  if (length < device.interface.reports().length(device.interface.identifier())) {
-    return;
-  }
-
-  std::array<bool, kUsageCount> down = {};
-  for (const auto &field : device.interface.reports().fields()) {
-    if ((field.usagePage != kPageKeyboard) || (field.reportId != device.interface.identifier())) {
-      continue;
-    }
-
-    if (field.variable) {
-      // One key per bit, as modifiers are reported.
-      if ((field.usage < kUsageCount) && fieldValue(field, report, length)) {
-        down[field.usage] = true;
-      }
-      continue;
-    }
-
-    // An array: each slot names a key that is down.
-    for (unsigned slot = 0; (slot < field.count) && (slot < kMaximumSlots); ++slot) {
-      auto usage = static_cast<uint32_t>(fieldValue(field, report, length, slot));
-      if ((usage >= kUsageFirstKey) && (usage < kUsageCount) && (usage >= field.usageMinimum) &&
-          (usage <= field.usageMaximum)) {
-        down[usage] = true;
-      }
-    }
-  }
-
+void accept(base::Executor &executor, BoundDevice &device, const hid::KeysDown &down,
+            uint64_t time) {
   bool changed = false;
   uint32_t pressed = 0;
   for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
@@ -364,8 +346,7 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
     }
 
     auto key = translateUsage(usage);
-    push(device, key, down[usage] ? ::KeyAction::PRESS : ::KeyAction::RELEASE,
-         device.interface.arrived());
+    push(device, key, down[usage] ? ::KeyAction::PRESS : ::KeyAction::RELEASE, time);
     changed = changed || (key != ::Key::UNKNOWN);
     if (down[usage] && repeatable(usage) && (key != ::Key::UNKNOWN)) {
       pressed = usage;
@@ -386,7 +367,7 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
 
   device.down = down;
   if (changed) {
-    signalEvents(device);
+    device.ready.notify();
   }
 }
 
@@ -400,22 +381,47 @@ void releaseHeld(BoundDevice &device) {
       push(device, translateUsage(usage), ::KeyAction::RELEASE, now());
     }
   }
-  device.down = {};
-  signalEvents(device);
+  device.down.reset();
+  device.ready.notify();
 }
 
+// Reads reports from the transport until it goes away.
 base::Task pump(base::Executor &executor, BoundDevice &device) {
-  while (device.interface.online()) {
-    auto length = co_await device.interface.read();
-    if (!device.interface.online()) {
+  auto identified = device.reports.identified();
+  while (device.online) {
+    auto request = device.hid.readRequest();
+    request.setCount(kReportBatch);
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      if (received.status() != SystemCallError::kCanceled) {
+        base::logWarning("Reading %s stopped with %ld.", device.name.c_str(),
+                         static_cast<long>(received.status()));
+      }
       break;
     }
-    if (!length) {
-      continue;
+
+    for (auto report : received.results().getReports()) {
+      auto data = report.getData();
+      const auto *body = data.begin();
+      auto length = data.size();
+      uint8_t id = 0;
+      if (identified) {
+        if (!length) {
+          continue;
+        }
+        id = body[0];
+        ++body;
+        --length;
+      }
+
+      hid::KeysDown down;
+      if (device.layout.decode(id, body, length, down)) {
+        accept(executor, device, down, report.getTime());
+      }
     }
-    accept(executor, device, device.interface.report(), length);
   }
 
+  device.online = false;
   releaseHeld(device);
 }
 } // namespace
@@ -425,25 +431,22 @@ public:
   explicit KeyboardService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled read(ReadContext context) override {
-    auto wanted = context.params().getCount();
+    auto wanted = std::min(context.params().getCount(), kReadBatch);
     if (!wanted) {
       context.results().initEvents(0);
       context.reply();
       co_return;
     }
-    if (wanted > kReadBatch) {
-      wanted = kReadBatch;
-    }
 
     while (device_.events.empty()) {
-      if (!device_.interface.online()) {
+      if (!device_.online) {
         context.fail(SystemCallError::kCanceled);
         co_return;
       }
       co_await device_.ready;
     }
 
-    auto count = wanted < device_.events.size() ? wanted : device_.events.size();
+    auto count = std::min<size_t>(wanted, device_.events.size());
     auto events = context.results().initEvents(static_cast<unsigned>(count));
     for (size_t i = 0; i < count; ++i) {
       events[i].setKey(device_.events.front().key);
@@ -451,7 +454,6 @@ public:
       events[i].setTime(device_.events.front().time);
       device_.events.pop_front();
     }
-
     context.reply();
     co_return;
   }
@@ -466,7 +468,7 @@ public:
       : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    if (!device_.interface.online()) {
+    if (!device_.online) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
@@ -486,14 +488,16 @@ public:
     co_return;
   }
 
+  // The transport brought the device back before this, as the manager resumes a bus first.
   base::rpc::Handled resume(ResumeContext context) override {
-    (void)co_await device_.interface.resume();
     context.reply();
     co_return;
   }
 
   base::rpc::Handled detach(DetachContext context) override {
-    device_.interface.detach();
+    device_.online = false;
+    device_.transport.stop();
+    device_.ready.notify();
     context.reply();
     co_return;
   }
@@ -504,42 +508,44 @@ private:
   KeyboardService service_;
 };
 
-class UsbKeyboard : public rpc::DriverProvider::Service {
+class HidKeyboard : public rpc::DriverProvider::Service {
 public:
-  explicit UsbKeyboard(base::Executor &executor) : executor_(executor) {}
+  explicit HidKeyboard(base::Executor &executor) : executor_(executor) {}
 
   base::rpc::Handled bind(BindContext context) override {
-    auto device = std::make_unique<BoundDevice>(executor_);
     std::string name = context.params().getDevice().getName().cStr();
-    if (!(co_await device->interface.open(name, context.paramHandles.transport.take()))) {
-      device->interface.detach();
+    auto channel = context.paramHandles.transport.take();
+    if (!channel.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    // A keyboard is identified by reporting which keys are down. A pointer's interface has the same
-    // class on the same bus and declines this driver's device list for the mirror-image reason.
-    unsigned keys = 0;
-    for (const auto &field : device->interface.reports().fields()) {
-      if (field.usagePage == kPageKeyboard) {
-        keys += field.variable ? 1 : field.count;
-      }
+    auto device = std::make_unique<BoundDevice>(executor_, name, std::move(channel));
+    auto described = co_await device->hid.describeRequest().send();
+    if (!described.ok()) {
+      device->transport.stop();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
     }
-    if (!keys) {
-      device->interface.detach();
+
+    auto descriptor = described.results().getReportDescriptor();
+    if (!device->reports.parse(descriptor.begin(), descriptor.size()) ||
+        !device->layout.describe(device->reports)) {
+      device->transport.stop();
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
     executor_.spawn(pump(executor_, *device));
-    auto pair = base::Channel::create();
     servers_.push_back(std::make_unique<KeyboardDeviceServer>(executor_, *device));
+    auto pair = base::Channel::create();
     device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    base::logInfo("Took %s: USB keyboard %04x:%04x, %u key(s) per report.", name.c_str(),
-                  device->interface.vendor(), device->interface.product(), keys);
+    base::logInfo("Took %s: HID keyboard %04x:%04x, %u key(s) per report.", name.c_str(),
+                  described.results().getVendor(), described.results().getProduct(),
+                  device->layout.keys());
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();
@@ -552,10 +558,9 @@ private:
   std::vector<std::unique_ptr<KeyboardDeviceServer>> servers_;
 };
 
-class KeyboardProvider : public rpc::Provider::Service {
+class Provider : public rpc::Provider::Service {
 public:
-  KeyboardProvider(base::Executor &executor, UsbKeyboard &driver)
-      : executor_(executor), driver_(driver) {}
+  Provider(base::Executor &executor, HidKeyboard &driver) : executor_(executor), driver_(driver) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
@@ -568,10 +573,10 @@ public:
 
 private:
   base::Executor &executor_;
-  UsbKeyboard &driver_;
+  HidKeyboard &driver_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
-} // namespace desktop::usb_hid
+} // namespace desktop::hid_keyboard
 
 int main(int, char *[], char *[]) {
   auto provider = desktop::base::providerChannel();
@@ -586,8 +591,8 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  desktop::usb_hid::UsbKeyboard driver(executor);
-  desktop::usb_hid::KeyboardProvider answering(executor, driver);
+  desktop::hid_keyboard::HidKeyboard driver(executor);
+  desktop::hid_keyboard::Provider answering(executor, driver);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();

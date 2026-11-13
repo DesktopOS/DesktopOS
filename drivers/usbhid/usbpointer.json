@@ -1,8 +1,0 @@
-{
-  "program": "UsbPointer",
-  "services": ["driver.usb-pointer"],
-  "devices": ["usb-class:03:01:02", "usb-class:03:00:00"],
-  "class": "pointer",
-  "dma": 0,
-  "priority": "high"
-}

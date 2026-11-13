@@ -1,0 +1,9 @@
+{
+  "program": "UsbHid",
+  "services": ["driver.usb-hid"],
+  "devices": ["usb-class:03:00:00", "usb-class:03:01:01", "usb-class:03:01:02"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}

@@ -1,0 +1,317 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   HID over USB
+ *   Desktop Drivers
+ **********************************************************/
+#include "../hid/report.h"
+#include "interface.h"
+
+#include <algorithm>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/waiters.h>
+#include <cstdint>
+#include <deque>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <utility>
+#include <vector>
+
+// The USB transport for HID: each HID interface Xhci publishes is published again as a HidDevice,
+// which the class driver for one of its collections binds, as I2cHid does for HID over I2C. See
+// drivers/i2c.md#hid-devices.
+namespace desktop::usb_hid {
+namespace {
+// Reports held for a class driver that is not reading.
+constexpr size_t kBufferedReports = 256;
+constexpr uint32_t kReadBatch = 64;
+
+struct Report {
+  std::vector<uint8_t> data;
+  uint64_t time = 0;
+};
+
+struct Device {
+  explicit Device(base::Executor &executor) : interface(executor), ready(executor) {}
+
+  Interface interface;
+  std::deque<Report> queued;
+
+  // Reads waiting for a report, woken when one is queued and when the device goes.
+  base::Waiters ready;
+
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+  std::vector<base::Channel> held;
+  std::unique_ptr<rpc::HidDevice::Server> hidServer;
+};
+
+// Reads the interrupt endpoint into the queue until the device goes.
+base::Task pump(Device &device) {
+  while (device.interface.online()) {
+    auto length = co_await device.interface.read();
+    if (!device.interface.online()) {
+      break;
+    }
+    if (!length) {
+      continue;
+    }
+
+    if (device.queued.size() == kBufferedReports) {
+      device.queued.pop_front();
+    }
+    const auto *bytes = device.interface.data();
+    device.queued.push_back(
+        {std::vector<uint8_t>(bytes, bytes + length), device.interface.arrived()});
+    device.ready.notify();
+  }
+
+  device.ready.notify();
+}
+} // namespace
+
+// The published device, as its class driver reaches it.
+class HidService : public rpc::HidDevice::Service {
+public:
+  explicit HidService(Device &device) : device_(device) {}
+
+  base::rpc::Handled describe(DescribeContext context) override {
+    const auto &interface = device_.interface;
+    context.results().setVendor(interface.vendor());
+    context.results().setProduct(interface.product());
+    context.results().setVersion(interface.release());
+    const auto &bytes = interface.descriptor();
+    context.results().setReportDescriptor(capnp::Data::Reader(bytes.data(), bytes.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto wanted = std::min(context.params().getCount(), kReadBatch);
+    while (wanted && device_.queued.empty()) {
+      if (!device_.interface.online()) {
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+      co_await device_.ready;
+    }
+
+    auto count = std::min<size_t>(wanted, device_.queued.size());
+    auto reports = context.results().initReports(static_cast<unsigned>(count));
+    for (unsigned i = 0; i < count; ++i) {
+      const auto &report = device_.queued.front();
+      reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
+      reports[i].setTime(report.time);
+      device_.queued.pop_front();
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled getFeature(GetFeatureContext context) override {
+    auto report = co_await device_.interface.getFeature(context.params().getReportId());
+    if (!report) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.results().setReport(capnp::Data::Reader(report->data(), report->size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setFeature(SetFeatureContext context) override {
+    auto body = context.params().getReport();
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    if (!(co_await device_.interface.setFeature(context.params().getReportId(), bytes))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Device &device_;
+};
+
+// The interface's own device. Opening it provides nothing, as with every bus: its HID device is
+// published as a child.
+class InterfaceProvider : public rpc::DeviceProvider::Service {
+public:
+  explicit InterfaceProvider(Device &device) : device_(device) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    device_.held.emplace_back(context.paramHandles.client.take());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled detach(DetachContext context) override {
+    device_.interface.detach();
+    device_.ready.notify();
+    context.reply();
+    co_return;
+  }
+
+  // Nothing to do: Xhci holds the pending interrupt transfer across the suspend.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  // The device is back as it was at power-on, so report protocol and the idle rate are set again.
+  base::rpc::Handled resume(ResumeContext context) override {
+    (void)co_await device_.interface.resume();
+    context.reply();
+    co_return;
+  }
+
+private:
+  Device &device_;
+};
+
+class UsbHid : public rpc::DriverProvider::Service {
+public:
+  explicit UsbHid(base::Executor &executor) : executor_(executor) {}
+
+  base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
+    auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
+    if (!told->valid()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto device = std::make_unique<Device>(executor_);
+    if (!(co_await device->interface.open(name, context.paramHandles.transport.take()))) {
+      device->interface.detach();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    providers_.push_back(std::make_unique<InterfaceProvider>(*device));
+    auto pair = base::Channel::create();
+    device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
+        executor_, std::move(pair.first), *providers_.back());
+    device->providerServer->start();
+    context.handles.provider = std::move(pair.second);
+    context.reply();
+
+    devices_.push_back(std::move(device));
+    executor_.spawn(publish(*devices_.back(), description.getNode(), std::move(told)));
+    co_return;
+  }
+
+private:
+  // Reports `enumerated`, which every bus bind owes, then publishes the HID device and starts
+  // reading it. Publishing waits for bind to have answered, since the manager is inside it.
+  base::Task publish(Device &device, uint32_t node, std::unique_ptr<base::Channel> told) {
+    base::rpc::Client transport(executor_, std::move(*told), rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(transport);
+    transport.start();
+    co_await manager.enumeratedRequest().send();
+
+    const auto &interface = device.interface;
+    auto identifiers =
+        hid::deviceIdentifiers(interface.vendor(), interface.product(), interface.reports());
+    std::string collections;
+    for (size_t i = 1; i < identifiers.size(); ++i) {
+      collections += " " + identifiers[i].substr(15);
+    }
+    base::logInfo("Took %s: HID over USB, %04x:%04x version %04x, collections%s.",
+                  interface.name().c_str(), interface.vendor(), interface.product(),
+                  interface.release(), collections.c_str());
+
+    services_.push_back(std::make_unique<HidService>(device));
+    auto pair = base::Channel::create();
+    device.hidServer = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
+                                                                *services_.back());
+    device.hidServer->start();
+
+    auto request = manager.publishRequest();
+    request.setParent(node);
+    auto childName = interface.name() + "/hid";
+    request.setName(childName.c_str());
+    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+    for (unsigned i = 0; i < identifiers.size(); ++i) {
+      names.set(i, identifiers[i].c_str());
+    }
+    request.initRegisters(0);
+    request.setInterruptNumber(0);
+    request.setInterruptFlags(0);
+    request.setMessageRequester(0xffffffffu);
+    request.handles.transport = std::move(pair.second);
+
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logError("Publishing %s failed with %ld.", childName.c_str(),
+                     static_cast<long>(response.status()));
+    }
+
+    // Kept for as long as the device is, as I2cHid keeps its own.
+    *told = transport.take();
+    managers_.push_back(std::move(told));
+    executor_.spawn(pump(device));
+  }
+
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Device>> devices_;
+  std::vector<std::unique_ptr<InterfaceProvider>> providers_;
+  std::vector<std::unique_ptr<HidService>> services_;
+  std::vector<std::unique_ptr<base::Channel>> managers_;
+};
+
+class Provider : public rpc::Provider::Service {
+public:
+  Provider(base::Executor &executor, UsbHid &driver) : executor_(executor), driver_(driver) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client.take(), driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  UsbHid &driver_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace desktop::usb_hid
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  desktop::usb_hid::UsbHid driver(executor);
+  desktop::usb_hid::Provider answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
+  server.start();
+  executor.run();
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

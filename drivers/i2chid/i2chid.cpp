@@ -141,6 +141,12 @@ std::string failure(SystemCallError status) {
   }
 }
 
+// An input report and when its read finished; see HidReport in drivers/hid.capnp.
+struct Report {
+  std::vector<uint8_t> data;
+  uint64_t time = 0;
+};
+
 // The fields of the HID descriptor this driver uses.
 struct Descriptor {
   uint16_t reportDescriptorLength = 0;
@@ -173,7 +179,7 @@ public:
   const hid::ReportMap &reports() const { return reports_; }
 
   base::Waiters &ready() { return ready_; }
-  std::deque<std::vector<uint8_t>> &queued() { return queued_; }
+  std::deque<Report> &queued() { return queued_; }
   bool online() const { return online_; }
 
   // Brings the device up. False if it is not a HID over I2C device this can drive.
@@ -310,6 +316,7 @@ private:
       }
       bytes = co_await transfer({}, descriptor_.maximumInputLength);
     }
+    auto arrived = now();
 
     if (!bytes || (bytes->size() < 2)) {
       if (++failures_ == kFailureLimit) {
@@ -335,7 +342,7 @@ private:
     if (queued_.size() == kBufferedReports) {
       queued_.pop_front();
     }
-    queued_.emplace_back(bytes->begin() + 2, bytes->begin() + length);
+    queued_.push_back({std::vector<uint8_t>(bytes->begin() + 2, bytes->begin() + length), arrived});
     signal();
     co_return Input::kReport;
   }
@@ -631,7 +638,7 @@ private:
   std::unique_ptr<rpc::Gpio::Client> gpio_;
   base::Event event_;
 
-  std::deque<std::vector<uint8_t>> queued_;
+  std::deque<Report> queued_;
 
   // Reads waiting for a report, woken when one is queued and when the device goes.
   base::Waiters ready_;
@@ -672,7 +679,9 @@ public:
     auto count = wanted < queued.size() ? wanted : queued.size();
     auto reports = context.results().initReports(static_cast<unsigned>(count));
     for (unsigned i = 0; i < count; ++i) {
-      reports.set(i, capnp::Data::Reader(queued.front().data(), queued.front().size()));
+      const auto &report = queued.front();
+      reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
+      reports[i].setTime(report.time);
       queued.pop_front();
     }
 

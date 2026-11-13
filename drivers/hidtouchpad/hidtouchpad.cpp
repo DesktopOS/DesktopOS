@@ -65,7 +65,7 @@ struct BoundDevice {
 
   std::deque<hid::TouchpadFrame> frames;
 
-  // When the driver received each frame, in the same order.
+  // When each frame's last report arrived, in the same order.
   std::deque<uint64_t> arrivals;
 
   // Reads waiting for a frame, woken when one is queued and when the device goes.
@@ -93,9 +93,10 @@ base::Task pump(BoundDevice &device) {
       break;
     }
 
-    auto arrived = now();
     auto before = device.frames.size();
-    for (auto bytes : received.results().getReports()) {
+    for (auto incoming : received.results().getReports()) {
+      auto bytes = incoming.getData();
+      auto arrived = incoming.getTime() ? incoming.getTime() : now();
       const auto *body = bytes.begin();
       auto length = bytes.size();
       if (identified) {

@@ -351,9 +351,10 @@ keyboard and pointer do; one that drains before acknowledging gives what the dra
 time the acknowledgement returns, as [I8042](i8042/i8042.cpp) does for each byte and
 [Xhci](xhci/xhci.cpp) for each transfer its event drain completes, which `UsbDevice.transfer`
 answers with. A class driver behind a bus stamps with the bus driver's time: the PS/2
-drivers with each byte's, USB HID with its transfer's. The touchpad, behind the GPIO and
-I2C drivers, stamps a frame when its driver receives it, so its time includes those
-transfers.
+drivers with each byte's, and the HID class drivers with the time their transport gave
+each report (`HidReport.time` in [hid.capnp](hid.capnp)), which for USB is its transfer's.
+HID over I2C, behind the GPIO and I2C drivers, times a report when its read finishes, so
+its time includes those transfers.
 
 `interruptCreateMessage` allocates a message interrupt through the driver's device
 handle and returns the address/data pair to program into the device. The driver
@@ -609,21 +610,12 @@ read/write, write-protect detection and cache synchronization, with stall and re
 recovery. Requests are serialized and split into transfers of at most 64 KB.
 UAS, CBI, other published LUNs and optical media are unsupported.
 
-UsbKeyboard and UsbPointer share `usbhid/` and [hid/report.cpp](hid/report.cpp), which
-parses report descriptors for every HID driver (see [i2c.md](i2c.md#hid-devices)), and `interface.cpp` reads the descriptor, selects report
-protocol, sends Set_Idle and reads reports from the interrupt endpoint. Each driver
-binds only what it can read (keyboard-page fields for one, two axes and a button for
-the other), so both can claim the same identifiers and decline the other's devices,
-as the two virtio input drivers do.
-
-The keyboard derives presses and releases from the difference between successive
-reports, and generates repeats itself after 500 ms at 30 per second, since HID has
-no repeat. The pointer reads the report carrying a position, is absolute when its X
-field is, and answers `Pointer.axes` with that field's logical range. Output reports
-are unsupported, so keyboard LEDs do not light. A device is bound to one driver, so a
-single interface reporting both keys and a pointer is published as whichever claims
-it first; separate interfaces, as keyboard-and-mouse receivers have, are published
-separately.
+[UsbHid](usbhid/usbhid.cpp) is HID's USB transport. It takes every HID interface
+(`usb-class:03:00:00`, and the boot keyboard's and mouse's `03:01:01` and `03:01:02`),
+reads its report descriptor, selects report protocol, sends Set_Idle and reads reports
+from the interrupt endpoint. It publishes the interface as a HID device, `<interface>/hid`,
+which the class driver for one of its collections binds, as HID over I2C's are; see
+[HID devices](i2c.md#hid-devices). Feature reports go through Get_Report and Set_Report.
 
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a

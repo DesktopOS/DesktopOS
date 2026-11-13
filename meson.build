@@ -2859,8 +2859,9 @@ else
     # fills.
     '-device',
     'virtio-rng-device',
+    # Eight root ports, as on the PC; see there. The hardware set's mouse is on port 6.
     '-device',
-    'qemu-xhci,id=xhci,msi=off,msix=on',
+    'qemu-xhci,id=xhci,msi=off,msix=on,p2=8,p3=8',
     # A second controller, as on the PC; see there.
     '-device',
     'qemu-xhci,id=xhci2,msi=off,msix=on,p2=2,p3=1',
@@ -2960,15 +2961,18 @@ if qemu.found()
     # see the pointer tests in apps/testsuite.
     qemu_hardware_input_args = []
   else
-    # The virt board has no I/O space and no 8042. A USB keyboard and tablet on its xHCI take their
-    # place, which is what exercises drivers/usbhid, since QEMU's virtio input devices are the
-    # board's only other input. Ports 3 and 4, since 1 and 2 are for storage devices plugged in by
-    # the headless hotplug test and by hand; see tools/run.py.
+    # The virt board has no I/O space and no 8042. A USB keyboard, tablet and mouse on its xHCI take
+    # their place, which is what exercises drivers/usbhid and the HID class drivers, since QEMU's
+    # virtio input devices are the board's only other input. The mouse covers relative motion, as
+    # the PC's PS/2 mouse does. Ports 3, 4 and 6, since 1 and 2 are for storage devices plugged in
+    # by the headless hotplug test and by hand (see tools/run.py), and 5 for a boot stick.
     qemu_hardware_input_args = [
       '-device',
       'usb-kbd,bus=xhci.0,port=3',
       '-device',
       'usb-tablet,bus=xhci.0,port=4',
+      '-device',
+      'usb-mouse,bus=xhci.0,port=6',
     ]
   endif
 

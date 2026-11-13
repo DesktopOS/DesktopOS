@@ -17,20 +17,21 @@
 #include <base/vmar.h>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <usb.capnp.h>
 #include <usb.rpc.h>
+#include <vector>
 
 namespace desktop::usb_hid {
 // The report descriptor parser is shared with the other HID transports; see drivers/hid/report.h.
 using namespace desktop::hid;
 
-// The keyboard and pointer drivers share everything except report interpretation: each takes one
-// HID interface from the Device Manager, reads its report descriptor, then reads reports from its
-// interrupt endpoint until the device goes away.
+// One HID interface of a USB device: its report descriptor, the reports from its interrupt
+// endpoint, and its feature reports through the control endpoint.
 class Interface {
 public:
-  explicit Interface(base::Executor &executor) : executor_(executor) {}
+  explicit Interface(base::Executor &executor) : executor_(executor), control_(executor) {}
 
   // Takes what the Device Manager provided: opens the transport, checks for a HID interface with an
   // interrupt IN endpoint, reads and parses its report descriptor, and asks the device to report
@@ -38,22 +39,28 @@ public:
   // failure.
   base::Async<bool> open(std::string name, base::Channel transport);
 
-  // One report, however many bytes arrived; zero once the device is gone. Pending while the device
-  // has nothing to report.
+  // One report, starting with its ID where the descriptor declares IDs, however many bytes
+  // arrived: its length, or zero once the device is gone. Pending while the device has nothing to
+  // report. Only one read may be outstanding.
   base::Async<size_t> read();
 
-  // When the interrupt that brought the last report arrived, or zero; see usb.capnp.
+  // The report the last read returned, and when the interrupt that brought it arrived, or zero;
+  // see usb.capnp.
+  const uint8_t *data() const;
   uint64_t arrived() const { return arrived_; }
 
-  // The report body the last read returned; the report ID, where the descriptor declares IDs, is
-  // `identifier`.
-  const uint8_t *report() const;
-  uint8_t identifier() const { return identifier_; }
+  // A feature report's body, after its ID, through Get_Report. Nothing if the device refuses.
+  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id);
+
+  // Writes a feature report's body through Set_Report. False if the device refuses.
+  base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body);
 
   const std::string &name() const { return name_; }
+  const std::vector<uint8_t> &descriptor() const { return descriptor_; }
   const ReportMap &reports() const { return reports_; }
   uint16_t vendor() const { return vendor_; }
   uint16_t product() const { return product_; }
+  uint16_t release() const { return release_; }
   bool online() const { return online_; }
 
   // The device is gone, or this driver is being detached. Ends a pending read.
@@ -88,6 +95,9 @@ private:
   std::string name_;
   bool online_ = false;
 
+  // Control requests share one region of the buffer, so they go one at a time.
+  base::AsyncMutex control_;
+
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::UsbDevice::Client> usb_;
 
@@ -97,12 +107,13 @@ private:
 
   uint16_t vendor_ = 0;
   uint16_t product_ = 0;
+  uint16_t release_ = 0;
   uint8_t number_ = 0;
   uint8_t subclass_ = 0;
   uint8_t endpoint_ = 0;
   uint16_t packet_ = 0;
-  uint8_t identifier_ = 0;
   uint64_t arrived_ = 0;
+  std::vector<uint8_t> descriptor_;
   ReportMap reports_;
 };
 } // namespace desktop::usb_hid

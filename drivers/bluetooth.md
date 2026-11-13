@@ -208,13 +208,10 @@ the transport knows a device is Bluetooth.
   exchanges. Subscribing at once from handles kept with the bond is a Sapphire change, under
   [Later](#later).
 
-This needs class drivers for mice and keyboards on the HID layer. Only HidTouchpad exists, because
-UsbPointer and UsbKeyboard read their USB interfaces themselves. Making USB HID publish
-`HidDevice` is already the plan's next step for I2C ([USB HID on the HID layer](i2c.md#plan-proposal)).
-`HidPointer` (`hid-collection:0001:0002`) and `HidKeyboard` (`hid-collection:0001:0006`) then
-serve USB, I2C and Bluetooth alike, from the parsing UsbPointer and UsbKeyboard do today.
-`HidDevice.read` also gains each report's arrival time, which `PointerEvent.time` carries and
-`HidDevice` currently drops.
+The class drivers on the HID layer, `HidPointer` and `HidKeyboard`, already serve USB and I2C
+([HID devices](i2c.md#hid-devices)), and `HidDevice.read` gives each report's arrival time,
+which `PointerEvent.time` carries. A Bluetooth transport gives the time its driver received the
+report from the controller.
 
 ### Mechanism in the driver, policy in a bluetooth service
 
@@ -378,17 +375,6 @@ Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#th
 long-term key to the controller. Keep the trace within this work.
 
 ## Phases
-
-### 1. The HID layer for USB
-
-- Xhci's HID interfaces publish `HidDevice` through a USB HID transport.
-- `HidPointer` and `HidKeyboard` replace UsbPointer and UsbKeyboard.
-- `HidDevice.read` gains each report's arrival time.
-- Tests: the hardware device set on both architectures (`usb-kbd`, `usb-tablet`, and `usb-mouse`
-  for relative motion), and the build machine's HID report tests, with the MX Master 3S's Report
-  Map and reports from the Linux trace among their fixtures.
-
-This is useful without Bluetooth, and it lets every later phase publish only `HidDevice`.
 
 ### 2. Sapphire builds
 

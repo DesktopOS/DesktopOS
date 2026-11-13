@@ -150,19 +150,38 @@ and active low.
 
 ## HID devices
 
-A HID transport publishes the device it reaches with a [`HidDevice`](hid.capnp) transport:
-its identity and report descriptor, its input reports, and get and set feature. The
-identifiers are `hid:<vendor>:<product>`, then each application collection as
-`hid-collection:<page>:<usage>` in four hex digits apiece. Digitizer collections come first,
-since a touchpad's mouse collection is only its compatibility mode, so a class driver for
-touchpads is offered the device before one for mice. Class drivers claim collections, not
-transports.
+A HID transport publishes the device it reaches with a [`HidDevice`](hid.capnp) transport: its
+identity and report descriptor, its input reports with when each arrived, and get and set
+feature. I2cHid is the transport for HID over I2C, and [UsbHid](usbhid/usbhid.cpp) for USB's HID
+interfaces ([Device removal and USB](README.md#device-removal-and-usb)). The identifiers are
+`hid:<vendor>:<product>`, then each application collection as `hid-collection:<page>:<usage>` in
+four hex digits apiece (`deviceIdentifiers` in [report.h](hid/report.h)). Digitizer collections
+come first, since a touchpad's mouse collection is only its compatibility mode, so a class
+driver for touchpads is offered the device before one for mice. Class drivers claim collections,
+not transports:
 
-USB HID does not publish this way yet: UsbKeyboard and UsbPointer each read their own
-interface. Both transports share [report.cpp](hid/report.cpp), which parses input and
-feature fields, every collection with its parent, and each field's collection, physical
-extent and unit. It is tested on the build machine (`meson test "HID reports"`) against the
-EliteBook touchpad's descriptor and reports.
+- [HidTouchpad](hidtouchpad/hidtouchpad.cpp), a Windows Precision Touchpad
+  (`hid-collection:000d:0005`); see [Touchpads](#touchpads).
+- [HidPointer](hidpointer/hidpointer.cpp), a mouse or other pointer (`0001:0002` and
+  `0001:0001`). It reads the report carrying X and Y in that collection, with its buttons, wheel
+  and horizontal wheel (AC Pan), and is absolute when its X field is, answering `Pointer.axes`
+  with that field's logical range. Buttons past the third are dropped, since `Pointer` names
+  three.
+- [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`). It derives presses and
+  releases from the difference between successive reports, ignoring a report that carries no
+  keyboard fields, such as a keyboard's media keys, and generates repeats itself after 500 ms
+  at 30 per second, since HID has no repeat. Output reports are unsupported, so keyboard LEDs do
+  not light.
+
+A device is bound to one driver, so a device reporting both keys and a pointer through one
+transport is bound by whichever claims its first collection; separate interfaces, as
+keyboard-and-mouse receivers have, are published separately.
+
+The transports and class drivers share [report.cpp](hid/report.cpp), which parses input and
+feature fields, every collection with its parent, and each field's collection, physical extent
+and unit, and the decoders beside it for touchpads, pointers and keyboards. They are tested on
+the build machine (`meson test "HID reports"`) against the EliteBook touchpad's descriptor and
+reports, a Logitech MX Master 3S's, and descriptors written out by hand.
 
 ## Touchpads
 
@@ -198,11 +217,6 @@ The compositor interprets contacts as pointer input and workspace swipes; see
 Each remaining step can be tested on the laptop on its own.
 
 **Pinch gestures in the compositor.** Interpret changes in finger separation as zoom requests.
-
-**USB HID on the HID layer.** Xhci's HID interfaces published as HID devices, so a USB
-touchpad needs no second driver and UsbPointer becomes a class driver for mouse collections.
-It is also the first phase of [Bluetooth](bluetooth.md#1-the-hid-layer-for-usb), whose HID
-devices are published the same way.
 
 **An active-multiplexing 8042.** I8042 publishing one port per multiplexed device, so the
 pointing stick is its own pointer and the touchpad's PS/2 interface is not merged with it.

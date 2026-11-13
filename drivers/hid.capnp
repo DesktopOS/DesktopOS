@@ -1,19 +1,30 @@
 @0xe58c2b0f9a7d4c31;
 
+# One input report, as a transport received it.
+struct HidReport {
+  # The report, starting with its report ID when the descriptor declares IDs.
+  data @0 :Data;
+
+  # When it reached the machine, in microseconds on the monotonic clock, or zero if the transport
+  # cannot say: for USB, when the interrupt reporting the transfer complete arrived, and for I2C,
+  # when the read of the input register finished.
+  time @1 :UInt64;
+}
+
 # One HID device, as a HID transport provides it to a class driver.
 #
 # HID describes itself: the report descriptor says what every report holds, independent of the bus
-# that carries it. So a transport (HID over I2C here, USB later) publishes the device it reaches with
-# this interface, under identifiers naming its application collections, and the class driver for
-# one of those collections reads the descriptor and the reports. See drivers/i2c.md.
+# that carries it. So a transport (HID over I2C, USB) publishes the device it reaches with this
+# interface, under identifiers naming its application collections, and the class driver for one of
+# those collections reads the descriptor and the reports. See drivers/i2c.md#hid-devices.
 interface HidDevice {
   # The device's identity and report descriptor.
   describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data);
 
-  # Up to `count` input reports in arrival order, each starting with its report ID when the
-  # descriptor declares IDs. Reads consume one FIFO and stay pending while it is empty, as
-  # Pointer.read does. A report the reader is too slow for is dropped, oldest first.
-  read @1 (count :UInt32) -> (reports :List(Data));
+  # Up to `count` input reports in arrival order. Reads consume one FIFO and stay pending while it
+  # is empty, as Pointer.read does. A report the reader is too slow for is dropped, oldest first.
+  # kCanceled once the device is gone.
+  read @1 (count :UInt32) -> (reports :List(HidReport));
 
   # A feature report's body, after its ID. kUnexpected if the device does not answer: some features
   # can be written and not read.
