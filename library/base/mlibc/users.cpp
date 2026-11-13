@@ -14,7 +14,7 @@
 // embedded from the files /etc serves, services/posixfs/etc, so a program reading /etc/passwd
 // itself finds the same user (services/files.md#posix-names).
 //
-// There is one user. Every process reports user and group ID zero (the GetUid sysdeps), and that
+// There is one user. Every process reports user and group ID 1000 (the GetUid sysdeps), and that
 // user's home directory is /Home and its shell zsh. The name is "user": nothing on the system names
 // its owner, and a program that needs another, such as ssh's default remote user, takes it from
 // its own arguments.

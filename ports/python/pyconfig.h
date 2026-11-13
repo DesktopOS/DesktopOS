@@ -328,7 +328,7 @@
 #define HAVE_UNAME 1
 
 /* ---- Users ------------------------------------------------------------------------------- */
-// One user and one group, ID zero, from the database built into the C library
+// One user and one group, ID 1000, from the database built into the C library
 // (library/base/mlibc/users.cpp): pwd and grp read it through mlibc's parsers.
 
 #define HAVE_GETPWENT 1

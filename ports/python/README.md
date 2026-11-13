@@ -114,7 +114,7 @@ process or for any of them, collecting each once; group waits are unsupported.
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
 | Signals and alarms | Only `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGALRM` (from `signal.alarm` and `ITIMER_REAL`) and `SIGCHLD` arrive from outside ([attention](../../kernel/attention.md#the-c-library)); `ITIMER_VIRTUAL` and `ITIMER_PROF` raise `OSError`, and `os.kill` reaches only this process and its children |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
-| `pwd`, `grp` | The C library's [one-user database](../../library/README.md#the-c-library): user `user` and group ID zero, home `/Home` |
+| `pwd`, `grp` | The C library's [one-user database](../../library/README.md#the-c-library): user `user` and group ID 1000, home `/Home` |
 | `pty.fork`, `pty.spawn` and full termios | `os.openpty` and `pty.openpty` work, but there is no `forkpty`; termios has only the documented terminal subset |
 | `os.times`, `time.process_time`, `resource.getrusage` | Processor time is all reported as user time, since the kernel does not split it. The calling process's includes the current quantum of the thread asking but not of its other running threads. Children's time is that of children collected with `wait`, not their own children's |
 

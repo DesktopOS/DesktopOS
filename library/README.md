@@ -135,12 +135,14 @@ rewritten where this system has no POSIX equivalent underneath
   taking the range back with `returnReservation`. The heap is asked first, so lending costs the
   calls on it nothing, and an address in a lent range costs a scan of a short table before the
   same system call the owner would make.
-- **Modes and owners.** Files have no owner or permission bits
-  ([storage.md](../services/storage.md#metadata-and-images)), so `stat` reports owner and
-  group zero and a mode saying what anyone may do: read and run, and write unless the
-  file's or its volume's read-only flag is set, for a directory as for a regular file.
-  `chmod`, `chown` and their `f` and `at` forms check that the file exists and change
-  nothing. `utimensat` and `futimens` set the modification time, to the second, and writes
+- **Modes and owners.** Every file belongs to the one user, so `stat` reports its user and
+  group, and `chown` and its `f`, `l` and `at` forms succeed once the file is found for
+  that user and group or -1, and fail with `EPERM` for any other, as for a user who is not
+  root. Files have no permission bits
+  ([storage.md](../services/storage.md#metadata-and-images)), so the mode says what anyone
+  may do: read and run, and write unless the file's or its volume's read-only flag is set,
+  for a directory as for a regular file. `chmod` and its forms check that the file exists
+  and change nothing. `utimensat` and `futimens` set the modification time, to the second, and writes
   move it as [files.md](../services/files.md#modification-times) describes; the access
   time is not stored ([sysdeps.cpp](base/mlibc/sysdeps.cpp)).
 - **Resource limits.** `getrlimit` answers every resource, and only
@@ -160,7 +162,7 @@ rewritten where this system has no POSIX equivalent underneath
 - **Users and groups.** `getpwuid`, `getpwnam`, `getgrgid` and the rest read a
   database built into the library ([users.cpp](base/mlibc/users.cpp)) rather than
   walking to `/etc` for each lookup. It holds one user, `user`, with user and group ID
-  zero (every process's), home directory `/Home` and shell zsh, and one group of the
+  1000 (every process's), home directory `/Home` and shell zsh, and one group of the
   same name, embedded from the `/etc/passwd` and `/etc/group` files
   ([settings files](../services/files.md#settings-files)) so the two agree.
 - **Backtraces.** `<execinfo.h>`'s `backtrace` walks the caller's stack with the unwinder

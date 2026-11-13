@@ -9768,11 +9768,11 @@ static int usePython() {
 
   // The one-user database, through both modules.
   expect({"python", "-c",
-          "import pwd, grp\n"
-          "u = pwd.getpwuid(0)\n"
+          "import os, pwd, grp\n"
+          "u = pwd.getpwuid(os.getuid())\n"
           "print(u.pw_name, u.pw_dir, pwd.getpwnam(u.pw_name).pw_uid)\n"
-          "print(grp.getgrgid(0).gr_name, len(pwd.getpwall()))\n"},
-         0, "user /Home 0\nuser 1\n");
+          "print(grp.getgrgid(os.getgid()).gr_name, len(pwd.getpwall()))\n"},
+         0, "user /Home 1000\nuser 1\n");
 
   // Processor time from the kernel's accounting. The process's own advances while it computes
   // without yielding, since it includes the running quantum, and a child's is counted once it has
@@ -10330,6 +10330,15 @@ static int usePosixAdditions() {
     ++failures;
   }
 
+  // Every file belongs to the one user, who may give it to itself but to no one else.
+  if ((writableDirectory.st_uid != getuid()) || (sealedDirectory.st_gid != getgid()) ||
+      chown("/Home", getuid(), static_cast<gid_t>(-1)) ||
+      (chown("/Home", 0, static_cast<gid_t>(-1)) != -1) || (errno != EPERM)) {
+    desktop::base::logError("/Home belongs to %u, and giving it to root was not EPERM.",
+                            static_cast<unsigned>(writableDirectory.st_uid));
+    ++failures;
+  }
+
   // An action a child's three streams cannot express is refused rather than ignored.
   {
     posix_spawn_file_actions_t actions;
@@ -10348,7 +10357,7 @@ static int usePosixAdditions() {
 
   const auto *user = getpwuid(getuid());
   if (!user || strcmp(user->pw_name, "user") || strcmp(user->pw_dir, "/Home") ||
-      user->pw_uid != 0) {
+      user->pw_uid != 1000) {
     desktop::base::logError("getpwuid(%u) found %s.", static_cast<unsigned>(getuid()),
                             user ? user->pw_name : "nobody");
     ++failures;
@@ -11298,7 +11307,7 @@ static int useToybox() {
       {"time exit status", {"toybox", "time", "toybox", "false"}, "real", 1},
 
       // id lists the groups getgroups() reports, which are none beyond the one group.
-      {"id", {"toybox", "id"}, "uid=0(user) gid=0(user) groups=0(user)", 0},
+      {"id", {"toybox", "id"}, "uid=1000(user) gid=1000(user) groups=1000(user)", 0},
 
       // timeout stops waiting when its command ends, which it learns from SIGCHLD interrupting
       // its poll(): finishing well inside the ten seconds shows the signal arrived. And it ends a

@@ -173,10 +173,16 @@ pid_t Sysdeps<GetPpid>::operator()() {
   return static_cast<pid_t>(self.process.parentId);
 }
 
-uid_t Sysdeps<GetUid>::operator()() { return 0; }
-uid_t Sysdeps<GetEuid>::operator()() { return 0; }
-gid_t Sysdeps<GetGid>::operator()() { return 0; }
-gid_t Sysdeps<GetEgid>::operator()() { return 0; }
+// The one user and its group, as /etc/passwd and /etc/group name them (users.cpp). Not zero: a
+// program that finds itself root acts as root, restoring owners, warning, or assuming it may write
+// whatever it finds, and nothing here is.
+constexpr uid_t kUser = 1000;
+constexpr gid_t kGroup = 1000;
+
+uid_t Sysdeps<GetUid>::operator()() { return kUser; }
+uid_t Sysdeps<GetEuid>::operator()() { return kUser; }
+gid_t Sysdeps<GetGid>::operator()() { return kGroup; }
+gid_t Sysdeps<GetEgid>::operator()() { return kGroup; }
 
 // There is one group, every process's own (see GetGid), so none has a supplementary group.
 int Sysdeps<GetGroups>::operator()(size_t, gid_t *, int *count) {
@@ -194,7 +200,7 @@ int Sysdeps<GetHostname>::operator()(char *buffer, size_t size) {
 }
 
 int Sysdeps<GetLoginR>::operator()(char *buffer, size_t size) {
-  constexpr const char *kName = "root";
+  constexpr const char *kName = "user";
   if (size <= strlen(kName)) {
     return ERANGE;
   }
@@ -2048,9 +2054,11 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     return error;
   }
 
-  // There are no owners, so ownership fields stay zero rather than being invented.
+  // Every file belongs to the one user, so no format stores an owner.
   *statbuf = {};
   statbuf->st_dev = static_cast<dev_t>(information.device);
+  statbuf->st_uid = kUser;
+  statbuf->st_gid = kGroup;
 
   // Write bits follow the format's read-only flag, for directories as for files. With no ownership,
   // the mode describes what anyone may do. There are no file permissions, so every file may be read
@@ -2307,9 +2315,8 @@ int Sysdeps<Fdatasync>::operator()(int fd) {
   return files ? files->sync(fd) : ENOSYS;
 }
 
-// Mounted formats store no Unix ownership or permission bits. These calls validate the target and
-// otherwise succeed without recording anything, so copying tools work without suggesting the values
-// will be kept.
+// Mounted formats store no permission bits. These calls validate the target and otherwise succeed
+// without recording anything, so copying tools work without suggesting the values will be kept.
 int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
   (void)mode;
 
@@ -2350,10 +2357,10 @@ int Sysdeps<Fchmodat>::operator()(int fd, const char *path, mode_t mode, int fla
   return files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
 }
 
+// Every file already belongs to the one user and its group, so giving it to them, or leaving either
+// as it is with -1, changes nothing and succeeds once the target is found. Any other owner is
+// EPERM, as for a user who is not root, which is how cp, tar and rsync expect a refusal to look.
 int Sysdeps<Fchownat>::operator()(int fd, const char *path, uid_t owner, gid_t group, int flags) {
-  (void)owner;
-  (void)group;
-
   if (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)) {
     return EINVAL;
   }
@@ -2364,14 +2371,21 @@ int Sysdeps<Fchownat>::operator()(int fd, const char *path, uid_t owner, gid_t g
   }
 
   desktop::base::FileInformation information;
+  int error = 0;
   if (path && *path) {
-    return files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
+    error = files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
+  } else if (!(flags & AT_EMPTY_PATH)) {
+    error = ENOENT;
+  } else {
+    error = files->measure(fd, nullptr, true, &information);
   }
-  if (!(flags & AT_EMPTY_PATH)) {
-    return ENOENT;
+  if (error) {
+    return error;
   }
 
-  return files->measure(fd, nullptr, true, &information);
+  auto ownerKept = (owner == static_cast<uid_t>(-1)) || (owner == kUser);
+  auto groupKept = (group == static_cast<gid_t>(-1)) || (group == kGroup);
+  return (ownerKept && groupKept) ? 0 : EPERM;
 }
 
 int Sysdeps<Faccessat>::operator()(int dirfd, const char *path, int mode, int flags) {
