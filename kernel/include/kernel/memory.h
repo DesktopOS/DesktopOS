@@ -242,25 +242,6 @@ PageRelease unmapUserPages(physaddr_t root, void *address, size_t size);
 // from the pageset. A software bit in each entry records which, independently of its protection.
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size);
 
-// Writes into an address space without loading it, through the direct map. Used to place an image
-// into a process that is not yet running.
-//
-// Returns false, having copied as far as it got, if a page is not mapped. This can happen even
-// after validation because reclaim unmaps pageset pages without telling the address space.
-// AddressSpace::copyIn handles that by producing the page and retrying.
-//
-// [[nodiscard]] because callers outside AddressSpace should use copyIn instead.
-[[nodiscard]] bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source,
-                                          size_t size);
-
-// Reads from an address space, as a system call does with a pointer argument. Returns false, having
-// copied nothing, if any page of the range is unmapped.
-//
-// Uses the direct map rather than dereferencing the pointer, even though the kernel is running in
-// the caller's address space: a bad pointer would otherwise fault with a kernel code segment and
-// panic as if it were a kernel bug.
-bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address, size_t size);
-
 // Loads an address space if it is not already loaded. Kernel pages are global, so only the user
 // half's translations are flushed.
 void switchAddressSpace(physaddr_t pageDirectory);
@@ -285,10 +266,6 @@ void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
 // the first write still faults and copies.
 void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermissions permissions,
                       MemoryCache cache, bool copyOnWrite);
-
-// The physical address backing `address` in `root`, or 0 if unmapped. Lets a caller access a user
-// page through the direct map without switching address spaces.
-physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 
 // Physical buddy allocator. An order requests 2^order contiguous pages aligned to
 // that size, up to 4 MB. Larger orders panic. `limit` is enforced per region;

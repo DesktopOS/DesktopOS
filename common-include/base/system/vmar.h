@@ -193,11 +193,12 @@ SystemCall SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t n
                                      uintptr_t base);
 
 // Writes dirty cache lines in a user range to the point of coherency. A device or another address
-// space may read the range after this returns.
+// space may read the range after this returns. kFault at the first page the caller could not read,
+// with the pages before it done.
 SystemCall SystemCallError cacheWriteback(const void *address, size_t size);
 
 // Discards cache lines in a user range after an external writer has finished. The caller must own
-// every cache line covered by the range while this runs.
+// every cache line covered by the range while this runs. Fails as cacheWriteback does.
 SystemCall SystemCallError cacheInvalidate(void *address, size_t size);
 } // namespace desktop::base
 

@@ -423,8 +423,7 @@ SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call, u
   }
 
   uint32_t txid = 0;
-  if ((arguments.size < sizeof(txid)) || !isReadable(space, arguments.bytes, sizeof(txid)) ||
-      !space.copyOut(&txid, arguments.bytes, sizeof(txid))) {
+  if ((arguments.size < sizeof(txid)) || !space.copyOut(&txid, arguments.bytes, sizeof(txid))) {
     return (arguments.size < sizeof(txid)) ? SystemCallError::kInvalid : SystemCallError::kFault;
   }
   if (!txid) {

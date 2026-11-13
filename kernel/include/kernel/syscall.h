@@ -94,9 +94,11 @@ inline uint64_t microsecondsFor(uint64_t deadline) {
 // `limit`.
 SystemCallError readCapacity(AddressSpace &space, size_t *count, size_t limit, size_t &capacity);
 
-// Touches every page of an output parameter before the syscall has side effects,
-// resolving demand faults as needed. Call before taking handler locks.
-// The mapping may change afterward; AddressSpace::copyIn must still validate the copy.
+// Whether a call could write an output parameter now, producing its pages as needed. For a call
+// whose side effects cannot be undone once it has a result to report: checking first lets it fail
+// with kFault before them. Safety does not rest on this, since AddressSpace::copyIn checks again as
+// it copies; a mapping changed in between fails the copy instead. Call before taking handler
+// locks.
 template <typename T> bool isWritable(AddressSpace &space, T *address) {
   return space.touch(address, sizeof(*address), true);
 }
@@ -106,8 +108,8 @@ inline bool isWritable(AddressSpace &space, void *address, size_t length) {
   return space.touch(address, length, true);
 }
 
-// Validates a buffer the call reads, including that it lies in user space, so callers need not also
-// check isUserRange.
+// Like isWritable, for a buffer the call reads later rather than at once. A buffer read straight
+// away needs only AddressSpace::copyOut, which makes the same checks.
 inline bool isReadable(AddressSpace &space, const void *address, size_t length) {
   return space.touch(address, length, false);
 }

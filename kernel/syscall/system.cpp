@@ -305,8 +305,7 @@ SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
 
   auto &space = caller.addressSpace();
   desktop::IdleState copied[desktop::kMaxIdleStates] = {};
-  if (count && (!isReadable(space, states, count * sizeof(*states)) ||
-                !space.copyOut(copied, states, count * sizeof(*states)))) {
+  if (count && !space.copyOut(copied, states, count * sizeof(*states))) {
     return SystemCallError::kFault;
   }
 
@@ -339,8 +338,7 @@ SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId
 
   auto &space = caller.addressSpace();
   desktop::PerformanceState copied[desktop::kMaxPerformanceStates] = {};
-  if (count && (!isReadable(space, states, count * sizeof(*states)) ||
-                !space.copyOut(copied, states, count * sizeof(*states)))) {
+  if (count && !space.copyOut(copied, states, count * sizeof(*states))) {
     return SystemCallError::kFault;
   }
 

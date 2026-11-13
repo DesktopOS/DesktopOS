@@ -344,6 +344,52 @@ See [compression.md](compression.md) for anonymous-page compression,
 [stats.md](../../services/stats.md) for user-visible reporting. Pressure-aware
 cache trimming, victim priorities and swap are possible extensions.
 
+## User memory
+
+The kernel reads and writes a process's memory through the direct map rather than
+through the process's pointers, so a bad pointer fails a check instead of faulting in
+kernel mode, which would panic. The direct map is writable and reaches every frame of
+RAM, so the user entry's permissions do nothing for such an access; the kernel applies
+them itself.
+
+A system call reaches user memory only with `AddressSpace::copyOut` (from the process)
+and `AddressSpace::copyIn` (to it). Each takes whatever pointer the call was given and
+checks it as part of the copy, holding `AddressSpace::regionLock_`, which everything that
+unmaps, protects, replaces or reclaims a page also takes:
+
+- The range lies in the user half, so a kernel address is refused before any table is
+  walked.
+- Every page's entry is present and the process's, and for `copyIn` writable. A
+  copy-on-write page, or a file cache page awaiting write approval, is not writable
+  until a fault has copied or approved it, so a copy never writes a frame shared with
+  other processes.
+- Every frame is memory the page database knows. A process can map device memory,
+  which the direct map does not reach, so a copy to or from it fails.
+
+If a page fails, nothing is copied. The copy releases the lock, produces the range with
+`AddressSpace::touch` as the process's own access would, which takes a copy-on-write or
+pager fault and refuses an access the process may not make, and tries again a bounded
+number of times. Then `copyOut` returns false and `copyIn` throws
+`AccessViolationException`, which reaches user mode as `kFault`.
+
+Because the check is part of the copy, a call that blocks between reading its arguments
+and writing its result, as `channelCall` does, cannot be made to write through a mapping
+changed while it waited. `isWritable` and `isReadable` in
+[syscall.h](../include/kernel/syscall.h) check a pointer earlier, only so a call fails
+before side effects it cannot undo.
+
+Other accesses to user memory:
+
+- `processReadMemory` and `processWriteMemory` reach another process's memory with the
+  same checks, except that a write reaches a page the process may not write once
+  `Vmar::makePrivate` has given it a private copy.
+- `AddressSpace::allocate` writes the image of the process the kernel starts itself into
+  pages it has just mapped, read-only ones included.
+- `cacheWriteback` and `cacheInvalidate` act on the process's own addresses, since a GPU
+  buffer can be device memory. Each page's entry is checked and held in place by the
+  lock while its lines are maintained, so the instruction cannot fault.
+- A futex word is read as `copyOut` would read it ([Futex keys](#futex-keys)).
+
 ## Futex keys
 
 A futex queue is identified by what backs the word's page rather than by its physical

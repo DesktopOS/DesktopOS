@@ -64,7 +64,7 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   }
 
   char local[kMaxNameLength];
-  if (!isReadable(space, name, nameLength) || !space.copyOut(local, name, nameLength)) {
+  if (!space.copyOut(local, name, nameLength)) {
     return SystemCallError::kFault;
   }
 

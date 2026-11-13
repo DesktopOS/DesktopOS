@@ -34,8 +34,7 @@ SystemCallError deviceCreate(SystemHandle system, const DeviceDescription *descr
   }
 
   DeviceDescription local;
-  if (!isReadable(space, description, sizeof(local)) ||
-      !space.copyOut(&local, description, sizeof(local))) {
+  if (!space.copyOut(&local, description, sizeof(local))) {
     return SystemCallError::kFault;
   }
 

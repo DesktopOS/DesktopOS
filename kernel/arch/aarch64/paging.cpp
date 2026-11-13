@@ -368,7 +368,7 @@ physaddr_t createUserAddressSpace() { return allocatePage(true); }
 
 // Walks `root` to the leaf covering `address` through the direct map, or returns null if an
 // intermediate table is missing.
-Pte *findUserPte(physaddr_t root, void *address) {
+Pte *findUserPte(physaddr_t root, const void *address) {
   assert(reinterpret_cast<uintptr_t>(address) < kUserAddressLimit);
 
   auto addr = reinterpret_cast<uintptr_t>(address);
@@ -384,15 +384,6 @@ Pte *findUserPte(physaddr_t root, void *address) {
   }
 
   return &table[indexAt(addr, 1)];
-}
-
-physaddr_t userPhysicalAddress(physaddr_t root, void *address) {
-  auto pte = findUserPte(root, pageAlign(address));
-  if (!pte || !pte->present()) {
-    return 0;
-  }
-
-  return pte->physicalAddress() + pageOffset(reinterpret_cast<uintptr_t>(address));
 }
 
 // Walks down to the leaf, creating missing tables.
@@ -526,9 +517,9 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
     // A segment can start partway into a page the previous segment already backed; reuse that page
     // rather than mapping over its contents.
     //
-    // Checks the entry rather than userPhysicalAddress, which returns zero for protected and
-    // compressed pages. Neither can occur yet (the kernel's loader is the only caller and runs
-    // first), but the right question is whether the address is in use, not whether it has a frame.
+    // Asks whether the entry is in use rather than whether it is present: a protected or
+    // compressed page is in use with no frame mapped. Neither can occur yet (the kernel's loader is
+    // the only caller and runs first), but the right question is whether the address is taken.
     auto existing = findUserPte(root, page);
     if (existing && !existing->invalid()) {
       continue;
@@ -814,52 +805,6 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
 
   retire();
   return released;
-}
-
-bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,
-                              size_t size) {
-  // Check the whole range first, so a caller that gets false knows its buffer was not touched.
-  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
-  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
-
-  for (auto va = start; va < end; va += kPageSize) {
-    if (!userPhysicalAddress(root, reinterpret_cast<void *>(va))) {
-      return false;
-    }
-  }
-
-  while (size) {
-    auto physical = userPhysicalAddress(root, const_cast<void *>(address));
-
-    // Stop at the end of each source page, since consecutive user pages are not physically
-    // consecutive.
-    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
-    memcpy(destination, physicalAddressToVirtual(physical), chunk);
-
-    destination = addPtr(destination, chunk);
-    address = addPtr(address, chunk);
-    size -= chunk;
-  }
-
-  return true;
-}
-
-bool copyToUserAddressSpace(physaddr_t root, void *address, const void *source, size_t size) {
-  while (size) {
-    auto physical = userPhysicalAddress(root, address);
-    if (!physical) {
-      return false;
-    }
-
-    auto chunk = std::min(size, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(address)));
-    memcpy(physicalAddressToVirtual(physical), source, chunk);
-
-    address = addPtr(address, chunk);
-    source = addPtr(source, chunk);
-    size -= chunk;
-  }
-
-  return true;
 }
 
 // Frees every table in a user address space and the pages they map. The kernel lives under TTBR1,

@@ -48,9 +48,10 @@ every slot of its range a table entry before changing any, and answered requests
 gathered on an intrusive list, so recording a completion cannot fail after page
 ownership has transferred.
 
-Syscalls validate user pointers through `AddressSpace::touch`. Ordinary callers may
-wait for paged data. A thread serving pager requests must not wait on its own pager;
-its staging memory must also remain usable without recursive pager work.
+A system call that reaches user memory produces its pages through `AddressSpace::touch`
+([memory.md](../kernel/memory/memory.md#user-memory)). Ordinary callers may wait for
+paged data. A thread serving pager requests must not wait on its own pager; its staging
+memory must also remain usable without recursive pager work.
 
 ## Filesystem services
 

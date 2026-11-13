@@ -20,20 +20,14 @@ namespace desktop::kernel::syscall {
 
 SystemCallError cacheWriteback(const void *address, size_t size) {
   auto &space = currentProcess()->addressSpace();
-  if (size && !isReadable(space, address, size)) {
-    return SystemCallError::kFault;
-  }
-  writebackDataCache(address, size);
-  return SystemCallError::kSuccess;
+  return space.maintainDataCache(address, size, false) ? SystemCallError::kSuccess
+                                                       : SystemCallError::kFault;
 }
 
 SystemCallError cacheInvalidate(void *address, size_t size) {
   auto &space = currentProcess()->addressSpace();
-  if (size && !isReadable(space, address, size)) {
-    return SystemCallError::kFault;
-  }
-  invalidateDataCache(address, size);
-  return SystemCallError::kSuccess;
+  return space.maintainDataCache(address, size, true) ? SystemCallError::kSuccess
+                                                      : SystemCallError::kFault;
 }
 
 SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, size_t alignment,
@@ -153,8 +147,7 @@ SystemCallError vmarAlloc(const VmarAllocRequest *request, uintptr_t *start) {
   }
 
   VmarAllocRequest local;
-  if (!isReadable(callerSpace, request, sizeof(*request)) ||
-      !callerSpace.copyOut(&local, request, sizeof(local))) {
+  if (!callerSpace.copyOut(&local, request, sizeof(local))) {
     return SystemCallError::kFault;
   }
 
@@ -204,8 +197,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   }
 
   VmarMapRequest local;
-  if (!isReadable(callerSpace, request, sizeof(*request)) ||
-      !callerSpace.copyOut(&local, request, sizeof(local))) {
+  if (!callerSpace.copyOut(&local, request, sizeof(local))) {
     return SystemCallError::kFault;
   }
 
@@ -336,8 +328,7 @@ SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength, 
   // Copied into kernel memory before the lock is taken: reading user memory can fault, and the
   // fault takes the same lock.
   char local[kVmarLabelLength];
-  if (nameLength && (!isReadable(callerSpace, name, nameLength) ||
-                     !callerSpace.copyOut(local, name, nameLength))) {
+  if (nameLength && !callerSpace.copyOut(local, name, nameLength)) {
     return SystemCallError::kFault;
   }
 

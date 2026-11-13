@@ -118,10 +118,72 @@ bool AddressSpace::overPageLimit() const {
   return limit && (ownedPages() >= limit);
 }
 
-void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
-  // These pages are produced here and owned by this address space. The kernel's own loader uses
-  // this to place an image and stack.
+void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions,
+                            const void *contents, size_t contentsSize) {
+  assert(contentsSize <= size);
+
+  // These pages are produced here and owned by this address space. They are outside the
+  // reservation system, which reclaim and compression sweep, so they stay until freed.
   addPages(allocateUserPages(root_, address, size, permissions), true);
+
+  // The image's code is written through the direct map, which instruction fetch through the
+  // process's mapping need not see yet.
+  auto executable = (permissions == MemoryPermissions::kReadExecute) ||
+                    (permissions == MemoryPermissions::kReadWriteExecute);
+
+  Spinlock::Region lock(regionLock_);
+  [[maybe_unused]] auto placed = eachAliasLocked(address, contentsSize, Reach::kPlace,
+                                                 [&](void *alias, size_t offset, size_t chunk) {
+                                                   memcpy(alias, addPtr(contents, offset), chunk);
+                                                   if (executable) {
+                                                     synchronizeInstructions(alias, chunk);
+                                                   }
+                                                 });
+  assert(placed);
+}
+
+void *AddressSpace::aliasLocked(const void *address, Reach reach) {
+  // A system call's pointer can be anything, and findUserPte walks only the user half.
+  if (reinterpret_cast<uintptr_t>(address) >= kUserAddressLimit) {
+    return nullptr;
+  }
+
+  auto pte = findUserPte(root_, pageAlign(address));
+  if (!pte || !pte->present() || !pte->user() || ((reach == Reach::kWrite) && !pte->writable())) {
+    return nullptr;
+  }
+
+  auto physical = pte->physicalAddress();
+  if (!isPhysicalMemory(physical)) {
+    return nullptr;
+  }
+
+  return physicalAddressToVirtual(physical + pageOffset(reinterpret_cast<uintptr_t>(address)));
+}
+
+template <typename Use>
+bool AddressSpace::eachAliasLocked(const void *address, size_t size, Reach reach, Use use) {
+  if (!isUserRange(address, size)) {
+    return false;
+  }
+
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  for (auto page = start; page < end; page += kPageSize) {
+    if (!aliasLocked(reinterpret_cast<void *>(page), reach)) {
+      return false;
+    }
+  }
+
+  // A page at a time, since consecutive user pages are not physically consecutive.
+  for (size_t done = 0; done < size;) {
+    auto *at = addPtr(address, done);
+    auto chunk = std::min(size - done, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(at)));
+    use(aliasLocked(at, reach), done, chunk);
+    done += chunk;
+  }
+
+  return true;
 }
 
 uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
@@ -142,58 +204,35 @@ uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t 
   return address;
 }
 
-// How many times a copy that lost a page restarts.
+// How many times an access that found a page it could not reach restarts.
 //
-// More than one because the page must be produced again before the copy can finish. Bounded because
-// a range that keeps losing pages is being torn down as fast as it is restored, and reporting a bad
-// pointer is then the right answer. Four allows a multi-page range to lose one page each.
-constexpr unsigned kCopyAttempts = 4;
+// More than one because a page produced for the access can be taken again before the access
+// reaches it: reclaim unmaps pageset pages, and the process's other threads can unmap or protect,
+// at any time. Bounded because a range that keeps losing pages is being torn down as fast as it is
+// restored, and reporting a bad pointer is then the right answer. Four allows a multi-page range to
+// lose one page each.
+constexpr unsigned kAccessAttempts = 4;
 
-void AddressSpace::copyIn(void *address, const void *source, size_t size) {
-  // A pointer validated by isWritable can lose its page before the copy reaches it: reclaim unmaps
-  // pageset pages without telling the address space. The pointer is the process's own out
-  // parameter, so this must not be reported as a bad pointer.
-  //
-  // The copy is tried before touching the range, so the common case walks the tables once. This
-  // also keeps the kernel's own loader working: it places an image outside the reservation system,
-  // where a fault has nothing to resolve against, and a copy into present pages never faults.
-  for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
+template <typename Use>
+bool AddressSpace::throughAliases(const void *address, size_t size, Reach reach, Use use) {
+  // Tried before touching the range, so the common case walks the tables once.
+  for (unsigned attempt = 0; attempt < kAccessAttempts; ++attempt) {
     {
-      // Hold the region lock so the page cannot move during the copy. Producing the page is not
-      // enough: the direct map takes no lock, so a sweep could unmap the entry and free the frame
-      // for reuse by another processor mid-copy. Everything that removes pages from an address
-      // space (reclaim, compression, release) takes this lock.
+      // Held so the pages checked are the pages used. The direct map takes no lock, so without it a
+      // sweep could free a frame for reuse by another processor mid-copy, or another thread could
+      // map a read-only page, such as a library every process shares, where a writable one was
+      // checked. Everything that removes or replaces pages takes this lock.
       //
-      // The copy is a memcpy of a system call's result: a few bytes for most callers, a message at
-      // most. Vmar::fault already copies a whole page under this lock for copy-on-write.
+      // What is done under it is a copy of a system call's arguments or result, a message at most.
+      // Vmar::fault already copies a whole page under this lock for copy-on-write.
       Spinlock::Region lock(regionLock_);
-      if (copyToUserAddressSpace(root_, address, source, size)) {
-        return;
-      }
-    }
-
-    // Outside the lock, since producing a page takes it. Retrying recopies what the failed attempt
-    // already wrote, which is harmless because the source has not changed.
-    touch(address, size, true);
-  }
-
-  throw AccessViolationException();
-}
-
-bool AddressSpace::copyOut(void *destination, const void *address, size_t size) {
-  // The same race in the other direction. Returning false here reports a bad pointer, so a
-  // reclaimed page must be produced again instead.
-  for (unsigned attempt = 0; attempt < kCopyAttempts; ++attempt) {
-    {
-      // Held for the same reason: a page freed during the read would give the caller someone else's
-      // memory.
-      Spinlock::Region lock(regionLock_);
-      if (copyFromUserAddressSpace(root_, destination, address, size)) {
+      if (eachAliasLocked(address, size, reach, use)) {
         return true;
       }
     }
 
-    if (!touch(address, size, false)) {
+    // Outside the lock, since producing a page takes it.
+    if (!touch(address, size, reach == Reach::kWrite)) {
       return false;
     }
   }
@@ -201,8 +240,69 @@ bool AddressSpace::copyOut(void *destination, const void *address, size_t size) 
   return false;
 }
 
+void AddressSpace::copyIn(void *address, const void *source, size_t size) {
+  if (!throughAliases(address, size, Reach::kWrite,
+                      [source](void *alias, size_t offset, size_t chunk) {
+                        memcpy(alias, addPtr(source, offset), chunk);
+                      })) {
+    throw AccessViolationException();
+  }
+}
+
+bool AddressSpace::copyOut(void *destination, const void *address, size_t size) {
+  return throughAliases(address, size, Reach::kRead,
+                        [destination](void *alias, size_t offset, size_t chunk) {
+                          memcpy(addPtr(destination, offset), alias, chunk);
+                        });
+}
+
+bool AddressSpace::maintainDataCache(const void *address, size_t size, bool invalidate) {
+  if (!isUserRange(address, size)) {
+    return false;
+  }
+
+  // A page at a time, so the lock is not held across a whole buffer's maintenance.
+  for (size_t done = 0; done < size;) {
+    auto *at = addPtr(address, done);
+    auto chunk = std::min(size - done, kPageSize - pageOffset(reinterpret_cast<uintptr_t>(at)));
+
+    for (unsigned attempt = 0;; ++attempt) {
+      {
+        // By the process's own address rather than an alias: a GPU's buffers can be device memory,
+        // which the direct map does not reach, and the maintenance must act on the lines the
+        // process's mapping fills. The lock keeps the entry checked here in place, so the
+        // instruction cannot fault.
+        Spinlock::Region lock(regionLock_);
+        auto pte = findUserPte(root_, pageAlign(at));
+        if (pte && pte->present() && pte->user()) {
+          if (invalidate) {
+            invalidateDataCache(const_cast<void *>(at), chunk);
+          } else {
+            writebackDataCache(at, chunk);
+          }
+          break;
+        }
+      }
+
+      // Produced as a read would produce it. Not touch, which refuses device memory.
+      if ((attempt + 1 == kAccessAttempts) ||
+          !fault(const_cast<void *>(at), false, false, !currentThread()->servicingPager())
+               .resolved) {
+        return false;
+      }
+    }
+
+    done += chunk;
+  }
+
+  return true;
+}
+
 size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size, bool askPager) {
   size_t done = 0;
+  auto copyTo = [&](void *alias, size_t offset, size_t chunk) {
+    memcpy(addPtr(buffer, done + offset), alias, chunk);
+  };
 
   while (done < size) {
     auto at = address + done;
@@ -214,15 +314,13 @@ size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size, bo
     auto copied = false;
     {
       Spinlock::Region lock(regionLock_);
-      copied = copyFromUserAddressSpace(root_, addPtr(buffer, done), reinterpret_cast<void *>(at),
-                                        chunk);
+      copied = eachAliasLocked(reinterpret_cast<void *>(at), chunk, Reach::kRead, copyTo);
     }
 
     // Produced as the process's own read would produce it, by its pager only if `askPager`.
     if (!copied && fault(reinterpret_cast<void *>(at), false, false, askPager).resolved) {
       Spinlock::Region lock(regionLock_);
-      copied = copyFromUserAddressSpace(root_, addPtr(buffer, done), reinterpret_cast<void *>(at),
-                                        chunk);
+      copied = eachAliasLocked(reinterpret_cast<void *>(at), chunk, Reach::kRead, copyTo);
     }
 
     if (!copied) {
@@ -261,17 +359,15 @@ size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t s
           break;
         }
 
+        // Placed rather than written: the page is now this process's own copy, and a debugger
+        // writes code and read-only data the process itself may not. Instructions are
+        // synchronized through the alias written, while the lock keeps the page in place.
         if (region && region->payload->makePrivate(reinterpret_cast<uintptr_t>(page))) {
-          written = copyToUserAddressSpace(root_, reinterpret_cast<void *>(at),
-                                           addPtr(buffer, done), chunk);
-        }
-
-        // Through the alias just written, while the lock keeps the page in place.
-        if (written) {
-          auto pte = findUserPte(root_, page);
-          synchronizeInstructions(
-              addPtr(physicalAddressToVirtual(pte->physicalAddress()), at & (kPageSize - 1)),
-              chunk);
+          written = eachAliasLocked(reinterpret_cast<void *>(at), chunk, Reach::kPlace,
+                                    [&](void *alias, size_t, size_t length) {
+                                      memcpy(alias, addPtr(buffer, done), length);
+                                      synchronizeInstructions(alias, length);
+                                    });
         }
       }
 
@@ -552,20 +648,14 @@ AddressSpace::FutexWord::FutexWord(AddressSpace &space, void *address) : lock_(s
     return;
   }
 
-  auto page = pageAlign(address);
-  auto pte = findUserPte(space.root_, page);
-  if (!pte || !pte->present()) {
-    return;
-  }
-
-  if (!space.futexKeyLocked(address, key_)) {
-    return;
-  }
-
   // Read through the kernel's mapping because the comparison must happen under the queue lock the
   // waker takes, and reading through the caller's mapping could fault.
-  value_ = static_cast<const int *>(physicalAddressToVirtual(
-      pte->physicalAddress() + (reinterpret_cast<uintptr_t>(address) % kPageSize)));
+  auto value = space.aliasLocked(address, Reach::kRead);
+  if (!value || !space.futexKeyLocked(address, key_)) {
+    return;
+  }
+
+  value_ = static_cast<const int *>(value);
 }
 
 bool AddressSpace::futexKey(void *address, FutexKey &key) {
@@ -776,22 +866,25 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
     auto page = reinterpret_cast<void *>(va);
 
     // A present page that allows the access needs nothing. A page refusing a write goes to the
-    // fault path: either the process may not write it, which fault refuses, or it is copy-on-write,
-    // which fault copies.
+    // fault path: either the process may not write it, which fault refuses, or it is copy-on-write
+    // or awaiting a pager's approval, which fault resolves.
     //
-    // This is the only place writes into user memory are checked against the process's permissions.
-    // copyToUserAddressSpace writes through the direct map, where the entry's write bit has no
-    // effect, so an out parameter pointing at a read-only page would otherwise be written, and one
-    // pointing at a pageset page would overwrite the pageset's copy.
+    // Device memory the process mapped allows the access but can never be copied (aliasLocked), so
+    // it fails here, before a call's side effects, rather than at the copy.
     //
     // Looked up under the lock, since a release frees the tables it empties.
     auto ready = false;
+    auto device = false;
     {
       Spinlock::Region lock(regionLock_);
       auto pte = findUserPte(root_, page);
-      ready = pte && pte->present() && (!write || pte->writable());
+      ready = pte && pte->present() && pte->user() && (!write || pte->writable());
+      device = ready && !isPhysicalMemory(pte->physicalAddress());
     }
 
+    if (device) {
+      return false;
+    }
     if (ready) {
       continue;
     }

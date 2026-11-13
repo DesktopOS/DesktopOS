@@ -58,11 +58,7 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   while (count < length) {
     auto chunk = std::min(length - count, capacity);
 
-    // Validate one chunk at a time rather than the whole buffer: the length is the caller's, and
-    // validating a terabyte (faulting in every page of a reservation) would itself cause the damage
-    // the check prevents.
-    if (!isReadable(space, addPtr(buffer, count), chunk) ||
-        !space.copyOut(local, addPtr(buffer, count), chunk)) {
+    if (!space.copyOut(local, addPtr(buffer, count), chunk)) {
       // A short write if some of the buffer was written before the unmapped page, as a caller with
       // a partially valid buffer should see; an error only if nothing was.
       if (!count) {

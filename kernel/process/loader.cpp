@@ -53,6 +53,11 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
       throw InvalidFormatException();
     }
 
+    if (phdr->p_filesz > phdr->p_memsz) {
+      DbgPrintf("Process segment %hu has more file than memory", i);
+      throw InvalidFormatException();
+    }
+
     MemoryPermissions permissions;
     if ((phdr->p_flags & (PF_W | PF_X)) == PF_W) {
       permissions = MemoryPermissions::kReadWrite;
@@ -68,9 +73,9 @@ ImageLayout loadImage(AddressSpace &space, const std::string &name, const void *
     auto address = reinterpret_cast<void *>(phdr->p_vaddr);
 
     // Pages arrive zeroed, which supplies the zero-fill for a segment whose memory size exceeds its
-    // file size.
-    space.allocate(address, phdr->p_memsz, permissions);
-    space.copyIn(address, addPtr(image, phdr->p_offset), phdr->p_filesz);
+    // file size. Filled by allocate rather than copyIn, which would refuse a read-only segment.
+    space.allocate(address, phdr->p_memsz, permissions, addPtr(image, phdr->p_offset),
+                   phdr->p_filesz);
 
     layout.imageEnd = std::max(layout.imageEnd, phdr->p_vaddr + phdr->p_memsz);
 

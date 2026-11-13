@@ -196,11 +196,12 @@ public:
   // into user memory is only valid while holding it (the same contract copyIn relies on). Release
   // it as soon as the word has been read.
   //
-  // False if the address is not a 4-byte aligned word in a writable, present page. Writable even
-  // though nothing writes the word: a futex is a lock's contended path, and a word the caller could
-  // not modify is one nobody could ever change. Present rather than produced, because producing a
-  // page takes this same lock; the caller touches the address first and retries if reclaim removed
-  // the page in between.
+  // False if the address is not a 4-byte aligned word in a present page the process could read, in
+  // memory the direct map reaches (see aliasLocked). Readable is enough: a wait never writes the
+  // word, and a read-only mapping of a page another process writes is keyed as the writer's is
+  // (kernel/memory/memory.md#futex-keys). Present rather than produced, because producing a page
+  // takes this same lock; the caller touches the address first and retries if reclaim removed the
+  // page in between.
   class FutexWord : private boost::noncopyable {
   public:
     FutexWord(AddressSpace &space, void *address);
@@ -230,22 +231,41 @@ public:
   // or staging buffers.
   FaultResult fault(void *address, bool write, bool fetch, bool allowPager = true);
 
-  // Faults in a range on behalf of the process. A system call accessing user memory through the
-  // direct map never takes the fault the process would have, so it is taken here. Also where writes
-  // to user memory are checked against the process's permissions.
+  // Produces every page of a range for an access the process could make, taking the faults its own
+  // access would have taken: false if the range leaves the user half or the process may not make
+  // the access. The answer can be stale by the time it is used, so copyIn and copyOut check again.
   bool touch(const void *address, size_t size, bool write);
 
-  // Page-granular operations forwarded to the architecture's page table code, so callers do not
-  // have to pass the root around. The loader uses these to place an image eagerly, since the image
-  // arrives as bytes to copy.
-  void allocate(void *address, size_t size, MemoryPermissions permissions);
+  // Maps zeroed pages over a range, for the kernel's loader placing an image and stack eagerly. A
+  // page already mapped is kept. `contents`, if any, is written at `address` whatever
+  // `permissions` allow, which only the kernel filling pages it has just mapped may do.
+  void allocate(void *address, size_t size, MemoryPermissions permissions,
+                const void *contents = nullptr, size_t contentsSize = 0);
   void free(void *address, size_t size);
 
-  // copyIn and copyOut retry if a page was removed between validation and access, which reclaim can
-  // do at any time without telling this address space. copyIn throws when it runs out of attempts,
-  // since its callers are reporting a result already produced and cannot handle a failure.
+  // How a system call writes and reads its caller's memory. Each takes any pointer the call was
+  // given, and checks it as it copies: the range must lie in the user half, and
+  // every page must be one the process itself could store to (copyIn) or load from (copyOut) and
+  // memory the direct map reaches. A page the process could reach after a fault is produced as its
+  // own access would produce it, copying a copy-on-write page or asking a pager. See
+  // kernel/memory/memory.md#user-memory.
+  //
+  // The checks are made with regionLock_ held for the copy, so nothing that changes the mapping
+  // in between can make them stale. Checking a pointer earlier with isWritable only orders the
+  // failure before a call's side effects.
+  //
+  // copyIn throws AccessViolationException where copyOut returns false, since copyIn's callers
+  // mostly report a result already produced and have nothing to undo.
   void copyIn(void *address, const void *source, size_t size);
   bool copyOut(void *destination, const void *address, size_t size);
+
+  // cacheWriteback and cacheInvalidate: writebackDataCache or invalidateDataCache over a range of
+  // this address space, which must be the one loaded, by the process's own addresses. Each page is
+  // produced as a read would produce it and held in place by regionLock_ while its lines are
+  // maintained, so another thread unmapping the range cannot make the kernel fault. Unlike a copy,
+  // this reaches device memory. False at the first page the process could not read, with the pages
+  // before it done.
+  bool maintainDataCache(const void *address, size_t size, bool invalidate);
 
   // Another process's view of this address space, for processReadMemory and processWriteMemory.
   // Each copies up to `size` bytes and returns how many it did, stopping at the first page the
@@ -283,6 +303,40 @@ private:
 
   // futexKey with regionLock_ already held, used by FutexWord.
   bool futexKeyLocked(void *address, FutexKey &key);
+
+  // What the kernel asks of a user page it reaches through the direct map. The direct map is
+  // writable whatever the user entry allows, so these are the only permission checks such an
+  // access gets.
+  enum class Reach : uint8_t {
+    // A load the process could make: the entry is present and the process's.
+    kRead,
+
+    // A store the process could make: also writable. A copy-on-write page, or a file cache page
+    // awaiting write approval, is not until a fault has copied or approved it.
+    kWrite,
+
+    // Any page kRead allows, whatever its protection: the kernel filling pages it has just mapped
+    // (allocate), or a debugger writing a page it made private (writeMemory).
+    kPlace,
+  };
+
+  // The direct map's alias of the byte at `address` if its page allows `reach`, or null. Null too
+  // outside the user half, and for a page the direct map does not cover: a process can map device
+  // memory, and an alias of it would be unmapped, or not the device. Valid while regionLock_ is
+  // held.
+  void *aliasLocked(const void *address, Reach reach);
+
+  // Calls `use(alias, offset, length)` for each page's part of a user range, `offset` bytes into
+  // the range, with regionLock_ held. Every page is checked against `reach` before `use` sees any,
+  // so false means it saw none.
+  template <typename Use>
+  bool eachAliasLocked(const void *address, size_t size, Reach reach, Use use);
+
+  // eachAliasLocked with the lock taken here, producing the pages the process could reach after a
+  // fault and trying again. False if the range is not one the process could reach for `reach`.
+  // How copyIn and copyOut reach user memory.
+  template <typename Use>
+  bool throughAliases(const void *address, size_t size, Reach reach, Use use);
 
   // A pageset page was replaced by a private copy. The page count is unchanged; only ownership
   // changes.

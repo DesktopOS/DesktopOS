@@ -387,7 +387,7 @@ static_assert(Pte(Pte::Type::kPhysical, 0x1000, MemoryPermissions::kRead).table(
 // level 3 entry covering `address`, or nullptr if an intermediate table is missing. Walks go
 // through the direct map; there is no recursive self map because TTBR1 keeps the kernel's tables in
 // a separate root.
-Pte *findUserPte(physaddr_t root, void *address);
+Pte *findUserPte(physaddr_t root, const void *address);
 
 // The kernel's translation root (TTBR1). currentPageDirectory() returns TTBR0, the process half.
 // Read when starting a processor, which must be given the root that replaced the boot one.

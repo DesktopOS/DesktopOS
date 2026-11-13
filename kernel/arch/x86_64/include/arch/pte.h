@@ -326,7 +326,7 @@ static_assert(
 // level 1 entry covering `address`, or nullptr if an intermediate table is missing. Walks through
 // the direct map rather than getPte, which uses the recursive self map and can only reach the
 // loaded address space.
-Pte *findUserPte(physaddr_t root, void *address);
+Pte *findUserPte(physaddr_t root, const void *address);
 
 void freePte(void *address);
 Pte *getPte(void *address, int level);

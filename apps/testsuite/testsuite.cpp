@@ -182,6 +182,7 @@ int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
 int testChannelCall();
+int testUserMemory();
 int testHandleInfo();
 int testSignals();
 int attentionChild(const char *scenario);
@@ -29109,6 +29110,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("channel calls", desktop::testChannelCall)) {
+    return result;
+  }
+
+  if (auto result = runTest("user memory", desktop::testUserMemory)) {
     return result;
   }
 

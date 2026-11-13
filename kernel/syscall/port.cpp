@@ -50,8 +50,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   // Zero-initialized so the structure's padding is zeroes rather than caller leftovers, and waiters
   // get the same bytes.
   PortPacket local = {};
-  if (!isReadable(space, packet, sizeof(*packet)) ||
-      !space.copyOut(&local, packet, sizeof(*packet))) {
+  if (!space.copyOut(&local, packet, sizeof(*packet))) {
     return SystemCallError::kFault;
   }
 

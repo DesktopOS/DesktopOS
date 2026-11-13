@@ -295,6 +295,7 @@ program_sources += {
     'testsuite/eventfd.cpp',
     'testsuite/localsockets.cpp',
     'testsuite/calls.cpp',
+    'testsuite/usermemory.cpp',
     'testsuite/handles.cpp',
     'testsuite/reservations.cpp',
     'testsuite/imageprotection.cpp',

@@ -83,8 +83,7 @@ SystemCallError threadSetName(ThreadHandle value, const char *name, size_t nameL
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   char local[desktop::kThreadNameSize];
-  if (nameLength &&
-      (!isReadable(space, name, nameLength) || !space.copyOut(local, name, nameLength))) {
+  if (nameLength && !space.copyOut(local, name, nameLength)) {
     return SystemCallError::kFault;
   }
 

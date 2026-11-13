@@ -311,8 +311,8 @@ def generate_kernel(path: str, headers: list[str], calls: list[Call]) -> None:
         "// argument.\n",
         "//\n",
         "// Pointer arguments are user mode pointers and are not to be dereferenced. They name memory\n",
-        "// in the calling process's address space, which is reached with copyFromUserAddressSpace and\n",
-        "// copyToUserAddressSpace after isUserRange has passed on it.\n",
+        "// in the calling process's address space, which is reached only with AddressSpace::copyOut\n",
+        "// and copyIn: each checks the pointer as it copies (kernel/memory/memory.md#user-memory).\n",
         "namespace desktop::kernel::syscall {\n",
     ]
 

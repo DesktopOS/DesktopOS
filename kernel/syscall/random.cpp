@@ -72,7 +72,7 @@ SystemCallError randomAdd(SystemHandle system, const void *buffer, size_t length
   for (size_t done = 0; done < length;) {
     auto chunk = std::min(length - done, sizeof(local));
     auto *source = addPtr(buffer, done);
-    if (!isReadable(space, source, chunk) || !space.copyOut(local, source, chunk)) {
+    if (!space.copyOut(local, source, chunk)) {
       return SystemCallError::kFault;
     }
 
