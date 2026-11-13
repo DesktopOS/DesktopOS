@@ -342,6 +342,11 @@ struct MappedImage {
   loader::Payload payload;
   desktop::base::Pageset pages;
   desktop::base::Vmar reservation;
+
+  // The file's permission bits, and whether mapping failed because its owner may not read it. A
+  // program needs its owner's execute bit as well (services/files.md#permissions).
+  uint16_t mode = 0;
+  bool unreadable = false;
 };
 
 // Maps one image with File.map. The returned pageset holds the file system's pages for that file,
@@ -457,11 +462,16 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
   auto placed = co_await file.mapRequest().send();
   transport.close();
 
+  // A file its owner may not read is refused, which whoever asked reports.
   if (!placed.ok()) {
-    desktop::base::logError("Mapping %s failed with %ld.", into.name.c_str(),
-                            static_cast<long>(placed.status()));
+    into.unreadable = placed.status() == desktop::SystemCallError::kAccessDenied;
+    if (!into.unreadable) {
+      desktop::base::logError("Mapping %s failed with %ld.", into.name.c_str(),
+                              static_cast<long>(placed.status()));
+    }
     co_return false;
   }
+  into.mode = placed.results().getMode();
 
   auto window = placed.results().getOffset();
   auto size = placed.results().getSize();
@@ -1927,7 +1937,18 @@ public:
     desktop::base::traceBegin(kTrace, "mapProgram");
     auto mapped = co_await mapImage(executor_, std::move(opened.file), *program);
     desktop::base::traceEnd(kTrace, "mapProgram");
-    if (!mapped) {
+
+    // A program its owner may not read and run is not started, whoever asks, as POSIX's exec
+    // refuses one. See services/files.md#permissions.
+    auto runnable = mapped && (program->mode & desktop::filesystem::kOwnerExecute);
+    if (!runnable && (mapped || program->unreadable)) {
+      desktop::base::logWarning("%s was not started: its mode does not let it be read and run.",
+                                path.c_str());
+      if (options.refusal) {
+        *options.refusal = SystemCallError::kAccessDenied;
+      }
+    }
+    if (!runnable) {
       co_return nullptr;
     }
 

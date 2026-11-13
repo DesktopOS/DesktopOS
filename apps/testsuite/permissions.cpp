@@ -5,10 +5,15 @@
  **********************************************************/
 #include <base/log.h>
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <spawn.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // Permission bits through the C library, as programs set and read them: stored whole on a volume
@@ -168,6 +173,138 @@ void storesModes(Checks &checks, const std::string &root) {
   checks.check(rmdir(root.c_str()) == 0, "the test left something behind");
 }
 
+// The owner's read bit decides what may be opened to read or listed, and its execute bit which
+// directories may be searched, on a volume that stores them.
+void checksReadAndSearch(Checks &checks, const std::string &root) {
+  auto at = [&](const char *name) { return root + "/" + name; };
+
+  std::error_code ignored;
+  std::filesystem::remove_all(root, ignored);
+  if (!checks.check(mkdir(root.c_str(), 0755) == 0, "making the test's directory failed")) {
+    return;
+  }
+
+  // A file its owner may not read is described, and not opened to read.
+  auto file = at("file");
+  auto made = open(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+  checks.check((made >= 0) && writeOne(made), "creating a file failed");
+  close(made);
+  auto reading = open(file.c_str(), O_RDONLY);
+  checks.check(reading >= 0, "opening a readable file failed");
+  checks.check(chmod(file.c_str(), 0200) == 0, "chmod 0200 failed");
+  checks.check(modeOf(file) == 0200, "a file its owner may not read could not be described");
+  checks.check(fails(open(file.c_str(), O_RDONLY), EACCES),
+               "a file its owner may not read opened to read");
+  checks.check(fails(open(file.c_str(), O_WRONLY), EACCES),
+               "a file its owner may only write opened to write, which pages cannot do");
+  checks.check(fails(access(file.c_str(), R_OK), EACCES), "access(R_OK) did not say EACCES");
+  checks.check(access(file.c_str(), F_OK) == 0, "access(F_OK) did not find the file");
+
+  // What was opened before goes on reading.
+  char byte = 0;
+  checks.check((reading >= 0) && (pread(reading, &byte, 1, 0) == 1) && (byte == 'x'),
+               "a descriptor opened to read stopped reading");
+  close(reading);
+
+  checks.check(chmod(file.c_str(), 0000) == 0, "chmod 0000 failed");
+  checks.check(modeOf(file) == 0, "a file with no bits could not be described");
+  checks.check(chmod(file.c_str(), 0644) == 0, "chmod back failed");
+  reading = open(file.c_str(), O_RDONLY);
+  checks.check(reading >= 0, "chmod u+r did not let the file be read");
+  close(reading);
+
+  // A directory its owner may not read is not listed, and what is in it is still reached.
+  auto closed = at("closed");
+  checks.check(mkdir(closed.c_str(), 0755) == 0, "making a directory failed");
+  auto inside = closed + "/inside";
+  made = open(inside.c_str(), O_CREAT | O_WRONLY, 0644);
+  close(made);
+  checks.check(chmod(closed.c_str(), 0300) == 0, "chmod 0300 failed");
+  auto *listing = opendir(closed.c_str());
+  checks.check(!listing && (errno == EACCES), "a directory its owner may not read was listed");
+  if (listing) {
+    closedir(listing);
+  }
+  checks.check(modeOf(inside) == 0644, "a name in a directory that cannot be read was not found");
+
+  // One its owner may not search hides what is in it, but is listed.
+  checks.check(chmod(closed.c_str(), 0600) == 0, "chmod 0600 failed");
+  checks.check(modeOf(inside) == -1 && (errno == EACCES),
+               "a name in a directory that cannot be searched was described");
+  checks.check(fails(open(inside.c_str(), O_RDONLY), EACCES),
+               "a name in a directory that cannot be searched was opened");
+  checks.check(fails(access(inside.c_str(), F_OK), EACCES),
+               "access() found a name in a directory that cannot be searched");
+  checks.check(fails(open((closed + "/new").c_str(), O_CREAT | O_WRONLY, 0644), EACCES),
+               "a directory that cannot be searched took a name");
+  checks.check(fails(chdir(closed.c_str()), EACCES), "chdir into a directory it cannot search");
+  checks.check(fails(access(closed.c_str(), X_OK), EACCES), "access(X_OK) did not say EACCES");
+  listing = opendir(closed.c_str());
+  auto named = false;
+  while (listing) {
+    auto *entry = readdir(listing);
+    if (!entry) {
+      break;
+    }
+    named = named || (std::string(entry->d_name) == "inside");
+  }
+  if (listing) {
+    closedir(listing);
+  }
+  checks.check(named, "a directory that cannot be searched was not listed");
+
+  checks.check(chmod(closed.c_str(), 0755) == 0, "chmod back of a directory failed");
+  checks.check(unlink(inside.c_str()) == 0, "removing the name failed");
+  checks.check(rmdir(closed.c_str()) == 0, "removing the directory failed");
+  checks.check(unlink(file.c_str()) == 0, "removing the file failed");
+  checks.check(rmdir(root.c_str()) == 0, "the test left something behind");
+}
+
+// Starts `program` as `true` and waits for it, returning posix_spawn's answer.
+int run(const std::string &program) {
+  const char *arguments[] = {"true", nullptr};
+  const char *environment[] = {nullptr};
+  pid_t child = -1;
+  auto error =
+      posix_spawn(&child, program.c_str(), nullptr, nullptr, const_cast<char *const *>(arguments),
+                  const_cast<char *const *>(environment));
+  if (!error) {
+    int status = 0;
+    (void)waitpid(child, &status, 0);
+  }
+  return error;
+}
+
+// A program runs only if its owner may run it.
+void checksExecute(Checks &checks, const std::string &root) {
+  std::error_code ignored;
+  std::filesystem::remove_all(root, ignored);
+  if (!checks.check(mkdir(root.c_str(), 0755) == 0, "making the test's directory failed")) {
+    return;
+  }
+
+  // Toybox, which runs the command its name says. Written with the umask's 0644, as a download is.
+  auto program = root + "/true";
+  {
+    std::ifstream in("/Desktop/Apps/toybox", std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ofstream out(program, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    checks.check(!bytes.empty() && bool(out.flush()), "copying a program failed");
+  }
+  checks.check(modeOf(program) == 0644, "the copy is not 0644");
+  checks.check(fails(access(program.c_str(), X_OK), EACCES), "access(X_OK) found it runnable");
+  checks.check(run(program) == EACCES, "a program its owner may not run was started");
+  checks.check(chmod(program.c_str(), 0755) == 0, "chmod +x failed");
+  checks.check(access(program.c_str(), X_OK) == 0, "access(X_OK) did not find it runnable");
+  checks.check(run(program) == 0, "a program its owner may run was not started");
+  checks.check(chmod(program.c_str(), 0311) == 0, "chmod 0311 failed");
+  checks.check(run(program) == EACCES, "a program its owner may not read was started");
+
+  checks.check(unlink(program.c_str()) == 0, "removing the program failed");
+  checks.check(rmdir(root.c_str()) == 0, "the test left something behind");
+}
+
 // FAT, which keeps only a file's read-only attribute, and reports what it allows.
 void keepsWhatFatCan(Checks &checks, const std::string &root) {
   auto at = [&](const char *name) { return root + "/" + name; };
@@ -238,9 +375,12 @@ int usePermissions(const std::string &dataRoot, const std::string &bootRoot) {
 
   Checks volume{.where = dataRoot};
   storesModes(volume, dataRoot + "/permissions");
+  checksReadAndSearch(volume, dataRoot + "/permissions");
+  checksExecute(volume, dataRoot + "/permissions");
 
   Checks temporary{.where = "/tmp"};
   storesModes(temporary, "/tmp/permissions");
+  checksReadAndSearch(temporary, "/tmp/permissions");
 
   Checks fat{.where = bootRoot};
   if (!bootRoot.empty()) {

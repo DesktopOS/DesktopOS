@@ -486,11 +486,17 @@ write those either while a process shows them.
 This holds on every volume and on `/tmp`, since it depends on mappings rather than on a file
 system. `useCodeFiles` in [codefiles.cpp](../apps/testsuite/codefiles.cpp) checks it on both.
 
+A program also needs its owner's read and execute bits
+([permissions](../services/files.md#permissions)): without them, starting it fails, with
+`Loader.launch` answering `kAccessDenied`, which `posix_spawn` reports as `EACCES`, and the Loader
+logs the path. A library needs only the read bit.
+
 ### Limitations
 
 - **Code from files.** The right governs memory, not files. A program can write an ELF
-  file and start it, or `dlopen` it by path, and the Loader maps its code; what it can
-  not do is change code that is already running (see [code files](#code-files)).
+  file, give it its execute bit and start it, or `dlopen` it by path, and the Loader maps
+  its code; what it can not do is change code that is already running (see
+  [code files](#code-files)).
 - **Bundles are not authenticated.** As with `uses`, any program that can write a bundle
   can start a program with `jit`.
 - **Reservations keep their rights.** Taking `kExecute` away with

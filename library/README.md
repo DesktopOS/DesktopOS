@@ -143,9 +143,11 @@ rewritten where this system has no POSIX equivalent underneath
   ([permissions](../services/files.md#permissions)); `lchmod` is `EOPNOTSUPP`, and `fchmod`
   of a pipe or socket `EINVAL`. `open(O_CREAT)`, `mkdir` and their forms give what they ask
   for less the umask, which is 022 until `umask` changes it; a child starts with 022, as it
-  starts with the default resource limits. `access` answers `W_OK` with `EACCES` where the
-  mode refuses and `EROFS` where the mount or view does; everything reachable may be read
-  and run. What no file system describes has the mode Linux gives it: a terminal 0620, a
+  starts with the default resource limits. `access` answers from the owner's bits, execute
+  meaning search for a directory, and `W_OK` with `EROFS` where the mount or view refuses
+  rather than the mode. `open` of a file its owner may not read, `opendir` of a directory
+  it may not read, and anything naming a name in a directory it may not search, `chdir`
+  included, fail with `EACCES`; `stat` of a file its owner may not read succeeds. What no file system describes has the mode Linux gives it: a terminal 0620, a
   pipe 0600 and a socket's descriptor 0777. `utimensat` and `futimens` set the modification time, to the second, and writes
   move it as [files.md](../services/files.md#modification-times) describes; the access
   time is not stored ([sysdeps.cpp](base/mlibc/sysdeps.cpp)).

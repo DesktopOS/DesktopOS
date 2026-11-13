@@ -285,7 +285,9 @@ public:
   // removed file's pages.
   // A restricted channel changes nothing; see Directory.restrict.
   ChannelHandle serveDirectory(std::shared_ptr<Node> directory, bool restricted = false);
-  ChannelHandle serveFile(std::shared_ptr<Node> file, bool restricted = false);
+  // A file's channel may not write if `restricted`, nor map anything unless `readable`.
+  ChannelHandle serveFile(std::shared_ptr<Node> file, bool restricted = false,
+                          bool readable = true);
 
   // The directory a channel leads to, if its far end is one served here: `peer` is the channel's
   // ChannelInfo.peerId. Null for anything else. `restricted` says whether the channel is read-only.
@@ -397,6 +399,10 @@ public:
   }
 
   base::rpc::Handled open(OpenContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     auto found = directory_->find(context.params().getName().cStr());
     if (found == directory_->entries.end()) {
       context.fail(SystemCallError::kNotFound);
@@ -420,14 +426,19 @@ public:
       co_return;
     }
 
-    // Writable only if the owner may write the file now; see Directory.open.
-    context.handles.file =
-        base::Channel(volume_.serveFile(*found, restricted_ || !(*found)->writable()));
+    // Readable and writable only as the owner may read and write the file now; see
+    // Directory.open.
+    context.handles.file = base::Channel(volume_.serveFile(
+        *found, restricted_ || !(*found)->writable(), ((*found)->mode & kOwnerRead) != 0));
     context.reply();
     co_return;
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     auto found = directory_->find(context.params().getName().cStr());
     if ((found == directory_->entries.end()) || !(*found)->directory()) {
       // A link is not a directory, and saying so lets a walk follow it.
@@ -443,6 +454,10 @@ public:
   }
 
   base::rpc::Handled readLink(ReadLinkContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     auto found = directory_->find(context.params().getName().cStr());
     if ((found == directory_->entries.end()) || !(*found)->link()) {
       context.fail((found == directory_->entries.end()) ? SystemCallError::kNotFound
@@ -460,6 +475,11 @@ public:
   }
 
   base::rpc::Handled list(ListContext context) override {
+    if (!(directory_->mode & kOwnerRead)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     const auto &entries = directory_->entries;
     auto cursor = context.params().getCursor();
     if (cursor > entries.size()) {
@@ -497,6 +517,10 @@ public:
   }
 
   base::rpc::Handled create(CreateContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     std::string name = context.params().getName().cStr();
     auto isDirectory = context.params().getDirectory();
     if (auto refused = refuseName(name); refused != SystemCallError::kSuccess) {
@@ -530,6 +554,10 @@ public:
   }
 
   base::rpc::Handled createLink(CreateLinkContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     std::string name = context.params().getName().cStr();
     std::string target = context.params().getTarget().cStr();
 
@@ -579,6 +607,10 @@ public:
   }
 
   base::rpc::Handled bind(BindContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     std::string name = context.params().getName().cStr();
     if (auto refused = refuseName(name); refused != SystemCallError::kSuccess) {
       context.fail(refused);
@@ -596,6 +628,10 @@ public:
   }
 
   base::rpc::Handled listen(ListenContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     // Answering a name's connections is acting as what it names, which a reader cannot.
     if (restricted_) {
       context.fail(SystemCallError::kAccessDenied);
@@ -628,6 +664,10 @@ public:
   // Hands the connection to the listener. The queue of connections it has not yet accepted is its
   // end of the listener channel, so a full one refuses this as the channel refuses a write.
   base::rpc::Handled connect(ConnectContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     auto found = directory_->find(context.params().getName().cStr());
     if (found == directory_->entries.end()) {
       context.fail(SystemCallError::kNotFound);
@@ -663,6 +703,10 @@ public:
 
   // Storage is let go once nothing holds the file open, rather than now, as POSIX asks of unlink().
   base::rpc::Handled remove(RemoveContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -687,6 +731,10 @@ public:
   }
 
   base::rpc::Handled rename(RenameContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     std::string name = context.params().getName().cStr();
     std::string to = context.params().getTo().cStr();
 
@@ -701,7 +749,7 @@ public:
 
       auto intoRestricted = false;
       into = volume_.servedDirectory(peer, intoRestricted);
-      if (into && (intoRestricted || !into->writable())) {
+      if (into && (intoRestricted || !into->writable() || !(into->mode & kOwnerExecute))) {
         context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
@@ -798,6 +846,10 @@ public:
   // The owner may date and change the mode of what it may not write, so only the volume and the
   // channel refuse these.
   base::rpc::Handled setModified(SetModifiedContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     if (locked()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -817,6 +869,10 @@ public:
   }
 
   base::rpc::Handled setMode(SetModeContext context) override {
+    if (!searchable(context)) {
+      co_return;
+    }
+
     if (locked()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -876,6 +932,16 @@ private:
   // Whether nothing may be changed through this channel, a name's time and mode included.
   bool locked() const { return volume_.readOnly() || restricted_; }
 
+  // Whether the names here may be looked up, which the owner's execute bit allows a directory, as
+  // POSIX's search permission. Answers kAccessDenied if not. Listing needs the read bit instead.
+  template <typename Context> bool searchable(Context &context) const {
+    if (directory_->mode & kOwnerExecute) {
+      return true;
+    }
+    context.fail(SystemCallError::kAccessDenied);
+    return false;
+  }
+
   // Takes a name out of this directory. What it named lives on while anything holds it.
   // Why `name` cannot be made here, or kSuccess.
   SystemCallError refuseName(const std::string &name) {
@@ -927,8 +993,8 @@ public:
 // A file: its pages and length.
 class FileService : public rpc::File::Service {
 public:
-  FileService(Volume &volume, std::shared_ptr<Node> file, bool restricted)
-      : volume_(volume), file_(std::move(file)), restricted_(restricted) {
+  FileService(Volume &volume, std::shared_ptr<Node> file, bool restricted, bool readable)
+      : volume_(volume), file_(std::move(file)), restricted_(restricted), readable_(readable) {
     ++file_->opened;
   }
 
@@ -954,6 +1020,11 @@ public:
   // Every opener gets the same pages, so they share them: a store through one mapping is what the
   // next read through another finds, as for a file on a volume.
   base::rpc::Handled map(MapContext context) override {
+    if (!readable_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     // Never kAlloc: the length is this program's to change, through setSize and allocate, and a
     // holder able to grow the pageset could reach pages beyond what the limit allows for.
     auto rights = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
@@ -1074,7 +1145,7 @@ public:
   }
 
   base::rpc::Handled clone(CloneContext context) override {
-    context.handles.file = base::Channel(volume_.serveFile(file_, restricted_));
+    context.handles.file = base::Channel(volume_.serveFile(file_, restricted_, readable_));
     context.reply();
     co_return;
   }
@@ -1093,6 +1164,10 @@ private:
   Volume &volume_;
   std::shared_ptr<Node> file_;
   bool restricted_ = false;
+
+  // Whether the owner could read the file when this channel was opened, without which it maps
+  // nothing. A file being made is readable whatever its mode, as its writer is writable.
+  bool readable_ = true;
 };
 
 Volume::Volume(base::Executor &executor, uint64_t limit)
@@ -1113,8 +1188,9 @@ std::shared_ptr<Node> Volume::servedDirectory(uint64_t peer, bool &restricted) c
   return found ? found->directory() : nullptr;
 }
 
-ChannelHandle Volume::serveFile(std::shared_ptr<Node> file, bool restricted) {
-  return fileChannels_.serve(std::make_unique<FileService>(*this, std::move(file), restricted));
+ChannelHandle Volume::serveFile(std::shared_ptr<Node> file, bool restricted, bool readable) {
+  return fileChannels_.serve(
+      std::make_unique<FileService>(*this, std::move(file), restricted, readable));
 }
 
 base::Task Volume::endListening(std::shared_ptr<Listener> listener) {

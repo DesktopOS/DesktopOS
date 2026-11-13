@@ -208,6 +208,10 @@ struct FileDescription {
   bool readOnly = false;
   uint16_t mode = 0;
 
+  // Set when the file's owner may not read it, so the file system mapped nothing: the fields above
+  // came from File.info, which stat() reports, and opening it fails with EACCES.
+  bool unreadable = false;
+
   // Only for a walk told to stop at a symbolic link. A link is not opened as a file and has no
   // pages; its bytes are the target Directory.readLink returned.
   bool symbolic = false;
@@ -998,6 +1002,22 @@ int mapFile(base::Channel channel, FileDescription &into) {
   rpc::File::Client file(*transport);
   auto placed = file.mapRequest().send().wait();
 
+  // A file its owner may not read is still described, which stat() needs and File.info gives.
+  if (placed.status() == SystemCallError::kAccessDenied) {
+    auto described = file.infoRequest().send().wait();
+    into.transport = std::move(transport);
+    if (!described.ok()) {
+      return EACCES;
+    }
+    into.size = described.results().getSize();
+    into.modified = described.results().getModified();
+    into.readOnly = described.results().getReadOnly();
+    into.inode = described.results().getInode();
+    into.mode = described.results().getMode();
+    into.unreadable = true;
+    return EACCES;
+  }
+
   into.transport = std::move(transport);
 
   if (!placed.ok()) {
@@ -1078,6 +1098,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
   if (!opened.ok()) {
     return (opened.status == SystemCallError::kInvalid)        ? EINVAL
            : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (opened.status == SystemCallError::kAccessDenied) ? EACCES
            : (opened.status == SystemCallError::kPeerClosed) ||
                    (opened.status == SystemCallError::kCanceled)
                ? ESTALE
@@ -1120,7 +1141,10 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
     return 0;
   }
 
-  return mapFile(std::move(opened.file), into);
+  // A file its owner may not read is found and described, which is what everything but opening it
+  // needs; opening it sees `unreadable`.
+  auto error = mapFile(std::move(opened.file), into);
+  return ((error == EACCES) && into.unreadable) ? 0 : error;
 }
 
 // The directory a name is in, as a client: the one openParent returned, or the root for a
@@ -1165,6 +1189,7 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (parent.status == SystemCallError::kAccessDenied) ? EACCES
                                                                : ENOENT;
   }
 
@@ -1219,6 +1244,7 @@ int changeModified(rpc::Directory::Client &root, uint64_t rootDevice, const std:
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (parent.status == SystemCallError::kAccessDenied) ? EACCES
                                                                : ENOENT;
   }
 
@@ -1244,6 +1270,7 @@ int changeMode(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (parent.status == SystemCallError::kAccessDenied) ? EACCES
                                                                : ENOENT;
   }
 
@@ -1749,6 +1776,12 @@ int Files::openAt(int directory, const char *path, int flags, uint16_t mode, int
 
   if (flags & O_DIRECTORY) {
     return ENOTDIR;
+  }
+
+  // Found and described, but the file system mapped nothing, since its owner may not read it.
+  // O_PATH asks for neither reading nor writing.
+  if (file->unreadable && !(flags & O_PATH)) {
+    return EACCES;
   }
 
   // A socket's name is reached with connect(), as POSIX has open() refuse it.
@@ -2907,6 +2940,7 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   auto parentError = [](SystemCallError status) {
     return (status == SystemCallError::kInvalid)        ? EINVAL
            : (status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (status == SystemCallError::kAccessDenied) ? EACCES
                                                         : ENOENT;
   };
 
@@ -3018,6 +3052,7 @@ int Files::makeLink(const char *target, int directory, const char *path) {
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+           : (parent.status == SystemCallError::kAccessDenied) ? EACCES
                                                                : ENOENT;
   }
 
@@ -3731,7 +3766,7 @@ int Files::placeDirectory(FileDescription &found, const std::string &path, int *
     request.setCursor(cursor);
     auto result = request.send().wait();
     if (!result.ok()) {
-      return EIO;
+      return (result.status() == SystemCallError::kAccessDenied) ? EACCES : EIO;
     }
 
     for (auto entry : result.results().getEntries()) {
@@ -3842,9 +3877,13 @@ int Files::access(const char *path, int mode) {
     return error;
   }
 
-  // Everything reachable is readable and executable, so X_OK only checks existence. W_OK follows
-  // whether a write would succeed, EACCES if the owner's write bit is what refuses it and EROFS if
-  // the mount or the view does.
+  // The owner's bits, which are the ones checked (services/files.md#permissions): execute is
+  // search for a directory. W_OK follows whether a write would succeed, EACCES if the owner's write
+  // bit is what refuses it and EROFS if the mount or the view does.
+  if (((mode & R_OK) && !(found.mode & filesystem::kOwnerRead)) ||
+      ((mode & X_OK) && !(found.mode & filesystem::kOwnerExecute))) {
+    return EACCES;
+  }
   if ((mode & W_OK) && found.readOnly) {
     return (found.mode & filesystem::kOwnerWrite) ? EROFS : EACCES;
   }
@@ -3895,6 +3934,11 @@ int Files::chdir(const char *path) {
   }
   if (!directory) {
     return ENOTDIR;
+  }
+
+  // A directory its owner may not search is not one to work in, as POSIX has chdir().
+  if (!(found.mode & filesystem::kOwnerExecute)) {
+    return EACCES;
   }
 
   std::lock_guard held(cwdLock_);
@@ -4225,6 +4269,7 @@ int localPath(const sockaddr *address, socklen_t length, std::string &path) {
 int parentError(SystemCallError status) {
   return (status == SystemCallError::kInvalid)        ? EINVAL
          : (status == SystemCallError::kTooManyLinks) ? ELOOP
+         : (status == SystemCallError::kAccessDenied) ? EACCES
                                                       : ENOENT;
 }
 } // namespace

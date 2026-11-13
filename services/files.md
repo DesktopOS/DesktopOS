@@ -252,24 +252,33 @@ A symbolic link is 0777, and `setMode` answers `kInvalid` for one, which `lchmod
 other files 0644 and directories 0755, whatever the files it is given say, so an image does not
 depend on the umask it was built under.
 
-What is checked is the owner's write bit:
+The owner's three bits are checked, by the file system serving the name, so a program speaking
+[filesystem.capnp](filesystem.capnp) itself is answered as the C library is:
 
-- A file whose owner may not write it gives a `File` channel that cannot: `File.map` returns no
-  write right, and `setSize` and `allocate` answer `kAccessDenied`. It is checked when the channel
-  is made, by `Directory.open`, so a file made read-only goes on being written through a channel
-  opened for writing before, as POSIX has it for an open descriptor. The channel
-  `Directory.create` returns may write whatever mode the file was made with, as POSIX's
+- **Files.** One whose owner may not write it gives a `File` channel that cannot: `File.map`
+  returns no write right, and `setSize` and `allocate` answer `kAccessDenied`. One whose owner may
+  not read it gives a channel `File.map` refuses with `kAccessDenied`, while `File.info` still
+  describes the file, which is how `stat` reports it; since a file's pages are mapped readable to
+  be written, a file its owner may only write cannot be opened at all. Both are decided when the
+  channel is made, by `Directory.open`, so a file whose mode changes goes on being read and
+  written through what was opened before, as POSIX has it for an open descriptor. The channel
+  `Directory.create` returns may read and write whatever mode the file was made with, as POSIX's
   `open(O_CREAT)` gives a writable descriptor to a file it makes read-only: Git makes its objects
   0444 and writes them through that descriptor.
-- A directory whose owner may not write it takes no new names and gives up none, by creating,
-  linking, binding, removing or renaming, from it or into it. Removing a file depends on its
-  directory, not on the file.
-- `setModified` and `setMode` are refused only by the mount and the channel, since the owner may
-  date and change the mode of what it may not write.
+- **Programs.** The Loader starts a program only if its owner may run it: a launch of one without
+  the owner's execute bit, or that the Loader cannot map because its owner may not read it, fails
+  with `kAccessDenied`, which `posix_spawn` reports as `EACCES`. Libraries need only the read bit.
+  Setuid and setgid are kept and never honored.
+- **Directories.** One whose owner may not search it (execute) answers every call naming a name in
+  it with `kAccessDenied`, and `walk` stops at it; one whose owner may not read it is not listed;
+  and one whose owner may not write it takes no new names and gives up none, by creating, linking,
+  binding, removing or renaming, from it or into it. These are checked at each call, as POSIX
+  checks a directory at each lookup. Removing a file depends on its directory, not on the file.
+- `setModified` and `setMode` are refused only by the mount and the channel, besides the search
+  bit, since the owner may date and change the mode of what it may not write.
 - The mount and the [view](#file-views) apply on top: a write needs all three. A mode is reported
   as stored on a read-only volume too, so a copy taken from one keeps the original's mode, and
   `access(W_OK)` answers `EROFS` where the mount or view refuses and `EACCES` where the mode does.
-- The owner's read and execute bits are not checked: everything reachable may be read and run.
 
 A mode is not a security boundary. Anything that may write a file may change its mode; what a
 program can reach is its [file view](#file-views), and what a program written by a sandbox runs

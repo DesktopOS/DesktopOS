@@ -286,7 +286,9 @@ struct Volume::State {
   // True too if the chain is broken, which would make the answer unknown.
   bool within(const Directory &directory, Inode ancestor);
 
-  ChannelHandle serveFile(size_t index, bool restricted = false);
+  // A channel to a file, which may not write it if `restricted`, nor map it at all unless
+  // `readable`.
+  ChannelHandle serveFile(size_t index, bool restricted = false, bool readable = true);
 
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
   static Place placeOf(const File &file);
@@ -445,7 +447,7 @@ public:
       : volume_(volume), directory_(directory), restricted_(restricted) {}
 
   base::rpc::Handled open(OpenContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), false);
@@ -462,10 +464,11 @@ public:
       co_return;
     }
 
-    // Writable only if the owner may write the file now, which a later change of mode leaves as it
-    // was for this channel.
-    context.handles.file = base::Channel(volume_.serveFile(
-        volume_.openFile(directory_.inode, *entry), restricted_ || !entry->writable()));
+    // Readable and writable only as the owner may read and write the file now, which a later
+    // change of mode leaves as it was for this channel.
+    context.handles.file = base::Channel(
+        volume_.serveFile(volume_.openFile(directory_.inode, *entry),
+                          restricted_ || !entry->writable(), (entry->mode & kOwnerRead) != 0));
     context.reply();
     co_return;
   }
@@ -492,7 +495,7 @@ public:
   }
 
   base::rpc::Handled create(CreateContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -546,7 +549,7 @@ public:
 
   // No format holds sockets yet (see services/local-sockets.md#names), so no name here is one.
   base::rpc::Handled bind(BindContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     context.fail(readOnly() ? SystemCallError::kAccessDenied : SystemCallError::kNoCall);
@@ -568,7 +571,7 @@ public:
   }
 
   base::rpc::Handled createLink(CreateLinkContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -621,7 +624,7 @@ public:
   }
 
   base::rpc::Handled rename(RenameContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -654,7 +657,7 @@ public:
     }
     auto moving = into != &directory_;
 
-    if (readOnly() || !into->writable()) {
+    if (readOnly() || !into->writable() || !(into->mode & kOwnerExecute)) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -795,7 +798,7 @@ public:
   }
 
   base::rpc::Handled setModified(SetModifiedContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -867,7 +870,7 @@ public:
   // As setModified, refused only by the mount and the channel, since the owner may change the mode
   // of what it may not write.
   base::rpc::Handled setMode(SetModeContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -929,7 +932,7 @@ public:
   }
 
   base::rpc::Handled remove(RemoveContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string name = context.params().getName().cStr();
@@ -1022,7 +1025,7 @@ public:
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string wanted = context.params().getName().cStr();
@@ -1061,6 +1064,10 @@ public:
     Volume::State::Directory *at = &directory_;
     uint32_t consumed = 0;
     for (const auto &name : names) {
+      // One that may not be searched stops the walk, and the caller's openDirectory says why.
+      if (!(at->mode & kOwnerExecute)) {
+        break;
+      }
       const auto *entry = findEntry(at->entries, name.c_str(), true);
       if (!entry) {
         break;
@@ -1089,7 +1096,7 @@ public:
   }
 
   base::rpc::Handled readLink(ReadLinkContext context) override {
-    if (!available(context)) {
+    if (!available(context) || !searchable(context)) {
       co_return;
     }
     std::string wanted = context.params().getName().cStr();
@@ -1128,6 +1135,10 @@ public:
     if (!available(context)) {
       co_return;
     }
+    if (!(directory_.mode & kOwnerRead)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
     if (!listEntries(context.results(), directory_.entries, context.params().getCursor(),
                      volume_.readOnly || restricted_)) {
       context.fail(SystemCallError::kOutOfBounds);
@@ -1155,6 +1166,16 @@ private:
   // Whether nothing may be changed through this channel, a name's time and mode included.
   bool locked() const { return volume_.readOnly || restricted_; }
 
+  // Whether the names here may be looked up, which the owner's execute bit allows a directory, as
+  // POSIX's search permission. Answers kAccessDenied if not. Listing needs the read bit instead.
+  template <typename Context> bool searchable(Context &context) const {
+    if (directory_.mode & kOwnerExecute) {
+      return true;
+    }
+    context.fail(SystemCallError::kAccessDenied);
+    return false;
+  }
+
   // What listening on or connecting to `name` meets, since nothing here is a socket: a name that is
   // something else, or none.
   SystemCallError notSocket(const char *name) const {
@@ -1176,8 +1197,8 @@ public:
 // A file: its pages and length.
 class FileService : public rpc::File::Service {
 public:
-  FileService(Volume::State &volume, size_t index, bool restricted)
-      : volume_(volume), index_(index), restricted_(restricted) {}
+  FileService(Volume::State &volume, size_t index, bool restricted, bool readable)
+      : volume_(volume), index_(index), restricted_(restricted), readable_(readable) {}
 
   size_t index() const { return index_; }
 
@@ -1198,6 +1219,10 @@ public:
 
   base::rpc::Handled map(MapContext context) override {
     if (!available(context)) {
+      co_return;
+    }
+    if (!readable_) {
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     auto &file = *volume_.files[index_];
@@ -1357,7 +1382,7 @@ public:
     if (!available(context)) {
       co_return;
     }
-    context.handles.file = base::Channel(volume_.serveFile(index_, restricted_));
+    context.handles.file = base::Channel(volume_.serveFile(index_, restricted_, readable_));
     context.reply();
     co_return;
   }
@@ -1392,6 +1417,10 @@ private:
   Volume::State &volume_;
   size_t index_;
   bool restricted_ = false;
+
+  // Whether the owner could read the file when this channel was opened, without which it maps
+  // nothing. A file being made is readable whatever its mode, as its writer is writable.
+  bool readable_ = true;
 };
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
@@ -1884,7 +1913,7 @@ bool Volume::State::within(const Directory &directory, Inode ancestor) {
   return true;
 }
 
-ChannelHandle Volume::State::serveFile(size_t index, bool restricted) {
+ChannelHandle Volume::State::serveFile(size_t index, bool restricted, bool readable) {
   constexpr size_t kLeastReaped = 64;
   if (fileChannels.size() >= std::max(kLeastReaped, 2 * fileChannelsKept)) {
     std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
@@ -1892,7 +1921,7 @@ ChannelHandle Volume::State::serveFile(size_t index, bool restricted) {
   }
   ++files[index]->channels;
 
-  auto service = std::make_unique<FileService>(*this, index, restricted);
+  auto service = std::make_unique<FileService>(*this, index, restricted, readable);
   auto pair = base::Channel::create();
 
   auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);

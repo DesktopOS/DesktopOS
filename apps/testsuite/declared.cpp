@@ -248,7 +248,7 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                   "a service a bundle declared, with the bundle named in another case");
 
     // Another program inside the bundle, as a helper in a subdirectory, is the bundle's too.
-    if (!mkdir(helpers.c_str(), 0755) && write(helper, image)) {
+    if (!mkdir(helpers.c_str(), 0755) && write(helper, image) && !chmod(helper.c_str(), 0755)) {
       checks.expect(run(helper, {"service", "stats"}), kAllowed,
                     "a service a bundle declared, from a helper inside it");
       checks.expect(run(helper, {"service", "windows"}), kRefused,
