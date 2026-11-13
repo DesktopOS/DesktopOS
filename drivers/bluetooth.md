@@ -236,11 +236,16 @@ The service, `services/bluetooth`, follows the wireless service:
   Classic link key, per controller and peer identity address.
 - **Reconnection.** Sapphire connects to a bonded LE device it sees advertising while its
   background scan runs, and the driver keeps that scan on while a bonded device that should
-  reconnect is disconnected. The scan's duty decides how soon a woken mouse connects. Sapphire's
-  passive scan listens for 11.25 ms in every 1.28 s, and Linux's for 30 ms in every 60 ms. The
-  first choice is Linux's, which the MX Master 3S is known to work with, and [power](#later) work
-  revisits it. Classic devices page the host, which stays connectable while a bonded device wants
-  it.
+  reconnect is disconnected. Classic devices page the host, which stays connectable while a bonded
+  device wants it.
+- **The background scan costs the processor nothing until a bonded device advertises.** It reports
+  only devices in the controller's accept list, as Linux's does, so advertisers nearby, such as
+  phones, watches and earbuds, never reach the driver. Sapphire's passive scan doesn't filter yet
+  (a TODO in its source), and the port adds the filter. The scan listens at Sapphire's default,
+  the Bluetooth specification's slow setting of 11.25 ms in every 1.28 s, where Linux listens for
+  30 ms in every 60 ms. A woken mouse may then wait up to about 1.3 s, or longer if its first
+  burst of directed advertising falls between windows. [Laptop step 5](#on-the-laptop) measures
+  the wait, and a longer window is the remedy if it is noticeable.
 - **The `bt` command:** `scan`, `pair`, `connect`, `disconnect`, `forget`, `status`, `on` and
   `off`.
 - **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
@@ -340,9 +345,9 @@ Linux trace of the same step:
 3. Sapphire initializes, and the controller's address matches Linux's.
 4. A scan finds the mouse on an Easy-Switch channel Linux doesn't use. It pairs, the connection
    moves to the mouse's 7.5 ms interval, and the cursor moves, with the wheel in whole notches.
-5. Reconnection after the mouse sleeps, after it is switched off and on, and after a reboot. Then
-   Linux on its own channel, which says whether the mouse keeps a bond per channel for one
-   address.
+5. Reconnection after the mouse sleeps, after it is switched off and on, and after a reboot, with
+   how long the cursor takes to respond after a wake. Then Linux on its own channel, which says
+   whether the mouse keeps a bond per channel for one address.
 6. Wi-Fi under load with the mouse in use.
 7. Suspend and resume, with the firmware reloaded after S3, and the radio off.
 
@@ -436,7 +441,7 @@ This is useful without Bluetooth, and it lets every later phase publish only `Hi
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
-- **Power:** the radio off when nothing is wanted, sniff mode and subrating, a background scan
-  that costs less than Linux's, and waking from suspend on a Bluetooth keyboard or mouse.
+- **Power:** the radio off when nothing is wanted, sniff mode and subrating, and waking from
+  suspend on a Bluetooth keyboard or mouse.
 - **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
   dongles. The Raspberry Pi 4's UART-attached Broadcom controller, over a PL011 driver and H4.
