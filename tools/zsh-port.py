@@ -71,9 +71,12 @@ ZLE = [
 # machinery), zsh/complist (menu selection and colored listings), zsh/parameter (the shell's tables
 # as associative arrays, such as $commands and $functions) and zsh/zutil (zstyle and zparseopts).
 # zsh/datetime gives the shell the time ($EPOCHSECONDS, $EPOCHREALTIME and strftime) and zsh/regex
-# the =~ condition, through the C library's regcomp(). zsh/zleparameter is the line editor's tables
-# as associative arrays, $widgets and $keymaps, which add-zle-hook-widget and the plugins that wrap
-# widgets read.
+# the =~ condition, through the C library's regcomp(). zsh/langinfo is $langinfo, the C library's
+# nl_langinfo() as an associative array, which oh-my-zsh reads for the codeset. zsh/system is the
+# system calls as builtins (sysread, syswrite, sysopen, sysseek, syserror and zsystem flock) and
+# $errnos, the error names by number, which errnames() writes from the C library's errno.h.
+# zsh/zleparameter is the line editor's tables as associative arrays, $widgets and $keymaps, which
+# add-zle-hook-widget and the plugins that wrap widgets read.
 COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
 COMPCTL = ["compctl"]
 COMPUTIL = ["computil"]
@@ -82,9 +85,11 @@ PARAMETER = ["parameter"]
 ZUTIL = ["zutil"]
 DATETIME = ["datetime"]
 REGEX = ["regex"]
+LANGINFO = ["langinfo"]
+SYSTEM = ["system", "errnames"]
 ZLEPARAMETER = ["zleparameter"]
 ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL + COMPUTIL + COMPLIST + ZLEPARAMETER
-MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL + DATETIME + REGEX
+MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL + DATETIME + REGEX + LANGINFO + SYSTEM
 
 # The modules linked in after zsh/main, each with the .mdd that names its dependencies and the
 # features that load it, in the order Src/mkbltnmlst.sh registers them.
@@ -98,6 +103,8 @@ LINKED_MODULES = [
     ("zsh/zutil", "Src/Modules/zutil.mdd"),
     ("zsh/datetime", "Src/Modules/datetime.mdd"),
     ("zsh/regex", "Src/Modules/regex.mdd"),
+    ("zsh/langinfo", "Src/Modules/langinfo.mdd"),
+    ("zsh/system", "Src/Modules/system.mdd"),
     ("zsh/zleparameter", "Src/Zle/zleparameter.mdd"),
 ]
 
@@ -1443,6 +1450,33 @@ def module_header() -> str:
 """
 
 
+def errnames(errno_header: pathlib.Path) -> str:
+    """What Src/Modules/errnames1.awk and errnames2.awk make of errno.h: each error's name, indexed
+    by its number less one. A number two names share, such as EAGAIN's and EWOULDBLOCK's, takes the
+    one defined first, and a number below the largest that no name has is written E<number>."""
+    definition = re.compile(r"^[\t ]*#[\t ]*define[\t ]+(E[A-Z0-9]*)[\t ]+(\w+)", re.MULTILINE)
+    definitions = definition.findall(errno_header.read_text())
+    values = {}
+    for name, value in definitions:
+        if value.isdigit():
+            values[name] = int(value)
+    for name, value in definitions:
+        if value in values:
+            values.setdefault(name, values[value])
+    names = {}
+    for name, _ in definitions:
+        if name in values and 0 < values[name] < 1024:
+            names.setdefault(values[name], name)
+    count = max(names)
+    entries = "".join(f'\t"{names.get(number, f"E{number}")}",\n' for number in range(1, count + 1))
+    return (
+        f"#define ERRCOUNT\t{count}\n\n"
+        '#include "system.mdh"\n\n'
+        "/**/\n"
+        f"const char *sys_errnames[ERRCOUNT+1] = {{\n{entries}\tNULL\n}};\n"
+    )
+
+
 def quoted_module(module: str) -> str:
     """A module name as a C identifier, as Src/mkbltnmlst.sh spells it."""
     return module.replace("Q", "Qq").replace("_", "Qu").replace("/", "Qs")
@@ -1560,7 +1594,8 @@ def main() -> None:
 
     source_root = pathlib.Path(sys.argv[1])
     port_root = pathlib.Path(sys.argv[2])
-    outputs = {pathlib.Path(value).name: pathlib.Path(value) for value in sys.argv[3:]}
+    errno_header = pathlib.Path(sys.argv[3])
+    outputs = {pathlib.Path(value).name: pathlib.Path(value) for value in sys.argv[4:]}
 
     patched = {}
     for name in ("hashtable", "hashnameddir"):
@@ -1598,8 +1633,12 @@ def main() -> None:
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
+    errnames_source = errnames(errno_header)
+    outputs["errnames.c"].write_text(errnames_source)
+    outputs["errcount.h"].write_text(errnames_source.splitlines()[0] + "\n")
     for name in MODULE_DIRECTORY_SOURCES:
-        exported, local = generate_prototypes(source_root, source_root / f"Src/Modules/{name}.c", name)
+        source = outputs["errnames.c"] if name == "errnames" else source_root / f"Src/Modules/{name}.c"
+        exported, local = generate_prototypes(source_root, source, name)
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
@@ -1627,8 +1666,11 @@ def main() -> None:
         )
     outputs["parameter.mdh"].write_text(linked_module_header("zsh/parameter", PARAMETER, [("zsh/main", "zsh.mdh")], []))
     outputs["zutil.mdh"].write_text(linked_module_header("zsh/zutil", ZUTIL, [("zsh/complete", "complete.mdh")], []))
-    for module, sources in (("zsh/datetime", DATETIME), ("zsh/regex", REGEX)):
+    for module, sources in (("zsh/datetime", DATETIME), ("zsh/regex", REGEX), ("zsh/langinfo", LANGINFO)):
         outputs[f"{sources[0]}.mdh"].write_text(linked_module_header(module, sources, [("zsh/main", "zsh.mdh")], []))
+    outputs["system.mdh"].write_text(
+        linked_module_header("zsh/system", SYSTEM, [("zsh/main", "zsh.mdh")], ["errcount.h"])
+    )
     outputs["zleparameter.mdh"].write_text(
         linked_module_header("zsh/zleparameter", ZLEPARAMETER, [("zsh/zle", "zle.mdh")], [])
     )

@@ -7936,6 +7936,13 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "[[ zsh-users/zsh.git =~ '^([^/]+)/(.*)[.]git$' ]] && "
       "  print -- regex-match:$MATCH:$match[1]:$match[2]; "
       "[[ zsh =~ '^[0-9]+$' ]] || print -- regex-miss; "
+      // zsh/langinfo, whose codeset oh-my-zsh reads, and zsh/system, whose lock the z plugin
+      // takes, loaded by name as they do: $errnos from the C library's errno.h, and an exclusive
+      // lock taken and given back through fcntl().
+      "zmodload zsh/langinfo zsh/system && print -- langinfo:$langinfo[CODESET]; "
+      "print -- errnos:$errnos[2]:$errnos[11]; "
+      ": >> $dir/lock; zsystem flock -t 1 -f lockfd $dir/lock && zsystem flock -u $lockfd && "
+      "  print -- flock:released; "
       // The function library beside the completion functions, where fpath starts.
       "autoload -Uz is-at-least add-zsh-hook; is-at-least 5.9 && print -- autoload-version; "
       "add-zsh-hook precmd true && print -- autoload-hook:$precmd_functions; "
@@ -8170,6 +8177,9 @@ static int useZsh() {
       "datetime-parse:1000000000",
       "regex-match:zsh-users/zsh.git:zsh-users:zsh",
       "regex-miss",
+      "langinfo:UTF-8",
+      "errnos:ENOENT:EAGAIN",
+      "flock:released",
       "autoload-version",
       "autoload-hook:true",
       "zleparameter:builtin:emacs",

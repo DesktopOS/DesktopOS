@@ -59,7 +59,8 @@ zsh_zle_names = [
 
 # The core completion engine and its default completion frontend, which ZLE's expand-or-complete
 # widget loads the first time TAB is pressed, the modules compinit's function library uses,
-# zsh/zleparameter, zsh/datetime and zsh/regex. See tools/zsh-port.py for what each is for.
+# zsh/zleparameter, zsh/datetime, zsh/regex, zsh/langinfo and zsh/system. See tools/zsh-port.py for
+# what each is for.
 zsh_complete_names = [
   'complete',
   'compcore',
@@ -69,7 +70,7 @@ zsh_complete_names = [
 zsh_compctl_names = ['compctl']
 zsh_completion_module_names = ['computil', 'complist']
 zsh_zle_module_names = ['zleparameter']
-zsh_module_names = ['parameter', 'zutil', 'datetime', 'regex']
+zsh_module_names = ['parameter', 'zutil', 'datetime', 'regex', 'langinfo', 'system']
 
 zsh_upstream_sources = []
 foreach source : zsh_core_names
@@ -133,8 +134,13 @@ zsh_generated_outputs = [
   'desktop-zle_keymap.c',
   'desktop-jobs.c',
   'desktop-signals.c',
+  # zsh/system's table of error names, from the C library's errno.h.
+  'errnames.c',
 ]
-zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_zle_module_names + zsh_module_names
+zsh_generated_source_count = zsh_generated_outputs.length()
+zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_zle_module_names + zsh_module_names + [
+  'errnames',
+]
 foreach source : zsh_epro_names + zsh_zle_names + zsh_module_sources
   zsh_generated_outputs += source + '.epro'
 endforeach
@@ -153,6 +159,9 @@ zsh_generated_outputs += [
   'zutil.mdh',
   'datetime.mdh',
   'regex.mdh',
+  'langinfo.mdh',
+  'system.mdh',
+  'errcount.h',
   'zleparameter.mdh',
   'zle_things.h',
   'zle_widget.h',
@@ -190,6 +199,9 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'Modules' / 'zutil.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'datetime.mdd',
     zsh_source_root / 'Src' / 'Modules' / 'regex.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'langinfo.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'system.mdd',
+    src_root / 'library' / 'base' / 'mlibc' / 'include' / 'abi-bits' / 'errno.h',
     zsh_port_root / 'signames.c',
     src_root / 'tools' / 'zsh-port.py',
   ) + zsh_upstream_sources,
@@ -199,6 +211,7 @@ zsh_generated = custom_target(
     src_root / 'tools' / 'zsh-port.py',
     zsh_source_root,
     zsh_port_root,
+    src_root / 'library' / 'base' / 'mlibc' / 'include' / 'abi-bits' / 'errno.h',
     '@OUTPUT@',
   ],
 )
@@ -229,25 +242,18 @@ zsh_functions = custom_target(
 )
 
 # The port's own sources, compiled with its warnings enabled. Upstream sources go below, along with
-# the generated .c files, each of which is upstream code with the module hooks makepro.awk
-# would add or the terminal's Delete binding.
+# the generated .c files: upstream code with the port's changes, and zsh/system's error names.
 zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
   files(zsh_port_root / 'launcher.cpp'),
 ]
 
-program_upstream_sources += {
-  'zsh': zsh_upstream_sources + [
-    zsh_generated[0],
-    zsh_generated[1],
-    zsh_generated[2],
-    zsh_generated[3],
-    zsh_generated[4],
-    zsh_generated[5],
-    zsh_generated[6],
-  ],
-}
+zsh_generated_sources = []
+foreach index : range(zsh_generated_source_count)
+  zsh_generated_sources += zsh_generated[index]
+endforeach
+program_upstream_sources += {'zsh': zsh_upstream_sources + zsh_generated_sources}
 
 # The definition the test plugin's reference binds to in the suite and in no other program; see
 # apps/testsuite/placement.cpp.

@@ -146,6 +146,21 @@ used. `strftime -r` parses with the C library's `strptime()`. The second is what
 regex ]]` loads: a POSIX extended regular expression, compiled and matched by the C library's
 `regcomp()` and `regexec()`. `zsh/pcre` is not built, so `=~` is an error with `RE_MATCH_PCRE` set.
 
+## Locale and system calls
+
+`zsh/langinfo` is `$langinfo`, the C library's `nl_langinfo()` by item name, so
+`$langinfo[CODESET]` is `UTF-8` ([UTF-8 in the C library](../../library/text.md#utf-8-in-the-c-library)).
+oh-my-zsh loads it and reads the codeset to decide whether a string needs converting with `iconv`.
+
+`zsh/system` gives the builtins `sysread`, `syswrite`, `sysopen`, `sysseek`, `syserror` and
+`zsystem`, and the parameters `$errnos` and `$sysparams`. `zsystem flock` takes an `fcntl` lock,
+which the file system keeps as a [byte-range lock](../../services/files.md#byte-range-locks).
+`$errnos`, each error's name by number, is generated from the C library's `errno.h` by
+[zsh-port.py](../../tools/zsh-port.py), where upstream's makefile runs awk and the preprocessor.
+
+Each loads the first time one of its builtins or parameters is used, except `zsystem` and
+`$sysparams`, which need `zmodload zsh/system` first, as upstream.
+
 ## Jobs
 
 The job table is upstream's, and with job control on, as it is in an interactive shell, so are
