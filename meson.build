@@ -2015,7 +2015,7 @@ endforeach
 
 # Built through the SDK rather than the program rules above, and run from the system install as
 # well as from bundles; see apps/testsuite/sdk.
-test_desktop_command += ['--entry', '/Apps/BundleFixture', sdk_fixtures[0]]
+test_desktop_command += ['--executable', '/Apps/BundleFixture', sdk_fixtures[0]]
 test_desktop_inputs += sdk_fixtures[0]
 
 # The settings schemas, the contract the GUI, CLI and automation read rather than embedding copies,
@@ -2068,7 +2068,7 @@ test_desktop_inputs += test_network_settings
 desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
 desktop_inputs += python_stdlib
 
-desktop_command += ['--entry', '/Apps/lldb-server', lldb_server]
+desktop_command += ['--executable', '/Apps/lldb-server', lldb_server]
 desktop_inputs += lldb_server
 
 # The extension modules not built into the interpreter, in their own directory beside it. Not in
@@ -2534,34 +2534,34 @@ test_data_command = [
   '--fixture',
   '/Fixture.txt',
   '8',
-  '--entry',
+  '--executable',
   '/Apps/BundleFixture/BundleFixture',
   sdk_fixtures[0],
   '--entry',
   '/Apps/BundleFixture/Libraries/libbundlefixture.so',
   sdk_fixtures[2],
-  '--entry',
+  '--executable',
   '/Apps/BundleBare/BundleBare',
   sdk_fixtures[0],
-  '--entry',
+  '--executable',
   '/Apps/UiFixture/UiFixture',
   sdk_fixtures[3],
-  '--entry',
+  '--executable',
   '/Apps/PngFixture/PngFixture',
   sdk_fixtures[4],
-  '--entry',
+  '--executable',
   '/Apps/JpegFixture/JpegFixture',
   sdk_fixtures[5],
-  '--entry',
+  '--executable',
   '/Apps/SettingsFixture/SettingsFixture',
   sdk_fixtures[6],
   '--entry',
   '/Apps/SettingsFixture/Settings.schema.json',
   sdk_settings_schema,
-  '--entry',
+  '--executable',
   '/Apps/CompressionFixture/CompressionFixture',
   sdk_fixtures[7],
-  '--entry',
+  '--executable',
   '/Apps/ImageFixture/ImageFixture',
   sdk_fixtures[8],
   '--entry',
@@ -2570,13 +2570,13 @@ test_data_command = [
   '--entry',
   '/Apps/ImageFixture/colors-animated-8bpc.avif',
   avif_test_images[1],
-  '--entry',
+  '--executable',
   '/Apps/OpusFixture/OpusFixture',
   sdk_fixtures[9],
-  '--entry',
+  '--executable',
   '/Apps/RustFixture/RustFixture',
   rust_fixtures[0],
-  '--entry',
+  '--executable',
   '/Apps/LibcTest/LibcTest',
   libc_test[0],
 ]
@@ -3079,7 +3079,7 @@ foreach mode : build_modes
   mode_program_command = []
   mode_program_inputs = []
   foreach path, name : desktop_programs + (testing ? test_desktop_programs : {})
-    mode_program_command += ['--entry', path, mode_program_bins[name]]
+    mode_program_command += ['--executable', path, mode_program_bins[name]]
     mode_program_inputs += mode_program_bins[name]
   endforeach
 

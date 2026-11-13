@@ -26,6 +26,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/lockservice.h>
+#include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <filesystem/served.h>
 #include <memory>
@@ -64,6 +65,9 @@ namespace {
 constexpr const char *kFormat = "posix";
 
 constexpr uint64_t kPageSize = 0x1000;
+
+// A source's own mode: it may be read and searched, and takes no names.
+constexpr uint16_t kSourceMode = 0555;
 
 // The most a device read returns, which the C library never asks past (kStreamChunk in
 // library/base-cpp/files.cpp), so a reply fits a channel message.
@@ -147,6 +151,10 @@ struct Name {
   bool device() const { return kind == ::Kind::STREAM; }
   bool link() const { return kind == ::Kind::SYMLINK; }
   bool socket() const { return kind == ::Kind::SOCKET; }
+
+  // What a made name allows, since nothing stores a mode for it and none can be set: a device and a
+  // socket may be read and written, and made text only read. See services/files.md#permissions.
+  uint16_t mode() const { return link() ? kLinkMode : (device() || socket()) ? 0666 : 0444; }
 };
 
 // A connection to a service or directory. Shared by the calls using it, so a connection replaced
@@ -339,6 +347,7 @@ public:
     context.results().setModified(modified_);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
+    context.results().setMode(file_.mode());
     context.reply();
     co_return;
   }
@@ -351,6 +360,7 @@ public:
     context.results().setModified(modified_);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
+    context.results().setMode(file_.mode());
     context.reply();
     co_return;
   }
@@ -414,6 +424,7 @@ public:
       context.results().setStream(true);
       context.results().setModified(name->modified);
       context.results().setInode(name->inode);
+      context.results().setMode(name->mode());
       context.reply();
       co_return;
     }
@@ -423,6 +434,7 @@ public:
       context.results().setSocket(true);
       context.results().setModified(name->modified);
       context.results().setInode(name->inode);
+      context.results().setMode(name->mode());
       context.reply();
       co_return;
     }
@@ -462,6 +474,7 @@ public:
     results.setModified(answer.results().getModified());
     results.setInode(answer.results().getInode());
     results.setSocket(answer.results().getSocket());
+    results.setMode(answer.results().getMode());
     context.reply();
     co_return;
   }
@@ -538,7 +551,7 @@ public:
       std::string name;
       uint64_t size = 0;
       ::Kind kind = ::Kind::FILE;
-      bool executable = false;
+      uint16_t mode = 0;
       uint64_t modified = 0;
       bool readOnly = true;
       uint64_t inode = 0;
@@ -550,7 +563,7 @@ public:
       if (!name.device()) {
         size = (co_await volume_.text(name)).size();
       }
-      entries.push_back({name.name, size, name.kind, false, name.modified,
+      entries.push_back({name.name, size, name.kind, name.mode(), name.modified,
                          !name.device() || source_.readOnly || restricted_, name.inode});
     }
 
@@ -569,7 +582,7 @@ public:
             continue;
           }
           entries.push_back({entry.getName().cStr(), entry.getSize(), entry.getKind(),
-                             entry.getExecutable(), entry.getModified(), true, entry.getInode()});
+                             entry.getMode(), entry.getModified(), true, entry.getInode()});
         }
 
         if (!answer.results().getMore()) {
@@ -593,7 +606,7 @@ public:
       out.setName(entry.name.c_str());
       out.setSize(entry.size);
       out.setKind(entry.kind);
-      out.setExecutable(entry.executable);
+      out.setMode(entry.mode);
       out.setModified(entry.modified);
       out.setReadOnly(entry.readOnly);
       out.setInode(entry.inode);
@@ -610,6 +623,7 @@ public:
     context.results().setModified(source_.modified);
     context.results().setReadOnly(true);
     context.results().setInode(source_.inode);
+    context.results().setMode(kSourceMode);
     context.reply();
     co_return;
   }
@@ -689,6 +703,18 @@ public:
 
     name->modified = context.params().getModified();
     context.reply();
+    co_return;
+  }
+
+  // A made name's mode is fixed (Name::mode), and a fixed one is on the sealed system volume.
+  base::rpc::Handled setMode(SetModeContext context) override {
+    if (source_.find(context.params().getName().cStr())) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto there = co_await present(context.params().getName().cStr());
+    context.fail(there ? SystemCallError::kAccessDenied : SystemCallError::kNotFound);
     co_return;
   }
 

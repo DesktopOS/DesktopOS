@@ -8936,6 +8936,19 @@ static int useSsh() {
   run({"curl", "-sS", "-o", key, fixture + "client"}, 0, nullptr);
   run({"curl", "-sS", "-o", hostKey, fixture + "host.pub"}, 0, nullptr);
 
+  // curl made the key 0644, which ssh refuses as readable by others, as it does elsewhere, until
+  // its mode says only its owner may read it.
+  {
+    long refused = 0;
+    auto said = runToybox({"ssh-keygen", "-y", "-f", key}, refused, failures);
+    if (!refused || (said.find("UNPROTECTED PRIVATE KEY FILE") == std::string::npos)) {
+      desktop::base::logError("ssh-keygen read a 0644 private key: %s", said.c_str());
+      ++failures;
+    }
+  }
+  chmod(key.c_str(), 0600);
+  run({"ssh-keygen", "-y", "-f", key}, 0, nullptr);
+
   // A known_hosts line for the fixture: "[10.0.2.2]:port type key", the host key less its comment.
   auto host = read(hostKey);
   host = host.substr(0, host.rfind(' '));
@@ -9089,9 +9102,22 @@ static int useRsync() {
     }
   };
 
+  // -a keeps modes, the ones no one checks included.
+  chmod((source + "/inner/small").c_str(), 0640);
+  chmod((source + "/inner").c_str(), 0750);
+
   const auto copy = directory + "/copy";
   run({"rsync", "-a", source + "/", copy}, 0, nullptr);
   same(copy, large, "-a");
+  struct stat copied{};
+  struct stat inner{};
+  if (stat((copy + "/inner/small").c_str(), &copied) || ((copied.st_mode & 07777) != 0640) ||
+      stat((copy + "/inner").c_str(), &inner) || ((inner.st_mode & 07777) != 0750)) {
+    desktop::base::logError("rsync -a made a file %o and a directory %o, not 640 and 750.",
+                            static_cast<unsigned>(copied.st_mode & 07777),
+                            static_cast<unsigned>(inner.st_mode & 07777));
+    ++failures;
+  }
 
   const auto changed = large.substr(0, 1000) + "inserted" + large.substr(1000);
   write(source + "/large", changed);
@@ -9126,6 +9152,7 @@ static int useRsync() {
   const auto fixture = "http://10.0.2.2:" + *http + "/ssh/";
   run({"curl", "-sS", "-o", key, fixture + "client"}, 0, nullptr);
   run({"curl", "-sS", "-o", hostKey, fixture + "host.pub"}, 0, nullptr);
+  chmod(key.c_str(), 0600);
   auto host = read(hostKey);
   host = host.substr(0, host.rfind(' '));
   const auto known = directory + "/known_hosts";
@@ -9153,6 +9180,14 @@ static int useRsync() {
     run({"rsync", "-a", "-e", shell, source + "/", there}, 0, nullptr);
     run({"rsync", "-a", "-e", shell, there, back}, 0, nullptr);
     same(back, changed, "through ssh");
+
+    // The modes went to the host and came back.
+    struct stat returned{};
+    if (stat((back + "/inner/small").c_str(), &returned) || ((returned.st_mode & 07777) != 0640)) {
+      desktop::base::logError("A file's mode came back from the host as %o, not 640.",
+                              static_cast<unsigned>(returned.st_mode & 07777));
+      ++failures;
+    }
   } else {
     desktop::base::logInfo("The host has no rsync; skipping rsync through ssh.");
   }
@@ -10317,13 +10352,15 @@ static int usePosixAdditions() {
     ++failures;
   }
 
-  // A directory's write bits follow its volume's read-only flag, as a file's do, so a program that
-  // copies modes (rsync -p) does not make a writable directory read-only.
+  // A mode is what the volume stores, whatever the mount allows: the system volume's directories
+  // are 0755 although nothing may write them, which access() reports as EROFS. So a copy taken from
+  // a read-only volume (rsync -p) has the mode the original has.
   struct stat writableDirectory{};
   struct stat sealedDirectory{};
   if (stat("/Home", &writableDirectory) || !S_ISDIR(writableDirectory.st_mode) ||
       !(writableDirectory.st_mode & S_IWUSR) || stat("/Desktop/Apps", &sealedDirectory) ||
-      !S_ISDIR(sealedDirectory.st_mode) || (sealedDirectory.st_mode & S_IWUSR)) {
+      !S_ISDIR(sealedDirectory.st_mode) || ((sealedDirectory.st_mode & 07777) != 0755) ||
+      (access("/Desktop/Apps", W_OK) != -1) || (errno != EROFS)) {
     desktop::base::logError("/Home's mode is %o and /Desktop/Apps's %o.",
                             static_cast<unsigned>(writableDirectory.st_mode),
                             static_cast<unsigned>(sealedDirectory.st_mode));
@@ -19974,6 +20011,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   auto createRequest = writable.createRequest();
   createRequest.setName(kName);
   createRequest.setDirectory(false);
+  createRequest.setMode(0644);
 
   auto created = co_await createRequest.send();
   if (!created.ok()) {
@@ -20133,6 +20171,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   auto directoryRequest = writable.createRequest();
   directoryRequest.setName(kDirectory);
   directoryRequest.setDirectory(true);
+  directoryRequest.setMode(0755);
 
   auto madeDirectory = co_await directoryRequest.send();
   if (!madeDirectory.ok()) {
@@ -20159,6 +20198,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
       auto nestedRequest = held.createRequest();
       nestedRequest.setName(kLongName);
       nestedRequest.setDirectory(false);
+      nestedRequest.setMode(0644);
       failures += !(co_await nestedRequest.send()).ok();
 
       auto insideList = held.listRequest();
@@ -20222,6 +20262,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     auto refusedCreate = protectedDirectory.createRequest();
     refusedCreate.setName("nothing");
     refusedCreate.setDirectory(false);
+    refusedCreate.setMode(0644);
 
     auto answer = co_await refusedCreate.send();
     debugf("  creating a file on the system volume said %ld.\n",
@@ -20670,6 +20711,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     auto request = directory.createRequest();
     request.setName(name);
     request.setDirectory(isDirectory);
+    request.setMode(isDirectory ? 0755 : 0644);
     auto made = co_await request.send();
     if (!made.ok()) {
       debugf("  creating %s failed with %ld.\n", name, static_cast<long>(made.status()));
@@ -20947,6 +20989,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
       auto made = first.createRequest();
       made.setName("inside");
       made.setDirectory(false);
+      made.setMode(0644);
       auto answered = co_await made.send();
 
       if (!co_await answeredWithin(executor, other, kPatience) || !other.ok() ||
@@ -28762,6 +28805,7 @@ int useNameResolution();
 int useNetworkReach();
 int useTemporaryFiles();
 int useSymbolicLinks(const std::string &dataRoot);
+int usePermissions(const std::string &dataRoot, const std::string &bootRoot);
 int benchmarkDescriptors();
 int benchmarkPipes();
 int usePipesAcrossProcesses();
@@ -29851,6 +29895,13 @@ int main(int argc, char *argv[], char *[]) {
 
   // Links made at run time, on the data volume and on /tmp.
   if (auto result = runTest("useSymbolicLinks", [] { return useSymbolicLinks(testDataRoot); })) {
+    return result;
+  }
+
+  // Permission bits, on the data volume, on /tmp, on the boot disk's FAT volume when there is one,
+  // and where they are fixed.
+  if (auto result = runTest("usePermissions",
+                            [] { return usePermissions(testDataRoot, bootVolumeMount()); })) {
     return result;
   }
 

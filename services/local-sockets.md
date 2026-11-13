@@ -225,7 +225,8 @@ or listen there, and the names are fixed when PosixFs is built (`Content::kServi
 - No `SCM_CREDENTIALS`, and `SO_PEERCRED` reports this process's user and group (see
   [Connections](#connections)).
 - Anything that can reach a directory can listen on a name bound there that is not yet
-  listened on, or connect to one that is; there are no permission bits to stop it.
+  listened on, or connect to one that is: a socket name's mode, 0755 when it is bound, is not
+  checked ([permissions](files.md#permissions)).
 
 ## Tests
 

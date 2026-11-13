@@ -1808,8 +1808,12 @@ int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
   return failed(result) ? errorOf(result) : 0;
 }
 
-// Retained creation mask for umask(). File creation does not apply POSIX mode bits.
+// The creation mask umask() sets, which open(O_CREAT), mkdir() and their forms apply. A child
+// starts with 022 rather than its parent's, as it starts with the default resource limits.
 mode_t currentUmask = 022;
+
+// The permission bits a creation asks for, less the creation mask.
+uint16_t createdMode(mode_t mode) { return static_cast<uint16_t>(mode & 07777 & ~currentUmask); }
 
 int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
   *old = currentUmask;
@@ -1877,21 +1881,15 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 // executor, linked above this library; a program without a file library gets ENOSYS. Write is not
 // among these, since the terminal is not reached through a descriptor table here.
 int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
-  // The mode is ignored until file systems have permissions; a created file is as writable as its
-  // volume.
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  return files ? files->open(pathname, flags, fd) : ENOSYS;
+  return files ? files->open(pathname, flags, createdMode(mode), fd) : ENOSYS;
 }
 
 // openat(), used by tree walkers to open what they descend into (toybox's lib/dirtree.c in
-// particular). The mode is ignored, as for Open.
+// particular).
 int Sysdeps<Openat>::operator()(int dirfd, const char *path, int flags, mode_t mode, int *fd) {
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  return files ? files->openAt(dirfd, path, flags, fd) : ENOSYS;
+  return files ? files->openAt(dirfd, path, flags, createdMode(mode), fd) : ENOSYS;
 }
 
 int Sysdeps<OpenDir>::operator()(const char *path, int *handle) {
@@ -2060,40 +2058,45 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_uid = kUser;
   statbuf->st_gid = kGroup;
 
-  // Write bits follow the format's read-only flag, for directories as for files. With no ownership,
-  // the mode describes what anyone may do. There are no file permissions, so every file may be read
-  // and run, as access() answers for X_OK, and a program that searches PATH by mode (Git, which)
-  // finds what it would run.
-  auto writable = information.readOnly ? 0u : 0222u;
-
+  // The mode a file system reported, as it stores it, whatever the mount or view allows: access()
+  // says whether a write would succeed, and a copy taken from a read-only volume keeps the mode the
+  // file had. What no file system describes has the mode Linux gives it: a terminal its owner reads
+  // and writes and others may write to, a pipe, a counter or memory its owner reads and writes, and
+  // a socket's descriptor anyone may use. See services/files.md#permissions.
+  mode_t type = S_IFREG;
+  mode_t undescribed = 0600;
   switch (information.kind) {
   case desktop::base::FileKind::kDirectory:
-    statbuf->st_mode = static_cast<mode_t>(S_IFDIR | 0555 | writable);
+    type = S_IFDIR;
+    undescribed = 0755;
     break;
 
   case desktop::base::FileKind::kCharacter:
   case desktop::base::FileKind::kDevice:
-    statbuf->st_mode = static_cast<mode_t>(S_IFCHR | 0444 | writable);
+    type = S_IFCHR;
+    undescribed = 0620;
     break;
 
   case desktop::base::FileKind::kRegular:
-    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0555 | writable);
     break;
 
   case desktop::base::FileKind::kSymbolic:
-    statbuf->st_mode = static_cast<mode_t>(S_IFLNK | 0777);
+    type = S_IFLNK;
+    undescribed = 0777;
     break;
 
   // A stream that is not a terminal: a pipe, or an end held elsewhere. S_IFIFO rather than S_IFCHR,
   // so isatty() says no.
   case desktop::base::FileKind::kFifo:
-    statbuf->st_mode = static_cast<mode_t>(S_IFIFO | 0666);
+    type = S_IFIFO;
     break;
 
   case desktop::base::FileKind::kSocket:
-    statbuf->st_mode = static_cast<mode_t>(S_IFSOCK | 0666);
+    type = S_IFSOCK;
+    undescribed = 0777;
     break;
   }
+  statbuf->st_mode = type | (information.described ? (information.mode & 07777) : undescribed);
 
   // One time for all three fields. FAT records the write time, plus a last-read date without a time
   // of day and a creation time, neither of which is what st_mtim callers want, so the write time is
@@ -2272,17 +2275,13 @@ int Sysdeps<Rmdir>::operator()(const char *path) {
 }
 
 int Sysdeps<Mkdir>::operator()(const char *path, mode_t mode) {
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  return files ? files->makeDirectory(AT_FDCWD, path) : ENOSYS;
+  return files ? files->makeDirectory(AT_FDCWD, path, createdMode(mode)) : ENOSYS;
 }
 
 int Sysdeps<Mkdirat>::operator()(int dirfd, const char *path, mode_t mode) {
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  return files ? files->makeDirectory(dirfd, path) : ENOSYS;
+  return files ? files->makeDirectory(dirfd, path, createdMode(mode)) : ENOSYS;
 }
 
 int Sysdeps<Rename>::operator()(const char *path, const char *newPath) {
@@ -2315,46 +2314,27 @@ int Sysdeps<Fdatasync>::operator()(int fd) {
   return files ? files->sync(fd) : ENOSYS;
 }
 
-// Mounted formats store no permission bits. These calls validate the target and otherwise succeed
-// without recording anything, so copying tools work without suggesting the values will be kept.
+// The file system keeps what it can of the mode: all of it on a volume and in /tmp, only the
+// owner's write bit on FAT (services/files.md#permissions).
 int Sysdeps<Chmod>::operator()(const char *path, mode_t mode) {
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  if (!files) {
-    return ENOSYS;
-  }
-
-  desktop::base::FileInformation information;
-  return files->measure(-1, path, true, &information);
+  return files ? files->setMode(AT_FDCWD, path, true, static_cast<uint16_t>(mode & 07777)) : ENOSYS;
 }
 
 int Sysdeps<Fchmod>::operator()(int fd, mode_t mode) {
-  (void)mode;
-
   const auto *files = desktop::base::fileOperations();
-  if (!files) {
-    return ENOSYS;
-  }
-
-  desktop::base::FileInformation information;
-  return files->measure(fd, nullptr, true, &information);
+  return files ? files->setMode(fd, nullptr, true, static_cast<uint16_t>(mode & 07777)) : ENOSYS;
 }
 
 int Sysdeps<Fchmodat>::operator()(int fd, const char *path, mode_t mode, int flags) {
-  (void)mode;
-
   if (flags & ~AT_SYMLINK_NOFOLLOW) {
     return EINVAL;
   }
 
   const auto *files = desktop::base::fileOperations();
-  if (!files) {
-    return ENOSYS;
-  }
-
-  desktop::base::FileInformation information;
-  return files->measureAt(fd, path, !(flags & AT_SYMLINK_NOFOLLOW), &information);
+  return files ? files->setMode(fd, path, !(flags & AT_SYMLINK_NOFOLLOW),
+                                static_cast<uint16_t>(mode & 07777))
+               : ENOSYS;
 }
 
 // Every file already belongs to the one user and its group, so giving it to them, or leaving either

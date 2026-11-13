@@ -19,6 +19,9 @@
 // File data is already mapped; reads need no device I/O.
 namespace desktop::filesystem::archive {
 
+// The mode of everything in the archive. See services/files.md#permissions.
+constexpr uint16_t kArchiveMode = 0555;
+
 // One directory entry. The same three fields as fat::Entry, so the listing and lookup helpers in
 // entry.h serve both.
 struct Entry {
@@ -27,14 +30,14 @@ struct Entry {
   Kind kind = Kind::kFile;
 
   // The archive records no times or attributes (see tools/mkbootarchive.py; its entries are a path,
-  // an offset and a length). These exist because listEntries() fills them for every backend, and
-  // stay zero, meaning unknown. The archive has no symbolic links either, so kind is never
-  // Kind::kSymlink.
-  bool executable = false;
+  // an offset and a length), and has no symbolic links, so kind is never Kind::kSymlink. These
+  // exist because listEntries() fills them for every backend. The time stays zero, meaning unknown,
+  // and the mode is what the archive allows: anything may be read and run, and nothing written.
+  uint16_t mode = kArchiveMode;
   uint64_t modified = 0;
-  bool readOnly = false;
 
   bool directory() const { return kind == Kind::kDirectory; }
+  bool writable() const { return false; }
 
   // The node this names: an index into Tree::nodes for a directory, Tree::files for a file.
   size_t index = 0;

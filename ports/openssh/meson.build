@@ -40,17 +40,11 @@ endforeach
 # puts this tree's include path first.
 openssh_c_args = openssh_flags + user_program_flags + user_visibility_flags + user_include
 
-# scp.c and sftp.c, starting ssh with posix_spawn rather than fork, and authfile.c and readconf.c,
-# without the file mode checks.
+# scp.c and sftp.c, starting ssh with posix_spawn rather than fork.
 openssh_generated = custom_target(
   'openssh-port-generated',
-  input: [
-    openssh_root / 'scp.c',
-    openssh_root / 'sftp.c',
-    openssh_root / 'authfile.c',
-    openssh_root / 'readconf.c',
-  ],
-  output: ['scp.c', 'sftp.c', 'authfile.c', 'readconf.c'],
+  input: [openssh_root / 'scp.c', openssh_root / 'sftp.c'],
+  output: ['scp.c', 'sftp.c'],
   depend_files: openssh_port_tool,
   command: [libc_python, openssh_port_tool, openssh_root, '@OUTPUT@'],
 )
@@ -62,7 +56,7 @@ openssh_generated = custom_target(
 openssh_libraries = [
   static_library(
     'openssh',
-    openssh_sources['libssh'] + [openssh_generated[2]],
+    openssh_sources['libssh'],
     sources: system_call_generated_headers,
     c_args: openssh_c_args,
     pic: false,
@@ -92,7 +86,6 @@ foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
   rewritten = {
     'scp': [openssh_generated[0]],
     'sftp': [openssh_generated[1]],
-    'ssh': [openssh_generated[3]],
   }.get(name, [])
   program_sources += {name: []}
   program_archives += {

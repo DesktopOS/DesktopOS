@@ -29,6 +29,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/changes.h>
+#include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <filesystem/served.h>
 #include <filesystem/view.h>
@@ -112,6 +113,13 @@ class ViewDirectory;
 // kNamespaceDevice; a mounted volume may reuse a number, since stat() identifies files by (device,
 // inode).
 constexpr uint64_t kNamespaceInode = 1;
+
+// The mode of the namespace's own directories, such as / and /Volumes, which may be read and
+// searched and take no names a program makes; and what a mount point is listed with, which the
+// mounted root's own mode, as a walk into it finds, may differ from. See
+// services/files.md#permissions.
+constexpr uint16_t kNamespaceMode = 0555;
+constexpr uint16_t kPointMode = filesystem::kDirectoryMode;
 
 // A directory of mount points and nothing else.
 //
@@ -204,6 +212,12 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setMode(SetModeContext context) override {
+    (void)context.params();
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // The namespace's names come from its mount table and settings, not from callers; see
   // services/files.md#namespace-and-mounting.
   base::rpc::Handled createLink(CreateLinkContext context) override {
@@ -222,6 +236,7 @@ public:
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(inode_);
     context.results().setChanges(changes_.count());
+    context.results().setMode(kNamespaceMode);
     context.reply();
     co_return;
   }
@@ -254,6 +269,7 @@ public:
       // A link's size is the length of its target, as a volume reports. A mount point has no size.
       listed[index].setSize(point.target.size());
       listed[index].setKind(point.target.empty() ? ::Kind::DIRECTORY : ::Kind::SYMLINK);
+      listed[index].setMode(point.target.empty() ? kPointMode : filesystem::kLinkMode);
 
       // One each, stable for the life of the namespace: a mount point keeps its position in this
       // list, which is built once.
@@ -982,6 +998,7 @@ private:
     auto request = directory.createRequest();
     request.setName(kHomeDirectory);
     request.setDirectory(true);
+    request.setMode(filesystem::kDirectoryMode);
 
     auto made = co_await request.send();
     transport.close();
@@ -1412,6 +1429,7 @@ public:
     context.results().setModified(answer.results().getModified());
     context.results().setInode(answer.results().getInode());
     context.results().setSocket(answer.results().getSocket());
+    context.results().setMode(answer.results().getMode());
     context.reply();
     co_return;
   }
@@ -1493,7 +1511,7 @@ public:
       listed[index].setName(from.getName());
       listed[index].setSize(from.getSize());
       listed[index].setKind(from.getKind());
-      listed[index].setExecutable(from.getExecutable());
+      listed[index].setMode(from.getMode());
       listed[index].setModified(from.getModified());
       listed[index].setReadOnly(from.getReadOnly() || !filesystem::view::writable(*view_, child) ||
                                 !filesystem::view::covered(*view_, child));
@@ -1509,6 +1527,7 @@ public:
     if (place_ != Place::kInside) {
       context.results().setInode((place_ == Place::kRoot) ? kNamespaceInode : kNamespaceInode + 1);
       context.results().setReadOnly(true);
+      context.results().setMode(kNamespaceMode);
       context.reply();
       co_return;
     }
@@ -1521,6 +1540,7 @@ public:
     context.results().setModified(answer.results().getModified());
     context.results().setReadOnly(true);
     context.results().setInode(answer.results().getInode());
+    context.results().setMode(answer.results().getMode());
     context.reply();
     co_return;
   }
@@ -1558,6 +1578,7 @@ public:
     auto request = real_->createRequest();
     request.setName(name.c_str());
     request.setDirectory(context.params().getDirectory());
+    request.setMode(context.params().getMode());
     auto answer = co_await request.send();
     if (!answer.ok()) {
       context.fail(answer.status());
@@ -1592,6 +1613,7 @@ public:
   base::rpc::Handled setModified(SetModifiedContext context) override {
     return refuse(std::move(context));
   }
+  base::rpc::Handled setMode(SetModeContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled bind(BindContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled listen(ListenContext context) override { return refuse(std::move(context)); }
 
@@ -1652,6 +1674,7 @@ private:
       listed[index].setName(shown[index]->name.c_str());
       listed[index].setSize(shown[index]->target.size());
       listed[index].setKind(shown[index]->target.empty() ? ::Kind::DIRECTORY : ::Kind::SYMLINK);
+      listed[index].setMode(shown[index]->target.empty() ? kPointMode : filesystem::kLinkMode);
       listed[index].setReadOnly(true);
       listed[index].setInode(shown[index]->inode);
     }

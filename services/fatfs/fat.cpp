@@ -697,8 +697,14 @@ void setRecordCluster(uint8_t *record, uint32_t cluster) {
   write16(record + kClusterLowOffset, static_cast<uint16_t>(cluster));
 }
 
+void setRecordReadOnly(uint8_t *record, bool readOnly) {
+  record[kAttributesOffset] =
+      static_cast<uint8_t>(readOnly ? (record[kAttributesOffset] | kAttributeReadOnly)
+                                    : (record[kAttributesOffset] & ~kAttributeReadOnly));
+}
+
 bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster, uint64_t length,
-                  bool directory, uint64_t modified) {
+                  bool directory, bool readOnly, uint64_t modified) {
   if (!name.records || (size < name.records * kRecordSize)) {
     return false;
   }
@@ -715,7 +721,8 @@ bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster
 
   auto *record = into + (name.records - 1) * kRecordSize;
   memcpy(record + kNameOffset, name.shortName, 11);
-  record[kAttributesOffset] = directory ? kAttributeDirectory : 0;
+  record[kAttributesOffset] = static_cast<uint8_t>((directory ? kAttributeDirectory : 0) |
+                                                   (readOnly ? kAttributeReadOnly : 0));
   record[kCaseOffset] = name.caseBits;
   updateRecord(record, cluster, length, modified);
 

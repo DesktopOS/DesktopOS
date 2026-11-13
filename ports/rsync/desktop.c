@@ -1,5 +1,4 @@
-// Where openrsync meets DesktopOS: starting the other side without fork, and the modes it sends
-// from a system without permissions. See README.md.
+// Where openrsync meets DesktopOS: starting the other side without fork. See README.md.
 #include "config.h"
 
 #include <errno.h>
@@ -7,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include "extern.h"
@@ -68,16 +66,4 @@ pid_t desktop_spawn_server(struct opts *opts, const struct fargs *fargs, int fd)
   }
   free(args);
   return child;
-}
-
-// Files have no permission bits here, so a mode says what anyone may do: 0777 for anything
-// writable. Sent as it is, `rsync -a` would make everything it writes on the other side writable by
-// everyone, so the umask is applied, as it would be to a file made here.
-mode_t desktop_sent_mode(mode_t mode) {
-  static mode_t mask = (mode_t)-1;
-  if (mask == (mode_t)-1) {
-    mask = umask(0);
-    umask(mask);
-  }
-  return mode & ~(mask & 0777);
 }

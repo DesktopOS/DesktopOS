@@ -45,6 +45,7 @@
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <loader.rpc.h>
 #include <logger.capnp.h>
@@ -2045,6 +2046,7 @@ public:
       auto request = directory.createRequest();
       request.setName(parent.name.c_str());
       request.setDirectory(true);
+      request.setMode(desktop::filesystem::kDirectoryMode);
       auto made = co_await request.send();
       transport.stop();
       if (!made.ok() && (made.status() != SystemCallError::kExists)) {

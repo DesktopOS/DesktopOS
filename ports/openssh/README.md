@@ -56,8 +56,6 @@ so `ssh` can forward Unix-domain sockets named under `/tmp`, which has not been 
 - **Window changes** reach the far side only when ssh happens to be reading the terminal as the
   Terminal reports one, since `SIGWINCH` is delivered only during terminal reads (see
   [terminal.md](../../services/terminal.md)). Not tested.
-- **No file permissions.** Files carry no owner or mode, so OpenSSH's refusal of a private key or
-  `config` that others could read is removed (below): there are no others.
 
 ## Configuration
 
@@ -75,14 +73,10 @@ unconditionally.
 ## Build integration
 
 [openssh-port.py](../../tools/openssh-port.py) reads each program's sources, libssh's and
-openbsd-compat's from upstream's `Makefile.in` files when Meson configures, and writes four
-upstream files with changes:
-
-- `scp.c` and `sftp.c` start ssh with `posix_spawnp` on two pipes rather than by forking, since
-  the C library starts children through the Loader
-  ([posix_spawn](../../library/README.md#the-c-library)).
-- `authfile.c` and `readconf.c` skip the file mode checks on private keys and on the user's
-  `config`, which upstream skips on Cygwin when the file system has no permission semantics.
+openbsd-compat's from upstream's `Makefile.in` files when Meson configures, and writes two
+upstream files with changes: `scp.c` and `sftp.c` start ssh with `posix_spawnp` on two pipes
+rather than by forking, since the C library starts children through the Loader
+([posix_spawn](../../library/README.md#the-c-library)).
 
 Each replacement checks that the text it replaces is there exactly once, so an upstream change
 fails the build rather than quietly dropping a change. [meson.build](meson.build) compiles

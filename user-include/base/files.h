@@ -54,11 +54,18 @@ struct FileInformation {
   // Zero means unknown, not 1970.
   uint64_t modified = 0;
 
-  // Effective read-only status, including format and mount restrictions.
+  // Effective read-only status: whether a write would fail, for the owner's write bit, the format,
+  // the mount or the view.
   bool readOnly = false;
 
   // Object identity within device, reported as st_ino.
   uint64_t inode = 0;
+
+  // The permission bits a file system reported (07777), and whether one did: nothing describes a
+  // pipe, a terminal or a socket's descriptor, and their modes are the C library's to give. See
+  // services/files.md#permissions.
+  uint16_t mode = 0;
+  bool described = false;
 };
 
 // Free space on the volume holding a file, as statvfs() reports it.
@@ -87,7 +94,8 @@ struct TerminalSettings {
 };
 
 struct FileOperations {
-  int (*open)(const char *path, int flags, int *descriptor);
+  // `mode` is the permission bits O_CREAT gives a file it makes, already masked with the umask.
+  int (*open)(const char *path, int flags, uint16_t mode, int *descriptor);
 
   // A read-only descriptor over caller-supplied bytes, with no name.
   //
@@ -101,7 +109,7 @@ struct FileOperations {
   //
   // Unlike open(), this also opens directories: a walk opens each directory it descends into, and
   // fdopendir() reads entries from the result.
-  int (*openAt)(int directory, const char *path, int flags, int *descriptor);
+  int (*openAt)(int directory, const char *path, int flags, uint16_t mode, int *descriptor);
   int (*read)(int descriptor, void *buffer, size_t count, long *transferred);
 
   // Writes go through the file table rather than directly to a system call, so the three standard
@@ -173,8 +181,9 @@ struct FileOperations {
   // directory.
   int (*remove)(int directory, const char *path, bool isDirectory);
 
-  // Creates a directory, resolved the same way.
-  int (*makeDirectory)(int directory, const char *path);
+  // Creates a directory, resolved the same way, with permission bits `mode`, already masked with
+  // the umask.
+  int (*makeDirectory)(int directory, const char *path, uint16_t mode);
 
   // Renames within one directory. Moves across directories return EXDEV, which callers already
   // handle (moving between file systems returns it too) by copying and removing.
@@ -192,6 +201,11 @@ struct FileOperations {
   // validates that the target exists and is writable for an access-only update.
   int (*setTimes)(int directory, const char *path, bool follow, bool updateModified,
                   uint64_t modified);
+
+  // Sets the permission bits of a path resolved like setTimes, or of the descriptor itself, as
+  // chmod and its forms do. EOPNOTSUPP for a symbolic link, whose mode is fixed; EPERM where the
+  // file system's modes are fixed; EROFS where the mount or view allows no change.
+  int (*setMode)(int directory, const char *path, bool follow, uint16_t mode);
 
   // Reports and changes the terminal mode and size for a descriptor on either end of a
   // pseudoterminal. ENOTTY for any other descriptor, which is what tcgetattr and TIOCGWINSZ report

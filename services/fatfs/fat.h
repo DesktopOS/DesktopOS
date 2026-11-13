@@ -179,12 +179,15 @@ bool hasShortName(const uint8_t *record, const uint8_t *shortName);
 // last. `size` is the space available.
 //
 // `cluster` is the file's first data cluster, or kFreeCluster if it has none; `modified` is seconds
-// since the epoch, or zero for no date.
+// since the epoch, or zero for no date; `readOnly` sets the read-only attribute.
 bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster, uint64_t length,
-                  bool directory, uint64_t modified);
+                  bool directory, bool readOnly, uint64_t modified);
 
 // Updates an existing record's file information, leaving the name unchanged.
 void updateRecord(uint8_t *record, uint32_t cluster, uint64_t length, uint64_t modified);
+
+// Sets or clears a record's read-only attribute, changing nothing else.
+void setRecordReadOnly(uint8_t *record, bool readOnly);
 
 // Points a record at another first cluster, changing nothing else, as moving a directory does to
 // its

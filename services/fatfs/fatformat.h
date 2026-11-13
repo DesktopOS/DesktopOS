@@ -50,10 +50,13 @@ public:
                              uint64_t modified, Entry &into) override;
   base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
                              Entry &into) override;
+  base::Async<bool> setMode(Reader &reader, const Place &place, uint16_t mode,
+                            Entry &into) override;
   base::Async<bool> setModified(Reader &reader, const Place &place, uint64_t modified,
                                 Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                           bool isDirectory, uint64_t modified, Entry &into) override;
+                           bool isDirectory, uint16_t mode, uint64_t modified,
+                           Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
   base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
                            Inode &into) override;

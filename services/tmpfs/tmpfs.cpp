@@ -65,6 +65,11 @@ constexpr const char *kLabel = "tmp";
 // buffer from NAME_MAX expects names to fit it.
 constexpr size_t kLongestName = 255;
 
+// The mode of a tree's root, the one /tmp has on every POSIX system: anyone may make names in it,
+// and only a name's owner remove them. Here everything has the one owner, so the sticky bit changes
+// nothing; the mode is what programs expect to find.
+constexpr uint16_t kRootMode = 01777;
+
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
 uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
@@ -115,6 +120,11 @@ struct Node {
   const ::Kind kind;
   const uint64_t inode;
   uint64_t modified = now();
+
+  // Permission bits, of which the owner's write bit decides who may write a file or name things in
+  // a directory. See services/files.md#permissions.
+  uint16_t mode = 0;
+  bool writable() const { return (mode & kOwnerWrite) != 0; }
 
   // The directory naming this and the name it is given there, so a change to the file can be
   // reported to whoever watches that directory. Null for the root and once removed. A directory
@@ -189,7 +199,7 @@ public:
         return root;
       }
     }
-    privateRoots_.emplace_back(name, make(true));
+    privateRoots_.emplace_back(name, make(true, kRootMode));
     return privateRoots_.back().second;
   }
 
@@ -215,9 +225,10 @@ public:
 
   // Counted before its pages are made, since a node that fails to get them is forgotten as it is
   // destroyed.
-  std::shared_ptr<Node> make(bool isDirectory) {
+  std::shared_ptr<Node> make(bool isDirectory, uint16_t mode) {
     auto node =
         std::make_shared<Node>(*this, isDirectory ? ::Kind::DIRECTORY : ::Kind::FILE, nextInode_++);
+    node->mode = mode;
     ++count_;
 
     if (!isDirectory) {
@@ -238,6 +249,7 @@ public:
     }
 
     auto node = std::make_shared<Node>(*this, ::Kind::SYMLINK, nextInode_++);
+    node->mode = kLinkMode;
     ++count_;
     used_ += charged;
     node->size = target.size();
@@ -248,6 +260,7 @@ public:
   // A socket's name, which holds nothing until something listens on it.
   std::shared_ptr<Node> makeSocket() {
     auto node = std::make_shared<Node>(*this, ::Kind::SOCKET, nextInode_++);
+    node->mode = kSocketMode;
     ++count_;
     return node;
   }
@@ -395,6 +408,7 @@ public:
       context.results().setSocket(true);
       context.results().setModified((*found)->modified);
       context.results().setInode((*found)->inode);
+      context.results().setMode((*found)->mode);
       context.reply();
       co_return;
     }
@@ -406,7 +420,9 @@ public:
       co_return;
     }
 
-    context.handles.file = base::Channel(volume_.serveFile(*found, restricted_));
+    // Writable only if the owner may write the file now; see Directory.open.
+    context.handles.file =
+        base::Channel(volume_.serveFile(*found, restricted_ || !(*found)->writable()));
     context.reply();
     co_return;
   }
@@ -458,8 +474,9 @@ public:
       listed[index].setName(entry.name.c_str());
       listed[index].setSize(entry.size);
       listed[index].setKind(entry.kind);
+      listed[index].setMode(entry.mode);
       listed[index].setModified(entry.modified);
-      listed[index].setReadOnly(readOnly());
+      listed[index].setReadOnly(locked() || !entry.writable());
       listed[index].setInode(entry.inode);
     }
 
@@ -474,6 +491,7 @@ public:
     context.results().setReadOnly(readOnly());
     context.results().setInode(directory_->inode);
     context.results().setChanges(directory_->changes.count());
+    context.results().setMode(directory_->mode);
     context.reply();
     co_return;
   }
@@ -488,7 +506,7 @@ public:
 
     std::shared_ptr<Node> made;
     try {
-      made = volume_.make(isDirectory);
+      made = volume_.make(isDirectory, context.params().getMode() & kModeBits);
     } catch (const std::exception &thrown) {
       desktop::base::logWarning("Creating %s failed: %s.", name.c_str(), thrown.what());
       context.fail(SystemCallError::kNoMemory);
@@ -501,7 +519,8 @@ public:
     directory_->modified = made->modified;
     directory_->changes.record(name, ::ChangeKind::ADDED);
 
-    // A directory returns no handle; the caller then uses openDirectory.
+    // A directory returns no handle; the caller then uses openDirectory. A file's channel may write
+    // whatever its mode says, as the descriptor open(O_CREAT) returns can.
     if (!isDirectory) {
       context.handles.file = base::Channel(volume_.serveFile(std::move(made)));
     }
@@ -682,7 +701,7 @@ public:
 
       auto intoRestricted = false;
       into = volume_.servedDirectory(peer, intoRestricted);
-      if (into && intoRestricted) {
+      if (into && (intoRestricted || !into->writable())) {
         context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
@@ -776,8 +795,10 @@ public:
     co_return;
   }
 
+  // The owner may date and change the mode of what it may not write, so only the volume and the
+  // channel refuse these.
   base::rpc::Handled setModified(SetModifiedContext context) override {
-    if (readOnly()) {
+    if (locked()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -791,6 +812,29 @@ public:
     (*found)->modified = context.params().getModified();
     (*found)->publish();
     (*found)->changed();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setMode(SetModeContext context) override {
+    if (locked()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    auto found = directory_->find(context.params().getName().cStr());
+    if (found == directory_->entries.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if ((*found)->link()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    (*found)->mode = context.params().getMode() & kModeBits;
+    (*found)->changed();
+    context.results().setMode((*found)->mode);
     context.reply();
     co_return;
   }
@@ -825,9 +869,12 @@ public:
   }
 
 private:
-  // Whether nothing may be changed through this channel: the volume's or the channel's own
-  // restriction.
-  bool readOnly() const { return volume_.readOnly() || restricted_; }
+  // Whether no name may be made, removed or renamed here: the volume's or the channel's
+  // restriction, or the directory's mode.
+  bool readOnly() const { return locked() || !directory_->writable(); }
+
+  // Whether nothing may be changed through this channel, a name's time and mode included.
+  bool locked() const { return volume_.readOnly() || restricted_; }
 
   // Takes a name out of this directory. What it named lives on while anything holds it.
   // Why `name` cannot be made here, or kSuccess.
@@ -899,6 +946,7 @@ public:
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);
+    context.results().setMode(file_->mode);
     context.reply();
     co_return;
   }
@@ -924,6 +972,7 @@ public:
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);
+    context.results().setMode(file_->mode);
     context.reply();
     co_return;
   }
@@ -1048,7 +1097,7 @@ private:
 
 Volume::Volume(base::Executor &executor, uint64_t limit)
     : executor_(executor), limit_(limit), directoryChannels_(executor), fileChannels_(executor) {
-  root_ = make(true);
+  root_ = make(true, kRootMode);
 }
 
 Volume::~Volume() = default;

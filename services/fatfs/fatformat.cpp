@@ -25,6 +25,11 @@ constexpr size_t kMaximumChain = 1u << 22;
 // differing only after the sixth character is not something this system writes; giving up beats a
 // search that grows with the directory.
 constexpr unsigned kMaximumTail = 99;
+
+// What FAT allows, since it stores no permission bits: anything may be read and run, and written
+// unless it is a file with the read-only attribute. A directory's attribute is ignored, as Windows
+// ignores it, which uses it to mark folders it customizes. See services/files.md#permissions.
+uint16_t modeOf(bool directory, bool readOnly) { return (!directory && readOnly) ? 0555 : 0755; }
 } // namespace
 
 base::Async<bool> FatFormat::probe(Reader &reader) {
@@ -213,8 +218,8 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
         .inode = record.cluster,
         .size = record.size,
         .kind = record.directory ? Kind::kDirectory : Kind::kFile,
+        .mode = modeOf(record.directory, record.readOnly),
         .modified = record.modified,
-        .readOnly = record.readOnly,
     });
   }
 
@@ -358,8 +363,8 @@ Entry FatFormat::entryOf(const Place &place, const Target &found, uint32_t first
                .inode = found.orphan ? place.inode : first,
                .size = size,
                .kind = Kind::kFile,
-               .modified = modified,
-               .readOnly = found.entry.readOnly};
+               .mode = modeOf(false, found.entry.readOnly),
+               .modified = modified};
 }
 
 base::Async<bool> FatFormat::editRecords(Reader &reader, Chain chain, uint32_t first,
@@ -837,10 +842,10 @@ base::Async<bool> FatFormat::makeDotRecords(Reader &reader, uint32_t cluster, In
   // rather than the root's actual first cluster.
   auto above = (parent == root()) ? fat::kFreeCluster : static_cast<uint32_t>(parent);
 
-  if (!fat::writeRecords(scratch.data(), geometry_.bytesPerBlock, self, cluster, 0, true,
+  if (!fat::writeRecords(scratch.data(), geometry_.bytesPerBlock, self, cluster, 0, true, false,
                          modified) ||
       !fat::writeRecords(scratch.data() + fat::kRecordSize,
-                         geometry_.bytesPerBlock - fat::kRecordSize, up, above, 0, true,
+                         geometry_.bytesPerBlock - fat::kRecordSize, up, above, 0, true, false,
                          modified)) {
     co_return false;
   }
@@ -962,7 +967,7 @@ base::Async<bool> FatFormat::allocate(Reader &reader, const Place &file, uint64_
 
   auto guard = co_await changing(reader).lock();
   auto found = co_await target(reader, file);
-  if (!found.found || found.entry.directory || found.entry.readOnly) {
+  if (!found.found || found.entry.directory) {
     co_return false;
   }
 
@@ -1011,7 +1016,7 @@ base::Async<bool> FatFormat::truncate(Reader &reader, const Place &file, uint64_
 
   auto guard = co_await changing(reader).lock();
   auto found = co_await target(reader, file);
-  if (!found.found || found.entry.directory || found.entry.readOnly) {
+  if (!found.found || found.entry.directory) {
     co_return false;
   }
 
@@ -1104,6 +1109,45 @@ base::Async<bool> FatFormat::truncate(Reader &reader, const Place &file, uint64_
   co_return true;
 }
 
+// Only a file's owner write bit has anywhere to go, the read-only attribute; the rest is what
+// modeOf says whatever was asked. An orphan has no record and keeps nothing.
+base::Async<bool> FatFormat::setMode(Reader &reader, const Place &place, uint16_t mode,
+                                     Entry &into) {
+  if (reader.readOnly()) {
+    co_return false;
+  }
+
+  auto guard = co_await changing(reader).lock();
+  auto found = co_await target(reader, place);
+  if (!found.found) {
+    co_return false;
+  }
+
+  auto readOnly = !found.entry.directory && !(mode & kOwnerWrite);
+  if (!found.orphan && (readOnly != found.entry.readOnly)) {
+    auto update = [readOnly](uint8_t *record, uint32_t) {
+      fat::setRecordReadOnly(record, readOnly);
+    };
+    auto records = co_await chainOf(reader, place.directory);
+    if (!records || !co_await editRecords(reader, records,
+                                          found.entry.first + found.entry.records - 1, 1, update)) {
+      co_return false;
+    }
+    found.entry.readOnly = readOnly;
+  }
+
+  if (found.entry.directory) {
+    into = Entry{.name = place.name,
+                 .inode = found.entry.cluster,
+                 .kind = Kind::kDirectory,
+                 .mode = modeOf(true, false),
+                 .modified = found.entry.modified};
+  } else {
+    into = entryOf(place, found, found.entry.cluster, found.entry.size, found.entry.modified);
+  }
+  co_return true;
+}
+
 base::Async<bool> FatFormat::setModified(Reader &reader, const Place &place, uint64_t modified,
                                          Entry &into) {
   if (reader.readOnly()) {
@@ -1112,7 +1156,7 @@ base::Async<bool> FatFormat::setModified(Reader &reader, const Place &place, uin
 
   auto guard = co_await changing(reader).lock();
   auto found = co_await target(reader, place);
-  if (!found.found || found.entry.readOnly) {
+  if (!found.found) {
     co_return false;
   }
 
@@ -1219,7 +1263,7 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
 
   std::vector<uint8_t> run(encoded.records * fat::kRecordSize);
   if (!fat::writeRecords(run.data(), run.size(), encoded, found.entry.cluster, found.entry.size,
-                         found.entry.directory, found.entry.modified)) {
+                         found.entry.directory, found.entry.readOnly, found.entry.modified)) {
     co_return false;
   }
 
@@ -1257,13 +1301,15 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
                   .inode = found.entry.cluster,
                   .size = found.entry.size,
                   .kind = found.entry.directory ? Kind::kDirectory : Kind::kFile,
-                  .modified = found.entry.modified,
-                  .readOnly = found.entry.readOnly};
+                  .mode = modeOf(found.entry.directory, found.entry.readOnly),
+                  .modified = found.entry.modified};
   co_return true;
 }
 
 base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::string &name,
-                                    bool isDirectory, uint64_t modified, Entry &into) {
+                                    bool isDirectory, uint16_t mode, uint64_t modified,
+                                    Entry &into) {
+  auto readOnly = !isDirectory && !(mode & kOwnerWrite);
   if (reader.readOnly()) {
     co_return false;
   }
@@ -1300,7 +1346,8 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
   }
 
   std::vector<uint8_t> run(encoded.records * fat::kRecordSize);
-  if (!fat::writeRecords(run.data(), run.size(), encoded, cluster, 0, isDirectory, modified)) {
+  if (!fat::writeRecords(run.data(), run.size(), encoded, cluster, 0, isDirectory, readOnly,
+                         modified)) {
     co_return false;
   }
 
@@ -1321,8 +1368,8 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
                .inode = cluster,
                .size = 0,
                .kind = isDirectory ? Kind::kDirectory : Kind::kFile,
-               .modified = modified,
-               .readOnly = false};
+               .mode = modeOf(isDirectory, readOnly),
+               .modified = modified};
   co_return true;
 }
 
@@ -1333,7 +1380,7 @@ base::Async<bool> FatFormat::remove(Reader &reader, Inode directory, const std::
 
   auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
-  if (!found.found || found.entry.readOnly) {
+  if (!found.found) {
     co_return false;
   }
 
@@ -1377,7 +1424,7 @@ base::Async<bool> FatFormat::orphan(Reader &reader, Inode directory, const std::
 
   auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
-  if (!found.found || found.entry.readOnly || found.entry.directory) {
+  if (!found.found || found.entry.directory) {
     co_return false;
   }
 

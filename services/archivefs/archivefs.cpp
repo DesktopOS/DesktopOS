@@ -102,6 +102,7 @@ public:
   base::rpc::Handled info(InfoContext context) override {
     context.results().setInode(archive::inodeOf(node_, true));
     context.results().setReadOnly(true);
+    context.results().setMode(archive::kArchiveMode);
     context.reply();
     co_return;
   }
@@ -114,6 +115,12 @@ public:
   }
 
   base::rpc::Handled bind(BindContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // As createLink: the archive keeps no modes to change.
+  base::rpc::Handled setMode(SetModeContext context) override {
     context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
@@ -140,6 +147,7 @@ public:
     context.results().setSize(file_.size);
     context.results().setReadOnly(true);
     context.results().setInode(file_.inode);
+    context.results().setMode(archive::kArchiveMode);
     context.reply();
     co_return;
   }
@@ -246,6 +254,7 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
   context.results().setSize(file_.size);
   context.results().setReadOnly(true);
   context.results().setInode(file_.inode);
+  context.results().setMode(archive::kArchiveMode);
   context.reply();
   co_return;
 }

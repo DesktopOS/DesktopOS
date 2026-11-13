@@ -106,8 +106,12 @@ struct Volume::State {
     // published of the length is what `shown` shows of it, which writes still storing hold back.
     filesystem::PublishedState state;
     filesystem::ShownLength shown;
+
+    // Whether the format refuses to change the bytes (Entry::readOnly), and the permission bits.
+    // The owner's write bit is checked when a channel is served, not at each write, so a file made
+    // read-only goes on being written through what was opened for writing before, as POSIX has it.
     bool readOnly = false;
-    bool executable = false;
+    uint16_t mode = 0;
 
     // Whether the bytes must be produced rather than read from where the format says. See
     // Format::fetch.
@@ -199,9 +203,13 @@ struct Volume::State {
     std::vector<Entry> entries;
 
     // The modification time from the parent's entry, as for File. Zero for the root, which has no
-    // parent entry.
+    // parent entry. The mode too, and for the root what the format read while probing.
     uint64_t modified = 0;
+    uint16_t mode = kDirectoryMode;
     bool readOnly = false;
+
+    // Whether the owner may add, remove and rename names here.
+    bool writable() const { return !readOnly && (mode & kOwnerWrite); }
 
     // The directory holding this one, zero for the root. Every directory is opened from its parent,
     // and held ones are never dropped, so the chain of these reaches the root through held
@@ -257,9 +265,10 @@ struct Volume::State {
   // otherwise be the same one.
   size_t openFile(Inode parent, const Entry &entry);
 
-  // A directory's entries, read on first request. `parent` is the directory it was opened from.
-  base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false,
-                                         Inode parent = 0);
+  // A directory's entries, read on first request, described by its parent's entry, or for the
+  // root by the format. `parent` is the directory it was opened from.
+  base::Async<Directory *> openDirectory(Inode inode, uint64_t modified, uint16_t mode,
+                                         bool readOnly, Inode parent);
 
   // A channel to `directory`, through which nothing can be changed if `restricted`; see
   // Directory.restrict.
@@ -453,8 +462,10 @@ public:
       co_return;
     }
 
-    context.handles.file =
-        base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, *entry), restricted_));
+    // Writable only if the owner may write the file now, which a later change of mode leaves as it
+    // was for this channel.
+    context.handles.file = base::Channel(volume_.serveFile(
+        volume_.openFile(directory_.inode, *entry), restricted_ || !entry->writable()));
     context.reply();
     co_return;
   }
@@ -506,7 +517,8 @@ public:
     }
 
     Entry made;
-    if (!co_await volume_.format->create(*volume_.reader, directory_.inode, name, directory,
+    auto mode = static_cast<uint16_t>(context.params().getMode() & kModeBits);
+    if (!co_await volume_.format->create(*volume_.reader, directory_.inode, name, directory, mode,
                                          volume_.now(), made)) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -521,7 +533,8 @@ public:
     }
 
     // A directory returns no handle; the caller then uses openDirectory. A call returning either
-    // interface could not be typed.
+    // interface could not be typed. A file's channel may write whatever its mode says, as the
+    // descriptor open(O_CREAT) returns can.
     if (!directory) {
       context.handles.file =
           base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, made)));
@@ -641,7 +654,7 @@ public:
     }
     auto moving = into != &directory_;
 
-    if (readOnly() || into->readOnly) {
+    if (readOnly() || !into->writable()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -787,7 +800,7 @@ public:
     }
     std::string name = context.params().getName().cStr();
 
-    if (readOnly()) {
+    if (locked()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -807,10 +820,6 @@ public:
     }
     if (!found) {
       context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
-    if (found->readOnly) {
-      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     auto stored = found->name;
@@ -851,6 +860,70 @@ public:
     }
 
     directory_.changes.record(stored, ::ChangeKind::CHANGED);
+    context.reply();
+    co_return;
+  }
+
+  // As setModified, refused only by the mount and the channel, since the owner may change the mode
+  // of what it may not write.
+  base::rpc::Handled setMode(SetModeContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    std::string name = context.params().getName().cStr();
+
+    if (locked()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    const auto *found = findEntry(directory_.entries, name.c_str(), false);
+    if (!found) {
+      found = findEntry(directory_.entries, name.c_str(), true);
+    }
+    if (!found) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (found->symlink()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto stored = found->name;
+    auto mode = static_cast<uint16_t>(context.params().getMode() & kModeBits);
+
+    Entry updated;
+    if (!co_await volume_.format->setMode(
+            *volume_.reader, Place{directory_.inode, stored, found->inode}, mode, updated)) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+    volume_.startFlushing();
+
+    for (auto &entry : directory_.entries) {
+      if (filesystem::sameName(entry.name, name)) {
+        entry = updated;
+        break;
+      }
+    }
+
+    // What an open file reports of itself, and a held directory of itself, comes from this entry.
+    for (auto index : volume_.filesIn(directory_.inode)) {
+      auto &file = *volume_.files[index];
+      if (filesystem::sameName(file.name, name)) {
+        file.mode = updated.mode;
+      }
+    }
+    if (updated.directory()) {
+      for (auto &held : volume_.directories) {
+        if (!held->stale && (held->inode == updated.inode)) {
+          held->mode = updated.mode;
+        }
+      }
+    }
+
+    directory_.changes.record(stored, ::ChangeKind::CHANGED);
+    context.results().setMode(updated.mode);
     context.reply();
     co_return;
   }
@@ -906,6 +979,7 @@ public:
     context.results().setReadOnly(readOnly());
     context.results().setInode(directory_.inode);
     context.results().setChanges(directory_.changes.count());
+    context.results().setMode(directory_.mode);
     context.reply();
     co_return;
   }
@@ -961,8 +1035,8 @@ public:
       co_return;
     }
 
-    auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->readOnly,
-                                                  directory_.inode);
+    auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->mode,
+                                                  entry->readOnly, directory_.inode);
     if (!opened) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -995,8 +1069,9 @@ public:
       // Copied before the open suspends, which a change to `at` may relist meanwhile.
       auto inode = entry->inode;
       auto modified = entry->modified;
+      auto mode = entry->mode;
       auto readOnly = entry->readOnly;
-      auto *opened = co_await volume_.openDirectory(inode, modified, readOnly, at->inode);
+      auto *opened = co_await volume_.openDirectory(inode, modified, mode, readOnly, at->inode);
       if (!opened) {
         break;
       }
@@ -1033,7 +1108,7 @@ public:
     // meanwhile, but not what this request found.
     auto inode = entry->inode;
     auto modified = entry->modified;
-    auto readOnly = entry->readOnly;
+    auto readOnly = !entry->writable();
 
     std::string target;
     if (!co_await volume_.format->readLink(*volume_.reader, inode, target)) {
@@ -1073,9 +1148,12 @@ private:
     return false;
   }
 
-  // Whether nothing may be changed through this channel: the volume's, the directory's or the
-  // channel's own restriction.
-  bool readOnly() const { return volume_.readOnly || directory_.readOnly || restricted_; }
+  // Whether no name may be added, removed or renamed here: the volume's or the channel's
+  // restriction, or the directory's mode.
+  bool readOnly() const { return locked() || !directory_.writable(); }
+
+  // Whether nothing may be changed through this channel, a name's time and mode included.
+  bool locked() const { return volume_.readOnly || restricted_; }
 
   // What listening on or connecting to `name` meets, since nothing here is a socket: a name that is
   // something else, or none.
@@ -1113,7 +1191,7 @@ public:
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
-    context.results().setExecutable(file.executable);
+    context.results().setMode(file.mode);
     context.reply();
     co_return;
   }
@@ -1152,7 +1230,7 @@ public:
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
-    context.results().setExecutable(file.executable);
+    context.results().setMode(file.mode);
     context.reply();
     co_return;
   }
@@ -1294,8 +1372,8 @@ private:
     return false;
   }
 
-  // Whether `file` may not be changed through this channel: the volume's, the file's or the
-  // channel's own restriction.
+  // Whether `file` may not be changed through this channel: the volume's or the format's
+  // restriction, or the channel's own, which includes the owner's write bit when it was opened.
   bool readOnly(const Volume::State::File &file) const {
     return volume_.readOnly || file.readOnly || restricted_;
   }
@@ -1342,7 +1420,7 @@ size_t Volume::State::openFile(Inode parent, const Entry &entry) {
   file->size = size;
   file->modified = entry.modified;
   file->readOnly = entry.readOnly;
-  file->executable = entry.executable;
+  file->mode = entry.mode;
   file->compressed = entry.compressed;
   file->parent = parent;
   file->name = entry.name;
@@ -1365,6 +1443,7 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.inode = updated.inode;
   file.size = updated.size;
   file.modified = updated.modified;
+  file.mode = updated.mode;
   file.dated = true;
   file.state.publish(file.shown.of(file.size), file.modified);
 
@@ -1384,6 +1463,7 @@ void Volume::State::record(File &file, const Entry &updated) {
         entry.inode = updated.inode;
         entry.size = updated.size;
         entry.modified = updated.modified;
+        entry.mode = updated.mode;
         break;
       }
     }
@@ -1665,6 +1745,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
     file.size = entry.size;
     file.modified = entry.modified;
     file.readOnly = entry.readOnly;
+    file.mode = entry.mode;
     file.state.publish(file.shown.of(file.size), file.modified);
   }
 
@@ -1700,6 +1781,7 @@ base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::
       file.size = added->size;
       file.modified = added->modified;
       file.readOnly = added->readOnly;
+      file.mode = added->mode;
       file.state.publish(file.shown.of(file.size), file.modified);
     }
   }
@@ -1707,10 +1789,9 @@ base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::
   co_return true;
 }
 
-// Metadata defaults because the root is opened without an entry to take it from; see Directory.info
-// in services/filesystem.capnp.
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
-                                                                     bool readOnly, Inode parent) {
+                                                                     uint16_t mode, bool readOnly,
+                                                                     Inode parent) {
   for (auto &directory : directories) {
     if (!directory->stale && (directory->inode == inode)) {
       co_return directory.get();
@@ -1720,6 +1801,7 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
   auto directory = std::make_unique<Directory>();
   directory->inode = inode;
   directory->modified = modified;
+  directory->mode = mode;
   directory->readOnly = readOnly;
   directory->parent = parent;
   if (!co_await format->list(*reader, inode, directory->entries)) {
@@ -2689,7 +2771,10 @@ base::Async<bool> Volume::mount() {
   // one does).
   state_->readOnly = state_->reader->readOnly() || state_->format->readOnly();
 
-  if (!co_await state_->openDirectory(state_->format->root())) {
+  // The root has no entry to describe it, so no time; its mode the format read while probing. See
+  // Directory.info in services/filesystem.capnp.
+  if (!co_await state_->openDirectory(state_->format->root(), 0, state_->format->rootMode(), false,
+                                      0)) {
     co_return false;
   }
 

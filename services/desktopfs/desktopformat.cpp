@@ -138,6 +138,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     desktop::base::logError("The volume's root is missing or is not a directory.");
     co_return false;
   }
+  rootMode_ = root->header.mode();
 
   // The whole free-space map. At one bit per block it is 2 KB for a 64 MB volume, so holding it
   // costs less than reading a page of it, and an allocator that read the map on demand would put a
@@ -1463,10 +1464,12 @@ base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const st
       .inode = object,
       .size = found->header.size,
       .kind = kindOf(found->header.type),
-      .executable = found->header.executable(),
+      .mode = found->header.mode(),
       .compressed = found->header.compressed(),
       .modified = found->header.modified,
-      .readOnly = found->header.readOnly(),
+
+      // The tree of a compressed file covers its stream, which writes do not make.
+      .readOnly = found->header.compressed(),
   };
   co_return true;
 }
@@ -1982,7 +1985,7 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
                                              Entry &into) {
   Inode number = 0;
   auto *object = co_await objectOf(reader, target, number);
-  if (!object || object->header.readOnly()) {
+  if (!object) {
     co_return false;
   }
 
@@ -1991,10 +1994,24 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
   co_return co_await describe(reader, number, target.name, into);
 }
 
+base::Async<bool> DesktopFormat::setMode(Reader &reader, const Place &target, uint16_t mode,
+                                         Entry &into) {
+  Inode number = 0;
+  auto *object = co_await objectOf(reader, target, number);
+  if (!object || (object->header.type == desktopfs::kTypeSymlink)) {
+    co_return false;
+  }
+
+  object->header.setMode(mode);
+  changed(*object);
+  co_return co_await describe(reader, number, target.name, into);
+}
+
 base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
-                                        bool isDirectory, uint64_t modified, Entry &into) {
+                                        bool isDirectory, uint16_t mode, uint64_t modified,
+                                        Entry &into) {
   co_return co_await make(reader, directory, name,
-                          isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile, {},
+                          isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile, mode, {},
                           modified, into);
 }
 
@@ -2006,12 +2023,13 @@ base::Async<bool> DesktopFormat::createLink(Reader &reader, Inode directory,
     co_return false;
   }
 
-  co_return co_await make(reader, directory, name, desktopfs::kTypeSymlink, target, modified, into);
+  co_return co_await make(reader, directory, name, desktopfs::kTypeSymlink, kLinkMode, target,
+                          modified, into);
 }
 
 base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std::string &name,
-                                      uint16_t type, const std::string &target, uint64_t modified,
-                                      Entry &into) {
+                                      uint16_t type, uint16_t mode, const std::string &target,
+                                      uint64_t modified, Entry &into) {
   if (name.empty() || (name.size() > desktopfs::kMaximumNameLength)) {
     co_return false;
   }
@@ -2028,6 +2046,7 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
   auto number = takeObject();
   auto made = std::make_unique<Object>();
   made->header.type = type;
+  made->header.setMode(mode);
   made->header.modified = modified;
   made->header.created = modified;
   made->loaded = true;

@@ -104,21 +104,13 @@ def rewrite(root: Path, main: Path, flist: Path, blocks: Path, uploader: Path) -
         )
     )
 
-    source = include_desktop((root / "flist.c").read_text(), "flist.c")
+    source = (root / "flist.c").read_text()
     # hash_file_by_path() returns true on success, which upstream took for failure, so --checksum
     # failed every file of a directory being sent with "hash_file_by_path: Success".
     source = replace_once(
         source,
         "\t\t\trc = hash_file_by_path(AT_FDCWD, f->path,\n\t\t\t    f->st.size, f->md);\n\t\t\tif (rc) {\n",
         "\t\t\tif (!hash_file_by_path(AT_FDCWD, f->path,\n\t\t\t    f->st.size, f->md)) {\n",
-        "flist.c",
-    )
-    # A mode here says what anyone may do, 0777 for anything writable; desktop_sent_mode applies
-    # the umask, as a file made here would have.
-    source = replace_once(
-        source,
-        "\tf->st.mode = st->st_mode;\n",
-        "\tf->st.mode = desktop_sent_mode(st->st_mode);\n",
         "flist.c",
     )
     flist.write_text(source)

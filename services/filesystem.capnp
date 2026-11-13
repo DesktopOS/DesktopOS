@@ -34,18 +34,19 @@ struct DirectoryEntry {
   size @1 :UInt64;
   kind @2 :Kind;
 
-  # Executable attribute, or false when the format does not record it.
-  # This interface does not provide POSIX per-user permission bits.
-  executable @6 :Bool;
+  # Permission bits, as POSIX's st_mode has them below its type: the owner's, the group's and
+  # everyone's read, write and execute, and setuid, setgid and sticky (07777). Every file belongs to
+  # the one user, and only the owner's bits are checked; see services/files.md#permissions. A format
+  # that stores none reports what it allows.
+  mode @6 :UInt16;
 
   # Modification time in Unix seconds, or zero when unknown.
   # FAT local timestamps are interpreted as UTC because the format stores no zone.
   modified @3 :UInt64;
 
-  # Whether writing is impossible, either because the format marks the file read-only or because the
-  # mount allows no writes. They are combined because callers ask one question: access(W_OK) and
-  # stat()'s write bits want to know whether a write would succeed, and a file's own flag alone
-  # would say yes on a read-only volume.
+  # Whether writing is impossible: the owner may not write it, the format refuses to, or the mount
+  # or the channel listing it allows no writes. Combined because access(W_OK) asks one question,
+  # whether a write would succeed, which `mode` alone does not answer on a read-only volume.
   readOnly @4 :Bool;
 
   # Object identity reported as st_ino. Must be nonzero and unique within the volume.
@@ -130,10 +131,14 @@ interface Directory {
   # channel speaks. A Stream cannot describe itself, so its entry's `modified` and `inode` come with
   # it; for a file they are zero, and File.map reports them.
   #
-  # A name of kind `socket` succeeds with no channel and `socket` set, with its `modified` and
-  # `inode`, so a walk can describe it. Nothing opens one; Directory.connect reaches it.
+  # A name of kind `socket` succeeds with no channel and `socket` set, with its `modified`, `inode`
+  # and `mode`, so a walk can describe it. Nothing opens one; Directory.connect reaches it.
+  #
+  # The File channel may write only if the owner may write the file now, as well as the mount and
+  # this channel: changing the file's mode later does not change what an open channel may do, as
+  # POSIX has it for an open descriptor.
   open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64, stream :Bool,
-                           modified :UInt64, inode :UInt64, socket :Bool);
+                           modified :UInt64, inode :UInt64, socket :Bool, mode :UInt16);
 
   # The same for directories, which need a separate call since they are served by a different
   # interface and each channel speaks one. `device` has the same meaning as for open().
@@ -156,14 +161,19 @@ interface Directory {
   list @2 (cursor :UInt32) -> (entries :List(DirectoryEntry), next :UInt32, more :Bool);
 
   # `changes` is the count watch() has reached, which is the `seen` to pass to learn about changes
-  # after this call. Zero for a directory that does not count changes.
-  info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64, changes :UInt64);
+  # after this call. Zero for a directory that does not count changes. `readOnly` says whether a
+  # name can be created, removed or renamed here, and `mode` is the directory's own, as in
+  # DirectoryEntry.
+  info @3 () -> (modified :UInt64, readOnly :Bool, inode :UInt64, changes :UInt64, mode :UInt16);
 
-  # Creates a file or directory. Returns a File channel only for a file; use
-  # openDirectory after directory creation. kExists means a duplicate name,
-  # kAccessDenied read-only access, kIllegalSequence a name that is not UTF-8 (library/text.md), and
-  # kBadFormat a name the format cannot store.
-  create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
+  # Creates a file or directory with permission bits `mode`, which the caller has already masked
+  # with its umask; a format that cannot store them all keeps what it can (services/files.md).
+  # Returns a File channel only for a file, which may write whatever `mode` says, as POSIX's
+  # open(O_CREAT) gives a writable descriptor to a file it makes read-only; use openDirectory after
+  # directory creation. kExists means a duplicate name, kAccessDenied read-only access,
+  # kIllegalSequence a name that is not UTF-8 (library/text.md), and kBadFormat a name the format
+  # cannot store.
+  create @4 (name :Text, directory :Bool, mode :UInt16) -> (file :UInt32 $Rpc.handle(channel));
 
   # Makes `name` a symbolic link to `target`. The target is stored as given and not resolved, so it
   # need not exist, and a relative one is relative to this directory. kExists means a duplicate name,
@@ -193,10 +203,17 @@ interface Directory {
   # Whether it is also one step on disk depends on the format; see services/files.md.
   rename @6 (name :Text, to :Text, replace :Bool, into :UInt32 $Rpc.handle(channel)) -> ();
 
-  # Sets a name's modification time. Like setting a file's length, this is a parent operation, since
-  # formats such as FAT store the timestamp in the parent. The value is whole seconds since the
-  # epoch; access times are not part of the file system contract.
+  # Sets a name's modification time. A parent operation, since formats such as FAT store the
+  # timestamp in the parent. The value is whole seconds since the epoch; access times are not part
+  # of the file system contract. The owner may date what it may not write, so only the mount and
+  # this channel can refuse, with kAccessDenied.
   setModified @8 (name :Text, modified :UInt64) -> ();
+
+  # Sets a name's permission bits, as chmod does, and returns what the format kept: one that stores
+  # fewer bits keeps what it can (services/files.md#permissions). A parent operation, as
+  # setModified is, and refused the same way. kNotFound if the name is absent, kInvalid for a
+  # symbolic link, whose mode is fixed, and kNoCall from a file system whose modes are fixed.
+  setMode @17 (name :Text, mode :UInt16) -> (mode :UInt16);
 
   # Changes to this directory's names after `seen`, waiting until there is at least one.
   #
@@ -287,8 +304,8 @@ enum ChangeKind {
 # File metadata and shared pageset access. Readers map the pageset and fault data
 # in through the pager; there is no separate read RPC. See services/files.md.
 interface File {
-  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64,
-                 executable :Bool);
+  # `readOnly` says whether this channel can write the file, `mode` what the file's mode is now.
+  info @0 () -> (size :UInt64, modified :UInt64, readOnly :Bool, inode :UInt64, mode :UInt16);
 
   # Returns the shared cached pageset and the file's byte window within it. offset can be
   # nonzero for archive files; padding after size in the final page is zero.
@@ -300,7 +317,7 @@ interface File {
   # The handle permits writing only when the mount and file do. Supplied pages initially
   # map read-only; first writes request backing from the pager before becoming writable.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
-                modified :UInt64, readOnly :Bool, inode :UInt64, executable :Bool,
+                modified :UInt64, readOnly :Bool, inode :UInt64, mode :UInt16,
                 state :UInt32 $Rpc.handle(pageset));
 
   # Writes the file's dirty pages back now. With `durable`, as fsync asks, also makes the file

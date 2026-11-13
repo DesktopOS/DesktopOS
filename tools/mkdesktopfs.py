@@ -43,7 +43,6 @@ from desktopfs import (
     FIRST_FREE_BLOCK,
     FIRST_OBJECT,
     FLAG_COMPRESSED,
-    FLAG_EXECUTABLE,
     FREED,
     LABEL_SIZE,
     LOG_CHECKSUM_OFFSET,
@@ -69,6 +68,8 @@ from desktopfs import (
     VERSION,
     checksum,
     levels_for,
+    mode_flags,
+    mode_of,
     record_length,
     seal,
 )
@@ -100,12 +101,23 @@ GENERATION = 1
 Pointer = tuple[int, int, int]
 
 
+# The modes the writer gives what it places: a program, any other file, a directory, and a symbolic link, whose mode
+# nothing changes. Fixed rather than taken from the files given, so an image does not depend on the umask it was built
+# under. See services/files.md#permissions.
+PROGRAM_MODE = 0o755
+FILE_MODE = 0o644
+DIRECTORY_MODE = 0o755
+LINK_MODE = 0o777
+
+
 class Entry:
     """One node in the tree being built. A directory holds children; anything else holds bytes."""
 
-    def __init__(self, kind: int, executable: bool = False) -> None:
+    def __init__(self, kind: int, mode: int | None = None) -> None:
         self.kind = kind
-        self.executable = executable
+        if mode is None:
+            mode = {TYPE_DIRECTORY: DIRECTORY_MODE, TYPE_SYMLINK: LINK_MODE}.get(kind, FILE_MODE)
+        self.mode = mode
         self.data = b""
         self.children: dict[str, Entry] = {}
         self.object = 0
@@ -396,7 +408,7 @@ def directory_bytes(entry: Entry, order: list[str]) -> bytes:
             length,
             len(encoded),
             below.kind,
-            FLAG_EXECUTABLE if below.executable else 0,
+            0,
         )
         record[DIRECTORY_RECORD_SIZE : DIRECTORY_RECORD_SIZE + len(encoded)] = encoded
         current += record
@@ -447,7 +459,7 @@ def build(
         return OBJECT_HEADER.pack(kind, flags, levels, size, when, when, stored, *root)
 
     def entry_header(entry: Entry, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
-        flags = FLAG_EXECUTABLE if entry.executable else 0
+        flags = mode_flags(entry.mode)
         flags |= FLAG_COMPRESSED if stored else 0
         return header(entry.kind, flags, levels, root, size, stored)
 
@@ -949,8 +961,9 @@ class Volume:
         """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
 
         def descend(number: int) -> Entry:
-            directory = Entry(TYPE_DIRECTORY)
-            for name, obj, kind, flags in self.entries(number):
+            (_, flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(number))
+            directory = Entry(TYPE_DIRECTORY, mode_of(flags))
+            for name, obj, kind, _ in self.entries(number):
                 if kind == TYPE_DIRECTORY:
                     directory.children[name] = descend(obj)
                     continue
@@ -958,7 +971,7 @@ class Volume:
                 (_, object_flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
                 if object_flags & FLAG_COMPRESSED:
                     raise SystemExit(f"mkdesktopfs: {name} is compressed, which this does not read")
-                entry = Entry(kind, executable=bool(flags & FLAG_EXECUTABLE))
+                entry = Entry(kind, mode_of(object_flags))
                 entry.data = self.read(header)
                 directory.children[name] = entry
             return directory
@@ -978,11 +991,10 @@ class Volume:
             )
 
         def descend(number: int, indent: str) -> None:
-            for name, obj, kind, flags in self.entries(number):
-                (_, _, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
+            for name, obj, kind, _ in self.entries(number):
+                (_, flags, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(self.header(obj))
                 mark = "/" if kind == TYPE_DIRECTORY else ("@" if kind == TYPE_SYMLINK else "")
-                star = "*" if flags & FLAG_EXECUTABLE else ""
-                print(f"{indent}{name}{mark}{star}  {size}  #{obj}")
+                print(f"{indent}{name}{mark}  {mode_of(flags):04o}  {size}  #{obj}")
                 if kind == TYPE_DIRECTORY:
                     descend(obj, indent + "  ")
 
@@ -1100,7 +1112,7 @@ def main() -> int:
         action="append",
         default=[],
         metavar=("IMAGE_PATH", "FILE"),
-        help="the same, marked executable",
+        help=f"the same, as a program: mode {PROGRAM_MODE:o} rather than {FILE_MODE:o}",
     )
     parser.add_argument(
         "--remove",
@@ -1116,7 +1128,8 @@ def main() -> int:
         action="append",
         default=[],
         metavar=("IMAGE_PATH", "DIRECTORY"),
-        help="every file and symbolic link under DIRECTORY, placed under IMAGE_PATH, executable where the file is",
+        help="every file and symbolic link under DIRECTORY, placed under IMAGE_PATH,"
+        f" as a program (mode {PROGRAM_MODE:o}) where the file is executable",
     )
     parser.add_argument(
         "--symlink",
@@ -1262,14 +1275,14 @@ def main() -> int:
 
     named: list[tuple[str, Entry]] = []
 
-    plain = [(path, source, False) for path, source in options.entry]
-    marked = [(path, source, True) for path, source in options.executable]
+    plain = [(path, source, FILE_MODE) for path, source in options.entry]
+    marked = [(path, source, PROGRAM_MODE) for path, source in options.executable]
 
-    for image_path, source, executable in plain + marked:
+    for image_path, source, mode in plain + marked:
         if not os.path.isfile(source):
             sys.stderr.write(f"mkdesktopfs: missing input: {source}\n")
             return 1
-        entry = Entry(TYPE_FILE, executable=executable)
+        entry = Entry(TYPE_FILE, mode)
         with open(source, "rb") as handle:
             entry.data = handle.read()
         named.append((image_path, entry))
@@ -1287,7 +1300,7 @@ def main() -> int:
                     entry = Entry(TYPE_SYMLINK)
                     entry.data = os.readlink(source).encode()
                 else:
-                    entry = Entry(TYPE_FILE, executable=os.access(source, os.X_OK))
+                    entry = Entry(TYPE_FILE, PROGRAM_MODE if os.access(source, os.X_OK) else FILE_MODE)
                     with open(source, "rb") as handle:
                         entry.data = handle.read()
                 named.append((image_path.rstrip("/") + "/" + relative, entry))

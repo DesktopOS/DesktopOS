@@ -41,6 +41,7 @@
 #include <dirent.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <filesystem/state.h>
 #include <limits.h>
@@ -200,10 +201,12 @@ struct FileDescription {
   uint64_t device = 0;
 
   // Metadata map() returned with the pages, kept so fstat() on an open descriptor needs no second
-  // message (which is why File.map returns it).
+  // message (which is why File.map returns it). `mode` is the permission bits; see
+  // services/files.md#permissions.
   uint64_t modified = 0;
   uint64_t inode = 0;
   bool readOnly = false;
+  uint16_t mode = 0;
 
   // Only for a walk told to stop at a symbolic link. A link is not opened as a file and has no
   // pages; its bytes are the target Directory.readLink returned.
@@ -248,6 +251,7 @@ struct DeviceDescription {
   uint64_t device = 0;
   uint64_t modified = 0;
   uint64_t inode = 0;
+  uint16_t mode = 0;
 };
 
 struct DirectoryEntry {
@@ -266,6 +270,7 @@ struct DirectoryDescription {
   uint64_t device = 0;
   uint64_t inode = 0;
   bool readOnly = false;
+  uint16_t mode = 0;
 
   // Guarded by `lock`: readdir() and seeking move the position, and setting the time changes
   // `modified`. The entries are listed once, at open.
@@ -374,7 +379,7 @@ class Files {
 public:
   Files();
 
-  int open(const char *path, int flags, int *descriptor);
+  int open(const char *path, int flags, uint16_t mode, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
   int makeCounter(unsigned int initial, int flags, int *descriptor);
@@ -385,7 +390,7 @@ public:
   int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
   int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
 
-  int openAt(int directory, const char *path, int flags, int *descriptor);
+  int openAt(int directory, const char *path, int flags, uint16_t mode, int *descriptor);
   // A read that a terminal event ended returns EINTR with `signal` set to the signal it is owed as,
   // for the caller to deliver. See readFile.
   int read(int descriptor, void *buffer, size_t count, long *transferred);
@@ -415,7 +420,7 @@ public:
   int resize(int descriptor, const char *path, uint64_t length);
   int allocate(int descriptor, uint64_t offset, uint64_t length);
   int remove(int directory, const char *path, bool isDirectory);
-  int makeDirectory(int directory, const char *path);
+  int makeDirectory(int directory, const char *path, uint16_t mode);
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
   int makeLink(const char *target, int directory, const char *path);
   int sync(int descriptor);
@@ -424,6 +429,7 @@ public:
   int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
                uint64_t modified);
+  int setMode(int directory, const char *path, bool follow, uint16_t mode);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
   int readinessEvent(int descriptor, EventHandle *event);
   int readinessSource(int descriptor, Handle *source);
@@ -589,10 +595,12 @@ private:
 
   int normalize(const char *path, std::string &normalized) const;
 
-  // Creates a name in its parent directory, as O_CREAT and mkdir() do. Takes an already resolved
-  // path, unlike makeDirectory. With `followLast`, a link at the path is followed and what it names
-  // is created, as O_CREAT does for a link to a missing file.
-  int create(const std::string &resolved, bool directory, bool followLast = false);
+  // Creates a name in its parent directory, as O_CREAT and mkdir() do, with permission bits
+  // `mode`. Takes an already resolved path, unlike makeDirectory. With `followLast`, a link at the
+  // path is followed and what it names is created, as O_CREAT does for a link to a missing file.
+  // A file's channel goes to `made`, and the device it is on to `device`, when given.
+  int create(const std::string &resolved, bool directory, uint16_t mode, bool followLast = false,
+             base::Channel *made = nullptr, uint64_t *device = nullptr);
 
   // Sets a file's length, remapping if it grew past its pages. A mapping keeps its window, so
   // reaching the new part means mapping again. Takes the file's lock.
@@ -979,6 +987,7 @@ SystemCallError describeDirectory(rpc::Directory::Client &directory, uint64_t de
     into.modified = described.results().getModified();
     into.readOnly = described.results().getReadOnly();
     into.inode = described.results().getInode();
+    into.mode = described.results().getMode();
   }
   return described.status();
 }
@@ -1014,6 +1023,7 @@ int mapFile(base::Channel channel, FileDescription &into) {
   into.modified = placed.results().getModified();
   into.readOnly = placed.results().getReadOnly();
   into.inode = placed.results().getInode();
+  into.mode = placed.results().getMode();
 
   auto extent = (into.window + into.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
   if (!extent) {
@@ -1079,6 +1089,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
     into.stream = std::move(opened.stream);
     into.modified = opened.modified;
     into.inode = opened.inode;
+    into.mode = opened.mode;
     return 0;
   }
 
@@ -1086,6 +1097,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
     into.socket = true;
     into.modified = opened.modified;
     into.inode = opened.inode;
+    into.mode = opened.mode;
     return 0;
   }
 
@@ -1096,6 +1108,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
     into.modified = opened.modified;
     into.readOnly = opened.readOnly;
     into.inode = opened.inode;
+    into.mode = opened.mode;
     return 0;
   }
 
@@ -1127,13 +1140,27 @@ struct ParentClient {
   rpc::Directory::Client *held;
 };
 
+// Why a directory refused a change to its names: EACCES if its mode does not let its owner write
+// it, or EROFS if the mount or the channel does not, which a refusal does not say itself.
+int refusalIn(rpc::Directory::Client &directory) {
+  auto described = directory.infoRequest().send().wait();
+  return (described.ok() && !(described.results().getMode() & filesystem::kOwnerWrite)) ? EACCES
+                                                                                        : EROFS;
+}
+
 // Creating and removing a name, which are calls on the containing directory rather than on a path.
 // openParent finds that directory. Returns an errno. Files::rename makes its own call, since it
 // involves two directories.
+//
+// A file is created with permission bits `mode`, already masked with the umask, and its channel is
+// returned in `made`, with the device it is on, if the caller asks: one opened again by name may
+// not write a file whose mode says its owner may not, which a file just made may be written
+// whatever its mode says.
 enum class NameChange { kCreate, kRemove };
 
 int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
-               NameChange operation, bool directory, bool followLast = false) {
+               NameChange operation, bool directory, bool followLast = false, uint16_t mode = 0,
+               base::Channel *made = nullptr, uint64_t *madeDevice = nullptr) {
   auto parent = vfs::openParent(root, path, rootDevice, followLast);
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
@@ -1148,10 +1175,16 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
     auto request = in.held->createRequest();
     request.setName(parent.name.c_str());
     request.setDirectory(directory);
+    request.setMode(mode);
 
-    // A file created this way is reopened later, so the handle returned here closes with the
-    // response.
-    answer = request.send().wait().status();
+    auto created = request.send().wait();
+    answer = created.status();
+    if (created.ok() && made) {
+      *made = created.handles.file.take();
+      if (madeDevice) {
+        *madeDevice = parent.device;
+      }
+    }
   } else {
     auto request = in.held->removeRequest();
     request.setName(parent.name.c_str());
@@ -1164,7 +1197,7 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   case SystemCallError::kExists:
     return EEXIST;
   case SystemCallError::kAccessDenied:
-    return EROFS;
+    return refusalIn(*in.held);
   case SystemCallError::kNotFound:
     return ENOENT;
   case SystemCallError::kNotReady:
@@ -1199,6 +1232,32 @@ int changeModified(rpc::Directory::Client &root, uint64_t rootDevice, const std:
          : (answer == SystemCallError::kAccessDenied) ? EROFS
          : (answer == SystemCallError::kNotFound)     ? ENOENT
          : (answer == SystemCallError::kNoCall)       ? ENOSYS
+                                                      : EIO;
+}
+
+// Sets a name's permission bits through its parent, as changeModified sets its time. A symbolic
+// link's mode is fixed, which lchmod() reports as EOPNOTSUPP, and a file system whose modes are
+// fixed refuses as POSIX refuses a user who does not own the file, with EPERM.
+int changeMode(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
+               bool follow, uint16_t mode) {
+  auto parent = vfs::openParent(root, path, rootDevice, follow);
+  if (!parent.ok()) {
+    return (parent.status == SystemCallError::kInvalid)        ? EINVAL
+           : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
+  }
+
+  ParentClient in(root, std::move(parent.directory));
+  auto request = in.held->setModeRequest();
+  request.setName(parent.name.c_str());
+  request.setMode(mode);
+  auto answer = request.send().wait().status();
+
+  return (answer == SystemCallError::kSuccess)        ? 0
+         : (answer == SystemCallError::kAccessDenied) ? EROFS
+         : (answer == SystemCallError::kNotFound)     ? ENOENT
+         : (answer == SystemCallError::kInvalid)      ? EOPNOTSUPP
+         : (answer == SystemCallError::kNoCall)       ? EPERM
                                                       : EIO;
 }
 
@@ -1579,13 +1638,14 @@ void Files::forgetWatched(OpenFile &closed) {
 // Directories may be opened, as POSIX allows: toybox's ls opens a directory named on its command
 // line with open(), and its dirtree walk uses openat(), so both must behave the same. Reading such
 // a descriptor returns EISDIR, in read() below.
-int Files::open(const char *path, int flags, int *descriptor) {
-  return openAt(AT_FDCWD, path, flags, descriptor);
+int Files::open(const char *path, int flags, uint16_t mode, int *descriptor) {
+  return openAt(AT_FDCWD, path, flags, mode, descriptor);
 }
 
 // Opens a file or directory. Walks open each directory they descend into, and fdopendir() reads
-// entries from the result.
-int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
+// entries from the result. `mode` is what O_CREAT gives a file it makes, already masked with the
+// umask.
+int Files::openAt(int directory, const char *path, int flags, uint16_t mode, int *descriptor) {
   std::string resolved;
   if (auto error = resolveAt(directory, path, resolved)) {
     return error;
@@ -1650,9 +1710,14 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     // A name that exists although the walk found nothing is a link to a missing file. O_CREAT
     // makes that file, as POSIX has it. EEXIST again means another program made it meanwhile, and
     // the walk below opens it.
-    auto made = create(resolved, false);
+    //
+    // The file just made is opened through the channel creating it gave, which may write it
+    // whatever its mode says, as POSIX has the descriptor O_CREAT returns.
+    base::Channel channel;
+    uint64_t device = 0;
+    auto made = create(resolved, false, mode, false, &channel, &device);
     if ((made == EEXIST) && follow) {
-      made = create(resolved, false, true);
+      made = create(resolved, false, mode, true, &channel, &device);
       made = (made == EEXIST) ? 0 : made;
     }
     if (made) {
@@ -1660,7 +1725,12 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     }
 
     isDirectory = false;
-    error = locate(resolved.c_str(), *file, isDirectory, true, start);
+    if (channel.valid()) {
+      file->device = device;
+      error = mapFile(std::move(channel), *file);
+    } else {
+      error = locate(resolved.c_str(), *file, isDirectory, true, start);
+    }
   } else if (!error && exclusive) {
     return EEXIST;
   }
@@ -1699,6 +1769,7 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     device->device = file->device;
     device->modified = file->modified;
     device->inode = file->inode;
+    device->mode = file->mode;
     opened->device = std::move(device);
     return place(std::move(opened), 0, descriptor);
   }
@@ -2573,6 +2644,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       into->device = entry->device->device;
       into->modified = entry->device->modified;
       into->inode = entry->device->inode;
+      into->mode = entry->device->mode;
+      into->described = true;
       return 0;
     }
 
@@ -2608,6 +2681,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       into->modified = directory.modified;
       into->readOnly = directory.readOnly;
       into->inode = directory.inode;
+      into->mode = directory.mode;
+      into->described = true;
     } else if (entry->file) {
       auto &file = *entry->file;
       std::lock_guard held(file.lock);
@@ -2618,6 +2693,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       into->modified = file.modified;
       into->readOnly = file.readOnly;
       into->inode = file.inode;
+      into->mode = file.mode;
+      into->described = true;
     } else {
       return EBADF;
     }
@@ -2665,6 +2742,8 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   into->modified = measured.modified;
   into->readOnly = measured.readOnly;
   into->inode = measured.inode;
+  into->mode = measured.mode;
+  into->described = true;
   return 0;
 }
 
@@ -2731,12 +2810,14 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   return 0;
 }
 
-int Files::create(const std::string &resolved, bool directory, bool followLast) {
+int Files::create(const std::string &resolved, bool directory, uint16_t mode, bool followLast,
+                  base::Channel *made, uint64_t *device) {
   if (!reach()) {
     return ENOSYS;
   }
 
-  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, followLast);
+  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, followLast, mode,
+                    made, device);
 }
 
 int Files::remove(int directory, const char *path, bool isDirectory) {
@@ -2777,7 +2858,7 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
   return changeName(*root_, rootDevice_, resolved, NameChange::kRemove, isDirectory);
 }
 
-int Files::makeDirectory(int directory, const char *path) {
+int Files::makeDirectory(int directory, const char *path, uint16_t mode) {
   std::string resolved;
   if (auto error = resolveAt(directory, path, resolved)) {
     return error;
@@ -2796,7 +2877,7 @@ int Files::makeDirectory(int directory, const char *path) {
     return error;
   }
 
-  return create(resolved, true);
+  return create(resolved, true, mode);
 }
 
 int Files::rename(int fromDirectory, const char *from, int toDirectory, const char *to) {
@@ -2868,8 +2949,19 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     return 0;
   case SystemCallError::kExists:
     return EEXIST;
-  case SystemCallError::kAccessDenied:
-    return EROFS;
+  case SystemCallError::kAccessDenied: {
+    // Either directory may have refused. The destination's went with the request, so it is found
+    // again, which only a refusal costs.
+    if (auto error = refusalIn(*in.held); error == EACCES) {
+      return error;
+    }
+    auto again = vfs::openParent(*root_, destination, rootDevice_);
+    if (!again.ok()) {
+      return EROFS;
+    }
+    ParentClient there(*root_, std::move(again.directory));
+    return refusalIn(*there.held);
+  }
   case SystemCallError::kNotFound:
     return ENOENT;
   case SystemCallError::kNotReady:
@@ -3356,7 +3448,7 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
   // By path (truncate() rather than ftruncate()): open, resize, close, since only the file system
   // can shorten a file and reaching it requires opening it.
   int opened = -1;
-  if (auto error = open(path, O_WRONLY, &opened)) {
+  if (auto error = open(path, O_WRONLY, 0, &opened)) {
     return error;
   }
 
@@ -3525,6 +3617,68 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
   return error;
 }
 
+// chmod and its forms: a path resolved against `directory`, or the descriptor itself when `path` is
+// null or empty, by the name it was opened with, as setTimes finds one. Open descriptions of the
+// name learn the mode, so fstat() agrees with stat(). A pipe or socket has no mode to set: EINVAL,
+// as POSIX allows fchmod() of a pipe to fail.
+int Files::setMode(int directory, const char *path, bool follow, uint16_t mode) {
+  std::string resolved;
+  if (!path || !*path) {
+    if (streamOf(directory) >= 0) {
+      return EINVAL;
+    }
+    auto entry = find(directory);
+    if (!entry) {
+      return EBADF;
+    }
+    if (!entry->file && !entry->directory && !entry->device) {
+      return EINVAL;
+    }
+    resolved = entry->path;
+  } else if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+  follow = follow || namesDirectory(path);
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  if (auto error = changeMode(*root_, rootDevice_, resolved, follow, mode)) {
+    return error;
+  }
+
+  // What the file system kept, which may be less than was asked for (FAT keeps one bit).
+  FileDescription changed;
+  auto isDirectory = false;
+  if (locate(resolved.c_str(), changed, isDirectory, follow)) {
+    return 0;
+  }
+
+  std::vector<std::shared_ptr<OpenFile>> named;
+  {
+    std::lock_guard held(tableLock_);
+    forEachEntry([&](const auto &entry) {
+      if (entry->path == resolved) {
+        named.push_back(entry);
+      }
+    });
+  }
+
+  for (const auto &entry : named) {
+    if (entry->file) {
+      std::lock_guard held(entry->file->lock);
+      entry->file->mode = changed.mode;
+    } else if (entry->directory) {
+      std::lock_guard held(entry->directory->lock);
+      entry->directory->mode = changed.mode;
+    } else if (entry->device) {
+      entry->device->mode = changed.mode;
+    }
+  }
+  return 0;
+}
+
 int Files::openDirectory(const char *path, int *descriptor) {
   std::string normalized;
   if (auto error = normalize(path, normalized)) {
@@ -3550,6 +3704,7 @@ int Files::placeDirectory(FileDescription &found, const std::string &path, int *
   directory->modified = found.modified;
   directory->readOnly = found.readOnly;
   directory->inode = found.inode;
+  directory->mode = found.mode;
   directory->held = std::move(found.heldDirectory);
   auto &client = directory->held ? directory->held->client : *root_;
 
@@ -3687,10 +3842,13 @@ int Files::access(const char *path, int mode) {
     return error;
   }
 
-  // Everything reachable is readable and executable, so X_OK only checks existence until file
-  // permissions exist. W_OK follows the entry's read-only flag, which also reflects a read-only
-  // mount.
-  return ((mode & W_OK) && found.readOnly) ? EROFS : 0;
+  // Everything reachable is readable and executable, so X_OK only checks existence. W_OK follows
+  // whether a write would succeed, EACCES if the owner's write bit is what refuses it and EROFS if
+  // the mount or the view does.
+  if ((mode & W_OK) && found.readOnly) {
+    return (found.mode & filesystem::kOwnerWrite) ? EROFS : EACCES;
+  }
+  return 0;
 }
 
 // The working directory with its symbolic links resolved, as POSIX's getcwd() reports the
@@ -4672,8 +4830,8 @@ int removePath(int directory, const char *path, bool isDirectory) {
   return files().remove(directory, path, isDirectory);
 }
 
-int makeDirectoryAt(int directory, const char *path) {
-  return files().makeDirectory(directory, path);
+int makeDirectoryAt(int directory, const char *path, uint16_t mode) {
+  return files().makeDirectory(directory, path, mode);
 }
 
 int renamePath(int fromDirectory, const char *from, int toDirectory, const char *to) {
@@ -4699,15 +4857,19 @@ int setFileTimes(int directory, const char *path, bool follow, bool updateModifi
   return files().setTimes(directory, path, follow, updateModified, modified);
 }
 
-int openFile(const char *path, int flags, int *descriptor) {
-  return files().open(path, flags, descriptor);
+int setFileMode(int directory, const char *path, bool follow, uint16_t mode) {
+  return files().setMode(directory, path, follow, mode);
+}
+
+int openFile(const char *path, int flags, uint16_t mode, int *descriptor) {
+  return files().open(path, flags, mode, descriptor);
 }
 
 int openMemoryFile(const void *bytes, size_t length, int *descriptor) {
   return files().openMemory(bytes, length, descriptor);
 }
-int openFileAt(int directory, const char *path, int flags, int *descriptor) {
-  return files().openAt(directory, path, flags, descriptor);
+int openFileAt(int directory, const char *path, int flags, uint16_t mode, int *descriptor) {
+  return files().openAt(directory, path, flags, mode, descriptor);
 }
 
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
@@ -5194,6 +5356,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .makeLink = makeLinkAt,
                                               .sync = syncFile,
                                               .setTimes = setFileTimes,
+                                              .setMode = setFileMode,
                                               .terminalMode = terminalMode,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,

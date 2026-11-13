@@ -136,6 +136,7 @@ void restricted(Checks &checks, const std::string &scratch) {
 
   auto create = readOnly.createRequest();
   create.setName("made");
+  create.setMode(0644);
   denied(create.send().wait().status(), "a restricted channel created a file");
 
   auto link = readOnly.createLinkRequest();
@@ -179,12 +180,14 @@ void restricted(Checks &checks, const std::string &scratch) {
     rpc::Directory::Client innerClient(innerTransport);
     auto below = innerClient.createRequest();
     below.setName("made");
+    below.setMode(0644);
     denied(below.send().wait().status(), "a directory opened through a restricted one created");
   }
 
   // The unrestricted channel is not narrowed by the restricted one.
   auto writable = open.createRequest();
   writable.setName("made");
+  writable.setMode(0644);
   checks.expect(writable.send().wait().ok(), scratch,
                 "restricting a channel narrowed the one it came from");
 

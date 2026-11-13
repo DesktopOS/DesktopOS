@@ -10,7 +10,7 @@ arguments lists.
 ```sh
 rsync -av /Home/Documents/ /Volumes/Stick/Documents/
 rsync -av user@example.com:photos/ /Home/Photos/
-rsync -av --no-perms /Home/Projects/ user@example.com:backup/projects/
+rsync -av /Home/Projects/ user@example.com:backup/projects/
 ```
 
 A remote host needs an rsync on its `PATH`, or `--rsync-path`. rsync starts `ssh` by its bare
@@ -57,10 +57,9 @@ upstream change fails the build rather than quietly dropping a change:
   of upstream's socket pair as its standard input and output with `posix_spawnp`, and the child
   reads, writes and polls that socket itself
   ([spawn.h](../../user-include/base/spawn.h)). Upstream's child branch is never taken.
-- `flist.c` sends each mode with the umask applied (`desktop_sent_mode`), since `stat` reports
-  0777 for anything writable (see [Limitations](#limitations)). It also reads a true return
-  from `hash_file_by_path()` as success, which upstream took for failure, an upstream bug that
-  failed every file of a directory sent with `--checksum` with `hash_file_by_path: Success`.
+- `flist.c` reads a true return from `hash_file_by_path()` as success, which upstream took for
+  failure, an upstream bug that failed every file of a directory sent with `--checksum` with
+  `hash_file_by_path: Success`.
 - `blocks.c` rolls the fast checksum over `signed char`, as `hash_fast()` computes it, an
   upstream bug: plain `char` is unsigned on AArch64, where no block was found away from its old
   offset, so everything after the first change in a file was sent whole.
@@ -70,12 +69,10 @@ upstream change fails the build rather than quietly dropping a change:
 
 ## Limitations
 
-- **Modes and owners.** DesktopOS files have no permission bits or owners
-  ([the C library](../../library/README.md#the-c-library)): each reports as one anyone may read
-  and run, and write unless it is read-only. So `-a` (or `-p`) sends 0755 for every file and
-  directory, which marks regular files executable on the other side; `--no-perms` leaves new
-  files to the receiver's defaults. Received modes, owners and groups (`-p`, `-o`, `-g`) change
-  nothing here.
+- **Modes and owners.** Every file belongs to the one user, who is not root, so received owners
+  and groups (`-o`, `-g`) are not kept, as for any receiver that is not root. Modes (`-p`, part
+  of `-a`) are sent and kept whole on a volume and in `/tmp`, and on FAT only as the read-only
+  attribute ([permissions](../../services/files.md#permissions)).
 - **Modification times.** A write into pages of a file that were written since the volume last
   wrote them back does not change the file's modification time. A file changed in place without
   changing its size can then look unchanged to rsync's quick check, size and time, and be

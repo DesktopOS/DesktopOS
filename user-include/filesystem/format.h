@@ -12,6 +12,7 @@
 #include <base/pageset.h>
 #include <base/system/handle.h>
 #include <desktop/export.h>
+#include <filesystem/mode.h>
 #include <memory>
 #include <stddef.h>
 #include <stdint.h>
@@ -54,21 +55,27 @@ struct Entry {
   uint64_t size = 0;
   Kind kind = Kind::kFile;
 
-  // Executable attribute. Per-user permission bits are unsupported.
-  bool executable = false;
+  // Permission bits (kModeBits): as the format stores them, or for one that stores fewer, what it
+  // allows. See services/files.md#permissions.
+  uint16_t mode = 0;
 
   // Whether the file's bytes must be produced rather than located (see Format::fetch). Readers
   // never need to know; the library uses it to choose how to fill a page.
   bool compressed = false;
 
-  // Last modification time in seconds since the epoch, and whether the entry is read-only. Formats
-  // that record neither report zero and false, meaning unknown rather than 1970 (see
-  // services/filesystem.capnp).
+  // Last modification time in seconds since the epoch. A format that records none reports zero,
+  // meaning unknown rather than 1970 (see services/filesystem.capnp).
   uint64_t modified = 0;
+
+  // Whether the format refuses to change the bytes whatever the mode says, as desktopfs does a
+  // compressed file. Not the owner's write bit, which the mode holds and the owner may set again.
   bool readOnly = false;
 
   bool directory() const { return kind == Kind::kDirectory; }
   bool symlink() const { return kind == Kind::kSymlink; }
+
+  // Whether the owner may write it: its bytes for a file, its names for a directory.
+  bool writable() const { return !readOnly && (mode & kOwnerWrite); }
 };
 
 // Volume capacity in format blocks. Free blocks exclude allocated metadata and retained
@@ -305,6 +312,10 @@ public:
   // The root directory's inode.
   virtual Inode root() const = 0;
 
+  // The root directory's mode, read while probing, since no directory holds an entry for it. A
+  // format that stores none reports what it allows.
+  virtual uint16_t rootMode() const { return kDirectoryMode; }
+
   // Every entry in a directory, in the format's order.
   virtual base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) = 0;
 
@@ -367,18 +378,30 @@ public:
   }
 
   // Changes only the modification time. Separate from truncate so directories and symbolic links
-  // can be timestamped without a file length.
+  // can be timestamped without a file length. The library asks whatever the entry's mode says,
+  // since the owner may date what it may not write.
   virtual base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
                                         Entry &into) {
     (void)reader, (void)target, (void)modified, (void)into;
     co_return false;
   }
 
-  // Adds a name to a directory. False if the name exists, cannot be represented in this format, or
-  // there is no room.
+  // Sets a file's or directory's permission bits. A format that stores fewer keeps what it can and
+  // reports in `into` what it kept, as FAT keeps only the owner's write bit, which the library
+  // answers with; see services/files.md#permissions. Never asked of a symbolic link.
+  virtual base::Async<bool> setMode(Reader &reader, const Place &target, uint16_t mode,
+                                    Entry &into) {
+    (void)reader, (void)target, (void)mode, (void)into;
+    co_return false;
+  }
+
+  // Adds a name to a directory with permission bits `mode`, kept as setMode() keeps them. False if
+  // the name exists, cannot be represented in this format, or there is no room.
   virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                                   bool isDirectory, uint64_t modified, Entry &into) {
-    (void)reader, (void)directory, (void)name, (void)isDirectory, (void)modified, (void)into;
+                                   bool isDirectory, uint16_t mode, uint64_t modified,
+                                   Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)isDirectory, (void)mode, (void)modified,
+        (void)into;
     co_return false;
   }
 

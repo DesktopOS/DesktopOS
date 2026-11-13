@@ -643,9 +643,14 @@ Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
 
 ## Metadata and images
 
-Desktopfs stores file type, executable/read-only flags and timestamps, but no Unix
-ownership or permission bits. Symlink targets are object contents, one block, made
-by `Directory.createLink` or by the host writer, which creates the links used for
+Desktopfs stores file type, permission bits and timestamps, but no ownership, since every
+file belongs to the one user ([permissions](files.md#permissions)). An object's mode is
+in its header's flags, which hold the compressed flag in bit 2: bit 3 says the twelve bits
+above it are the mode (07777, as `st_mode` holds it below the type). An object written
+before modes were stored lacks bit 3 and reads as 0700, less the owner's write bit if the
+read-only flag in bit 1 is set; bit 0, which marked a program, is ignored. Setting a mode
+writes bit 3 and clears bits 0 and 1. Symlink targets are object contents, one block,
+made by `Directory.createLink` or by the host writer, which creates the links used for
 Toybox command names; see [files.md](files.md#symbolic-links). Hard links, quotas,
 extended attributes and atime are unsupported.
 
@@ -834,8 +839,8 @@ tools/mkdesktopfs.py --update out/aarch64/production/Data.img \
     --entry /Home/Doom/doom1.wad doom1.wad
 ```
 
-`--tree` places a directory's files, keeping each one's executable bit, and
-`--entry` one file. `--remove` takes a file or directory out first, so a bundle
+`--tree` places a directory's files, as programs (mode 0755) where they are executable
+and 0644 elsewhere, `--entry` one file (0644) and `--executable` one program (0755). `--remove` takes a file or directory out first, so a bundle
 replaced with `--remove /Apps/Doom --tree /Apps/Doom ...` keeps none of its old
 copy's files; `ports.py install` in the ports repository does that (see
 [library/sdk.md](../library/sdk.md#ports)). The build replaces that copy of `Data.img`, discarding what

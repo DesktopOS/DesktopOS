@@ -202,7 +202,8 @@ The system supports descriptor-relative traversal (`openat`, `fstatat`), opening
 directories, nonzero inode/device identities, modification times and readiness
 queries. `utimensat` stores modification time at the format's precision; access time
 is not stored. FAT timestamps are interpreted as UTC because the volume has no zone.
-`umask` is remembered as process state but is not an enforced filesystem policy.
+`umask` applies to what `open` and `mkdir` make, and `chmod` keeps what the file system can
+([permissions](../../services/files.md#permissions)).
 
 The working directory is file-library state initialized from `PWD`; launchers pass
 `getcwd()` to children in that variable. `getcwd()` reports it with symbolic links

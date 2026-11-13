@@ -215,9 +215,10 @@ holds `/tmp`. `useFileViews` checks this too.
 ### Restricted directories
 
 `Directory.restrict` returns a second channel to a directory through which nothing can be changed:
-creating, linking, removing, renaming from it or into it, setting times, binding and listening
-answer `kAccessDenied`, and every directory and file opened through it is restricted the same way,
-a file's pages coming with no write right, so a writable mapping is refused by the kernel. Reading,
+creating, linking, removing, renaming from it or into it, setting times and modes, binding and
+listening answer `kAccessDenied`, and every directory and file opened through it is restricted the
+same way, a file's pages coming with no write right, so a writable mapping is refused by the
+kernel. Reading,
 watching and connecting to a socket are unchanged, and the channel it was made from is not
 narrowed. A mount's read-only setting applies to its whole volume for every caller and is never
 cleared (see `Volume::restrict` in [volume.h](../user-include/filesystem/volume.h)), so this is how
@@ -225,6 +226,56 @@ one caller is given part of a volume to read. Every file system answers it: libr
 volumes, TmpFs, PosixFs (whose devices then refuse writes) and the boot archive, whose channels are
 read-only already. `useRestrictedDirectories` in [views.cpp](../apps/testsuite/views.cpp) checks it
 on the data volume and on `/tmp`.
+
+## Permissions
+
+Every file belongs to the one user (user and group 1000; see
+[the C library](../library/README.md#the-c-library)), so a mode's owner bits are the only ones
+that decide anything. Group and other bits are kept and reported, and never grant or refuse
+anything, since no one else exists: they say how a file is to be shared once it leaves, which
+`rsync -p`, `scp -p` and `tar` carry. A mode is what `DirectoryEntry.mode`, `File.info`,
+`File.map` and `Directory.info` report in [filesystem.capnp](filesystem.capnp), the twelve bits
+POSIX's `st_mode` holds below the file's type; `Directory.setMode` sets one, and
+`Directory.create` takes one, which the C library has masked with the umask.
+
+| Where | Stored | Reported | `setMode` |
+|---|---|---|---|
+| desktopfs | All twelve bits ([storage](storage.md#metadata-and-images)) | As stored; 0700 for an object written before modes were | Stored |
+| TmpFs | All twelve bits | As stored; a tree's root is 01777 | Stored |
+| FAT | A file's read-only attribute | 0755, or 0555 for a file with the attribute; a directory's attribute is ignored, as Windows ignores it | Sets or clears the attribute from the owner's write bit and keeps nothing else, without failing, as Linux's vfat `quiet` option |
+| Boot archive | Nothing | 0555 | `kAccessDenied` |
+| PosixFs | Nothing | Its directories 0555, devices and sockets 0666, made text 0444; `/etc`'s fixed files are the system volume's | `kNoCall` for a made name, `kAccessDenied` for a fixed one |
+| Namespace | Nothing | `/` and `/Volumes` 0555; a mount point is listed 0755, and its root is the volume's | `kAccessDenied` |
+
+A symbolic link is 0777, and `setMode` answers `kInvalid` for one, which `lchmod` reports as
+`EOPNOTSUPP`. The host writer ([mkdesktopfs.py](../tools/mkdesktopfs.py)) gives programs 0755,
+other files 0644 and directories 0755, whatever the files it is given say, so an image does not
+depend on the umask it was built under.
+
+What is checked is the owner's write bit:
+
+- A file whose owner may not write it gives a `File` channel that cannot: `File.map` returns no
+  write right, and `setSize` and `allocate` answer `kAccessDenied`. It is checked when the channel
+  is made, by `Directory.open`, so a file made read-only goes on being written through a channel
+  opened for writing before, as POSIX has it for an open descriptor. The channel
+  `Directory.create` returns may write whatever mode the file was made with, as POSIX's
+  `open(O_CREAT)` gives a writable descriptor to a file it makes read-only: Git makes its objects
+  0444 and writes them through that descriptor.
+- A directory whose owner may not write it takes no new names and gives up none, by creating,
+  linking, binding, removing or renaming, from it or into it. Removing a file depends on its
+  directory, not on the file.
+- `setModified` and `setMode` are refused only by the mount and the channel, since the owner may
+  date and change the mode of what it may not write.
+- The mount and the [view](#file-views) apply on top: a write needs all three. A mode is reported
+  as stored on a read-only volume too, so a copy taken from one keeps the original's mode, and
+  `access(W_OK)` answers `EROFS` where the mount or view refuses and `EACCES` where the mode does.
+- The owner's read and execute bits are not checked: everything reachable may be read and run.
+
+A mode is not a security boundary. Anything that may write a file may change its mode; what a
+program can reach is its [file view](#file-views), and what a program written by a sandbox runs
+with is [quarantine](../security.md#quarantine)'s to decide. `usePermissions` in
+[permissions.cpp](../apps/testsuite/permissions.cpp) checks this on the data volume, in `/tmp` and
+on the boot disk's FAT volume, and where modes are fixed.
 
 ## Symbolic links
 
@@ -425,7 +476,8 @@ the new end afterwards, since nothing revokes it, and those bytes reappear if th
 grows over them again.
 
 Names are UTF-8 and matched ignoring case, as on the volumes (see
-[storage](storage.md)), and are at most 255 bytes. There is no executable attribute.
+[storage](storage.md)), and are at most 255 bytes. A file's or directory's whole mode is kept,
+and the root of each tree is 01777 ([permissions](#permissions)).
 A mount asking for read-only access makes the whole file system read-only, as for a
 volume.
 

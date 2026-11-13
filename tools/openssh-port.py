@@ -5,9 +5,7 @@
                                             (ssh, scp, sftp, ssh-add, ssh-keygen,
                                             ssh-keyscan)
     openssh-port.py SOURCE --version        the release, such as 10.5p1
-    openssh-port.py SOURCE OUTPUT...        write scp.c and sftp.c, starting ssh with posix_spawn,
-                                            and authfile.c and readconf.c, without the file mode
-                                            checks
+    openssh-port.py SOURCE OUTPUT...        write scp.c and sftp.c, starting ssh with posix_spawn
 
 The lists come from Makefile.in and openbsd-compat/Makefile.in, which upstream's configure turns
 into its Makefiles. A program's list leaves out the files written here. See
@@ -30,7 +28,7 @@ PROGRAMS = {
 }
 
 # Written by this script, or replaced by a file in ports/openssh, rather than compiled from upstream.
-REWRITTEN = {"scp.c", "sftp.c", "authfile.c", "readconf.c", "getrrsetbyname.c"}
+REWRITTEN = {"scp.c", "sftp.c", "getrrsetbyname.c"}
 
 # Only sshd's: password hashing over crypt(), which the C library lacks.
 SERVER_ONLY = {"xcrypt.c"}
@@ -205,19 +203,7 @@ connect_to_server(char *path, char **args, int *in, int *out)
 """
 
 
-def replace_once(source: str, old: str, new: str) -> str:
-    if source.count(old) != 1:
-        raise SystemExit(f"openssh-port: could not find {old!r} exactly once")
-    return source.replace(old, new)
-
-
-# Files carry no owner or permission bits, and there is one user, so a mode reports what anyone may
-# do and every private key reads as open to others. These are the checks upstream skips on Cygwin
-# where the file system has no permission semantics (check_ntsec).
-UNCHECKED = "0 /* no file permissions: see ports/openssh/README.md */ && "
-
-
-def rewrite(root: Path, scp: Path, sftp: Path, authfile: Path, readconf: Path) -> None:
+def rewrite(root: Path, scp: Path, sftp: Path) -> None:
     source = (root / "scp.c").read_text()
     source = replace_function(
         source,
@@ -230,24 +216,6 @@ def rewrite(root: Path, scp: Path, sftp: Path, authfile: Path, readconf: Path) -
     source = (root / "sftp.c").read_text()
     source = replace_function(source, "connect_to_server(char *path, char **args, int *in, int *out)", SFTP_CONNECT)
     sftp.write_text(add_include(source))
-
-    source = (root / "authfile.c").read_text()
-    authfile.write_text(
-        replace_once(
-            source,
-            "if ((st.st_uid == getuid()) && (st.st_mode & 077) != 0) {",
-            f"if ({UNCHECKED}(st.st_uid == getuid()) && (st.st_mode & 077) != 0) {{",
-        )
-    )
-
-    source = (root / "readconf.c").read_text()
-    readconf.write_text(
-        replace_once(
-            source,
-            "if (((sb.st_uid != 0 && sb.st_uid != getuid()) ||",
-            f"if ({UNCHECKED}((sb.st_uid != 0 && sb.st_uid != getuid()) ||",
-        )
-    )
 
 
 def main() -> None:
@@ -264,10 +232,10 @@ def main() -> None:
         print(version + portable)
     elif arguments.sources:
         print("\n".join(str(path) for path in sources(arguments.source, arguments.sources)))
-    elif len(arguments.outputs) == 4:
+    elif len(arguments.outputs) == 2:
         rewrite(arguments.source, *arguments.outputs)
     else:
-        parser.error("expected --sources, --version or the four outputs")
+        parser.error("expected --sources, --version or the two outputs")
 
 
 if __name__ == "__main__":

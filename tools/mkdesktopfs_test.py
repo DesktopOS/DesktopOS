@@ -98,10 +98,13 @@ class ImageTest(unittest.TestCase):
         self.assertEqual(settled, occupancy, "the layout has to settle in one pass")
         return writer.Volume(bytes(image))
 
-    def file(self, data: bytes, executable: bool = False) -> writer.Entry:
-        entry = writer.Entry(desktopfs.TYPE_FILE, executable=executable)
+    def file(self, data: bytes, mode: int | None = None) -> writer.Entry:
+        entry = writer.Entry(desktopfs.TYPE_FILE, mode)
         entry.data = data
         return entry
+
+    def mode(self, volume: writer.Volume, number: int) -> int:
+        return desktopfs.mode_of(desktopfs.OBJECT_HEADER.unpack(volume.header(number))[1])
 
     def test_an_empty_volume_is_sound(self) -> None:
         volume = self.build()
@@ -111,8 +114,9 @@ class ImageTest(unittest.TestCase):
     def test_a_tree_round_trips(self) -> None:
         volume = self.build(
             entries=[
-                ("/Apps/one", self.file(b"first", executable=True)),
+                ("/Apps/one", self.file(b"first", writer.PROGRAM_MODE)),
                 ("/Apps/two", self.file(b"second")),
+                ("/Apps/private", self.file(b"third", 0o600)),
                 ("/Settings/System/Boot.json", self.file(b"{}")),
             ]
         )
@@ -123,11 +127,22 @@ class ImageTest(unittest.TestCase):
 
         apps = names["Apps"][0]
         inside = {name: (obj, kind, flags) for name, obj, kind, flags in volume.entries(apps)}
-        self.assertEqual(sorted(inside), ["one", "two"])
-        self.assertTrue(inside["one"][2] & desktopfs.FLAG_EXECUTABLE)
-        self.assertFalse(inside["two"][2] & desktopfs.FLAG_EXECUTABLE)
+        self.assertEqual(sorted(inside), ["one", "private", "two"])
+        self.assertEqual(self.mode(volume, inside["one"][0]), 0o755)
+        self.assertEqual(self.mode(volume, inside["two"][0]), 0o644)
+        self.assertEqual(self.mode(volume, inside["private"][0]), 0o600)
+        self.assertEqual(self.mode(volume, apps), 0o755)
+        self.assertEqual(self.mode(volume, desktopfs.OBJECT_ROOT), 0o755)
         self.assertEqual(volume.read(volume.header(inside["one"][0])), b"first")
         self.assertEqual(volume.read(volume.header(inside["two"][0])), b"second")
+
+    def test_an_object_written_before_modes_reads_as_its_owners(self) -> None:
+        self.assertEqual(desktopfs.mode_of(0), 0o700)
+        self.assertEqual(desktopfs.mode_of(desktopfs.FLAG_EXECUTABLE), 0o700)
+        self.assertEqual(desktopfs.mode_of(desktopfs.FLAG_READ_ONLY), 0o500)
+        flags = desktopfs.mode_flags(0o4751) | desktopfs.FLAG_COMPRESSED
+        self.assertEqual(desktopfs.mode_of(flags), 0o4751)
+        self.assertTrue(flags & desktopfs.FLAG_COMPRESSED)
 
     def test_a_file_is_found_by_path_as_the_volume_matches_names(self) -> None:
         volume = self.build(entries=[("/Logs/System.log", self.file(b"kept"))])
@@ -586,12 +601,15 @@ class UpdateTest(unittest.TestCase):
     def volume(self) -> writer.Volume:
         return writer.Volume(self.image.read_bytes()[self.OFFSET :])
 
-    def flags(self, volume: writer.Volume, path: str) -> dict[str, int]:
-        """The record flags of each name in the directory at `path`."""
+    def modes(self, volume: writer.Volume, path: str) -> dict[str, int]:
+        """The mode of each name in the directory at `path`."""
         number = desktopfs.OBJECT_ROOT
         for part in path.split("/")[1:]:
             number = {name: obj for name, obj, _, _ in volume.entries(number)}[part]
-        return {name: flags for name, _, _, flags in volume.entries(number)}
+        return {
+            name: desktopfs.mode_of(desktopfs.OBJECT_HEADER.unpack(volume.header(obj))[1])
+            for name, obj, _, _ in volume.entries(number)
+        }
 
     def test_entries_join_what_the_volume_held(self) -> None:
         boot = self.image.read_bytes()[: self.OFFSET]
@@ -618,8 +636,9 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(volume.file("/Home/Doom/doom1.wad"), b"IWAD")
         self.assertEqual(volume.file("/Home/.zshrc"), b"program", "an entry replaces a file at its path")
 
-        self.assertTrue(self.flags(volume, "/Apps/Doom")["Doom"] & desktopfs.FLAG_EXECUTABLE)
-        self.assertFalse(self.flags(volume, "/Apps/Doom")["Libraries"] & desktopfs.FLAG_EXECUTABLE)
+        self.assertEqual(self.modes(volume, "/Apps/Doom"), {"Doom": 0o755, "Libraries": 0o755})
+        self.assertEqual(self.modes(volume, "/Apps/Doom/Libraries"), {"libdoom.so": 0o644})
+        self.assertEqual(self.modes(volume, "/Home")[".zshrc"], 0o644, "--entry places a file, not a program")
 
     def test_a_sealed_disk_is_as_large_as_its_volume(self) -> None:
         sealed = self.root / "Desktop.img"
@@ -644,7 +663,7 @@ class UpdateTest(unittest.TestCase):
         )  # fmt: skip
         volume = self.volume()
         self.assertEqual(volume.check(), [])
-        self.assertEqual(sorted(self.flags(volume, "/Apps/Old")), ["Doom"])
+        self.assertEqual(sorted(self.modes(volume, "/Apps/Old")), ["Doom"])
         self.assertEqual(volume.file("/Home/.zshrc"), b"setopt")
 
     def test_grow_enlarges_the_volume_and_its_partition(self) -> None:

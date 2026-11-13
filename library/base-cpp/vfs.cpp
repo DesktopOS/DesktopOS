@@ -12,6 +12,7 @@
 #include <base/handle.h>
 #include <base/rpc/client.h>
 #include <cstdint>
+#include <filesystem/mode.h>
 #include <memory>
 #include <string>
 #include <utility>
@@ -249,10 +250,12 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
           opened.stream = file.handles.file.take();
           opened.modified = file.results().getModified();
           opened.inode = file.results().getInode();
+          opened.mode = file.results().getMode();
         } else if (file.results().getSocket()) {
           opened.socket = true;
           opened.modified = file.results().getModified();
           opened.inode = file.results().getInode();
+          opened.mode = file.results().getMode();
         } else {
           opened.file = file.handles.file.take();
         }
@@ -296,6 +299,7 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
             opened.modified = link.results().getModified();
             opened.readOnly = link.results().getReadOnly();
             opened.inode = link.results().getInode();
+            opened.mode = filesystem::kLinkMode;
             break;
           }
 

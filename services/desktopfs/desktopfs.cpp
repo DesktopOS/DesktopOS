@@ -735,6 +735,7 @@ bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint
 
   root_ = {};
   root_.type = kTypeDirectory;
+  root_.setMode(0755);
   root_.size = kBlockSize;
   root_.modified = time;
   root_.created = time;

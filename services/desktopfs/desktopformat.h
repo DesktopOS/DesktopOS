@@ -43,6 +43,7 @@ public:
   const std::string &label() const override { return label_; }
   const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return desktopfs::kObjectRoot; }
+  uint16_t rootMode() const override { return rootMode_; }
 
   // A sealed volume's digest is checked here rather than at probe. See Format::verify.
   base::Async<bool> verify(Reader &reader) override;
@@ -64,8 +65,11 @@ public:
                              Entry &into) override;
   base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
                                 Entry &into) override;
+  base::Async<bool> setMode(Reader &reader, const Place &target, uint16_t mode,
+                            Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                           bool isDirectory, uint64_t modified, Entry &into) override;
+                           bool isDirectory, uint16_t mode, uint64_t modified,
+                           Entry &into) override;
   base::Async<bool> createLink(Reader &reader, Inode directory, const std::string &name,
                                const std::string &target, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
@@ -344,7 +348,7 @@ private:
 
   // Names a new object in a directory: create() and createLink(). A link's target is its contents.
   base::Async<bool> make(Reader &reader, Inode directory, const std::string &name, uint16_t type,
-                         const std::string &target, uint64_t modified, Entry &into);
+                         uint16_t mode, const std::string &target, uint64_t modified, Entry &into);
 
   // Whether the in-memory map has a block in use, and changing it. mark and unmark record the map
   // block they changed for the next commit to rewrite.
@@ -610,6 +614,9 @@ private:
   desktopfs::Superblock superblock_;
   desktopfs::Checkpoint checkpoint_;
   std::string label_;
+
+  // The root's mode, read while probing, since no directory names the root.
+  uint16_t rootMode_ = 0;
   std::string identifier_;
 
   // Objects loaded so far, by number. Headers are small and every extent() needs one, so rereading

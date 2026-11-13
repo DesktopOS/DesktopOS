@@ -41,12 +41,34 @@ TYPE_FILE = 1
 TYPE_DIRECTORY = 2
 TYPE_SYMLINK = 3
 
+# What an object written before modes were stored records instead of one. Neither is written any more.
 FLAG_EXECUTABLE = 1 << 0
 FLAG_READ_ONLY = 1 << 1
 
 # Whether the object's bytes are stored compressed. Its tree then covers the compressed stream rather than the file,
 # which is why the header carries both lengths.
 FLAG_COMPRESSED = 1 << 2
+
+# Whether the flags' top twelve bits hold the object's permission bits (0o7777), as st_mode has them below its type.
+# An object without it was written before modes were stored and has LEGACY_MODE, less the owner's write bit if it is
+# marked read-only. See services/storage.md#metadata-and-images.
+FLAG_MODE = 1 << 3
+MODE_SHIFT = 4
+MODE_MASK = 0o7777
+LEGACY_MODE = 0o700
+
+
+def mode_flags(mode: int) -> int:
+    """The header flags recording `mode`."""
+    return FLAG_MODE | ((mode & MODE_MASK) << MODE_SHIFT)
+
+
+def mode_of(flags: int) -> int:
+    """The mode header flags record."""
+    if flags & FLAG_MODE:
+        return (flags >> MODE_SHIFT) & MODE_MASK
+    return LEGACY_MODE & ~0o200 if flags & FLAG_READ_ONLY else LEGACY_MODE
+
 
 # How much of a file one compressed chunk covers.
 CHUNK_SIZE = 16 * BLOCK_SIZE

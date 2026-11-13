@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <stdint.h>
 #include <string>
@@ -25,9 +26,9 @@ constexpr uint32_t kListBatch = 64;
 // Fills a Directory::list reply from `entries`, starting at `cursor`. False if the cursor is not a
 // position in the directory, meaning the caller invented it.
 //
-// `readOnly` is the mount's setting, reported with every entry alongside the entry's own: callers
-// want to know whether writing would work, and a file's own flag says nothing about a read-only
-// volume.
+// `readOnly` is the mount's or the channel's setting, reported with every entry alongside the
+// entry's own: callers want to know whether writing would work, and a file's mode says nothing
+// about a read-only volume.
 template <typename Results, typename Entries>
 bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool readOnly = false) {
   if (cursor > entries.size()) {
@@ -45,9 +46,9 @@ bool listEntries(Results results, const Entries &entries, uint32_t cursor, bool 
     // Cast through the builder's type, since the generated type is not visible here. The schema's
     // Kind and Entry's have the same three values in the same order.
     listed[index].setKind(static_cast<decltype(listed[index].getKind())>(entry.kind));
-    listed[index].setExecutable(entry.executable);
+    listed[index].setMode(entry.mode);
     listed[index].setModified(entry.modified);
-    listed[index].setReadOnly(readOnly || entry.readOnly);
+    listed[index].setReadOnly(readOnly || !entry.writable());
     listed[index].setInode(entry.inode);
   }
 

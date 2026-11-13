@@ -1,7 +1,7 @@
 #pragma once
 
-// What tools/rsync-port.py's rewrites of upstream's main.c and flist.c call, defined in desktop.c.
-// See README.md.
+// What tools/rsync-port.py's rewrite of upstream's main.c calls, defined in desktop.c. See
+// README.md.
 #include <sys/types.h>
 
 struct opts;
@@ -11,6 +11,3 @@ struct fargs;
 // output, in place of upstream's fork and exec. Returns the child's process ID, or ends the program
 // if it cannot be started.
 pid_t desktop_spawn_server(struct opts *opts, const struct fargs *fargs, int fd);
-
-// The mode to send for a file whose stat reported `mode`.
-mode_t desktop_sent_mode(mode_t mode);

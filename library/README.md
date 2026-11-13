@@ -138,11 +138,15 @@ rewritten where this system has no POSIX equivalent underneath
 - **Modes and owners.** Every file belongs to the one user, so `stat` reports its user and
   group, and `chown` and its `f`, `l` and `at` forms succeed once the file is found for
   that user and group or -1, and fail with `EPERM` for any other, as for a user who is not
-  root. Files have no permission bits
-  ([storage.md](../services/storage.md#metadata-and-images)), so the mode says what anyone
-  may do: read and run, and write unless the file's or its volume's read-only flag is set,
-  for a directory as for a regular file. `chmod` and its forms check that the file exists
-  and change nothing. `utimensat` and `futimens` set the modification time, to the second, and writes
+  root. `stat` reports the mode the file system stores, whatever the mount or view allows,
+  and `chmod`, `fchmod` and `fchmodat` set it, keeping what the file system can
+  ([permissions](../services/files.md#permissions)); `lchmod` is `EOPNOTSUPP`, and `fchmod`
+  of a pipe or socket `EINVAL`. `open(O_CREAT)`, `mkdir` and their forms give what they ask
+  for less the umask, which is 022 until `umask` changes it; a child starts with 022, as it
+  starts with the default resource limits. `access` answers `W_OK` with `EACCES` where the
+  mode refuses and `EROFS` where the mount or view does; everything reachable may be read
+  and run. What no file system describes has the mode Linux gives it: a terminal 0620, a
+  pipe 0600 and a socket's descriptor 0777. `utimensat` and `futimens` set the modification time, to the second, and writes
   move it as [files.md](../services/files.md#modification-times) describes; the access
   time is not stored ([sysdeps.cpp](base/mlibc/sysdeps.cpp)).
 - **Resource limits.** `getrlimit` answers every resource, and only

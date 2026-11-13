@@ -271,6 +271,7 @@ program_sources += {
     'testsuite/names.cpp',
     'testsuite/temporary.cpp',
     'testsuite/links.cpp',
+    'testsuite/permissions.cpp',
     'testsuite/libc.cpp',
     'testsuite/removed.cpp',
     'testsuite/moves.cpp',

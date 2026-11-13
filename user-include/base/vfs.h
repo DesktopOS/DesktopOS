@@ -55,6 +55,7 @@ struct Opened {
   uint64_t modified = 0;
   uint64_t inode = 0;
   bool readOnly = false;
+  uint16_t mode = 0;
 
   // When the path's own last component was a symbolic link the walk followed, the link's text, as
   // `target` would hold it unfollowed; a link it leads to in turn is not recorded. Empty otherwise.

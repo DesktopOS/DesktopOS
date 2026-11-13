@@ -59,12 +59,25 @@ constexpr uint16_t kTypeFile = 1;
 constexpr uint16_t kTypeDirectory = 2;
 constexpr uint16_t kTypeSymlink = 3;
 
+// What an object written before modes were stored records instead of one: whether it may be run
+// and whether it may be written. Neither is written any more; see ObjectHeader::mode.
 constexpr uint16_t kFlagExecutable = 1 << 0;
 constexpr uint16_t kFlagReadOnly = 1 << 1;
 
 // Whether this object's bytes are stored compressed. Its tree then covers the compressed stream
 // rather than the file, which is why the header carries both lengths.
 constexpr uint16_t kFlagCompressed = 1 << 2;
+
+// Whether the flags' top twelve bits hold the object's permission bits (07777), as st_mode has them
+// below its type. See services/storage.md#metadata-and-images.
+constexpr uint16_t kFlagMode = 1 << 3;
+constexpr unsigned kModeShift = 4;
+constexpr uint16_t kModeMask = 07777;
+
+// The mode of an object written before modes were stored: the owner's alone, readable, writable
+// and runnable, as everything was, and private, as nothing said otherwise. The legacy read-only
+// flag, which no writer set, takes the write bit away.
+constexpr uint16_t kLegacyMode = 0700;
 
 // How much of a file one compressed chunk covers. Equal to a read buffer, so a chunk is one
 // transfer and one decompression, and equal to what a page fault requests from the pager, so the
@@ -156,9 +169,21 @@ struct ObjectHeader {
   // otherwise, where the two are equal.
   uint64_t stored = 0;
 
-  bool executable() const { return (flags & kFlagExecutable) != 0; }
-  bool readOnly() const { return (flags & kFlagReadOnly) != 0; }
   bool compressed() const { return (flags & kFlagCompressed) != 0; }
+
+  // The permission bits, recorded or, for an object written before they were, kLegacyMode.
+  uint16_t mode() const {
+    if (flags & kFlagMode) {
+      return static_cast<uint16_t>((flags >> kModeShift) & kModeMask);
+    }
+    return (flags & kFlagReadOnly) ? (kLegacyMode & ~0200) : kLegacyMode;
+  }
+
+  // Records `mode`, replacing the legacy flags it supersedes.
+  void setMode(uint16_t mode) {
+    flags = static_cast<uint16_t>((flags & kFlagCompressed) | kFlagMode |
+                                  ((mode & kModeMask) << kModeShift));
+  }
 
   // The number of data blocks the object covers, which bounds every walk. The tree covers what is
   // stored, not the file length, and the two differ for compressed objects.
