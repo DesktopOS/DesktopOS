@@ -1542,7 +1542,10 @@ def builtin_modules(source_root: pathlib.Path) -> str:
 # syntax (Zsh) and those for the commands of Unix systems (Unix), which include toybox's. The other
 # directories describe programs of other systems.
 FUNCTION_DIRECTORIES = ["Completion/Base", "Completion/Zsh", "Completion/Unix"]
-FUNCTION_FILES = ["Completion/compinit", "Completion/compaudit", "Completion/compdump", "Completion/compinstall"]
+
+# The completion system's own functions, by upstream's glob in Src/Zle/complete.mdd: compinit and
+# the functions it loads, compinstall, and bashcompinit, which runs bash completion scripts.
+FUNCTION_FILES = "Completion/*comp*"
 
 # The rest of the function library, which upstream installs with the modules whose .mdd names it:
 # the shell's own (Src/zsh.mdd), such as add-zsh-hook, is-at-least, colors, zmv, promptinit and
@@ -1570,7 +1573,7 @@ def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: p
             stale.unlink()
     directory.mkdir(parents=True, exist_ok=True)
 
-    sources = [source_root / name for name in FUNCTION_FILES]
+    sources = sorted(path for path in source_root.glob(FUNCTION_FILES) if path.is_file())
     for group in FUNCTION_DIRECTORIES:
         sources.extend(sorted((source_root / group).glob("*/_*")))
     for group in FUNCTION_LIBRARY:

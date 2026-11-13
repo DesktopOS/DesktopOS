@@ -229,6 +229,7 @@ zsh_functions = custom_target(
     zsh_source_root / 'Completion' / 'compaudit',
     zsh_source_root / 'Completion' / 'compdump',
     zsh_source_root / 'Completion' / 'compinstall',
+    zsh_source_root / 'Completion' / 'bashcompinit',
   ),
   depend_files: files(src_root / 'tools' / 'zsh-port.py'),
   command: [

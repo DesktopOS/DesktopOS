@@ -114,7 +114,8 @@ shell-name completion. The function-based completion system is installed too: up
 `/Desktop/Data/Zsh/Functions`, where `fpath` starts, and the modules they use, `zsh/computil`,
 `zsh/complist`, `zsh/parameter` and `zsh/zutil`, are linked in and load the first time one of
 their builtins or parameters is used. The system's [zshrc](zshrc) runs `compinit`, which keeps
-its dump in `$HOME/.zcompdump`. A completion function that runs a command for its output, through
+its dump in `$HOME/.zcompdump`. `bashcompinit`, beside it, defines bash's `complete` and `compgen`
+over it, so a bash completion script can register its completions with `compinit`. A completion function that runs a command for its output, through
 `$(...)` or `_call_program`, works as any [command substitution](#command-substitution) does,
 which is how `_pick_variant` tells GNU tools from others and `_arguments` reads a command's
 `--help`.

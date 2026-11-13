@@ -8500,6 +8500,12 @@ static int useZle() {
                     // _cat asks `cat --version` which variant it is, through a command
                     // substitution, before completing the file name.
                     Step{"cat /Desktop/Test/Rel\t > /dev/null && print -- cat-completed\r"},
+                    // bashcompinit, which oh-my-zsh loads, gives bash's complete and compgen over
+                    // compinit: the word list complete is given is what frob's argument completes
+                    // from.
+                    Step{"autoload -U +X bashcompinit && bashcompinit\r"},
+                    Step{"frob() { print -- bashcomp:$1 }; complete -W 'alpha beta' frob\r"},
+                    Step{"frob al\t\r"},
                     // The system's settings, which a user's .zshrc sources, parse.
                     Step{"/Desktop/Apps/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
                     // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
@@ -8625,6 +8631,10 @@ static int useZle() {
   }
   if (!hasOutputLine("cat-completed") || (text.find("fork failed") != std::string::npos)) {
     debugf("  compinit's completion for cat did not complete a file name without forking.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("bashcomp:alpha")) {
+    debugf("  bashcompinit did not load, or complete -W did not complete from its word list.\n");
     ++failures;
   }
   if (!hasOutputLine("system-zshrc")) {
