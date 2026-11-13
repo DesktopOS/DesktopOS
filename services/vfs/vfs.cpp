@@ -89,21 +89,6 @@ constexpr const char *kSettingsSource = "etc";
 constexpr const char *kSharedMount = "usr";
 constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 
-// Paths below where /User leads that no file view lets be written, whatever its grants say, since a
-// program confined to a view could otherwise plant code that an unconfined one later runs: the
-// settings, which hold what sandbox profiles allow, the bundles, what zsh, ssh and git read at
-// startup, and what the Policy service keeps of what a person approved applications to do and the
-// files given to them. See services/files.md#file-views.
-constexpr std::string_view kProtected[] = {
-    "/Settings",     "/Apps",          "/Home/.zshrc", "/Home/.zshenv",    "/Home/.zprofile",
-    "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig", "/State/Policy",
-};
-
-// Paths below where /User leads that are missing from every file view, whatever its grants say:
-// where the key agent keeps the person's keys, which programs use through it and never read. See
-// services/keys.md#the-store.
-constexpr std::string_view kHidden[] = {"/State/KeyAgent"};
-
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
 // assembled.
@@ -546,40 +531,15 @@ public:
   ChannelHandle serveView(std::unique_ptr<ViewDirectory> directory);
 
   // A connection's view as the namespace applies it: each grant's path with the namespace's own
-  // links resolved, since a walk through /User reaches what is under the volume it names, every
-  // protected path that the view would let be written made read-only, and every hidden path it
-  // would show taken out. See services/files.md#file-views.
+  // links resolved, since a walk through /User reaches what is under the volume it names, then the
+  // protected paths made read-only and the hidden ones taken out (view::protect). See
+  // services/files.md#file-views.
   filesystem::FileView prepare(filesystem::FileView view) const {
     for (auto &grant : view.grants) {
       grant.path = resolve(grant.path);
     }
-
-    // Nothing at or below a protected path is writable: a grant there is made read-only, and one
-    // above it that would let it be written is cut off by a read-only one at it.
     if (const auto *user = root_ ? root_->lookup(kUserMount) : nullptr) {
-      std::vector<filesystem::FileGrant> protect;
-      for (auto suffix : kProtected) {
-        auto path = user->target + std::string(suffix);
-        for (auto &grant : view.grants) {
-          grant.write = grant.write && !filesystem::view::holds(path, grant.path);
-        }
-        if (filesystem::view::writable(view, path)) {
-          protect.push_back({std::move(path), false});
-        }
-      }
-      view = filesystem::view::widen(std::move(view), protect);
-
-      // Nothing at or below a hidden path is seen: grants there are dropped, and one above it is
-      // cut off by a hidden grant at it.
-      for (auto suffix : kHidden) {
-        auto path = user->target + std::string(suffix);
-        std::erase_if(view.grants, [&](const filesystem::FileGrant &grant) {
-          return filesystem::view::holds(path, grant.path);
-        });
-        if (filesystem::view::covered(view, path)) {
-          view.grants.push_back({std::move(path), false, true});
-        }
-      }
+      return filesystem::view::protect(std::move(view), user->target);
     }
     return filesystem::view::canonical(std::move(view));
   }
@@ -2048,16 +2008,14 @@ public:
     return tree_.flush(std::move(context));
   }
 
-  // Malformed grants are dropped, as a connection's scopes are, which only gives less.
+  // Each grant is a scope as a connection's are, read, write or chosen. Malformed grants are
+  // dropped, as a connection's are, which only gives less.
   base::rpc::Handled extend(ExtendContext context) override {
     std::vector<filesystem::FileGrant> grants;
     for (auto scope : context.params().getGrants()) {
-      std::string_view text(scope.cStr());
-      for (auto [prefix, write] : {std::pair{std::string_view("read:"), false},
-                                   std::pair{std::string_view("write:"), true}}) {
-        if (text.starts_with(prefix) && filesystem::view::checkPath(text.substr(prefix.size()))) {
-          grants.push_back({std::string(text.substr(prefix.size())), write});
-        }
+      if (filesystem::FileGrant grant;
+          filesystem::view::grantOf(scope.cStr(), grant) && !grant.hidden) {
+        grants.push_back(std::move(grant));
       }
     }
     extended_(context.params().getSession(), std::move(grants));

@@ -110,9 +110,11 @@
 //   AccessProbe intent <url> [<file>...]
 //                                checks that it was opened with an intent of <url> and <file>s,
 //                                and reads each
-//   AccessProbe widened <path>   checks that <path> is missing, writes a byte to the channel it
-//                                was given as startup handle 1, waits for a byte back, and then
-//                                reads <path>
+//   AccessProbe widened <path> [write]
+//                                checks that <path> is missing, or with `write` that writing it is
+//                                refused, writes a byte to the channel it was given as startup
+//                                handle 1, waits for a byte back, and then reads <path>, or writes
+//                                it
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
 //                                with the one named <key>: kMissing if it is not among them,
 //                                kRefused if connecting or signing is refused
@@ -461,12 +463,13 @@ int probeIntent(const char *url, std::vector<const char *> files) {
   return kAllowed;
 }
 
-// Whether `path` is missing until the launcher, told over startup handle 1, has widened this
-// program's view, and can be read after.
-int probeWidened(const char *path) {
+// Whether `path` is missing, or with `action` "write" refused to be written, until the launcher,
+// told over startup handle 1, has widened this program's view, and can be read or written after.
+int probeWidened(const char *path, const char *action) {
   desktop::base::Channel channel(
       desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
-  if (!channel.valid() || (probeFile("read", path) != kMissing)) {
+  if (!channel.valid() ||
+      (probeFile(action, path) != (strcmp(action, "write") ? kMissing : kRefused))) {
     return kFailed;
   }
   try {
@@ -476,7 +479,7 @@ int probeWidened(const char *path) {
       size_t size = 1;
       size_t handles = 0;
       if (channel.tryRead(&byte, &size, nullptr, &handles)) {
-        return probeFile("read", path);
+        return probeFile(action, path);
       }
       usleep(10'000);
     }
@@ -1002,7 +1005,10 @@ int main(int argc, char *argv[], char *[]) {
     return probeIntent(argv[2], std::vector<const char *>(argv + 3, argv + argc));
   }
   if ((argc == 3) && !strcmp(argv[1], "widened")) {
-    return probeWidened(argv[2]);
+    return probeWidened(argv[2], "read");
+  }
+  if ((argc == 4) && !strcmp(argv[1], "widened") && !strcmp(argv[3], "write")) {
+    return probeWidened(argv[2], "write");
   }
   if ((argc == 3) && !strcmp(argv[1], "agent")) {
     return probeAgent(argv[2]);
@@ -1044,7 +1050,7 @@ int main(int argc, char *argv[], char *[]) {
                     "lists <dir> <name> | command <program> <arguments> | "
                     "open <path> <entry> <url> [<file>...] | files <file>... | "
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
-                    "widened <path> | reach|connect|send <address> <port> | "
+                    "widened <path> [write] | reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name> | agent <key> | "
                     "password <host> | keys wireless | secret <name>\n");
     return kFailed;

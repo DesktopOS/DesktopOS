@@ -71,6 +71,47 @@ struct Approval {
   std::vector<IntentFile> files;
 };
 
+// `path` with the links the namespace makes at its root, such as /Home and /User, followed, as the
+// namespace resolves a grant's path before it protects it.
+std::string followingRootLinks(std::string path) {
+  for (int step = 0; step < 4; ++step) {
+    auto parts = filesystem::view::components(path);
+    if (parts.empty()) {
+      break;
+    }
+    char target[1024];
+    auto length = ::readlink(("/" + std::string(parts.front())).c_str(), target, sizeof(target));
+    if ((length <= 0) || (static_cast<size_t>(length) >= sizeof(target))) {
+      break;
+    }
+    auto rest = path.substr(path.find(parts.front()) + parts.front().size());
+    path = std::string(target, static_cast<size_t>(length)) + rest;
+  }
+  return path;
+}
+
+// The path the namespace protects that a file chosen at `path` is at or below; null if none. See
+// services/files.md#file-views.
+const filesystem::view::ProtectedPath *protectedFile(const std::string &path) {
+  return filesystem::view::protectedAt(followingRootLinks("/User"), followingRootLinks(path));
+}
+
+// What a person must agree to before a program saves at `path`: the program that reads it as it
+// starts, for a startup file, and a refusal for the system's own policy.
+ui::files::FileDialog::Check checkSaving(const std::string &path) {
+  ui::files::FileDialog::Check check;
+  if (const auto *guarded = protectedFile(path)) {
+    if (guarded->choosable) {
+      check.caution = std::string(guarded->reader) + " reads " + ui::files::leaf(path) +
+                      " as it starts, so the program saving it can change what " +
+                      std::string(guarded->reader) + " does.";
+    } else {
+      check.refused = ui::files::leaf(path) + " is protected: no program may be given it to save.";
+    }
+  }
+  return check;
+}
+
 // What a launch through the Loader asks for, beyond the program and its arguments.
 struct Opening {
   std::string name;
@@ -100,8 +141,9 @@ public:
   base::Executor &executor() { return executor_; }
   Look &look() { return look_; }
 
-  // Adds a file to what the running program `session` sees, through the Loader.
-  base::Async<SystemCallError> widen(uint64_t session, std::string path, bool write) {
+  // Adds a file to what the running program `session` sees, through the Loader: `chosen` when a
+  // person has just chosen it in a file dialog.
+  base::Async<SystemCallError> widen(uint64_t session, std::string path, bool write, bool chosen) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       co_return opened.status();
@@ -115,6 +157,7 @@ public:
     auto grants = request.initGrants(1);
     grants[0].setPath(path.c_str());
     grants[0].setWrite(write);
+    request.setChosen(chosen);
     auto widened = co_await request.send();
     transport.stop();
     co_return widened.status();
@@ -1026,6 +1069,9 @@ public:
     request.title = context.params().getTitle().cStr();
     request.path = context.params().getPath().cStr();
     request.name = context.params().getName().cStr();
+    if (save) {
+      request.check = checkSaving;
+    }
     for (auto filter : context.params().getFilters()) {
       auto &kept = request.filters.emplace_back();
       kept.name = filter.getName().cStr();
@@ -1049,11 +1095,19 @@ public:
       co_return;
     }
 
-    if (auto status = co_await broker_.widen(session_, *chosen, save);
+    if (auto status = co_await broker_.widen(session_, *chosen, save, save);
         status != SystemCallError::kSuccess) {
       base::logWarning("%s could not be given %s: %ld.", application_.c_str(), chosen->c_str(),
                        static_cast<long>(status));
       context.fail(status);
+      co_return;
+    }
+
+    // A startup file the namespace protects is given to save only while the person who chose it is
+    // there to, so it is kept for no later run and answered with no token.
+    if (save && protectedFile(*chosen)) {
+      context.results().setPath(chosen->c_str());
+      context.reply();
       co_return;
     }
 
@@ -1098,7 +1152,7 @@ public:
     std::string path = redeemed.results().getPath().cStr();
     auto write = redeemed.results().getWrite();
 
-    if (auto status = co_await broker_.widen(session_, path, write);
+    if (auto status = co_await broker_.widen(session_, path, write, false);
         status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

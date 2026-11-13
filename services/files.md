@@ -166,22 +166,29 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   saved can be made, and changes nothing else, so the names leading to a grant cannot be moved or
   replaced.
 - A few paths on the user volume are read-only in every view whatever it grants, so a confined
-  program cannot plant code that an unconfined one later runs: the settings (which hold what
-  sandbox profiles allow), the bundles in `/User/Apps`, the files zsh, ssh and git read at startup
-  in the home directory, and `/User/State/Policy`, where the [Policy service](policy.md) keeps what a
-  person approved applications to do and the files given to them; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. Nothing at or below one is writable,
-  however a grant names it. A grant of the whole home directory therefore makes the home directory
-  itself read-only, since protected names are in it, and leaves what is below it writable.
+  program cannot plant code or policy that an unconfined one later follows: the settings (which
+  hold what sandbox profiles allow), the bundles in `/User/Apps`, `/User/State/Policy`, where the
+  [Policy service](policy.md) keeps what a person approved applications to do and the files given
+  to them, and the files zsh, ssh and git read at startup in the home directory. `kProtected` in
+  [view.h](../user-include/filesystem/view.h) lists them, and `view::protect` applies them. Nothing
+  at or below one is writable, however a grant names it, except a startup file a person chose for
+  the program to save in a [file dialog](open.md#the-powerbox): that grant is **chosen**, and makes
+  that file writable. The system's own policy, the first three, changes only through the
+  [trusted path](../security.md#policy-and-the-trusted-path), which a file dialog is not, so not
+  even a chosen grant reaches it. A grant of the whole home directory therefore makes the home
+  directory itself read-only, since protected names are in it, and leaves what is below it
+  writable.
 - A few paths on the user volume are missing from every view whatever it grants:
   `/User/State/KeyAgent`, where the [key agent](keys.md#the-store) keeps the person's keys, which
-  programs use through it and never read. `kHidden` in [vfs.cpp](vfs/vfs.cpp) lists them. A grant
+  programs use through it and never read. `kHidden` in [view.h](../user-include/filesystem/view.h)
+  lists them. A grant
   at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
   it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
   walk to it or make it. A program that sees the whole namespace, without a view, still sees it.
 - A view can grow while its program runs: the Loader adds files a person chose for it
-  (`Loader.widen`) and tells Vfs with `Vfs.extend`, which only the Loader's own connections may
-  call. Every connection the program holds sees them from its next walk; a directory already handed
-  out whole keeps the rights it was given with.
+  (`Loader.widen`, chosen where the person chose them just now) and tells Vfs with `Vfs.extend`,
+  which only the Loader's own connections may call. Every connection the program holds sees them
+  from its next walk; a directory already handed out whole keeps the rights it was given with.
 
 A view bounds what Vfs serves its program, not what the program was handed: a channel given at
 launch, such as a descriptor `posix_spawn` passes, reaches what it reaches. A service the program
@@ -189,7 +196,8 @@ asks to read a path reads it as the service sees the namespace, as the composito
 wallpaper named in the settings.
 
 `useFileViews` in [views.cpp](../apps/testsuite/views.cpp) checks these through AccessProbe's file
-actions, and the host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks the rules.
+actions, `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) checks a startup file given
+chosen and not, and the host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks the rules.
 
 ### Private /tmp
 

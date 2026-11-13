@@ -17,6 +17,12 @@ class Export FileDialog {
 public:
   enum class Mode : uint8_t { Open, Save };
 
+  // What a Save of a path needs before the path is chosen, beyond agreeing to replace a file there.
+  struct Check {
+    std::string refused; // Why it may not be chosen, for the status line; empty if it may.
+    std::string caution; // A sentence the person must agree to first; empty for none.
+  };
+
   struct Request {
     Mode mode = Mode::Open;
     std::string title; // Its caption; "Open" or "Save As" when empty.
@@ -34,6 +40,10 @@ public:
     // Hears the path chosen: an existing file for Open, and for Save a name in an existing folder,
     // which the person has agreed to replace when it exists.
     std::function<void(std::string path)> chosen;
+
+    // Checks a path a Save would choose, before it asks whether to replace it. Optional: the Open
+    // service has a person agree before a program saves a startup file the namespace protects.
+    std::function<Check(const std::string &path)> check;
 
     // Hears the dialog closed without a choice. Optional.
     std::function<void()> canceled;
@@ -74,9 +84,10 @@ public:
   const std::string &message() const { return message_; }
 
   // What the Open or Save button does: opens a folder the name names, goes to a path typed with a
-  // slash, chooses a file, or asks before replacing one.
+  // slash, chooses a file, or asks before replacing one or saving where the request's check
+  // cautions.
   void accept();
-  // Whether a Save waits for the person to agree to replace a file.
+  // Whether a Save waits for the person to agree to replace a file, or to the check's caution.
   bool confirming() const { return !confirming_.empty(); }
   void replace();
 
@@ -105,7 +116,9 @@ private:
   State<std::string> type_{std::string()};
   std::vector<Filter> filters_;
   std::string message_;
-  std::string confirming_; // the path a Save would replace
+  std::string confirming_; // the path a Save waits for the person to agree to
+  bool replacing_ = false; // whether a file is there
+  std::string caution_;    // what the person agrees to beyond replacing it
   std::string home_;
 };
 } // namespace desktop::ui::files

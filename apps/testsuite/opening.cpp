@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // Opening: the Open service starts a program as itself, bounded by its own declaration and seeing
@@ -755,13 +756,16 @@ void handled(Checks &checks, const std::string &root) {
   }
 }
 
-// Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
-// been given it, and not before.
-void widened(Checks &checks, const std::string &outside) {
+// Starts AccessProbe seeing `files`, each a path and whether it may be written, waits for it to
+// find `path` missing, or with `write` refused to be written, gives it the file through
+// Loader.widen, `chosen` as the powerbox gives a file a person chose, and answers what the probe
+// found then.
+int widening(Checks &checks, const std::string &path,
+             const std::vector<std::pair<std::string, bool>> &files, bool write, bool chosen) {
   auto opened = base::openService("loader");
   if (!opened.ok()) {
     checks.expect(static_cast<int>(opened.status()), 0, "opening the Loader");
-    return;
+    return kFailed;
   }
   base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
   rpc::Loader::Client loader(transport);
@@ -769,29 +773,35 @@ void widened(Checks &checks, const std::string &outside) {
   auto pair = base::Channel::create();
   auto request = loader.launchRequest();
   request.setName(kProbe);
-  auto arguments = request.initArguments(3);
+  auto arguments = request.initArguments(write ? 4 : 3);
   arguments.set(0, kProbe);
   arguments.set(1, "widened");
-  arguments.set(2, outside.c_str());
+  arguments.set(2, path.c_str());
+  if (write) {
+    arguments.set(3, "write");
+  }
   auto restriction = request.initRestriction();
   auto uses = restriction.initUses(3);
   uses.set(0, "logger");
   uses.set(1, "vfs");
   uses.set(2, "loader");
   restriction.setView(true);
-  auto files = restriction.initFiles(1);
-  files[0].setPath("/Desktop");
+  auto seen = restriction.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned index = 0; index < seen.size(); ++index) {
+    seen[index].setPath(files[index].first.c_str());
+    seen[index].setWrite(files[index].second);
+  }
   request.initHandleIds(1).set(0, 1);
   request.handles.handles.emplace_back(
       base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
   auto launched = request.send().wait();
   if (!launched.ok()) {
     checks.expect(static_cast<int>(launched.status()), 0, "starting the probe to widen");
-    return;
+    return kFailed;
   }
   base::Process child = launched.handles.process.take();
 
-  // Waits for the probe to find the file missing.
+  // Waits for the probe to find the file out of reach.
   char byte = 0;
   auto told = false;
   for (int waited = 0; !told && (waited < 1000); ++waited) {
@@ -811,11 +821,38 @@ void widened(Checks &checks, const std::string &outside) {
     auto widen = loader.widenRequest();
     widen.setSession(launched.results().getSession());
     auto grants = widen.initGrants(1);
-    grants[0].setPath(outside.c_str());
+    grants[0].setPath(path.c_str());
+    grants[0].setWrite(write);
+    widen.setChosen(chosen);
     checks.expect(static_cast<int>(widen.send().wait().status()), 0, "widening a view");
     pair.first.write(&byte, 1);
   }
-  checks.expect(exitOf(child), kAllowed, "a file given to a running program");
+  return exitOf(child);
+}
+
+// Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
+// been given it, and not before. A startup file the namespace protects, which a program may not
+// write though it may write the folder holding it, may be written once it is given as a file a
+// person chose, and not when it is given otherwise. See services/files.md#file-views.
+void widened(Checks &checks, const std::string &outside) {
+  checks.expect(widening(checks, outside, {{"/Desktop", false}}, false, false), kAllowed,
+                "a file given to a running program");
+
+  const std::string startup = "/User/Home/.zlogout";
+  struct stat status{};
+  auto existed = stat(startup.c_str(), &status) == 0;
+  auto kept = existed ? read(startup) : std::string();
+  const std::vector<std::pair<std::string, bool>> home = {{"/Desktop", false},
+                                                          {"/User/Home", true}};
+  checks.expect(widening(checks, startup, home, true, false), kRefused,
+                "a startup file given to write, not chosen");
+  checks.expect(widening(checks, startup, home, true, true), kAllowed,
+                "a startup file a person chose, given to write");
+  if (existed) {
+    (void)write(startup, kept);
+  } else {
+    (void)unlink(startup.c_str());
+  }
 }
 // The powerbox's refusals, which need no person: a dialog it was not given a window for, and tokens
 // never given. Choosing a file needs a person, so it is checked by hand; see services/open.md.

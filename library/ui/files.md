@@ -166,7 +166,7 @@ The dialog is the [powerbox](../../services/open.md#the-powerbox): the program m
 its window (`window::Window::makeDialog`) and hands it to the Open service, which draws a
 `FileDialog` in it from its own process, listing folders as it sees them. The program sees nothing
 of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path,
-with a token that gives the program the same file in a later run. Waiting counts as the host's
+with a token that gives the program the same file in a later run, or none where nothing is kept. Waiting counts as the host's
 work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog is 600 by 420
 units, holding the Browser's toolbar and table, a File name field, a Files of type list, a status
 line, and Open or Save beside Cancel. It starts in the request's folder, or the folder of the file it names
@@ -177,9 +177,13 @@ shown, and "All files" is always offered last.
 Selecting a file puts its name in the File name field. Open or Save, which Enter presses, acts on
 that name: a folder's name opens the folder; a name with a slash goes to that path's folder; Open
 chooses a file in the folder and refuses a name that is not there; Save chooses a new name at once,
-and for an existing file first asks, in a dialog of the dialog, whether to replace it. Double-clicking
-a file does what Open or Save would with its name. Cancel, Escape and the dialog's close button
-close it without a choice. Save does not add an extension.
+and for an existing file first asks, in a dialog of the dialog, whether to replace it. A request's
+`check` sees each path a Save would choose first, and may refuse it, with why in the status line,
+or add a caution the person must agree to in that question, asked then for a new name too; the
+Open service checks for the files the namespace protects
+([the powerbox](../../services/open.md#the-powerbox)). Double-clicking a file does what Open or
+Save would with its name. Cancel, Escape and the dialog's close button close it without a choice.
+Save does not add an extension.
 
 A program that saves by writing a temporary file beside the one chosen and renaming it over it
 cannot do so where it was given only that file; it writes the file itself.

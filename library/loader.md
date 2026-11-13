@@ -255,7 +255,10 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   then on, as the Open service does once a person has chosen a file for it. The Loader tells Vfs
   (`Vfs.extend`, which only the Loader's own connections may call), which applies the grants to
   every connection the program holds, so the next walk from its root sees them. A program that
-  sees the whole namespace is left as it is.
+  sees the whole namespace is left as it is. Files widened `chosen`, as a person chose them in a
+  file dialog just now, may be written even where they are startup files the namespace protects
+  ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
+  names the files it sees has none of them chosen.
 
 A spawned program's view is its launcher's, whatever its manifest's `files` says: `files` applies
 only when the program is opened. `Loader.launch` answers with the program's `session`, as its

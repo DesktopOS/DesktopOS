@@ -2340,8 +2340,9 @@ public:
     }
 
     std::vector<desktop::filesystem::FileGrant> grants;
+    auto chosen = context.params().getChosen();
     for (auto grant : context.params().getGrants()) {
-      grants.push_back({grant.getPath().cStr(), grant.getWrite()});
+      grants.push_back({grant.getPath().cStr(), grant.getWrite(), false, chosen});
     }
     std::string error;
     if (!desktop::filesystem::view::checkGrants(grants, error)) {
@@ -2387,7 +2388,7 @@ public:
     request.setSession(id);
     auto scopes = request.initGrants(static_cast<unsigned>(grants.size()));
     for (unsigned index = 0; index < grants.size(); ++index) {
-      scopes.set(index, ((grants[index].write ? "write:" : "read:") + grants[index].path).c_str());
+      scopes.set(index, desktop::filesystem::view::scopeOf(grants[index]).c_str());
     }
     auto extended = co_await request.send();
     transport.stop();

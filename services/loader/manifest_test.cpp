@@ -700,6 +700,48 @@ int run() {
       ++failures;
     }
 
+    // A file a person chose keeps its mark through scopes and the canonical form, and is chosen in
+    // an intersection only where both views chose it.
+    const FileView choosing = {false, {{"/User", true}, {"/User/Home/.zshrc", true, false, true}}};
+    if ((view::canonical(choosing).grants.size() != 2) ||
+        !view::equivalent(view::fromScopes(scopeTexts(view::scopesOf(choosing))),
+                          view::canonical(choosing)) ||
+        view::canonical(FileView{false, {{"/A", false, false, true}}}).grants.front().chosen ||
+        (view::intersect(choosing, FileView{false, {{"/User", true}}}).grants.size() != 1) ||
+        !view::intersect(choosing, FileView{}).grants.back().chosen ||
+        view::within(choosing, FileView{false, {{"/User", true}}}) ||
+        !view::within(choosing, FileView{})) {
+      std::fprintf(stderr, "A chosen grant was judged wrongly.\n");
+      ++failures;
+    }
+
+    // The namespace's protection: a folder's grant does not reach a startup file, one a person
+    // chose there does, and nothing reaches the system's policy or the key store.
+    const std::string user = "/Volumes/Data";
+    auto guarded = view::protect(FileView{false,
+                                          {{user, true},
+                                           {user + "/Home/.zshrc", true, false, true},
+                                           {user + "/Home/.ssh/config", true, false, true},
+                                           {user + "/Settings/system.json", true, false, true}}},
+                                 user);
+    if (!view::writable(guarded, user + "/Home/notes") ||
+        !view::writable(guarded, user + "/Home/.zshrc") ||
+        view::writable(guarded, user + "/Home/.zshenv") ||
+        !view::writable(guarded, user + "/Home/.ssh/config") ||
+        view::writable(guarded, user + "/Home/.ssh/id_ed25519") ||
+        view::writable(guarded, user + "/Settings/system.json") ||
+        view::visible(guarded, user + "/State/KeyAgent") ||
+        view::writable(view::protect(FileView{false, {{user + "/Home/.zshrc", true}}}, user),
+                       user + "/Home/.zshrc") ||
+        view::writable(view::protect(FileView{false, {{user + "/Home", true, false, true}}}, user),
+                       user + "/Home/.zshrc") ||
+        !view::protect(FileView{}, user).full ||
+        !view::protectedAt(user, user + "/home/.SSH/config") ||
+        view::protectedAt(user, user + "/Home/.zshrc.backup")) {
+      std::fprintf(stderr, "The namespace's protection was applied wrongly.\n");
+      ++failures;
+    }
+
     std::string viewError;
     if (view::checkGrants({{"relative", false}}, viewError) ||
         view::checkGrants({{"/a/../b", false}}, viewError) ||

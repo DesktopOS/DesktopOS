@@ -896,8 +896,15 @@ void FileDialog::accept() {
     finish(path);
     return;
   }
-  if (entry) {
+  auto check = request_.check ? request_.check(path) : Check{};
+  if (!check.refused.empty()) {
+    message_ = std::move(check.refused);
+    return;
+  }
+  if (entry || !check.caution.empty()) {
     confirming_ = path;
+    replacing_ = entry != nullptr;
+    caution_ = std::move(check.caution);
     return;
   }
   finish(path);
@@ -939,14 +946,20 @@ Element FileDialog::view() {
                           {lifetime_.token(), [this] { accept(); }}, !browser_.folder().empty()),
             button("cancel", "Cancel", {lifetime_.token(), [this] { cancel(); }})})});
   if (!confirming_.empty()) {
-    auto question = paragraph("question", leaf(confirming_) + " already exists. Replace it?");
+    std::string asked = replacing_ ? leaf(confirming_) + " already exists. " : std::string();
+    if (!caution_.empty()) {
+      asked += caution_ + " ";
+    }
+    asked += replacing_ ? "Replace it?" : "Save it?";
+    auto question = paragraph("question", std::move(asked));
     auto buttons = row(
         "answer", {spacer("gap"),
-                   defaultButton("replace", "Replace", {lifetime_.token(), [this] { replace(); }}),
+                   defaultButton("replace", replacing_ ? "Replace" : "Save",
+                                 {lifetime_.token(), [this] { replace(); }}),
                    button("keep", "Cancel", {lifetime_.token(), [this] { confirming_.clear(); }})});
-    auto confirm = dialog("replace", "Confirm Save As",
-                          column("confirm", {std::move(question), std::move(buttons)}), 360, 96,
-                          {lifetime_.token(), [this] { confirming_.clear(); }});
+    auto confirm = dialog(
+        "replace", "Confirm Save As", column("confirm", {std::move(question), std::move(buttons)}),
+        360, caution_.empty() ? 96 : 116, {lifetime_.token(), [this] { confirming_.clear(); }});
     confirm.focus = true;
     confirm.escape = true;
     result.popups.push_back(std::move(confirm));

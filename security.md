@@ -299,7 +299,9 @@ their own phases.
   directories on `PATH`, `~/.ssh`, and bundle directories. **Today** the namespace keeps the
   settings, `/User/Apps`, `~/.ssh` and the zsh and git startup files read-only in every file view;
   a bundle elsewhere is not protected, and is given nothing kept for an application
-  ([Identity](#identity)).
+  ([Identity](#identity)). A person can still give one application a startup file to save, by
+  choosing it in a save dialog that says what reads it, for that run only
+  ([the powerbox](services/open.md#the-powerbox)); no grant reaches the settings or `/User/Apps`.
 - **SSH sessions** run under a profile like any other terminal.
 
 ## Policy and the trusted path

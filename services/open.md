@@ -223,6 +223,12 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   read for Open and to write for Save, where a file that does not yet exist may be made. Only then
   does `choose` answer with the path, which the program opens as any other. A program that sees
   the whole namespace is given nothing more.
+- **Protected files.** A file saved is given as **chosen**, so it may be written even where it is
+  one of the startup files the namespace keeps read-only in every view, such as `~/.zshrc` (see
+  [file views](files.md#file-views)). Before a Save chooses one, the dialog says which program
+  reads it as it starts and asks the person to agree, whether or not it exists. It refuses a Save
+  into the system's own policy, the settings, `/User/Apps` and `/User/State/Policy`, which no
+  grant reaches, and says so in its status line.
 - **Ending.** Cancel, Escape and the dialog's close button fail the call with `kCanceled`. A program
   that closes its connection while the dialog is shown, as `SystemFileDialog::cancel` does, closes
   the dialog.
@@ -251,6 +257,10 @@ Grants are kept only for applications: the system's programs and what is inside 
 [installed](../library/loader.md#installed-bundles) in `/User/Apps`, which nothing confined can
 change. A program anywhere else is named by its path, and whatever can write that path decides what
 runs under the name, so it is given the file it chose and an empty token, and redeems nothing.
+
+A protected startup file saved is kept for no program, and `choose` answers it with an empty token:
+the person agreed to it for this run, and a later run asks again. A grant redeemed is never chosen,
+so one kept for such a file before it was protected gives it only to read.
 
 ## Limitations
 

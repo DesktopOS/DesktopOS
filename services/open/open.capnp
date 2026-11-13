@@ -39,11 +39,12 @@ interface Open {
   # Shows a file dialog in `dialog`, a dialog of one of the caller's windows that the caller made
   # with Window.dialog and passes on, and answers once the person chooses a file or closes it. The
   # caller can then reach the file chosen, at `path`, as it reaches any other: with Open, to read;
-  # with Save, to write or make, where the person agreed to replace one that exists. `token` gives
-  # the same file to this program again in a later run (see redeem); it is empty for a program that
-  # is not an application, one outside the system and the installed bundles, for which nothing is
-  # kept (services/open.md#saved-grants). A dialog the person closes
-  # fails with kCanceled; one whose caller closes its connection first is closed too.
+  # with Save, to write or make, where the person agreed to replace one that exists, or to give the
+  # program a startup file the namespace protects. `token` gives the same file to this program
+  # again in a later run (see redeem); it is empty for a program that is not an application, one
+  # outside the system and the installed bundles, and for a protected file saved, for which nothing
+  # is kept (services/open.md#saved-grants). A dialog the person closes fails with kCanceled; one
+  # whose caller closes its connection first is closed too.
   #
   # `title` is its caption, "Open" or "Save As" when empty. It starts in the folder `path` names,
   # or the folder of the file it names with that file selected; `name` is the name a Save starts

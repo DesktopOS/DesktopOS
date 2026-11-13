@@ -167,10 +167,12 @@ interface Loader {
   # Adds `grants` to the file view of the running program `session`, and of what it launches from
   # then on, each replacing whatever it had at that path, as the Open service does once a person has
   # chosen a file for it. Its connections to the namespace see them at once. A program that sees the
-  # whole namespace is left as it is. kAccessDenied unless the caller was given `loader:open`,
-  # kNotFound for a session that has ended and kInvalid for a malformed grant. See
-  # library/loader.md#opened-programs.
-  widen @5 (session :UInt64, grants :List(FileGrant)) -> ();
+  # whole namespace is left as it is. `chosen` says a person chose them in a file dialog just now,
+  # so that those given to write may be written even where they are startup files the namespace
+  # protects (services/files.md#file-views); a saved grant given again is not chosen.
+  # kAccessDenied unless the caller was given `loader:open`, kNotFound for a session that has ended
+  # and kInvalid for a malformed grant. See library/loader.md#opened-programs.
+  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool) -> ();
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #

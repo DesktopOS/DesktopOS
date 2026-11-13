@@ -580,12 +580,14 @@ private:
     dialog_.show(std::move(request));
   }
 
-  bool save(const std::string &path, bool closing) {
+  // Writes the document to `path`, which the person chose in the Save dialog when `chosen`.
+  bool save(const std::string &path, bool closing, bool chosen = false) {
     int error = 0;
     auto text = document_->text();
     if (!writeFile(path, encode(text, format_), error)) {
-      // A file this window may not write can still be saved where the person chooses.
-      if (error == EACCES || error == EPERM || error == EROFS) {
+      // A file this window may not write can still be saved where the person chooses, unless they
+      // just chose it.
+      if (!chosen && (error == EACCES || error == EPERM || error == EROFS)) {
         saveAs(path, closing);
         return false;
       }
@@ -627,7 +629,7 @@ private:
     request.path = start.empty() ? folder() : start;
     request.name = start.empty() ? "Untitled.txt" : ui::files::leaf(start);
     request.chosen = [this, closing](ui::files::SystemFileDialog::Chosen chosen) {
-      save(chosen.path, closing);
+      save(chosen.path, closing, true);
       host.invalidate();
     };
     request.canceled = [this] { after_ = nullptr; };

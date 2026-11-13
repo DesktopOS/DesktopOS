@@ -20,9 +20,11 @@ Saving writes the file in place: an opened program may be given only the file, n
 there is no writing a copy beside it and renaming it over. A file the window may not write, and a
 path typed into the editor that the window cannot reach, as vi's `:w ~/notes.txt` or Emacs's
 `C-x C-f`, are saved or opened through the system's dialog, starting at that path; see
-[the powerbox](../../services/open.md#the-powerbox). Closing the window, opening another file, or
-starting a new one while there are changes not saved asks whether to save them first, unless the
-request was forced, as `:q!` is. The window's title is the file's name, after a `*` while it has
+[the powerbox](../../services/open.md#the-powerbox). So is a startup file such as `~/.zshrc`, which
+the window may write only once the person has chosen it there, once each run; a file chosen there
+that still cannot be written is reported rather than asked about again. Closing the window, opening
+another file, or starting a new one while there are changes not saved asks whether to save them
+first, unless the request was forced, as `:q!` is. The window's title is the file's name, after a `*` while it has
 changes not saved.
 
 ## Menu and settings

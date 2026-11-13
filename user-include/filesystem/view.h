@@ -12,6 +12,7 @@
 #include <filesystem/name.h>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // What of the namespace a program sees: subtrees at their real paths, each readable or writable.
@@ -27,6 +28,10 @@ struct FileGrant {
   std::string path;
   bool write = false;
   bool hidden = false;
+  // A file a person chose in a file dialog for the program to save, which may be written even
+  // where it is one of the startup files the namespace protects (kProtected). Only Loader.widen
+  // makes one; it means nothing for a grant that is not writable.
+  bool chosen = false;
 
   bool operator==(const FileGrant &) const = default;
 };
@@ -222,15 +227,17 @@ inline FileView canonical(FileView view) {
   // A hidden grant changes something only below a grant that shows what it hides.
   std::vector<FileGrant> kept;
   for (auto &grant : view.grants) {
+    auto write = grant.write && !grant.hidden;
+    auto chosen = grant.chosen && write;
     FileView sofar{false, kept};
     const auto *above = governing(sofar, grant.path);
     if (above ? (((above->hidden == grant.hidden) &&
-                  (grant.hidden || (above->write == grant.write))) ||
+                  (grant.hidden || ((above->write == write) && (above->chosen == chosen)))) ||
                  same(above->path, grant.path))
               : grant.hidden) {
       continue;
     }
-    kept.push_back({normal(grant.path), grant.write && !grant.hidden, grant.hidden});
+    kept.push_back({normal(grant.path), write, grant.hidden, chosen});
   }
 
   std::sort(kept.begin(), kept.end(), [](const FileGrant &first, const FileGrant &second) {
@@ -240,7 +247,8 @@ inline FileView canonical(FileView view) {
   return view;
 }
 
-// What both views allow: a path is seen where both see it, and may be changed where both say so.
+// What both views allow: a path is seen where both see it, and may be changed where both say so. A
+// file is chosen where both chose it, since the whole namespace is as good as chosen everywhere.
 inline FileView intersect(const FileView &first, const FileView &second) {
   if (first.full) {
     return canonical(second);
@@ -261,7 +269,8 @@ inline FileView intersect(const FileView &first, const FileView &second) {
       const auto *other = governing(second, grant.path);
       if (own && other) {
         auto hidden = own->hidden || other->hidden;
-        both.grants.push_back({grant.path, !hidden && own->write && other->write, hidden});
+        auto write = !hidden && own->write && other->write;
+        both.grants.push_back({grant.path, write, hidden, write && own->chosen && other->chosen});
       }
     }
   }
@@ -277,6 +286,7 @@ inline bool equivalent(const FileView &first, const FileView &second) {
   for (size_t index = 0; index < first.grants.size(); ++index) {
     if ((first.grants[index].write != second.grants[index].write) ||
         (first.grants[index].hidden != second.grants[index].hidden) ||
+        (first.grants[index].chosen != second.grants[index].chosen) ||
         !same(first.grants[index].path, second.grants[index].path)) {
       return false;
     }
@@ -323,8 +333,18 @@ inline FileView withTemporary(FileView view, std::string_view name) {
   return canonical(std::move(view));
 }
 
+// The scope naming one grant: "read:", "write:", "chosen:" for a writable file a person chose, or
+// "hidden:", then its path.
+inline std::string scopeOf(const FileGrant &grant) {
+  const char *kind = grant.hidden                    ? "hidden:"
+                     : (grant.write && grant.chosen) ? "chosen:"
+                     : grant.write                   ? "write:"
+                                                     : "read:";
+  return kind + grant.path;
+}
+
 // The scopes a view's `vfs` connection carries: none for the whole namespace; otherwise "view",
-// then "read:", "write:" or "hidden:" and each grant's path.
+// then each grant's scopeOf.
 inline std::vector<std::string> scopesOf(const FileView &view) {
   std::vector<std::string> scopes;
   if (view.full) {
@@ -332,12 +352,32 @@ inline std::vector<std::string> scopesOf(const FileView &view) {
   }
   scopes.emplace_back("view");
   for (const auto &grant : view.grants) {
-    scopes.push_back((grant.hidden ? "hidden:" : (grant.write ? "write:" : "read:")) + grant.path);
+    scopes.push_back(scopeOf(grant));
   }
   if (!view.temporary.empty()) {
     scopes.push_back("temporary:" + view.temporary);
   }
   return scopes;
+}
+
+// The grant a scope names, as scopeOf writes it; false for a scope that names none, or a malformed
+// path.
+inline bool grantOf(std::string_view scope, FileGrant &grant) {
+  struct Kind {
+    std::string_view prefix;
+    bool write;
+    bool hidden;
+    bool chosen;
+  };
+  for (auto [prefix, write, hidden, chosen] :
+       {Kind{"read:", false, false, false}, Kind{"write:", true, false, false},
+        Kind{"chosen:", true, false, true}, Kind{"hidden:", false, true, false}}) {
+    if (scope.starts_with(prefix) && checkPath(scope.substr(prefix.size()))) {
+      grant = {std::string(scope.substr(prefix.size())), write, hidden, chosen};
+      return true;
+    }
+  }
+  return false;
 }
 
 // The view a connection's scopes describe, as scopesOf writes them. Scopes it does not know are
@@ -354,20 +394,88 @@ template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
       view.temporary = std::string(text.substr(10));
       continue;
     }
-
-    struct Kind {
-      std::string_view prefix;
-      bool write;
-      bool hidden;
-    };
-    for (auto [prefix, write, hidden] :
-         {Kind{"read:", false, false}, Kind{"write:", true, false}, Kind{"hidden:", false, true}}) {
-      if (text.starts_with(prefix) && checkPath(text.substr(prefix.size()))) {
-        view.grants.push_back({std::string(text.substr(prefix.size())), write, hidden});
-      }
+    if (FileGrant grant; grantOf(text, grant)) {
+      view.grants.push_back(std::move(grant));
     }
   }
   return canonical(view);
+}
+
+// A path below where /User leads that no file view lets be written, however its grants name it, so
+// a program confined to a view cannot plant code or policy that an unconfined one later follows.
+// See services/files.md#file-views.
+struct ProtectedPath {
+  std::string_view path;
+  // Whether a file at or below it that a person chose for a program in a file dialog may be written
+  // all the same. The files the shell, ssh and git read at startup may; the system's own policy,
+  // which changes only through the trusted path (security.md), may not.
+  bool choosable;
+  // For a startup file, the program that reads it, as a person knows it.
+  std::string_view reader;
+};
+
+// The settings, which hold what sandbox profiles allow, the bundles, what the Policy service keeps
+// of what a person approved applications to do and the files given to them, and what zsh, ssh and
+// git read at startup.
+inline constexpr ProtectedPath kProtected[] = {
+    {"/Settings", false, ""},       {"/Apps", false, ""},
+    {"/State/Policy", false, ""},   {"/Home/.zshrc", true, "zsh"},
+    {"/Home/.zshenv", true, "zsh"}, {"/Home/.zprofile", true, "zsh"},
+    {"/Home/.zlogin", true, "zsh"}, {"/Home/.zlogout", true, "zsh"},
+    {"/Home/.ssh", true, "ssh"},    {"/Home/.gitconfig", true, "git"},
+};
+
+// Paths below where /User leads that are missing from every file view, whatever its grants say:
+// where the key agent keeps the person's keys, which programs use through it and never read. See
+// services/keys.md#the-store.
+inline constexpr std::string_view kHidden[] = {"/State/KeyAgent"};
+
+// The protected path `path` is at or below, given `user`, where /User leads, with the namespace's
+// links resolved in both; null if none.
+inline const ProtectedPath *protectedAt(std::string_view user, std::string_view path) {
+  for (const auto &guarded : kProtected) {
+    if (holds(std::string(user) + std::string(guarded.path), path)) {
+      return &guarded;
+    }
+  }
+  return nullptr;
+}
+
+// `view` as the namespace serves it, given `user`, where /User leads, with the namespace's links
+// already resolved in its grants' paths. Nothing at or below a protected path is writable, but for
+// a file a person chose where the path lets them: a grant there is made read-only, and one above it
+// that would let it be written is cut off by a read-only one at it. Nothing at or below a hidden
+// path is seen: grants there are dropped, and one above it is cut off by a hidden grant at it.
+inline FileView protect(FileView view, std::string_view user) {
+  if (view.full) {
+    return view;
+  }
+  std::vector<FileGrant> cut;
+  for (const auto &guarded : kProtected) {
+    auto path = std::string(user) + std::string(guarded.path);
+    for (auto &grant : view.grants) {
+      if (holds(path, grant.path) && !(guarded.choosable && grant.chosen)) {
+        grant.write = false;
+      }
+    }
+    // Only grants at or below it that a person chose are still writable there, and one of those at
+    // it is its own.
+    const auto *deciding = governing(view, path);
+    if (deciding && !deciding->hidden && deciding->write &&
+        !(deciding->chosen && same(deciding->path, path))) {
+      cut.push_back({std::move(path), false});
+    }
+  }
+  view = widen(std::move(view), cut);
+
+  for (auto suffix : kHidden) {
+    auto path = std::string(user) + std::string(suffix);
+    std::erase_if(view.grants, [&](const FileGrant &grant) { return holds(path, grant.path); });
+    if (covered(view, path)) {
+      view.grants.push_back({std::move(path), false, true});
+    }
+  }
+  return canonical(std::move(view));
 }
 } // namespace view
 } // namespace desktop::filesystem
