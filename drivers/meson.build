@@ -4,6 +4,9 @@
 # OpenBSD's 802.11 stack and the compatibility layer under it. See drivers/wireless.md.
 subdir('wireless')
 
+# Sapphire, Pigweed's Bluetooth host stack. See drivers/bluetooth.md.
+subdir('bluetooth/sapphire')
+
 program_sources += {
   # Two programs over one bus, for the reason the USB pair below are two: the controller is what
   # publishes a port and the ATA command set is what makes what is on one a disk, and those are

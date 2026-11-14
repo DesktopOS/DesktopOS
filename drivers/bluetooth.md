@@ -131,10 +131,9 @@ The costs:
   breaks only when Fuchsia's does.
 - **Pigweed comes with it.** About 25 Pigweed modules, plus [Emboss](https://github.com/google/emboss),
   whose Python compiler generates the HCI packet views at build time. Pigweed's facades need
-  DesktopOS backends for logging, assertions, the clock, locks, the async dispatcher, random numbers
-  and cryptography. The cryptography is AES and P-256 ECDH, through `pw_crypto`, whose backends are
-  BoringSSL and Mbed TLS. An OpenSSL 3 backend is new code. Sapphire builds with Bazel and GN only,
-  so the Meson files are ours.
+  backends for logging, assertions, the clock, the async dispatcher and cryptography, and Sapphire
+  builds with Bazel and GN only. [Building Sapphire](#building-sapphire) says how this tree does
+  it.
 - **Size.** About 70,000 lines without tests, most of which the mouse doesn't exercise.
 - **A possible rewrite.** Fuchsia has a design in review ("Sunstone") for a host stack in Rust. If
   it replaces Sapphire, the C++ stack moves to maintenance and we keep a pinned copy.
@@ -150,6 +149,36 @@ Rust. They are small on top of Sapphire:
 
 The Intel loader is ours too. It is written from iwmbtfw (BSD-2-Clause), with Linux's btintel as
 a reference for reading only.
+
+### Building Sapphire
+
+[sapphire/meson.build](bluetooth/sapphire/meson.build) builds Sapphire's host library, every
+layer from the HCI transport to GAP, from three shallow submodules:
+
+- **`external/pigweed`**, Pigweed at a commit of its main branch, since Pigweed has no releases.
+  Besides Sapphire, the library compiles the few sources of the Pigweed modules it reaches that
+  are not headers alone: allocators, strings, multibuf and the heap dispatcher.
+- **`external/emboss`**, at Emboss's latest release. [tools/emboss.py](../tools/emboss.py) runs
+  its compiler on the HCI, L2CAP and ATT definitions in `pw_bluetooth`, with the tree's own
+  clang-format in place of the PyPI package Emboss looks for.
+- **`external/googletest`**, at GoogleTest's latest release, for the tests.
+
+The backends Pigweed leaves to an embedder are in [sapphire/](bluetooth/sapphire):
+
+- **Logging and assertions** go through one function, `desktop_pigweed_log`, which writes to the
+  system log in the driver and to standard error on the build machine, and ends the program for a
+  fatal line. `PW_CHECK` is pw_assert_log's, and `PW_ASSERT` is the same with "ASSERT" in its
+  message.
+- **Cryptography** ([crypto.cpp](bluetooth/sapphire/crypto.cpp)) is AES-128, AES-CMAC and P-256
+  Diffie-Hellman over OpenSSL's EVP interfaces, which are the same in OpenSSL 3 and 4. An imported
+  key is checked, so a peer's point that is not on the curve is refused, as the security manager
+  requires.
+- **The clock** is pw_chrono_stl's, the C++ library's `steady_clock`.
+
+It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
+builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
+tests of crypto.cpp, which hold the specification's vectors. They need OpenSSL there, which on a
+Mac is Homebrew's `openssl@4`, and are left out without it.
 
 ### One driver, every controller
 
@@ -375,13 +404,6 @@ Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#th
 long-term key to the controller. Keep the trace within this work.
 
 ## Phases
-
-### 2. Sapphire builds
-
-- Shallow submodules for Pigweed and Emboss.
-- Meson files for Sapphire and the Pigweed modules it uses.
-- The DesktopOS backends, including `pw_crypto` over OpenSSL 3.
-- Tests: Sapphire's unit tests, running on the build machine.
 
 ### 3. A controller under QEMU
 

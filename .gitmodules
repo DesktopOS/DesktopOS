@@ -121,3 +121,12 @@
 [submodule "external/openrsync"]
 	path = external/openrsync
 	url = https://github.com/kristapsdz/openrsync.git
+[submodule "external/pigweed"]
+	path = external/pigweed
+	url = https://pigweed.googlesource.com/pigweed/pigweed
+[submodule "external/emboss"]
+	path = external/emboss
+	url = https://github.com/google/emboss.git
+[submodule "external/googletest"]
+	path = external/googletest
+	url = https://github.com/google/googletest.git
