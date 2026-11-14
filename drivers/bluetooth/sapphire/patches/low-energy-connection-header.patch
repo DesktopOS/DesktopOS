@@ -1,0 +1,30 @@
+The state connection-updates.patch keeps: whether an LE Connection Update awaits its complete
+event, and the update waiting for it.
+
+--- a/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h	2026-11-14 08:37:56
++++ b/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h	2026-11-14 08:37:56
+@@ -294,6 +294,10 @@
+   // v5.2, Vol 6, Part B, Sec 5.1.7.1).
+   void OnLEConnectionUpdateComplete(const hci::EventPacket& event);
+ 
++  // An update finished, or the controller refused it: sends the one waiting,
++  // if any.
++  void FinishConnectionUpdate();
++
+   // Updates or requests an update of the connection parameters, for central and
+   // peripheral roles respectively, if interrogation has completed.
+   // TODO(fxbug.dev/42159733): Wait to update connection parameters until all
+@@ -408,6 +412,13 @@
+   // sent.
+   bool connection_parameters_update_requested_ = false;
+ 
++  // Whether an LE Connection Update command awaits its complete event, and the
++  // newest update asked for meanwhile, which waits for it.
++  bool conn_update_in_progress_ = false;
++  std::optional<std::pair<hci_spec::LEPreferredConnectionParameters,
++                          StatusCallback>>
++      queued_conn_update_;
++
+   bool interrogation_completed_ = false;
+ 
+   // LowEnergyConnectionManager is responsible for making sure that these

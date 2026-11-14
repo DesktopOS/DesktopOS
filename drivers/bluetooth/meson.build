@@ -12,7 +12,7 @@ program_sources += {
     'intel.cpp',
     'usb.cpp',
     '../hid/report.cpp',
-  ),
+  ) + sapphire_patched_headers,
 }
 # Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
 # over libcrypto, and the task the driver's dispatcher runs (sapphire/system).

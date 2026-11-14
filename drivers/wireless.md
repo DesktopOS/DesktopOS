@@ -32,8 +32,7 @@ protected management frames off. Linux joined one on channel 36 at 160 MHz, VHT
 MCS 9, two streams, 1733 Mb/s, signal -31 dBm.
 
 The card's Bluetooth half is a separate USB device, which the Wi-Fi firmware's
-coexistence settings have to leave alone. The [Bluetooth](bluetooth.md) driver does not reach it
-yet.
+coexistence settings have to leave alone; the [Bluetooth](bluetooth.md) driver drives it.
 
 ## Decisions
 

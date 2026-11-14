@@ -30,9 +30,8 @@ AMD controller and Realtek analog codec.
 virtio network driver and the laptop's Realtek RTL8168ep driver.
 [Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
 for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
-`bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, so far
-under QEMU, the bluetooth service that keeps their bonds, and the plan for that card's Bluetooth
-half.
+`bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, under
+QEMU and on that card's Bluetooth half, and the bluetooth service that keeps their bonds.
 
 ## Enumeration and matching
 
@@ -613,8 +612,8 @@ sends when it has something, as a Bluetooth controller sends ACL data: its endpo
 given a page and a lock of its own at its first patient transfer, and from then on moves
 at most a page a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
 pending, and resume queues it again, as it does an interrupt poll. Only the Bluetooth
-driver's USB transport asks for one, which QEMU cannot run, so the patient path is
-untried under QEMU.
+driver's USB transport asks for one, which QEMU cannot run, so the patient path runs
+only on real hardware.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
 controller that does not release ownership. A low- or full-speed device's control

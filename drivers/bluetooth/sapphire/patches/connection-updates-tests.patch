@@ -1,0 +1,147 @@
+Sapphire's tests of what connection-updates.patch changes: as central it keeps the parameters it
+connected with when the peripheral has not said what it prefers, rather than updating to its
+defaults, and an update asked for while another is in progress waits for that one to complete.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager_test.cc	2026-11-14 08:42:07
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager_test.cc	2026-11-14 08:42:07
+@@ -2594,20 +2594,14 @@
+   // The out-of-range parameters must not be stored on the peer.
+   EXPECT_FALSE(peer->le()->preferred_connection_parameters().has_value());
+ 
+-  // The connection parameter update must use values within the spec ranges.
++  // With no preferred parameters, the central keeps the ones it connected
++  // with rather than updating to them.
+   std::optional<hci_spec::LEConnectionParameters> conn_params;
+   test_device()->set_le_connection_parameters_callback(
+       [&](auto, auto parameters) { conn_params = parameters; });
+ 
+   RunFor(kLEConnectionPauseCentral);
+-  ASSERT_TRUE(conn_params.has_value());
+-  EXPECT_GE(conn_params->interval(), hci_spec::kLEConnectionIntervalMin);
+-  EXPECT_LE(conn_params->interval(), hci_spec::kLEConnectionIntervalMax);
+-  EXPECT_LE(conn_params->latency(), hci_spec::kLEConnectionLatencyMax);
+-  EXPECT_GE(conn_params->supervision_timeout(),
+-            hci_spec::kLEConnectionSupervisionTimeoutMin);
+-  EXPECT_LE(conn_params->supervision_timeout(),
+-            hci_spec::kLEConnectionSupervisionTimeoutMax);
++  EXPECT_FALSE(conn_params.has_value());
+ }
+ 
+ TEST_F(
+@@ -3510,7 +3504,7 @@
+ }
+ 
+ TEST_F(LowEnergyConnectionManagerTest,
+-       CentralUpdatesConnectionParametersToDefaultsAfterInitialization) {
++       CentralKeepsConnectionParametersWithoutPreferredOnes) {
+   // Set up a connection.
+   auto* peer = peer_cache()->NewPeer(kAddress0, /*connectable=*/true);
+   ASSERT_TRUE(peer->le());
+@@ -3519,14 +3513,7 @@
+ 
+   size_t hci_update_conn_param_count = 0;
+   test_device()->set_le_connection_parameters_callback(
+-      [&](auto, const hci_spec::LEConnectionParameters& params) {
+-        // FakeController will pick an interval between min and max interval.
+-        EXPECT_TRUE(
+-            params.interval() >= hci_spec::defaults::kLEConnectionIntervalMin &&
+-            params.interval() <= hci_spec::defaults::kLEConnectionIntervalMax);
+-        EXPECT_EQ(0u, params.latency());
+-        EXPECT_EQ(hci_spec::defaults::kLESupervisionTimeout,
+-                  params.supervision_timeout());
++      [&](auto, const hci_spec::LEConnectionParameters&) {
+         hci_update_conn_param_count++;
+       });
+ 
+@@ -3542,11 +3529,76 @@
+   RunUntilIdle();
+   EXPECT_EQ(0u, hci_update_conn_param_count);
+ 
++  // The peer has not said what it prefers, so the parameters it connected
++  // with stay; it can ask for its own.
+   RunFor(kLEConnectionPauseCentral);
+-  EXPECT_EQ(1u, hci_update_conn_param_count);
++  EXPECT_EQ(0u, hci_update_conn_param_count);
+   EXPECT_TRUE(conn);
+ }
+ 
++// A controller may drop an LE Connection Update sent while another is in
++// progress, so a request arriving meanwhile waits for the first to complete.
++TEST_F(LowEnergyConnectionManagerTest,
++       ConnectionParameterUpdateWaitsForTheOneInProgress) {
++  test_device()->AddPeer(std::make_unique<FakePeer>(kAddress0, dispatcher()));
++  auto* peer = peer_cache()->NewPeer(kAddress0, /*connectable=*/true);
++  ASSERT_TRUE(peer);
++
++  std::unique_ptr<LowEnergyConnectionHandle> conn_handle;
++  conn_mgr()->Connect(
++      peer->identifier(),
++      [&](auto result) {
++        ASSERT_EQ(fit::ok(), result);
++        conn_handle = std::move(result).value();
++      },
++      kConnectionOptions);
++  RunUntilIdle();
++  ASSERT_TRUE(conn_handle);
++
++  std::vector<hci_spec::LEConnectionParameters> applied;
++  test_device()->set_le_connection_parameters_callback(
++      [&](const auto&, const auto& params) { applied.push_back(params); });
++
++  hci_spec::LEPreferredConnectionParameters first(
++      hci_spec::defaults::kLEConnectionIntervalMin,
++      hci_spec::defaults::kLEConnectionIntervalMax,
++      /*max_latency=*/0,
++      hci_spec::defaults::kLESupervisionTimeout);
++  hci_spec::LEPreferredConnectionParameters second(
++      /*min_interval=*/6,
++      /*max_interval=*/9,
++      /*max_latency=*/44,
++      /*supervision_timeout=*/216);
++  ASSERT_TRUE(first.IsValid());
++  ASSERT_TRUE(second.IsValid());
++
++  // The controller takes the first update and reports it pending, but the
++  // update does not complete until the test says so.
++  test_device()->SetDefaultCommandStatus(
++      hci_spec::kLEConnectionUpdate, pw::bluetooth::emboss::StatusCode::SUCCESS);
++  fake_l2cap()->TriggerLEConnectionParameterUpdate(conn_handle->handle(),
++                                                   first);
++  RunUntilIdle();
++  test_device()->ClearDefaultCommandStatus(hci_spec::kLEConnectionUpdate);
++
++  fake_l2cap()->TriggerLEConnectionParameterUpdate(conn_handle->handle(),
++                                                   second);
++  RunUntilIdle();
++  EXPECT_TRUE(applied.empty());
++
++  // The first completes, and the second goes to the controller.
++  hci_spec::LEConnectionParameters first_applied(
++      hci_spec::defaults::kLEConnectionIntervalMin, 0,
++      hci_spec::defaults::kLESupervisionTimeout);
++  test_device()->SendLEConnectionUpdateCompleteSubevent(conn_handle->handle(),
++                                                        first_applied);
++  RunUntilIdle();
++  ASSERT_EQ(1u, applied.size());
++  EXPECT_EQ(44u, applied[0].latency());
++  EXPECT_EQ(216u, applied[0].supervision_timeout());
++  EXPECT_EQ(applied[0], *peer->le()->connection_parameters());
++}
++
+ TEST_F(LowEnergyConnectionManagerTest, ConnectCalledForPeerBeingInterrogated) {
+   // Set up a connection.
+   auto* peer = peer_cache()->NewPeer(kAddress0, /*connectable=*/true);
+@@ -4760,10 +4812,11 @@
+   EXPECT_FALSE(conn_handle);
+   EXPECT_EQ(hci_update_conn_param_count, 0u);
+ 
+-  // Allow interrogation to complete.
++  // Allow interrogation to complete. The peer has not said what it prefers, so
++  // the central keeps the parameters it connected with.
+   send_read_remote_features_rsp();
+   RunUntilIdle();
+-  EXPECT_EQ(hci_update_conn_param_count, 1u);
++  EXPECT_EQ(hci_update_conn_param_count, 0u);
+   ASSERT_TRUE(conn_handle);
+   EXPECT_TRUE(conn_handle->active());
+   EXPECT_EQ(Peer::ConnectionState::kConnected, peer->le()->connection_state());

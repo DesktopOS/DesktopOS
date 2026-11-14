@@ -195,11 +195,42 @@ sapphire_layer_sources = {
 # directory rather than to the submodule (see external/meson.build). Each patch says why at its top.
 sapphire_patches = {
   'gap/adapter.cc': files('patches/host-buffer-size.patch'),
+  'gap/low_energy_connection.cc': files('patches/connection-updates.patch'),
+  'gap/low_energy_connection_manager_test.cc': files('patches/connection-updates-tests.patch'),
 }
 patch_program = find_program('patch')
 
-sapphire_sources = []
-sapphire_include_flags = []
+# Its headers this tree changes, the same way. tools/patch-header.py places each beneath an include
+# directory of the build, at the path its includes name, and that directory goes ahead of Sapphire's
+# own, so Sapphire's sources and the driver's all see the change. Each patched header is among the
+# sources, so it exists before anything including it compiles.
+sapphire_header_patches = {
+  'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h': files(
+    'patches/low-energy-connection-header.patch',
+  ),
+}
+sapphire_patched_include = meson.current_build_dir() / 'patched-include'
+patch_header_tool = find_program(src_root / 'tools' / 'patch-header.py')
+
+sapphire_patched_headers = []
+sapphire_include_flags = ['-I' + sapphire_patched_include]
+foreach path, patch : sapphire_header_patches
+  name = path.split('/public/')[1]
+  sapphire_patched_headers += custom_target(
+    'sapphire-header-' + name.underscorify(),
+    input: [sapphire_host / path, patch],
+    output: name.underscorify() + '.h',
+    command: [
+      patch_header_tool,
+      '@INPUT0@',
+      '@INPUT1@',
+      '@OUTPUT@',
+      sapphire_patched_include,
+      name,
+    ],
+  )
+endforeach
+sapphire_sources = [sapphire_patched_headers]
 foreach layer, sources : sapphire_layer_sources
   foreach source : sources
     path = layer / source
@@ -583,7 +614,7 @@ if sapphire_native_openssl != ''
   endforeach
   sapphire_testing_native_library = static_library(
     'sapphire-testing-native',
-    sapphire_test_support + sapphire_emboss_headers,
+    sapphire_test_support + sapphire_emboss_headers + sapphire_patched_headers,
     cpp_args: sapphire_test_flags,
     native: true,
     build_by_default: false,
@@ -592,11 +623,21 @@ if sapphire_native_openssl != ''
   foreach layer, sources : sapphire_layer_test_sources
     layer_sources = []
     foreach source : sources
-      layer_sources += files(sapphire_host / layer / source)
+      path = layer / source
+      if sapphire_patches.has_key(path)
+        layer_sources += custom_target(
+          'sapphire-' + layer + '-' + source,
+          input: [sapphire_host / path, sapphire_patches[path]],
+          output: layer + '-' + source,
+          command: [patch_program, '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
+        )
+      else
+        layer_sources += files(sapphire_host / path)
+      endif
     endforeach
     layer_test = executable(
       'sapphire-' + layer + '-test',
-      layer_sources + files(sapphire_host / 'testing' / 'run_all_unittests.cc') + sapphire_emboss_headers,
+      layer_sources + files(sapphire_host / 'testing' / 'run_all_unittests.cc') + sapphire_emboss_headers + sapphire_patched_headers,
       cpp_args: sapphire_test_flags,
       link_with: [sapphire_testing_native_library, sapphire_native_library, googletest_native_library],
       link_args: sapphire_native_link,

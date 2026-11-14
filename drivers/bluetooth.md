@@ -10,9 +10,10 @@ The HID layer the mouse is published through, [Sapphire's build](#building-sapph
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
 GATT are implemented, with the bluetooth service that keeps bonds across boots: under QEMU the
 driver brings up a virtual controller, pairs with a simulated mouse, publishes its HID device and
-connects to it again when it wakes, and the service keeps the bond and hands it back. The USB
-transport and Intel firmware loader the laptop needs are built and untried on it. The rest, from
-the background scan's filter on, is a proposal, in the order of the [phases](#phases).
+connects to it again when it wakes, and the service keeps the bond and hands it back. On the
+laptop, the driver loads the Intel controller's firmware and the MX Master 3S pairs, moves the
+pointer and reconnects ([On the laptop](#on-the-laptop)). The rest, from the background scan's
+filter on, is a proposal, in the order of the [phases](#phases).
 
 ## The hardware
 
@@ -183,10 +184,22 @@ The backends Pigweed leaves to an embedder are in [sapphire/](bluetooth/sapphire
   requires.
 - **The clock** is pw_chrono_stl's, the C++ library's `steady_clock`.
 
-Sapphire's sources this tree changes are patched into the build directory, never the submodule,
-each by a patch in [sapphire/patches](bluetooth/sapphire/patches) that says why at its top.
-`host-buffer-size.patch` fixes a one-byte field Sapphire writes 1024 into while it brings up a
-controller that supports HCI_Host_Buffer_Size, which Sapphire's tests do not reach.
+Sapphire's files this tree changes are patched into the build directory, never the submodule,
+each by a patch in [sapphire/patches](bluetooth/sapphire/patches) that says why at its top. A
+patched source or test replaces Sapphire's in the build. A patched header is written by
+[tools/patch-header.py](../tools/patch-header.py) beneath an include directory of the build, at
+the path its includes name, which goes ahead of Sapphire's own on every target's include path.
+
+- `host-buffer-size.patch` fixes a one-byte field Sapphire writes 1024 into while it brings up a
+  controller that supports HCI_Host_Buffer_Size, which Sapphire's tests do not reach.
+- `connection-updates.patch`, with `low-energy-connection-header.patch`, sends one LE Connection
+  Update at a time, the newest asked for meanwhile waiting for the one in progress, since the
+  laptop's Intel controller drops an update sent during another while reporting it pending. As
+  central, Sapphire updates only to parameters the peripheral prefers, leaving those it connected
+  with otherwise, as Linux does, where it updated to its defaults of 50 to 70 ms. Just after
+  pairing, its update to the defaults crossed the MX Master 3S's request for 7.5 ms, and the
+  pointer moved at 67.5 ms until the mouse asked again half a minute later.
+  `connection-updates-tests.patch` changes Sapphire's tests to match and adds one for the wait.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -251,7 +264,7 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
   USB controller, an Intel one back to its bootloader, so on resume the driver brings it up again
   as it would turn it off and on, without the reset, loading the firmware again, and hands
   Sapphire the bonds it held, so its peers reconnect under devices published anew. That path runs
-  only on the laptop ([step 7](#on-the-laptop)).
+  only on the laptop ([On the laptop](#on-the-laptop)).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
@@ -366,8 +379,8 @@ Still proposed:
   (a TODO in its source), and the port adds the filter. The scan listens at Sapphire's default,
   the Bluetooth specification's slow setting of 11.25 ms in every 1.28 s, where Linux listens for
   30 ms in every 60 ms. A woken mouse may then wait up to about 1.3 s, or longer if its first
-  burst of directed advertising falls between windows. [Laptop step 5](#on-the-laptop) measures
-  the wait, and a longer window is the remedy if it is noticeable.
+  burst of directed advertising falls between windows. [On the laptop](#on-the-laptop) says what
+  measures the wait, and a longer window is the remedy if it is noticeable.
 - **Connecting and disconnecting** a paired device by hand, with `bt connect` and
   `bt disconnect`.
 - **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
@@ -474,34 +487,36 @@ the real mouse, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
-What the laptop needs is built, and none of it runs under QEMU, which offers no USB Bluetooth
-controller: the [USB transport](#one-driver-every-controller) and the Intel loader, Xhci's
-patient bulk IN transfers, which the transport's ACL reads are the first to use, and the
-firmware, in [firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux
-loads ([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport`
-test on the build machine checks packet reassembly and the Secure Send fragments the firmware
-becomes. Xhci already enumerates devices behind hubs, with the transaction translator that a
-full-speed device behind a high-speed hub needs.
+What the laptop needs runs on it, none of it under QEMU, which offers no USB Bluetooth controller:
+the [USB transport](#one-driver-every-controller) and the Intel loader, Xhci's patient bulk IN
+transfers, which the transport's ACL reads were the first to use, and the firmware, in
+[firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux loads
+([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport` test on
+the build machine checks packet reassembly and the Secure Send fragments the firmware becomes.
 
-Each step is a netboot with [kept logs](../services/output.md#kept-logs) and `bthci=1`, compared
-against the Linux trace of the same step:
+On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-logs) and
+`bthci=1` showed:
 
-1. Xhci publishes interface 0 of `8087:0025`, behind the internal hub. Bluetooth binds it, and
-   Read Version reports the bootloader, or firmware still running from before a restart.
-2. The firmware download, the boot event, and Read Version reporting operational firmware. Then
-   the DDC and the event mask.
-3. Sapphire initializes, and the controller's address matches Linux's.
-4. A scan finds the mouse on an Easy-Switch channel Linux doesn't use. It pairs, the connection
-   moves to the mouse's 7.5 ms interval, and the cursor moves, with the wheel in whole notches.
-   Sapphire connects at its initial 30 to 50 ms and moves to a peripheral's preferred parameters
-   only once GAP's connection pauses have passed, five seconds into each connection, where Linux
-   connects a known mouse at 7.5 ms at once; the step says whether that lag after each wake is
-   noticeable.
-5. Reconnection after the mouse sleeps, after it is switched off and on, and after a reboot, with
-   how long the cursor takes to respond after a wake. Then Linux on its own channel, which says
-   whether the mouse keeps a bond per channel for one address.
-6. Wi-Fi under load with the mouse in use.
-7. Suspend and resume, with the firmware reloaded after S3, and the radio off.
+- Xhci enumerating the controller behind the internal hub, once it read a full-speed device's
+  control packet size before its whole descriptor and encoded full-speed intervals as the
+  controller takes them; QEMU's devices checked neither.
+- The controller in its bootloader, the firmware sent in 1.73 s, where Linux took 1.43 s, booting
+  in 16 ms, then the DDC's two records and the event mask.
+- Sapphire up on the controller, a scan finding the mouse on a channel of its own, pairing with LE
+  Secure Connections, and the pointer moving.
+- The mouse reconnecting after being switched off and on, and after a suspend, which loaded the
+  firmware again and handed the driver's bonds back. On reconnecting, the mouse asked for 7.5 ms
+  0.1 s after encryption and had it 0.5 s after.
+
+Still to try, each compared against the Linux trace of the same step:
+
+1. The connection right after pairing at 7.5 ms, which `connection-updates.patch` is for.
+2. Reconnection after a reboot, through the bluetooth service, and how long the cursor takes to
+   respond after a wake. Then Linux on its own channel, which says whether the mouse keeps a bond
+   per channel for one address.
+3. The wheel in whole notches.
+4. Wi-Fi under load with the mouse in use.
+5. Bluetooth off, and what the background scan costs in power before and after its filter.
 
 ## Data from Linux
 
@@ -538,7 +553,7 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 6. The laptop
 
-- The [laptop steps](#on-the-laptop).
+- What is [still to try](#on-the-laptop) there.
 
 ## Later
 

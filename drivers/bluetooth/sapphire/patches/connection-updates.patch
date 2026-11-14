@@ -1,0 +1,123 @@
+Sapphire sends an LE Connection Update whenever something asks for one, without waiting for one
+already sent to finish, and as central it updates to its own default parameters, an interval of 50
+to 70 ms, once GAP's connection pauses pass, if it has not yet read the peripheral's preferred
+ones. On the laptop's Intel controller the two met: just after pairing the MX Master 3S, Sapphire
+updated to its defaults, the mouse asked over L2CAP for 7.5 ms 18 ms later, Sapphire granted it and
+sent a second update, and the controller, though it reported that one pending, finished only the
+first. The mouse moved at 67.5 ms until it asked again half a minute later.
+
+This sends one update at a time, the newest asked for meanwhile waiting for it, and as central
+updates only to parameters the peripheral prefers, leaving those it connected with otherwise, as
+Linux does. low-energy-connection-header.patch adds the state.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_connection.cc	2026-11-14 08:37:56
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_connection.cc	2026-11-14 08:37:56
+@@ -14,6 +14,7 @@
+ 
+ #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h"
+ 
++#include <lib/fit/defer.h>
+ #include <pw_assert/check.h>
+ 
+ #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_connection_manager.h"
+@@ -607,6 +608,19 @@
+   // validated by GenericAccessClient (GAP characteristic) and LogicalLink
+   // (L2CAP request) before they get here.
+   PW_DCHECK(params.IsValid());
++
++  // One update at a time. A controller may drop an update sent while another
++  // is in progress, though it reports the second pending, and the peer's
++  // request with it, which the peer then believes granted. An update asked
++  // for meanwhile waits, the newest replacing any waiting before it.
++  if (conn_update_in_progress_) {
++    if (queued_conn_update_ && queued_conn_update_->second) {
++      queued_conn_update_->second(ToResult(HostError::kCanceled));
++    }
++    queued_conn_update_.emplace(params, std::move(status_cb));
++    return;
++  }
++  conn_update_in_progress_ = true;
+   auto command = hci::CommandPacket::New<
+       pw::bluetooth::emboss::LEConnectionUpdateCommandWriter>(
+       hci_spec::kLEConnectionUpdate);
+@@ -619,17 +633,24 @@
+   view.min_connection_event_length().Write(0x0000);
+   view.max_connection_event_length().Write(0x0000);
+ 
+-  auto status_cb_wrapper = [handle = handle(), cb = std::move(status_cb)](
++  auto status_cb_wrapper = [self = weak_self_.GetWeakPtr(),
++                            handle = handle(),
++                            cb = std::move(status_cb)](
+                                auto, const hci::EventPacket& event) mutable {
+     PW_CHECK(event.event_code() == hci_spec::kCommandStatusEventCode);
+-    HCI_IS_ERROR(event,
+-                 TRACE,
+-                 "gap-le",
+-                 "controller rejected connection parameters (handle: %#.4x)",
+-                 handle);
++    bool refused = HCI_IS_ERROR(
++        event,
++        TRACE,
++        "gap-le",
++        "controller rejected connection parameters (handle: %#.4x)",
++        handle);
+     if (cb) {
+       cb(event.ToResult());
+     }
++    // A refused update gets no complete event.
++    if (refused && self.is_alive()) {
++      self->FinishConnectionUpdate();
++    }
+   };
+ 
+   cmd_->SendCommand(std::move(command),
+@@ -659,6 +680,9 @@
+     le_conn_update_complete_command_callback_(payload.status().Read());
+   }
+ 
++  // Whichever way it went, an update waiting may go now.
++  auto finish = fit::defer([this] { FinishConnectionUpdate(); });
++
+   if (payload.status().Read() != pw::bluetooth::emboss::StatusCode::SUCCESS) {
+     bt_log(WARN,
+            "gap-le",
+@@ -688,6 +712,15 @@
+   peer_->MutLe().SetConnectionParameters(params);
+ }
+ 
++void LowEnergyConnection::FinishConnectionUpdate() {
++  conn_update_in_progress_ = false;
++  if (queued_conn_update_) {
++    auto queued = std::move(*queued_conn_update_);
++    queued_conn_update_.reset();
++    UpdateConnectionParams(queued.first, std::move(queued.second));
++  }
++}
++
+ void LowEnergyConnection::MaybeUpdateConnectionParameters() {
+   if (connection_parameters_update_requested_ || conn_pause_central_timeout_ ||
+       conn_pause_peripheral_timeout_ || !interrogation_completed_) {
+@@ -697,14 +730,16 @@
+   connection_parameters_update_requested_ = true;
+ 
+   if (link_->role() == pw::bluetooth::emboss::ConnectionRole::CENTRAL) {
+-    // If the GAP service preferred connection parameters characteristic has not
+-    // been read by now, just use the default parameters.
+-    // TODO(fxbug.dev/42144795): Wait for preferred connection parameters to be
+-    // read.
++    // A peripheral that has said what it prefers, in its GAP service's
++    // characteristic or by asking, gets it. One that has not keeps the
++    // parameters it connected with, as Linux leaves them, rather than the
++    // defaults: those are no better, and a peripheral still busy pairing asks
++    // for its own soon after, which an update to the defaults sent first would
++    // cross.
+     PW_CHECK(peer_.is_alive());
+-    auto conn_params = peer_->le()->preferred_connection_parameters().value_or(
+-        kDefaultPreferredConnectionParameters);
+-    UpdateConnectionParams(conn_params);
++    if (auto preferred = peer_->le()->preferred_connection_parameters()) {
++      UpdateConnectionParams(*preferred);
++    }
+   } else {
+     RequestConnectionParameterUpdate(kDefaultPreferredConnectionParameters);
+   }
