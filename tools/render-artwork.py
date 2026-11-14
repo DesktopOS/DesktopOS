@@ -58,12 +58,10 @@ def find_chrome(requested: str | None) -> str:
 
 
 def font_faces() -> str:
-    """The artwork's fonts as data URLs: a page loaded from a file may not fetch other files."""
-    faces = []
-    for weight, name in ((400, "NotoSans-Regular.ttf"), (700, "NotoSans-Bold.ttf")):
-        data = base64.b64encode((FONTS / name).read_bytes()).decode()
-        faces.append(f'@font-face{{font-family:"Noto Sans";font-weight:{weight};src:url(data:font/ttf;base64,{data})}}')
-    return "".join(faces)
+    """The artwork's font as a data URL: a page loaded from a file may not fetch other files. NotoSans.ttf
+    is a variable font, so the one face serves every weight."""
+    data = base64.b64encode((FONTS / "NotoSans.ttf").read_bytes()).decode()
+    return f'@font-face{{font-family:"Noto Sans";font-weight:100 900;src:url(data:font/ttf;base64,{data})}}'
 
 
 def render(chrome: str, svg: pathlib.Path, scale: float, work: pathlib.Path) -> tuple[int, int, bytes]:

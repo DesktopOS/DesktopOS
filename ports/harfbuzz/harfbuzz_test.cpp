@@ -59,7 +59,7 @@ Shaped shape(hb_font_t *font, const char *text, const char *features = nullptr) 
 } // namespace
 
 int main() {
-  auto sans = readFont("NotoSans-Regular.ttf");
+  auto sans = readFont("NotoSans.ttf");
   check("Noto Sans was read", !sans.empty());
 
   auto *blob = hb_blob_create(sans.data(), static_cast<unsigned>(sans.size()),
