@@ -31,6 +31,7 @@ Dispatcher::~Dispatcher() {
 
 void Dispatcher::PostAt(pw::async::Task &task, pw::chrono::SystemClock::time_point time) {
   auto &native = task.native_type();
+  auto wasFirst = !tasks_.empty() && (&tasks_.front() == &native);
   if (native.dispatcher_) {
     tasks_.remove(native);
   }
@@ -43,7 +44,7 @@ void Dispatcher::PostAt(pw::async::Task &task, pw::chrono::SystemClock::time_poi
     previous = at;
   }
   tasks_.insert_after(previous, native);
-  if (&tasks_.front() == &native) {
+  if (wasFirst || (&tasks_.front() == &native)) {
     arm();
   }
 }
@@ -53,12 +54,24 @@ bool Dispatcher::Cancel(pw::async::Task &task) {
   if (native.dispatcher_ != this) {
     return false;
   }
+  auto wasFirst = &tasks_.front() == &native;
   tasks_.remove(native);
   native.dispatcher_ = nullptr;
+  // The timer was armed for this task, as it is for each HCI command's timeout until the command
+  // completes, and would otherwise wake the driver for nothing.
+  if (wasFirst) {
+    arm();
+  }
   return true;
 }
 
+// Arms the timer for the earliest task, or, with none posted, so that it never fires: a fired timer
+// stays signaled until armed again.
 void Dispatcher::arm() {
+  if (tasks_.empty()) {
+    timer_.set(base::kForever);
+    return;
+  }
   auto wait = tasks_.front().due_ - now();
   timer_.setAfter(std::max(std::chrono::duration_cast<std::chrono::nanoseconds>(wait),
                            std::chrono::nanoseconds(0)));
@@ -84,13 +97,7 @@ base::Task Dispatcher::run() {
     if (stopped_) {
       break;
     }
-    if (!tasks_.empty()) {
-      arm();
-    } else {
-      // A fired timer stays signaled until armed again, so with nothing posted it is armed far off,
-      // which the next post replaces.
-      timer_.setAfter(std::chrono::hours(24));
-    }
+    arm();
   }
 }
 } // namespace desktop::bluetooth

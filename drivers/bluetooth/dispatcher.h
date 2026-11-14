@@ -18,7 +18,8 @@
 namespace desktop::bluetooth {
 // Runs Sapphire's tasks on the driver's executor, the thread its RPC and transport also run on, so
 // Sapphire, which is not thread-safe, never runs on two at once. Posted tasks run in due order and,
-// at one time, in posting order; one timer is armed for the earliest.
+// at one time, in posting order; one timer is armed for the earliest, and follows it as tasks are
+// posted and canceled, so a canceled task wakes nothing.
 class Dispatcher final : public pw::async::Dispatcher {
 public:
   explicit Dispatcher(base::Executor &executor);
