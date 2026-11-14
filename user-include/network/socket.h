@@ -60,7 +60,7 @@ struct SocketHeader {
   // Nonzero when the rings hold datagram records rather than bytes.
   uint32_t datagram = 0;
 
-  // Written by the service.
+  // Written by the service. It keeps its own copies of the two indices and never reads them back.
   alignas(64) std::atomic<uint32_t> receiveHead{0};
   std::atomic<uint32_t> transmitTail{0};
   std::atomic<uint32_t> state{0};

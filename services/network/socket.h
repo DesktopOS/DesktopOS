@@ -156,8 +156,12 @@ private:
   SocketHeader *header_ = nullptr;
   uint8_t *receive_ = nullptr;
   uint8_t *transmit_ = nullptr;
-  // Each ring's size, kept here since the client can write the header's copies.
+  // Each ring's size, and the indices this service advances, kept here since the client can write
+  // the header's copies: the indices are only stored there. The client's own indices are bounded by
+  // the ring before they count.
   uint32_t ringSize_ = 0;
+  uint32_t receiveHead_ = 0;
+  uint32_t transmitTail_ = 0;
   base::Event event_;
   std::unique_ptr<rpc::Socket::Server> server_;
   Handed handed_;
@@ -172,7 +176,8 @@ private:
   bool receiveShut_ = false;
   // Sending was shut down; the end of the stream follows the transmit ring.
   bool shutdownPending_ = false;
-  // The receive ring's tail as last accounted for, which says how far to reopen the window.
+  // The receive ring's tail as last accounted for, which says how far to reopen the window. Never
+  // past receiveHead_.
   uint32_t acknowledged_ = 0;
 
   // Connections a listener accepted and its client has not yet taken, oldest first.

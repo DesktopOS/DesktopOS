@@ -321,10 +321,11 @@ void Socket::deliver() {
   }
 
   auto size = ringSize_;
-  auto head = header_->receiveHead.load(std::memory_order_relaxed);
+  auto head = receiveHead_;
   auto start = head;
   while (!pending_.empty()) {
-    auto room = size - (head - header_->receiveTail.load(std::memory_order_acquire));
+    auto room =
+        size - base::ringUsed(head, header_->receiveTail.load(std::memory_order_acquire), size);
     if (!room) {
       break;
     }
@@ -349,6 +350,7 @@ void Socket::deliver() {
   }
 
   if (head != start) {
+    receiveHead_ = head;
     header_->receiveHead.store(head, std::memory_order_release);
   }
 
@@ -361,9 +363,10 @@ void Socket::deliver() {
 }
 
 void Socket::consumed() {
+  // No more than was delivered, whatever the client says it took.
   auto tail = header_->receiveTail.load(std::memory_order_acquire);
-  auto taken = tail - acknowledged_;
-  acknowledged_ = tail;
+  auto taken = std::min(tail - acknowledged_, receiveHead_ - acknowledged_);
+  acknowledged_ += taken;
 
   // The window reopens by what the client took, so the peer never has more in flight than the
   // ring has room for.
@@ -394,8 +397,8 @@ void Socket::transmitStream() {
   }
 
   auto size = ringSize_;
-  auto tail = header_->transmitTail.load(std::memory_order_relaxed);
-  auto queued = header_->transmitHead.load(std::memory_order_acquire) - tail;
+  auto tail = transmitTail_;
+  auto queued = base::ringUsed(header_->transmitHead.load(std::memory_order_acquire), tail, size);
   auto start = tail;
   while (queued) {
     auto room = tcp_sndbuf(tcp_);
@@ -421,6 +424,7 @@ void Socket::transmitStream() {
   }
 
   if (tail != start) {
+    transmitTail_ = tail;
     header_->transmitTail.store(tail, std::memory_order_release);
     tcp_output(tcp_);
     stack_.poke();
@@ -447,9 +451,11 @@ void Socket::transmitDatagrams() {
     return;
   }
 
+  // No more than a full ring's worth of records, however far the client says it wrote.
   auto size = ringSize_;
-  auto tail = header_->transmitTail.load(std::memory_order_relaxed);
-  auto head = header_->transmitHead.load(std::memory_order_acquire);
+  auto tail = transmitTail_;
+  auto head =
+      tail + base::ringUsed(header_->transmitHead.load(std::memory_order_acquire), tail, size);
   auto start = tail;
   while (head != tail) {
     // The length first: a wrap marker is only that, and may be the last 8 bytes of the ring.
@@ -517,6 +523,7 @@ void Socket::transmitDatagrams() {
   }
 
   if (tail != start) {
+    transmitTail_ = tail;
     header_->transmitTail.store(tail, std::memory_order_release);
     // Datagrams to this machine are delivered now, while this socket's pcb still says which sandbox
     // they came from: one closing after its last send would otherwise have gone by the time the
@@ -670,10 +677,10 @@ void Socket::receivedDatagram(void *state, udp_pcb *, pbuf *packet, const ip_add
   auto *socket = static_cast<Socket *>(state);
   auto &header = *socket->header_;
   auto size = socket->ringSize_;
-  auto head = header.receiveHead.load(std::memory_order_relaxed);
+  auto head = socket->receiveHead_;
   auto length = uint32_t{packet->tot_len};
   auto need = datagramNeed(head, size, length);
-  auto room = size - (head - header.receiveTail.load(std::memory_order_acquire));
+  auto room = size - base::ringUsed(head, header.receiveTail.load(std::memory_order_acquire), size);
 
   // A datagram with nowhere to go is dropped, as UDP allows; lwIP has already counted it received.
   // So is one from somewhere this socket may not hear from.
@@ -705,7 +712,8 @@ void Socket::receivedDatagram(void *state, udp_pcb *, pbuf *packet, const ip_add
   pbuf_copy_partial(packet, socket->receive_ + offset + sizeof(record), packet->tot_len, 0);
   pbuf_free(packet);
 
-  header.receiveHead.store(head + datagramSpace(length), std::memory_order_release);
+  socket->receiveHead_ = head + datagramSpace(length);
+  header.receiveHead.store(socket->receiveHead_, std::memory_order_release);
   socket->notify(kSocketReceived);
 }
 

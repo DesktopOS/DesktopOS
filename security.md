@@ -395,7 +395,9 @@ rights of carried handles, and fuzzing. Shared memory another process can change
 holds no layout the reader takes from it: window buffers hold only pixels, and a pipe's or
 pseudoterminal's rings have fixed places and sizes, with every copy bounded by the ring whatever
 the indices in the pages say ([pipes](services/files.md#pipes)). A pseudoterminal's line being
-edited is copied out of its pages before its length is checked.
+edited is copied out of its pages before its length is checked. The network service keeps a
+socket's layout and its own ring indices to itself and bounds the client's
+([network.md](services/network.md#sockets)).
 
 ## Phases
 

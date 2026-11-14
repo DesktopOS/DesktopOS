@@ -189,6 +189,13 @@ datagram ring holds records of an address, a port and the payload, and is 128 Ki
 the largest UDP datagram always fits once it drains. A datagram arriving at a full ring
 is dropped, as UDP allows.
 
+The client can write every byte of the pages, so the service takes nothing it relies on
+from them: it keeps the layout and the indices it advances itself and only stores the
+indices there, and bounds the client's indices by the ring before they count. A client
+claiming more than the ring holds gets at most a ring's worth sent, and the window
+reopens by no more than was delivered. The client keeps no such guard against the
+service.
+
 **The event.** Both sides signal one event pair. The client sets `kSocketTransmitted`
 and `kSocketConsumed` on the service's end; the service sets the readiness bits from
 [readiness.h](../user-include/base/readiness.h) and two private bits,
