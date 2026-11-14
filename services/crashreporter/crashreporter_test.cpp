@@ -358,7 +358,7 @@ void checkMinidump() {
 void checkItem() {
   check(!itemState({}).shown, "without crashes the item is not on the bar");
 
-  auto state = itemState({{1, "Files", "17:01", true}, {2, "Network", "17:02", false}});
+  auto state = itemState({{1, "Files", "17:01"}, {2, "Network", "17:02"}});
   check(state.shown && state.icon.set == "Controls.icons" && state.icon.name == "warning",
         "with crashes the item shows a warning");
   check(state.tooltip == "2 programs quit unexpectedly", "the tooltip counts the crashes");
@@ -370,24 +370,20 @@ void checkItem() {
             state.menus[0].entries[3].identifier == "dismiss-all",
         "the menu lists the crashes newest first, then Dismiss All");
   const auto *service = state.menu("crash-2");
-  check(service && service->entries.size() == 5 && service->entries[0].identifier == "details-2" &&
-            !service->entries[1].enabled && !service->entries[2].enabled &&
-            service->entries[4].identifier == "dismiss-2",
-        "a crash's menu offers Details and Dismiss, Restart only for an application, and Debug "
-        "only while it is held");
+  check(service && service->entries.size() == 4 && service->entries[0].identifier == "details-2" &&
+            service->entries[1].identifier == "debug-2" && !service->entries[1].enabled &&
+            service->entries[3].identifier == "dismiss-2",
+        "a crash's menu offers Details and Dismiss, and Debug only while it is held");
   check(state.notice.text == "Network quit unexpectedly." && state.notice.actions.size() == 1 &&
             state.notice.actions[0].identifier == "details-2",
-        "the notice is the newest crash's, without Restart for a service");
+        "the notice is the newest crash's, with Details");
   state = itemState({{1, "Files", "17:01", true}});
-  check(state.notice.actions.size() == 2 && state.notice.actions[1].identifier == "restart-1",
-        "an application's notice offers Restart");
-  state = itemState({{1, "Files", "17:01", true, true}});
-  check(state.notice.actions.size() == 3 && state.notice.actions[2].identifier == "debug-1" &&
-            state.menu("crash-1")->entries[2].enabled,
+  check(state.notice.actions.size() == 2 && state.notice.actions[1].identifier == "debug-1" &&
+            state.menu("crash-1")->entries[1].enabled,
         "a held crash offers Debug");
 
   Named named;
-  check(parse("restart-12", named) && named.action == "restart" && named.identifier == 12,
+  check(parse("debug-12", named) && named.action == "debug" && named.identifier == 12,
         "an entry names its action and crash");
   check(!parse("dismiss-all", named) && !parse("details-", named), "other identifiers name none");
   check(displayName("/Desktop/Apps/Files") == "Files", "a program is shown by its own name");
@@ -403,16 +399,15 @@ void checkItem() {
   thread.frames.push_back({.pc = 0x1000, .module = "Files", .offset = 0x10, .function = "open"});
   crash.threads.push_back(thread);
   crash.text = "/User/State/CrashReporter/x.txt";
-  auto form = detailsForm(crash, true);
+  auto form = detailsForm(crash);
   check(form.identifier == "details-3" && form.title == "Files quit unexpectedly" &&
-            form.submit == "Restart" && form.fields.size() == 4 &&
+            form.submit.empty() && form.fields.size() == 4 &&
             form.fields[0].label ==
                 "It crashed with a page fault writing 0x0, where nothing is mapped." &&
             form.fields[1].label == "#0 open in Files" &&
             form.fields[2].label == "Its report is in /User/State/CrashReporter:" &&
             form.fields[3].label == "x.txt",
-        "Details says what happened, where, and offers Restart");
-  check(detailsForm(crash, false).submit.empty(), "a service's Details only closes");
+        "Details says what happened and where, and only closes");
 }
 } // namespace
 

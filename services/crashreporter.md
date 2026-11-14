@@ -50,8 +50,8 @@ that keeps it from waiting on what crashed:
    memory.
 7. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
    service's bar item, it holds the process stopped for 15 seconds, as long as the
-   [notice](#on-the-desktop) shows, so Debug can give it to a debugger; Restart, Dismiss and Debug
-   end the hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
+   [notice](#on-the-desktop) shows, so Debug can give it to a debugger; Dismiss and Debug end the
+   hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
    already ended, is not shown on the desktop at all.
 
 ## Helpers
@@ -64,7 +64,7 @@ launches from its own program. The launcher sees its helper end, by its exit cod
 that means itself, as a browser shows a tab whose renderer crashed. So a helper's crash is
 captured, named, logged, written and kept for `recent` as any other, but the process is ended as
 soon as it has been captured, and the crash gets no notice, no place in the bar item's menu and no
-Restart or Debug. A helper whose launcher has ended is reported as an application.
+Debug. A helper whose launcher has ended is reported as an application.
 
 ## Capturing
 
@@ -204,21 +204,22 @@ live, reads the platform as generic Unix too, and was not tried.
 The service publishes a [bar item](../library/bar/README.md), `bar.crashreporter`
 ([item.cpp](crashreporter/item.cpp)), and announces each crash with it:
 
-- **The notice**: "Shell quit unexpectedly.", with Details… and, for an application, Restart, and
-  Debug while its process is held; see [notifications](../apps/shell/README.md#notifications).
+- **The notice**: "Shell quit unexpectedly.", with Details… and, while its process is held,
+  Debug; see [notifications](../apps/shell/README.md#notifications).
   A [helper](#helpers)'s crash has none, and is not in the menu below.
 - **The icon**, a warning, while there are crashes no one has dismissed. Its tooltip names the
   program, or counts them.
 - **Its menu**: the last 8 such crashes, newest first, each with the time it happened and a menu of
-  its own, Details…, Restart, Debug and Dismiss, and Dismiss All.
+  its own, Details…, Debug and Dismiss, and Dismiss All.
 
 Details… opens a dialog saying what happened, the first 8 frames of the thread that raised the
-exception, and where the report is. For an application its button is Restart; for a service, which
-the Loader starts again itself, there is only Close. Restart opens the program again through the
-[Open service](open.md) as a person's command would (`Open.command`, which the manifest's
-`open:command` lets the service ask), by its installed name, or its path for one started from
-elsewhere, in a Terminal if it opens no windows, and with none of the arguments it was started with.
-Restarting or dismissing a crash takes it off the item; the reports stay.
+exception, and where the report is; its only button is Close. Dismissing a crash takes it off the
+item; the reports stay.
+
+The service offers no way to start a crashed program again. All it knows of the program is the
+path of the file that crashed, which anything with write access to that directory could have put
+there, and opening that path would run it without the review an opening through the launcher gets.
+A person opens the application again from the launcher.
 
 ### Debugging a crash
 
@@ -279,8 +280,8 @@ machine, over memory and objects made in
 minidump was written; that lldb reads one was checked by hand, as
 [Reading a minidump](#reading-a-minidump) describes.
 
-The notice, Details and Restart were checked on the screen under QEMU on 2026-11-02, with
-`tools/drive.py` and a Python that aborted. Not covered automatically: the notice, Restart, a
+The notice and Details were checked on the screen under QEMU on 2026-11-02, with
+`tools/drive.py` and a Python that aborted. Not covered automatically: the notice, a
 crashed service being ended before its frames are named, the Loader's fallbacks
 when the service is not running or cannot be reached, and a report that cannot be written.
 
@@ -292,5 +293,5 @@ when the service is not running or cannot be reached, and a report that cannot b
 - A port's static functions are not named on the machine ([Naming frames](#naming-frames)), and JIT
   code, such as V8's, is in no object.
 - A crashed application is held for Debug only while a Shell is connected, and only for 15
-  seconds. Restart starts it again without the arguments, environment or files it was given.
+  seconds.
 - lldb-server listens on port 1234 alone, for one crash at a time.

@@ -70,7 +70,6 @@ bar::State itemState(const std::vector<Listed> &crashes) {
     each.push_back(
         {menu,
          {bar::Entry::action(named("details", crash->identifier), "Details…"),
-          bar::Entry::action(named("restart", crash->identifier), "Restart", crash->restartable),
           bar::Entry::action(named("debug", crash->identifier), "Debug", crash->debuggable),
           bar::Entry::separator(named("separator", crash->identifier)),
           bar::Entry::action(named("dismiss", crash->identifier), "Dismiss")},
@@ -87,21 +86,16 @@ bar::State itemState(const std::vector<Listed> &crashes) {
   state.notice.text = quitText(newest.program) + ".";
   state.notice.actions.push_back(
       bar::Entry::action(named("details", newest.identifier), "Details…"));
-  if (newest.restartable) {
-    state.notice.actions.push_back(
-        bar::Entry::action(named("restart", newest.identifier), "Restart"));
-  }
   if (newest.debuggable) {
     state.notice.actions.push_back(bar::Entry::action(named("debug", newest.identifier), "Debug"));
   }
   return state;
 }
 
-bar::Form detailsForm(const Crash &crash, bool restartable) {
+bar::Form detailsForm(const Crash &crash) {
   bar::Form form;
   form.identifier = named("details", crash.identifier);
   form.title = quitText(displayName(crash.program));
-  form.submit = restartable ? "Restart" : "";
 
   auto note = [&form](std::string text) {
     bar::Field field;

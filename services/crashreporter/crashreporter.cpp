@@ -28,7 +28,6 @@
 #include <fcntl.h>
 #include <loader.rpc.h>
 #include <memory>
-#include <open.rpc.h>
 #include <service_registry.rpc.h>
 #include <string>
 #include <sys/stat.h>
@@ -169,7 +168,7 @@ Listed listed(const Crash &crash) {
   localtime_r(&seconds, &parts);
   char when[16];
   strftime(when, sizeof(when), "%H:%M", &parts);
-  return {crash.identifier, displayName(crash.program), when, !crash.service};
+  return {crash.identifier, displayName(crash.program), when};
 }
 
 // Where the crashed program's entry point is, from its file's ELF header, or zero.
@@ -190,17 +189,6 @@ uint64_t entryOf(const Crash &crash) {
     return entry ? module.base + entry : 0;
   }
   return 0;
-}
-
-// The name Restart opens a program by: an installed one's own, which the Open service finds and
-// reviews as it does when the launcher opens it, and any other's path.
-std::string openedAs(const Crash &crash) {
-  for (const auto *installed : {"/Desktop/Apps/", "/User/Apps/"}) {
-    if (crash.path.starts_with(installed) && (crash.program.find('/') == std::string::npos)) {
-      return crash.program;
-    }
-  }
-  return crash.path;
 }
 
 class Reporter : public bar::Actions {
@@ -232,27 +220,12 @@ public:
       co_return bar::Form{};
     }
     if (named.action == "details") {
-      co_return detailsForm(*crash, !crash->service);
-    }
-    if (named.action == "restart") {
-      release(named.identifier);
-      co_return co_await restart(*crash);
+      co_return detailsForm(*crash);
     }
     if (named.action == "debug") {
       co_return co_await debug(named.identifier);
     }
     co_return bar::Form{};
-  }
-
-  // Details' button restarts the program it describes.
-  base::Async<bar::Form> submit(std::string form, std::vector<bar::Value>) override {
-    Named named;
-    const auto *crash = parse(form, named) ? find(named.identifier) : nullptr;
-    if (!crash || crash->service) {
-      co_return bar::Form{};
-    }
-    release(named.identifier);
-    co_return co_await restart(*crash);
   }
 
   // Takes a crash the Loader gave; see CrashReporter.crashed.
@@ -445,42 +418,6 @@ private:
     std::erase_if(listed_,
                   [identifier](const Listed &each) { return each.identifier == identifier; });
     publish();
-  }
-
-  // Opens the crashed program again, as the launcher would, and takes it off the item. A dialog
-  // saying so if it could not.
-  base::Async<bar::Form> restart(const Crash &crash) {
-    auto name = openedAs(crash);
-    auto identifier = crash.identifier;
-    auto status = SystemCallError::kSuccess;
-    auto opened = co_await base::openService(executor_, "open");
-    if (opened.ok()) {
-      base::rpc::Client transport(executor_, opened.handles.service.take(),
-                                  rpc::Open::kInterfaceId);
-      rpc::Open::Client broker(transport);
-      transport.start();
-      auto request = broker.commandRequest();
-      request.initArguments(1).set(0, name.c_str());
-      request.setTerminal(true);
-      status = (co_await request.send()).status();
-      transport.stop();
-    } else {
-      status = opened.status();
-    }
-
-    if (status == SystemCallError::kSuccess) {
-      dismiss(identifier);
-      co_return bar::Form{};
-    }
-    base::logWarning("Restarting %s failed: %ld.", name.c_str(), static_cast<long>(status));
-    bar::Form form;
-    form.identifier = "failed-" + std::to_string(identifier);
-    form.title = "Restart";
-    bar::Field field;
-    field.identifier = "note";
-    field.label = displayName(name) + " could not be started again.";
-    form.fields.push_back(std::move(field));
-    co_return form;
   }
 
   // Ends the process by deciding its exception.

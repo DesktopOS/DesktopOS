@@ -394,7 +394,7 @@ program_sources += {
   'CrashReporter': crashreporter_portable_sources + files('crashreporter/capture.cpp', 'crashreporter/crashreporter.cpp'),
 }
 program_schemas += {
-  'CrashReporter': ['crashreporter', 'baritem', 'open', 'loader', 'service_registry', 'logger'],
+  'CrashReporter': ['crashreporter', 'baritem', 'loader', 'service_registry', 'logger'],
 }
 program_libraries += {'CrashReporter': ['bar']}
 # GWP-ASan's headers, for what the guarded heap's allocator keeps; see capture.cpp.
