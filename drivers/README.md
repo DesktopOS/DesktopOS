@@ -617,7 +617,11 @@ driver's USB transport asks for one, which QEMU cannot run, so the patient path 
 untried under QEMU.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
-controller that does not release ownership. It selects a usable configuration with
+controller that does not release ownership. A low- or full-speed device's control
+packets are 8 to 64 bytes, and one larger than the controller expects is an error, so
+the driver reads the first 8 bytes of its device descriptor, which fit any size, and
+sets the size they give before reading the rest; QEMU's devices do not hold a host to
+the size, so only real ones show it. It selects a usable configuration with
 alternate setting zero. Hub support covers USB 2 and SuperSpeed hubs, nested routing
 and recursive disconnect within the xHCI depth limit.
 

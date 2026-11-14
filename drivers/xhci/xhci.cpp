@@ -180,6 +180,17 @@ struct TransferResult {
 
   // When the interrupt that reported it complete arrived, or zero; see usb.capnp.
   uint64_t arrived = 0;
+
+  // The controller's completion code, for saying why a transfer failed.
+  unsigned code = 0;
+
+  // Why it failed, for a message: what arrived, if the transfer itself succeeded.
+  std::string why() const {
+    return ok         ? std::to_string(transferred) + " byte(s)"
+           : timedOut ? std::string("it timed out")
+           : canceled ? std::string("it was canceled")
+                      : "completion code " + std::to_string(code);
+  }
 };
 
 struct SetupPacket {
@@ -909,6 +920,7 @@ private:
     result.ok = (completion.code == kCompletionSuccess) || (completion.code == kCompletionShort) ||
                 completion.shortPacket;
     result.arrived = completion.arrived;
+    result.code = completion.code;
     if (result.ok) {
       result.transferred =
           completion.shortPacket
@@ -1645,12 +1657,49 @@ private:
     }
     device->address = static_cast<uint8_t>(deviceContext(*device, 0)[3] >> 24);
 
+    // The control endpoint's packet size, from the device descriptor, given to the controller.
+    auto setPacket = [&](unsigned packet) -> base::Async<bool> {
+      if (!packet || (packet == device->control.maxPacket)) {
+        co_return true;
+      }
+      device->control.maxPacket = static_cast<uint16_t>(packet);
+      memset(device->inputContext.memory, 0, kPageSize);
+      inputContext(*device, 0)[1] = 1 << 1;
+      buildEndpointContext(*device, device->control, inputContext(*device, 2));
+      auto evaluated = co_await command(
+          {device->inputContext.physical, 0, trbType(kTrbEvaluateContext) | (device->slot << 24)});
+      if (!evaluated.ok) {
+        failure =
+            "setting its packet size failed with completion code " + std::to_string(evaluated.code);
+      }
+      co_return evaluated.ok;
+    };
+
+    // A low- or full-speed device's control packets are 8 to 64 bytes, which only its descriptor
+    // says, and one bigger than the controller was told is an error. So the descriptor's first 8
+    // bytes come first, a packet whatever the size, and say the size for the whole of it. Linux
+    // reads 64 bytes at a 64-byte packet size instead, which a smaller packet ends early.
     uint8_t descriptor[18] = {};
+    if (device->speed < 3) {
+      SetupPacket getStart{0x80, kRequestGetDescriptor,
+                           static_cast<uint16_t>(kDescriptorDevice << 8), 0, 8};
+      auto gotStart = co_await controlTransfer(*device, getStart, descriptor);
+      if (!gotStart.ok || (gotStart.transferred < 8) || (descriptor[1] != 1)) {
+        failure = "it did not give the start of its device descriptor: " + gotStart.why();
+        (void)co_await releaseSlot(*device);
+        co_return nullptr;
+      }
+      if (!(co_await setPacket(descriptor[7]))) {
+        (void)co_await releaseSlot(*device);
+        co_return nullptr;
+      }
+    }
+
     SetupPacket getDevice{0x80, kRequestGetDescriptor,
                           static_cast<uint16_t>(kDescriptorDevice << 8), 0, sizeof(descriptor)};
     auto gotDevice = co_await controlTransfer(*device, getDevice, descriptor);
     if (!gotDevice.ok || (gotDevice.transferred < sizeof(descriptor)) || (descriptor[1] != 1)) {
-      failure = "it did not give its device descriptor";
+      failure = "it did not give its device descriptor: " + gotDevice.why();
       (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
@@ -1661,20 +1710,9 @@ private:
     device->product = descriptor[10] | (uint16_t{descriptor[11]} << 8);
     device->release = descriptor[12] | (uint16_t{descriptor[13]} << 8);
 
-    auto packet = device->speed >= 4 ? 512u : descriptor[7];
-    if (packet && (packet != device->control.maxPacket)) {
-      device->control.maxPacket = static_cast<uint16_t>(packet);
-      memset(device->inputContext.memory, 0, kPageSize);
-      inputContext(*device, 0)[1] = 1 << 1;
-      buildEndpointContext(*device, device->control, inputContext(*device, 2));
-      auto evaluated = co_await command(
-          {device->inputContext.physical, 0, trbType(kTrbEvaluateContext) | (device->slot << 24)});
-      if (!evaluated.ok) {
-        failure =
-            "setting its packet size failed with completion code " + std::to_string(evaluated.code);
-        (void)co_await releaseSlot(*device);
-        co_return nullptr;
-      }
+    if (!(co_await setPacket(device->speed >= 4 ? 512u : descriptor[7]))) {
+      (void)co_await releaseSlot(*device);
+      co_return nullptr;
     }
 
     uint8_t header[9] = {};
@@ -1684,7 +1722,7 @@ private:
     auto total = static_cast<size_t>(header[2] | (uint16_t{header[3]} << 8));
     if (!gotHeader.ok || (gotHeader.transferred < sizeof(header)) || (total < sizeof(header)) ||
         (total > 4096)) {
-      failure = "it did not give its configuration descriptor";
+      failure = "it did not give its configuration descriptor: " + gotHeader.why();
       (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
@@ -1696,7 +1734,7 @@ private:
     auto gotConfiguration =
         co_await controlTransfer(*device, getConfiguration, configuration.data());
     if (!gotConfiguration.ok || (gotConfiguration.transferred < total)) {
-      failure = "it did not give its whole configuration";
+      failure = "it did not give its whole configuration: " + gotConfiguration.why();
       (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
