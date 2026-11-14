@@ -612,7 +612,9 @@ bulk IN transfer the class driver marks `patient` waits the same way, for a devi
 sends when it has something, as a Bluetooth controller sends ACL data: its endpoint is
 given a page and a lock of its own at its first patient transfer, and from then on moves
 at most a page a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
-pending, and resume queues it again, as it does an interrupt poll.
+pending, and resume queues it again, as it does an interrupt poll. Only the Bluetooth
+driver's USB transport asks for one, which QEMU cannot run, so the patient path is
+untried under QEMU.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
 controller that does not release ownership. It selects a usable configuration with

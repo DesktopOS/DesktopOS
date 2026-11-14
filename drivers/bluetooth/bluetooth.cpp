@@ -11,6 +11,7 @@
 #include "dispatcher.h"
 #include "h4.h"
 #include "hogp.h"
+#include "intel.h"
 #include "pw_assert/check.h"
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/adapter.h"
@@ -22,14 +23,17 @@
 #include "pw_bluetooth_sapphire/internal/host/transport/transport.h"
 #include "pw_bluetooth_sapphire/null_lease_provider.h"
 #include "pw_random/random.h"
+#include "usb.h"
 
 #include <algorithm>
 #include <array>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
 #include <base/timer.h>
 #include <base/waiters.h>
 #include <bluetooth.capnp.h>
@@ -52,8 +56,8 @@
 #include <vector>
 
 // The Bluetooth driver: Sapphire, Pigweed's host stack, over each controller it binds. A controller
-// on a serial port speaks H4 (h4.cpp); the laptop's USB controller comes later. See
-// drivers/bluetooth.md.
+// on a serial port speaks H4 (h4.cpp), and one on USB the HCI USB transport (usb.cpp), after the
+// Intel loader (intel.cpp) for Intel's. See drivers/bluetooth.md.
 namespace desktop::bluetooth {
 namespace {
 // Scans are bounded, so a caller cannot leave the radio scanning.
@@ -61,6 +65,9 @@ constexpr uint32_t kLongestScan = 60 * 1000;
 
 // How long turning a controller off waits for it to answer its reset.
 constexpr auto kResetWait = std::chrono::seconds(2);
+
+// Intel's USB vendor, whose controllers start in a bootloader (intel.cpp).
+constexpr uint16_t kIntel = 0x8087;
 
 using Leases = pw::bluetooth_sapphire::NullLeaseProvider;
 
@@ -80,33 +87,92 @@ public:
   void InjectEntropyBits(uint32_t, uint_fast8_t) override {}
 };
 
+// Logs each HCI packet, when the boot command line says `bthci=1`, as lines tools/btsnoop.py turns
+// into a btsnoop file: `hci`, the time in microseconds, `<` for a packet to the controller or `>`
+// for one from it, its kind (c, e, a, s or i: command, event, ACL, SCO or ISO), and its bytes in
+// hexadecimal, a packet longer than a line continuing on lines whose kind ends in `+`. Off by
+// default, since pairing carries keys. See drivers/bluetooth.md#one-driver-every-controller.
+class HciDump {
+public:
+  static bool on() {
+    static const bool dumping = base::commandLineOption("bthci") == "1";
+    return dumping;
+  }
+
+  static void packet(char direction, char kind, pw::span<const std::byte> bytes) {
+    // A log line holds kMaxLogLength bytes; this leaves room for its level, tag and header.
+    constexpr size_t kPerLine = 400;
+    uint64_t nanoseconds = 0;
+    (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+    const auto *data = reinterpret_cast<const uint8_t *>(bytes.data());
+    size_t at = 0;
+    do {
+      auto count = std::min(bytes.size() - at, kPerLine);
+      std::string hex;
+      hex.reserve(count * 2);
+      static constexpr char kDigits[] = "0123456789abcdef";
+      for (size_t i = 0; i < count; ++i) {
+        hex += kDigits[data[at + i] >> 4];
+        hex += kDigits[data[at + i] & 15];
+      }
+      base::logInfo("hci %llu %c %c%s %s", static_cast<unsigned long long>(nanoseconds / 1000),
+                    direction, kind, at ? "+" : "", hex.c_str());
+      at += count;
+    } while (at < bytes.size());
+  }
+
+  static pw::bluetooth::Controller::DataFunction
+  received(char kind, pw::bluetooth::Controller::DataFunction function) {
+    if (!on() || !function) {
+      return function;
+    }
+    return [kind, function = std::move(function)](pw::span<const std::byte> bytes) {
+      packet('>', kind, bytes);
+      function(bytes);
+    };
+  }
+};
+
 // Lends a controller's link to one Sapphire transport at a time, so that the link, and the reader
-// running on it, outlive each time the controller is brought up.
+// running on it, outlive each time the controller is brought up. What passes through it is what
+// HciDump logs.
 class LentController final : public pw::bluetooth::Controller {
 public:
   explicit LentController(pw::bluetooth::Controller &link) : link_(link) {}
 
   void SetEventFunction(DataFunction function) override {
-    link_.SetEventFunction(std::move(function));
+    link_.SetEventFunction(HciDump::received('e', std::move(function)));
   }
   void SetReceiveAclFunction(DataFunction function) override {
-    link_.SetReceiveAclFunction(std::move(function));
+    link_.SetReceiveAclFunction(HciDump::received('a', std::move(function)));
   }
   void SetReceiveScoFunction(DataFunction function) override {
-    link_.SetReceiveScoFunction(std::move(function));
+    link_.SetReceiveScoFunction(HciDump::received('s', std::move(function)));
   }
   void SetReceiveIsoFunction(DataFunction function) override {
-    link_.SetReceiveIsoFunction(std::move(function));
+    link_.SetReceiveIsoFunction(HciDump::received('i', std::move(function)));
   }
   void Initialize(pw::Callback<void(pw::Status)> complete,
                   pw::Callback<void(pw::Status)> error) override {
     link_.Initialize(std::move(complete), std::move(error));
   }
   void Close(pw::Callback<void(pw::Status)> callback) override { link_.Close(std::move(callback)); }
-  void SendCommand(pw::span<const std::byte> command) override { link_.SendCommand(command); }
-  void SendAclData(pw::span<const std::byte> data) override { link_.SendAclData(data); }
-  void SendScoData(pw::span<const std::byte> data) override { link_.SendScoData(data); }
-  void SendIsoData(pw::span<const std::byte> data) override { link_.SendIsoData(data); }
+  void SendCommand(pw::span<const std::byte> command) override {
+    sent('c', command);
+    link_.SendCommand(command);
+  }
+  void SendAclData(pw::span<const std::byte> data) override {
+    sent('a', data);
+    link_.SendAclData(data);
+  }
+  void SendScoData(pw::span<const std::byte> data) override {
+    sent('s', data);
+    link_.SendScoData(data);
+  }
+  void SendIsoData(pw::span<const std::byte> data) override {
+    sent('i', data);
+    link_.SendIsoData(data);
+  }
   void ConfigureSco(ScoCodingFormat format, ScoEncoding encoding, ScoSampleRate rate,
                     pw::Callback<void(pw::Status)> callback) override {
     link_.ConfigureSco(format, encoding, rate, std::move(callback));
@@ -124,6 +190,12 @@ public:
   }
 
 private:
+  static void sent(char kind, pw::span<const std::byte> bytes) {
+    if (HciDump::on()) {
+      HciDump::packet('<', kind, bytes);
+    }
+  }
+
   pw::bluetooth::Controller &link_;
 };
 
@@ -161,8 +233,11 @@ struct Controller {
   std::string name;
 
   // The link to the controller, kept for as long as the driver has the controller. Each time it is
-  // brought up, Sapphire's transport, GATT and adapter are made afresh over it.
+  // brought up, Sapphire's transport, GATT and adapter are made afresh over it. A USB link is also
+  // reached as itself, which an Intel controller's loader and resume need.
   std::unique_ptr<pw::bluetooth::Controller> link;
+  UsbController *usb = nullptr;
+  bool intel = false;
   std::unique_ptr<bt::hci::Transport> hci;
   std::unique_ptr<bt::gatt::GATT> gatt;
   std::unique_ptr<bt::gap::Adapter> adapter;
@@ -542,10 +617,47 @@ base::Task reconnect(Controller &controller,
   }
 }
 
+// Gives Sapphire bonds made before it was last brought up, and serves each peer when it reconnects.
+// A peer a scan heard is in the cache unbonded, and makes way for its bond; one already bonded is
+// left alone. Answers how many were restored.
+unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> bonds) {
+  auto *cache = controller.adapter->peer_cache();
+  unsigned restored = 0;
+  for (auto &data : bonds) {
+    if (auto *held = cache->FindByAddress(data.address)) {
+      if (held->bonded() || !cache->RemoveDisconnectedPeer(held->identifier())) {
+        continue;
+      }
+    }
+    auto id = data.identifier;
+    auto name = addressName(data.address);
+    if (!controller.adapter->AddBondedPeer(std::move(data))) {
+      base::logWarning("%s would not take back its bond with %s.", controller.name.c_str(),
+                       name.c_str());
+      continue;
+    }
+    controller.peers[id.value()] =
+        std::make_unique<HidPeer>(controller.executor, *controller.gatt, id, std::move(name));
+    ++restored;
+  }
+  if (restored) {
+    base::logInfo("%s: restored %u bond(s).", controller.name.c_str(), restored);
+    controller.changed();
+    controller.executor.spawn(keepBackgroundScan(controller));
+  }
+  return restored;
+}
+
 // Makes Sapphire's transport, GATT and adapter over the controller's link, and has Sapphire reset
 // the controller, read what it supports and bring up L2CAP, GATT and the LE and BR/EDR managers.
+// An Intel controller's firmware is loaded first, unless it already runs.
 base::Async<bool> bringUp(Controller &controller) {
   controller.failed = false;
+  if (controller.intel && !(co_await loadIntelFirmware(*controller.usb))) {
+    base::logError("%s has no firmware running; it is left alone.", controller.name.c_str());
+    controller.failed = true;
+    co_return false;
+  }
   controller.hci = std::make_unique<bt::hci::Transport>(
       std::make_unique<LentController>(*controller.link), controller.dispatcher, controller.leases);
   controller.gatt = bt::gatt::GATT::Create();
@@ -599,8 +711,8 @@ base::Async<bool> bringUp(Controller &controller) {
 
 // Turns the controller off: withdraws its peers' devices, resets it, which ends its scans and drops
 // its links, and drops Sapphire's objects, and with them every bond. The link stays, for the next
-// bring-up.
-base::Async<bool> bringDown(Controller &controller) {
+// bring-up. `reset` is false for a controller something else already reset.
+base::Async<bool> bringDown(Controller &controller, bool reset = true) {
   controller.initialized = false;
   controller.ready.notify();
   while (controller.busy) {
@@ -613,7 +725,7 @@ base::Async<bool> bringDown(Controller &controller) {
   controller.pairing.clear();
   controller.background.reset();
 
-  if (controller.hci && controller.hci->command_channel()) {
+  if (reset && controller.hci && controller.hci->command_channel()) {
     auto reset = std::make_shared<Answer<bool>>(controller.executor);
     auto sent = controller.hci->command_channel()->SendCommand(
         bt::hci::CommandPacket::New<pw::bluetooth::emboss::ResetCommandWriter>(
@@ -642,6 +754,44 @@ base::Async<bool> bringDown(Controller &controller) {
   controller.reap();
   base::logInfo("%s is off.", controller.name.c_str());
   co_return true;
+}
+
+// A controller something else reset, as waking resets a USB controller, back to its bootloader if
+// it has one: Sapphire is made afresh over it, an Intel controller's firmware loaded again, and the
+// bonds Sapphire held handed back, so its peers reconnect as they would have, under devices
+// published anew. Nothing is brought up for one that was off.
+base::Task bringUpAgain(Controller &controller) {
+  while (controller.changing) {
+    co_await controller.ready;
+  }
+  if (!controller.adapter) {
+    co_return;
+  }
+  std::vector<bt::gap::BondingData> bonds;
+  if (controller.initialized) {
+    controller.adapter->peer_cache()->ForEach([&bonds](const bt::gap::Peer &peer) {
+      if (peer.le() && peer.le()->bond_data()) {
+        bt::gap::BondingData data;
+        data.identifier = peer.identifier();
+        data.address = peer.address();
+        if (auto name = peer.name()) {
+          data.name = *name;
+        }
+        data.le_pairing_data = *peer.le()->bond_data();
+        bonds.push_back(std::move(data));
+      }
+    });
+  }
+  base::logInfo("%s was reset by the resume; bringing it up again with %zu bond(s).",
+                controller.name.c_str(), bonds.size());
+
+  controller.changing = true;
+  (void)co_await bringDown(controller, /*reset=*/false);
+  if (co_await bringUp(controller)) {
+    (void)restoreBonds(controller, std::move(bonds));
+  }
+  controller.changing = false;
+  controller.ready.notify();
 }
 } // namespace
 
@@ -866,31 +1016,7 @@ public:
       bonds.push_back(std::move(*data));
     }
 
-    auto *cache = controller_.adapter->peer_cache();
-    unsigned restored = 0;
-    for (auto &data : bonds) {
-      // A peer a scan heard is in the cache unbonded, and makes way for its bond.
-      if (auto *held = cache->FindByAddress(data.address)) {
-        if (held->bonded() || !cache->RemoveDisconnectedPeer(held->identifier())) {
-          continue;
-        }
-      }
-      auto id = data.identifier;
-      auto name = addressName(data.address);
-      if (!controller_.adapter->AddBondedPeer(std::move(data))) {
-        base::logWarning("%s would not take back its bond with %s.", controller_.name.c_str(),
-                         name.c_str());
-        continue;
-      }
-      controller_.peers[id.value()] =
-          std::make_unique<HidPeer>(controller_.executor, *controller_.gatt, id, std::move(name));
-      ++restored;
-    }
-    if (restored) {
-      base::logInfo("%s: restored %u bond(s).", controller_.name.c_str(), restored);
-      controller_.changed();
-      controller_.executor.spawn(keepBackgroundScan(controller_));
-    }
+    (void)restoreBonds(controller_, std::move(bonds));
     context.reply();
     co_return;
   }
@@ -973,7 +1099,8 @@ public:
   }
 
   // Sapphire's work waits on its transport, which holds across a suspend: a serial port's bus
-  // keeps its bytes. A USB controller, which waking resets, will need bringing up again here.
+  // keeps its bytes, and the USB controller keeps the transport's reads pending. Waking resets a
+  // USB controller, though, so resume brings it up again.
   base::rpc::Handled suspend(SuspendContext context) override {
     context.reply();
     co_return;
@@ -981,6 +1108,9 @@ public:
 
   base::rpc::Handled resume(ResumeContext context) override {
     context.reply();
+    if (controller_.usb) {
+      controller_.executor.spawn(bringUpAgain(controller_));
+    }
     co_return;
   }
 
@@ -1004,9 +1134,29 @@ public:
       co_return;
     }
 
+    // A USB interface, or else a serial port.
+    bool usb = false;
+    for (auto identifier : context.params().getDevice().getIdentifiers()) {
+      usb = usb || std::string_view(identifier.cStr()).starts_with("usb-class:");
+    }
+
     auto controller = std::make_unique<Controller>(executor_, dispatcher_, leases_);
     controller->name = name;
-    controller->link = std::make_unique<H4Controller>(executor_, name, std::move(port));
+    if (usb) {
+      auto link = std::make_unique<UsbController>(executor_, name, std::move(port));
+      if (!(co_await link->open())) {
+        // A Bluetooth controller's other interfaces share its class, such as the one for SCO.
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      base::logInfo("%s is USB Bluetooth controller %04x:%04x.", name.c_str(), link->vendor(),
+                    link->product());
+      controller->usb = link.get();
+      controller->intel = link->vendor() == kIntel;
+      controller->link = std::move(link);
+    } else {
+      controller->link = std::make_unique<H4Controller>(executor_, name, std::move(port));
+    }
 
     providers_.push_back(std::make_unique<ControllerProvider>(*controller));
     auto pair = base::Channel::create();

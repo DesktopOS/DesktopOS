@@ -10,8 +10,9 @@ The HID layer the mouse is published through, [Sapphire's build](#building-sapph
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
 GATT are implemented, with the bluetooth service that keeps bonds across boots: under QEMU the
 driver brings up a virtual controller, pairs with a simulated mouse, publishes its HID device and
-connects to it again when it wakes, and the service keeps the bond and hands it back. The rest,
-from the background scan's filter on, is a proposal, in the order of the [phases](#phases).
+connects to it again when it wakes, and the service keeps the bond and hands it back. The USB
+transport and Intel firmware loader the laptop needs are built and untried on it. The rest, from
+the background scan's filter on, is a proposal, in the order of the [phases](#phases).
 
 ## The hardware
 
@@ -211,11 +212,28 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
                                       compositor
 ```
 
-- **Transports.** Each implements Sapphire's `pw::bluetooth::Controller`.
-  [h4.cpp](bluetooth/h4.cpp) is H4, HCI as a byte stream with a type byte before each packet,
-  over a [serial port](serial.capnp): QEMU's, and later a UART controller's, such as the
-  Raspberry Pi 4's. The USB transport is the laptop's, still to come. The Intel loader is to run
-  in it before Sapphire starts, because it needs the bootloader's bulk endpoints.
+- **Transports.** Each implements Sapphire's `pw::bluetooth::Controller`. The driver tells them
+  apart by the device's identifiers.
+  - [h4.cpp](bluetooth/h4.cpp) is H4, HCI as a byte stream with a type byte before each packet,
+    over a [serial port](serial.capnp): QEMU's, and later a UART controller's, such as the
+    Raspberry Pi 4's.
+  - [usb.cpp](bluetooth/usb.cpp) is the HCI USB transport, the laptop's: it takes an interface of
+    class `e0:01:01` with an interrupt IN and a bulk IN and OUT endpoint, and declines the
+    controller's SCO interface, which shares the class. Commands go out as class requests on the
+    control endpoint, events arrive on the interrupt endpoint a packet at a time, and ACL data
+    goes out on bulk OUT and arrives on bulk IN, read with a [patient](usb.capnp) transfer, which
+    waits for data with no deadline and holds up no other endpoint
+    ([Device removal and USB](README.md#device-removal-and-usb)).
+    [reassembler.h](bluetooth/reassembler.h) joins events and ACL packets across the transfers
+    that carry them.
+  - [intel.cpp](bluetooth/intel.cpp) loads Intel's firmware through the USB transport before
+    Sapphire starts, by the [sequence above](#the-hardware), since a bootloader answers Secure
+    Send on the bulk IN endpoint; until the firmware boots, the transport reads that endpoint as
+    events. It is written from FreeBSD's iwmbtfw, with
+    [intel_firmware.h](bluetooth/intel_firmware.h) splitting the `.sfi` file into Secure Send
+    fragments as Linux's btintel and Bumble's Intel driver do. When it finds the firmware already
+    running, as after a reload of the driver, it sends only the event mask, as Linux does. A
+    controller whose firmware will not load is left alone.
 - **One thread.** Sapphire is not thread-safe, so [dispatcher.cpp](bluetooth/dispatcher.cpp) runs
   its tasks on the driver's executor, the thread its RPC and transports run on, with one timer
   armed for the earliest. pw_async's task is the driver's own
@@ -227,13 +245,24 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
 - **Off and on.** Turning a controller off resets it, which ends its scans and drops its links,
   withdraws its peers' devices and drops Sapphire's transport, GATT and adapter, and with them
   every bond. Turning it on makes them afresh, as binding does. The transport's link to the
-  controller stays: [h4.cpp](bluetooth/h4.cpp)'s reader and writer run for as long as the driver
-  has the port, and drop what arrives while no Sapphire transport is lent it.
+  controller stays: each transport reads and writes for as long as the driver has the device, and
+  drops what arrives while no Sapphire transport is lent it.
+- **Suspend** keeps a serial controller's state, since its port keeps its bytes. Waking resets a
+  USB controller, an Intel one back to its bootloader, so on resume the driver brings it up again
+  as it would turn it off and on, without the reset, loading the firmware again, and hands
+  Sapphire the bonds it held, so its peers reconnect under devices published anew. That path runs
+  only on the laptop ([step 7](#on-the-laptop)).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
-  monitor, it gets an interface then. Until then, the proposal is a btsnoop file of the HCI
-  packets, which Wireshark and `btmon -r` read, switched on from the boot command line.
+  monitor, it gets an interface then.
+- **The HCI dump.** With `bthci=1` on the boot command line
+  ([commandline.md](../library/commandline.md)), the driver logs every packet passing between
+  Sapphire and the transport, with the time it passed, and
+  [tools/btsnoop.py](../tools/btsnoop.py) turns a captured or [kept](../services/output.md#kept-logs)
+  log into a btsnoop file, which Wireshark, `btmon -r` and Bumble's `bumble-show` read, to compare
+  with Linux's traces. The Intel loader's packets come before Sapphire and are not in it; the
+  loader logs each step. The dump holds the keys pairing exchanges, so it is off by default.
 - **The Device Manager's rule decides the shape.** Only a driver whose manifest says `bus` can
   publish devices. That is how the HID devices it reaches become devices other drivers bind.
 
@@ -445,20 +474,17 @@ the real mouse, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
-The laptop needs one xHCI change first. Control and bulk transfers share a device-wide buffer and
-lock, and time out after five seconds ([Device removal and USB](README.md#device-removal-and-usb)).
-A bulk IN read that waits for ACL data would therefore hold up every HCI command, and it would be
-abandoned every five seconds. Bulk endpoints get their own buffer and lock, as interrupt endpoints
-have, and a bulk IN transfer may wait indefinitely until it is cancelled. USB storage tests the
-change under QEMU. Xhci already enumerates devices behind hubs, with the transaction translator
-that a full-speed device behind a high-speed hub needs.
+What the laptop needs is built, and none of it runs under QEMU, which offers no USB Bluetooth
+controller: the [USB transport](#one-driver-every-controller) and the Intel loader, Xhci's
+patient bulk IN transfers, which the transport's ACL reads are the first to use, and the
+firmware, in [firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux
+loads ([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport`
+test on the build machine checks packet reassembly and the Secure Send fragments the firmware
+becomes. Xhci already enumerates devices behind hubs, with the transaction translator that a
+full-speed device behind a high-speed hub needs.
 
-The firmware goes in `firmware/intel-bluetooth`: `ibt-18-16-1.sfi` and `.ddc` from linux-firmware
-at the tag the other firmware came from, with its license, after checking them against what Linux
-loaded.
-
-Each step is a netboot with [kept logs](../services/output.md#kept-logs), compared against the
-Linux trace of the same step:
+Each step is a netboot with [kept logs](../services/output.md#kept-logs) and `bthci=1`, compared
+against the Linux trace of the same step:
 
 1. Xhci publishes interface 0 of `8087:0025`, behind the internal hub. Bluetooth binds it, and
    Read Version reports the bootloader, or firmware still running from before a restart.
@@ -467,6 +493,10 @@ Linux trace of the same step:
 3. Sapphire initializes, and the controller's address matches Linux's.
 4. A scan finds the mouse on an Easy-Switch channel Linux doesn't use. It pairs, the connection
    moves to the mouse's 7.5 ms interval, and the cursor moves, with the wheel in whole notches.
+   Sapphire connects at its initial 30 to 50 ms and moves to a peripheral's preferred parameters
+   only once GAP's connection pauses have passed, five seconds into each connection, where Linux
+   connects a known mouse at 7.5 ms at once; the step says whether that lag after each wake is
+   noticeable.
 5. Reconnection after the mouse sleeps, after it is switched off and on, and after a reboot, with
    how long the cursor takes to respond after a wake. Then Linux on its own channel, which says
    whether the mouse keeps a bond per channel for one address.
@@ -508,10 +538,6 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 6. The laptop
 
-- The btsnoop switch, for comparing the driver's HCI with Linux's traces.
-- Xhci's bulk endpoints.
-- The USB transport and the Intel loader.
-- The firmware.
 - The [laptop steps](#on-the-laptop).
 
 ## Later

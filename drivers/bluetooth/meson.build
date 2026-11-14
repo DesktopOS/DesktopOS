@@ -4,7 +4,15 @@ subdir('sapphire')
 capnp_schemas += {'bluetooth': 'drivers/bluetooth.capnp'}
 
 program_sources += {
-  'Bluetooth': files('bluetooth.cpp', 'dispatcher.cpp', 'h4.cpp', 'hogp.cpp', '../hid/report.cpp'),
+  'Bluetooth': files(
+    'bluetooth.cpp',
+    'dispatcher.cpp',
+    'h4.cpp',
+    'hogp.cpp',
+    'intel.cpp',
+    'usb.cpp',
+    '../hid/report.cpp',
+  ),
 }
 # Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
 # over libcrypto, and the task the driver's dispatcher runs (sapphire/system).
@@ -18,7 +26,21 @@ program_extra_flags += {
 }
 program_libraries += {'Bluetooth': ['libcrypto']}
 program_schemas += {
-  'Bluetooth': ['device', 'serial', 'hid', 'bluetooth', 'service_registry', 'logger'],
+  'Bluetooth': ['device', 'serial', 'usb', 'hid', 'bluetooth', 'service_registry', 'logger'],
 }
 service_programs += ['Bluetooth']
 package_manifests += files('bluetooth.json')
+
+# What the USB transport and the Intel loader do that the build machine can check: packet
+# reassembly, and the Secure Send fragments the installed firmware becomes.
+bluetooth_transport_test = executable(
+  'bluetooth-transport-test',
+  files('transport_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test(
+  'bluetooth transport',
+  bluetooth_transport_test,
+  args: files('../../firmware/intel-bluetooth/ibt-18-16-1.sfi'),
+)
