@@ -322,12 +322,13 @@ program_sources += {
     'testsuite/gpu.cpp',
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
+    'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
     '../services/terminal/screen.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
-  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source,
+  ) + terminal_input_source + terminal_discipline_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source + smb_ntlm_sources,
   'Hello': files('hello/hello.cpp'),
   'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'zsh': zsh_sources,
@@ -543,6 +544,15 @@ program_sources += {'keys': files('keys/keys.cpp')}
 program_schemas += {'keys': ['keys', 'service_registry', 'logger']}
 app_programs += ['keys']
 package_manifests += files('keys/keys.json')
+
+# Lists a server's SMB shares and a share's directories, and copies files out of one, over the SMB
+# client; see services/smb-proposal.md.
+program_sources += {'smb': files('smb/smb.cpp') + smb_sources}
+program_schemas += {'smb': ['keys', 'network', 'service_registry', 'logger']}
+program_libraries += {'smb': ['libcrypto']}
+program_extra_flags += {'smb': openssl_include}
+app_programs += ['smb']
+package_manifests += files('smb/smb.json')
 
 # Git's credential helper over the key agent's passwords, which curl starts too; see services/keys.md.
 program_sources += {'git-credential-desktop': files('keys/credential.cpp')}

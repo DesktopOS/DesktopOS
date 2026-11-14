@@ -7,7 +7,8 @@ through the ssh-agent protocol on `/dev/ssh-agent`, unchanged; the `keys` comman
 programs through the `Keys` interface, [keys.capnp](keys/keys.capnp). It keeps passwords too, for
 Git's and curl's logins, which it gives only to the programs their scopes name
 ([Passwords](#passwords)), and secrets that applications encrypt what they keep with, each given only
-to its own application ([Secrets](#secrets)).
+to its own application ([Secrets](#secrets)). For SMB it computes the logon itself, so the
+password stays with it ([NTLM](#ntlm)).
 
 [keys.cpp](keys/keys.cpp) is the service, [agent.cpp](keys/agent.cpp) the protocol,
 [keeper.cpp](keys/keeper.cpp) the keys it holds and [sshkey.cpp](keys/sshkey.cpp) their wire format
@@ -27,6 +28,8 @@ message.
 | `keys:ssh/<name>` | Signing with the key named `<name>`, and listing it |
 | `keys:password` | Being given the password for any login, and keeping one for a login none is kept for |
 | `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
+| `keys:ntlm` | Logging on to an SMB server with any login's password, which the agent uses and never gives ([NTLM](#ntlm)) |
+| `keys:ntlm/<host>` | The same, for logins to `<host>` |
 | `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, forgetting applications' secrets, and listing them all |
 | `keys:wireless` | Having, keeping and forgetting the Wi-Fi networks' keys, which only the wireless service declares |
 | `keys:bluetooth` | Having, keeping and forgetting the Bluetooth bonds, which only the bluetooth service declares |
@@ -38,10 +41,10 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
 `keys:ssh`, so ssh started under a [sandbox profile](../library/loader.md#sandbox-profiles) naming
 `keys:ssh/github` has that one key, and ssh started from a full-access terminal has them all.
 
-- **Full access** carries `keys:ssh`, `keys:password`, `keys:manage` and `keys:secret`
-  (`kFullAccessScopes` in [manifest.h](loader/manifest.h)), as any program run by the person can
-  use and change what `ssh-agent` or a keychain holds on another system, but not `keys:wireless`
-  or `keys:bluetooth`.
+- **Full access** carries `keys:ssh`, `keys:password`, `keys:ntlm`, `keys:manage` and
+  `keys:secret` (`kFullAccessScopes` in [manifest.h](loader/manifest.h)), as any program run by
+  the person can use and change what `ssh-agent` or a keychain holds on another system, but not
+  `keys:wireless` or `keys:bluetooth`.
 - **Installed bundles** may declare `keys:ssh`, `keys:password` and `keys:secret` and the scopes
   below them, which their [review sheet](policy.md#the-review-sheet) does not ask about, since the
   key sheet asks at each key's first use and a secret is the application's own, but not
@@ -110,6 +113,28 @@ program that wants it; the key sheet says so.
 A login's fields cannot hold a line break, which Git's protocol could not carry, and a scope names a
 host without its port, since a scope cannot hold a colon: `keys:password/example.com` covers
 `example.com:8443`.
+
+## NTLM
+
+An SMB server asks the client to prove it knows a password by answering a challenge with NTLMv2
+([MS-NLMP](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/) 3.3.2).
+`Keys.ntlm` computes that answer with the password kept for the login, as signing does for a key, so
+the program logging on never has the password: it sends the server's challenge and target
+information and is given the user name and domain to name, the two responses, and the session key,
+which its signing and encryption keys derive from and which is good for that session alone. SMB
+logins are kept as any other, with protocol `smb`, the host with its port if not 445, no path and
+the user name, `DOMAIN\USER` for a user of a domain, which is how [library/smb](../library/smb.md)
+and the `smb` command name them:
+
+```sh
+keys keep-password smb://andrew@nas.local
+```
+
+A caller with `keys:password` for the host may have the answer as well as the password, so either
+scope allows it. A confined caller's first use of a login asks the person, as for a password. The
+response is dated with the challenge's timestamp where it has one, and its LMv2 half is then left
+empty, as [MS-NLMP] 3.1.5.1.2 has a client do. The user name is uppercased in ASCII only, so a name
+with other letters in another case fails where Windows would match it.
 
 ## Secrets
 
@@ -236,5 +261,7 @@ given every other `keys` scope, is refused the Wi-Fi keys. The suite has the age
 itself, and checks that asking again gives the same one, that AccessProbe's of the same name is
 another, that a scope naming one secret reaches only it and that a forgotten one is made anew. And `useWirelessService` checks that a
 key written into `system.wireless` is moved to the agent and joins its network. `useSsh` logs in to the
-host's sshd with the client key held by the agent. The `key store` host test checks names and the
+host's sshd with the client key held by the agent, and `useSmb` logs the `smb` command on to the
+build machine's Samba with `Keys.ntlm` and a kept login, and with a wrong one and none.
+`useSmbVectors` checks the NTLMv2 hashing the agent uses against [MS-NLMP]'s example. The `key store` host test checks names and the
 store's records, secrets among them.

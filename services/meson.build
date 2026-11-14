@@ -366,7 +366,7 @@ program_sources += {
     'keys/keeper.cpp',
     'keys/sshkey.cpp',
     'keys/store.cpp',
-  ),
+  ) + smb_ntlm_sources,
 }
 program_schemas += {'KeyAgent': ['keys', 'policy', 'loader', 'service_registry', 'logger']}
 program_libraries += {'KeyAgent': ['settings', 'libcrypto']}

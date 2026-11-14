@@ -97,6 +97,20 @@ interface Keys $Rpc.secret {
 
   # Forgets a bond. kAccessDenied without `keys:bluetooth`; kNotFound if none is kept.
   forgetBluetoothBond @16 (controller :Data, peer :Data) -> ();
+
+  # NTLMv2's answer to an SMB server's challenge ([MS-NLMP] 3.3.2), computed with the password kept
+  # for a login, so the caller logs on without being given the password: the user name and domain
+  # the AUTHENTICATE message names, its two responses, and the session key the session's keys
+  # derive from, which is good for that session alone. `host` and `username` find the login as
+  # `password` does, with protocol "smb" and no path; a kept user name of DOMAIN\USER names a
+  # domain. `targetInfo` is the challenge's target information, which the response covers as given,
+  # and whose timestamp, if it has one, the response is dated with. See services/keys.md#ntlm.
+  #
+  # kAccessDenied unless the caller was given `keys:ntlm` or `keys:password`, or either for this
+  # host without its port; a confined caller's first use of a login asks the person, as for
+  # `password`. kNotFound if no login matches; kInvalid for a challenge not of 8 bytes.
+  ntlm @17 (host :Text, username :Text, serverChallenge :Data, targetInfo :Data)
+      -> (username :Text, domain :Text, ntResponse :Data, lmResponse :Data, sessionKey :Data);
 }
 
 # A Bluetooth bond, by its controller's address, six bytes, and its peer's identity address, its

@@ -225,7 +225,8 @@ inline constexpr std::string_view kOpenScope = "open";
 // would elsewhere. Every other scope is given only where a declaration names it. See
 // library/loader.md#bounded-launches.
 inline constexpr std::string_view kFullAccessScopes[] = {
-    "network:internet", "network:local", "keys:ssh", "keys:password", "keys:manage", "keys:secret"};
+    "network:internet", "network:local", "keys:ssh",   "keys:password",
+    "keys:ntlm",        "keys:manage",   "keys:secret"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the

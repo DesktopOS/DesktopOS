@@ -37,6 +37,10 @@ struct Caller {
   // keys:password, or keys:password/<host> for this host without its port.
   bool mayUsePassword(std::string_view host) const;
 
+  // keys:ntlm, or keys:ntlm/<host>: NTLMv2 answers computed with a password, which whoever may be
+  // given the password may have too.
+  bool mayUseNtlm(std::string_view host) const;
+
   // keys:wireless: the Wi-Fi networks' keys, which only the wireless service is given.
   bool mayUseWireless() const;
 

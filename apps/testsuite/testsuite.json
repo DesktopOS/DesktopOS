@@ -13,6 +13,7 @@
     "network:local",
     "keys:ssh",
     "keys:password",
+    "keys:ntlm",
     "keys:manage",
     "keys:wireless",
     "keys:secret",

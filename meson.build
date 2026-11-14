@@ -784,6 +784,9 @@ test('drawing text', drawing_text_test)
 # include the names generated beside each bundle.
 subdir('icons')
 
+# The SMB client's sources, which programs in services/ and apps/ compile in.
+subdir('library/smb')
+
 subdir('services')
 subdir('drivers')
 subdir('apps')

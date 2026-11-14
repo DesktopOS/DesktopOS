@@ -24,7 +24,10 @@
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
+#include <smb/crypto.h>
+#include <smb/ntlm.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 // Keeps the person's keys and uses them for programs, which never hold the keys themselves: the
@@ -192,6 +195,46 @@ std::string loginKey(const KeptPassword &login) {
 }
 std::string loginName(const KeptPassword &login) { return login.username + " at " + login.host; }
 
+// NTLMv2's answer to a challenge with `password`, for Keys.ntlm. The response is dated with the
+// challenge's timestamp when it has one, and the LMv2 response is then left as zeros, as
+// [MS-NLMP] 3.1.5.1.2 has a client do.
+struct NtlmAnswer {
+  std::string user;
+  std::string domain;
+  smb::Responses responses;
+};
+bool answerChallenge(const KeptPassword &login, std::span<const uint8_t> serverChallenge,
+                     std::span<const uint8_t> targetInfo, NtlmAnswer &into) {
+  into.user = login.username;
+  into.domain.clear();
+  auto backslash = into.user.find('\\');
+  if (backslash != std::string::npos) {
+    into.domain = into.user.substr(0, backslash);
+    into.user.erase(0, backslash + 1);
+  }
+
+  uint8_t challenge[8];
+  uint8_t client[8];
+  uint8_t ntowf[16];
+  if ((serverChallenge.size() != sizeof(challenge)) || getentropy(client, sizeof(client)) ||
+      !smb::ntowfv2(login.password, into.user, into.domain, ntowf)) {
+    return false;
+  }
+  std::ranges::copy(serverChallenge, challenge);
+  std::span<const uint8_t> stamp;
+  auto dated = smb::ntlm::find(targetInfo, smb::ntlm::Av::kTimestamp, stamp) && (stamp.size() == 8);
+  auto time = dated ? smb::load64(stamp.data())
+                    : smb::ntlm::fileTime(static_cast<uint64_t>(std::time(nullptr)));
+  auto blob = smb::ntlm::clientBlob(time, client, targetInfo);
+  if (!smb::respond(ntowf, challenge, client, blob, into.responses)) {
+    return false;
+  }
+  if (dated) {
+    std::ranges::fill(into.responses.lm, uint8_t{0});
+  }
+  return true;
+}
+
 // One caller's connection to the Keys interface.
 class Connection final : public rpc::Keys::Service {
 public:
@@ -297,6 +340,55 @@ public:
                    loginName(*login).c_str());
     context.results().setUsername(login->username.c_str());
     context.results().setPassword(login->password.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled ntlm(NtlmContext context) override {
+    auto params = context.params();
+    KeptPassword request{"smb", params.getHost().cStr(), "", params.getUsername().cStr()};
+    if (!caller_.mayUseNtlm(request.host)) {
+      base::logInfo("%s asked to log on to %s, which it may not.", caller_.application.c_str(),
+                    request.host.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    const auto *login = keeper_.password(request);
+    if (!login) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    // A confined caller is asked about as for being given the password, since what it logs on
+    // with is the same login.
+    if (!caller_.sandbox.empty()) {
+      auto asked = *login;
+      if (!co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false)) {
+        context.fail(SystemCallError::kAccessDenied);
+        co_return;
+      }
+      login = keeper_.password(request);
+      if (!login || !login->same(asked)) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+    NtlmAnswer answer;
+    auto challenge = params.getServerChallenge();
+    auto info = params.getTargetInfo();
+    if (!answerChallenge(*login, {challenge.begin(), challenge.size()}, {info.begin(), info.size()},
+                         answer)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    base::logDebug("%s logged on as %s.", caller_.application.c_str(), loginName(*login).c_str());
+    auto results = context.results();
+    results.setUsername(answer.user.c_str());
+    results.setDomain(answer.domain.c_str());
+    auto &responses = answer.responses;
+    results.setNtResponse(capnp::Data::Reader(responses.nt.data(), responses.nt.size()));
+    results.setLmResponse(capnp::Data::Reader(responses.lm.data(), responses.lm.size()));
+    results.setSessionKey(
+        capnp::Data::Reader(responses.sessionBaseKey, sizeof(responses.sessionBaseKey)));
     context.reply();
     co_return;
   }

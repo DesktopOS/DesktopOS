@@ -9219,6 +9219,117 @@ static int useRsync() {
   return failures;
 }
 
+// SMB shares through the smb command and the client under it (services/smb-proposal.md), against
+// tools/run.py's Samba fixture: a server's shares, a share's directories and files, a file larger
+// than three reads, a share that demands encryption and one asked to encrypt, and what a person is
+// told for a wrong password, a login the key agent does not keep, and a missing share or file. The
+// key agent computes NTLMv2 for the command with the login kept here (Keys.ntlm).
+static int useSmb() {
+  int failures = 0;
+  auto port = desktop::base::commandLineOption("netsmb");
+  auto user = desktop::base::commandLineOption("netsmbuser");
+  if (!port || port->empty() || !user || user->empty()) {
+    desktop::base::logInfo("No SMB server was named; skipping the SMB checks.");
+    return 0;
+  }
+
+  desktop::base::Channel channel;
+  if (openService("keys", channel) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The key agent could not be opened.");
+    return 1;
+  }
+  desktop::base::rpc::Client transport(std::move(channel), desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  const auto host = "10.0.2.2:" + *port;
+  auto keep = [&](const std::string &name, const char *password) {
+    auto request = keys.keepPasswordRequest();
+    request.setProtocol("smb");
+    request.setHost(host);
+    request.setUsername(name);
+    request.setPassword(password);
+    return request.send().wait().status();
+  };
+  auto forget = [&](const std::string &name) {
+    auto request = keys.forgetPasswordRequest();
+    request.setProtocol("smb");
+    request.setHost(host);
+    request.setUsername(name);
+    (void)request.send().wait();
+  };
+  if ((keep(*user, "fixture-password") != desktop::SystemCallError::kSuccess) ||
+      (keep("nobody", "wrong-password") != desktop::SystemCallError::kSuccess)) {
+    desktop::base::logError("The SMB fixture's logins could not be kept.");
+    return 1;
+  }
+
+  auto run = [&](const std::vector<std::string> &command, long wanted,
+                 std::initializer_list<const char *> contains) {
+    long code = -1;
+    std::string errors;
+    auto printed = runToybox(command, code, failures, &errors);
+    auto missing = std::ranges::find_if(contains, [&](const char *text) {
+      return (printed + errors).find(text) == std::string::npos;
+    });
+    if ((code != wanted) || (missing != contains.end())) {
+      desktop::base::logError("%s %s exited %ld, wanted %ld; output: %s%s", command[0].c_str(),
+                              command[1].c_str(), code, wanted, printed.c_str(), errors.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+  const auto url = "smb://" + *user + "@" + host;
+
+  auto shares = run({"smb", "shares", url}, 0, {"plain", "secret"});
+  if (shares.find("IPC$") != std::string::npos) {
+    desktop::base::logError("smb shares listed IPC$: %s", shares.c_str());
+    ++failures;
+  }
+  run({"smb", "ls", url + "/plain"}, 0, {"hello.txt", "big.bin", "Folder"});
+  run({"smb", "ls", url + "/plain/Folder"}, 0, {"nested.txt"});
+  auto hello = run({"smb", "get", url + "/plain/hello.txt"}, 0, {});
+  if (hello != "hello from samba\n") {
+    desktop::base::logError("smb get printed \"%s\".", hello.c_str());
+    ++failures;
+  }
+
+  // Samba prefers GMAC and AES-128-GCM, so asking for both first gets them.
+  run({"smb", "info", url + "/plain"}, 0,
+      {"Signing:    AES-128-GMAC", "Cipher:     AES-128-GCM", "plain, signed"});
+  run({"smb", "info", url + "/secret"}, 0, {"secret, encrypted"});
+  run({"smb", "info", "--encrypt", url + "/plain"}, 0, {"plain, encrypted"});
+  run({"smb", "get", url + "/secret/secret.txt"}, 0, {"for encrypted eyes only"});
+  run({"smb", "ls", "--encrypt", url + "/plain"}, 0, {"hello.txt"});
+
+  // tools/run.py's SMB_FIXTURE_BIG bytes, byte n being n % 251.
+  const auto big = onTestData("/smb-big.bin");
+  unlink(big.c_str());
+  run({"smb", "get", url + "/plain/big.bin", big}, 0, {});
+  {
+    std::ifstream in(big, std::ios::binary);
+    std::string read((std::istreambuf_iterator<char>(in)), {});
+    constexpr size_t kBig = 3 * 1024 * 1024 + 12345;
+    auto wrong = read.size() != kBig;
+    for (size_t at = 0; !wrong && (at < read.size()); ++at) {
+      wrong = static_cast<uint8_t>(read[at]) != at % 251;
+    }
+    if (wrong) {
+      desktop::base::logError("smb get wrote %zu bytes of big.bin, not the fixture's.",
+                              read.size());
+      ++failures;
+    }
+  }
+  unlink(big.c_str());
+
+  run({"smb", "ls", "smb://nobody@" + host + "/plain"}, 1, {"refused the user name or password"});
+  run({"smb", "ls", "smb://somebody@" + host + "/plain"}, 1, {"keeps no password"});
+  run({"smb", "ls", url + "/nosuch"}, 1, {"no such share"});
+  run({"smb", "get", url + "/plain/missing.txt"}, 1, {"no such file"});
+
+  forget(*user);
+  forget("nobody");
+  return failures;
+}
+
 // The key agent (services/keys.md): /dev/ssh-agent is a service socket; keys the Keys interface
 // makes and ssh-add adds from a file sign through the ssh-agent protocol, as ssh-add -T checks
 // against each public key; and a program reaches only the keys its scopes name, none without keys,
@@ -28973,6 +29084,7 @@ int useExecutorQueue();
 int useExecutorThreads();
 int executorChild(const char *mode);
 int useOpenSsl();
+int useSmbVectors();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
 int useWallpaper();
@@ -29852,6 +29964,12 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useRsync", useRsync)) {
+    return result;
+  }
+  if (auto result = runTest("useSmbVectors", useSmbVectors)) {
+    return result;
+  }
+  if (auto result = runTest("useSmb", useSmb)) {
     return result;
   }
 

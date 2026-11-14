@@ -830,6 +830,123 @@ def start_ssh_server() -> str:
     return f"netssh={listener.getsockname()[1]} netsshuser={getpass.getuser()} netsshdir={files}"
 
 
+# The password the SMB fixture's user logs on with, which the suite's useSmb keeps in the key agent.
+SMB_FIXTURE_PASSWORD = "fixture-password"
+
+# The size of the SMB fixture's big.bin: more than three of the reads the suite's smb get makes, and not a whole number
+# of them. Its byte n is n % 251, which the suite checks.
+SMB_FIXTURE_BIG = 3 * 1024 * 1024 + 12345
+
+# Keeps the SMB fixture's reaper's pipe open for as long as this program runs; see start_smb_server.
+smb_reaper: subprocess.Popen[bytes] | None = None
+
+
+def start_smb_server() -> str:
+    """Serves SMB 3.1.1 on this machine's loopback for the suite's useSmb, with Samba, and returns the command-line
+    options naming it: the port and the user, whose password is SMB_FIXTURE_PASSWORD. Returns nothing when this machine
+    has no Samba (Homebrew's samba installs its server as samba-dot-org-smbd, beside macOS's own smbd), and the suite
+    then skips those checks.
+
+    Two shares: plain, which signs, holding hello.txt, Folder/nested.txt and big.bin; and secret, which demands
+    encryption, holding secret.txt. Signing is mandatory and NTLMv1 and guests are refused, as a Synology's are.
+
+    A reaper started beside smbd kills every process naming this run's directory, smbd and the helpers it starts for
+    share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
+    Samba run from inetd would leave those helpers running."""
+    global smb_reaper
+    smbd = shutil.which("samba-dot-org-smbd") or "/opt/homebrew/sbin/samba-dot-org-smbd"
+    pdbedit = shutil.which("pdbedit") or "/opt/homebrew/bin/pdbedit"
+    if not os.path.exists(smbd) or not os.path.exists(pdbedit):
+        print("No Samba on this machine; the suite's SMB checks will be skipped.", file=sys.stderr)
+        return ""
+
+    # Under /tmp: Samba's messaging sockets are named under it, and a socket's path may not exceed 104 bytes.
+    directory = tempfile.mkdtemp(prefix="dsmb-", dir="/tmp")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    for name in ("private", "lock", "state", "cache", "pid", "log", "plain/Folder", "secret"):
+        os.makedirs(os.path.join(directory, name))
+    with open(os.path.join(directory, "plain", "hello.txt"), "w") as out:
+        out.write("hello from samba\n")
+    with open(os.path.join(directory, "plain", "Folder", "nested.txt"), "w") as out:
+        out.write("nested\n")
+    with open(os.path.join(directory, "plain", "big.bin"), "wb") as out:
+        out.write(bytes(range(251)) * (SMB_FIXTURE_BIG // 251) + bytes(range(SMB_FIXTURE_BIG % 251)))
+    with open(os.path.join(directory, "secret", "secret.txt"), "w") as out:
+        out.write("for encrypted eyes only\n")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    config = os.path.join(directory, "smb.conf")
+    with open(config, "w") as out:
+        out.write(
+            "[global]\n"
+            f"  smb ports = {port}\n"
+            "  interfaces = 127.0.0.1\n"
+            "  bind interfaces only = yes\n"
+            "  server min protocol = SMB3_11\n"
+            "  server signing = mandatory\n"
+            "  ntlm auth = ntlmv2-only\n"
+            "  map to guest = never\n"
+            "  server role = standalone server\n"
+            "  disable netbios = yes\n"
+            "  load printers = no\n"
+            "  printing = bsd\n"
+            "  printcap name = /dev/null\n"
+            f"  passdb backend = tdbsam:{directory}/private/passdb.tdb\n"
+            + "".join(
+                f"  {kind} directory = {directory}/{kind}\n" for kind in ("private", "lock", "state", "cache", "pid")
+            )
+            + f"  ncalrpc dir = {directory}/lock/ncalrpc\n"
+            f"  log file = {directory}/log/%m.log\n"
+            "[plain]\n"
+            f"  path = {directory}/plain\n"
+            "  read only = no\n"
+            "[secret]\n"
+            f"  path = {directory}/secret\n"
+            "  read only = no\n"
+            "  smb encrypt = required\n"
+        )
+    user = getpass.getuser()
+    subprocess.run(
+        [pdbedit, f"--configfile={config}", "-a", "-u", user, "-t"],
+        input=f"{SMB_FIXTURE_PASSWORD}\n{SMB_FIXTURE_PASSWORD}\n".encode(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+    )
+
+    with open(os.path.join(directory, "log", "smbd.out"), "w") as log:
+        server = subprocess.Popen(
+            [smbd, "-s", config, "--foreground", "--no-process-group"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    smb_reaper = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import subprocess, sys; sys.stdin.read(); subprocess.run(['pkill', '-f', sys.argv[1]])",
+            directory,
+        ],
+        stdin=subprocess.PIPE,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as attempt:
+            if not attempt.connect_ex(("127.0.0.1", port)):
+                return f"netsmb={port} netsmbuser={user}"
+        if server.poll() is not None:
+            break
+        time.sleep(0.1)
+    print(f"Samba did not start; see {directory}/log. The suite's SMB checks will be skipped.", file=sys.stderr)
+    return ""
+
+
 def set_memory(command: list[str], size: str) -> None:
     """Replaces the build's configured RAM with `size`, for this run only.
 
@@ -1571,7 +1688,7 @@ def main() -> int:
                 + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}"
                 + f" netntp={start_ntp_server()} netntprefuse={start_ntp_server(refuse=True)}"
                 + f" nethttp={start_http_server(tls=False)} nethttps={start_http_server(tls=True)}"
-                + f" {start_ssh_server()}"
+                + f" {start_ssh_server()} {start_smb_server()}"
             ).strip()
             command = add_wireless_uplink(command)
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()

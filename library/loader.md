@@ -162,8 +162,8 @@ program has what its declaration and its launcher's **authority** both allow, as
   full access may open every service and make executable memory, and its opens carry only the
   scopes any program has on a system without sandboxes, `kFullAccessScopes` in
   [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, `keys:ssh`,
-  `keys:password` and `keys:manage` for the person's keys and passwords, and `keys:secret` for its
-  own secrets. Any other scope is a privilege a provider gives only where a declaration names it.
+  `keys:password`, `keys:ntlm` and `keys:manage` for the person's keys and passwords, and
+  `keys:secret` for its own secrets. Any other scope is a privilege a provider gives only where a declaration names it.
 - **A program without a declaration** has its launcher's authority, as a program with
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.

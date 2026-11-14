@@ -98,6 +98,15 @@ bool Caller::mayUsePassword(std::string_view host) const {
   });
 }
 
+bool Caller::mayUseNtlm(std::string_view host) const {
+  auto name = hostName(host);
+  return mayUsePassword(host) || std::ranges::any_of(scopes, [&](const std::string &scope) {
+           std::string_view held(scope);
+           return (held == "ntlm") ||
+                  (held.starts_with("ntlm/") && filesystem::sameName(held.substr(5), name));
+         });
+}
+
 void Keeper::load() {
   held_.clear();
   others_ = Store();

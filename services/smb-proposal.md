@@ -1,8 +1,9 @@
 # Proposal: SMB shares
 
-Status: proposal. Nothing speaks SMB yet. This describes how shares on other machines, such as a
-Synology's or a Windows PC's, would be mounted under `/Volumes` beside local volumes, with their
-logins kept by the [key agent](keys.md).
+Status: proposal. The protocol client and the key agent's part are built
+([library/smb.md](../library/smb.md)); nothing mounts a share yet. This describes how shares on
+other machines, such as a Synology's or a Windows PC's, would be mounted under `/Volumes` beside
+local volumes, with their logins kept by the [key agent](keys.md).
 
 ## Scope
 
@@ -63,9 +64,8 @@ Files, smb command ──Shares.connect──▶ SmbFs ◀──watch── VFS 
   arrives at `/Volumes/<share>` and leaves as a removed disk does, and the VFS remains the one
   writer of the mount table. Two shares of one name are qualified by server, as in `Media (nas)`.
 - **Key agent**: keeps SMB logins in its password store, with protocol `smb`, and computes
-  NTLMv2 for `SmbFs` (`Keys.ntlm`, under a scope only `SmbFs` declares), so no saved password
-  leaves it. It returns the AUTHENTICATE message, with key exchange and a MIC, and the session
-  key, which is good for that session alone.
+  NTLMv2 for `SmbFs` (`Keys.ntlm`, under `keys:ntlm`), so no saved password leaves it; see
+  [keys.md](keys.md#ntlm).
 
 Connecting needs a scope that full access carries and Files and Settings declare, and that
 bundles cannot, so a confined program cannot mount a share with the person's saved login. What a
@@ -120,17 +120,14 @@ time only.
 
 ## Testing
 
-`tools/run.py` starts Samba's `smbd` on the build machine, if it is installed, with a share that
-allows signing alone and one that demands encryption, a user and a password, and names them to
-the suite; without it the suite skips these tests, as it does SSH's without `sshd`. Host tests
-check NTLMv2, key derivation, signing and encryption against the specifications' test vectors.
-A Synology and Windows are checked by hand.
+The protocol's tests are in [library/smb.md](../library/smb.md#tests), against `tools/run.py`'s
+Samba fixture, which file system tests would extend with writable files and changes made on the
+build machine's side. A Synology and Windows are checked by hand.
 
 ## Phases
 
-1. **The protocol core.** `library/smb` with negotiation, NTLMv2 through the key agent
-   (`Keys.ntlm`), sessions, signing, encryption, tree connects, directories and reading; share
-   listing over `srvsvc`; an `smb` command (`smb shares`, `smb ls`, `smb get`); the Samba fixture.
+1. The protocol core, the key agent's `Keys.ntlm`, the `smb` command and the Samba fixture are
+   built; see [library/smb.md](../library/smb.md).
 2. **The volume library** learns formats that move bytes, revalidation and passing failures, with
    the whole suite as the check that desktopfs and FAT are unchanged.
 3. **Read-only shares**: `SmbFs`, `Shares`, the VFS watching it, `smb connect` and `smb
