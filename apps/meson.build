@@ -375,6 +375,7 @@ program_schemas += {
     'wirelesssim',
     'wirelessnetworks',
     'bluetooth',
+    'bluetoothdevices',
     'network',
     'block',
     'volume',

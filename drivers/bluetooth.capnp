@@ -89,8 +89,8 @@ struct BluetoothDevice {
 
 interface Bluetooth {
   # The controller's own address and Bluetooth version (the HCI version number: 10 is 5.1), and
-  # which transports it supports. kNotReady until the controller has been brought up, and while it
-  # is off.
+  # which transports it supports. Waits while the controller is coming up or being turned on or
+  # off; kNotReady while it is off, or when it did not come up.
   describe @0 () -> (address :BluetoothAddress, version :UInt8, lowEnergy :Bool, classic :Bool);
 
   # Scans actively for LE peers for `milliseconds`, then returns every peer heard meanwhile.
@@ -103,12 +103,15 @@ interface Bluetooth {
   # reads. A bonded peer is connected again whenever it advertises to this controller.
   pair @2 (address :BluetoothAddress) -> ();
 
-  # The peers paired with or restored since the controller was last turned on.
-  devices @3 () -> (devices :List(BluetoothDevice));
+  # The peers paired with or restored since the controller was last turned on. Generations start at
+  # 1, and count changes to the controller's peers: a bond made, changed, restored or forgotten,
+  # a peer connecting or disconnecting, and a device published. 0 reads now, and a matching
+  # generation waits for the next change.
+  devices @3 (since :UInt64) -> (generation :UInt64, devices :List(BluetoothDevice));
 
-  # Every bond the controller holds, those made by pairing and those restored. Generations start at
-  # 1; 0 reads now, and a matching generation waits for a bond to be made, changed or forgotten.
-  # Turning the controller off loses its bonds, which a caller keeping them keeps.
+  # Every bond the controller holds, those made by pairing and those restored, with the generation
+  # `devices` counts, and waiting as it does. Turning the controller off loses its bonds, which a
+  # caller keeping them keeps.
   bonds @4 (since :UInt64) -> (generation :UInt64, bonds :List(BluetoothBond)) $Rpc.secret;
 
   # Hands bonds back, as made before the controller was last turned on: each peer is connected

@@ -959,6 +959,25 @@ program_schemas += {
 service_programs += ['Wireless']
 package_manifests += files('wireless/wireless.json')
 
+# The devices each Bluetooth controller pairs with, kept across boots: policy over the controllers'
+# Bluetooth interfaces, with paired devices in system.bluetooth and their keys in the key agent.
+# See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
+capnp_schemas += {'bluetoothdevices': 'services/bluetooth/bluetoothdevices.capnp'}
+program_sources += {'BluetoothDevices': files('bluetooth/bluetooth.cpp')}
+program_libraries += {'BluetoothDevices': ['settings']}
+program_schemas += {
+  'BluetoothDevices': [
+    'bluetoothdevices',
+    'bluetooth',
+    'keys',
+    'device',
+    'service_registry',
+    'logger',
+  ],
+}
+service_programs += ['BluetoothDevices']
+package_manifests += files('bluetooth/bluetoothdevices.json')
+
 wireless_policy_test = executable(
   'wireless-policy-test',
   files('wireless/policy_test.cpp', 'wireless/policy.cpp'),

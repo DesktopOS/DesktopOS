@@ -141,6 +141,7 @@ bool Store::load(const settings::Value &value) {
   keys_.clear();
   passwords_.clear();
   wireless_.clear();
+  bluetooth_.clear();
   secrets_.clear();
   const auto *list = value.isObject() ? value.find("ssh") : nullptr;
   if (!list || !list->isArray()) {
@@ -173,6 +174,22 @@ bool Store::load(const settings::Value &value) {
           key->isString() && fromHex(key->asString(), network.key)) {
         network.added = (added && added->isInteger()) ? added->asInteger() : 0;
         keepWirelessKey(std::move(network));
+      }
+    }
+  }
+  if (const auto *bonds = value.find("bluetooth"); bonds && bonds->isArray()) {
+    for (const auto &entry : bonds->asArray()) {
+      const auto *controller = entry.isObject() ? entry.find("controller") : nullptr;
+      const auto *peer = entry.isObject() ? entry.find("peer") : nullptr;
+      const auto *bond = entry.isObject() ? entry.find("bond") : nullptr;
+      const auto *added = entry.isObject() ? entry.find("added") : nullptr;
+      KeptBluetoothBond kept;
+      if (controller && controller->isString() &&
+          fromHex(controller->asString(), kept.controller) && peer && peer->isString() &&
+          fromHex(peer->asString(), kept.peer) && bond && bond->isString() &&
+          fromHex(bond->asString(), kept.bond)) {
+        kept.added = (added && added->isInteger()) ? added->asInteger() : 0;
+        keepBluetoothBond(std::move(kept));
       }
     }
   }
@@ -252,6 +269,15 @@ settings::Value Store::save() const {
         {"added", settings::Value(network.added)},
     });
   }
+  settings::Value::Array bonds;
+  for (const auto &bond : bluetooth_) {
+    bonds.emplace_back(settings::Value::Object{
+        {"controller", settings::Value(hex(bond.controller))},
+        {"peer", settings::Value(hex(bond.peer))},
+        {"bond", settings::Value(hex(bond.bond))},
+        {"added", settings::Value(bond.added)},
+    });
+  }
   settings::Value::Array secrets;
   for (const auto &secret : secrets_) {
     secrets.emplace_back(settings::Value::Object{
@@ -264,6 +290,7 @@ settings::Value Store::save() const {
   return settings::Value(settings::Value::Object{{"ssh", settings::Value(std::move(list))},
                                                  {"passwords", settings::Value(std::move(logins))},
                                                  {"wireless", settings::Value(std::move(networks))},
+                                                 {"bluetooth", settings::Value(std::move(bonds))},
                                                  {"secrets", settings::Value(std::move(secrets))}});
 }
 
@@ -296,6 +323,24 @@ bool Store::keepWirelessKey(KeptWirelessKey key) {
   forgetWirelessKey(key.ssid);
   wireless_.push_back(std::move(key));
   return true;
+}
+
+bool Store::keepBluetoothBond(KeptBluetoothBond bond) {
+  if ((bond.controller.size() != kBluetoothControllerBytes) ||
+      (bond.peer.size() != kBluetoothPeerBytes) || bond.bond.empty() ||
+      (bond.bond.size() > kLongestBluetoothBond)) {
+    return false;
+  }
+  forgetBluetoothBond(bond.controller, bond.peer);
+  bluetooth_.push_back(std::move(bond));
+  return true;
+}
+
+bool Store::forgetBluetoothBond(const std::vector<uint8_t> &controller,
+                                const std::vector<uint8_t> &peer) {
+  return std::erase_if(bluetooth_, [&](const KeptBluetoothBond &held) {
+           return held.same(controller, peer);
+         }) != 0;
 }
 
 bool Store::forgetWirelessKey(const std::vector<uint8_t> &ssid) {

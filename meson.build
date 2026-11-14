@@ -2032,6 +2032,7 @@ settings_schemas = {
   'apps.terminal': files('services/terminal/settings.json')[0],
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],
+  'system.bluetooth': files('services/bluetooth/settings.json')[0],
   'system.display': files('services/compositor/display.json')[0],
   'system.files': files('library/ui/files.json')[0],
   'system.install': files('apps/install/settings.json')[0],

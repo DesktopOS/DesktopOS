@@ -1,0 +1,966 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Bluetooth service
+ *   Desktop Bluetooth Service
+ **********************************************************/
+#include <algorithm>
+#include <array>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/waiters.h>
+#include <bluetooth.capnp.h>
+#include <bluetooth.rpc.h>
+#include <bluetoothdevices.capnp.h>
+#include <bluetoothdevices.rpc.h>
+#include <capnp/message.h>
+#include <capnp/serialize.h>
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <functional>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
+#include <map>
+#include <memory>
+#include <optional>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <set>
+#include <settings/registry.h>
+#include <settings/watcher.h>
+#include <string>
+#include <tuple>
+#include <vector>
+
+// The devices each Bluetooth controller pairs with, kept across boots: the policy over the
+// controllers' Bluetooth interfaces. Controllers are found by following the bluetooth class. A
+// bond's keys are the key agent's, under keys:bluetooth, and the devices, and whether Bluetooth is
+// off, the system.bluetooth settings. See
+// drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
+namespace desktop::bluetooth_service {
+namespace {
+// Scans are bounded, as the driver bounds them.
+constexpr uint32_t kLongestScan = 60 * 1000;
+
+using Bytes = std::vector<uint8_t>;
+using ControllerAddress = std::array<uint8_t, 6>;
+
+// A peer's address: six bytes, most significant first, and whether it is random.
+struct Address {
+  std::array<uint8_t, 6> bytes{};
+  bool random = false;
+
+  bool operator==(const Address &) const = default;
+};
+
+std::optional<Address> addressOf(::BluetoothAddress::Reader address) {
+  auto bytes = address.getBytes();
+  if (bytes.size() != 6) {
+    return std::nullopt;
+  }
+  Address result;
+  std::copy(bytes.begin(), bytes.end(), result.bytes.begin());
+  result.random = address.getType() == ::BluetoothAddressType::RANDOM;
+  return result;
+}
+
+void fill(::BluetoothAddress::Builder into, const std::array<uint8_t, 6> &bytes, bool random) {
+  into.setBytes(capnp::Data::Reader(bytes.data(), bytes.size()));
+  into.setType(random ? ::BluetoothAddressType::RANDOM : ::BluetoothAddressType::PUBLIC);
+}
+
+// As the settings write an address: lowercase hexadecimal separated by colons.
+std::string text(const std::array<uint8_t, 6> &bytes) {
+  char written[18];
+  snprintf(written, sizeof(written), "%02x:%02x:%02x:%02x:%02x:%02x", bytes[0], bytes[1], bytes[2],
+           bytes[3], bytes[4], bytes[5]);
+  return written;
+}
+
+std::optional<std::array<uint8_t, 6>> parse(std::string_view written) {
+  if (written.size() != 17) {
+    return std::nullopt;
+  }
+  std::array<uint8_t, 6> bytes{};
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    const char *at = written.data() + i * 3;
+    if (i && at[-1] != ':') {
+      return std::nullopt;
+    }
+    unsigned value = 0;
+    auto [end, error] = std::from_chars(at, at + 2, value, 16);
+    if ((error != std::errc()) || (end != at + 2)) {
+      return std::nullopt;
+    }
+    bytes[i] = static_cast<uint8_t>(value);
+  }
+  return bytes;
+}
+
+// How the key agent names a bond's peer: its type, then its address.
+Bytes peerKey(const Address &address) {
+  Bytes key{static_cast<uint8_t>(address.random ? 1 : 0)};
+  key.insert(key.end(), address.bytes.begin(), address.bytes.end());
+  return key;
+}
+
+// A bond as the key agent keeps it: the driver's BluetoothBond, as one message.
+Bytes serialize(::BluetoothBond::Reader bond) {
+  capnp::MallocMessageBuilder message;
+  message.setRoot(bond);
+  auto words = capnp::messageToFlatArray(message);
+  auto bytes = words.asBytes();
+  return Bytes(bytes.begin(), bytes.end());
+}
+
+// Reads a kept bond back, calling `use` with it; false for bytes that are not one.
+bool withBond(const Bytes &kept, const std::function<void(::BluetoothBond::Reader)> &use) {
+  if (kept.empty() || (kept.size() % sizeof(capnp::word))) {
+    return false;
+  }
+  std::vector<capnp::word> words(kept.size() / sizeof(capnp::word));
+  std::memcpy(words.data(), kept.data(), kept.size());
+  try {
+    capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), words.size()));
+    use(reader.getRoot<::BluetoothBond>());
+    return true;
+  } catch (const std::exception &thrown) {
+    base::logWarning("A kept Bluetooth bond could not be read: %s.", thrown.what());
+    return false;
+  }
+}
+
+// A device the settings list.
+struct Paired {
+  Address address;
+  ControllerAddress controller{};
+  std::string name;
+  bool autoConnect = true;
+};
+
+// The system.bluetooth settings: the devices paired with, and whether Bluetooth is off. The
+// service writes the devices it pairs with and forgets, and follows the file for anyone else's
+// changes. A device's keys are the key agent's.
+class Settings {
+public:
+  Settings(base::Executor &executor, std::function<void()> changed) {
+    settings::Diagnostic error;
+    store_ = settings::domain::open({}, "system.bluetooth", error);
+    if (!store_ || !error.message.empty()) {
+      base::logWarning("The Bluetooth settings could not be read: %s.", error.format().c_str());
+    }
+    if (store_) {
+      store_->subscribe("",
+                        [changed = std::move(changed)](std::string_view, const settings::Value *,
+                                                       const settings::Value *) { changed(); });
+      watcher_ = std::make_unique<settings::Watcher>(
+          executor, *store_, settings::Roots{}, "system.bluetooth",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The Bluetooth settings were not applied: %s.",
+                             error.format().c_str());
+          });
+    }
+  }
+
+  bool off() const {
+    const auto *off = store_ ? store_->get("off") : nullptr;
+    return off && off->isBoolean() && off->asBoolean();
+  }
+
+  bool setOff(bool off) {
+    if (!store_) {
+      return false;
+    }
+    settings::Diagnostic error;
+    if (!store_->set("off", settings::Value(off), error) || !store_->save(error)) {
+      base::logWarning("Whether Bluetooth is off could not be saved: %s.", error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
+  std::vector<Paired> devices() const {
+    std::vector<Paired> paired;
+    for (const auto &entry : entries()) {
+      if (auto device = read(entry)) {
+        paired.push_back(std::move(*device));
+      }
+    }
+    return paired;
+  }
+
+  // Adds the device, or names the entry for its address and controller anew, keeping whether it
+  // connects automatically, and saves if that changed anything.
+  bool remember(const Paired &device) {
+    auto list = entries();
+    auto found = std::find_if(list.begin(), list.end(), [&](const settings::Value &entry) {
+      auto held = read(entry);
+      return held && (held->address == device.address) && (held->controller == device.controller);
+    });
+    settings::Value::Object entry;
+    entry.emplace_back("address", settings::Value(text(device.address.bytes)));
+    if (device.address.random) {
+      entry.emplace_back("random", settings::Value(true));
+    }
+    entry.emplace_back("controller", settings::Value(text(device.controller)));
+    if (!device.name.empty()) {
+      entry.emplace_back("name", settings::Value(device.name));
+    }
+    if (found != list.end()) {
+      if (auto held = read(*found); held && (held->name == device.name)) {
+        return true;
+      }
+      if (const auto *autoConnect = found->find("autoConnect")) {
+        entry.emplace_back("autoConnect", *autoConnect);
+      }
+      *found = settings::Value(std::move(entry));
+    } else {
+      list.emplace_back(std::move(entry));
+    }
+    return save(std::move(list));
+  }
+
+  // Removes every entry for the address and saves. False if there was none, or it could not be
+  // saved.
+  bool forget(const Address &address) {
+    auto list = entries();
+    auto removed = std::erase_if(list, [&](const settings::Value &entry) {
+      auto held = read(entry);
+      return held && (held->address == address);
+    });
+    return removed && save(std::move(list));
+  }
+
+private:
+  static std::optional<Paired> read(const settings::Value &entry) {
+    if (!entry.isObject()) {
+      return std::nullopt;
+    }
+    const auto *address = entry.find("address");
+    const auto *controller = entry.find("controller");
+    if (!address || !address->isString() || !controller || !controller->isString()) {
+      return std::nullopt;
+    }
+    auto bytes = parse(address->asString());
+    auto controllerBytes = parse(controller->asString());
+    if (!bytes || !controllerBytes) {
+      return std::nullopt;
+    }
+    Paired device;
+    device.address.bytes = *bytes;
+    device.controller = *controllerBytes;
+    if (const auto *random = entry.find("random"); random && random->isBoolean()) {
+      device.address.random = random->asBoolean();
+    }
+    if (const auto *name = entry.find("name"); name && name->isString()) {
+      device.name = name->asString();
+    }
+    if (const auto *autoConnect = entry.find("autoConnect");
+        autoConnect && autoConnect->isBoolean()) {
+      device.autoConnect = autoConnect->asBoolean();
+    }
+    return device;
+  }
+
+  settings::Value::Array entries() const {
+    const auto *list = store_ ? store_->get("devices") : nullptr;
+    return list && list->isArray() ? list->asArray() : settings::Value::Array{};
+  }
+
+  bool save(settings::Value::Array list) {
+    if (!store_) {
+      return false;
+    }
+    settings::Diagnostic error;
+    if (!store_->set("devices", settings::Value(std::move(list)), error) || !store_->save(error)) {
+      base::logWarning("The paired devices could not be saved: %s.", error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
+  std::unique_ptr<settings::Store> store_;
+  std::unique_ptr<settings::Watcher> watcher_;
+};
+
+class Manager;
+
+// One controller the service found: its Bluetooth interface, and what it last said of itself and
+// its devices.
+class Adapter {
+public:
+  struct Device {
+    Address address;
+    std::string name;
+    bool connected = false;
+    std::string device;
+  };
+
+  Adapter(Manager &manager, std::string name, base::Channel channel);
+
+  // Turns the controller as Bluetooth is, handing it its bonds when on, then follows its devices,
+  // keeping each bond it makes, until its channel closes.
+  static base::Task run(std::shared_ptr<Adapter> self);
+
+  // Turns it on or off. On, once it is up, it is given its bonds.
+  base::Async<bool> power(bool on);
+
+  // Hands it the bonds kept for it that it does not hold.
+  base::Async<bool> restore();
+
+  const std::string &name() const { return name_; }
+  bool ended() const { return ended_; }
+  bool up() const { return up_; }
+  const std::optional<ControllerAddress> &address() const { return address_; }
+  const std::vector<Device> &devices() const { return devices_; }
+  rpc::Bluetooth::Client &client() { return client_; }
+
+private:
+  // Asks it what it is, which waits while it comes up, and notes whether it is up.
+  base::Async<bool> describe();
+
+  // Keeps every bond it holds that is not kept as it is.
+  base::Async<bool> keepBonds();
+
+  Manager &manager_;
+  std::string name_;
+  base::rpc::Client transport_;
+  rpc::Bluetooth::Client client_;
+  bool ended_ = false;
+  bool up_ = false;
+  std::optional<ControllerAddress> address_;
+  std::vector<Device> devices_;
+};
+
+// Every controller, the settings, the bonds the key agent keeps, and the generation callers follow.
+class Manager {
+public:
+  explicit Manager(base::Executor &executor)
+      : executor_(executor), settings_(executor, [this] { settingsChanged(); }),
+        changes_(executor) {
+    off_ = settings_.off();
+    if (off_) {
+      base::logInfo("Bluetooth is off.");
+    }
+  }
+
+  base::Executor &executor() { return executor_; }
+  Settings &settings() { return settings_; }
+  bool off() const { return off_; }
+
+  uint64_t generation() const { return generation_; }
+  base::Waiters &changes() { return changes_; }
+  void changed() {
+    if (!++generation_) {
+      ++generation_;
+    }
+    changes_.notify();
+  }
+
+  // Controllers in the order they were found, which is the order status lists them.
+  std::vector<std::shared_ptr<Adapter>> adapters() const {
+    std::vector<std::shared_ptr<Adapter>> found;
+    for (const auto &adapter : adapters_) {
+      if (!adapter->ended()) {
+        found.push_back(adapter);
+      }
+    }
+    return found;
+  }
+
+  // The controller named `name`, or the first for an empty name; null when there is none.
+  std::shared_ptr<Adapter> find(const std::string &name) const {
+    for (const auto &adapter : adapters()) {
+      if (name.empty() || (adapter->name() == name)) {
+        return adapter;
+      }
+    }
+    return nullptr;
+  }
+
+  // The controller whose address is `address`, or null.
+  std::shared_ptr<Adapter> holding(const ControllerAddress &address) const {
+    for (const auto &adapter : adapters()) {
+      if (adapter->address() == address) {
+        return adapter;
+      }
+    }
+    return nullptr;
+  }
+
+  // Reads the bonds the key agent keeps. They are read again whenever the settings change, which
+  // includes the user volume holding the agent's store appearing after the service started.
+  base::Async<bool> loadBonds() {
+    auto opened = co_await base::openService(executor_, "keys");
+    if (!opened.ok()) {
+      base::logWarning("The key agent could not be reached for the Bluetooth bonds: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Keys::kInterfaceId);
+    rpc::Keys::Client keys(transport);
+    transport.start();
+    auto answered = co_await keys.bluetoothBondsRequest().send();
+    transport.stop();
+    if (!answered.ok()) {
+      base::logWarning("The key agent did not give the Bluetooth bonds: %ld.",
+                       static_cast<long>(answered.status()));
+      co_return false;
+    }
+    kept_.clear();
+    for (auto bond : answered.results().getBonds()) {
+      kept_[{Bytes(bond.getController().begin(), bond.getController().end()),
+             Bytes(bond.getPeer().begin(), bond.getPeer().end())}] =
+          Bytes(bond.getBond().begin(), bond.getBond().end());
+    }
+    co_return true;
+  }
+
+  // Keeps a bond a controller holds: its keys in the key agent, unless kept as they are, and the
+  // device in the settings. A device forgotten is not kept again until it is paired again, since a
+  // controller's list of bonds read before it forgot one can arrive after.
+  base::Async<bool> keep(ControllerAddress controller, Bytes bond) {
+    std::optional<Paired> paired;
+    withBond(bond, [&](::BluetoothBond::Reader reader) {
+      if (auto address = addressOf(reader.getAddress())) {
+        paired = Paired{*address, controller, reader.getName().cStr(), true};
+      }
+    });
+    if (!paired || forgotten_.contains(peerKey(paired->address))) {
+      co_return false;
+    }
+    std::pair key{Bytes(controller.begin(), controller.end()), peerKey(paired->address)};
+    if (auto held = kept_.find(key); (held == kept_.end()) || (held->second != bond)) {
+      auto opened = co_await base::openService(executor_, "keys");
+      if (!opened.ok()) {
+        co_return false;
+      }
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Keys::kInterfaceId);
+      rpc::Keys::Client keys(transport);
+      transport.start();
+      auto request = keys.keepBluetoothBondRequest();
+      request.setController(capnp::Data::Reader(key.first.data(), key.first.size()));
+      request.setPeer(capnp::Data::Reader(key.second.data(), key.second.size()));
+      request.setBond(capnp::Data::Reader(bond.data(), bond.size()));
+      auto answered = co_await request.send();
+      transport.stop();
+      if (!answered.ok()) {
+        base::logWarning("The key agent would not keep the bond with %s: %ld.",
+                         text(paired->address.bytes).c_str(), static_cast<long>(answered.status()));
+        co_return false;
+      }
+      kept_[key] = std::move(bond);
+      base::logInfo("Kept the bond of %s (%s) with controller %s.", paired->name.c_str(),
+                    text(paired->address.bytes).c_str(), text(controller).c_str());
+    }
+    co_return settings_.remember(*paired);
+  }
+
+  // The bonds to hand a controller: those kept for it whose devices the settings list, and let
+  // connect.
+  std::vector<Bytes> bondsFor(const ControllerAddress &controller) const {
+    std::vector<Bytes> bonds;
+    Bytes controllerKey(controller.begin(), controller.end());
+    for (const auto &device : settings_.devices()) {
+      if ((device.controller != controller) || !device.autoConnect) {
+        continue;
+      }
+      if (auto held = kept_.find({controllerKey, peerKey(device.address)}); held != kept_.end()) {
+        bonds.push_back(held->second);
+      }
+    }
+    return bonds;
+  }
+
+  // A device about to be paired, which may have been forgotten before.
+  void pairing(const Address &address) { forgotten_.erase(peerKey(address)); }
+
+  // Forgets a device: its controller forgets it, and its keys and settings go. kNotFound if nothing
+  // knows the address.
+  base::Async<SystemCallError> forget(Address address) {
+    forgotten_.insert(peerKey(address));
+    bool known = false;
+    std::vector<ControllerAddress> controllers;
+    for (const auto &device : settings_.devices()) {
+      if (device.address == address) {
+        controllers.push_back(device.controller);
+      }
+    }
+    auto peer = peerKey(address);
+    for (const auto &[key, bond] : kept_) {
+      if ((key.second == peer) && (key.first.size() == 6)) {
+        ControllerAddress controller{};
+        std::copy(key.first.begin(), key.first.end(), controller.begin());
+        controllers.push_back(controller);
+      }
+    }
+
+    for (const auto &adapter : adapters()) {
+      if (!adapter->up()) {
+        continue;
+      }
+      auto request = adapter->client().forgetRequest();
+      fill(request.initAddress(), address.bytes, address.random);
+      if ((co_await request.send()).ok()) {
+        known = true;
+      }
+    }
+
+    std::sort(controllers.begin(), controllers.end());
+    controllers.erase(std::unique(controllers.begin(), controllers.end()), controllers.end());
+    if (!controllers.empty()) {
+      known = true;
+      if (auto opened = co_await base::openService(executor_, "keys"); opened.ok()) {
+        base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                    rpc::Keys::kInterfaceId);
+        rpc::Keys::Client keys(transport);
+        transport.start();
+        for (const auto &controller : controllers) {
+          auto request = keys.forgetBluetoothBondRequest();
+          request.setController(capnp::Data::Reader(controller.data(), controller.size()));
+          request.setPeer(capnp::Data::Reader(peer.data(), peer.size()));
+          (void)co_await request.send();
+          kept_.erase({Bytes(controller.begin(), controller.end()), peer});
+        }
+        transport.stop();
+      }
+    }
+    settings_.forget(address);
+    if (!known) {
+      co_return SystemCallError::kNotFound;
+    }
+    base::logInfo("Forgot %s.", text(address.bytes).c_str());
+    changed();
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Turns Bluetooth off or on, through the settings.
+  bool setOff(bool off) {
+    if (!settings_.setOff(off)) {
+      return false;
+    }
+    settingsChanged();
+    return true;
+  }
+
+  // Applies the settings: turns every controller as Bluetooth is, and hands each the bonds the
+  // settings and key agent now hold. Only one runs at a time; a change while one runs makes it run
+  // again.
+  void settingsChanged() {
+    auto off = settings_.off();
+    if (off != off_) {
+      off_ = off;
+      base::logInfo("Bluetooth is %s.", off ? "off" : "on");
+    }
+    executor_.spawn(apply());
+    changed();
+  }
+
+  // Follows the bluetooth class, giving each controller an Adapter. Controllers withdrawn end
+  // theirs, when their channels close.
+  base::Task follow() {
+    auto opened = co_await base::openService(executor_, "devices");
+    if (!opened.ok()) {
+      base::logError("The device registry could not be reached (%ld); no controller will be used.",
+                     static_cast<long>(opened.status()));
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::DeviceRegistry::kInterfaceId);
+    rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+
+    uint64_t generation = 0;
+    for (;;) {
+      auto request = registry.watchRequest();
+      request.setClass("bluetooth");
+      request.setGeneration(generation);
+      auto watched = co_await request.send();
+      if (!watched.ok()) {
+        base::logError("Watching Bluetooth controllers failed (%ld).",
+                       static_cast<long>(watched.status()));
+        co_return;
+      }
+      generation = watched.results().getGeneration();
+      std::erase_if(adapters_, [](const auto &adapter) { return adapter->ended(); });
+
+      for (auto name : watched.results().getDevices()) {
+        auto known = std::any_of(adapters_.begin(), adapters_.end(), [&](const auto &adapter) {
+          return adapter->name() == name.cStr();
+        });
+        if (known) {
+          continue;
+        }
+        auto open = registry.openRequest();
+        open.setName(name);
+        auto device = co_await open.send();
+        if (!device.ok()) {
+          base::logWarning("%s could not be opened (%ld).", name.cStr(),
+                           static_cast<long>(device.status()));
+          continue;
+        }
+        auto adapter = std::make_shared<Adapter>(*this, name.cStr(), device.handles.device.take());
+        adapters_.push_back(adapter);
+        executor_.spawn(Adapter::run(adapter));
+      }
+      changed();
+    }
+  }
+
+private:
+  base::Task apply() {
+    if (applying_) {
+      applyAgain_ = true;
+      co_return;
+    }
+    applying_ = true;
+    do {
+      applyAgain_ = false;
+      (void)co_await loadBonds();
+      for (const auto &adapter : adapters()) {
+        (void)co_await adapter->power(!off_);
+      }
+    } while (applyAgain_);
+    applying_ = false;
+  }
+
+  base::Executor &executor_;
+  Settings settings_;
+  bool off_ = false;
+  uint64_t generation_ = 1;
+  base::Waiters changes_;
+  std::vector<std::shared_ptr<Adapter>> adapters_;
+
+  // The key agent's bonds, as last read or kept, by controller and peer, and the peers forgotten
+  // since they were last paired.
+  std::map<std::pair<Bytes, Bytes>, Bytes> kept_;
+  std::set<Bytes> forgotten_;
+
+  bool applying_ = false;
+  bool applyAgain_ = false;
+};
+
+Adapter::Adapter(Manager &manager, std::string name, base::Channel channel)
+    : manager_(manager), name_(std::move(name)),
+      transport_(manager.executor(), std::move(channel), rpc::Bluetooth::kInterfaceId),
+      client_(transport_) {
+  transport_.start();
+}
+
+base::Async<bool> Adapter::describe() {
+  auto described = co_await client_.describeRequest().send();
+  up_ = described.ok();
+  if (up_) {
+    if (auto address = addressOf(described.results().getAddress())) {
+      address_ = address->bytes;
+    }
+  }
+  manager_.changed();
+  co_return up_;
+}
+
+base::Async<bool> Adapter::power(bool on) {
+  auto request = client_.setPoweredRequest();
+  request.setOn(on);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    base::logWarning("%s could not be turned %s: %ld.", name_.c_str(), on ? "on" : "off",
+                     static_cast<long>(answered.status()));
+  }
+  if (!(co_await describe())) {
+    co_return !on;
+  }
+  co_return co_await restore();
+}
+
+base::Async<bool> Adapter::restore() {
+  if (!up_ || !address_) {
+    co_return false;
+  }
+  auto bonds = manager_.bondsFor(*address_);
+  std::vector<const Bytes *> readable;
+  for (const auto &bond : bonds) {
+    if (withBond(bond, [](::BluetoothBond::Reader) {})) {
+      readable.push_back(&bond);
+    }
+  }
+  if (readable.empty()) {
+    co_return true;
+  }
+  auto request = client_.restoreRequest();
+  auto list = request.initBonds(static_cast<unsigned>(readable.size()));
+  for (unsigned i = 0; i < readable.size(); ++i) {
+    withBond(*readable[i], [&](::BluetoothBond::Reader bond) { list.setWithCaveats(i, bond); });
+  }
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    base::logWarning("%s would not take back its bonds: %ld.", name_.c_str(),
+                     static_cast<long>(answered.status()));
+    co_return false;
+  }
+  co_return true;
+}
+
+base::Async<bool> Adapter::keepBonds() {
+  if (!address_) {
+    co_return false;
+  }
+  auto answered = co_await client_.bondsRequest().send();
+  if (!answered.ok()) {
+    co_return false;
+  }
+  std::vector<Bytes> bonds;
+  for (auto bond : answered.results().getBonds()) {
+    bonds.push_back(serialize(bond));
+  }
+  bool kept = true;
+  for (auto &bond : bonds) {
+    kept = (co_await manager_.keep(*address_, std::move(bond))) && kept;
+  }
+  co_return kept;
+}
+
+base::Task Adapter::run(std::shared_ptr<Adapter> self) {
+  if (co_await self->describe()) {
+    base::logInfo("Found %s, controller %s.", self->name_.c_str(), text(*self->address_).c_str());
+  }
+  (void)co_await self->manager_.loadBonds();
+  (void)co_await self->power(!self->manager_.off());
+
+  uint64_t generation = 0;
+  for (;;) {
+    auto request = self->client_.devicesRequest();
+    request.setSince(generation);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      break;
+    }
+    generation = answered.results().getGeneration();
+    self->devices_.clear();
+    for (auto device : answered.results().getDevices()) {
+      Device seen;
+      if (auto address = addressOf(device.getAddress())) {
+        seen.address = *address;
+      }
+      seen.name = device.getName().cStr();
+      seen.connected = device.getConnected();
+      seen.device = device.getDevice().cStr();
+      self->devices_.push_back(std::move(seen));
+    }
+    (void)co_await self->keepBonds();
+    self->manager_.changed();
+  }
+  self->ended_ = true;
+  self->up_ = false;
+  self->manager_.changed();
+  base::logInfo("%s went away.", self->name_.c_str());
+}
+
+// One caller's connection.
+class DevicesService : public rpc::BluetoothDevices::Service {
+public:
+  explicit DevicesService(Manager &manager) : manager_(manager) {}
+
+  base::rpc::Handled status(StatusContext context) override {
+    auto since = context.params().getSince();
+    while (since && (since == manager_.generation())) {
+      co_await manager_.changes();
+    }
+
+    auto results = context.results();
+    results.setGeneration(manager_.generation());
+    results.setOff(manager_.off());
+    auto adapters = manager_.adapters();
+    auto controllers = results.initControllers(static_cast<unsigned>(adapters.size()));
+    for (unsigned i = 0; i < adapters.size(); ++i) {
+      controllers[i].setName(adapters[i]->name().c_str());
+      controllers[i].setUp(adapters[i]->up());
+      if (adapters[i]->address()) {
+        fill(controllers[i].initAddress(), *adapters[i]->address(), false);
+      }
+    }
+
+    auto paired = manager_.settings().devices();
+    auto devices = results.initDevices(static_cast<unsigned>(paired.size()));
+    for (unsigned i = 0; i < paired.size(); ++i) {
+      const auto &device = paired[i];
+      auto entry = devices[i];
+      fill(entry.initAddress(), device.address.bytes, device.address.random);
+      entry.setName(device.name.c_str());
+      entry.setAutoConnect(device.autoConnect);
+      if (auto adapter = manager_.holding(device.controller)) {
+        entry.setController(adapter->name().c_str());
+        for (const auto &seen : adapter->devices()) {
+          if (seen.address == device.address) {
+            entry.setConnected(seen.connected);
+            entry.setDevice(seen.device.c_str());
+          }
+        }
+      }
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled scan(ScanContext context) override {
+    auto adapter = manager_.find(context.params().getController().cStr());
+    if (!adapter) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto request = adapter->client().scanRequest();
+    request.setMilliseconds(std::min(context.params().getMilliseconds(), kLongestScan));
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      context.fail(answered.status());
+      co_return;
+    }
+    context.results().setPeers(answered.results().getPeers());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled pair(PairContext context) override {
+    auto adapter = manager_.find(context.params().getController().cStr());
+    if (!adapter) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto paired = addressOf(context.params().getAddress());
+    if (!paired) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    manager_.pairing(*paired);
+    auto request = adapter->client().pairRequest();
+    request.setAddress(context.params().getAddress());
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      context.fail(answered.status());
+      co_return;
+    }
+
+    // Kept now rather than when the controller's devices next change, so the bond is kept by the
+    // time this replies.
+    auto bonds = co_await adapter->client().bondsRequest().send();
+    bool kept = false;
+    if (bonds.ok() && adapter->address()) {
+      for (auto bond : bonds.results().getBonds()) {
+        if (addressOf(bond.getAddress()) == paired) {
+          kept = co_await manager_.keep(*adapter->address(), serialize(bond));
+        }
+      }
+    }
+    if (!kept) {
+      base::logWarning("The bond with %s could not be kept; it will not outlast %s.",
+                       text(paired->bytes).c_str(), adapter->name().c_str());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    manager_.changed();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    auto address = addressOf(context.params().getAddress());
+    if (!address) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto forgotten = co_await manager_.forget(*address);
+    if (forgotten != SystemCallError::kSuccess) {
+      context.fail(forgotten);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setOff(SetOffContext context) override {
+    if (!manager_.setOff(context.params().getOff())) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Manager &manager_;
+};
+
+class ProviderImplementation : public rpc::Provider::Service {
+public:
+  explicit ProviderImplementation(Manager &manager) : manager_(manager) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(manager_);
+    caller->server = std::make_unique<rpc::BluetoothDevices::Server>(
+        manager_.executor(), context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  struct Caller {
+    explicit Caller(Manager &manager) : service(manager) {}
+    DevicesService service;
+    std::unique_ptr<rpc::BluetoothDevices::Server> server;
+  };
+
+  Manager &manager_;
+  std::vector<std::unique_ptr<Caller>> callers_;
+};
+} // namespace
+} // namespace desktop::bluetooth_service
+
+int main(int, char *[], char *[]) {
+  using namespace desktop;
+
+  auto provider = base::providerChannel();
+  if (!provider.isValid()) {
+    base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  base::Executor executor;
+  if (!executor.valid()) {
+    base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  try {
+    bluetooth_service::Manager manager(executor);
+    bluetooth_service::ProviderImplementation provided(manager);
+    rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
+    server.start();
+    executor.spawn(manager.follow());
+    executor.run();
+  } catch (const std::exception &thrown) {
+    base::logError("The bluetooth service stopped: %s.", thrown.what());
+    return 1;
+  }
+
+  base::logError("Executor returned unexpectedly.");
+  return 1;
+}

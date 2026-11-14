@@ -8,10 +8,10 @@ the radio, and policy in a service that remembers the person's devices and keeps
 
 The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
-GATT are implemented: under QEMU the driver brings up a virtual controller, pairs with a simulated
-mouse, publishes its HID device and connects to it again when it wakes, and hands its bonds out
-and takes them back. The rest, from the service that keeps bonds across boots on, is a proposal,
-in the order of the [phases](#phases).
+GATT are implemented, with the bluetooth service that keeps bonds across boots: under QEMU the
+driver brings up a virtual controller, pairs with a simulated mouse, publishes its HID device and
+connects to it again when it wakes, and the service keeps the bond and hands it back. The rest,
+from the background scan's filter on, is a proposal, in the order of the [phases](#phases).
 
 ## The hardware
 
@@ -293,18 +293,39 @@ The proposal adds:
 - **Connections:** connect and disconnect.
 - **Pairing requests:** a long poll that the service answers.
 
-The service, `services/bluetooth`, is a proposal too, and follows the wireless service:
+The policy is the bluetooth service, `BluetoothDevices` ([bluetooth.cpp](../services/bluetooth/bluetooth.cpp)),
+reached by opening `bluetooth` and speaking
+[bluetoothdevices.capnp](../services/bluetooth/bluetoothdevices.capnp). It starts at boot and
+follows the `bluetooth` class, as the wireless service follows radios:
 
-- **Devices** in a `system.bluetooth` settings domain: address, name, kind and whether to
-  reconnect, with `off` for the radio.
-- **Keys** in the key agent behind a new `keys:bluetooth` scope, modeled on `keys:wireless` and
-  declared only by this service. They are a bond's long-term key, identity resolving key and
-  Classic link key, per controller and peer identity address.
+- **Devices** are the `system.bluetooth` settings domain
+  ([settings.json](../services/bluetooth/settings.json)): each device's identity address, the
+  controller it paired with, its name, and whether it connects automatically, with `off` for
+  Bluetooth as a whole.
+- **Keys** are the key agent's, behind `keys:bluetooth`, which only this service declares: each
+  bond as the driver gives it, by controller and peer address
+  ([Bluetooth bonds](../services/keys.md#bluetooth-bonds)).
+- **Keeping bonds.** The service follows each controller's `devices`, whose generation counts
+  bonds made and changed, and keeps every bond the controller holds that the key agent does not
+  hold as it is, adding the device to the settings. Its `pair` keeps the bond before it replies.
+- **Handing them back.** When a controller comes up, at boot or when Bluetooth is turned on, and
+  whenever the settings change, which covers the user volume holding the settings and the key
+  store appearing after boot, the service reads the key agent's bonds and restores each one whose
+  device the settings list for that controller and let connect. A device removed from the
+  settings by hand stops connecting from the next time its controller comes up; forgetting it
+  through the service drops it at once.
+- **Off** turns every controller off, and on again brings each up and hands it its bonds.
+- **Forgetting** has every controller that is up forget the device, and drops its keys and its
+  settings. A device forgotten is not kept again until it is paired again, since a list of bonds
+  a controller gave before it forgot one can arrive after.
+
+Still proposed:
+
 - **Reconnection.** Sapphire connects to a bonded LE device it sees advertising while its
-  background scan runs. The driver already keeps that scan on once it has paired with a peer, and
-  [serves the link again](#pairing); with the service, it keeps the scan on only while a bonded
-  device that should reconnect is disconnected. Classic devices page the host, which stays
-  connectable while a bonded device wants it.
+  background scan runs. The driver keeps that scan on once it has paired with or been handed a
+  bond, and [serves the link again](#pairing); the proposal keeps it on only while a bonded device
+  that should reconnect is disconnected. Classic devices page the host, which stays connectable
+  while a bonded device wants it.
 - **The background scan costs the processor nothing until a bonded device advertises.** It reports
   only devices in the controller's accept list, as Linux's does, so advertisers nearby, such as
   phones, watches and earbuds, never reach the driver. Sapphire's passive scan doesn't filter yet
@@ -322,7 +343,7 @@ The service, `services/bluetooth`, is a proposal too, and follows the wireless s
 A mouse pairs as "Just Works": it has no display or keys, so LE Secure Connections and Classic
 secure simple pairing both proceed without confirmation. That protects against eavesdropping but
 not against impersonation. So pairing happens only while the person has asked for it, through
-`Bluetooth.pair` (later `bt pair` or the bar item), and never in the background. The driver's
+`BluetoothDevices.pair` (later `bt pair` or the bar item), and never in the background. The driver's
 pairing delegate declares no input and no output, confirms a Just Works pairing only for the peer
 a `pair` call is connecting to, and refuses every passkey. Keyboards come later, with passkey
 entry shown somewhere a program cannot imitate.
@@ -333,7 +354,9 @@ scan running, through which Sapphire connects to the bonded peer again when it a
 driver encrypts that link with the bond's key, without pairing again, and subscribes to the
 peer's reports under the device it already published. Sapphire holds the bond in its peer cache,
 so it lasts until the controller is turned off or the driver ends, unless `bonds` handed it to
-something that keeps it and hands it back with `restore`.
+something that keeps it and hands it back with `restore`, as the service does. Pairing with a
+device the controller already holds a bond for encrypts with that bond, and fails if the device
+has lost it; forgetting the device first makes way for a new pairing.
 
 Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
 mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
@@ -384,30 +407,32 @@ Bumble mouse script (HOGP) ── TCP ──────────────
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
   sleep and wake.
 
-What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`:
+What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
+the bluetooth service and the driver beneath it:
 
 - The controller comes up, with an address and LE.
-- An active scan hears the mouse by name, connectable, with a random address and its appearance.
-- `pair` pairs and bonds with it, and `devices` lists it connected and bonded, with its published
-  device. The mouse agrees: its link is encrypted, it is bonded and its input report is
-  subscribed.
+- A scan through the service hears the mouse by name, connectable, with a random address and its
+  appearance.
+- Pairing through the service bonds with it. The service lists it on the controller, connected,
+  with its published device, and the controller holds a bond for it with a long-term key from LE
+  Secure Connections. The mouse agrees: its link is encrypted, it is bonded and its input report
+  is subscribed.
 - `HidPointer` binds the device, which the device registry then lists in the class `pointer`.
 - A report the mouse sends reaches the driver.
-- The mouse sleeps and the driver sees it disconnect; it wakes, sends directed advertisements and
+- The mouse sleeps and the service sees it disconnect; it wakes, sends directed advertisements and
   is connected and encrypted again under the same device, whose next report reaches the driver.
-- `bonds` gives the mouse's bond, with a long-term key from LE Secure Connections.
-- Turned off, the controller lists no devices and does not describe itself, and the mouse is
-  disconnected. Turned on, it holds no bonds.
-- Given the bond back, the controller connects to the mouse when it wakes, encrypted and
-  subscribed without pairing again, and publishes it as a device `HidPointer` binds, whose report
-  reaches the driver.
-- `forget` disconnects the mouse and drops it from `devices`, and a wait on `bonds` hears its bond
-  go.
+- Bluetooth turned off, the service lists it off, the controller not up and the mouse
+  disconnected, and the mouse agrees. Turned on, the controller comes up and the service hands it
+  the bond from the key agent: the woken mouse connects encrypted and subscribed without pairing,
+  as a device `HidPointer` binds, whose report reaches the driver.
+- Forgetting the mouse through the service drops it from the service's list and the controller's
+  bonds, and disconnects it.
 
-The suite counts reports at the driver rather than reading `PointerEvent`s, because the
-compositor reads pointers in test runs too. Turning the controller off and on stands in for a
-restart of the driver; reconnection after a guest restart, through bonds the service kept, and
-`bt forget` come with the service, in [phase 5](#5-the-bluetooth-service).
+A mouse an earlier run left in the service, since the test media's data volume outlasts a run, is
+forgotten first. The suite counts reports at the driver rather than reading `PointerEvent`s,
+because the compositor reads pointers in test runs too. Turning Bluetooth off and on stands in for
+a restart: the service hands the bonds back from the key agent by the path it takes at boot. A
+guest restart itself is not tested.
 
 What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
 the real mouse, coexistence with Wi-Fi, and power.
@@ -472,10 +497,8 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 5. The bluetooth service
 
-- `system.bluetooth`, `keys:bluetooth`, bonds restored at boot, and reconnection, with the
-  background scan's accept list patched into Sapphire.
+- The background scan's accept list, patched into Sapphire.
 - `bt`, and the bar item.
-- Tests: reconnection after a guest restart, and `bt forget`.
 
 ### 6. The laptop
 

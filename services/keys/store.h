@@ -68,6 +68,26 @@ struct KeptWirelessKey {
 inline constexpr size_t kLongestSsid = 32;
 inline constexpr size_t kWirelessKeyBytes = 32;
 
+// A Bluetooth bond, by its controller's address and its peer's identity address, as the bluetooth
+// service gives them: what it holds is the service's, and the agent keeps it unread.
+struct KeptBluetoothBond {
+  std::vector<uint8_t> controller;
+  std::vector<uint8_t> peer;
+  std::vector<uint8_t> bond;
+  int64_t added = 0;
+
+  bool same(const std::vector<uint8_t> &otherController,
+            const std::vector<uint8_t> &otherPeer) const {
+    return (controller == otherController) && (peer == otherPeer);
+  }
+  bool operator==(const KeptBluetoothBond &) const = default;
+};
+
+// A controller's address, a peer's type and address, and the most a bond may hold.
+inline constexpr size_t kBluetoothControllerBytes = 6;
+inline constexpr size_t kBluetoothPeerBytes = 7;
+inline constexpr size_t kLongestBluetoothBond = 1024;
+
 // A secret the agent made for an application, by the application as the Loader names it and the
 // name it asked for, which checkName allows. See Keys.secret in keys.capnp.
 struct KeptSecret {
@@ -143,6 +163,17 @@ public:
   // Forgets a network's key. False if none is kept.
   bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
 
+  const std::vector<KeptBluetoothBond> &bluetoothBonds() const { return bluetooth_; }
+
+  // Keeps a bond, replacing the one for the same controller and peer. False for a controller not of
+  // kBluetoothControllerBytes, a peer not of kBluetoothPeerBytes, or a bond of none or more than
+  // kLongestBluetoothBond bytes.
+  bool keepBluetoothBond(KeptBluetoothBond bond);
+
+  // Forgets a bond. False if none is kept.
+  bool forgetBluetoothBond(const std::vector<uint8_t> &controller,
+                           const std::vector<uint8_t> &peer);
+
   const std::vector<KeptSecret> &secrets() const { return secrets_; }
 
   // The secret kept for `application` as `name`, or null.
@@ -159,6 +190,7 @@ private:
   std::vector<KeptKey> keys_;
   std::vector<KeptPassword> passwords_;
   std::vector<KeptWirelessKey> wireless_;
+  std::vector<KeptBluetoothBond> bluetooth_;
   std::vector<KeptSecret> secrets_;
 };
 } // namespace desktop::keys

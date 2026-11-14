@@ -152,7 +152,7 @@ private:
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        bondsChanged(executor), agent(*this) {}
+        changes(executor), agent(*this) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -178,9 +178,10 @@ struct Controller {
   unsigned busy = 0;
   base::Waiters idle;
 
-  // Counts changes to the bonds the controller holds, for `bonds`.
-  uint64_t bondGeneration = 1;
-  base::Waiters bondsChanged;
+  // Counts changes to the controller's peers, for `devices` and `bonds`: a bond made, changed,
+  // restored or forgotten, and a peer connecting, disconnecting or being published.
+  uint64_t generation = 1;
+  base::Waiters changes;
 
   // Where the controller's peers are published: under it, through its bus channel.
   uint32_t node = 0;
@@ -202,9 +203,9 @@ struct Controller {
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
 
-  void bondsMade() {
-    ++bondGeneration;
-    bondsChanged.notify();
+  void changed() {
+    ++generation;
+    changes.notify();
   }
 
   // Destroys the forgotten peers no call reaches any longer.
@@ -426,6 +427,7 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
   hid.connection = std::move(link);
   hid.connection->set_closed_callback([&controller, &hid] {
     hid.detach();
+    controller.changed();
     base::logInfo("%s: %s disconnected.", controller.name.c_str(), hid.name().c_str());
   });
 
@@ -445,6 +447,7 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
     hid.detach();
     hid.connection.reset();
   }
+  controller.changed();
   co_return served;
 }
 
@@ -487,6 +490,7 @@ base::Async<bool> publish(Controller &controller, HidPeer &hid) {
     }
     hid.device = name;
     hid.deviceId = response.results().getDeviceId();
+    controller.changed();
   }
   co_return true;
 }
@@ -570,7 +574,7 @@ base::Async<bool> bringUp(Controller &controller) {
               bound->executor.spawn(reconnect(*bound, std::move(link)));
             });
         bound->adapter->peer_cache()->set_peer_bonded_callback(
-            [bound](const bt::gap::Peer &) { bound->bondsMade(); });
+            [bound](const bt::gap::Peer &) { bound->changed(); });
         const auto &state = bound->adapter->state();
         base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound->name.c_str(),
                       bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, state.controller_address)
@@ -634,7 +638,7 @@ base::Async<bool> bringDown(Controller &controller) {
   controller.link->Close([](pw::Status) {});
   controller.hci.reset();
   controller.failed = false;
-  controller.bondsMade();
+  controller.changed();
   controller.reap();
   base::logInfo("%s is off.", controller.name.c_str());
   co_return true;
@@ -647,6 +651,10 @@ public:
   explicit BluetoothService(Controller &controller) : controller_(controller) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
+    while (controller_.changing ||
+           (controller_.adapter && !controller_.initialized && !controller_.failed)) {
+      co_await controller_.ready;
+    }
     if (!controller_.initialized) {
       context.fail(SystemCallError::kNotReady);
       co_return;
@@ -791,6 +799,11 @@ public:
   }
 
   base::rpc::Handled devices(DevicesContext context) override {
+    auto since = context.params().getSince();
+    while (since && (since == controller_.generation)) {
+      co_await controller_.changes;
+    }
+    context.results().setGeneration(controller_.generation);
     auto *cache = controller_.initialized ? controller_.adapter->peer_cache() : nullptr;
     auto list = context.results().initDevices(static_cast<unsigned>(controller_.peers.size()));
     unsigned i = 0;
@@ -813,8 +826,8 @@ public:
 
   base::rpc::Handled bonds(BondsContext context) override {
     auto since = context.params().getSince();
-    while (since && (since == controller_.bondGeneration)) {
-      co_await controller_.bondsChanged;
+    while (since && (since == controller_.generation)) {
+      co_await controller_.changes;
     }
     std::vector<const bt::gap::Peer *> bonded;
     if (controller_.initialized) {
@@ -824,7 +837,7 @@ public:
         }
       });
     }
-    context.results().setGeneration(controller_.bondGeneration);
+    context.results().setGeneration(controller_.generation);
     auto list = context.results().initBonds(static_cast<unsigned>(bonded.size()));
     for (unsigned i = 0; i < bonded.size(); ++i) {
       fillBond(list[i], *bonded[i]);
@@ -875,7 +888,7 @@ public:
     }
     if (restored) {
       base::logInfo("%s: restored %u bond(s).", controller_.name.c_str(), restored);
-      controller_.bondsMade();
+      controller_.changed();
       controller_.executor.spawn(keepBackgroundScan(controller_));
     }
     context.reply();
@@ -911,7 +924,7 @@ public:
       base::logWarning("%s could not drop peer %s.", controller_.name.c_str(), bt_str(id));
     }
     base::logInfo("%s: forgot %s.", controller_.name.c_str(), addressName(*address).c_str());
-    controller_.bondsMade();
+    controller_.changed();
     if (!anyBonded(controller_)) {
       controller_.background.reset();
     }

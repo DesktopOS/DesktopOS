@@ -131,6 +131,23 @@ void testPasswords() {
             store.wirelessKeys().empty(),
         "a network's key is forgotten once");
 
+  std::vector<uint8_t> controller(6, 0xda);
+  std::vector<uint8_t> peer(7, 0xc0);
+  desktop::keys::KeptBluetoothBond bond{controller, peer, std::vector<uint8_t>(40, 9), 4};
+  check(store.keepBluetoothBond(bond) &&
+            store.keepBluetoothBond({controller, peer, std::vector<uint8_t>(41, 9), 5}) &&
+            (store.bluetoothBonds().size() == 1) &&
+            !store.keepBluetoothBond({std::vector<uint8_t>(5, 0xda), peer, {1}}) &&
+            !store.keepBluetoothBond({controller, std::vector<uint8_t>(6, 0xc0), {1}}) &&
+            !store.keepBluetoothBond({controller, peer, {}}),
+        "a bond is kept once for its controller and peer, and one misshapen refused");
+  Store bonds;
+  check(bonds.load(store.save()) && (bonds.bluetoothBonds() == store.bluetoothBonds()),
+        "Bluetooth bonds read back");
+  check(store.forgetBluetoothBond(controller, peer) &&
+            !store.forgetBluetoothBond(controller, peer) && store.bluetoothBonds().empty(),
+        "a bond is forgotten once");
+
   using desktop::keys::hostName;
   check((hostName("example.com:8443") == "example.com") &&
             (hostName("example.com") == "example.com") && (hostName("[::1]:8080") == "[::1]") &&

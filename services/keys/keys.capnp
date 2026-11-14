@@ -83,6 +83,28 @@ interface Keys $Rpc.secret {
   # next time it asks it is given a new one. kAccessDenied without `keys:manage`; kNotFound if none
   # is kept.
   forgetSecret @13 (application :Text, name :Text) -> ();
+
+  # The Bluetooth bonds: for each pair of a controller and a peer it bonded with, what the bond
+  # holds, which the agent keeps without reading. Only the bluetooth service may have them, with
+  # `keys:bluetooth`, which no other program declares and full access does not carry; kAccessDenied
+  # for anyone else. See services/keys.md#bluetooth-bonds.
+  bluetoothBonds @14 () -> (bonds :List(BluetoothKeys));
+
+  # Keeps a bond, replacing the one kept for the same controller and peer. kAccessDenied without
+  # `keys:bluetooth`; kInvalid for a controller not of 6 bytes, a peer not of 7, or a bond of
+  # none or more than kLongestBluetoothBond bytes.
+  keepBluetoothBond @15 (controller :Data, peer :Data, bond :Data) -> ();
+
+  # Forgets a bond. kAccessDenied without `keys:bluetooth`; kNotFound if none is kept.
+  forgetBluetoothBond @16 (controller :Data, peer :Data) -> ();
+}
+
+# A Bluetooth bond, by its controller's address, six bytes, and its peer's identity address, its
+# type and then six bytes, both most significant first.
+struct BluetoothKeys {
+  controller @0 :Data;
+  peer @1 :Data;
+  bond @2 :Data;
 }
 
 # A secret kept for an application, as anyone with `keys:manage` may see it: never the secret.

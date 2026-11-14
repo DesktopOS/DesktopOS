@@ -206,7 +206,8 @@ The person's keys are held by a key agent, which uses them for programs, so a pr
 use of a key, never the key. A key a program can read is a key an exploit can send away; one it can
 only ask to sign with stops working for it when its access ends. SSH keys come first, through the
 ssh-agent protocol on `/dev/ssh-agent`, so OpenSSH and Git work unchanged; passwords for Git's and
-curl's credential helpers; and the Wi-Fi networks' keys, which only the wireless service may have.
+curl's credential helpers; the Wi-Fi networks' keys, which only the wireless service may have; and
+the Bluetooth bonds, which only the bluetooth service may have.
 
 - **Scopes.** A key's use is a scope of `keys`: `keys:ssh` for every SSH key, `keys:ssh/<name>` for
   one. Full access has every key, as the user's programs do on any other system. A sandbox profile

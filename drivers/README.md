@@ -30,8 +30,9 @@ AMD controller and Realtek analog codec.
 virtio network driver and the laptop's Realtek RTL8168ep driver.
 [Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
 for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
-`bluetooth` class and its driver, which pairs with LE mice and publishes them as HID devices,
-so far under QEMU, and the plan for that card's Bluetooth half.
+`bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, so far
+under QEMU, the bluetooth service that keeps their bonds, and the plan for that card's Bluetooth
+half.
 
 ## Enumeration and matching
 

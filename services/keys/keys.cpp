@@ -405,6 +405,54 @@ public:
     co_return;
   }
 
+  base::rpc::Handled bluetoothBonds(BluetoothBondsContext context) override {
+    if (!mayUseBluetooth(context)) {
+      co_return;
+    }
+    const auto &bonds = keeper_.bluetoothBonds();
+    auto list = context.results().initBonds(static_cast<unsigned>(bonds.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &bond = bonds[index];
+      list[index].setController(
+          capnp::Data::Reader(bond.controller.data(), bond.controller.size()));
+      list[index].setPeer(capnp::Data::Reader(bond.peer.data(), bond.peer.size()));
+      list[index].setBond(capnp::Data::Reader(bond.bond.data(), bond.bond.size()));
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keepBluetoothBond(KeepBluetoothBondContext context) override {
+    if (!mayUseBluetooth(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    KeptBluetoothBond bond{{params.getController().begin(), params.getController().end()},
+                           {params.getPeer().begin(), params.getPeer().end()},
+                           {params.getBond().begin(), params.getBond().end()},
+                           static_cast<int64_t>(std::time(nullptr))};
+    if (!keeper_.keepBluetoothBond(std::move(bond))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetBluetoothBond(ForgetBluetoothBondContext context) override {
+    if (!mayUseBluetooth(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    if (!keeper_.forgetBluetoothBond({params.getController().begin(), params.getController().end()},
+                                     {params.getPeer().begin(), params.getPeer().end()})) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled secret(SecretContext context) override {
     std::string name = context.params().getName().cStr();
     if (!caller_.mayHaveSecret(name)) {
@@ -467,6 +515,17 @@ private:
   template <typename Context> bool mayUseWireless(Context &context) {
     if (!caller_.mayUseWireless()) {
       base::logWarning("%s asked for the Wi-Fi networks' keys without keys:wireless.",
+                       caller_.application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      return false;
+    }
+    return true;
+  }
+
+  // Whether the caller was given keys:bluetooth, failing the call if not.
+  template <typename Context> bool mayUseBluetooth(Context &context) {
+    if (!caller_.mayUseBluetooth()) {
+      base::logWarning("%s asked for the Bluetooth bonds without keys:bluetooth.",
                        caller_.application.c_str());
       context.fail(SystemCallError::kAccessDenied);
       return false;

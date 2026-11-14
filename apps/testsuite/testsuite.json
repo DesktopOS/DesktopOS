@@ -18,6 +18,7 @@
     "keys:secret",
     "wireless",
     "wirelesssim",
+    "bluetooth",
     "iommutest",
     "open:command",
     "policy:manage",

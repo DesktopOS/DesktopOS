@@ -77,6 +77,10 @@ bool Caller::mayUseWireless() const {
   return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "wireless"; });
 }
 
+bool Caller::mayUseBluetooth() const {
+  return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "bluetooth"; });
+}
+
 bool Caller::mayHaveSecret(std::string_view name) const {
   return std::ranges::any_of(scopes, [&](const std::string &scope) {
     std::string_view held(scope);
@@ -297,6 +301,25 @@ bool Keeper::forgetWirelessKey(const std::vector<uint8_t> &ssid) {
   return true;
 }
 
+bool Keeper::keepBluetoothBond(KeptBluetoothBond bond) {
+  ensureLoaded();
+  if (!others_.keepBluetoothBond(std::move(bond))) {
+    return false;
+  }
+  save();
+  return true;
+}
+
+bool Keeper::forgetBluetoothBond(const std::vector<uint8_t> &controller,
+                                 const std::vector<uint8_t> &peer) {
+  ensureLoaded();
+  if (!others_.forgetBluetoothBond(controller, peer)) {
+    return false;
+  }
+  save();
+  return true;
+}
+
 SystemCallError Keeper::secret(std::string_view application, std::string_view name,
                                const KeptSecret *&found) {
   ensureLoaded();
@@ -345,6 +368,9 @@ bool Keeper::save() {
   }
   for (const auto &network : others_.wirelessKeys()) {
     store.keepWirelessKey(network);
+  }
+  for (const auto &bond : others_.bluetoothBonds()) {
+    store.keepBluetoothBond(bond);
   }
   for (const auto &secret : others_.secrets()) {
     store.keepSecret(secret);

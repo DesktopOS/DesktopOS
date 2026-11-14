@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bluetooth",
+  "description": "Bluetooth devices the system has paired with, which it lets connect again on their own, and whether Bluetooth is on.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "off": {
+      "type": "boolean",
+      "title": "Bluetooth off",
+      "description": "Whether every Bluetooth controller is off: nothing connects to it, and it listens for nothing, until this is turned back.",
+      "default": false
+    },
+    "devices": {
+      "type": "array",
+      "title": "Paired devices",
+      "description": "Devices paired with. Pairing adds one here, and its keys to the key agent; removing one forgets it.",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address", "controller"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "title": "Address",
+            "description": "The device's identity address: six bytes in lowercase hexadecimal separated by colons, most significant first.",
+            "minLength": 17,
+            "maxLength": 17
+          },
+          "random": {
+            "type": "boolean",
+            "title": "Random address",
+            "description": "Whether the address is a random static one, as most LE devices' are, rather than one its maker was assigned.",
+            "default": false
+          },
+          "controller": {
+            "type": "string",
+            "title": "Controller",
+            "description": "The address of the controller it is paired with, which alone it shares keys with, written as the device's is.",
+            "minLength": 17,
+            "maxLength": 17
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "What the device calls itself."
+          },
+          "autoConnect": {
+            "type": "boolean",
+            "title": "Connect automatically",
+            "description": "Whether the device may connect when it asks to, which it does when it wakes. Its keys are handed to its controller when the controller comes up, so a change applies from then.",
+            "default": true
+          }
+        }
+      },
+      "x-ui-entry-title": "name",
+      "x-ui-entry-noun": "device"
+    }
+  }
+}

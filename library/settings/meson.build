@@ -99,6 +99,7 @@ test(
   args: files(
     '../../apps/install/settings.json',
     '../../services/audio/volume.json',
+    '../../services/bluetooth/settings.json',
     '../../services/compositor/display.json',
     '../../services/compositor/mouse.json',
     '../../services/compositor/touchpad.json',

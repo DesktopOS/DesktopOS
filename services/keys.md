@@ -29,6 +29,7 @@ message.
 | `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
 | `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, forgetting applications' secrets, and listing them all |
 | `keys:wireless` | Having, keeping and forgetting the Wi-Fi networks' keys, which only the wireless service declares |
+| `keys:bluetooth` | Having, keeping and forgetting the Bluetooth bonds, which only the bluetooth service declares |
 | `keys:secret` | Being given the program's own secrets, which the agent makes for it |
 | `keys:secret/<name>` | The same, for the one named `<name>` |
 
@@ -39,7 +40,8 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
 
 - **Full access** carries `keys:ssh`, `keys:password`, `keys:manage` and `keys:secret`
   (`kFullAccessScopes` in [manifest.h](loader/manifest.h)), as any program run by the person can
-  use and change what `ssh-agent` or a keychain holds on another system, but not `keys:wireless`.
+  use and change what `ssh-agent` or a keychain holds on another system, but not `keys:wireless`
+  or `keys:bluetooth`.
 - **Installed bundles** may declare `keys:ssh`, `keys:password` and `keys:secret` and the scopes
   below them, which their [review sheet](policy.md#the-review-sheet) does not ask about, since the
   key sheet asks at each key's first use and a secret is the application's own, but not
@@ -73,7 +75,8 @@ rules.
 
 The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it was added, its
 constraints and its private parts in the form the protocol adds them, in base64, each password
-with its login, each Wi-Fi network's key, and each secret with its application and name. The path is missing
+with its login, each Wi-Fi network's key, each Bluetooth bond, and each secret with its
+application and name. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, so no sandboxed program
 or opened application can read it, and no other program needs to. The agent reads the store when it
 starts and writes it whenever what it keeps changes; it is the only writer, and a store changed
@@ -149,6 +152,17 @@ forgets a network. No bundle may declare the scope, and full access does not car
 the person runs reaches a network's key only by being started with a restriction naming it, as
 anything a full-access program starts can be. A network's name is bytes, kept in hexadecimal like
 the key.
+
+## Bluetooth bonds
+
+The agent keeps each Bluetooth bond for the
+[bluetooth service](../drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service),
+the one program whose manifest declares `keys:bluetooth`: it takes them all with
+`Keys.bluetoothBonds`, and keeps or forgets one as a controller bonds with a device or the person
+forgets it. A bond is kept by its controller's address and its peer's identity address, and holds
+what the service gives: the driver's `BluetoothBond`, as one Cap'n Proto message, with the peer's
+long-term keys and identity resolving key. The agent keeps it unread, in hexadecimal. As with
+`keys:wireless`, no bundle may declare the scope and full access does not carry it.
 
 ## The ssh-agent protocol
 

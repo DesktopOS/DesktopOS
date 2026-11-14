@@ -40,6 +40,9 @@ struct Caller {
   // keys:wireless: the Wi-Fi networks' keys, which only the wireless service is given.
   bool mayUseWireless() const;
 
+  // keys:bluetooth: the Bluetooth bonds, which only the bluetooth service is given.
+  bool mayUseBluetooth() const;
+
   // keys:secret, or keys:secret/<name> for this name.
   bool mayHaveSecret(std::string_view name) const;
 };
@@ -51,11 +54,11 @@ struct Caller {
 base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
                           std::string name, bool every);
 
-// The SSH keys, passwords, Wi-Fi keys and secrets, read from the store when the service starts and
-// written back whenever they change. This service alone writes the store; one changed by anything
-// else while it runs is not read again until it restarts. A store that is not there is read again
-// at each use until one is written, since the service can start, for the wireless service at boot,
-// before the user volume that holds it is mounted.
+// The SSH keys, passwords, Wi-Fi keys, Bluetooth bonds and secrets, read from the store when the
+// service starts and written back whenever they change. This service alone writes the store; one
+// changed by anything else while it runs is not read again until it restarts. A store that is not
+// there is read again at each use until one is written, since the service can start, for the
+// wireless service at boot, before the user volume that holds it is mounted.
 class Keeper {
 public:
   struct Held {
@@ -103,6 +106,13 @@ public:
   }
   bool keepWirelessKey(KeptWirelessKey key);
   bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
+  const std::vector<KeptBluetoothBond> &bluetoothBonds() {
+    ensureLoaded();
+    return others_.bluetoothBonds();
+  }
+  bool keepBluetoothBond(KeptBluetoothBond bond);
+  bool forgetBluetoothBond(const std::vector<uint8_t> &controller,
+                           const std::vector<uint8_t> &peer);
 
   // The secret kept for `application` as `name`, made and kept if there is none, or why not:
   // kInvalid for a name checkName refuses, kUnexpected if a new one could not be written to the

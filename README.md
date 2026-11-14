@@ -298,8 +298,8 @@ What is built:
   trusted path no other program can draw over, and the Privacy page takes it back.
 - **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
   read them; a sandbox can be given one key, and asks the person before its first use. It keeps
-  Git's and curl's passwords the same way, and the Wi-Fi networks' keys for the wireless service
-  alone.
+  Git's and curl's passwords the same way, the Wi-Fi networks' keys for the wireless service
+  alone, and the Bluetooth bonds for the bluetooth service alone.
 
 Not yet built are application identity by signing key and quarantine of what sandboxed programs
 write. Outside a sandbox or an opened application, nothing is a boundary a hostile program could
