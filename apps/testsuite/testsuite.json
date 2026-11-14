@@ -29,6 +29,7 @@
     "bar.*",
     "devices:audio-output",
     "devices:block",
+    "devices:bluetooth",
     "devices:bus",
     "devices:display",
     "devices:gpu",

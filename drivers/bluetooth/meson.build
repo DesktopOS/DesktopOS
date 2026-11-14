@@ -1,0 +1,22 @@
+# The Bluetooth driver, over Sapphire. See drivers/bluetooth.md.
+subdir('sapphire')
+
+capnp_schemas += {'bluetooth': 'drivers/bluetooth.capnp'}
+
+program_sources += {
+  'Bluetooth': files('bluetooth.cpp', 'dispatcher.cpp', 'h4.cpp'),
+}
+# Sapphire and the Pigweed sources it links, with the system's backends: its log, its cryptography
+# over libcrypto, and the task the driver's dispatcher runs (sapphire/system).
+program_upstream_sources += {
+  'Bluetooth': sapphire_sources + sapphire_pigweed_sources + sapphire_backend_sources + sapphire_emboss_headers + files(
+    'sapphire/log.cpp',
+  ),
+}
+program_extra_flags += {
+  'Bluetooth': ['-I' + meson.current_source_dir() / 'sapphire' / 'system'] + sapphire_common_flags + openssl_include,
+}
+program_libraries += {'Bluetooth': ['libcrypto']}
+program_schemas += {'Bluetooth': ['device', 'serial', 'bluetooth', 'service_registry', 'logger']}
+service_programs += ['Bluetooth']
+package_manifests += files('bluetooth.json')

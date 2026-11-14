@@ -1,0 +1,7 @@
+{
+  "program": "VirtioConsole",
+  "services": ["driver.virtio-console"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1043", "pci:1af4:1003"],
+  "class": "bus",
+  "bus": true
+}

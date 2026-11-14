@@ -1,0 +1,8 @@
+{
+  "program": "Bluetooth",
+  "services": ["driver.bluetooth"],
+  "devices": ["virtio-console:bluetooth-h4"],
+  "class": "bluetooth",
+  "bus": true,
+  "dma": 0
+}

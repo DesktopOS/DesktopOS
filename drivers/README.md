@@ -536,12 +536,20 @@ select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
 [GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp),
-[Wireless](wireless.capnp), [Audio output](audio.capnp), [Keyboard](keyboard.capnp),
-[Pointer](pointer.capnp), [Touchpad](touchpad.capnp) and [GPIO](gpio.capnp).
-[USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp) and
-[HID](hid.capnp) are transports rather than classes: each is what one driver gives the
-driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
+[Wireless](wireless.capnp), [Bluetooth](bluetooth.capnp), [Audio output](audio.capnp),
+[Keyboard](keyboard.capnp), [Pointer](pointer.capnp), [Touchpad](touchpad.capnp) and
+[GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp),
+[HID](hid.capnp) and [serial ports](serial.capnp) are transports rather than classes: each is
+what one driver gives the driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
+
+[VirtioConsole](virtioconsole/virtioconsole.cpp) is a bus for a console's named ports, as
+QEMU's `virtio-serial` devices have them: it negotiates the multiport feature, learns each port's
+name from the device's control messages, and publishes the port as `virtio-console:<name>` with a
+SerialPort transport, so the driver for what is on it finds it by name. A port is opened toward
+the device when its driver first reads or writes it. Ports with no name, such as a `virtconsole`,
+are not published. The test runs' Bluetooth controller is on one; see
+[Testing under QEMU](bluetooth.md#testing-under-qemu).
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
 Venus-capable virtio-gpu PCI function on both guest architectures. The 2D display

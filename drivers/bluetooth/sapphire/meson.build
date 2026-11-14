@@ -191,11 +191,28 @@ sapphire_layer_sources = {
   ],
 }
 
+# Sapphire's sources this tree changes, each with the patch that does it, applied into the build
+# directory rather than to the submodule (see external/meson.build). Each patch says why at its top.
+sapphire_patches = {
+  'gap/adapter.cc': files('patches/host-buffer-size.patch'),
+}
+patch_program = find_program('patch')
+
 sapphire_sources = []
 sapphire_include_flags = []
 foreach layer, sources : sapphire_layer_sources
   foreach source : sources
-    sapphire_sources += files(sapphire_host / layer / source)
+    path = layer / source
+    if sapphire_patches.has_key(path)
+      sapphire_sources += custom_target(
+        'sapphire-' + layer + '-' + source,
+        input: [sapphire_host / path, sapphire_patches[path]],
+        output: layer + '-' + source,
+        command: [patch_program, '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
+      )
+    else
+      sapphire_sources += files(sapphire_host / path)
+    endif
   endforeach
   sapphire_include_flags += '-I' + sapphire_host / layer / 'public'
 endforeach

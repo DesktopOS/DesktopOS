@@ -1,0 +1,5 @@
+# The host side of the suite's Bluetooth tests (drivers/bluetooth.md#testing-under-qemu): the virtual
+# controller and the stack the simulated mouse runs on. tools/run.py installs these into
+# build/bluetooth-venv, again whenever this file changes.
+rootcanal==1.13.0
+bumble==0.0.236

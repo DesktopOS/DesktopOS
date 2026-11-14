@@ -4,8 +4,8 @@
 # OpenBSD's 802.11 stack and the compatibility layer under it. See drivers/wireless.md.
 subdir('wireless')
 
-# Sapphire, Pigweed's Bluetooth host stack. See drivers/bluetooth.md.
-subdir('bluetooth/sapphire')
+# The Bluetooth driver and Sapphire, Pigweed's host stack under it. See drivers/bluetooth.md.
+subdir('bluetooth')
 
 program_sources += {
   # Two programs over one bus, for the reason the USB pair below are two: the controller is what
@@ -40,6 +40,8 @@ program_sources += {
   # asking what it can produce, since a keyboard and a tablet are both pci:1af4:1052; each declines
   # the other's devices.
   'VirtioPointer': files('virtiopointer/virtiopointer.cpp'),
+  # A bus for its named ports, each published for the driver of what is on it.
+  'VirtioConsole': files('virtioconsole/virtioconsole.cpp'),
   # Class drivers for HID devices any transport publishes; see drivers/i2c.md#hid-devices.
   'HidTouchpad': files('hidtouchpad/hidtouchpad.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
   'HidPointer': files('hidpointer/hidpointer.cpp', 'hid/report.cpp', 'hid/pointer.cpp'),
@@ -61,6 +63,7 @@ program_libraries += {
   'VirtioGpu': ['virtio'],
   'VirtioKeyboard': ['virtio'],
   'VirtioPointer': ['virtio'],
+  'VirtioConsole': ['virtio'],
 }
 
 # The PS/2 drivers, x86-64 only: an 8042 is reached through I/O ports, and the virt board has no I/O
@@ -188,6 +191,7 @@ capnp_schemas += {
   'pointer': 'drivers/pointer.capnp',
   'touchpad': 'drivers/touchpad.capnp',
   'ps2': 'drivers/ps2.capnp',
+  'serial': 'drivers/serial.capnp',
   'usb': 'drivers/usb.capnp',
   'wireless': 'drivers/wireless.capnp',
 }
@@ -210,6 +214,7 @@ program_schemas += {
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
+  'VirtioConsole': ['device', 'serial', 'service_registry', 'logger'],
   'HidTouchpad': ['device', 'hid', 'touchpad', 'service_registry', 'logger'],
   'HidPointer': ['device', 'hid', 'pointer', 'service_registry', 'logger'],
   'HidKeyboard': ['device', 'hid', 'keyboard', 'service_registry', 'logger'],
@@ -233,6 +238,7 @@ service_programs += [
   'VirtioGpu',
   'VirtioKeyboard',
   'VirtioPointer',
+  'VirtioConsole',
   'HidTouchpad',
   'HidPointer',
   'HidKeyboard',
@@ -256,6 +262,7 @@ package_manifests += files(
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',
+  'virtioconsole/virtioconsole.json',
   'hidtouchpad/hidtouchpad.json',
   'hidpointer/hidpointer.json',
   'hidkeyboard/hidkeyboard.json',

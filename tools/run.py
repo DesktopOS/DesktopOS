@@ -1575,6 +1575,10 @@ def main() -> int:
             ).strip()
             command = add_wireless_uplink(command)
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
+            # With Bluetooth, the suite steers the simulated mouse at btmouse; without, it skips those checks.
+            if bluetooth := start_bluetooth(directory):
+                command = add_bluetooth(command, bluetooth[0])
+                line = (line + f" btmouse={bluetooth[1]}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
         if drive := format_drive(command, make_format_disk(directory)):
             command = command[: command.index("-m")] + drive + command[command.index("-m") :]
@@ -1732,6 +1736,127 @@ def forward_ports(command: list[str], ports: list[int]) -> list[str]:
             forwards = "".join(f",hostfwd=tcp:127.0.0.1:{port}-:{port}" for port in ports)
             return [*command[:index], command[index] + forwards, *command[index + 1 :]]
     raise SystemExit("--forward needs the virtio network, which --hardware and --network do not attach")
+
+
+# The host side of the suite's Bluetooth tests (drivers/bluetooth.md#testing-under-qemu): RootCanal, the virtual
+# controller the guest reaches through a virtio console port of this name, and a simulated mouse on Bumble, from a
+# virtual environment run.py keeps in step with tools/bluetooth/requirements.txt.
+BLUETOOTH_REQUIREMENTS = os.path.join(ROOT, "tools", "bluetooth", "requirements.txt")
+BLUETOOTH_ENVIRONMENT = os.path.join(ROOT, "build", "bluetooth-venv")
+BLUETOOTH_PORT_NAME = "bluetooth-h4"
+
+
+def bluetooth_python() -> str | None:
+    """The Python of build/bluetooth-venv, made or remade when tools/bluetooth/requirements.txt changed. Nothing when
+    it cannot be made, such as with no network to reach PyPI."""
+    python = os.path.join(BLUETOOTH_ENVIRONMENT, "bin", "python")
+    stamp = os.path.join(BLUETOOTH_ENVIRONMENT, "requirements.txt")
+    with open(BLUETOOTH_REQUIREMENTS, encoding="utf-8") as requirements:
+        wanted = requirements.read()
+
+    # Two runs, one per architecture, can start at once; one makes it while the other waits.
+    os.makedirs(os.path.dirname(BLUETOOTH_ENVIRONMENT), exist_ok=True)
+    lock = os.open(BLUETOOTH_ENVIRONMENT + ".lock", os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(stamp, encoding="utf-8") as installed:
+                current = installed.read()
+        except FileNotFoundError:
+            current = None
+        if current == wanted and os.path.exists(python):
+            return python
+
+        print("Installing RootCanal and Bumble into build/bluetooth-venv.", file=sys.stderr, flush=True)
+        shutil.rmtree(BLUETOOTH_ENVIRONMENT, ignore_errors=True)
+        made = subprocess.run([sys.executable, "-m", "venv", BLUETOOTH_ENVIRONMENT], check=False).returncode == 0
+        if made:
+            install = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r"]
+            made = subprocess.run([*install, BLUETOOTH_REQUIREMENTS], check=False).returncode == 0
+        if not made:
+            print(
+                "Could not install RootCanal and Bumble; the suite's Bluetooth checks will be skipped.", file=sys.stderr
+            )
+            return None
+        shutil.copyfile(BLUETOOTH_REQUIREMENTS, stamp)
+        return python
+    finally:
+        os.close(lock)
+
+
+def free_port() -> int:
+    """A loopback TCP port nothing listens on now, for a helper to listen on."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def start_bluetooth(output: str) -> tuple[int, int] | None:
+    """Starts RootCanal and the simulated mouse, logging to rootcanal.log and mouse.log beside run.log. Returns
+    RootCanal's HCI port, for QEMU's console port to connect to, and the mouse's control port, for the suite to steer
+    it through; nothing if either did not start. Both end with this program."""
+    python = bluetooth_python()
+    if not python:
+        return None
+
+    test, hci, link, link_ble = (free_port() for _ in range(4))
+    with open(os.path.join(output, "rootcanal.log"), "w") as log:
+        ports = [f"-test_port={test}", f"-hci_port={hci}", f"-link_port={link}", f"-link_ble_port={link_ble}"]
+        rootcanal = subprocess.Popen(
+            [python, "-m", "rootcanal", *ports],
+            cwd=output,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    atexit.register(stop, rootcanal)
+
+    # Ready once its test port listens, which it opens with the others. Probing the HCI port instead would make a
+    # controller for each probe.
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", test), timeout=1).close()
+            break
+        except OSError:
+            if rootcanal.poll() is not None or time.monotonic() > deadline:
+                print("RootCanal did not start; see rootcanal.log.", file=sys.stderr)
+                return None
+            time.sleep(0.2)
+
+    with open(os.path.join(output, "mouse.log"), "w") as log:
+        script = os.path.join(ROOT, "tools", "bluetooth", "mouse.py")
+        mouse = subprocess.Popen(
+            [python, "-I", script, "--controller", f"tcp-client:127.0.0.1:{hci}"],
+            stdout=subprocess.PIPE,
+            stderr=log,
+            text=True,
+            start_new_session=True,
+        )
+    atexit.register(stop, mouse)
+    ready = mouse.stdout.readline().split()
+    if len(ready) != 2 or ready[0] != "ready":
+        print("The simulated mouse did not start; see mouse.log.", file=sys.stderr)
+        return None
+    return hci, int(ready[1])
+
+
+def add_bluetooth(command: list[str], hci_port: int) -> list[str]:
+    """Adds a virtio console beside the first virtio network device, on the same transport, with one port named for
+    Bluetooth and connected to RootCanal's HCI port."""
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device" and command[index].startswith("virtio-net-"):
+            transport = command[index].split(",")[0].removeprefix("virtio-net-")
+            console = [
+                "-chardev",
+                f"socket,id=bluetooth,host=127.0.0.1,port={hci_port}",
+                "-device",
+                f"virtio-serial-{transport},id=bluetoothserial,max_ports=2",
+                "-device",
+                f"virtserialport,bus=bluetoothserial.0,chardev=bluetooth,name={BLUETOOTH_PORT_NAME}",
+            ]
+            return command[: index + 1] + console + command[index + 1 :]
+    return command
 
 
 def add_wireless_uplink(command: list[str]) -> list[str]:

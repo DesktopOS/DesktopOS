@@ -1,0 +1,18 @@
+Sapphire writes 1024 into HCI_Host_Buffer_Size's Host_Synchronous_Data_Packet_Length, which the
+command defines as one byte, so Emboss's range check ends the program as initialization sends the
+command. Sapphire's tests do not reach it, since their fake controller does not claim the command;
+RootCanal does, and so do real controllers. This writes the largest SCO payload Sapphire handles,
+which fits.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter.cc
++++ b/pw_bluetooth_sapphire/host/gap/adapter.cc
+@@ -1296,7 +1296,8 @@
+     // support larger packets.
+     host_buffer_size_params.host_acl_data_packet_length().Write(
+         hci_spec::kMaxACLPayloadSize);
+-    host_buffer_size_params.host_synchronous_data_packet_length().Write(1024);
++    host_buffer_size_params.host_synchronous_data_packet_length().Write(
++        hci_spec::kMaxSynchronousDataPacketPayloadSize);
+     // The host can only handle as many large packets as fit in the slab
+     // allocator. Using a larger value would be unsafe as the controller could
+     // overwhelm the slab if it sends all large packets.

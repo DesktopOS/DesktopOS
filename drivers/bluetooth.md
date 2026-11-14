@@ -1,10 +1,15 @@
 # Bluetooth
 
-This is a proposal for Bluetooth, starting with a mouse: the person's Logitech MX Master 3S,
-through the Bluetooth half of the laptop's Intel Wireless-AC 9260, tested first against a virtual
-controller under QEMU. Nothing here is implemented. It follows the [Wi-Fi plan](wireless.md) in
-splitting the work: mechanism lives in a driver that owns the radio, and policy in a service that
-remembers the person's devices and keeps their keys in the [key agent](../services/keys.md).
+Bluetooth, starting with a mouse: the person's Logitech MX Master 3S, through the Bluetooth half
+of the laptop's Intel Wireless-AC 9260, tested first against a virtual controller under QEMU. It
+follows the [Wi-Fi plan](wireless.md) in splitting the work: mechanism lives in a driver that owns
+the radio, and policy in a service that remembers the person's devices and keeps their keys in the
+[key agent](../services/keys.md).
+
+The HID layer the mouse is published through, [Sapphire's build](#building-sapphire) and the
+[driver over a serial controller](#one-driver-every-controller) are implemented: under QEMU the
+driver brings up a virtual controller and scans. The rest, from pairing on, is a proposal, in the
+order of the [phases](#phases).
 
 ## The hardware
 
@@ -175,6 +180,11 @@ The backends Pigweed leaves to an embedder are in [sapphire/](bluetooth/sapphire
   requires.
 - **The clock** is pw_chrono_stl's, the C++ library's `steady_clock`.
 
+Sapphire's sources this tree changes are patched into the build directory, never the submodule,
+each by a patch in [sapphire/patches](bluetooth/sapphire/patches) that says why at its top.
+`host-buffer-size.patch` fixes a one-byte field Sapphire writes 1024 into while it brings up a
+controller that supports HCI_Host_Buffer_Size, which Sapphire's tests do not reach.
+
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
 tests of crypto.cpp, which hold the specification's vectors. They need OpenSSL there, which on a
@@ -199,16 +209,24 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
                                       compositor
 ```
 
-- **Transports.** A small interface inside the driver implements Sapphire's
-  `pw::bluetooth::Controller` once for USB and once for H4, which is HCI as a byte stream with a
-  type byte before each packet. The USB transport is the laptop's. H4 is QEMU's, and later a UART
-  controller's, such as the Raspberry Pi 4's. The Intel loader runs in the USB transport before
-  Sapphire starts, because it needs the bootloader's bulk endpoints.
+- **Transports.** Each implements Sapphire's `pw::bluetooth::Controller`.
+  [h4.cpp](bluetooth/h4.cpp) is H4, HCI as a byte stream with a type byte before each packet,
+  over a [serial port](serial.capnp): QEMU's, and later a UART controller's, such as the
+  Raspberry Pi 4's. The USB transport is the laptop's, still to come. The Intel loader is to run
+  in it before Sapphire starts, because it needs the bootloader's bulk endpoints.
+- **One thread.** Sapphire is not thread-safe, so [dispatcher.cpp](bluetooth/dispatcher.cpp) runs
+  its tasks on the driver's executor, the thread its RPC and transports run on, with one timer
+  armed for the earliest. pw_async's task is the driver's own
+  ([sapphire/system](bluetooth/sapphire/system)), since pw_async_basic's admits only its own
+  dispatchers.
+- **The class.** Each controller is `bluetooth/<n>`, through [bluetooth.capnp](bluetooth.capnp).
+  So far it says what the controller is and scans; connections, pairing and bonds join it with
+  [the service](#mechanism-in-the-driver-policy-in-a-bluetooth-service).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
-  monitor, it gets an interface then. Until then, HCI packets can be written to a btsnoop file
-  that Wireshark and `btmon -r` read, switched on from the boot command line.
+  monitor, it gets an interface then. Until then, the plan is a btsnoop file of the HCI packets,
+  which Wireshark and `btmon -r` read, switched on from the boot command line.
 - **The Device Manager's rule decides the shape.** Only a driver whose manifest says `bus` can
   publish devices. That is how the HID devices it reaches become devices other drivers bind.
 
@@ -311,38 +329,36 @@ Bumble mouse script (HOGP) ── TCP ──────────────
   macOS and is published to PyPI. It doesn't implement LE Generate DHKey, which doesn't matter,
   since Sapphire computes ECDH itself.
 - **[Bumble](https://github.com/google/bumble)** is Google's Bluetooth stack in Python, also
-  Apache-2.0. Its examples include a Classic HID device and an LE keyboard over GATT, from which a
-  HOGP mouse script is a report map away. The script plays the MX Master 3S: its Report Map,
-  Report References, PnP ID and preferred connection parameters, subscriptions kept with the bond,
-  and directed advertising when it wakes. It connects to RootCanal as a second controller.
+  Apache-2.0. [tools/bluetooth/mouse.py](../tools/bluetooth/mouse.py) runs on it as a second
+  controller of RootCanal and plays the MX Master 3S: its services, Report Map, Report References,
+  PnP ID and preferred connection parameters, pairing as Just Works with LE Secure Connections,
+  and directed advertising when it wakes bonded.
 - **Independent implementations.** Because the controller and the mouse aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
   is, would share our misreadings.
-- **The guest's side is a virtio-console port** named for Bluetooth: `virtio-serial-device` on
-  aarch64 and `virtio-serial-pci` on x86_64, each with a `virtserialport` on a chardev socket to
-  RootCanal. A `VirtioConsole` bus driver publishes each named port as `virtio-console:<name>`
-  with a byte-stream transport, so the Bluetooth driver finds its controller by name, with no
-  configuration. One driver covers both architectures over `libvirtio`. The alternative is a
-  second UART: QEMU's `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver
-  and a 16550 driver, and the port's name still has to come from somewhere.
-- **run.py starts both in test mode**, as it starts the echo and DNS servers, on ports it chooses.
-  RootCanal and Bumble are pinned in a virtual environment under `build/`, which run.py creates
-  the first time. The mouse script takes commands from the suite over TCP at `10.0.2.2`, as the
-  echo server does: move, click, scroll, sleep and wake.
-- **Sapphire's own tests run on the build machine** (`meson test`), with its fake controller, to
-  check the port and our backends, including the cryptography against its test vectors. Our HID
-  profile mapping is tested the same way against Sapphire's fake GATT server and L2CAP channels.
-  Those tests need GoogleTest, as a build-machine dependency only.
+- **The guest's side is a virtio-console port** named `bluetooth-h4`: a `virtio-serial-device`
+  on aarch64 and a `virtio-serial-pci` on x86_64, each with a `virtserialport` on a chardev socket
+  to RootCanal's HCI port. [VirtioConsole](README.md#virtio-and-class-protocols) publishes it as
+  `virtio-console:bluetooth-h4`, which the Bluetooth driver's manifest claims, so the driver
+  finds its controller by name, with no configuration. The alternative was a second UART: QEMU's
+  `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver and a 16550 driver,
+  and the port's name would still have to come from somewhere.
+- **run.py starts both in test mode** with a network, as it starts the echo and DNS servers, on
+  ports it chooses, logging to `rootcanal.log` and `mouse.log` beside `run.log`. They are pinned
+  by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt) in
+  `build/bluetooth-venv`, which run.py makes on first use and again when the file changes; without
+  it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
+  mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
+  sleep and wake.
 
-What the suite checks, on both architectures:
+What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`:
 
-- The controller initializes, and `bt status` shows its address.
-- A scan finds the mouse by name.
-- Pairing, then a pointer device appears, and the mouse's moves, clicks and scrolls arrive as
-  `PointerEvent`s.
-- The mouse sleeps and wakes. It reconnects without pairing, under the same device name.
-- A restarted guest reconnects to it from the stored bond.
-- After `bt forget`, the device is gone and the mouse can't reconnect.
+- The controller comes up, with an address and LE.
+- An active scan hears the mouse by name, connectable, with a random address and its appearance.
+
+Pairing and the mouse's reports arriving as `PointerEvent`s come with [phase 4](#4-an-le-mouse),
+and reconnection after a guest restart and `bt forget` with the service, in
+[phase 5](#5-the-bluetooth-service).
 
 What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
 the real mouse, coexistence with Wi-Fi, and power.
@@ -405,23 +421,18 @@ long-term key to the controller. Keep the trace within this work.
 
 ## Phases
 
-### 3. A controller under QEMU
-
-- VirtioConsole, and the virtio-console port in the test device sets.
-- The Bluetooth driver over H4, its `bluetooth` class, and the btsnoop switch.
-- RootCanal and the Bumble mouse in run.py.
-- Tests: initialization and a scan that finds the mouse.
-
 ### 4. An LE mouse
 
 - Pairing, and the HOGP profile.
 - The `HidDevice` publication that persists across reconnections.
 - Bonds handed out.
+- The btsnoop switch, for comparing the driver's HCI with Linux's traces.
 - Tests: pointer events from the Bumble MX Master 3S, and reconnection within a boot.
 
 ### 5. The bluetooth service
 
-- `system.bluetooth`, `keys:bluetooth`, bonds restored at boot, and reconnection.
+- `system.bluetooth`, `keys:bluetooth`, bonds restored at boot, and reconnection, with the
+  background scan's accept list patched into Sapphire.
 - `bt`, and the bar item.
 - Tests: reconnection after a guest restart, and `bt forget`.
 

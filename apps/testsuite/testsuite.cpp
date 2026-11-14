@@ -28833,6 +28833,7 @@ int useAudio();
 int useEthernet();
 int useWireless();
 int useWirelessService();
+int useBluetooth();
 int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
@@ -29668,6 +29669,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWirelessService", useWirelessService)) {
+    return result;
+  }
+
+  if (auto result = runTest("useBluetooth", useBluetooth)) {
     return result;
   }
 
