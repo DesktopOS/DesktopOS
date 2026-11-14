@@ -26,11 +26,14 @@
 #include <device.rpc.h>
 #include <functional>
 #include <netinet/in.h>
+#include <spawn.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // Bluetooth against RootCanal, the virtual controller the guest reaches through a virtio console
@@ -39,8 +42,8 @@
 // publishes its HID device, which HidPointer binds, and keeps its bond, the mouse's reports arrive,
 // and once it sleeps and wakes it connects again under the same device. Then Bluetooth is turned
 // off and on, and the service hands the controller the bond it kept, so the mouse connects again
-// without pairing; forgetting it drops it. Runs where tools/run.py started them and named the
-// mouse's control port with btmouse=. See drivers/bluetooth.md.
+// without pairing; `bt` lists it, and `bt forget` drops it. Runs where tools/run.py started them
+// and named the mouse's control port with btmouse=. See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -138,6 +141,54 @@ base::Async<std::string> pointerOf(base::Executor &executor, const std::string &
     (void)co_await pause(executor);
   }
   co_return std::string();
+}
+
+// Runs the bt command, answering its exit status, or -1 if it did not run, and what it printed.
+std::pair<int, std::string> bt(std::vector<std::string> words) {
+  int ends[2];
+  if (pipe(ends)) {
+    return {-1, {}};
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
+  posix_spawn_file_actions_adddup2(&actions, ends[1], 2);
+  std::vector<char *> arguments{const_cast<char *>("bt")};
+  for (auto &word : words) {
+    arguments.push_back(word.data());
+  }
+  arguments.push_back(nullptr);
+  char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+  pid_t child = -1;
+  auto error = posix_spawnp(&child, "bt", &actions, nullptr, arguments.data(), environment);
+  posix_spawn_file_actions_destroy(&actions);
+  close(ends[1]);
+
+  std::string output;
+  int code = -1;
+  if (!error) {
+    char buffer[256];
+    ssize_t got;
+    while ((got = read(ends[0], buffer, sizeof(buffer))) > 0) {
+      output.append(buffer, static_cast<size_t>(got));
+    }
+    int status = 0;
+    if ((waitpid(child, &status, 0) == child) && WIFEXITED(status)) {
+      code = WEXITSTATUS(status);
+    }
+  }
+  close(ends[0]);
+  return {code, output};
+}
+
+std::string addressText(const std::vector<uint8_t> &bytes) {
+  std::string written;
+  char digits[4];
+  for (size_t i = 0; i < bytes.size(); ++i) {
+    snprintf(digits, sizeof(digits), i ? ":%02x" : "%02x", bytes[i]);
+    written += digits;
+  }
+  return written;
 }
 
 // The mouse as the bluetooth service lists it, with whether Bluetooth is off and the controller up.
@@ -364,6 +415,15 @@ base::Task exercise(base::Executor &executor, int &failures) {
     fail("the controller holds no LE Secure Connections bond for the mouse");
   }
 
+  // bt lists it as the service does.
+  auto [listedBy, shown] = bt({});
+  if ((listedBy != 0) || (shown.find(kMouseName) == std::string::npos) ||
+      (shown.find(addressText(mouseAddress) + " random  connected as " + mouse.device) ==
+       std::string::npos)) {
+    base::logError("bt exited with %d and printed: %s", listedBy, shown.c_str());
+    fail("bt did not list the mouse as connected");
+  }
+
   auto pointer = co_await pointerOf(executor, mouse.device);
   if (pointer.empty()) {
     fail("no pointer driver bound the mouse's HID device");
@@ -480,12 +540,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
   }
 
   // Forgotten, the mouse is disconnected, and its bond gone from the controller and the service.
-  auto forget = bluetooth.forgetRequest();
-  auto forgotten = forget.initAddress();
-  forgotten.setBytes(capnp::Data::Reader(mouseAddress.data(), mouseAddress.size()));
-  forgotten.setType(mouseType);
-  if (!(co_await forget.send()).ok()) {
-    fail("forgetting the mouse failed");
+  if (auto [forgotBy, said] = bt({"forget", addressText(mouseAddress)}); forgotBy != 0) {
+    base::logError("bt forget exited with %d and printed: %s", forgotBy, said.c_str());
+    fail("bt forget failed");
   }
   if ((co_await listed(bluetooth, name)).found) {
     fail("the service still lists the forgotten mouse");

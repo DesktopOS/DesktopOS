@@ -487,6 +487,12 @@ program_schemas += {
 app_programs += ['net']
 package_manifests += files('network/net.json')
 
+# The bluetooth service's devices: scanning, pairing and forgetting; see drivers/bluetooth.md.
+program_sources += {'bt': files('bluetooth/bt.cpp')}
+program_schemas += {'bt': ['bluetoothdevices', 'bluetooth', 'service_registry', 'terminal', 'logger']}
+app_programs += ['bt']
+package_manifests += files('bluetooth/bt.json')
+
 # Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
 # toybox provides install. It reads the seal from a boot archive, hence the archive reader; fetches
 # with libcurl and checks what it fetched with libcrypto's SHA-256; and remembers where it fetched

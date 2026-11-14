@@ -318,6 +318,11 @@ follows the `bluetooth` class, as the wireless service follows radios:
 - **Forgetting** has every controller that is up forget the device, and drops its keys and its
   settings. A device forgotten is not kept again until it is paired again, since a list of bonds
   a controller gave before it forgot one can arrive after.
+- **The `bt` command** ([bt.cpp](../apps/bluetooth/bt.cpp)) speaks to the service: on its own it
+  lists the controllers and the paired devices, whether each is connected and as what device;
+  `bt scan` lists what a controller hears, the strongest first, with each device's address as
+  `bt pair` takes it; `bt forget` forgets a device; and `bt off` and `bt on` turn Bluetooth off
+  and on.
 
 Still proposed:
 
@@ -334,8 +339,8 @@ Still proposed:
   30 ms in every 60 ms. A woken mouse may then wait up to about 1.3 s, or longer if its first
   burst of directed advertising falls between windows. [Laptop step 5](#on-the-laptop) measures
   the wait, and a longer window is the remedy if it is noticeable.
-- **The `bt` command:** `scan`, `pair`, `connect`, `disconnect`, `forget`, `status`, `on` and
-  `off`.
+- **Connecting and disconnecting** a paired device by hand, with `bt connect` and
+  `bt disconnect`.
 - **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
 
 ### Pairing
@@ -343,7 +348,7 @@ Still proposed:
 A mouse pairs as "Just Works": it has no display or keys, so LE Secure Connections and Classic
 secure simple pairing both proceed without confirmation. That protects against eavesdropping but
 not against impersonation. So pairing happens only while the person has asked for it, through
-`BluetoothDevices.pair` (later `bt pair` or the bar item), and never in the background. The driver's
+`bt pair`, which asks `BluetoothDevices.pair`, and never in the background. The driver's
 pairing delegate declares no input and no output, confirms a Just Works pairing only for the peer
 a `pair` call is connecting to, and refuses every passkey. Keyboards come later, with passkey
 entry shown somewhere a program cannot imitate.
@@ -425,8 +430,9 @@ the bluetooth service and the driver beneath it:
   disconnected, and the mouse agrees. Turned on, the controller comes up and the service hands it
   the bond from the key agent: the woken mouse connects encrypted and subscribed without pairing,
   as a device `HidPointer` binds, whose report reaches the driver.
-- Forgetting the mouse through the service drops it from the service's list and the controller's
-  bonds, and disconnects it.
+- `bt` lists the mouse as connected, as its device.
+- `bt forget` drops the mouse from the service's list and the controller's bonds, and disconnects
+  it.
 
 A mouse an earlier run left in the service, since the test media's data volume outlasts a run, is
 forgotten first. The suite counts reports at the driver rather than reading `PointerEvent`s,
@@ -498,7 +504,7 @@ long-term key to the controller. Keep the trace within this work.
 ### 5. The bluetooth service
 
 - The background scan's accept list, patched into Sapphire.
-- `bt`, and the bar item.
+- The bar item.
 
 ### 6. The laptop
 
