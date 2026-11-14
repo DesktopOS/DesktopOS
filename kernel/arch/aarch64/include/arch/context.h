@@ -69,4 +69,17 @@ struct TrapFrame {
 // pointer to 16 before storing anything, so this offset is all the layout must guarantee.
 static_assert(offsetof(TrapFrame, fpu) % 16 == 0);
 static_assert(sizeof(TrapFrame) % 16 == 0);
+
+// Whether the processors implement Privileged Access Never and run with it: EL1 faults on reading
+// or writing a page EL0 can reach, as SMAP makes ring zero fault on x86-64. Set once, by
+// enablePrivilegedAccessNever on the boot processor, before any thread is prepared.
+//
+// SCTLR_EL1.SPAN is clear, so taking an exception to EL1 sets PSTATE.PAN and the exception return
+// puts back whatever the frame's SPSR says. Code entered by an exception return without having
+// taken one, as a new kernel thread is, has PAN only if its SPSR says so; see
+// Thread::prepareKernelStack.
+extern bool PrivilegedAccessNever;
+
+// PSTATE.PAN's place in SPSR_EL1.
+constexpr uint64_t kSpsrPan = uint64_t{1} << 22;
 } // namespace desktop::kernel

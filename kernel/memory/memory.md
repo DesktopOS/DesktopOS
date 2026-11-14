@@ -348,7 +348,9 @@ cache trimming, victim priorities and swap are possible extensions.
 
 The kernel reads and writes a process's memory through the direct map rather than
 through the process's pointers, so a bad pointer fails a check instead of faulting in
-kernel mode, which would panic. The direct map is writable and reaches every frame of
+kernel mode, which would panic. An access by a process's own address faults even where
+the page is mapped, since the kernel runs with SMAP or Privileged Access Never where the
+processor has it ([hardening.md](../../hardening.md#the-kernel-and-user-memory)). The direct map is writable and reaches every frame of
 RAM, so the user entry's permissions do nothing for such an access; the kernel applies
 them itself.
 

@@ -30,6 +30,7 @@ extern void *StartApEnd;
 namespace desktop::kernel::boot {
 
 static bool BootPatInitialized;
+bool SupervisorAccessPrevention;
 
 void initializeBootPat() {
   asm volatile("wbinvd" ::: "memory");
@@ -111,7 +112,48 @@ void stopLegacyTimer() {
 static void cpuid(unsigned code, CpuidRegisters *cpuid) {
   asm volatile("cpuid"
                : "=a"(cpuid->eax), "=b"(cpuid->ebx), "=c"(cpuid->ecx), "=d"(cpuid->edx)
-               : "a"(code));
+               : "a"(code), "c"(0));
+}
+
+// Supervisor mode execution and access prevention: ring zero faults on fetching from, reading or
+// writing a page ring three can reach, so a kernel bug that follows a user pointer stops rather
+// than running or reading what a program placed there. The kernel never needs either: it reaches
+// user memory through the direct map (kernel/memory/memory.md#user-memory), and its cache
+// maintenance by user address is empty on this architecture, so nothing here uses stac or clac
+// around an access.
+//
+// Both depend on the processor: x86-64-v3 includes Haswell, which has SMEP but not SMAP. Every
+// processor is assumed to report what the boot processor does, since the flag below is one for the
+// machine.
+static void enableSupervisorProtection() {
+  constexpr uint64_t kCr4Smep = 1u << 20;
+  constexpr uint64_t kCr4Smap = 1u << 21;
+  constexpr uint32_t kLeaf7Smep = 1u << 7;
+  constexpr uint32_t kLeaf7Smap = 1u << 20;
+
+  CpuidRegisters highest;
+  cpuid(0, &highest);
+  CpuidRegisters features{};
+  if (highest.eax >= 7) {
+    cpuid(7, &features);
+  }
+
+  uint64_t cr4;
+  asm volatile("mov %%cr4, %0" : "=r"(cr4));
+  if (features.ebx & kLeaf7Smep) {
+    cr4 |= kCr4Smep;
+  }
+  auto access = (features.ebx & kLeaf7Smap) != 0;
+  if (access) {
+    cr4 |= kCr4Smap;
+  }
+  asm volatile("mov %0, %%cr4" ::"r"(cr4) : "memory");
+
+  if (StartApData->pcb->number == 0) {
+    SupervisorAccessPrevention = access;
+    DbgPrintf("Supervisor mode execution prevention %s, access prevention %s",
+              (features.ebx & kLeaf7Smep) ? "on" : "unavailable", access ? "on" : "unavailable");
+  }
 }
 
 static void initializeProcessor() {
@@ -147,6 +189,7 @@ static void initializeProcessor() {
   writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
   initializeSystemCallRegisters();
+  enableSupervisorProtection();
   initializeLocalApic();
   initializeEnergyCounters();
 

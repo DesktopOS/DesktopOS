@@ -2668,7 +2668,8 @@ if machine == 'pc'
   endif
 
   # Haswell-v2 supplies x86-64-v3. Disable optional features unavailable under TCG; enforce prevents
-  # silently running without requested instructions.
+  # silently running without requested instructions. SMAP, which Haswell lacks, is added so that the
+  # kernel runs with it as on the PCs it targets (kernel/memory/memory.md#user-memory).
   #
   # q35 rather than QEMU's default i440FX: i440FX publishes no MCFG, so PCI configuration space is
   # reachable only through the CF8/CFC I/O ports, which a user-space bus driver cannot use. q35
@@ -2695,7 +2696,7 @@ if machine == 'pc'
     '-debugcon',
     'stdio',
     '-cpu',
-    'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,enforce',
+    'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,smap=on,enforce',
     '-smp',
     '4',
     # Eight root ports rather than qemu-xhci's default four. The hotplug test uses port 1, the

@@ -117,6 +117,12 @@
     # calls. There is a thread whenever ring three was running.
     mov rax, qword ptr gs:PcbCurrentThread
     mov qword ptr [rax+ThUserFrame], rsp
+
+    # A gate keeps the program's rflags.AC, and SMAP does not apply while it is set. The system call
+    # entry needs no such step, since IA32_FMASK clears it. See SupervisorAccessPrevention.
+    cmp byte ptr [rip+_ZN7desktop6kernel4boot26SupervisorAccessPreventionE], 0
+    je 1f
+    clac
 1:
     mov rdi, rsp
     cld

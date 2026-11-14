@@ -57,6 +57,38 @@ void adoptControlBlock(ProcessorControlBlock *block) {
   asm volatile("msr tpidr_el1, %0" ::"r"(block));
 }
 
+// Privileged Access Never, ARMv8.1's counterpart of SMAP; see PrivilegedAccessNever. Fetching is
+// already refused, since every page EL0 can reach is mapped privileged execute-never (arch/pte.h).
+// The kernel reaches user memory through the direct map (kernel/memory/memory.md#user-memory). Its
+// one use of a user address is cacheWriteback and cacheInvalidate, whose DC instructions PAN does
+// not restrict.
+//
+// Every processor is assumed to implement it if the boot processor does, since the flag is one for
+// the machine. The register is named by its encoding, since the assembler accepts PAN's name only
+// for ARMv8.1 and the kernel is built for ARMv8.0.
+void enablePrivilegedAccessNever() {
+  constexpr uint64_t kSctlrSpan = uint64_t{1} << 23;
+  uint64_t memoryFeatures;
+  asm volatile("mrs %0, id_aa64mmfr1_el1" : "=r"(memoryFeatures));
+  auto implemented = ((memoryFeatures >> 20) & 0xf) != 0;
+
+  if (implemented) {
+    uint64_t control;
+    asm volatile("mrs %0, sctlr_el1" : "=r"(control));
+    asm volatile("msr sctlr_el1, %0\n"
+                 "isb" ::"r"(control & ~kSctlrSpan)
+                 : "memory");
+    asm volatile("msr S3_0_C4_C2_3, %0\n"
+                 "isb" ::"r"(kSpsrPan)
+                 : "memory");
+  }
+
+  if (currentPcb()->number == 0) {
+    PrivilegedAccessNever = implemented;
+    DbgPrintf("Privileged access never %s", implemented ? "on" : "unavailable");
+  }
+}
+
 // PSCI configuration from the devicetree, filled in before the first processor is started. The
 // conduit is used by every psciCall; the function ID only by startProcessors, since CPU_ON is the
 // one function whose number the tree provides.
@@ -97,6 +129,9 @@ void initializeKernel() {
 
   adoptControlBlock(block);
 
+  // Before any thread is prepared, since a kernel thread's first SPSR carries the flag.
+  enablePrivilegedAccessNever();
+
   installInterruptHandler(kDpcInterrupt, dpcIsr, nullptr);
   installInterruptHandler(kIpiInterrupt, ipiIsr, nullptr);
   installInterruptHandler(kHaltInterrupt, haltIsr, nullptr);
@@ -118,6 +153,7 @@ void initializeKernel() {
 void applicationProcessorStartup() {
   initializeExceptionHandling();
   adoptControlBlock(StartApData->pcb);
+  enablePrivilegedAccessNever();
 
   // Switch to the starting processor's address space, which also drops the identity map this
   // processor arrived on.

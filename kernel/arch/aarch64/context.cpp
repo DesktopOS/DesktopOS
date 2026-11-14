@@ -25,6 +25,8 @@ constexpr uint64_t kSpsrKernelMode = 0x5;
 constexpr uint64_t kSpsrUserMode = 0x0;
 } // namespace
 
+bool PrivilegedAccessNever;
+
 // Builds the state a thread is first resumed from: the trap frame an exception return would pop.
 // The frame layout, processor state and argument register are all architecture-specific.
 //
@@ -52,7 +54,7 @@ void Thread::prepareKernelStack() {
   // The trampoline reads function_ and context_, which a user thread does not have.
   if (function_) {
     frame->elr = reinterpret_cast<uintptr_t>(kernelThreadStart);
-    frame->spsr = kSpsrKernelMode;
+    frame->spsr = kSpsrKernelMode | (PrivilegedAccessNever ? kSpsrPan : 0);
 
     // This port keeps the running thread in SP_EL0, which the trap return restores from here. A
     // kernel thread never leaves EL1, so the register always holds the thread; a user thread's

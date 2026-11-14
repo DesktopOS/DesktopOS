@@ -1,0 +1,52 @@
+# Exploit mitigations
+
+What the system does to make a memory safety bug harder to turn into control of a program or of
+the kernel. [security.md](security.md) is the authority model these sit under: they limit what a
+bug gives an attacker, not what a program is allowed to do.
+
+Described elsewhere:
+
+- [Address randomization](library/address-randomization.md) of programs, libraries and process
+  memory, and full RELRO.
+- [Guarded allocation](library/guarded-allocation.md): a sample of every dynamically linked
+  program's allocations placed where an overflow or a use after free faults.
+- [Executable memory](library/loader.md#executable-memory): writable memory becomes executable only
+  for a program whose manifest declares `jit`.
+- Undefined behavior checks that trap, in the kernel and programs of test builds only
+  (`trap_sanitizer_flags` in [meson.build](meson.build)).
+
+## The kernel and user memory
+
+The kernel faults on running code from, reading or writing any page user mode can reach.
+
+| | Execution | Data access |
+|---|---|---|
+| x86_64 | SMEP (`CR4.SMEP`) | SMAP (`CR4.SMAP`) |
+| aarch64 | Privileged execute-never on every user page ([arch/pte.h](kernel/arch/aarch64/include/arch/pte.h)) | Privileged Access Never (`PSTATE.PAN`) |
+
+Nothing the kernel does on purpose depends on lifting either: it copies to and from a process
+through the direct map ([kernel/memory/memory.md](kernel/memory/memory.md#user-memory)), and
+`cacheWriteback` and `cacheInvalidate`, the only operations by a process's own addresses, are
+empty on x86_64 and use `DC` instructions, which PAN does not restrict, on aarch64. So there is no
+`stac`/`clac` or PAN toggle around an access, and a kernel bug that follows a user pointer faults
+and panics.
+
+Each is enabled per processor when the processor reports it, so a machine without one runs
+without it: SMEP and SMAP from CPUID leaf 7 in
+[arch/x86_64/init.cpp](kernel/arch/x86_64/init.cpp), PAN from `ID_AA64MMFR1_EL1` in
+[arch/aarch64/init.cpp](kernel/arch/aarch64/init.cpp). The boot log says which are on. x86-64-v3
+includes Haswell, which has SMEP but not SMAP; QEMU's PC adds SMAP to its Haswell model. The
+aarch64 board has PAN with HVF and not under TCG, whose `cortex-a72` predates it.
+
+Two places keep the protection from being lifted behind the kernel's back:
+
+- **`RFLAGS.AC`.** SMAP does not apply while the flag is set, and ring three may set it. The
+  system call entry clears it through `IA32_FMASK`, and every interrupt and exception stub clears
+  it with `clac` when it arrives from ring three ([kernel.S](kernel/arch/x86_64/kernel.S)).
+- **`PSTATE.PAN` on exception return.** `SCTLR_EL1.SPAN` is clear, so every exception taken to EL1
+  sets PAN, and returning restores the interrupted code's value. A new kernel thread is entered by
+  an exception return it never took, so its first SPSR carries PAN
+  ([context.cpp](kernel/arch/aarch64/context.cpp)).
+
+`checkCacheMaintenance` in [usermemory.cpp](apps/testsuite/usermemory.cpp) runs the cache
+operations over a program's buffer, which on a processor with PAN shows they are not refused.

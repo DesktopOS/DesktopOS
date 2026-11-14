@@ -315,6 +315,8 @@ not get around:
   can hand its driver malformed data ([kernel/iommu.md](kernel/iommu.md#what-a-translation-does-not-cover)).
 
 [library/loader.md](library/loader.md#limitations) lists where declared use stops.
+[hardening.md](hardening.md) describes what limits the reach of a memory safety bug: the kernel
+refusing user memory, address randomization and guarded allocation.
 
 ## Background
 
@@ -338,6 +340,7 @@ Documentation lives beside the code it describes rather than in a separate tree.
 start:
 
 - [security.md](security.md): the security model, and how much of it is built
+- [hardening.md](hardening.md): exploit mitigations in the kernel and programs
 - [kernel/boot.md](kernel/boot.md): how each machine boots, and the volumes it mounts
 - [drivers/README.md](drivers/README.md): how drivers are found, started and given access
 - [library/loader.md](library/loader.md): starting programs, dynamic linking and declared use

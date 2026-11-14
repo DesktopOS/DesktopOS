@@ -33,6 +33,12 @@ inline constexpr uint64_t kKernelPat = 0x0007040100070406;
 
 void initializeBootPat();
 
+// Whether cr4.SMAP is set, written by the boot processor before anything reaches ring three. The
+// entry stubs in kernel.S read it to clear rflags.AC on the way in from ring three, which an
+// interrupt gate leaves as the program had it, and which would otherwise lift SMAP for the kernel
+// until the frame returns. clac is an invalid opcode on a processor without SMAP, hence the flag.
+extern bool SupervisorAccessPrevention;
+
 // The parts of a processor's setup that power removes and that are the same on every start: the
 // system call target registers, and the local APIC's enable, vector table masks and timer mode.
 // Called by initializeProcessor at boot and again on waking from suspend; see

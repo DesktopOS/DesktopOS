@@ -200,11 +200,31 @@ int checkReplyRemapped() {
   (void)base::handleClose(server);
   return failures;
 }
+
+// Cache maintenance over a program's own memory, which the kernel does by the program's addresses
+// rather than through the direct map. Where the kernel runs with SMAP or Privileged Access Never,
+// an access by those addresses would fault in the kernel, so this shows the instructions are ones
+// neither restricts.
+int checkCacheMaintenance() {
+  alignas(64) static char buffer[3 * 64];
+  memset(buffer, 0x5a, sizeof(buffer));
+
+  auto failures = expect(base::cacheWriteback(buffer + 1, sizeof(buffer) - 2),
+                         SystemCallError::kSuccess, "cacheWriteback");
+  failures += expect(base::cacheInvalidate(buffer, sizeof(buffer)), SystemCallError::kSuccess,
+                     "cacheInvalidate");
+  if (buffer[0] != 0x5a || buffer[sizeof(buffer) - 1] != 0x5a) {
+    base::logError("User memory: cache maintenance changed what the buffer held.");
+    ++failures;
+  }
+  return failures;
+}
 } // namespace
 
 int testUserMemory() {
   auto failures = checkReplyRemapped();
   failures += checkKernelPointers();
+  failures += checkCacheMaintenance();
   return failures;
 }
 } // namespace desktop
