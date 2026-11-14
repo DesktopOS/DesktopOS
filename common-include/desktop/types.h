@@ -14,7 +14,6 @@
 // For std::enable_if and std::underlying_type, used by the bitmask operators below.
 #include <type_traits>
 
-#define Aligned(x) __attribute__((aligned(x)))
 #define Flags(x)                                                                                   \
   template <> struct enable_bitmask_operators<x> {                                                 \
     static constexpr bool enable = true;                                                           \

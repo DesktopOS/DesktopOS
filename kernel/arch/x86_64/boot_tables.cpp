@@ -25,7 +25,7 @@ ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
 // kernel alias is writable. std::array permits sparse initialization with C++.
 // Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
-constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
+alignas(kPageSize) constinit std::array<Pte, 512> Identity3 = []() noexcept {
   std::array<Pte, 512> table{};
   table[0] = Pte::largePage(0, MemoryPermissions::kReadExecute).global(true);
   table[510] = Pte::largePage(0, MemoryPermissions::kReadWriteExecute).global(true);
@@ -36,7 +36,7 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
 // tables, which are linker-resolved, and reinterpret_cast is not allowed in a constant expression,
 // so boot.asm fills it in. constinit guarantees static initialization; a dynamic initializer would
 // run later from .init_array and wipe what boot.asm wrote.
-constinit Pte Initial4[512] Aligned(kPageSize) = {};
+alignas(kPageSize) constinit Pte Initial4[512] = {};
 
 // The level 2 table the framebuffer aperture is mapped through. A 1 GB page at level 3 would be
 // one entry, but the gigabyte containing the framebuffer also holds the local APIC, the I/O APIC,
@@ -47,7 +47,7 @@ constinit Pte Initial4[512] Aligned(kPageSize) = {};
 // boot.S also fills this in, for the markers it paints before any C++ runs, and points the same two
 // level 3 entries at it. Both derive the layout from the framebuffer's base and size, so they
 // agree.
-constinit Pte Aperture2[512] Aligned(kPageSize) = {};
+alignas(kPageSize) constinit Pte Aperture2[512] = {};
 
 // Maps a physical range through the boot page tables, before the kernel's own address space exists.
 // Entry 509 is spare (0 is the identity map the 32-bit path runs in, 510 the kernel's alias), so

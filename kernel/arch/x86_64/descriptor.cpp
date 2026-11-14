@@ -13,7 +13,7 @@
 
 namespace desktop::kernel {
 
-uintptr_t PanicStackBsp[0x600] Aligned(kPageSize);
+alignas(kPageSize) uintptr_t PanicStackBsp[0x600];
 
 // The TSS limit covers the I/O permission bitmap, not just the 104-byte header, since the processor
 // treats a bitmap base at or past the limit as no bitmap.
@@ -25,7 +25,7 @@ uintptr_t PanicStackBsp[0x600] Aligned(kPageSize);
 //
 // startProcessor patches the TSS descriptor by index, and boot.S and startup.S use the kernel
 // selectors numerically, so the TSS must not move either.
-uint32_t GdtBsp[18] Aligned(16) = {
+alignas(16) uint32_t GdtBsp[18] = {
     0,          0,
     0,          // Kernel code (kKernelCodeSelector)
     0x00209b00, // Kernel code
@@ -45,7 +45,7 @@ uint32_t GdtBsp[18] Aligned(16) = {
     0x0020fb00  // User code
 };
 
-IdtEntry Idt[256] Aligned(8);
+alignas(8) IdtEntry Idt[256];
 
 Tss TssBsp = {.ist1 = PanicStackBsp + 0x5fe};
 

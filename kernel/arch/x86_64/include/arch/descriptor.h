@@ -99,7 +99,7 @@ void initializeIoMap(Tss &tss);
 // The TSS descriptor limit, which must include the segment's last byte for the bitmap to be used.
 inline constexpr uint32_t kTssLimit = sizeof(Tss) - 1;
 
-extern uint32_t GdtBsp[18] Aligned(16);
-extern IdtEntry Idt[256] Aligned(8);
+alignas(16) extern uint32_t GdtBsp[18];
+alignas(8) extern IdtEntry Idt[256];
 extern Tss TssBsp;
 } // namespace desktop::kernel

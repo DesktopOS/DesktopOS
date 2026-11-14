@@ -54,8 +54,8 @@ void invalidateDataCache(void *, size_t) {}
 // DirectMap3 is the level 3 table behind kDirectMapBase. It starts empty and is filled by
 // initializeDirectMap once the memory map is known, so it stops at the end of RAM instead of
 // mapping 512 GB.
-constinit Pte DirectMap3[512] Aligned(kPageSize) = {};
-constinit Pte KernelPageDirectory[512] Aligned(kPageSize) = {};
+alignas(kPageSize) constinit Pte DirectMap3[512] = {};
+alignas(kPageSize) constinit Pte KernelPageDirectory[512] = {};
 static constexpr int kTlbFlushThreshold = 33;
 
 static void invalidateTlbAddressIpiWorker(void *address) {

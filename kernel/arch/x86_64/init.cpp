@@ -55,7 +55,7 @@ struct IdtRegister {
 
 IdtRegister IdtRegister = {.limit = sizeof(Idt) - 1, .base = reinterpret_cast<uint64_t>(Idt)};
 
-uintptr_t InitialStack[0x600] Aligned(kPageSize);
+alignas(kPageSize) uintptr_t InitialStack[0x600];
 
 static void initializeRealtimeClock();
 
