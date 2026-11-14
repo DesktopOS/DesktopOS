@@ -409,7 +409,11 @@ arch_kernel_flags = {
   'aarch64': [],
 }
 
+# -fstack-protector-strong guards every function with an array or an address-taken local against
+# its frame being overwritten past its end, with the canary in kernel/kernel/interop.cpp. It covers
+# the kernel's libc++, libc++abi, libunwind and llvm-libc as well as its own code. See hardening.md.
 kernel_flags = arch_kernel_flags[arch] + [
+  '-fstack-protector-strong',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
   '-D_LIBCPP_BUILDING_LIBRARY',
   '-DLIBCXX_BUILDING_LIBCXXABI',

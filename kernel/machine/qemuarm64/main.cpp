@@ -370,6 +370,7 @@ void startup(uintptr_t devicetree) {
   initializeKernel();
   initializeRandom();
   addDevicetreeSeed();
+  seedStackGuard();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

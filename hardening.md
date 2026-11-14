@@ -50,3 +50,28 @@ Two places keep the protection from being lifted behind the kernel's back:
 
 `checkCacheMaintenance` in [usermemory.cpp](apps/testsuite/usermemory.cpp) runs the cache
 operations over a program's buffer, which on a processor with PAN shows they are not refused.
+
+## Stack canaries in the kernel
+
+The kernel, with its libc++, libc++abi, libunwind and llvm-libc, is compiled with
+`-fstack-protector-strong` (`kernel_flags` in [meson.build](meson.build)): every function with a
+local array or a local whose address is taken stores a canary between its locals and its saved
+registers, and checks it before returning. A changed canary calls `__stack_chk_fail`, which panics
+([interop.cpp](kernel/kernel/interop.cpp)).
+
+The canary is the global `__stack_chk_guard`. Neither target triple gives the compiler a slot in
+per-processor or per-thread state for it. It starts as a fixed placeholder and is replaced from the
+[random generator](kernel/random.md) by `seedStackGuard`, which each machine's `startup` calls once
+the generator has every seed boot provides, before the first thread exists. Only `startup`, which
+never returns, is on the stack then; a function entered before the change and returning after it
+would fail its check.
+
+## Bounds-checked containers
+
+libc++ runs in its fast hardening mode in the kernel and in programs (the `__config_site`s in
+[external/meson.build](external/meson.build) and
+[external/libcxx-user/meson.build](external/libcxx-user/meson.build)): element access on
+`std::vector`, `std::array`, `std::span`, `std::string_view` and the like, and a range a function
+is given, are checked before use. A failed check stops with a message naming it and its file and
+line: the kernel panics, through its own `__libcpp_verbose_abort`, and a program aborts. The mode
+is part of `__config_site`, so code built with the [SDK](library/sdk.md) has it too.

@@ -33,6 +33,11 @@ bool randomWaitSeeded(int64_t timeout);
 // unpredictable as the clocks that went in. Passive or dispatch level.
 void randomRead(void *buffer, size_t length);
 
+// Replaces the stack protector's canary with a value from the generator. Only the boot path calls
+// it, once the generator has every seed boot has, from a function that never returns: a frame that
+// was entered before and returned after would hold the old value and fail its check.
+void seedStackGuard();
+
 #ifdef DBG
 void randomSelfTest();
 #endif

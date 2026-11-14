@@ -332,6 +332,7 @@ void startup(const BootInfo *bootInfo) {
   }
   initializeRandom();
   addFirmwareSeed();
+  seedStackGuard();
 
   // The process manager starts the system initialization thread and does not return.
   initializeProcessManager();

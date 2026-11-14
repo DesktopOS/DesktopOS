@@ -3,7 +3,7 @@
 #
 #   A second __config_site, separate from the kernel's. The two cannot be one
 #   file: they are configured against different C libraries -- llvm-libc in ring
-#   zero and mlibc in ring three -- and differ on exceptions, hardening and what
+#   zero and mlibc in ring three -- and differ on exceptions and what
 #   the platform can back.
 #
 #   It is a directory of its own because <__config_site> is included by that
@@ -102,10 +102,8 @@ libcxx_user_config.set('_LIBCPP_INSTRUMENTED_WITH_ASAN', 0)
 # Serial is the only backend that does not want a thread pool underneath it.
 libcxx_user_config.set('_LIBCPP_PSTL_BACKEND_SERIAL', true)
 
-# On, unlike the kernel's. The reason hardening is off in ring zero is that a
-# trap inside libc++ before the panic path is up reports nothing; a program has
-# no such window, has a working abort, and is the side where an out of range
-# container access should stop rather than continue.
+# The fast mode, as in the kernel's: an out of range container access stops the
+# program through abort rather than continuing. See hardening.md.
 libcxx_user_config.set('_LIBCPP_HARDENING_MODE_DEFAULT', '_LIBCPP_HARDENING_MODE_FAST')
 libcxx_user_config.set('_LIBCPP_ASSERTION_SEMANTIC_DEFAULT', '_LIBCPP_ASSERTION_SEMANTIC_ENFORCE')
 

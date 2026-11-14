@@ -2,7 +2,9 @@
 
 The kernel keeps one generator, in [random.cpp](kernel/random.cpp). User space reads it
 through `randomRead` in [random.h](../common-include/base/system/random.h), which is what
-`getentropy` calls. Both the kernel's loader and the user-space Loader fill `AT_RANDOM` from it.
+`getentropy` calls. Both the kernel's loader and the user-space Loader fill `AT_RANDOM` from it,
+and the kernel's stack protector takes its canary from it during boot
+([hardening.md](../hardening.md#stack-canaries-in-the-kernel)).
 
 ## Construction
 

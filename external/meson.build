@@ -114,11 +114,12 @@ libcxx_config.set('_LIBCPP_INSTRUMENTED_WITH_ASAN', 0)
 # Serial is the only backend that needs no thread pool.
 libcxx_config.set('_LIBCPP_PSTL_BACKEND_SERIAL', true)
 
-# Hardening off: the checks are on the hot path of every container access, and a kernel trapping
-# inside libc++ before the panic path is initialized reports nothing useful. Revisit once
-# __libcpp_verbose_abort can reach the debug console.
-libcxx_config.set('_LIBCPP_HARDENING_MODE_DEFAULT', '_LIBCPP_HARDENING_MODE_NONE')
-libcxx_config.set('_LIBCPP_ASSERTION_SEMANTIC_DEFAULT', '_LIBCPP_ASSERTION_SEMANTIC_IGNORE')
+# The fast hardening mode, as user space has: bounds checks on element access and the checks of
+# valid input ranges, which cost a compare and a branch each. A failed check calls
+# __libcpp_verbose_abort, which the kernel defines in kernel/kernel/interop.cpp to panic with the
+# check's message, file and line.
+libcxx_config.set('_LIBCPP_HARDENING_MODE_DEFAULT', '_LIBCPP_HARDENING_MODE_FAST')
+libcxx_config.set('_LIBCPP_ASSERTION_SEMANTIC_DEFAULT', '_LIBCPP_ASSERTION_SEMANTIC_ENFORCE')
 
 libcxx_config.set('_LIBCPP_ABI_DEFINES', '')
 libcxx_config.set('_LIBCPP_EXTRA_SITE_DEFINES', '')
@@ -133,8 +134,8 @@ configure_file(
 # <__assert> includes <__assertion_handler>, which is not in the source tree under that name: it is
 # a vendor extension point, and upstream's CMake copies the file LIBCXX_ASSERTION_HANDLER_FILE names
 # into the generated include directory (configure_file ... COPYONLY). This takes the stock LLVM one.
-# With _LIBCPP_ASSERTION_SEMANTIC_DEFAULT set to IGNORE above, it expands to ((void)0); replacing it
-# with a handler reaching kernel/machine is how hardening would be enabled.
+# With _LIBCPP_ASSERTION_SEMANTIC_DEFAULT set to ENFORCE above, a failed check calls
+# _LIBCPP_VERBOSE_ABORT with its message.
 configure_file(
   input: 'llvm-project/libcxx/vendor/llvm/default_assertion_handler.in',
   output: '__assertion_handler',

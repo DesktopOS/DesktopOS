@@ -231,6 +231,16 @@ void randomRead(void *buffer, size_t length) {
   wipe(block, sizeof(block));
 }
 
+extern "C" uintptr_t __stack_chk_guard;
+
+// Not instrumented itself, and the value is read into a local first: a protected function that
+// changed the guard, or called randomRead on it, would find its own canary stale on returning.
+[[gnu::no_stack_protector]] void seedStackGuard() {
+  uintptr_t guard;
+  randomRead(&guard, sizeof(guard));
+  __stack_chk_guard = guard;
+}
+
 #ifdef DBG
 void randomSelfTest() {
   // RFC 8439 section 2.3.2.
