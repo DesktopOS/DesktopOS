@@ -13,6 +13,7 @@ foreach build, options : library_builds
       'buttons.cpp',
       'color.cpp',
       'combo.cpp',
+      'commands.cpp',
       'context.cpp',
       'control.cpp',
       'controls.cpp',
@@ -129,6 +130,7 @@ commands_test = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
   ] + first_party_warning_flags,
 )
 test('commands', commands_test)

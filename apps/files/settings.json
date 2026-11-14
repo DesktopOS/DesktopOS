@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Files",
+  "description": "How Files windows answer keys. Whether they show hidden files is system.files.showHidden, which file dialogs share.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "shortcuts": {
+      "type": "object",
+      "title": "Keyboard shortcuts",
+      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"refresh\": \"Ctrl+R\". An empty value leaves a command without keys. apps/files/README.md lists the commands.",
+      "x-ui-entry-noun": "command",
+      "default": {},
+      "additionalProperties": {
+        "type": "string",
+        "title": "Keys",
+        "maxLength": 64
+      }
+    }
+  }
+}

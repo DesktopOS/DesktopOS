@@ -36,6 +36,12 @@ In the address bar, Super+X, C and V and Delete edit its text instead, and the t
 offers the same as Cut, Copy, Paste and Delete with their keys. The Settings window shows the
 hidden files setting under Files.
 
+The application's own domain, `apps.files` ([settings.json](settings.json)), holds only
+`shortcuts`, keys for these commands in place of their own, by id (see
+[rebinding](../../library/ui/commands.md#rebinding)), kept in `/User/State/Files/Settings.json`. Files
+has no settings window of its own, so the `Settings` command changes them:
+`Settings set apps.files.shortcuts.refresh Ctrl+R`.
+
 ## Opening files
 
 

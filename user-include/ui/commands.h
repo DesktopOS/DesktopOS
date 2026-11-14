@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <desktop/export.h>
 #include <functional>
 #include <map>
 #include <memory>
@@ -17,6 +18,10 @@
 // it does; the window's menu, its keys and the help that lists them all read that one declaration.
 // Pure policy, like the launcher's model, so it is tested on the build machine (`commands`). See
 // library/ui/commands.md.
+namespace desktop::settings {
+class Store;
+} // namespace desktop::settings
+
 namespace desktop::ui {
 
 // The keys that run a command: one key with the modifiers held. A key that does not type is named
@@ -362,6 +367,27 @@ public:
   }
   const std::map<std::string, Chord, std::less<>> &rebound() const { return rebound_; }
 
+  // Rebinds from chords written as text, by id, as an application's settings name them, an empty
+  // string for no keys. One that cannot be read is left out, so its command keeps the keys it
+  // declares, and `refused` hears its id and why.
+  void rebind(const std::map<std::string, std::string, std::less<>> &written,
+              const std::function<void(std::string_view, std::string_view)> &refused = {}) {
+    std::map<std::string, Chord, std::less<>> chords;
+    for (const auto &[id, text] : written) {
+      if (text.empty()) {
+        chords.emplace(id, Chord());
+        continue;
+      }
+      std::string why;
+      if (auto chord = Chord::parse(text, &why)) {
+        chords.emplace(id, std::move(*chord));
+      } else if (refused) {
+        refused(id, why);
+      }
+    }
+    rebind(std::move(chords));
+  }
+
   // Runs the command a chord runs, if it is enabled. Whether the chord was a command's, which the
   // caller then keeps from anything else: a disabled command's, and a repeat of one that does not
   // repeat, are taken without running it.
@@ -465,5 +491,11 @@ private:
   std::vector<Watcher> watchers_;
   uint64_t generation_ = 0;
 };
+
+// Gives `commands` the keys the `shortcuts` map of an application's settings domain names, by
+// command id (library/ui/commands.md#rebinding), or takes them back when `store` is null or the map
+// is empty. A value that is not a chord is logged as `program`'s and its command keeps its keys.
+// Called again whenever the domain changes.
+Export void rebind(Commands &commands, const settings::Store *store, std::string_view program);
 
 } // namespace desktop::ui

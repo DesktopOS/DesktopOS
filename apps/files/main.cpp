@@ -10,7 +10,9 @@
 #include <open.rpc.h>
 #include <open/intent.h>
 #include <settings/opening.h>
+#include <settings/registry.h>
 #include <settings/state.h>
+#include <settings/watcher.h>
 #include <string>
 #include <ui/appearance.h>
 #include <ui/files/browser.h>
@@ -85,6 +87,7 @@ public:
         host.invalidate();
       }
     });
+    followShortcuts();
     browser_.showHidden(settings_.showHidden());
     settings_.follow(executor_, [this] {
       if (running_) {
@@ -119,6 +122,7 @@ public:
     menu_.stop();
     // Following the settings keeps a directory watch waiting.
     region_.reset();
+    ownWatcher_.reset();
     host.stop();
     stopIfIdle();
   }
@@ -214,6 +218,28 @@ private:
                         .checked = shown,
                         .run = [this, shown] { settings_.setShowHidden(!shown); }});
     return commands;
+  }
+
+  // The keys the application's own settings give its commands (apps/files/README.md#commands),
+  // followed while the window is open.
+  void followShortcuts() {
+    settings::Diagnostic error;
+    own_ = settings::domain::openApplication(error);
+    if (!own_) {
+      base::logWarning("Files' settings could not be read: %s.", error.format().c_str());
+      return;
+    }
+    ui::rebind(commands_, own_.get(), "Files");
+    own_->subscribe("", [this](std::string_view, const settings::Value *, const settings::Value *) {
+      if (running_) {
+        ui::rebind(commands_, own_.get(), "Files");
+        host.invalidate();
+      }
+    });
+    ownWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *own_, settings::Roots{}, "apps.files", [](const settings::Diagnostic &failure) {
+          base::logWarning("Files' settings were not reloaded: %s.", failure.format().c_str());
+        });
   }
 
   // The keys a command has now, as a context menu row shows them.
@@ -611,6 +637,9 @@ private:
   ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
   ui::files::FileSettings settings_;
+  // The application's own domain, apps.files, which holds its commands' keys.
+  std::unique_ptr<settings::Store> own_;
+  std::unique_ptr<settings::Watcher> ownWatcher_;
   std::unique_ptr<locale::Follower> region_;
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};

@@ -66,6 +66,18 @@
       "title": "Keep indentation",
       "description": "A new line starts with the indentation of the line it was made from.",
       "default": true
+    },
+    "shortcuts": {
+      "type": "object",
+      "title": "Keyboard shortcuts",
+      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"save\": \"Ctrl+Alt+S\". An empty value leaves a command without keys. apps/editor/README.md lists the commands.",
+      "x-ui-entry-noun": "command",
+      "default": {},
+      "additionalProperties": {
+        "type": "string",
+        "title": "Keys",
+        "maxLength": 64
+      }
     }
   }
 }

@@ -235,6 +235,7 @@ public:
       base::logWarning("The editor's settings could not be read: %s.", error.format().c_str());
     }
     options_ = optionsFrom(settings_.get());
+    ui::rebind(commands_, settings_.get(), "Editor");
     load(start_);
     auto named = title();
     auto opened = co_await host.window().open(named.c_str());
@@ -262,6 +263,7 @@ public:
           "", [this](std::string_view, const settings::Value *, const settings::Value *) {
             if (running_) {
               options_ = optionsFrom(settings_.get());
+              ui::rebind(commands_, settings_.get(), "Editor");
               host.invalidate();
             }
           });

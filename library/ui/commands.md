@@ -77,10 +77,34 @@ and `Shift` in that order, then the key, joined by `+`: `Ctrl+Shift+S`, `Alt+Lef
 A chord runs one command at most. When two commands declare the same chord, the first declared
 keeps it and the other has none.
 
+## Rebinding
+
+An application's [settings domain](../settings.md#application-domains) gives its commands other
+keys with `shortcuts`, a map from command id to a chord written as above, or an empty string for
+none:
+
+```json
+{ "shortcuts": { "save": "Ctrl+Alt+S", "close": "" } }
+```
+
+`Commands::rebind` takes them, and `ui::rebind` reads them from the domain's store, which the
+program calls as it starts and each time the domain changes, so a change reaches open windows at
+once. A chord given this way is taken from any command that declares it, so the declared one never
+runs two commands, and when two ids are given one chord the first declared keeps it. A value that is
+not a chord is logged and its command keeps its own keys; an id no command has is kept, unused, for
+a command a later version declares. Each application's documentation lists its commands' ids:
+[Editor](../../apps/editor/README.md#commands), [Files](../../apps/files/README.md#commands) and
+[Terminal](../../services/terminal.md#menu).
+
+Each such domain declares the map in its schema with the same shape, strings of at most 64 bytes,
+so the [settings form](../../apps/settings/README.md#maps) shows it as a map of a text field per
+command, and the `Settings` command sets one as any other key. The schema cannot check that a value
+is a chord; the program does when it reads it.
+
 ## Testing
 
-The chords, their text, matching key presses, running, refreshing, watching and the order of
-claims are tested on the build machine (`commands`); the launcher model's disabled and checked rows
+The chords, their text, matching key presses, running, refreshing, watching, the order of claims
+and rebinding from text are tested on the build machine (`commands`); the launcher model's disabled and checked rows
 too (`launcher model`). The suite's `useApplicationMenu` shows a menu built from commands, with a
 disabled row that cannot be chosen.
 
@@ -92,3 +116,6 @@ disabled row that cannot be chosen.
 - A context menu's rows are its own, built by the control that opens it, though they may show a
   command's keys, as Files' do.
 - Find, Replace and Go To are the editor control's own keys, not the Editor's commands.
+- The settings form edits `shortcuts` as text by id, offering neither the ids nor the keys each
+  command has, and nothing warns of a chord the form is given that cannot be read until the program
+  logs it.

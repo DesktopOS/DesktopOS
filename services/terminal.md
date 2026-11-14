@@ -33,6 +33,7 @@ kept in `/User/State/Terminal/Settings.json`.
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
+| `shortcuts` | Keys for the [commands](#menu) in place of their own, by id; see [rebinding](../library/ui/commands.md#rebinding). |
 
 **Settings** in the Terminal's [menu](#menu), or Super+,, shows them in a window of their own,
 floating, the form the Settings window uses over this one domain; the schemes are a map there, to choose,

@@ -97,6 +97,8 @@ test(
   'settings configuration',
   settings_test,
   args: files(
+    '../../apps/editor/settings.json',
+    '../../apps/files/settings.json',
     '../../apps/install/settings.json',
     '../../services/audio/volume.json',
     '../../services/bluetooth/settings.json',

@@ -167,6 +167,24 @@ void registry() {
   Command stranger;
   check(commands.chord(stranger).empty(), "a command not among them has no keys");
 
+  // Keys written as settings write them.
+  std::vector<std::string> refused;
+  commands.rebind(std::map<std::string, std::string, std::less<>>{{"find", "Alt+F"},
+                                                                  {"save", ""},
+                                                                  {"wrap", "Ctrl+Shift+/"}},
+                  [&](std::string_view id, std::string_view why) {
+                    refused.push_back(std::string(id) + ": " + std::string(why));
+                  });
+  check(commands.chord(*commands.find("find")) == parsed("Alt+F") &&
+            commands.chord(*commands.find("save")).empty(),
+        "chords written as text rebind, an empty one to no keys");
+  check(refused.size() == 1 && refused[0].starts_with("wrap: ") &&
+            commands.chord(*commands.find("wrap")).empty() && !commands.rebound().contains("wrap"),
+        "one that cannot be read is refused and its command keeps its own keys");
+  commands.rebind(std::map<std::string, std::string, std::less<>>{});
+  check(commands.rebound().empty() && commands.chord(*commands.find("save")) == parsed("Ctrl+S"),
+        "no keys written gives every command its own back");
+
   // Two declared with one chord.
   Commands twice([&] {
     auto commands = declared(saved, found, wrapped);

@@ -1288,6 +1288,7 @@ int main(int argc, char *argv[], char *envp[]) {
   TerminalLauncher terminalLauncher(executor, envp, profileName);
   desktop::ui::Commands commands(
       [&] { return commandsOf(settingsLauncher, terminalLauncher, session); });
+  desktop::ui::rebind(commands, settings.get(), "Terminal");
   session.setCommands(commands);
   desktop::ui::launcher::ApplicationMenu menu(executor, window, commands, appearance.current(),
                                               {.program = "Terminal"});
@@ -1314,6 +1315,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                 const desktop::settings::Value *) {
       if (!stopping) {
         applySettings(*settings, screen);
+        desktop::ui::rebind(commands, settings.get(), "Terminal");
         session.appearanceChanged();
       }
     });

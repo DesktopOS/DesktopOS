@@ -66,6 +66,7 @@ the same settings.
 | `tabWidth`, `indentWidth` | 8, 4 | Columns between tab stops, and that indenting moves by |
 | `expandTabs` | off | Tab and indenting insert spaces |
 | `autoIndent` | on | A new line keeps the indentation of the line before |
+| `shortcuts` | none | Keys for the [commands](#commands) in place of their own, by id; see [rebinding](../../library/ui/commands.md#rebinding) |
 
 What a person changes in the editor, as with vi's `:set`, lasts for that window.
 
