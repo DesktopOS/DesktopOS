@@ -1841,8 +1841,8 @@ void colorPainting(const char *output) {
   }
 }
 
-// A page of the window's own follows the domains in the list, and shows in place of settings,
-// without Apply.
+// A page of the window's own is listed among the system's domains, alphabetically, and shows in
+// place of settings, without Apply.
 void pages() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -1859,7 +1859,7 @@ void pages() {
   tree.layout(400, 600);
   const auto *picker = tree.find("pages");
   check(picker && tree.semantics(picker->id)->maximum == 4 && form.selected() == "system.boot",
-        "the list names a page after the domains, and the form opens on the first domain");
+        "the list names the page, and the form opens on the first domain");
 
   form.select("privacy");
   tree.update(form.view());
@@ -1867,12 +1867,16 @@ void pages() {
             !tree.find("apply") && !tree.find("system.boot.traceCategories"),
         "selecting a page brings it up to date and shows it without Apply or settings");
 
-  form.select("apps.example");
+  form.select("system.display");
   tree.update(form.view());
   tree.key(ui::Key::Tab);
   check(ui::names(tree.focus(), "pages") && tree.key(ui::Key::Down) &&
             form.selected() == "privacy" && shown == 2,
-        "choosing the page in the list brings it up to date again");
+        "the page follows Display in the list, and choosing it brings it up to date again");
+  tree.update(form.view());
+  check(tree.key(ui::Key::Down) && form.selected() == "apps.example",
+        "the system's domains and the page come before the others");
+  form.select("privacy");
   form.build(*registry);
   check(form.selected() == "privacy", "a rebuild keeps the page shown");
   removeTree(root);
@@ -1916,6 +1920,44 @@ void fixedFooter() {
   check(tree.find("settings")->bounds.height > viewport.height &&
             tree.find("footer")->bounds.y + tree.find("footer")->bounds.height <= 352,
         "resizing grows the settings viewport and keeps the footer in the window");
+  removeTree(root);
+}
+
+// In a wide window, the settings and their buttons keep to Form::kWidth beside the list, their
+// controls start in the same place on every page, check boxes and radio buttons line up with the
+// white of the fields, and the status bar runs along the window's bottom edge.
+void formLayout() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  form.build(*registry);
+  form.select("system.display");
+  ui::Tree tree;
+  tree.measure([](std::string_view value) { return float(value.size()) * 6; });
+  tree.update(form.view());
+  tree.layout(1200, 400, 0);
+  const auto display = tree.find("system.display.scale")->bounds.x;
+  const auto pane = tree.find("pane")->bounds;
+  const auto bar = tree.find("status-bar")->bounds;
+  const auto edge = tree.find("edge")->bounds;
+  check(pane.width == Form::kWidth && pane.x > tree.find("pages")->bounds.x,
+        "the settings beside the list keep to the form's width in a wide window");
+  check(bar.x == 0 && bar.width == 1200 && bar.height == 22 && bar.y + bar.height == 400 &&
+            tree.find("status")->element.label == form.status && !tree.find("help"),
+        "the status bar spans the window's bottom edge and says the form's status, without help");
+  check(edge.height == 2 && edge.width == pane.width &&
+            edge.y >= tree.find("settings")->bounds.y + tree.find("settings")->bounds.height &&
+            edge.y + edge.height < tree.find("apply")->bounds.y,
+        "an etched line divides the settings from their buttons");
+
+  form.select("apps.example");
+  tree.update(form.view());
+  tree.layout(1200, 400, 0);
+  const auto field = tree.find("apps.example.name")->bounds.x;
+  check(field == display, "every page's controls start in one column");
+  check(tree.find("apps.example.enabled")->bounds.x == field + 2 &&
+            tree.find("apps.example.rotation-0")->bounds.x == field + 2,
+        "check boxes and radio buttons start where a field's white does");
   removeTree(root);
 }
 
@@ -2003,6 +2045,18 @@ void listBoxes() {
   check(selected.get() == 1u && changes == 2, "the keys move the selection");
   tree.text("e");
   check(selected.get() == 2u, "typing finds a row");
+
+  // A window's first layout can be at a height with no room for a row, before it takes its size.
+  selected.set(0);
+  ui::Tree opening;
+  opening.measure([](std::string_view text) { return float(text.size()) * 6; });
+  auto filled = view();
+  filled.children.front().height = ui::fill();
+  opening.update(std::move(filled));
+  opening.layout(300, 16);
+  opening.layout(300, 40);
+  check(ui::TableGeometry::of(*opening.find("items")).offset == 0,
+        "a list shorter than a row shows its selection's top, and so stays at the top once taller");
 }
 
 // The controls the schema's annotations choose beyond a field: a spin box, presets, a font, a list
@@ -4141,6 +4195,7 @@ int tests(const char *output) {
   controls();
   pages();
   fixedFooter();
+  formLayout();
   spinBoxes();
   listBoxes();
   richForm();

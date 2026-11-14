@@ -160,7 +160,8 @@ enum class Role {
   SpinBox,
   Menu,
   MenuItem,
-  Separator
+  Separator,
+  StatusBar
 };
 enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
@@ -344,10 +345,12 @@ struct Popup {
 };
 // How a container spaces its children: `gap` units between them, and in a row, whether they keep
 // their preferred heights at its top, as a caption beside a column of radio buttons does, rather
-// than being as tall as the row.
+// than being as tall as the row. A column keeps `inset` units clear inside each of its edges, as a
+// window with a status bar keeps its margin around the rest (statusBar); nothing else has one.
 struct Arrangement {
   float gap = 4;
   bool alignTop = false;
+  float inset = 0;
 };
 Export Element row(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 Export Element column(std::string key, std::vector<Element> children, Arrangement arrangement = {});
@@ -620,7 +623,21 @@ Export Element labelled(std::string key, Element caption, std::vector<Element> c
 // Rows whose first children line up in one column, as wide as the widest of them plus 4, with the
 // rest of each row after it, as a form's captions and controls do. Anything that is not a row spans
 // the grid, as a heading does. With no text measure the first column is two fifths of the grid.
-Export Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement = {});
+// The column is also wide enough for each of `captions` in the regular face, such as the captions
+// of a form's other pages, so that it stays in one place as the rows change.
+Export Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement = {},
+                    std::vector<std::string> captions = {});
+
+// An etched line across the width it is given, dividing a window's parts, as above its buttons: two
+// units tall, a unit of shadow over one of highlight. A separator, but not a menu's.
+Export Element etchedLine(std::string key);
+
+// A window's status bar: 22 units tall, its cells side by side after 4 units, as a row lays out
+// its children, divided by 14-unit etched lines, under an etched line across its top. A cell is
+// usually a label, which fills; give the others a width. It belongs along the window's bottom edge,
+// at the end of a root column with no inset, in a window host with no padding; the column before
+// it keeps the margin (Arrangement::inset).
+Export Element statusBar(std::string key, std::vector<Element> cells);
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and where Unicode's
 // line breaking (UAX #14) allows, such as after a space or a hyphen, where a line would grow wider.
@@ -768,13 +785,17 @@ struct Export ScrollRegion {
 };
 
 // A slider's parts in its bounds' coordinates. The thumb is 11 along its travel and 17 across it;
-// the channel is 4 across, inset 5 at each end. `start` is the thumb's leftmost or topmost
-// position, and `travel` the distance it can move. Maximum is rightward horizontally and upward
-// vertically.
+// the channel is 4 across, inset kChannelInset at each end. `start` is the thumb's leftmost or
+// topmost position, and `travel` the distance it can move. Maximum is rightward horizontally and
+// upward vertically.
 struct Export Trackbar {
   static constexpr float kThumbWidth = 17;
   static constexpr float kThumbHeight = 11;
   static constexpr float kChannelWidth = 4;
+  // How far in from either end the channel starts: where a field's white starts inside its ring,
+  // so a slider lines up with the fields and check boxes of a form. The thumb's travel spans the
+  // whole slider, so at either end it covers the channel's.
+  static constexpr float kChannelInset = 2;
 
   Rect channel, thumb;
   float start = 0, travel = 0;

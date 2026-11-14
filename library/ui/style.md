@@ -102,8 +102,8 @@ turns `scrollThumbPointed`. A pressed arrow sinks while the pointer is over it, 
 400 ms and every 50 ms after that. A press in the channel pages the same way, until the thumb
 reaches the pointer.
 
-**Trackbar.** A four-unit sunken channel in `latched` and an 11 × 17 pointed thumb, with a rule at
-rest and a raise when pointed at. Ticks fall on the thumb's center column.
+**Trackbar.** A four-unit sunken channel in `latched`, 2 in from either end as a field's white is,
+and an 11 × 17 pointed thumb, with a rule at rest and a raise when pointed at. Ticks fall on the thumb's center column.
 
 **Group box.** A rule, with its legend on the top edge. Legend text and contents both start 8 in;
 contents start 4 below the legend's line.
@@ -129,7 +129,11 @@ list view's is.
 **Toolbar strip.** 26 tall, holding 22-unit controls with 2 above and below. A grip (3 × 18,
 raised) starts it; separators are 2 × 18 etched lines with 3 either side.
 
-**Status bar.** 22 tall, cells divided by 14-unit etched lines.
+**Status bar.** 22 tall, along the window's bottom edge, with an etched line across its top. Cells
+start 4 in, divided by 14-unit etched lines with 4 either side.
+
+**Etched line.** Two units: `shadow` over `highlight`, dividing a window's parts, as above a
+dialog's buttons.
 
 **Focus.** A one-unit dotted rectangle, 4 in on a push button and around the label on a check box or
 radio button.
@@ -195,7 +199,7 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbors have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **Missing controls.** See the [implemented controls](README.md). Group boxes,
-  menu bars, submenus, toolbar strips and status bars remain future work. The list view
+  menu bars, submenus and toolbar strips remain future work. The list view
   ([`ui::table`](README.md#tables)) has its details view only, and its header items have no
   grip for resizing them.
 - **Trackbar ticks.** Horizontal and vertical trackbars have no ticks, so their thumbs are

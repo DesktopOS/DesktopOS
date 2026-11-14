@@ -172,6 +172,8 @@ std::string_view roleKey(Role role) {
     return "item";
   case Role::Separator:
     return "separator";
+  case Role::StatusBar:
+    return "statusbar";
   }
   return "element";
 }

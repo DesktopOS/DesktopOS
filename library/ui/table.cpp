@@ -711,13 +711,14 @@ private:
     return header ? static_cast<long>(*header) : kNothing;
   }
 
-  // Scrolls the least that shows row `index` in the body.
+  // Scrolls the least that shows row `index` in the body, or its top in a body shorter than a row,
+  // as a window's first layout can be before it takes its size.
   static void show(TableState &state, const TableGeometry &geometry, size_t index) {
     float top = static_cast<float>(index) * TableGeometry::kRow;
     if (top < state.offset) {
       state.offset = top;
     } else if (top + TableGeometry::kRow > state.offset + geometry.body.height) {
-      state.offset = std::max(0.0f, top + TableGeometry::kRow - geometry.body.height);
+      state.offset = std::clamp(top + TableGeometry::kRow - geometry.body.height, 0.0f, top);
     }
   }
 

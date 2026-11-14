@@ -2026,8 +2026,9 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
                                  [&] {
-                                   // 320 less the tree's default 8 of padding each side.
-                                   return application.host.tree().root().bounds.width == 304 &&
+                                   // The whole width: the form keeps its own margin, so
+                                   // that its status bar spans the window.
+                                   return application.host.tree().root().bounds.width == 320 &&
                                           application.host.frames() > frames;
                                  }),
              "Settings presents the resized declaration");

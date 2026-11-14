@@ -76,7 +76,8 @@ fills. A button is as wide as its label plus 8 either side, at least 72.
 A row gives its fixed and content children their widths, shrinking them in proportion when they
 do not fit, and shares what is left among its fills by weight, after the gap its `Arrangement`
 gives (four units by default) between children. Each child is as tall as the row, or its own
-height at the top with `Arrangement::alignTop`. A column stacks its children at their preferred heights and shares the
+height at the top with `Arrangement::alignTop`. A column keeps `Arrangement::inset` units clear
+inside each of its edges, and nothing else has an inset. A column stacks its children at their preferred heights and shares the
 height left after them and its gaps among the children whose height fills, down to zero when
 space is insufficient; that lets a scroll viewport fill the space between a header and footer.
 In a column, a child is its own width up to the column's, and fills the column's otherwise.
@@ -91,9 +92,15 @@ to regular text when bold is unavailable.
 `ui::labelled` makes a row of a label and the controls it names. In a `ui::grid`, the first
 children of its rows share one column, as wide as the widest of their content plus 4 (two fifths
 of the grid with no text measure), so the controls after them line up and lay out as any row's
-children do. Anything in a grid that is not a row spans it, as a heading does, and a grid
-stacks its children at their preferred heights. A label's content is its text's width, which
-sizes that column, but a label's width fills unless it declares otherwise.
+children do. A grid can also be given captions that are not among its rows, which the column is
+wide enough for too, so that a form whose pages each have a grid, as the Settings window's do,
+starts its controls in the same place on every page. Anything in a grid that is not a row spans
+it, as a heading does, and a grid stacks its children at their preferred heights. A label's
+content is its text's width, which sizes that column, but a label's width fills unless it declares
+otherwise.
+
+`ui::etchedLine` divides a window's parts, as above a dialog's buttons: a two-unit
+[etched line](style.md#edges) across the width it is given.
 
 A scroll region is 240 units tall unless declared otherwise, clamps its offset after
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
@@ -119,6 +126,15 @@ makes none. Up, Down, Page Up, Page Down, Home and End that a row has no use for
 first control in the row they reach, scrolling it into view, which makes it. Tab visits only the
 rows made. A list reports how many rows it has to an [accessibility provider](#accessibility),
 whose tree holds only the rows made.
+
+### Status bars
+
+`ui::statusBar` is 22 units tall, with an etched line across its top, and lays its cells out as a
+row does, 4 units in from either end and 10 apart, with a 14-unit etched line in the middle of each
+gap. A cell is usually a label, which fills, so the last one takes what the others leave. It goes
+along the window's bottom edge: last in the root column, in a window host with no padding, with
+the rest of the window in a column whose inset keeps the margin, as the
+[Settings window](../../apps/settings/README.md) does.
 
 ### Tables
 
@@ -383,8 +399,9 @@ maximum at the top and the minimum at the bottom, 100 units
 tall by default. `Element::height` overrides either height. Its label is descriptive
 and is not drawn; applications supply captions and value readouts separately.
 
-`Trackbar::of` gives a 4-unit channel down its middle and a thumb 11 units along its
-travel and 17 across, centered across the control. A press on the
+`Trackbar::of` gives a 4-unit channel down its middle, 2 units in from either end, where a
+field's white starts, and a thumb 11 units along its travel and 17 across, centered across the
+control, which covers the channel's end at either limit. A press on the
 thumb takes hold of it, and a press beside it moves the thumb there and takes hold of
 its middle; either way the thumb follows the pointer until the release, wherever the
 pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
@@ -454,7 +471,7 @@ the declaration said that only its kind uses, such as a binding or a range, and 
 from the element. Its role is what it is to an [accessibility provider](#accessibility), and
 `Control::valid` and `accepts` are how `Tree::update` checks a declaration: radio buttons sharing
 a binding need different choices, a menu holds only items and separators, and only a menu holds
-them. What has to last between declarations, such as an open list's
+them; an etched line is the separator anything but a menu holds. What has to last between declarations, such as an open list's
 highlighted row or a drag, is the node's `state`, which the control creates. A new declaration
 keeps it while its control is of the same type, and the control's `updated` then brings it into
 line with the new declaration.
@@ -475,7 +492,7 @@ and sets the padding the tree is laid out within. A control can open an overlay 
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
 
-Every element is a control: labels and separators, which only show;
+Every element is a control: labels, separators and etched lines, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
 slider, spin box, text field, table, list box, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
@@ -483,8 +500,8 @@ field's selection drag are pointer captures. A radio group's members share one T
 `Control::tabStop`. Typing reaches the focused control through `Tree::text` and its
 `Control::text`: a field inserts it, and a table finds a row by it. A control that edits text gives
 the clipboard and plumbing its text through `Control::target`, and hears a cut or paste finish
-through `Control::edit` (see [text editing](#text-editing)). Rows, columns, grids, scroll regions and menus
-are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
+through `Control::edit` (see [text editing](#text-editing)). Rows, columns, grids, scroll regions, menus
+and status bars are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
 the protocol, so an application's own container can scroll the same way. A menu, always a tree's
 root, chooses and activates its items through the root's hooks, and draws its inset and rule as

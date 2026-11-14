@@ -201,13 +201,15 @@ Trackbar Trackbar::of(const Node &slider) {
   if (horizontal) {
     result.thumb = {position, b.y + std::floor((b.height - kThumbWidth) / 2), kThumbHeight,
                     kThumbWidth};
-    result.channel = {b.x + 5, result.thumb.y + std::floor((kThumbWidth - kChannelWidth) / 2),
-                      std::max(0.0f, b.width - 10), kChannelWidth};
+    result.channel = {b.x + kChannelInset,
+                      result.thumb.y + std::floor((kThumbWidth - kChannelWidth) / 2),
+                      std::max(0.0f, b.width - 2 * kChannelInset), kChannelWidth};
   } else {
     result.thumb = {b.x + std::floor((b.width - kThumbWidth) / 2), position, kThumbWidth,
                     kThumbHeight};
-    result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2), b.y + 5,
-                      kChannelWidth, std::max(0.0f, b.height - 10)};
+    result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2),
+                      b.y + kChannelInset, kChannelWidth,
+                      std::max(0.0f, b.height - 2 * kChannelInset)};
   }
   return result;
 }

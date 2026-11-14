@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <settings/path.h>
 #include <settings/registry.h>
@@ -22,11 +23,10 @@ namespace desktop::settings {
 //
 // With more than one domain, a list down the window's left side chooses one, and the form shows
 // that domain's settings beside it. Edits in a domain are kept while another is shown, and Apply
-// writes every domain's edits. The list also names the window's own pages (Page), after the
-// domains.
+// writes every domain's edits. The list also names the window's own pages (Page).
 //
 // One control per leaf key, chosen by the schema, as apps/settings/README.md tabulates. Each
-// setting has its label in a column the form's labels share, and its control beside it. Objects
+// setting has its label in a column every domain's labels share, and its control beside it. Objects
 // become headed groups. A map -- an object whose members the schema does not name, only their
 // shape, by `additionalProperties` -- is a list of named entries to choose, add and remove, with
 // the chosen entry's settings below it, and so is an array of objects with `x-ui-entry-title`.
@@ -104,16 +104,16 @@ public:
   };
 
   // A page of the window's own in place of a domain's settings, such as the Settings window's
-  // Privacy page. The list of pages names them after the domains. A page acts as it is used, so the
-  // footer shows only its own status line with one, not Apply, Restore defaults or the form's
-  // status.
+  // Privacy page. The list of pages names them among the system's domains. A page acts as it is
+  // used, so it has no Apply or Restore defaults, and the status bar shows its own status rather
+  // than the form's.
   struct Page {
     std::string name;    // as select names it, such as "privacy"
     std::string heading; // as the list of pages shows it
     std::function<ui::Element()> view;
     // Runs each time the page is chosen, as by select or the list, to bring it up to date.
     std::function<void()> shown;
-    // What the footer's status line says, or nothing.
+    // What the status bar says, or nothing.
     std::function<std::string()> status;
   };
   std::vector<Page> pages;
@@ -122,6 +122,10 @@ public:
   bool busy = false;
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
+
+  // How wide the settings, or a page, and the buttons below them grow, scroll bar included, so a
+  // wide window does not stretch a slider across it.
+  static constexpr float kWidth = 480;
 
   // Chooses a file for a path field (`x-ui-control: "file"`), offering the kinds of file its schema
   // lists: the window opens a file dialog, which writes the path chosen into the field's content.
@@ -145,10 +149,7 @@ public:
   // third column names a zone. See services/time.md.
   std::string zoneTable = "/Desktop/Data/Zoneinfo/zone1970.tab";
 
-  // Builds the controls from every domain's schema and fills them with current values. Domains are
-  // ordered with `system` first, then the rest, each by the name the list shows. The window's
-  // registry holds only the system's domains (see main.cpp), but the order holds for any registry
-  // it is given.
+  // Builds the controls from every domain's schema and fills them with current values.
   void build(const Registry &registry) {
     const auto keep = selected();
     fields_.clear();
@@ -164,12 +165,6 @@ public:
         named.push_back({name, pageTitle(name, store->schema().document()), store});
       }
     }
-    std::sort(named.begin(), named.end(), [](const Named &left, const Named &right) {
-      const bool leftSystem = left.name.rfind("system.", 0) == 0;
-      const bool rightSystem = right.name.rfind("system.", 0) == 0;
-      return leftSystem == rightSystem ? left.title < right.title : leftSystem;
-    });
-
     for (const auto &[name, title, store] : named) {
       groups_.push_back(
           {name, heading(name, store->schema().document()), title, fields_.size(), 0});
@@ -329,7 +324,7 @@ public:
   }
 
   // Adds an entry to a map, with its settings at the entry schema's defaults, and shows it.
-  // Refused, with the reason in the status line, for a name that is empty or already an entry's.
+  // Refused, with the reason in the status bar, for a name that is empty or already an entry's.
   bool addEntry(Map &map, std::string name) {
     if (name.empty()) {
       status = "Type a name for the new entry first.";
@@ -421,69 +416,110 @@ public:
     return nullptr;
   }
 
+  // The list of pages, if there is more than one, beside what the one chosen shows, then the status
+  // bar along the window's bottom edge. Its window host has no padding, so that the bar spans the
+  // window, and the rest keeps an 8-unit margin.
   ui::Element view() {
     using namespace ui;
-    const bool list = groups_.size() + pages.size() > 1;
-    auto window = list ? pane() : pane("window");
-    if (!list) {
-      return window;
+    const auto rows = order();
+    auto shown = pane();
+    shown.width = fill().atMost(kWidth);
+    shown.height = fill();
+    auto main = std::move(shown);
+    if (rows.size() > 1) {
+      std::vector<std::string> titles;
+      for (auto index : rows) {
+        titles.push_back(index < groups_.size() ? groups_[index].title
+                                                : pages[index - groups_.size()].heading);
+      }
+      auto chooser = listBox("pages", std::move(titles), shown_.bind(),
+                             {lifetime.token(), [this] { chosen(); }});
+      chooser.height = fill();
+      main = row("main", {std::move(chooser), std::move(main)}, {.gap = 8});
+      main.height = fill();
     }
-    std::vector<std::string> titles;
-    for (const auto &group : groups_) {
-      titles.push_back(group.title);
+    auto body = column("body", {std::move(main)}, {.inset = 8});
+    body.height = fill();
+    // While an edit has no value, the status bar names it in place of the form's status, since it
+    // may be in another domain.
+    std::string said;
+    if (const auto *page = shownPage()) {
+      said = page->status ? page->status() : std::string();
+    } else {
+      const auto needed = busy ? std::string() : missing();
+      said = needed.empty() ? status : needed;
     }
-    for (const auto &page : pages) {
-      titles.push_back(page.heading);
-    }
-    auto chooser = listBox("pages", std::move(titles), shown_.bind(),
-                           {lifetime.token(), [this] { chosen(); }});
-    chooser.height = fill();
-    window.width = fill();
-    return row("window", {std::move(chooser), std::move(window)}, {.gap = 8});
+    return column("window", {std::move(body), statusBar("status-bar", {label("status", said)})},
+                  {.gap = 0});
   }
 
 private:
   struct Group {
     std::string name;    // the domain these fields belong to
-    std::string heading; // the status line's name for it, with where it is
+    std::string heading; // the status bar's name for it, with where it is
     std::string title;   // the list of pages' name for it
     size_t first = 0;
     size_t count = 0;
   };
 
+  // The list's rows, top to bottom, each a domain's group or, past the groups, a page: the system's
+  // domains and the window's own pages, then the rest, each alphabetically by the name the list
+  // shows. The window's registry holds only the system's domains (see main.cpp), but the order
+  // holds for any registry it is given.
+  std::vector<size_t> order() const {
+    std::vector<size_t> rows(groups_.size() + pages.size());
+    std::iota(rows.begin(), rows.end(), size_t(0));
+    auto title = [this](size_t index) -> const std::string & {
+      return index < groups_.size() ? groups_[index].title : pages[index - groups_.size()].heading;
+    };
+    auto system = [this](size_t index) {
+      return index >= groups_.size() || groups_[index].name.rfind("system.", 0) == 0;
+    };
+    std::stable_sort(rows.begin(), rows.end(), [&](size_t left, size_t right) {
+      return system(left) == system(right) ? title(left) < title(right) : system(left);
+    });
+    return rows;
+  }
+
   // The list's row for a domain or page, by its name.
   std::optional<size_t> indexOf(std::string_view name) const {
-    for (size_t index = 0; index < groups_.size(); ++index) {
-      if (groups_[index].name == name) {
-        return index;
-      }
-    }
-    for (size_t index = 0; index < pages.size(); ++index) {
-      if (pages[index].name == name) {
-        return groups_.size() + index;
+    const auto rows = order();
+    for (size_t row = 0; row < rows.size(); ++row) {
+      const auto index = rows[row];
+      if ((index < groups_.size() ? groups_[index].name : pages[index - groups_.size()].name) ==
+          name) {
+        return row;
       }
     }
     return std::nullopt;
   }
 
+  // The group or page the list has selected, as an index into the groups and then the pages.
+  std::optional<size_t> shownIndex() const {
+    const auto row = shown_.get();
+    if (!row) {
+      return std::nullopt;
+    }
+    const auto rows = order();
+    return *row < rows.size() ? std::optional(rows[*row]) : std::nullopt;
+  }
+
   // The group the list has selected, or null.
   const Group *shownGroup() const {
-    const auto index = shown_.get();
+    const auto index = shownIndex();
     return index && *index < groups_.size() ? &groups_[*index] : nullptr;
   }
 
   // The page the list has selected, or null.
   const Page *shownPage() const {
-    const auto index = shown_.get();
-    return index && *index >= groups_.size() && *index - groups_.size() < pages.size()
-               ? &pages[*index - groups_.size()]
-               : nullptr;
+    const auto index = shownIndex();
+    return index && *index >= groups_.size() ? &pages[*index - groups_.size()] : nullptr;
   }
 
   // What is shown beside the list of pages, or as the whole window with no list: the settings or
-  // page, then the footer. A page or domain's content is keyed by its name, so each keeps its own
-  // scroll position and a new one starts at its top.
-  ui::Element pane(std::string name = "pane") {
+  // page, then, for settings, an etched line and their buttons. A page or domain's content is keyed
+  // by its name, so each keeps its own scroll position and a new one starts at its top.
+  ui::Element pane() {
     using namespace ui;
     std::vector<Element> contents;
     if (groups_.empty() && pages.empty()) {
@@ -495,9 +531,10 @@ private:
       auto keyed = column(page->name, {std::move(shown)});
       keyed.height = fill();
       contents.push_back(std::move(keyed));
-      contents.push_back(column("footer", {label("status", page->status ? page->status() : "")}));
-      return column(std::move(name), std::move(contents), {.gap = 8});
+      return column("pane", std::move(contents), {.gap = 8});
     }
+    // Every page's captions share one column, so a control starts in the same place on each.
+    const auto shared = captions();
     std::vector<Element> body;
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
@@ -512,16 +549,16 @@ private:
             control(*fields_[index], items);
             ++index;
           }
-          body.push_back(scroll(key + "-items", {grid(key + "-grid", std::move(items))}, 160));
+          body.push_back(
+              scroll(key + "-items", {grid(key + "-grid", std::move(items), {}, shared)}, 160));
           continue;
         }
         control(*fields_[index], body);
         ++index;
       }
     }
-    // Apply is the default, so Enter in a field applies the form. While an edit has no value, the
-    // status line names it in place of the form's status, since it may be in another domain.
-    const auto needed = busy ? std::string() : missing();
+    // Apply is the default, so Enter in a field applies the form.
+    const bool ready = !busy && missing().empty();
     auto apply = defaultButton("apply", busy ? "Applying..." : "Apply",
                                {lifetime.token(),
                                 [this] {
@@ -529,23 +566,51 @@ private:
                                     save();
                                   }
                                 }},
-                               !busy && needed.empty());
+                               ready);
     auto reset = button("reset", "Restore defaults",
                         {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
-    // The fields' labels share one column, so their controls line up.
-    auto settings = scroll("settings", {grid("fields", std::move(body))});
+    auto settings = scroll("settings", {grid("fields", std::move(body), {}, shared)});
     settings.height = fill();
     auto keyed =
         column(shownGroup() ? shownGroup()->name : std::string("none"), {std::move(settings)});
     keyed.height = fill();
     contents.push_back(std::move(keyed));
-    auto help = paragraph(
-        "help", "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
-        LabelStyle::Secondary);
-    contents.push_back(column(
-        "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
-                   label("status", needed.empty() ? status : needed), std::move(help)}));
-    return column(std::move(name), std::move(contents), {.gap = 8});
+    contents.push_back(
+        column("footer",
+               {etchedLine("edge"),
+                row("actions", {std::move(reset), spacer("action-space"), std::move(apply)})},
+               {.gap = 8}));
+    return column("pane", std::move(contents), {.gap = 8});
+  }
+
+  // What the first column of each domain's grid holds, every domain's and every map entry's, as
+  // controlRows captions them: a check box that can be changed and a heading have none.
+  std::vector<std::string> captions() {
+    std::vector<std::string> result;
+    auto add = [&](auto &&self, const Field &field) -> void {
+      if (field.hidden || field.type == "object" || (field.type == "boolean" && !field.readOnly)) {
+        return;
+      }
+      if (!field.map) {
+        result.push_back(title(field));
+        return;
+      }
+      auto named = field.map->noun;
+      named[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(named[0])));
+      result.push_back(std::move(named));
+      result.push_back("New " + field.map->noun);
+      for (const auto &entry : field.map->entries) {
+        for (const auto &each : entry->fields) {
+          self(self, *each);
+        }
+      }
+    };
+    for (const auto &field : fields_) {
+      add(add, *field);
+    }
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
   }
 
   // A domain or page was chosen: a page is brought up to date.
@@ -1350,11 +1415,10 @@ private:
     // A check box carries its own title after the box, as in Windows, so its label column is empty
     // and the box lines up with the other controls.
     if (field.type == "boolean") {
-      into.push_back(labelled(id + "-row", label(id + "-label", ""),
-                              {checkbox(id, title(field), field.flag.bind(),
-                                        {lifetime.token(), [this] {
-                                           status = "Preview updated; not yet applied.";
-                                         }})}));
+      into.push_back(indicated(
+          id + "-row", label(id + "-label", ""),
+          checkbox(id, title(field), field.flag.bind(),
+                   {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }})));
       return;
     }
     if (field.type == "array") {
@@ -1375,8 +1439,8 @@ private:
             id + "-" + spelling, field.titles[i], spelling, field.content.bind(),
             {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
       }
-      into.push_back(labelled(id + "-choices", label(id + "-name", title(field)),
-                              {column(id + "-options", std::move(choices))}, {.alignTop = true}));
+      into.push_back(indicated(id + "-choices", label(id + "-name", title(field)),
+                               column(id + "-options", std::move(choices)), true));
       return;
     }
     const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
@@ -1588,7 +1652,7 @@ private:
   }
 
   // Adds what was typed after the selected row, or at the end, as a value of the items' type.
-  // Refused, with the reason in the status line, if it is empty or already listed.
+  // Refused, with the reason in the status bar, if it is empty or already listed.
   void addItem(Field &field) {
     const auto typed = field.item.get();
     if (typed.empty()) {
@@ -1772,6 +1836,19 @@ private:
         control(*field, into);
       }
     }
+  }
+
+  // A row of the grid holding check boxes or radio buttons, whose indicators are drawn at their
+  // left edge: 2 units further in than the other rows' controls start, so that they line up with
+  // the white of a field or drop-down, inside its two-unit ring of face, and a slider's channel.
+  // The row has no gap of its own, and a spacer in its place is that much wider.
+  static ui::Element indicated(std::string key, ui::Element caption, ui::Element boxes,
+                               bool alignTop = false) {
+    constexpr ui::Arrangement kRow{};
+    auto lead = ui::spacer(key + "-lead");
+    lead.width = kRow.gap + 2;
+    return ui::labelled(std::move(key), std::move(caption), {std::move(lead), std::move(boxes)},
+                        {.gap = 0, .alignTop = alignTop});
   }
 
   static std::string suffix(const Field &field) {

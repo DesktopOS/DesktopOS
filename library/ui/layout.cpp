@@ -1,13 +1,15 @@
 #include <algorithm>
 #include <cmath>
+#include <drawing/pixels.h>
 #include <optional>
 #include <span>
 #include <string>
 #include <ui/control.h>
 #include <utility>
 
-// The containers: rows, columns, grids, scroll regions and menus, which place their children by the
-// lengths they declare, and the scrolling of regions and menus. See library/ui/README.md#layout.
+// The containers: rows, columns, grids, scroll regions, menus and status bars, which place their
+// children by the lengths they declare, the scrolling of regions and menus, and the etched lines
+// that divide a window's parts. See library/ui/README.md#layout.
 namespace desktop::ui {
 namespace {
 // Between scroll content and its bar.
@@ -16,19 +18,53 @@ constexpr float kBarGap = 4;
 // How far an arrow or a key scrolls: one 18-unit row.
 constexpr float kLine = 18;
 
+// An etched line along the top of `r`, or down its left side: one unit of shadow, then one of
+// highlight, each the width the pixel grid gives a one-unit rule.
+void etch(Painter &p, Rect r, bool down) {
+  drawing::PixelGrid grid(p.canvas);
+  if (down) {
+    float x = grid.x(r.x), width = grid.width();
+    p.box({x, r.y, width, r.height}, p.colors.shadow);
+    p.box({x + width, r.y, width, r.height}, p.colors.highlight);
+  } else {
+    float y = grid.y(r.y), height = grid.height();
+    p.box({r.x, y, r.width, height}, p.colors.shadow);
+    p.box({r.x, y + height, r.width, height}, p.colors.highlight);
+  }
+}
+
+// A horizontal etched line: a separator outside menus, which take only their own.
+class EtchedLineControl : public Control {
+public:
+  Role role() const override { return Role::Separator; }
+  bool enabled(const Element &) const override { return false; }
+  Size measure(const Tree &, const Node &, Constraints) const override { return {0, 2}; }
+  void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
+    etch(p, node.bounds, false);
+  }
+};
+bool etched(const Element &element) {
+  return dynamic_cast<const EtchedLineControl *>(element.control.get()) != nullptr;
+}
+
 // What the containers share: they hold children, take no focus, paint their children, and space
 // them by their arrangement.
 class BoxControl : public Control {
 public:
   explicit BoxControl(Arrangement arrangement) : arrangement_(arrangement) {}
   bool enabled(const Element &) const override { return false; }
+  // Only a column keeps an inset.
   bool valid(const Element &, std::span<const Element *const>) const override {
-    return std::isfinite(arrangement_.gap) && arrangement_.gap >= 0;
+    const auto inset = arrangement_.inset;
+    return std::isfinite(arrangement_.gap) && arrangement_.gap >= 0 && std::isfinite(inset) &&
+           inset >= 0 && (inset == 0 || role() == Role::Column);
   }
-  // Anything but a menu and its items: a menu is only ever a tree's root.
+  // Anything but a menu and its items: a menu is only ever a tree's root. An etched line is the one
+  // separator outside a menu.
   bool accepts(const Element &child) const override {
     auto role = child.role();
-    return role != Role::Menu && role != Role::MenuItem && role != Role::Separator;
+    return role != Role::Menu && role != Role::MenuItem &&
+           (role != Role::Separator || etched(child));
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     for (const auto &child : node.children) {
@@ -130,9 +166,11 @@ public:
   ColumnControl(Role kind, Arrangement arrangement) : BoxControl(arrangement), kind_(kind) {}
   Role role() const override { return kind_; }
 
-  // No natural width; as tall as its children and the gaps between them.
+  // No natural width; as tall as its children, the gaps between them and its inset.
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
+    const auto inset = arrangement_.inset;
     float width = std::isfinite(constraints.maxWidth) ? constraints.maxWidth : 0;
+    width = std::max(0.0f, width - 2 * inset);
     if (kind_ == Role::Scroll) {
       width = std::max(0.0f, width - ScrollBar::kWidth - kBarGap);
     }
@@ -140,11 +178,14 @@ public:
     for (const auto &child : node.children) {
       height += tree.preferred(child, childWidth(tree, child, width)).height + arrangement_.gap;
     }
-    return {0, std::max(0.0f, height - arrangement_.gap)};
+    return {0, std::max(0.0f, height - arrangement_.gap) + 2 * inset};
   }
 
   void arrange(Tree &tree, Node &node) const override {
-    const auto bounds = node.bounds;
+    const auto inset = arrangement_.inset;
+    const Rect bounds{node.bounds.x + inset, node.bounds.y + inset,
+                      std::max(0.0f, node.bounds.width - 2 * inset),
+                      std::max(0.0f, node.bounds.height - 2 * inset)};
     const auto gap = arrangement_.gap;
     const bool menu = kind_ == Role::Menu;
     const bool scrolls = kind_ != Role::Column;
@@ -550,7 +591,7 @@ public:
   MenuControl() : ScrollControl(Role::Menu, {0, false}) {}
 
   bool accepts(const Element &child) const override {
-    return child.role() == Role::MenuItem || child.role() == Role::Separator;
+    return child.role() == Role::MenuItem || (child.role() == Role::Separator && !etched(child));
   }
   float padding(float) const override { return MenuMetrics::kInset; }
   void paintPadding(Painter &p, const Tree &, const Node &node) const override {
@@ -662,13 +703,14 @@ private:
   }
 };
 
-// A grid: rows whose first children line up in one column, as wide as the widest of them plus 4,
-// with the rest of each row after it; anything else spans the grid, as a heading does. With no text
-// measure to find their widths, the first column is two fifths of the grid. It stacks as a column
-// does, at preferred heights.
+// A grid: rows whose first children line up in one column, as wide as the widest of them, or of
+// the captions it was declared with, plus 4, with the rest of each row after it; anything else
+// spans the grid, as a heading does. With no text measure to find their widths, the first column is
+// two fifths of the grid. It stacks as a column does, at preferred heights.
 class GridControl : public BoxControl {
 public:
-  using BoxControl::BoxControl;
+  GridControl(Arrangement arrangement, std::vector<std::string> captions)
+      : BoxControl(arrangement), captions_(std::move(captions)) {}
   Role role() const override { return Role::Grid; }
 
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
@@ -715,9 +757,14 @@ private:
     const auto *row = dynamic_cast<const RowControl *>(child.element.control.get());
     return row && !child.children.empty() ? row : nullptr;
   }
-  // The first column: the widest first child's content, plus 4.
-  static float first(const Tree &tree, const Node &grid, float width) {
+  // The first column: the widest first child's content, or caption, plus 4.
+  float first(const Tree &tree, const Node &grid, float width) const {
     float widest = 0;
+    if (const auto &measure = tree.measurer()) {
+      for (const auto &caption : captions_) {
+        widest = std::max(widest, measure(caption));
+      }
+    }
     for (const auto &child : grid.children) {
       if (lined(child)) {
         const auto &cell = child.children.front();
@@ -746,6 +793,47 @@ private:
       tallest = std::max(tallest, tree.preferred(child.children[i], given[i]).height);
     }
     return tallest;
+  }
+
+  std::vector<std::string> captions_;
+};
+
+// A status bar: an etched line across its top, then its cells as a row lays them out, 4 in from
+// either end and 10 apart, with an etched line 14 tall in the middle of each gap.
+class StatusBarControl : public BoxControl {
+public:
+  StatusBarControl() : BoxControl({kBetween, false, 0}) {}
+  Role role() const override { return Role::StatusBar; }
+  Size measure(const Tree &, const Node &, Constraints) const override { return {0, kHeight}; }
+  void arrange(Tree &tree, Node &node) const override {
+    const auto inner = cells(node);
+    auto given = widths(tree, node, kBetween, inner.width);
+    float x = inner.x;
+    for (size_t i = 0; i < node.children.size(); ++i) {
+      tree.place(node.children[i], {x, inner.y, given[i], inner.height}, node.clip);
+      x += given[i] + kBetween;
+    }
+  }
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    const auto b = node.bounds;
+    etch(p, b, false);
+    const auto inner = cells(node);
+    for (size_t i = 1; i < node.children.size(); ++i) {
+      const auto &cell = node.children[i].bounds;
+      etch(p, {cell.x - kBetween + kEnds, inner.y + std::floor((inner.height - 14) / 2), 2, 14},
+           true);
+    }
+    BoxControl::paint(p, tree, node, shown);
+  }
+
+private:
+  // The ends' margin is also what each side of a divider keeps clear.
+  static constexpr float kHeight = 22, kBetween = 10, kEnds = 4;
+  // Where its cells go: below its etched line, 4 in from either end.
+  static Rect cells(const Node &node) {
+    const auto b = node.bounds;
+    return {b.x + kEnds, b.y + 2, std::max(0.0f, b.width - 2 * kEnds),
+            std::max(0.0f, b.height - 2)};
   }
 };
 
@@ -851,8 +939,22 @@ Element labelled(std::string key, Element caption, std::vector<Element> controls
   }
   return row(std::move(key), std::move(children), arrangement);
 }
-Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement) {
+Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement,
+             std::vector<std::string> captions) {
   return container(std::move(key), std::move(rows),
-                   std::make_shared<const GridControl>(arrangement));
+                   std::make_shared<const GridControl>(arrangement, std::move(captions)));
+}
+Element etchedLine(std::string key) {
+  static const auto made = std::make_shared<const EtchedLineControl>();
+  Element result;
+  result.key = std::move(key);
+  result.control = made;
+  return result;
+}
+Element statusBar(std::string key, std::vector<Element> cells) {
+  static const auto made = std::make_shared<const StatusBarControl>();
+  auto result = container(std::move(key), std::move(cells), made);
+  result.height = fixed(22);
+  return result;
 }
 } // namespace desktop::ui

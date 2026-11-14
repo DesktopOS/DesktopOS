@@ -7,7 +7,7 @@
   "properties": {
     "displayOffOnBattery": {
       "type": "number",
-      "title": "On battery, turn off the screen after",
+      "title": "On battery, screen off after",
       "description": "Minutes without keyboard or pointer input before the screen goes dark while the machine runs on its battery. Any input lights it again, and the key or click that does is not passed on. 0 never turns it off.",
       "minimum": 0,
       "maximum": 240,
@@ -19,7 +19,7 @@
     },
     "displayOffOnAC": {
       "type": "number",
-      "title": "Plugged in, turn off the screen after",
+      "title": "Plugged in, screen off after",
       "description": "Minutes without keyboard or pointer input before the screen goes dark while the machine is plugged in, or cannot tell whether it is. Any input lights it again, and the key or click that does is not passed on. 0 never turns it off.",
       "minimum": 0,
       "maximum": 240,

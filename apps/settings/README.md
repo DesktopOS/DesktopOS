@@ -1,7 +1,7 @@
 # Settings
 
 Run `Settings` from the launcher or a shell. Its window opens
-[floating](../../services/windows.md#floating-windows) in the middle of the screen, 760 by 540
+[floating](../../services/windows.md#floating-windows) in the middle of the screen, 616 by 540
 units, or as much of that as fits.
 
 The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks
@@ -9,7 +9,7 @@ every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
 and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
-there beside it; choosing another shows its settings instead. After the domains, it names the
+there beside it; choosing another shows its settings instead. It also names the
 [Privacy](#privacy) page. Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
@@ -42,16 +42,20 @@ automatic. `"x-ui-hidden": true` shows no control for a key the form still loads
 `x-ui-entry-noun` names a map's entries in its controls. A control's tooltip is the schema's
 `description`, with a spin box's limits after it.
 
-The list of pages runs the height of the window. Settings scroll in the space beside it and above a
-fixed footer: Restore defaults on the left, Apply on the right, followed by status and quieter
-keyboard help. Object and array headings use bold text and extra space around their rows. The
-viewport grows with the window; arrays retain their own bounded scrolling inside it. Each page keeps
-its scroll position while another is shown.
+The list of pages runs down the window's left side, above a [status bar](../../library/ui/README.md#status-bars)
+along its bottom edge. Settings scroll in the space beside the list, above an etched line and
+Restore defaults on the left, Apply on the right. The settings and their buttons grow with the
+window up to 480 units wide (`Form::kWidth`), scroll bar included, and keep to its left beyond that.
+Object and array headings use bold text and extra space around their rows. The viewport grows with
+the window; arrays retain their own bounded scrolling inside it. Each page keeps its scroll position
+while another is shown.
 
 Each setting has its label, then its control; radio choices form a column whose
-caption aligns with the first option. The labels share a column as wide as the
-domain's widest, so the controls line up, and a check box sits in the
-control column with its title after it. A text field's label is the schema's `title` followed by
+caption aligns with the first option. The labels share one column on every page, as wide as the
+widest of all of them, so each page's controls start in the same place. A check box sits in the
+control column with its title after it, and its box, like a radio button's, is 2 units further in,
+where a field's white, a drop-down's and a slider's channel start inside their edges. A text field's
+label is the schema's `title` followed by
 any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible before
 it is enforced; a slider, spin box or drop-down of presets shows those itself and is labeled by the
 title alone. Adding a property to a schema adds a setting to this window; `form.h` names none.
@@ -80,8 +84,8 @@ reading the domain through its registry rather than opening it a second time. Sc
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
-The list names domains with `system` first, then the rest, each alphabetically by the title it
-shows, and the window opens on the first, or on the one `--domain` names, as in
+The list names the `system` domains and the Privacy page first, then the rest, each alphabetically
+by the title it shows, and the window opens on the first, or on the one `--domain` names, as in
 `Settings --domain system.display`, or a `settings:system.display`
 [intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
 Settings menu opens it. A form over one domain, as an application's
@@ -94,7 +98,7 @@ edited. Apply writes every domain's edits, not only the shown one's. It disables
 itself for a pending update, or while any domain has an edited field left empty, unless the field
 is a plain string the schema lets be empty (no `format`, and no `minLength` above zero), such as a
 path left unset. A field that is empty because its optional key is unset, and that was not edited,
-is not written and does not disable Apply. While one disables it, the status line names it, by
+is not written and does not disable Apply. While one disables it, the status bar names it, by
 domain, then any map entry, then setting, as in `Apply needs a value for System / Install / Source.`, so one on a page not shown can be found. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
 to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
@@ -119,9 +123,9 @@ Wheel and Page Up/Page Down scroll the list; Up/Down scroll when focus is outsid
 a radio group, combo box, list, spin box or open color panel; in the list of pages they choose a
 page. Tab also brings focused controls into the settings
 viewport. In a short window the settings
-body scrolls while the list and footer stay visible, provided the window has room for their
-fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip
-rather than wrap, including status and help text in narrow windows.
+body scrolls while the list, the buttons and the status bar stay visible, provided the window has
+room for their fixed heights. The scroll bar's arrows, channel and thumb work with the pointer.
+Labels clip rather than wrap, including the status in narrow windows.
 
 ## Maps
 
@@ -130,7 +134,7 @@ object whose members its schema does not name, only their shape. The form lists
 its entries in a drop-down and shows the chosen entry's settings below. Add makes
 an entry of the name typed beside it, with its settings at the entry schema's
 defaults, or a single value to give before Apply; a name already in the map, or none, is refused with the reason in the
-status line. Remove takes the chosen entry out, whether a person added it or the
+status bar. Remove takes the chosen entry out, whether a person added it or the
 schema ships it. Like any edit, both stay in the window until Apply, which writes
 an added entry as an empty object with any settings edited since, and a removed
 shipped entry as the `null` that removes it (see
@@ -150,7 +154,7 @@ edited in the window.
 
 ## Privacy
 
-The last entry in the list is the Privacy page rather than a domain: what each application was
+The Privacy page is listed with the domains, but is not one: what each application was
 allowed, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
 ([privacy.cpp](privacy.cpp)). `Settings --domain privacy`, or a `settings:privacy` intent, opens on
 it. Its introduction says that what an application has without being asked, such as its windows and
@@ -167,14 +171,14 @@ Then each sandbox and application allowed or refused one of the person's keys on
 [key sheet](../../services/policy.md#keys), with Ask Again beside each key, which forgets the answer
 so that the key's next use there asks again.
 
-Each acts at once, rather than on Apply, which the page does not show, and the status line says what
+Each acts at once, rather than on Apply, which the page does not show, and the status bar says what
 was done. What is taken away applies from the application's next start. The page reads the list
 again each time it is chosen and after each change, so what changed while another page was shown
 appears then. Settings holds `policy:manage` for it, which no bundle may declare.
 
 ## Application settings windows
 
-An application shows its own settings in a window of its own, 560 by 540 units, built the same
+An application shows its own settings in a window of its own, 496 by 540 units, built the same
 way:
 [`FormWindow`](../../user-include/ui/settings/window.h) over a `Registry` that holds
 only the application's domain, opened with `domain::openApplication` and given to
@@ -197,15 +201,15 @@ changed by `Settings set`, by another program or by editing
 [Following changes](../../library/settings.md#following-changes) for when a
 change is noticed.
 
-- A control that has not been edited shows the new value, and the status line
+- A control that has not been edited shows the new value, and the status bar
   says the window was updated.
 - A control being edited keeps the edit. Its caption names the new stored
   value (`Display scaling [changed elsewhere to 1.25]`) until the
-  edit is changed to match it or applied, and the status line says Apply keeps
+  edit is changed to match it or applied, and the status bar says Apply keeps
   the edits. Applying writes the edit over the other change.
 - A read-only key always shows the new value.
 - A file that will not parse or does not match its schema leaves the window as
-  it was, and the status line names the error.
+  it was, and the status bar names the error.
 
 Apply reads every domain's files again before writing, so a change the watcher
 has not reported yet is taken the same way. Because only edited keys are

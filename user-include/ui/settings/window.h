@@ -131,9 +131,13 @@ public:
   void close() { host.close(); }
 
 private:
-  // The size it asks for, in logical units: wider beside the list of pages it has with several.
+  // The size it asks for, in logical units: the form's width and its margins, and with several
+  // pages, room for the list of them beside it.
   static constexpr uint32_t kHeight = 540;
-  uint32_t width() const { return registry_.domains().size() + form.pages.size() > 1 ? 760 : 560; }
+  uint32_t width() const {
+    constexpr auto kForm = static_cast<uint32_t>(Form::kWidth) + 16;
+    return registry_.domains().size() + form.pages.size() > 1 ? kForm + 120 : kForm;
+  }
 
   // The form. A file dialog over it is the Open service's, in a dialog of this window.
   ui::Element view() { return form.view(); }
@@ -142,6 +146,8 @@ private:
     ui::WindowHost::Options options;
     options.name = options_.name;
     options.tooltips = true;
+    // The form keeps its own margin, so that its status bar runs along the window's bottom edge.
+    options.padding = 0;
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
         result = 1;
