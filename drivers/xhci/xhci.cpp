@@ -1210,6 +1210,10 @@ private:
     return input ? 7 : 3;
   }
 
+  // The endpoint context's Interval: the period as a power of two of 125 µs. A high- or
+  // SuperSpeed endpoint's bInterval is that exponent plus one; a low- or full-speed one's counts
+  // milliseconds, eight units each, rounded down to a power of two as Linux does, and the
+  // controller takes only 3 to 10 for those (xHCI 1.2, 6.2.3.6).
   unsigned encodedInterval(const Device &device, const Endpoint &endpoint) {
     if (endpoint.transferType() == kTransferBulk) {
       return 0;
@@ -1219,24 +1223,43 @@ private:
     }
     unsigned value = std::max<unsigned>(1, endpoint.interval) * 8;
     unsigned exponent = 0;
-    while ((1u << exponent) < value) {
+    while ((2u << exponent) <= value) {
       ++exponent;
     }
-    return exponent ? exponent - 1 : 0;
+    return std::clamp(exponent, 3u, 10u);
   }
 
   void buildEndpointContext(Device &device, Endpoint &endpoint, uint32_t *context) {
     memset(context, 0, contextSize_);
     auto type = endpointType(endpoint.address, endpoint.attributes);
     auto interval = encodedInterval(device, endpoint);
-    context[0] = ((endpoint.mult & 3) << 8) | ((interval & 0xff) << 16);
-    context[1] = (3 << 1) | ((type & 7) << 3) | (endpoint.maxBurst << 8) |
-                 (uint32_t{endpoint.maxPacket} << 16);
+    auto periodic = (endpoint.transferType() == kTransferInterrupt) ||
+                    (endpoint.transferType() == kTransferIsochronous);
+
+    // Mult is SuperSpeed's. A high-speed periodic endpoint's further transactions a microframe,
+    // which wMaxPacketSize carries where Mult was read from, are its Max Burst (xHCI 1.2, 6.2.3.4).
+    unsigned mult = 0;
+    unsigned burst = 0;
+    if (device.speed >= 4) {
+      mult = endpoint.mult & 3;
+      burst = endpoint.maxBurst;
+    } else if ((device.speed == 3) && periodic) {
+      burst = endpoint.mult & 3;
+    }
+
+    // A periodic endpoint's most bytes an interval: the companion descriptor's at SuperSpeed, and
+    // its packets in one interval otherwise.
+    unsigned esit = endpoint.bytesPerInterval;
+    if (!esit && periodic) {
+      esit = endpoint.maxPacket * (burst + 1) * (mult + 1);
+    }
+
+    context[0] = (mult << 8) | ((interval & 0xff) << 16) | ((esit >> 16) << 24);
+    context[1] = (3 << 1) | ((type & 7) << 3) | (burst << 8) | (uint32_t{endpoint.maxPacket} << 16);
     auto dequeue = endpoint.ring.physical() | 1;
     context[2] = static_cast<uint32_t>(dequeue);
     context[3] = static_cast<uint32_t>(dequeue >> 32);
-    context[4] =
-        std::max<unsigned>(8, endpoint.maxPacket) | (uint32_t{endpoint.bytesPerInterval} << 16);
+    context[4] = std::max<unsigned>(8, endpoint.maxPacket) | ((esit & 0xffff) << 16);
   }
 
   Endpoint *hubInterruptEndpoint(Device &device) {
