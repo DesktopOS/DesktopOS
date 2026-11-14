@@ -6,10 +6,11 @@ follows the [Wi-Fi plan](wireless.md) in splitting the work: mechanism lives in 
 the radio, and policy in a service that remembers the person's devices and keeps their keys in the
 [key agent](../services/keys.md).
 
-The HID layer the mouse is published through, [Sapphire's build](#building-sapphire) and the
-[driver over a serial controller](#one-driver-every-controller) are implemented: under QEMU the
-driver brings up a virtual controller and scans. The rest, from pairing on, is a proposal, in the
-order of the [phases](#phases).
+The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
+[driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
+GATT are implemented: under QEMU the driver brings up a virtual controller, pairs with a simulated
+mouse, publishes its HID device and connects to it again when it wakes. The rest, from keeping
+bonds across boots on, is a proposal, in the order of the [phases](#phases).
 
 ## The hardware
 
@@ -220,33 +221,39 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
   ([sapphire/system](bluetooth/sapphire/system)), since pw_async_basic's admits only its own
   dispatchers.
 - **The class.** Each controller is `bluetooth/<n>`, through [bluetooth.capnp](bluetooth.capnp).
-  So far it says what the controller is and scans; connections, pairing and bonds join it with
+  So far it says what the controller is, scans, pairs, and lists the devices it has paired with;
+  bonds and forgetting join it with
   [the service](#mechanism-in-the-driver-policy-in-a-bluetooth-service).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
-  monitor, it gets an interface then. Until then, the plan is a btsnoop file of the HCI packets,
-  which Wireshark and `btmon -r` read, switched on from the boot command line.
+  monitor, it gets an interface then. Until then, the proposal is a btsnoop file of the HCI
+  packets, which Wireshark and `btmon -r` read, switched on from the boot command line.
 - **The Device Manager's rule decides the shape.** Only a driver whose manifest says `bus` can
   publish devices. That is how the HID devices it reaches become devices other drivers bind.
 
 ### The HID layer carries Bluetooth HID
 
-A connected HID peer is published as a [`HidDevice`](hid.capnp), with the identifiers I2C HID
-already uses: `hid:<vendor>:<product>`, then `hid-collection:<page>:<usage>` for each application
-collection ([HID devices](i2c.md#hid-devices)). Class drivers claim collections, so nothing above
-the transport knows a device is Bluetooth.
+A paired HID peer is published as a [`HidDevice`](hid.capnp) under its controller, named for its
+address, as `<controller>/<address>`, with the identifiers I2C HID already uses:
+`hid:<vendor>:<product>`, then `hid-collection:<page>:<usage>` for each application collection
+([HID devices](i2c.md#hid-devices)). Class drivers claim collections, so nothing above the
+transport knows a device is Bluetooth.
 
-- **HOGP.** The Report Map is the descriptor. Input Report notifications become `read`'s reports,
-  with the report ID from each characteristic's Report Reference descriptor put in front when the
-  map declares IDs, since HOGP leaves it out. Feature reports are characteristic reads and writes.
-  The vendor and product come from the Device Information service's PnP ID.
-- **HIDP.** The SDP record's HID descriptor list is the descriptor. Input reports arrive on the
-  interrupt channel, and features go through GET_REPORT and SET_REPORT on the control channel.
+- **HOGP** ([hogp.cpp](bluetooth/hogp.cpp)). The Report Map is the descriptor. Input Report
+  notifications become `read`'s reports, with the report ID from each characteristic's Report
+  Reference descriptor put in front when the map declares IDs, since HOGP leaves it out. The vendor,
+  product and version come from the Device Information service's PnP ID, and are zero without one.
+  Feature reports would be characteristic reads and writes; until a device needs them,
+  `getFeature` and `setFeature` fail with `kUnexpected`.
+- **HIDP**, proposed with [Classic HID](#later). The SDP record's HID descriptor list is the
+  descriptor. Input reports arrive on the interrupt channel, and features go through GET_REPORT
+  and SET_REPORT on the control channel.
 - **A bonded device stays published while it is disconnected.** Reads wait across the gap, and the
   pointer keeps one name through every sleep and wake. Otherwise the device would get a new name
-  at each reconnection, since names are never reused in a boot. The report map is cached with the
-  bond, as HOGP expects of a bonded host. Forgetting the device removes it.
+  at each reconnection, since names are never reused in a boot. The report map and identity are
+  read once and kept, as HOGP expects of a bonded host, so a reconnection only discovers the HID
+  service and subscribes again. While the driver keeps nothing across boots, that lasts a boot.
 - **Reports before discovery are lost.** Sapphire looks at a peer's services afresh on each
   connection and drops notifications from services it hasn't discovered, while the MX Master 3S
   sends reports from the moment of encryption. So the first motion after each wake is lost while
@@ -262,16 +269,17 @@ report from the controller.
 
 ### Mechanism in the driver, policy in a bluetooth service
 
-The driver keeps no state across boots. For each controller it publishes `bluetooth/<n>`, with an
-interface in `drivers/bluetooth.capnp` that offers:
+The driver keeps no state across boots. For each controller it publishes `bluetooth/<n>`, whose
+interface in [bluetooth.capnp](bluetooth.capnp) so far describes the controller, scans for a
+fixed time, pairs with a peer a scan heard and lists the peers paired with. The proposal adds:
 
-- **The controller:** its address and version, powered or off.
+- **The controller:** powered or off.
 - **Discovery:** peers found, as a long poll, the way `WirelessNetworks.status` works.
-- **Connections:** connect, disconnect, pair and forget.
+- **Connections:** connect, disconnect and forget.
 - **Pairing requests:** a long poll that the service answers.
 - **Bonds:** new bonds handed out as they are made, and stored bonds handed back at start.
 
-The service, `services/bluetooth`, follows the wireless service:
+The service, `services/bluetooth`, is a proposal too, and follows the wireless service:
 
 - **Devices** in a `system.bluetooth` settings domain: address, name, kind and whether to
   reconnect, with `off` for the radio.
@@ -279,9 +287,10 @@ The service, `services/bluetooth`, follows the wireless service:
   declared only by this service. They are a bond's long-term key, identity resolving key and
   Classic link key, per controller and peer identity address.
 - **Reconnection.** Sapphire connects to a bonded LE device it sees advertising while its
-  background scan runs, and the driver keeps that scan on while a bonded device that should
-  reconnect is disconnected. Classic devices page the host, which stays connectable while a bonded
-  device wants it.
+  background scan runs. The driver already keeps that scan on once it has paired with a peer, and
+  [serves the link again](#pairing); with the service, it keeps the scan on only while a bonded
+  device that should reconnect is disconnected. Classic devices page the host, which stays
+  connectable while a bonded device wants it.
 - **The background scan costs the processor nothing until a bonded device advertises.** It reports
   only devices in the controller's accept list, as Linux's does, so advertisers nearby, such as
   phones, watches and earbuds, never reach the driver. Sapphire's passive scan doesn't filter yet
@@ -298,9 +307,18 @@ The service, `services/bluetooth`, follows the wireless service:
 
 A mouse pairs as "Just Works": it has no display or keys, so LE Secure Connections and Classic
 secure simple pairing both proceed without confirmation. That protects against eavesdropping but
-not against impersonation. So pairing happens only while the person has asked for it, through `bt
-pair` or the bar item, and never in the background. Keyboards come later, with passkey entry shown
-somewhere a program cannot imitate.
+not against impersonation. So pairing happens only while the person has asked for it, through
+`Bluetooth.pair` (later `bt pair` or the bar item), and never in the background. The driver's
+pairing delegate declares no input and no output, confirms a Just Works pairing only for the peer
+a `pair` call is connecting to, and refuses every passkey. Keyboards come later, with passkey
+entry shown somewhere a program cannot imitate.
+
+`pair` connects, has Sapphire pair at the encrypted level and bond, reads the HID service and
+publishes the device, and replies once it is published. From then on the driver keeps a passive
+scan running, through which Sapphire connects to the bonded peer again when it advertises; the
+driver encrypts that link with the bond's key, without pairing again, and subscribes to the
+peer's reports under the device it already published. Sapphire holds the bond in its peer cache,
+so it lasts until the driver ends.
 
 Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
 mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
@@ -355,10 +373,17 @@ What the suite's `useBluetooth` checks, on both architectures, where run.py pass
 
 - The controller comes up, with an address and LE.
 - An active scan hears the mouse by name, connectable, with a random address and its appearance.
+- `pair` pairs and bonds with it, and `devices` lists it connected and bonded, with its published
+  device. The mouse agrees: its link is encrypted, it is bonded and its input report is
+  subscribed.
+- `HidPointer` binds the device, which the device registry then lists in the class `pointer`.
+- A report the mouse sends reaches the driver.
+- The mouse sleeps and the driver sees it disconnect; it wakes, sends directed advertisements and
+  is connected and encrypted again under the same device, whose next report reaches the driver.
 
-Pairing and the mouse's reports arriving as `PointerEvent`s come with [phase 4](#4-an-le-mouse),
-and reconnection after a guest restart and `bt forget` with the service, in
-[phase 5](#5-the-bluetooth-service).
+The suite counts reports at the driver rather than reading `PointerEvent`s, because the
+compositor reads pointers in test runs too. Reconnection after a guest restart and `bt forget`
+come with the service, in [phase 5](#5-the-bluetooth-service).
 
 What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
 the real mouse, coexistence with Wi-Fi, and power.
@@ -421,16 +446,9 @@ long-term key to the controller. Keep the trace within this work.
 
 ## Phases
 
-### 4. An LE mouse
-
-- Pairing, and the HOGP profile.
-- The `HidDevice` publication that persists across reconnections.
-- Bonds handed out.
-- The btsnoop switch, for comparing the driver's HCI with Linux's traces.
-- Tests: pointer events from the Bumble MX Master 3S, and reconnection within a boot.
-
 ### 5. The bluetooth service
 
+- Bonds handed out by the driver and handed back to it.
 - `system.bluetooth`, `keys:bluetooth`, bonds restored at boot, and reconnection, with the
   background scan's accept list patched into Sapphire.
 - `bt`, and the bar item.
@@ -438,6 +456,7 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 6. The laptop
 
+- The btsnoop switch, for comparing the driver's HCI with Linux's traces.
 - Xhci's bulk endpoints.
 - The USB transport and the Intel loader.
 - The firmware.

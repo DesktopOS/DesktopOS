@@ -29,8 +29,9 @@ AMD controller and Realtek analog codec.
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
 [Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
-for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) is a proposal for that
-card's Bluetooth half, starting with a mouse.
+for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
+`bluetooth` class and its driver, which pairs with LE mice and publishes them as HID devices,
+so far under QEMU, and the plan for that card's Bluetooth half.
 
 ## Enumeration and matching
 

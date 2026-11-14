@@ -6,6 +6,7 @@
  *   Bluetooth tests
  *   Desktop Test Suite
  **********************************************************/
+#include <arpa/inet.h>
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
@@ -18,15 +19,23 @@
 #include <bluetooth.rpc.h>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <netinet/in.h>
 #include <string>
 #include <string_view>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <vector>
 
 // Bluetooth against RootCanal, the virtual controller the guest reaches through a virtio console
 // port, and the simulated MX Master 3S on it (tools/bluetooth/mouse.py): the driver brings the
-// controller up, and an active scan hears the mouse advertising. Runs where tools/run.py started
-// them and named the mouse's control port with btmouse=. See drivers/bluetooth.md.
+// controller up, an active scan hears the mouse, pairing publishes its HID device and HidPointer
+// binds it, its reports arrive, and once it sleeps and wakes it connects again under the same
+// device. Runs where tools/run.py started them and named the mouse's control port with btmouse=.
+// See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -34,6 +43,59 @@ namespace {
 constexpr int kReadyAttempts = 100;
 constexpr auto kReadyInterval = std::chrono::milliseconds(200);
 constexpr uint32_t kScanMilliseconds = 4000;
+
+// How long the mouse may take to connect again once it wakes: its directed advertising against the
+// driver's slow passive scan
+// (drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service).
+constexpr int kReconnectAttempts = 150;
+
+// The simulated mouse's control connection: a command a line, answered by one line.
+class Mouse {
+public:
+  explicit Mouse(uint16_t port) {
+    descriptor_ = socket(AF_INET, SOCK_STREAM, 0);
+    timeval limit{10, 0};
+    setsockopt(descriptor_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
+    inet_pton(AF_INET, "10.0.2.2", &address.sin_addr);
+    if (connect(descriptor_, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+      close(descriptor_);
+      descriptor_ = -1;
+    }
+  }
+  ~Mouse() {
+    if (descriptor_ >= 0) {
+      close(descriptor_);
+    }
+  }
+
+  bool valid() const { return descriptor_ >= 0; }
+
+  std::string ask(const std::string &command) {
+    auto line = command + "\n";
+    if (send(descriptor_, line.data(), line.size(), 0) != static_cast<ssize_t>(line.size())) {
+      return "error send";
+    }
+    std::string answer;
+    char byte = 0;
+    while (recv(descriptor_, &byte, 1, 0) == 1 && byte != '\n') {
+      answer += byte;
+    }
+    return answer;
+  }
+
+private:
+  int descriptor_ = -1;
+};
+
+base::Async<bool> pause(base::Executor &executor) {
+  auto timer = base::Timer::create();
+  timer.setAfter(std::chrono::milliseconds(100));
+  (void)co_await base::Awaitable(executor, timer.handle());
+  co_return true;
+}
 
 base::Task exercise(base::Executor &executor, int &failures) {
   auto fail = [&](const char *what) {
@@ -126,6 +188,8 @@ base::Task exercise(base::Executor &executor, int &failures) {
   auto scan = controller.scanRequest();
   scan.setMilliseconds(kScanMilliseconds);
   auto scanned = co_await scan.send();
+  std::vector<uint8_t> mouseAddress;
+  auto mouseType = ::BluetoothAddressType::PUBLIC;
   if (!scanned.ok()) {
     fail("the scan failed");
   } else {
@@ -135,6 +199,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
         continue;
       }
       heard = true;
+      auto bytes = peer.getAddress().getBytes();
+      mouseAddress.assign(bytes.begin(), bytes.end());
+      mouseType = peer.getAddress().getType();
       if (peer.getAppearance() != 0x03c2) {
         fail("the mouse did not advertise its appearance");
       }
@@ -150,6 +217,147 @@ base::Task exercise(base::Executor &executor, int &failures) {
     }
     printf("  A scan heard %u peer(s)%s.\n", scanned.results().getPeers().size(),
            heard ? ", the mouse among them" : "");
+  }
+  if (mouseAddress.empty()) {
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  // Pairing publishes the mouse's HID device, which HidPointer binds.
+  auto pair = controller.pairRequest();
+  auto address = pair.initAddress();
+  address.setBytes(capnp::Data::Reader(mouseAddress.data(), mouseAddress.size()));
+  address.setType(mouseType);
+  auto paired = co_await pair.send();
+  if (!paired.ok()) {
+    fail("pairing with the mouse failed");
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+
+  // The mouse as the driver lists it, or nothing.
+  struct Listed {
+    bool found = false;
+    bool connected = false;
+    bool bonded = false;
+    std::string device;
+    uint64_t reports = 0;
+  };
+  auto listed = [&]() -> base::Async<Listed> {
+    Listed result;
+    auto devices = co_await controller.devicesRequest().send();
+    if (devices.ok()) {
+      for (auto device : devices.results().getDevices()) {
+        if (std::string_view(device.getName().cStr()) == "MX Master 3S") {
+          result = {true, device.getConnected(), device.getBonded(), device.getDevice().cStr(),
+                    device.getReports()};
+        }
+      }
+    }
+    co_return result;
+  };
+  auto mouse = co_await listed();
+  if (!mouse.found || !mouse.connected || !mouse.bonded || mouse.device.empty()) {
+    fail("the paired mouse is not listed as connected, bonded and published");
+  }
+  printf("  Paired with the mouse, published as %s.\n", mouse.device.c_str());
+
+  // HidPointer binds the published device, as a pointer.
+  std::string pointer;
+  for (int attempt = 0; pointer.empty() && (attempt < kReadyAttempts); ++attempt) {
+    auto registryChannel = co_await base::openService(executor, "devices");
+    if (registryChannel.ok()) {
+      base::rpc::Client again(executor, registryChannel.handles.service.take(),
+                              rpc::DeviceRegistry::kInterfaceId);
+      rpc::DeviceRegistry::Client pointers(again);
+      again.start();
+      auto request = pointers.describeRequest();
+      request.setClass("pointer");
+      auto described = co_await request.send();
+      if (described.ok()) {
+        for (auto device : described.results().getDevices()) {
+          if (std::string_view(device.getFirmwareName().cStr()) == mouse.device) {
+            pointer = device.getName().cStr();
+          }
+        }
+      }
+      again.stop();
+    }
+    if (pointer.empty()) {
+      (void)co_await pause(executor);
+    }
+  }
+  if (pointer.empty()) {
+    fail("no pointer driver bound the mouse's HID device");
+  } else {
+    printf("  The mouse is %s.\n", pointer.c_str());
+  }
+
+  // Reports reach the driver: one from the mouse, then the count moves.
+  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btmouse")->c_str()));
+  Mouse steer(port);
+  if (!steer.valid()) {
+    fail("the mouse's control port would not connect");
+  } else {
+    auto state = steer.ask("state");
+    if (state != "ok connected=1 encrypted=1 subscribed=1 bonded=1") {
+      base::logError("The mouse says: %s", state.c_str());
+      fail("the mouse is not connected, encrypted, subscribed and bonded");
+    }
+
+    auto reported = [&](uint64_t before) -> base::Async<bool> {
+      for (int attempt = 0; attempt < kReadyAttempts; ++attempt) {
+        if ((co_await listed()).reports > before) {
+          co_return true;
+        }
+        (void)co_await pause(executor);
+      }
+      co_return false;
+    };
+    auto before = (co_await listed()).reports;
+    if (steer.ask("report 1 10 -5 1 0") != "ok" || !(co_await reported(before))) {
+      fail("the mouse's report did not arrive");
+    }
+
+    // Asleep it disconnects; awake it advertises to the bonded host, which connects again.
+    if (steer.ask("sleep") != "ok") {
+      fail("the mouse would not sleep");
+    }
+    bool gone = false;
+    for (int attempt = 0; !gone && (attempt < kReadyAttempts); ++attempt) {
+      gone = !(co_await listed()).connected;
+      if (!gone) {
+        (void)co_await pause(executor);
+      }
+    }
+    if (!gone) {
+      fail("the driver did not see the mouse disconnect");
+    }
+    if (steer.ask("wake") != "ok") {
+      fail("the mouse would not wake");
+    }
+    bool back = false;
+    for (int attempt = 0; !back && (attempt < kReconnectAttempts); ++attempt) {
+      back = (co_await listed()).connected;
+      if (!back) {
+        (void)co_await pause(executor);
+      }
+    }
+    if (!back) {
+      fail("the mouse did not connect again once it woke");
+    } else {
+      auto again = co_await listed();
+      if (again.device != mouse.device) {
+        fail("the mouse came back under another device");
+      }
+      before = again.reports;
+      if (steer.ask("report 0 3 3 0 0") != "ok" || !(co_await reported(before))) {
+        fail("a report after the mouse woke did not arrive");
+      }
+      printf("  The mouse slept, woke and connected again as %s.\n", again.device.c_str());
+    }
   }
 
   transport.stop();

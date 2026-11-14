@@ -163,12 +163,14 @@ class Mouse:
         ]
         device.add_services(services)
 
-        # Just Works with LE Secure Connections, bonding, as the mouse pairs.
+        # Just Works with LE Secure Connections, bonding, as the mouse pairs. Its identity is the
+        # static address it advertises from, not its controller's public address.
         device.pairing_config_factory = lambda connection: PairingConfig(
             sc=True,
             mitm=False,
             bonding=True,
             delegate=PairingDelegate(io_capability=PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT),
+            identity_address_type=PairingConfig.AddressType.RANDOM,
         )
         device.on("connection", self.connected)
 
@@ -204,8 +206,10 @@ class Mouse:
     def subscribed(self) -> bool:
         if not self.connection:
             return False
-        subscribers = self.device.gatt_server.subscribers.get(self.connection.handle, {})
-        return any(value for value in subscribers.values())
+        # Bumble keys subscriptions by the connection, then by the CCCD's characteristic.
+        subscribers = self.device.gatt_server.subscribers.get(self.connection, {})
+        value = subscribers.get(self.input.handle)
+        return bool(value and (value[0] & 0x01))
 
     async def advertise(self) -> None:
         if self.device.is_advertising:

@@ -6,8 +6,11 @@
  *   Bluetooth driver
  *   Desktop Drivers
  **********************************************************/
+#include "../hid/report.h"
+#include "answer.h"
 #include "dispatcher.h"
 #include "h4.h"
+#include "hogp.h"
 #include "pw_assert/check.h"
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/adapter.h"
@@ -18,6 +21,7 @@
 #include "pw_random/random.h"
 
 #include <algorithm>
+#include <array>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -28,8 +32,12 @@
 #include <bluetooth.capnp.h>
 #include <bluetooth.rpc.h>
 #include <chrono>
+#include <cstdio>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
+#include <map>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -62,8 +70,30 @@ public:
   void InjectEntropyBits(uint32_t, uint_fast8_t) override {}
 };
 
+struct Controller;
+
+// Accepts a pairing only while `pair` asked for one with that peer, and only as Just Works, since
+// the driver has nowhere to show or enter a passkey. See drivers/bluetooth.md#pairing.
+class PairingAgent final : public bt::gap::PairingDelegate {
+public:
+  explicit PairingAgent(Controller &controller) : controller_(controller) {}
+
+  bt::sm::IOCapability io_capability() const override {
+    return bt::sm::IOCapability::kNoInputNoOutput;
+  }
+  void CompletePairing(bt::PeerId, bt::sm::Result<>) override {}
+  void ConfirmPairing(bt::PeerId peer, ConfirmCallback confirm) override;
+  void DisplayPasskey(bt::PeerId, uint32_t, DisplayMethod, ConfirmCallback confirm) override {
+    confirm(false);
+  }
+  void RequestPasskey(bt::PeerId, PasskeyResponseCallback respond) override { respond(-1); }
+
+private:
+  Controller &controller_;
+};
+
 struct Controller {
-  explicit Controller(base::Executor &executor) : ready(executor) {}
+  explicit Controller(base::Executor &executor) : ready(executor), agent(*this) {}
 
   std::string name;
   std::unique_ptr<bt::hci::Transport> hci;
@@ -73,9 +103,34 @@ struct Controller {
   bool failed = false;
   base::Waiters ready;
 
+  // Where the controller's peers are published: under it, through its bus channel.
+  uint32_t node = 0;
+  std::unique_ptr<base::rpc::Client> managerTransport;
+  std::unique_ptr<rpc::DeviceManager::Client> manager;
+
+  // The HID peers paired with, by Sapphire's peer identifier, and the pairings asked for.
+  std::map<uint64_t, std::unique_ptr<HidPeer>> peers;
+  std::vector<std::unique_ptr<HidPeerService>> services;
+  std::set<uint64_t> pairing;
+  PairingAgent agent;
+
+  // A passive scan, kept while there is a bonded peer: how Sapphire hears one advertising, to
+  // connect to it again.
+  bt::gap::LowEnergyDiscoverySessionPtr background;
+  bool backgroundStarting = false;
+
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
 };
+
+void PairingAgent::ConfirmPairing(bt::PeerId peer, ConfirmCallback confirm) {
+  auto asked = controller_.pairing.count(peer.value()) != 0;
+  if (!asked) {
+    base::logWarning("%s refused a pairing nothing asked for, from peer %s.",
+                     controller_.name.c_str(), bt_str(peer));
+  }
+  confirm(asked);
+}
 
 void fillAddress(::BluetoothAddress::Builder into, const bt::DeviceAddressBytes &address,
                  bool random) {
@@ -84,6 +139,128 @@ void fillAddress(::BluetoothAddress::Builder into, const bt::DeviceAddressBytes 
   auto data = into.initBytes(static_cast<unsigned>(bytes.size()));
   std::reverse_copy(bytes.begin(), bytes.end(), data.begin());
   into.setType(random ? ::BluetoothAddressType::RANDOM : ::BluetoothAddressType::PUBLIC);
+}
+
+// The address as written, most significant byte first and without separators, for device names.
+std::string addressName(const bt::DeviceAddress &address) {
+  auto bytes = address.value().bytes();
+  std::string text;
+  char digits[3];
+  for (size_t i = bytes.size(); i-- > 0;) {
+    snprintf(digits, sizeof(digits), "%02x", bytes[i]);
+    text += digits;
+  }
+  return text;
+}
+
+// Starts the passive scan a bonded peer reconnects through, unless one runs.
+base::Task keepBackgroundScan(base::Executor &executor, Controller &controller) {
+  if (controller.background || controller.backgroundStarting) {
+    co_return;
+  }
+  controller.backgroundStarting = true;
+  auto started = std::make_shared<Answer<bt::gap::LowEnergyDiscoverySessionPtr>>(executor);
+  controller.adapter->le()->StartDiscovery(
+      /*active=*/false, {}, [started](bt::gap::LowEnergyDiscoverySessionPtr session) {
+        started->set(std::move(session));
+      });
+  controller.background = co_await started->wait();
+  controller.backgroundStarting = false;
+  if (!controller.background) {
+    base::logWarning("%s could not scan for its bonded peers; they will not reconnect.",
+                     controller.name.c_str());
+  }
+}
+
+enum class Served { kServed, kInsecure, kNoHid };
+
+// Takes a link to a peer: encrypts it, pairing if asked to or else with the bond's key, then reads
+// and subscribes to its HID service. A link it cannot serve is dropped, which disconnects it.
+base::Async<Served> serve(base::Executor &executor, Controller &controller, HidPeer &hid,
+                          std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link, bool pairing) {
+  auto id = hid.peer();
+  hid.connection = std::move(link);
+  hid.connection->set_closed_callback([&controller, &hid] {
+    hid.detach();
+    base::logInfo("%s: %s disconnected.", controller.name.c_str(), hid.name().c_str());
+  });
+
+  if (pairing) {
+    controller.pairing.insert(id.value());
+  }
+  auto secured = std::make_shared<Answer<bool>>(executor);
+  controller.adapter->le()->Pair(
+      id, bt::sm::SecurityLevel::kEncrypted, bt::sm::BondableMode::Bondable,
+      [secured](bt::sm::Result<> status) { secured->set(status.is_ok()); });
+  auto encrypted = co_await secured->wait();
+  controller.pairing.erase(id.value());
+  auto served = !encrypted                ? Served::kInsecure
+                : (co_await hid.attach()) ? Served::kServed
+                                          : Served::kNoHid;
+  if (served != Served::kServed) {
+    hid.detach();
+    hid.connection.reset();
+  }
+  co_return served;
+}
+
+// Publishes a peer's HID device under the controller, once; it stays through disconnections.
+base::Async<bool> publish(base::Executor &executor, Controller &controller, HidPeer &hid) {
+  if (!hid.device.empty()) {
+    co_return true;
+  }
+  ::desktop::hid::ReportMap parsed;
+  if (!parsed.parse(hid.reportMap().data(), hid.reportMap().size())) {
+    co_return false;
+  }
+  auto identifiers = ::desktop::hid::deviceIdentifiers(hid.vendor(), hid.product(), parsed);
+
+  controller.services.push_back(std::make_unique<HidPeerService>(hid));
+  auto pair = base::Channel::create();
+  hid.server = std::make_unique<rpc::HidDevice::Server>(executor, std::move(pair.first),
+                                                        *controller.services.back());
+  hid.server->start();
+
+  auto name = controller.name + "/" + hid.name();
+  auto request = controller.manager->publishRequest();
+  request.setParent(controller.node);
+  request.setName(name.c_str());
+  auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+  for (unsigned i = 0; i < identifiers.size(); ++i) {
+    names.set(i, identifiers[i].c_str());
+  }
+  request.initRegisters(0);
+  request.setInterruptNumber(0);
+  request.setInterruptFlags(0);
+  request.setMessageRequester(0xffffffffu);
+  request.handles.transport = std::move(pair.second);
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    base::logError("Publishing %s failed with %ld.", name.c_str(),
+                   static_cast<long>(response.status()));
+    co_return false;
+  }
+  hid.device = name;
+  co_return true;
+}
+
+// A bonded peer Sapphire connected to again because it advertised.
+base::Task reconnect(base::Executor &executor, Controller &controller,
+                     std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
+  auto found = controller.peers.find(link->peer_identifier().value());
+  if (found == controller.peers.end()) {
+    // Not one this serves; dropping the link disconnects it.
+    co_return;
+  }
+  auto &hid = *found->second;
+  auto served = co_await serve(executor, controller, hid, std::move(link), false);
+  if (served == Served::kServed) {
+    base::logInfo("%s: %s connected again.", controller.name.c_str(), hid.name().c_str());
+  } else {
+    base::logWarning("%s: %s reconnected, but %s.", controller.name.c_str(), hid.name().c_str(),
+                     served == Served::kInsecure ? "would not encrypt with its bond"
+                                                 : "its HID service could not be read");
+  }
 }
 } // namespace
 
@@ -173,6 +350,92 @@ public:
     co_return;
   }
 
+  base::rpc::Handled pair(PairContext context) override {
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto requested = context.params().getAddress();
+    auto bytes = requested.getBytes();
+    if (bytes.size() != bt::kDeviceAddressSize) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    std::array<uint8_t, bt::kDeviceAddressSize> leastFirst;
+    std::reverse_copy(bytes.begin(), bytes.end(), leastFirst.begin());
+    bt::DeviceAddress address(requested.getType() == ::BluetoothAddressType::RANDOM
+                                  ? bt::DeviceAddress::Type::kLERandom
+                                  : bt::DeviceAddress::Type::kLEPublic,
+                              bt::DeviceAddressBytes(leastFirst));
+    auto *peer = controller_.adapter->peer_cache()->FindByAddress(address);
+    if (!peer) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto id = peer->identifier();
+
+    auto connected =
+        std::make_shared<Answer<std::unique_ptr<bt::gap::LowEnergyConnectionHandle>>>(executor_);
+    controller_.adapter->le()->Connect(
+        id,
+        [connected](bt::gap::Adapter::LowEnergy::ConnectionResult result) {
+          connected->set(result.is_ok() ? std::move(result.value()) : nullptr);
+        },
+        bt::gap::LowEnergyConnectionOptions());
+    auto link = co_await connected->wait();
+    if (!link) {
+      context.fail(SystemCallError::kTimedOut);
+      co_return;
+    }
+
+    auto &slot = controller_.peers[id.value()];
+    if (!slot) {
+      slot = std::make_unique<HidPeer>(executor_, *controller_.gatt, id, addressName(address));
+    }
+    auto &hid = *slot;
+    auto served = co_await serve(executor_, controller_, hid, std::move(link), true);
+    if (served != Served::kServed) {
+      // A peer never published is not one this serves, so it is not taken back if it reconnects.
+      if (hid.device.empty()) {
+        controller_.peers.erase(id.value());
+      }
+      context.fail(served == Served::kInsecure ? SystemCallError::kAccessDenied
+                                               : SystemCallError::kBadFormat);
+      co_return;
+    }
+    if (!(co_await publish(executor_, controller_, hid))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    base::logInfo("%s: paired with %s, published as %s.", controller_.name.c_str(),
+                  hid.name().c_str(), hid.device.c_str());
+    executor_.spawn(keepBackgroundScan(executor_, controller_));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled devices(DevicesContext context) override {
+    auto *cache = controller_.initialized ? controller_.adapter->peer_cache() : nullptr;
+    auto list = context.results().initDevices(static_cast<unsigned>(controller_.peers.size()));
+    unsigned i = 0;
+    for (const auto &[identifier, hid] : controller_.peers) {
+      auto entry = list[i++];
+      if (auto *peer = cache ? cache->FindById(bt::PeerId(identifier)) : nullptr) {
+        fillAddress(entry.initAddress(), peer->address().value(),
+                    peer->address().type() == bt::DeviceAddress::Type::kLERandom);
+        if (auto name = peer->name()) {
+          entry.setName(name->c_str());
+        }
+        entry.setBonded(peer->bonded());
+      }
+      entry.setConnected(hid->connected());
+      entry.setDevice(hid->device.c_str());
+      entry.setReports(hid->received());
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   base::Executor &executor_;
   Controller &controller_;
@@ -247,19 +510,20 @@ public:
     context.handles.provider = std::move(pair.second);
     context.reply();
 
-    // A bus owes `enumerated`, and has nothing to publish until a peer connects.
+    // A bus owes `enumerated`, and has nothing to publish until a peer is paired.
     auto &bound = *controller;
+    bound.node = context.params().getDevice().getNode();
     controllers_.push_back(std::move(controller));
-    managers_.push_back(std::make_unique<base::rpc::Client>(executor_, std::move(told),
-                                                            rpc::DeviceManager::kInterfaceId));
-    rpc::DeviceManager::Client manager(*managers_.back());
-    managers_.back()->start();
-    co_await manager.enumeratedRequest().send();
+    bound.managerTransport = std::make_unique<base::rpc::Client>(executor_, std::move(told),
+                                                                 rpc::DeviceManager::kInterfaceId);
+    bound.manager = std::make_unique<rpc::DeviceManager::Client>(*bound.managerTransport);
+    bound.managerTransport->start();
+    co_await bound.manager->enumeratedRequest().send();
 
     // Sapphire resets the controller and reads what it supports, then brings up L2CAP, GATT and
     // the LE and BR/EDR managers.
     auto started = bound.adapter->Initialize(
-        [&bound](bool success) {
+        [this, &bound](bool success) {
           if (!success) {
             bound.failed = true;
             base::logError("%s did not come up.", bound.name.c_str());
@@ -267,6 +531,11 @@ public:
             return;
           }
           bound.initialized = true;
+          bound.adapter->SetPairingDelegate(bound.agent.GetWeakPtr());
+          bound.adapter->set_auto_connect_callback(
+              [this, &bound](std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
+                executor_.spawn(reconnect(executor_, bound, std::move(link)));
+              });
           const auto &state = bound.adapter->state();
           base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound.name.c_str(),
                         bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, state.controller_address)
@@ -291,7 +560,6 @@ private:
   pw::bluetooth_sapphire::NullLeaseProvider leases_;
   std::vector<std::unique_ptr<Controller>> controllers_;
   std::vector<std::unique_ptr<ControllerProvider>> providers_;
-  std::vector<std::unique_ptr<base::rpc::Client>> managers_;
 };
 
 class Provider : public rpc::Provider::Service {

@@ -1,0 +1,257 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   HID over GATT
+ *   Desktop Drivers
+ **********************************************************/
+#include "hogp.h"
+
+#include "answer.h"
+
+#include "../hid/report.h"
+
+#include <algorithm>
+#include <base/log.h>
+#include <base/system/time.h>
+#include <optional>
+#include <utility>
+
+namespace desktop::bluetooth {
+namespace {
+const bt::UUID kHidService(uint16_t{0x1812});
+const bt::UUID kDeviceInformation(uint16_t{0x180a});
+const bt::UUID kPnpId(uint16_t{0x2a50});
+const bt::UUID kReportMap(uint16_t{0x2a4b});
+const bt::UUID kReport(uint16_t{0x2a4d});
+const bt::UUID kReportReference(uint16_t{0x2908});
+
+// The Report Reference's report types (HOGP 1.0, 3.3.2.1).
+constexpr uint8_t kInputReport = 1;
+
+// HOGP limits a report map to 512 bytes.
+constexpr size_t kLongestReportMap = 512;
+
+// Reports held for a class driver that is not reading, as the other HID transports hold.
+constexpr size_t kBufferedReports = 256;
+constexpr uint32_t kReadBatch = 64;
+
+uint64_t now() {
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
+}
+
+using Characteristics = std::optional<bt::gatt::CharacteristicMap>;
+using Value = std::optional<std::vector<uint8_t>>;
+
+base::Async<Characteristics> discover(base::Executor &executor,
+                                      bt::gatt::RemoteService::WeakPtr service) {
+  auto answer = std::make_shared<Answer<Characteristics>>(executor);
+  service->DiscoverCharacteristics(
+      [answer](bt::att::Result<> status, const bt::gatt::CharacteristicMap &found) {
+        answer->set(status.is_ok() ? Characteristics(found) : std::nullopt);
+      });
+  co_return co_await answer->wait();
+}
+
+auto valueTo(std::shared_ptr<Answer<Value>> answer) {
+  return [answer](bt::att::Result<> status, const bt::ByteBuffer &value, bool) {
+    answer->set(status.is_ok() ? Value(std::vector<uint8_t>(value.begin(), value.end()))
+                               : std::nullopt);
+  };
+}
+} // namespace
+
+HidPeer::HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name)
+    : executor_(executor), gatt_(gatt), peer_(peer), name_(std::move(name)), ready_(executor) {}
+
+base::Async<bool> HidPeer::attach() {
+  auto generation = ++generation_;
+  auto listed = std::make_shared<Answer<std::optional<bt::gatt::ServiceList>>>(executor_);
+  gatt_.ListServices(peer_, {kHidService, kDeviceInformation},
+                     [listed](bt::att::Result<> status, bt::gatt::ServiceList services) {
+                       listed->set(status.is_ok() ? std::optional(std::move(services))
+                                                  : std::nullopt);
+                     });
+  auto services = co_await listed->wait();
+  if (!services) {
+    base::logWarning("Listing %s's services failed.", name_.c_str());
+    co_return false;
+  }
+
+  bt::gatt::RemoteService::WeakPtr hid;
+  bt::gatt::RemoteService::WeakPtr information;
+  for (auto &service : *services) {
+    if (!service.is_alive()) {
+      continue;
+    }
+    if (service->uuid() == kHidService) {
+      hid = service;
+    } else if (service->uuid() == kDeviceInformation) {
+      information = service;
+    }
+  }
+  if (!hid.is_alive()) {
+    base::logWarning("%s has no HID service.", name_.c_str());
+    co_return false;
+  }
+
+  // Who it is, once. Without a PnP ID, the identity stays zero, which the class drivers accept.
+  if (!identified_ && information.is_alive()) {
+    if (auto characteristics = co_await discover(executor_, information)) {
+      for (const auto &[handle, entry] : *characteristics) {
+        if (entry.first.type != kPnpId) {
+          continue;
+        }
+        auto answer = std::make_shared<Answer<Value>>(executor_);
+        information->ReadCharacteristic(handle, valueTo(answer));
+        auto value = co_await answer->wait();
+        if (value && value->size() >= 7) {
+          vendor_ = static_cast<uint16_t>((*value)[1] | ((*value)[2] << 8));
+          product_ = static_cast<uint16_t>((*value)[3] | ((*value)[4] << 8));
+          version_ = static_cast<uint16_t>((*value)[5] | ((*value)[6] << 8));
+        }
+      }
+    }
+    identified_ = true;
+  }
+
+  auto characteristics = co_await discover(executor_, hid);
+  if (!characteristics || !hid.is_alive()) {
+    base::logWarning("Discovering %s's HID service failed.", name_.c_str());
+    co_return false;
+  }
+
+  if (reportMap_.empty()) {
+    for (const auto &[handle, entry] : *characteristics) {
+      if (entry.first.type != kReportMap) {
+        continue;
+      }
+      auto answer = std::make_shared<Answer<Value>>(executor_);
+      hid->ReadLongCharacteristic(handle, 0, kLongestReportMap, valueTo(answer));
+      if (auto value = co_await answer->wait()) {
+        reportMap_ = std::move(*value);
+      }
+    }
+    if (reportMap_.empty()) {
+      base::logWarning("%s gave no report map.", name_.c_str());
+      co_return false;
+    }
+  }
+
+  hid::ReportMap parsed;
+  if (!parsed.parse(reportMap_.data(), reportMap_.size())) {
+    base::logWarning("%s's report map does not parse.", name_.c_str());
+    co_return false;
+  }
+  auto identified = parsed.identified();
+
+  // Each input report it can notify, by the ID its Report Reference gives.
+  unsigned subscribed = 0;
+  for (const auto &[handle, entry] : *characteristics) {
+    const auto &[data, descriptors] = entry;
+    if ((data.type != kReport) || !(data.properties & bt::gatt::Property::kNotify)) {
+      continue;
+    }
+
+    std::optional<std::pair<uint8_t, uint8_t>> reference;
+    for (const auto &[descriptor, about] : descriptors) {
+      if (about.type != kReportReference) {
+        continue;
+      }
+      auto answer = std::make_shared<Answer<Value>>(executor_);
+      hid->ReadDescriptor(descriptor, valueTo(answer));
+      if (auto value = co_await answer->wait(); value && value->size() >= 2) {
+        reference.emplace((*value)[0], (*value)[1]);
+      }
+    }
+    if (!reference || (reference->second != kInputReport)) {
+      continue;
+    }
+
+    auto id = reference->first;
+    auto enabled = std::make_shared<Answer<bool>>(executor_);
+    hid->EnableNotifications(
+        handle,
+        [this, generation, id, identified](const bt::ByteBuffer &value, bool) {
+          if (generation != generation_) {
+            return;
+          }
+          Report report;
+          report.time = now();
+          if (identified) {
+            report.data.push_back(id);
+          }
+          report.data.insert(report.data.end(), value.begin(), value.end());
+          if (queued_.size() == kBufferedReports) {
+            queued_.pop_front();
+          }
+          queued_.push_back(std::move(report));
+          ++received_;
+          ready_.notify();
+        },
+        [enabled](bt::att::Result<> status, bt::gatt::IdType) { enabled->set(status.is_ok()); });
+    if (co_await enabled->wait()) {
+      ++subscribed;
+    }
+  }
+
+  if (!subscribed) {
+    base::logWarning("%s has no input report this could subscribe to.", name_.c_str());
+    co_return false;
+  }
+  connected_ = true;
+  base::logInfo("%s: HID over GATT, %04x:%04x version %04x, %u input report(s).", name_.c_str(),
+                vendor_, product_, version_, subscribed);
+  co_return true;
+}
+
+void HidPeer::detach() {
+  connected_ = false;
+  ++generation_;
+}
+
+base::rpc::Handled HidPeerService::describe(DescribeContext context) {
+  context.results().setVendor(peer_.vendor());
+  context.results().setProduct(peer_.product());
+  context.results().setVersion(peer_.version());
+  const auto &map = peer_.reportMap();
+  context.results().setReportDescriptor(capnp::Data::Reader(map.data(), map.size()));
+  context.reply();
+  co_return;
+}
+
+// Reads wait while the peer is disconnected rather than failing, since it comes back under the same
+// device.
+base::rpc::Handled HidPeerService::read(ReadContext context) {
+  auto wanted = std::min(context.params().getCount(), kReadBatch);
+  auto &queued = peer_.queued();
+  while (wanted && queued.empty()) {
+    co_await peer_.ready();
+  }
+
+  auto count = std::min<size_t>(wanted, queued.size());
+  auto reports = context.results().initReports(static_cast<unsigned>(count));
+  for (unsigned i = 0; i < count; ++i) {
+    const auto &report = queued.front();
+    reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
+    reports[i].setTime(report.time);
+    queued.pop_front();
+  }
+  context.reply();
+  co_return;
+}
+
+// Feature reports are characteristics of the same service; no device this serves has one yet.
+base::rpc::Handled HidPeerService::getFeature(GetFeatureContext context) {
+  context.fail(SystemCallError::kUnexpected);
+  co_return;
+}
+
+base::rpc::Handled HidPeerService::setFeature(SetFeatureContext context) {
+  context.fail(SystemCallError::kUnexpected);
+  co_return;
+}
+} // namespace desktop::bluetooth
