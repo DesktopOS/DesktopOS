@@ -437,6 +437,7 @@ public:
                   contextSize_ == 64 ? ", 64-byte contexts" : "");
     context.reply();
     executor_.spawn(pump());
+    executor_.spawn(watchDeadlines());
     executor_.spawn(initialScan());
     co_return;
   }
@@ -900,13 +901,13 @@ private:
     endpoint.completion.serial = ++completionSerial_;
     endpoint.completion.waits = waits;
 
-    // Other transfers get five seconds; a device slower than that has stopped responding. Interrupt
-    // endpoints' polls and patient transfers get no deadline: waiting is their purpose, and a
-    // timeout would abandon a queued TRB the controller still owns and will complete, leaving one
-    // more transfer on the ring than the driver believes. Removal ends such a transfer, through
+    // Other transfers get a deadline; a device slower than that has stopped responding. Interrupt
+    // endpoints' polls and patient transfers get none: waiting is their purpose, and a timeout
+    // would abandon a queued TRB the controller still owns and will complete, leaving one more
+    // transfer on the ring than the driver believes. Removal ends such a transfer, through
     // cancelTransfers.
     if (!waits) {
-      executor_.spawn(timeout(endpoint.completion, endpoint.completion.serial));
+      startDeadline(endpoint.completion);
     }
   }
 
@@ -941,7 +942,7 @@ private:
     commandCompletion_.active = true;
     commandCompletion_.expected = commandRing_.enqueue(trb);
     commandCompletion_.serial = ++completionSerial_;
-    executor_.spawn(timeout(commandCompletion_, commandCompletion_.serial));
+    startDeadline(commandCompletion_);
     ringDoorbell(0, 0);
     co_await CompletionAwaiter(commandCompletion_);
     CommandResult result{commandCompletion_.code == kCompletionSuccess, commandCompletion_.code,
@@ -950,19 +951,61 @@ private:
     co_return result;
   }
 
-  base::Task timeout(Completion &completion, uint64_t serial) {
-    auto timer = base::Timer::create();
-    timer.setAfter(std::chrono::microseconds(5ull * 1000 * 1000));
-    (void)co_await base::Awaitable(executor_, timer.handle());
-    if (completion.active && !completion.done && (completion.serial == serial)) {
-      base::logError("%s timed out waiting for TRB %llx (%u bytes): USBSTS %08x, IMAN %08x, "
-                     "event dequeue %llx.",
-                     name_.c_str(), static_cast<unsigned long long>(completion.expected),
-                     completion.requested, read32(operational_, kOperationalStatus),
-                     read32(interrupter_, kInterrupterManagement),
-                     static_cast<unsigned long long>(eventRing_.dequeue()));
-      completion.timedOut = true;
-      complete(completion);
+  // Gives a transfer or command under way its deadline, after which it completes as timed out.
+  void startDeadline(Completion &completion) {
+    deadlines_.push_back({base::deadlineAfter(kDeadline), &completion, completion.serial});
+    if (deadlines_.size() == 1) {
+      armDeadline();
+    }
+  }
+
+  // Drops the deadline of a completion that completed, rearming the timer if it was the earliest.
+  void endDeadline(Completion &completion) {
+    if (deadlines_.empty()) {
+      return;
+    }
+    auto first = deadlines_.front().completion == &completion;
+    std::erase_if(deadlines_,
+                  [&](const Deadline &deadline) { return deadline.completion == &completion; });
+    if (first) {
+      armDeadline();
+    }
+  }
+
+  // Arms the timer for the earliest deadline, the first, since every one is the same time off; or,
+  // with none, so that it never fires, since a fired timer stays signaled until armed again.
+  void armDeadline() {
+    deadlineTimer_.set(deadlines_.empty() ? base::kForever : deadlines_.front().at);
+  }
+
+  base::Task watchDeadlines() {
+    for (;;) {
+      auto status = co_await base::Awaitable(executor_, deadlineTimer_.handle());
+      if (status != SystemCallError::kSuccess) {
+        base::logError("%s deadline wait failed: %u.", name_.c_str(),
+                       static_cast<unsigned>(status));
+        co_return;
+      }
+
+      auto now = base::MonotonicClock::now();
+      while (!deadlines_.empty() && (deadlines_.front().at <= now)) {
+        auto passed = deadlines_.front();
+        deadlines_.erase(deadlines_.begin());
+        auto &completion = *passed.completion;
+        // One for an earlier use of the completion that was reset rather than completed.
+        if (!completion.active || completion.done || (completion.serial != passed.serial)) {
+          continue;
+        }
+        base::logError("%s timed out waiting for TRB %llx (%u bytes): USBSTS %08x, IMAN %08x, "
+                       "event dequeue %llx.",
+                       name_.c_str(), static_cast<unsigned long long>(completion.expected),
+                       completion.requested, read32(operational_, kOperationalStatus),
+                       read32(interrupter_, kInterrupterManagement),
+                       static_cast<unsigned long long>(eventRing_.dequeue()));
+        completion.timedOut = true;
+        complete(completion);
+      }
+      armDeadline();
     }
   }
 
@@ -1058,6 +1101,7 @@ private:
 
   void complete(Completion &completion) {
     completion.done = true;
+    endDeadline(completion);
     if (draining_) {
       completed_.push_back(&completion);
     }
@@ -2146,6 +2190,20 @@ private:
   // that follows to stamp with the interrupt's arrival.
   bool draining_ = false;
   std::vector<Completion *> completed_;
+
+  // The transfers and commands under way with a deadline, in the order they started, and the one
+  // timer armed for the earliest. A completion leaves the list as it completes, so a transfer that
+  // finished leaves nothing to wake the driver, and since each is waited for until it completes,
+  // the list never names a completion whose device is gone.
+  struct Deadline {
+    base::Deadline at;
+    Completion *completion;
+    uint64_t serial;
+  };
+  static constexpr auto kDeadline = std::chrono::seconds(5);
+  std::vector<Deadline> deadlines_;
+  base::Timer deadlineTimer_ = base::Timer::create();
+
   base::Waiters resumed_;
   base::Waiters settled_;
   unsigned inFlight_ = 0;

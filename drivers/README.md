@@ -603,7 +603,8 @@ Debug logging records endpoint transfer submissions and completions. Timeouts lo
 the expected TRB, request size, controller status and software event dequeue address.
 
 Control and bulk transfers share a device-wide bounce buffer and lock, and time out
-after five seconds. Interrupt endpoints instead have a page of their own and a lock of
+after five seconds, through one timer per controller that is disarmed while nothing is
+under way, so a transfer that finished wakes nothing later. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,
 so a deadline would abandon a queued TRB the controller still owns, and a device-wide
 lock would let one waiting endpoint block every other transfer to the same device. A
