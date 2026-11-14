@@ -391,8 +391,11 @@ message, and checks against it. Known cases:
   the files it is asked about and only if the caller does. Files has no thumbnails or previews.
 
 Every interface a bundle can reach also needs Cap'n Proto traversal limits, checks on the kind and
-rights of carried handles, and fuzzing. Shared memory a client can change while a service reads it,
-such as window buffers and pipe rings, is copied before metadata in it is checked.
+rights of carried handles, and fuzzing. Shared memory another process can change while one reads it
+holds no layout the reader takes from it: window buffers hold only pixels, and a pipe's or
+pseudoterminal's rings have fixed places and sizes, with every copy bounded by the ring whatever
+the indices in the pages say ([pipes](services/files.md#pipes)). A pseudoterminal's line being
+edited is copied out of its pages before its length is checked.
 
 ## Phases
 

@@ -22,6 +22,7 @@
 #include <new>
 #include <optional>
 #include <signal.h>
+#include <string.h>
 #include <string>
 
 namespace desktop::files {
@@ -41,6 +42,22 @@ constexpr auto kPageRights = PagesetRights::kDuplicate | PagesetRights::kTransfe
                              PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite;
 
 constexpr size_t kPagesSize = base::kPseudoterminalHeaderSize + 2 * base::kTerminalRingSize;
+constexpr uint32_t kRingSize = base::kTerminalRingSize;
+
+// The line being edited, copied out of the pages for a run of the discipline, where no other holder
+// can change it, and back once it has finished. The length is bounded as it is copied, to what the
+// discipline makes one, which leaves room for its newline.
+terminal::EditedLine takeLine(const base::TerminalLine &shared) {
+  terminal::EditedLine line;
+  line.length = std::min(shared.length.load(std::memory_order_relaxed), terminal::kMaximumLine - 1);
+  memcpy(line.bytes, shared.bytes, line.length);
+  return line;
+}
+
+void putLine(base::TerminalLine &shared, const terminal::EditedLine &line) {
+  memcpy(shared.bytes, line.bytes, line.length);
+  shared.length.store(line.length, std::memory_order_relaxed);
+}
 
 // The input ring as the line discipline sees it. Used holding the discipline lock, which makes this
 // the only writer; `readerLocked` says whether the input ring's reader lock is held too, which
@@ -52,14 +69,15 @@ public:
 
   size_t room() const override {
     auto &ring = header_.input;
-    return ring.size -
-           (ring.head.load(std::memory_order_relaxed) - ring.tail.load(std::memory_order_acquire));
+    return kRingSize - base::ringUsed(ring.head.load(std::memory_order_relaxed),
+                                      ring.tail.load(std::memory_order_acquire), kRingSize);
   }
 
+  // No more than room(), so no more than the ring holds.
   void add(std::string_view bytes) override {
     auto &ring = header_.input;
     auto head = ring.head.load(std::memory_order_relaxed);
-    base::ringWrite(bytes_, ring.size, head, bytes.data(), static_cast<uint32_t>(bytes.size()));
+    base::ringWrite(bytes_, kRingSize, head, bytes.data(), static_cast<uint32_t>(bytes.size()));
     ring.head.store(head + static_cast<uint32_t>(bytes.size()), std::memory_order_release);
     added_ = true;
   }
@@ -101,8 +119,9 @@ public:
     auto &ring = header_.input;
     auto tail = ring.tail.load(std::memory_order_relaxed);
     auto head = ring.head.load(std::memory_order_relaxed);
-    std::string bytes(head - tail, '\0');
-    base::ringRead(bytes_, ring.size, tail, bytes.data(), head - tail);
+    auto used = base::ringUsed(head, tail, kRingSize);
+    std::string bytes(used, '\0');
+    base::ringRead(bytes_, kRingSize, tail, bytes.data(), used);
     ring.tail.store(head, std::memory_order_release);
     header_.endTail.store(header_.endHead.load(std::memory_order_relaxed),
                           std::memory_order_release);
@@ -141,8 +160,10 @@ bool TerminalEnd::attach() {
     return false;
   }
   identity_ = about.id;
+
+  // The layout is pseudoterminal.h's, never the pages', so only the pages' own size needs checking.
   auto size = static_cast<size_t>(about.pageset.size);
-  if (size < base::kPseudoterminalHeaderSize) {
+  if (size < kPagesSize) {
     return false;
   }
 
@@ -154,17 +175,11 @@ bool TerminalEnd::attach() {
     return false;
   }
 
-  auto fits = [size](const base::RingHeader &ring) {
-    return (ring.offset >= sizeof(base::PseudoterminalHeader)) && ring.size &&
-           !(ring.size & (ring.size - 1)) && (uint64_t{ring.offset} + ring.size <= size);
-  };
-  if ((header_->kind != base::SharedStreamKind::kTerminal) || !fits(header_->input) ||
-      !fits(header_->output)) {
+  if (header_->kind != base::SharedStreamKind::kTerminal) {
     return false;
   }
-  auto *base = reinterpret_cast<uint8_t *>(header_);
-  input_ = base + header_->input.offset;
-  output_ = base + header_->output.offset;
+  input_ = reinterpret_cast<uint8_t *>(header_) + base::kPseudoterminalHeaderSize;
+  output_ = input_ + kRingSize;
 
   auto id = idOf(event_.handle());
   master_ = id && (id == header_->masterEvent);
@@ -206,10 +221,6 @@ int TerminalEnd::create(std::shared_ptr<TerminalEnd> &master, std::shared_ptr<Te
         new (reinterpret_cast<void *>(mapping.map(pages, kPagesSize, MemoryPermissions::kReadWrite,
                                                   MemoryCache::kWriteBack, 0, mapping.start())))
             base::PseudoterminalHeader();
-    header->input.offset = base::kPseudoterminalHeaderSize;
-    header->input.size = base::kTerminalRingSize;
-    header->output.offset = base::kPseudoterminalHeaderSize + base::kTerminalRingSize;
-    header->output.size = base::kTerminalRingSize;
     header->masterEvent = idOf(masterEvent.handle());
     header->slaveEvent = idOf(slaveEvent.handle());
     if (!header->masterEvent || !header->slaveEvent) {
@@ -312,7 +323,8 @@ int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
     {
       SharedLock held(ring.readerLock);
       auto tail = ring.tail.load(std::memory_order_relaxed);
-      auto limit = ring.head.load(std::memory_order_acquire) - tail;
+      auto buffered = base::ringUsed(ring.head.load(std::memory_order_acquire), tail, kRingSize);
+      auto limit = buffered;
       auto mode = base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed));
       auto line = false;
       auto end = header_->endTail.load(std::memory_order_relaxed);
@@ -320,7 +332,7 @@ int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
         if (end == header_->endHead.load(std::memory_order_acquire)) {
           limit = 0;
         } else {
-          limit = header_->ends[end % base::kTerminalLineEnds] - tail;
+          limit = std::min(header_->ends[end % base::kTerminalLineEnds] - tail, buffered);
           line = true;
         }
       }
@@ -330,7 +342,7 @@ int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
         emptyLine = true;
       } else if (limit) {
         moved = static_cast<uint32_t>(std::min<size_t>(count, limit));
-        base::ringRead(input_, ring.size, tail, into, moved);
+        base::ringRead(input_, kRingSize, tail, into, moved);
         setting.emplace(ring.writable);
         ring.tail.store(tail + moved, std::memory_order_release);
         if (line && (moved == limit)) {
@@ -401,9 +413,10 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
       setting.emplace(header_->input.readable);
       InputRing queue(*header_, input_, false);
       auto mode = base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed));
-      taken = terminal::Discipline::accept(mode, header_->line, queue,
-                                           std::string_view(bytes + done, count - done), echoed,
-                                           signals);
+      auto line = takeLine(header_->line);
+      taken = terminal::Discipline::accept(
+          mode, line, queue, std::string_view(bytes + done, count - done), echoed, signals);
+      putLine(header_->line, line);
       added = queue.added();
       ready = inputReady();
     }
@@ -454,10 +467,11 @@ void TerminalEnd::echo(std::string_view bytes) {
   {
     SharedLock held(ring.writerLock);
     auto head = ring.head.load(std::memory_order_relaxed);
-    auto room = ring.size - (head - ring.tail.load(std::memory_order_acquire));
+    auto room =
+        kRingSize - base::ringUsed(head, ring.tail.load(std::memory_order_acquire), kRingSize);
     moved = static_cast<uint32_t>(std::min<size_t>(room, bytes.size()));
     if (moved) {
-      base::ringWrite(output_, ring.size, head, bytes.data(), moved);
+      base::ringWrite(output_, kRingSize, head, bytes.data(), moved);
       setting.emplace(ring.readable);
       ring.head.store(head + moved, std::memory_order_release);
     }
@@ -500,9 +514,10 @@ void TerminalEnd::setMode(const base::TerminalSettings &mode) {
     SharedLock readers(header_->input.readerLock);
     setting.emplace(header_->input.readable);
     InputRing queue(*header_, input_, true);
+    auto line = takeLine(header_->line);
     terminal::Discipline::change(
-        base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed)), mode,
-        header_->line, queue);
+        base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed)), mode, line, queue);
+    putLine(header_->line, line);
     header_->mode.store(base::encodeTerminalMode(mode), std::memory_order_seq_cst);
     ready = inputReady();
   }

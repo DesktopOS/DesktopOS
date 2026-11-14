@@ -61,11 +61,11 @@ Setting::~Setting() {
 }
 
 uint32_t RingAccess::buffered() const {
-  return header->head.load(std::memory_order_acquire) -
-         header->tail.load(std::memory_order_acquire);
+  return base::ringUsed(header->head.load(std::memory_order_acquire),
+                        header->tail.load(std::memory_order_acquire), size);
 }
 
-uint32_t RingAccess::room() const { return header->size - buffered(); }
+uint32_t RingAccess::room() const { return size - buffered(); }
 
 bool writableRoom(uint32_t room) { return room >= base::kPipeAtomicWrite; }
 
@@ -120,10 +120,10 @@ int readRing(const RingAccess &ring, void *into, size_t count, long *transferred
     {
       SharedLock held(header.readerLock);
       auto tail = header.tail.load(std::memory_order_relaxed);
-      auto available = header.head.load(std::memory_order_acquire) - tail;
+      auto available = base::ringUsed(header.head.load(std::memory_order_acquire), tail, ring.size);
       if (available) {
         moved = static_cast<uint32_t>(std::min<size_t>(count, available));
-        base::ringRead(ring.bytes, header.size, tail, into, moved);
+        base::ringRead(ring.bytes, ring.size, tail, into, moved);
         setting.emplace(header.writable);
         header.tail.store(tail + moved, std::memory_order_release);
         drained = (moved == available);
@@ -193,10 +193,11 @@ int writeRing(const RingAccess &ring, const void *from, size_t count, long *tran
     {
       SharedLock held(header.writerLock);
       auto head = header.head.load(std::memory_order_relaxed);
-      auto room = header.size - (head - header.tail.load(std::memory_order_acquire));
+      auto room =
+          ring.size - base::ringUsed(head, header.tail.load(std::memory_order_acquire), ring.size);
       if (room >= need) {
         moved = static_cast<uint32_t>(std::min<size_t>(room, count - done));
-        base::ringWrite(ring.bytes, header.size, head, bytes + done, moved);
+        base::ringWrite(ring.bytes, ring.size, head, bytes + done, moved);
         setting.emplace(header.readable);
         header.head.store(head + moved, std::memory_order_release);
         left = room - moved;

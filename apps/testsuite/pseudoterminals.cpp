@@ -9,7 +9,12 @@
 #endif
 
 #include <atomic>
+#include <base/event.h>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/pageset.h>
+#include <base/pseudoterminal.h>
+#include <base/vmar.h>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -25,6 +30,7 @@
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 extern char **environ;
 
@@ -388,6 +394,55 @@ void session(Checks &checks) {
     checks.check(ended(pid, SIGHUP), "closing the master end did not end the session with SIGHUP");
   }
 }
+// A holder of the slave end can write every byte of the pages, and the master's process may be
+// trusted where its own is not. Told the rings hold 2 GiB or more than they have room for, and that
+// the line being edited is 2 GiB long, the master still copies only within the rings and the line.
+void boundsScribbles(Checks &checks) {
+  int master = -1;
+  int slave = -1;
+  if (!checks.check(!openpty(&master, &slave, nullptr, nullptr, nullptr), "openpty failed")) {
+    return;
+  }
+  PagesetHandle handle;
+  EventHandle event;
+  if (checks.check(!base::fileOperations()->ringEnd(slave, &handle, &event),
+                   "the slave end gave no pages") &&
+      checks.check(fcntl(master, F_SETFL, O_NONBLOCK) == 0, "the master end stayed blocking")) {
+    base::Pageset pages(handle);
+    base::Event held(event);
+    auto size = pages.size();
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+    auto &header = *reinterpret_cast<base::PseudoterminalHeader *>(
+        mapping.map(pages, size, MemoryPermissions::kReadWrite));
+
+    std::vector<char> buffer(1024 * 1024);
+    header.output.head.store(header.output.tail.load() + 0x80000000u);
+    auto got = read(master, buffer.data(), buffer.size());
+    checks.check((got > 0) && (got <= static_cast<ssize_t>(base::kTerminalRingSize)),
+                 "the master read more than the output ring holds");
+    header.output.head.store(header.output.tail.load());
+
+    termios mode{};
+    termios raw{};
+    if (checks.check(!tcgetattr(slave, &mode), "tcgetattr failed")) {
+      raw = mode;
+      raw.c_lflag &= ~(ICANON | ECHO);
+      checks.check(!tcsetattr(slave, TCSANOW, &raw), "raw mode was refused");
+      header.input.tail.store(header.input.head.load() - 0x80000000u);
+      checks.check((write(master, buffer.data(), buffer.size()) < 0) && (errno == EAGAIN),
+                   "the master typed into an input ring said to be more than full");
+      header.input.tail.store(header.input.head.load());
+      checks.check(!tcsetattr(slave, TCSANOW, &mode), "canonical mode was refused");
+    }
+
+    header.line.length.store(0x80000000u);
+    checks.check(type(master, "\177\025ok\r") && (readSome(slave) == "ok\n"),
+                 "erasing a line said to be 2 GiB long did not leave the next line whole");
+    drain(master);
+  }
+  close(master);
+  close(slave);
+}
 } // namespace
 } // namespace desktop::pseudoterminals_test
 
@@ -410,6 +465,7 @@ int usePseudoterminals() {
   hangsUp(checks);
   child(checks);
   session(checks);
+  boundsScribbles(checks);
   return checks.failures;
 }
 

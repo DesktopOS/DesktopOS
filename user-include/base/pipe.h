@@ -25,6 +25,11 @@
 // The kernel says when one side is gone: an end raises kSignalPeerClosed once every handle to the
 // other end is closed, by whoever held it or by its process ending. With no writer left that is
 // end of file, and with no reader left a write fails with EPIPE.
+//
+// Every holder can write every byte of the pages, so where a ring lies and how large it is are
+// these constants, never something read from the pages, and each copy is bounded by the ring
+// (<base/ring.h>). A holder that scribbles on the pages can garble the bytes and readiness or leave
+// a lock held, but cannot make another holder copy outside them. See services/files.md#pipes.
 namespace desktop::base {
 
 // What a writer sets on the read end after adding bytes, with kReadinessReadable: a blocked reader
@@ -60,10 +65,6 @@ struct PipeSetting {
 // One direction of bytes through a ring in shared pages: the indices, the locks and the two
 // readiness settings. A pipe has one; a pseudoterminal two (<base/pseudoterminal.h>).
 struct RingHeader {
-  // Fixed by the creator before the pages are shared. The offset is from the start of the pages.
-  uint32_t offset = 0;
-  uint32_t size = 0;
-
   // Written by writers, under their lock: the futex word below, zero when free, one when held and
   // two when held with others waiting. `writersWaiting` counts writers between clearing kPipeRead
   // and waking, and is changed without the lock.

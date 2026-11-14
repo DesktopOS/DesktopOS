@@ -208,9 +208,14 @@ terminal's session, of [interrupts and window changes](#interrupts-and-window-ch
 
 Limitations:
 
-- Every holder trusts the pages, as a pipe's holders do. A process ended while it holds one of the
-  locks in them leaves it held, and every other holder that needs it then waits forever; the master
-  takes them when it types and reads.
+- Every holder can write every byte of the pages, and is held to a
+  [pipe's rules](files.md#pipes) against the others: the rings' places and sizes are constants,
+  copies are bounded by the rings, and the line discipline edits a copy of its line in private
+  memory, its length bounded as it is copied out. A holder of the slave end can garble the
+  terminal but cannot make the master's process copy outside the pages. It can still stop the
+  master: a process ended while it holds one of the locks in the pages leaves it held, as does one
+  that writes a lock word, and every other holder that needs that lock then waits forever. The
+  master takes them when it types and reads.
 - An end cannot be passed over a [local socket](local-sockets.md#what-can-be-passed), nor placed
   above standard error by `posix_spawn`.
 - There is no `forkpty()`, since there is no `fork`: start a program on the slave end with

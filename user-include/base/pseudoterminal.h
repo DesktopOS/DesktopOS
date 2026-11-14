@@ -30,8 +30,10 @@
 // - The master's process posts the interrupt character, its window changes and its going away to
 //   the terminal's session, a process it was given, as attention events (kernel/attention.md).
 //
-// The pages are trusted by every holder, as a pipe's are: a holder that scribbles on them can
-// confuse the others or leave a lock held, but nothing else.
+// As with a pipe, every holder can write every byte of the pages, so the rings' places and sizes
+// are the constants below, and the discipline edits a copy of the line in private memory, bounded
+// as it is copied. A holder that scribbles on the pages can garble the terminal or leave a lock
+// held, but cannot make another holder copy outside them.
 namespace desktop::base {
 
 // On the master's end: a reader of the slave end has begun waiting for input, which a terminal
@@ -44,9 +46,10 @@ inline constexpr uint32_t kTerminalReading = userSignal(10);
 inline constexpr uint32_t kTerminalLine = 4096;
 inline constexpr uint32_t kTerminalLineEnds = 1024;
 
-// The line being edited in canonical mode.
+// The line being edited in canonical mode, between runs of the discipline. Each run copies it out
+// and back (terminal::EditedLine), so a length here past kTerminalLine is only a garbled line.
 struct TerminalLine {
-  uint32_t length = 0;
+  std::atomic<uint32_t> length{0};
   char bytes[kTerminalLine];
 };
 
@@ -76,10 +79,12 @@ struct PseudoterminalHeader {
   uint64_t slaveEvent = 0;
 
   // Typed input, from the master's line discipline to the slave's readers. Only the discipline
-  // writes it, under `disciplineLock`, so the ring's own writer lock is unused.
+  // writes it, under `disciplineLock`, so the ring's own writer lock is unused. Its bytes start at
+  // kPseudoterminalHeaderSize.
   RingHeader input;
 
-  // From the slave's writers, and the discipline's echo, to the master.
+  // From the slave's writers, and the discipline's echo, to the master. Its bytes follow the input
+  // ring's.
   RingHeader output;
 
   // Held to run the discipline: to change the mode, the line being edited or the line ends, and to

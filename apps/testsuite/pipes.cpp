@@ -4,8 +4,13 @@
  *   SPDX-License-Identifier: MIT
  **********************************************************/
 #include <algorithm>
+#include <base/event.h>
+#include <base/files.h>
 #include <base/log.h>
+#include <base/pageset.h>
+#include <base/pipe.h>
 #include <base/process.h>
+#include <base/vmar.h>
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -436,6 +441,44 @@ bool throughChild(const char *const arguments[], uint64_t &microseconds) {
   }
   return right;
 }
+// Any holder of an end can write every byte of the pages. One claiming the ring holds 2 GiB, or
+// more than it has room for, leaves the others copying no more than the ring holds.
+void boundsScribbledIndices(Checks &checks) {
+  int ends[2];
+  if (!checks.check(pipe2(ends, O_NONBLOCK) == 0, "no pipe")) {
+    return;
+  }
+  PagesetHandle handle;
+  EventHandle event;
+  if (checks.check(!base::fileOperations()->ringEnd(ends[0], &handle, &event),
+                   "the read end gave no pages")) {
+    base::Pageset pages(handle);
+    base::Event held(event);
+    auto size = pages.size();
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+    auto &ring = reinterpret_cast<base::PipeHeader *>(
+                     mapping.map(pages, size, MemoryPermissions::kReadWrite))
+                     ->ring;
+
+    std::vector<char> buffer(1024 * 1024);
+    ring.head.store(ring.tail.load() + 0x80000000u);
+    auto got = read(ends[0], buffer.data(), buffer.size());
+    checks.check((got > 0) && (got <= static_cast<ssize_t>(base::kPipeRingSize)),
+                 "a read took more than the ring holds");
+
+    ring.tail.store(ring.head.load() - 0x80000000u);
+    checks.check((write(ends[1], buffer.data(), buffer.size()) < 0) && (errno == EAGAIN),
+                 "a write found room in a ring said to be more than full");
+
+    ring.tail.store(ring.head.load());
+    char back[2] = {};
+    checks.check((write(ends[1], "ok", 2) == 2) && (read(ends[0], back, 2) == 2) &&
+                     !memcmp(back, "ok", 2),
+                 "the pipe did not carry bytes once its indices were put right");
+  }
+  close(ends[0]);
+  close(ends[1]);
+}
 } // namespace
 } // namespace desktop::pipes_test
 
@@ -459,6 +502,7 @@ int usePipesAcrossProcesses() {
   nonblocking(checks);
   pollThenRead(checks);
   pollThenWrite(checks);
+  boundsScribbledIndices(checks);
   return checks.failures;
 }
 

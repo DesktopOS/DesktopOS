@@ -64,7 +64,8 @@ public:
 private:
   PipeEnd(base::Pageset pages, base::Event event);
 
-  // Whether the mapping succeeded and the header describes these pages and one of their ends.
+  // Whether the mapping succeeded, the pages are large enough and say they hold a pipe, and the
+  // event is one of its ends.
   bool attach();
 
   RingAccess access() const;

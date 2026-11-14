@@ -987,6 +987,12 @@ served to children as Streams.
   `PIPE_BUF` write whole, unless another holder of the end got there first.
 - `fstat` reports a FIFO, `isatty` says no, and seeking, `pread` and `pwrite` are
   `ESPIPE`.
+- Every holder can write every byte of the pages, so none takes the ring's place or size
+  from them: both are [pipe.h](../user-include/base/pipe.h)'s constants, and a holder copies
+  no more than the ring holds however many bytes the indices claim
+  ([ring.h](../user-include/base/ring.h)). A holder that writes nonsense into the pages can
+  garble the pipe's bytes and readiness, or leave a lock held (below), but cannot make another
+  holder copy outside the pages.
 
 Limitations:
 

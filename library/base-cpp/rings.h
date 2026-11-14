@@ -55,13 +55,16 @@ private:
   base::PipeSetting &setting_;
 };
 
-// One holder's view of one ring: where it is mapped, and the end of the event pair this holder
-// signals through. The other side holds the other end.
+// One holder's view of one ring: where it is mapped, its size, which is this holder's and never
+// read from the pages, and the end of the event pair this holder signals through. The other side
+// holds the other end.
 struct RingAccess {
   base::RingHeader *header = nullptr;
   uint8_t *bytes = nullptr;
+  uint32_t size = 0;
   base::EventRef event;
 
+  // Bounded by `size`, whatever the indices in the pages say (base::ringUsed).
   uint32_t buffered() const;
   uint32_t room() const;
 };

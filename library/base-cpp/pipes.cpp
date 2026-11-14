@@ -37,6 +37,8 @@ uint64_t idOf(Handle handle) {
 // read and write, and pass them on. Not execute or grow them.
 constexpr auto kPageRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
                              PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite;
+
+constexpr size_t kPagesSize = base::kPipeHeaderSize + base::kPipeRingSize;
 } // namespace
 
 PipeEnd::PipeEnd(base::Pageset pages, base::Event event)
@@ -52,8 +54,9 @@ bool PipeEnd::attach() {
       (about.type != ObjectType::kPageset)) {
     return false;
   }
+  // The layout is pipe.h's, never the pages', so only the pages' own size needs checking.
   auto size = static_cast<size_t>(about.pageset.size);
-  if (size < base::kPipeHeaderSize) {
+  if (size < kPagesSize) {
     return false;
   }
 
@@ -66,13 +69,10 @@ bool PipeEnd::attach() {
     return false;
   }
 
-  auto offset = header_->ring.offset;
-  auto ring = header_->ring.size;
-  if ((header_->kind != base::SharedStreamKind::kPipe) || (offset < sizeof(base::PipeHeader)) ||
-      !ring || (ring & (ring - 1)) || (uint64_t{offset} + ring > size)) {
+  if (header_->kind != base::SharedStreamKind::kPipe) {
     return false;
   }
-  ring_ = reinterpret_cast<uint8_t *>(header_) + offset;
+  ring_ = reinterpret_cast<uint8_t *>(header_) + base::kPipeHeaderSize;
 
   auto id = idOf(event_.handle());
   writer_ = id && (id == header_->writerEvent);
@@ -89,13 +89,13 @@ int PipeEnd::create(std::shared_ptr<PipeEnd> &reader, std::shared_ptr<PipeEnd> &
   base::Event writeEvent(writeEnd);
 
   // Allocated whole, which costs nothing until a side touches a page.
-  constexpr size_t kSize = base::kPipeHeaderSize + base::kPipeRingSize;
   PagesetHandle created;
-  if (auto error = base::pagesetCreate(kSize, 0, &created); error != SystemCallError::kSuccess) {
+  if (auto error = base::pagesetCreate(kPagesSize, 0, &created);
+      error != SystemCallError::kSuccess) {
     return errnoOf(error);
   }
   base::Pageset pages(created);
-  if (auto error = base::pagesetAlloc(pages.handle(), 0, kSize);
+  if (auto error = base::pagesetAlloc(pages.handle(), 0, kPagesSize);
       error != SystemCallError::kSuccess) {
     return errnoOf(error);
   }
@@ -116,17 +116,15 @@ int PipeEnd::create(std::shared_ptr<PipeEnd> &reader, std::shared_ptr<PipeEnd> &
   }
 
   try {
-    reader->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, kSize);
+    reader->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, kPagesSize);
     auto *base = reinterpret_cast<uint8_t *>(
-        reader->mapping_.map(reader->pages_, kSize, MemoryPermissions::kReadWrite,
+        reader->mapping_.map(reader->pages_, kPagesSize, MemoryPermissions::kReadWrite,
                              MemoryCache::kWriteBack, 0, reader->mapping_.start()));
     auto *header = new (base) base::PipeHeader();
-    header->ring.offset = base::kPipeHeaderSize;
-    header->ring.size = base::kPipeRingSize;
     header->readerEvent = idOf(reader->event_.handle());
     header->writerEvent = idOf(writer->event_.handle());
     reader->header_ = header;
-    reader->ring_ = base + header->ring.offset;
+    reader->ring_ = base + base::kPipeHeaderSize;
   } catch (...) {
     return ENOMEM;
   }
@@ -154,7 +152,7 @@ std::shared_ptr<PipeEnd> PipeEnd::adopt(base::Pageset pages, base::Event event) 
   return end->attach() ? end : nullptr;
 }
 
-RingAccess PipeEnd::access() const { return {&header_->ring, ring_, event_}; }
+RingAccess PipeEnd::access() const { return {&header_->ring, ring_, base::kPipeRingSize, event_}; }
 
 int PipeEnd::read(void *into, size_t count, long *transferred) {
   if (writer_) {

@@ -31,9 +31,13 @@ inline constexpr char kErase = 0x7f;     // VERASE, what Backspace sends
 // The longest canonical line, its newline included.
 inline constexpr uint32_t kMaximumLine = base::kTerminalLine;
 
-// The line being edited in canonical mode. Plain data with a fixed bound, so it can live in a
-// pseudoterminal's pages.
-using EditedLine = base::TerminalLine;
+// The line being edited in canonical mode, in memory only its process can change. A pseudoterminal
+// keeps it in its pages between runs of the discipline (base::TerminalLine) and copies it here for
+// each one.
+struct EditedLine {
+  uint32_t length = 0;
+  char bytes[kMaximumLine];
+};
 
 // Where the discipline puts what a reader may take, in order. A canonical reader takes at most up
 // to the next line end; a raw reader ignores them.

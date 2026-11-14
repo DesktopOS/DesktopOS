@@ -91,11 +91,12 @@ public:
 private:
   TerminalEnd(base::Pageset pages, base::Event event);
 
-  // Whether the mapping succeeded and the header describes these pages and one of their ends.
+  // Whether the mapping succeeded, the pages are large enough and say they hold a pseudoterminal,
+  // and the event is one of its ends.
   bool attach();
 
-  RingAccess input() const { return {&header_->input, input_, event_}; }
-  RingAccess output() const { return {&header_->output, output_, event_}; }
+  RingAccess input() const { return {&header_->input, input_, base::kTerminalRingSize, event_}; }
+  RingAccess output() const { return {&header_->output, output_, base::kTerminalRingSize, event_}; }
 
   // Whether a slave read would return without waiting for typing: a complete line, empty or not,
   // in canonical mode, or a byte in raw mode.
