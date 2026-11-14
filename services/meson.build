@@ -375,6 +375,18 @@ service_programs += ['KeyAgent']
 package_manifests += files('keys/keyagent.json')
 capnp_schemas += {'keys': 'services/keys/keys.capnp'}
 
+# Mounts shares other machines serve over SMB under /Volumes, through the SMB client and the file
+# system library, logging on with the key agent; see smb.md.
+program_sources += {'SmbFs': files('smbfs/smbfs.cpp', 'smbfs/format.cpp') + smb_sources}
+program_schemas += {
+  'SmbFs': ['smbfs', 'filesystem', 'vfs', 'keys', 'network', 'service_registry', 'logger'],
+}
+program_libraries += {'SmbFs': ['filesystem', 'libcrypto']}
+program_extra_flags += {'SmbFs': openssl_include}
+service_programs += ['SmbFs']
+package_manifests += files('smbfs/smbfs.json')
+capnp_schemas += {'smbfs': 'services/smbfs/smbfs.capnp'}
+
 # Publishes the system's time zone for every program's C library; see time.md.
 program_sources += {'Time': files('time/time.cpp')}
 program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'logger']}

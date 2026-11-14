@@ -234,6 +234,10 @@ public:
   base::Async<Status> attributes(FileId file, Attributes &into);
   base::Async<Status> space(FileId file, Space &into);
 
+  // The server's identifier for an open file, as directory listings give it
+  // (FileInternalInformation): zero where the server has none.
+  base::Async<Status> identity(FileId file, uint64_t &into);
+
   // An FSCTL: `input` sent, at most `limit` bytes answered into `output`. kBufferOverflow, with
   // what fit, when a named pipe holds more.
   base::Async<Status> control(FileId file, uint32_t code, std::span<const uint8_t> input,

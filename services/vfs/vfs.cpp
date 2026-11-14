@@ -684,6 +684,95 @@ public:
     co_return;
   }
 
+  // Only a caller given vfs:attach may mount or withdraw a source, on a connection of its own; see
+  // AttachingNamespace.
+  base::rpc::Handled attach(AttachContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled detach(DetachContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // Vfs.attach: mounts `source`, which the file system service `service` serves of its own accord,
+  // under /Volumes. The service is reached as a format that is offered no volumes, as /tmp's is,
+  // and watched, so that what it attached is withdrawn if it ends.
+  base::Async<SystemCallError> attachSource(std::string service, std::string source,
+                                            std::string qualifier, std::string &target) {
+    if (!volumes_) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (volumes_->bySource(source)) {
+      co_return SystemCallError::kExists;
+    }
+
+    auto known = std::find_if(formats_.begin(), formats_.end(), [&](const auto &format) {
+      return !format->probes && (format->service == service);
+    });
+    if (known == formats_.end()) {
+      auto format = std::make_unique<Format>();
+      format->service = service;
+      format->probes = false;
+      formats_.push_back(std::move(format));
+      known = formats_.end() - 1;
+    }
+    auto index = static_cast<size_t>(known - formats_.begin());
+    if (!co_await reach(index)) {
+      co_return SystemCallError::kNotFound;
+    }
+
+    auto request = formats_[index]->client->probeRequest();
+    request.setSource(source.c_str());
+    auto probed = co_await request.send();
+    if (!probed.ok()) {
+      co_return probed.status();
+    }
+    if (!probed.results().getRecognised()) {
+      co_return SystemCallError::kBadFormat;
+    }
+    std::string label = probed.results().getLabel().cStr();
+
+    // Asked again, since another attach may have mounted it while the service answered.
+    if (volumes_->bySource(source)) {
+      co_return SystemCallError::kExists;
+    }
+    auto shared = false;
+    for (const auto &point : volumes_->points()) {
+      shared = shared || (point.active && !point.source.empty() &&
+                          filesystem::sameName(baseName(point.label), baseName(label)));
+    }
+    auto pointName = mountPointName(label, qualifier, shared, volumes_->usedNames());
+    Mounts::Point point{pointName, source, index, nextDevice_++, false};
+    point.inode = nextInode_++;
+    point.formatName = probed.results().getFormat().cStr();
+    point.label = label;
+    point.identifier = probed.results().getIdentifier().cStr();
+    volumes_->add(std::move(point));
+    desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
+                           source.c_str(), service.c_str());
+
+    if (!formats_[index]->watched) {
+      formats_[index]->watched = true;
+      executor_.spawn(watchAttaching(index));
+    }
+    target = std::string("/") + kVolumesMount + "/" + pointName;
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Vfs.detach: withdraws a source attachSource mounted, as a removed disk's volume is withdrawn.
+  base::Async<SystemCallError> detachSource(std::string source) {
+    const auto *point = volumes_ ? volumes_->bySource(source) : nullptr;
+    if (!point) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (formats_[point->format]->probes) {
+      co_return SystemCallError::kAccessDenied;
+    }
+    (void)co_await removeVolume(source);
+    co_return SystemCallError::kSuccess;
+  }
+
   base::rpc::Handled flush(FlushContext context) override {
     if (!root_ || !volumes_) {
       context.fail(SystemCallError::kNotFound);
@@ -894,6 +983,31 @@ private:
     co_return true;
   }
 
+  // Withdraws what a service attached once its connection closes, as when it ends, since its
+  // sources ended with it. The service is opened afresh the next time something reaches it.
+  base::Task watchAttaching(size_t index) {
+    auto channel = formats_[index]->transport->channel();
+    (void)co_await base::Awaitable(executor_, channel, kSignalPeerClosed);
+    std::vector<std::string> attached;
+    for (const auto &point : volumes_->points()) {
+      if (point.active && (point.format == index) && !point.source.empty()) {
+        attached.push_back(point.source);
+      }
+    }
+    for (const auto &source : attached) {
+      const auto *point = volumes_->bySource(source);
+      if (point) {
+        auto name = point->name;
+        volumes_->withdraw(source);
+        desktop::base::logWarning("/%s/%s was withdrawn: %s ended.", kVolumesMount, name.c_str(),
+                                  formats_[index]->service.c_str());
+      }
+    }
+    formats_[index]->client.reset();
+    formats_[index]->transport.reset();
+    formats_[index]->watched = false;
+  }
+
   base::Async<bool> removeVolume(const std::string &source) {
     if (source == systemSource_) {
       desktop::base::logError("The system volume %s disappeared; terminating the namespace.",
@@ -1073,8 +1187,11 @@ private:
     std::unique_ptr<rpc::FileSystem::Client> client;
 
     // Whether volumes are offered to it. False for the services of /tmp, /dev and /etc, which have
-    // no volumes, only themselves.
+    // no volumes, only themselves, and for those that attach sources of their own.
     bool probes = true;
+
+    // Whether watchAttaching watches its connection, as for a service that attached a source.
+    bool watched = false;
   };
 
   // Opens a format's service if it has not been. False if it could not be, which the next caller
@@ -1947,6 +2064,16 @@ public:
     co_return;
   }
 
+  // A file view is given to programs, never to the services that attach sources.
+  base::rpc::Handled attach(AttachContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+  base::rpc::Handled detach(DetachContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
 private:
   base::rpc::Handled refuse(SpaceContext context) {
     context.fail(SystemCallError::kNotFound);
@@ -2056,10 +2183,58 @@ private:
   std::function<void(uint64_t, std::vector<filesystem::FileGrant>)> extended_;
 };
 
+// What a caller given vfs:attach reaches: the whole namespace, and attach and detach. SmbFs is one;
+// see services/files.md#attached-sources.
+class AttachingNamespace : public rpc::Vfs::Service {
+public:
+  explicit AttachingNamespace(Namespace &tree) : tree_(tree) {}
+
+  base::rpc::Handled root(RootContext context) override { return tree_.root(std::move(context)); }
+  base::rpc::Handled mounts(MountsContext context) override {
+    return tree_.mounts(std::move(context));
+  }
+  base::rpc::Handled space(SpaceContext context) override {
+    return tree_.space(std::move(context));
+  }
+  base::rpc::Handled flush(FlushContext context) override {
+    return tree_.flush(std::move(context));
+  }
+  base::rpc::Handled extend(ExtendContext context) override {
+    return tree_.extend(std::move(context));
+  }
+
+  base::rpc::Handled attach(AttachContext context) override {
+    std::string target;
+    auto status = co_await tree_.attachSource(context.params().getService().cStr(),
+                                              context.params().getSource().cStr(),
+                                              context.params().getQualifier().cStr(), target);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setTarget(target.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled detach(DetachContext context) override {
+    auto status = co_await tree_.detachSource(context.params().getSource().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Namespace &tree_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Namespace &tree)
-      : executor_(executor), tree_(tree),
+      : executor_(executor), tree_(tree), attaching_(tree),
         loader_(tree, [this](uint64_t session, std::vector<filesystem::FileGrant> grants) {
           for (auto &caller : callers_) {
             if (caller.viewed && (caller.viewed->session() == session)) {
@@ -2074,8 +2249,13 @@ public:
   base::rpc::Handled connect(ConnectContext context) override {
     auto view = filesystem::view::fromScopes(context.params().getScopes());
     auto session = context.params().getSession();
+    auto attaches = false;
+    for (auto scope : context.params().getScopes()) {
+      attaches = attaches || (std::string_view(scope.cStr()) == "attach");
+    }
     Caller caller;
     rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
+                                   : attaches     ? static_cast<rpc::Vfs::Service *>(&attaching_)
                                                   : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
       caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view));
@@ -2118,6 +2298,7 @@ private:
 
   base::Executor &executor_;
   Namespace &tree_;
+  AttachingNamespace attaching_;
   LoaderNamespace loader_;
   std::vector<Caller> callers_;
   bool reaping_ = false;

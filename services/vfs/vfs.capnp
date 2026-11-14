@@ -54,6 +54,23 @@ interface Vfs {
   # namespace is left as it is. Only the Loader's own connections may ask: kAccessDenied on any
   # other. See services/files.md#file-views.
   extend @4 (session :UInt64, grants :List(Text)) -> ();
+
+  # Mounts a source a file system service serves of its own accord, rather than one on a partition
+  # the namespace finds: a share another machine serves, which SmbFs connected. It is mounted under
+  # /Volumes, named after the label the service's FileSystem.probe gives, and when a mounted volume
+  # has that label too, qualified by `qualifier`, as "Media (nas.local)"; see
+  # services/storage.md#mount-point-names. Answers the mount's path.
+  #
+  # Only a caller given `vfs:attach` may ask; kAccessDenied for any other. kExists if the source is
+  # mounted, kBadFormat if the service does not recognize it, and kNotFound if the service cannot be
+  # reached. What a service attached is withdrawn, as a removed disk's volume is, if the service
+  # ends. See services/files.md#attached-sources.
+  attach @5 (service :Text, source :Text, qualifier :Text) -> (target :Text);
+
+  # Withdraws a source attach mounted, as a removed disk's volume is withdrawn: files open on it
+  # fail with kCanceled, and the service is asked to unmount it. kAccessDenied as for attach, and
+  # for a source attach did not mount; kNotFound if it is not mounted.
+  detach @6 (source :Text) -> ();
 }
 
 # One mount, as the namespace made it.

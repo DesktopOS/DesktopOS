@@ -667,6 +667,11 @@ def start_ntp_server(refuse: bool = False) -> int:
 # The SSH fixture's keys, by name, which FixtureHandler serves under /ssh/. Set by start_ssh_server.
 ssh_fixture_keys: dict[str, bytes] = {}
 
+# The SMB fixture's directory, whose plain/changing.txt FixtureHandler's /smb/change rewrites as SMB_FIXTURE_CHANGED, as
+# another machine would change a file on a share, for the suite's useSmbMount. Set by start_smb_server.
+smb_fixture_directory: str | None = None
+SMB_FIXTURE_CHANGED = "after, and longer than before\n"
+
 # The build's Netboot directory, which FixtureHandler serves under /install/ for --install's sysinstall --from checks.
 install_fixture: str | None = None
 
@@ -677,7 +682,8 @@ FIXTURE_LOGIN = ("suite", "fixture-password")
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
-    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, and for --install, /install/,
+    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
+    file on the SMB fixture's plain share, and for --install, /install/,
     the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
     the one served."""
 
@@ -709,6 +715,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"logged in\n")
             else:
                 self.reply(401, b"who are you?\n", {"WWW-Authenticate": 'Basic realm="fixture"'})
+        elif self.path == "/smb/change" and smb_fixture_directory:
+            with open(os.path.join(smb_fixture_directory, "plain", "changing.txt"), "w") as out:
+                out.write(SMB_FIXTURE_CHANGED)
+            self.reply(200, b"changed\n")
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
         elif install_fixture and self.path.startswith("/install/"):
@@ -847,13 +857,14 @@ def start_smb_server() -> str:
     has no Samba (Homebrew's samba installs its server as samba-dot-org-smbd, beside macOS's own smbd), and the suite
     then skips those checks.
 
-    Two shares: plain, which signs, holding hello.txt, Folder/nested.txt and big.bin; and secret, which demands
-    encryption, holding secret.txt. Signing is mandatory and NTLMv1 and guests are refused, as a Synology's are.
+    Two shares: plain, which signs, holding hello.txt, Folder/nested.txt, big.bin and changing.txt, which /smb/change
+    rewrites; and secret, which demands encryption, holding secret.txt. Signing is mandatory and NTLMv1 and guests are
+    refused, as a Synology's are.
 
     A reaper started beside smbd kills every process naming this run's directory, smbd and the helpers it starts for
     share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
     Samba run from inetd would leave those helpers running."""
-    global smb_reaper
+    global smb_reaper, smb_fixture_directory
     smbd = shutil.which("samba-dot-org-smbd") or "/opt/homebrew/sbin/samba-dot-org-smbd"
     pdbedit = shutil.which("pdbedit") or "/opt/homebrew/bin/pdbedit"
     if not os.path.exists(smbd) or not os.path.exists(pdbedit):
@@ -873,6 +884,9 @@ def start_smb_server() -> str:
         out.write(bytes(range(251)) * (SMB_FIXTURE_BIG // 251) + bytes(range(SMB_FIXTURE_BIG % 251)))
     with open(os.path.join(directory, "secret", "secret.txt"), "w") as out:
         out.write("for encrypted eyes only\n")
+    with open(os.path.join(directory, "plain", "changing.txt"), "w") as out:
+        out.write("before\n")
+    smb_fixture_directory = directory
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))

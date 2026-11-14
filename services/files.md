@@ -81,7 +81,8 @@ which is not mappable, and [pipes](#pipes) are rings in pages their holders shar
 
 A share another machine serves has no blocks to name, and changes without the volume
 changing it, so a format says so of itself ([format.h](../user-include/filesystem/format.h)),
-and its volume is served by the same library with these differences.
+and its volume is served by the same library with these differences. SmbFs's
+[ShareFormat](smbfs/format.h) is the one such format; see [smb.md](smb.md).
 
 - **It moves its files' bytes itself** (`Format::movesBytes`). Every fill asks
   `Format::fetch`, as a compressed file's does, and the volume's `Reader` has no device:
@@ -121,6 +122,23 @@ volume is available. Both feed the same image-placement machinery.
 `/tmp`, `/dev` and `/etc` are the mounts with no volume behind them; see
 [Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also the
 one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
+
+### Attached sources
+
+A file system service can serve sources the namespace never finds on a partition, such as
+the shares SmbFs connects ([smb.md](smb.md)). It mounts one with `Vfs.attach`, naming
+itself, the source and a qualifier, and the namespace asks it for the source's label and
+identity (`FileSystem.probe`) and mounts it under `/Volumes` as it would a volume of that
+label (see [storage.md](storage.md#mount-point-names)), qualified by the service's
+qualifier, a share's server, rather than by a device's kind: `Media (nas.local)`. From then
+on the mount is like any other: it is listed by `Vfs.mounts` and flushed by `Vfs.flush`,
+and opening it asks the service for its root. `Vfs.detach` withdraws it as a removed disk's
+volume is withdrawn, and asks the service to unmount it, and so does the service's
+connection to the namespace closing, as when the service ends.
+
+Only a connection given `vfs:attach` may attach or detach, and only the sources attached:
+a volume on a partition is the namespace's alone. No bundle may declare the scope
+([loader.md](../library/loader.md#declared-use)), and SmbFs is the one service that does.
 
 ### The namespace table
 

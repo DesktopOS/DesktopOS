@@ -48,6 +48,7 @@ constexpr uint16_t kSessionEncrypt = 0x0004;
 constexpr uint32_t kShareFlagEncrypt = 0x00008000;
 constexpr uint8_t kInfoFile = 1;
 constexpr uint8_t kInfoFilesystem = 2;
+constexpr uint8_t kFileInternalInformation = 6;
 constexpr uint8_t kFileNetworkOpenInformation = 34;
 constexpr uint8_t kFileFsFullSizeInformation = 7;
 constexpr uint8_t kFileIdFullDirectoryInformation = 38;
@@ -1234,6 +1235,35 @@ base::Async<Status> Tree::attributes(FileId file, Attributes &into) {
   auto length = reader.u32();
   Reader info(reader.at(offset, length));
   into = readAttributes(info);
+  co_return (reader.ok() && info.ok()) ? kSuccess : kInvalidNetworkResponse;
+}
+
+base::Async<Status> Tree::identity(FileId file, uint64_t &into) {
+  auto request = treeRequest(*session_->state_, *state_, Command::kQueryInfo);
+  constexpr uint32_t kLength = 8;
+  request.expected = static_cast<uint32_t>(kHeaderSize + 8 + kLength);
+  Writer writer(request.body);
+  writer.u16(41);
+  writer.u8(kInfoFile);
+  writer.u8(kFileInternalInformation);
+  writer.u32(kLength);
+  writer.u16(0);
+  writer.u16(0);
+  writer.u32(0);
+  writer.u32(0);
+  writer.u32(0);
+  putFileId(writer, file);
+  writer.u8(0);
+  auto response = co_await session_->connection_->state_->transact(std::move(request));
+  if (response.status) {
+    co_return response.status;
+  }
+  Reader reader(response.view());
+  reader.seek(kHeaderSize + 2);
+  auto offset = reader.u16();
+  auto length = reader.u32();
+  Reader info(reader.at(offset, length));
+  into = info.u64();
   co_return (reader.ok() && info.ok()) ? kSuccess : kInvalidNetworkResponse;
 }
 

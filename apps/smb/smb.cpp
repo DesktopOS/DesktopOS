@@ -13,8 +13,10 @@
 #include <base/rpc/client.h>
 #include <errno.h>
 #include <keys.rpc.h>
+#include <smb/agent.h>
 #include <smb/client.h>
 #include <smb/url.h>
+#include <smbfs.rpc.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -24,65 +26,27 @@
 
 // Lists a server's shares and a share's directories, and copies a file out of one, logging on
 // with a login the key agent keeps and computes NTLMv2 with, so the password is never this
-// program's. See services/smb-proposal.md.
+// program's; and has SmbFs mount shares under /Volumes and unmount them. See services/smb.md.
 namespace {
 using namespace desktop;
 
 int usage(int status) {
   auto *output = status ? stderr : stdout;
   fprintf(output,
-          "usage: smb shares smb://[USER@]HOST[:PORT]\n"
+          "usage: smb connect [--encrypt] smb://[USER@]HOST[:PORT]/SHARE\n"
+          "       smb disconnect /Volumes/NAME\n"
+          "       smb mounts\n"
+          "       smb shares smb://[USER@]HOST[:PORT]\n"
           "       smb ls [--encrypt] smb://[USER@]HOST[:PORT]/SHARE[/PATH]\n"
           "       smb get [--encrypt] smb://[USER@]HOST[:PORT]/SHARE/PATH [FILE]\n"
-          "       smb info [--encrypt] smb://[USER@]HOST[:PORT][/SHARE]\n"
           "  Speaks SMB 3.1.1 to a server, signing everything and encrypting where the\n"
-          "  server or share asks, or with --encrypt, always. The login is the one the key\n"
+          "  server or share asks, or with --encrypt, always. connect mounts a share under\n"
+          "  /Volumes and prints where; disconnect unmounts it. The login is the one the key\n"
           "  agent keeps for the host and user: keys keep-password smb://USER@HOST. A user\n"
           "  of a domain is DOMAIN;USER in the URL. get writes to standard output without a\n"
-          "  FILE.\n");
+          "  FILE. info prints what was negotiated.\n");
   return status;
 }
-
-// Logs on with the key agent's answer to the server's challenge.
-class AgentLogin final : public smb::Authenticator {
-public:
-  AgentLogin(rpc::Keys::Client &keys, std::string host, std::string user)
-      : keys_(keys), host_(std::move(host)), user_(std::move(user)) {}
-
-  base::Async<smb::Status> answer(const smb::ntlm::Challenge &challenge,
-                                  smb::Login &into) override {
-    auto request = keys_.ntlmRequest();
-    request.setHost(host_.c_str());
-    request.setUsername(user_.c_str());
-    request.setServerChallenge(capnp::Data::Reader(challenge.serverChallenge, 8));
-    request.setTargetInfo(
-        capnp::Data::Reader(challenge.targetInfo.data(), challenge.targetInfo.size()));
-    auto answered = co_await request.send();
-    if (!answered.ok()) {
-      switch (answered.status()) {
-      case SystemCallError::kNotFound:
-        co_return smb::kNoPassword;
-      case SystemCallError::kAccessDenied:
-        co_return smb::kAccessDenied;
-      default:
-        co_return smb::kLogonFailure;
-      }
-    }
-    auto results = answered.results();
-    into.user = results.getUsername().cStr();
-    into.domain = results.getDomain().cStr();
-    auto bytes = [](capnp::Data::Reader data) { return smb::Bytes(data.begin(), data.end()); };
-    into.ntResponse = bytes(results.getNtResponse());
-    into.lmResponse = bytes(results.getLmResponse());
-    into.sessionKey = bytes(results.getSessionKey());
-    co_return smb::kSuccess;
-  }
-
-private:
-  rpc::Keys::Client &keys_;
-  std::string host_;
-  std::string user_;
-};
 
 void report(const char *doing, const std::string &what, smb::Status status) {
   auto *described = smb::describe(status);
@@ -94,12 +58,77 @@ void report(const char *doing, const std::string &what, smb::Status status) {
   }
 }
 
+// Says why a login failed, and how to keep one when the key agent has none.
+void reportLogon(const smb::Location &location, smb::Status status) {
+  if (status == smb::kNoPassword) {
+    auto url = "smb://" + (location.user.empty() ? std::string("USER") : location.loginUser()) +
+               "@" + location.loginHost();
+    fprintf(stderr,
+            "smb: the key agent keeps no password for %s.\n"
+            "Keep one with: keys keep-password %s\n",
+            url.c_str(), url.c_str());
+  } else {
+    report("logging on to", location.loginHost(), status);
+  }
+}
+
 struct Command {
   std::string verb;
   smb::Location location;
+  std::string url;
   bool encrypt = false;
   std::string file;
 };
+
+// connect, disconnect and mounts, which SmbFs answers.
+base::Async<int> mounting(base::Executor &executor, Command command) {
+  auto opened = co_await base::openService(executor, "smb");
+  if (!opened.ok()) {
+    fprintf(stderr, "smb: opening SmbFs failed (%ld).\n", static_cast<long>(opened.status()));
+    co_return 1;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Shares::kInterfaceId);
+  rpc::Shares::Client shares(transport);
+  transport.start();
+  int result = 0;
+  if (command.verb == "connect") {
+    auto request = shares.connectRequest();
+    request.setUrl(command.url.c_str());
+    request.setEncrypt(command.encrypt);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      fprintf(stderr, "smb: SmbFs refused to connect %s (%ld).\n", command.url.c_str(),
+              static_cast<long>(answered.status()));
+      result = 1;
+    } else if (auto status = answered.results().getStatus()) {
+      reportLogon(command.location, status);
+      result = 1;
+    } else {
+      printf("%s\n", answered.results().getTarget().cStr());
+    }
+  } else if (command.verb == "disconnect") {
+    auto request = shares.disconnectRequest();
+    request.setTarget(command.file.c_str());
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      fprintf(stderr, "smb: no share is mounted at %s.\n", command.file.c_str());
+      result = 1;
+    }
+  } else {
+    auto answered = co_await shares.connectedRequest().send();
+    if (!answered.ok()) {
+      fprintf(stderr, "smb: asking SmbFs failed (%ld).\n", static_cast<long>(answered.status()));
+      result = 1;
+    } else {
+      for (auto share : answered.results().getShares()) {
+        printf("%s %s%s\n", share.getTarget().cStr(), share.getSource().cStr(),
+               share.getEncrypted() ? " (encrypted)" : "");
+      }
+    }
+  }
+  transport.stop();
+  co_return result;
+}
 
 std::string date(uint64_t fileTime) {
   auto seconds = static_cast<time_t>(smb::unixSeconds(fileTime));
@@ -215,19 +244,10 @@ base::Async<int> run(base::Executor &executor, Command command) {
     report("connecting to", location.loginHost(), status);
     co_return 1;
   }
-  AgentLogin login(keys, location.loginHost(), location.loginUser());
+  smb::AgentLogin login(keys, location.loginHost(), location.loginUser());
   std::shared_ptr<smb::Session> session;
   if (auto status = co_await connection->logon(login, session)) {
-    if (status == smb::kNoPassword) {
-      auto url = "smb://" + (location.user.empty() ? std::string("USER") : location.loginUser()) +
-                 "@" + location.loginHost();
-      fprintf(stderr,
-              "smb: the key agent keeps no password for %s.\n"
-              "Keep one with: keys keep-password %s\n",
-              url.c_str(), url.c_str());
-    } else {
-      report("logging on to", location.loginHost(), status);
-    }
+    reportLogon(location, status);
     co_return 1;
   }
 
@@ -285,12 +305,29 @@ int main(int argc, char *argv[], char *[]) {
       operands.push_back(argument);
     }
   }
-  auto files = (command.verb == "get") ? 2u : 1u;
-  if (operands.empty() || (operands.size() > files) || !smb::parse(operands[0], command.location)) {
-    return usage(1);
+
+  auto mounts =
+      (command.verb == "connect") || (command.verb == "disconnect") || (command.verb == "mounts");
+  if (command.verb == "mounts") {
+    if (!operands.empty()) {
+      return usage(1);
+    }
+  } else if (command.verb == "disconnect") {
+    if (operands.size() != 1) {
+      return usage(1);
+    }
+    command.file = operands[0];
+  } else {
+    auto files = (command.verb == "get") ? 2u : 1u;
+    if (operands.empty() || (operands.size() > files) ||
+        !smb::parse(operands[0], command.location)) {
+      return usage(1);
+    }
+    command.url = operands[0];
   }
-  auto needsShare = (command.verb == "ls") || (command.verb == "get");
-  if ((command.verb != "shares") && (command.verb != "info") && !needsShare) {
+  auto needsShare =
+      (command.verb == "ls") || (command.verb == "get") || (command.verb == "connect");
+  if ((command.verb != "shares") && (command.verb != "info") && !needsShare && !mounts) {
     return usage(1);
   }
   if ((needsShare && command.location.share.empty()) ||
@@ -304,7 +341,8 @@ int main(int argc, char *argv[], char *[]) {
   desktop::base::Executor executor;
   int result = 1;
   auto task = [&]() -> desktop::base::Task {
-    result = co_await run(executor, std::move(command));
+    result = mounts ? co_await mounting(executor, std::move(command))
+                    : co_await run(executor, std::move(command));
     executor.stop();
   };
   executor.spawn(task());

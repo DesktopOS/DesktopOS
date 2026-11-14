@@ -3,9 +3,11 @@
 [user-include/smb](../user-include/smb) and [library/smb](smb) are a client for SMB 3.1.1, written
 from Microsoft's specifications ([MS-SMB2], [MS-NLMP], [MS-SRVS]) as coroutines on one
 [executor](executor.md). It is compiled into each program that speaks SMB rather than shared, and
-knows nothing about pages or the namespace. Mounting shares under `/Volumes` is proposed in
-[services/smb-proposal.md](../services/smb-proposal.md); the `smb` command is what uses the client
-today.
+knows nothing about pages or the namespace. SmbFs mounts shares through it
+([services/smb.md](../services/smb.md)), and the `smb` command uses it directly.
+
+It speaks to servers that speak SMB 3.1.1: Samba 4.3 and later, which Synology's DSM 7 is built
+on, and Windows 10, 11 and Server 2016 and later.
 
 [MS-SMB2]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/
 [MS-NLMP]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/
@@ -19,6 +21,20 @@ today.
 | [srvsvc.h](../user-include/smb/srvsvc.h) | The DCE/RPC that lists a server's shares |
 | [url.h](../user-include/smb/url.h) | `smb://` URLs |
 | [wire.h](../user-include/smb/wire.h), [status.h](../user-include/smb/status.h) | Encoding, the SMB2 header and NTSTATUS codes |
+
+## Why a client of our own
+
+The libraries considered were libsmb2 (C, LGPL-2.1-or-later), Samba's libsmbclient (GPL-3, with
+GnuTLS, talloc, tevent, tdb, ldb and Kerberos behind it), smb-rs (Rust, MIT, built on tokio and
+the `sspi` crate) and go-smb2 (Go, BSD-2). What they do well is the part the specifications define
+exactly and give examples for: encoding, negotiation, NTLMv2, key derivation, signing and
+encryption, for which OpenSSL, already in the system, has every primitive. What a file system
+served through the pager needs is how requests live: many page fills in flight within the server's
+credits, requests that wait indefinitely, reconnection that reopens handles, a login that waits on
+the key agent part way through the handshake, and name lookup that does not block. libsmb2 runs
+those through a state machine it owns, in which a lost connection ends the context, the NTLM step
+is synchronous and `getaddrinfo` blocks; smb-rs runs them on tokio, behind a language boundary
+nothing in the core system crosses; go-smb2 needs a port of Go's runtime.
 
 ## Connecting
 
@@ -91,7 +107,9 @@ smb info --encrypt smb://andrew@nas.local/Media   # what was negotiated, encrypt
 [apps/smb/smb.cpp](../apps/smb/smb.cpp) logs on with the login the key agent keeps for the host and
 user (`keys keep-password smb://andrew@nas.local`), and says so when there is none. A user of a
 domain is written `DOMAIN;andrew` in the URL. Its manifest gives it `keys:ntlm`,
-`network:local` and `network:internet`, which looking a name up needs.
+`network:local` and `network:internet`, which looking a name up needs, and `smb`, the service
+through which `smb connect`, `smb disconnect` and `smb mounts` have SmbFs mount and unmount
+shares ([services/smb.md](../services/smb.md)).
 
 ## Limitations
 

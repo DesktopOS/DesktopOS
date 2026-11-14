@@ -5,7 +5,13 @@
 # hashing. smb_sources are the whole client, which also needs the network and keys schemas and
 # libcrypto.
 smb_ntlm_sources = files('crypto.cpp', 'ntlm.cpp', 'wire.cpp')
-smb_sources = smb_ntlm_sources + files('client.cpp', 'srvsvc.cpp', 'status.cpp', 'url.cpp')
+smb_sources = smb_ntlm_sources + files(
+  'agent.cpp',
+  'client.cpp',
+  'srvsvc.cpp',
+  'status.cpp',
+  'url.cpp',
+)
 
 # The encoding, without OpenSSL or the executor, on the build machine.
 smb_test = executable(

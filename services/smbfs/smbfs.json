@@ -1,0 +1,5 @@
+{
+  "program": "SmbFs",
+  "services": ["filesystem.smb", "smb"],
+  "uses": ["network:internet", "network:local", "keys:ntlm", "vfs:attach"]
+}

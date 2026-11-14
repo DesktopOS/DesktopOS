@@ -1,0 +1,532 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Shares on other machines
+ *   Desktop SMB File System
+ **********************************************************/
+#include "format.h"
+
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
+#include <filesystem/volume.h>
+#include <keys.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <smb/agent.h>
+#include <smb/url.h>
+#include <smbfs.capnp.h>
+#include <smbfs.rpc.h>
+#include <string>
+#include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
+
+// Connects shares other machines serve and mounts each under /Volumes through Vfs.attach, serving
+// it through library/filesystem with a ShareFormat. Programs ask for shares through the `smb`
+// service (Shares); the namespace mounts them through `filesystem.smb` (FileSystem). See
+// services/smb.md.
+namespace desktop::smbfs {
+namespace {
+
+constexpr const char *kFileSystemService = "filesystem.smb";
+
+// One share connected and mounted.
+struct Mounted {
+  std::string source;
+  std::string target;
+  bool encrypted = false;
+  std::shared_ptr<smb::Tree> tree;
+  ShareFormat *format = nullptr;
+  std::unique_ptr<filesystem::Volume> volume;
+
+  // Cleared once the namespace withdraws it. Kept rather than destroyed, since a volume's
+  // coroutines may still be finishing with it.
+  bool active = true;
+};
+
+// A user name as a URL holds one, with what would end it escaped.
+std::string escaped(const std::string &text) {
+  std::string out;
+  for (auto character : text) {
+    if ((character == '@') || (character == '/') || (character == ':') || (character == ';') ||
+        (character == '%') || (character == '\\')) {
+      static constexpr char kDigits[] = "0123456789ABCDEF";
+      out.push_back('%');
+      out.push_back(kDigits[static_cast<unsigned char>(character) >> 4]);
+      out.push_back(kDigits[static_cast<unsigned char>(character) & 15]);
+    } else {
+      out.push_back(character);
+    }
+  }
+  return out;
+}
+
+// What SmbFs holds: the shares it connected and the services it uses.
+class Shares {
+public:
+  explicit Shares(base::Executor &executor) : executor_(executor), reaching_(executor) {}
+
+  Mounted *bySource(const std::string &source) {
+    for (auto &mounted : mounted_) {
+      if (mounted->active && (mounted->source == source)) {
+        return mounted.get();
+      }
+    }
+    return nullptr;
+  }
+
+  Mounted *byTarget(const std::string &target) {
+    for (auto &mounted : mounted_) {
+      if (mounted->active && (mounted->target == target)) {
+        return mounted.get();
+      }
+    }
+    return nullptr;
+  }
+
+  const std::vector<std::unique_ptr<Mounted>> &mounted() const { return mounted_; }
+
+  // Connects the share a URL names and mounts it, as Shares.connect.
+  base::Async<smb::Status> connect(std::string url, bool encrypt, std::string &target) {
+    smb::Location location;
+    if (!smb::parse(url, location) || location.share.empty()) {
+      co_return smb::kInvalidParameter;
+    }
+    auto user = location.loginUser();
+    auto source = "smb://" + (user.empty() ? std::string() : escaped(user) + "@") +
+                  location.loginHost() + "/" + location.share;
+    if (auto *known = bySource(source)) {
+      target = known->target;
+      co_return smb::kSuccess;
+    }
+
+    std::shared_ptr<smb::Session> session;
+    if (auto status = co_await logon(location, session)) {
+      co_return status;
+    }
+    std::shared_ptr<smb::Tree> tree;
+    if (auto status = co_await session->connect(location.share, encrypt, tree)) {
+      session->connection()->close();
+      co_return status;
+    }
+
+    auto made = std::make_unique<ShareFormat>(executor_, tree, location.share,
+                                              "smb:" + location.loginHost() + "/" + location.share);
+    auto *format = made.get();
+    auto volume = std::make_unique<filesystem::Volume>(
+        executor_, std::move(made), std::make_unique<filesystem::Reader>(executor_));
+    if (!co_await volume->mount()) {
+      session->connection()->close();
+      co_return smb::kInvalidNetworkResponse;
+    }
+    volume->restrict();
+
+    // Recorded before the namespace is asked, since it asks this service about the source while
+    // it attaches it.
+    auto mounted = std::make_unique<Mounted>();
+    mounted->source = source;
+    mounted->encrypted = tree->encrypted();
+    mounted->tree = tree;
+    mounted->format = format;
+    mounted->volume = std::move(volume);
+    auto *entry = mounted.get();
+    mounted_.push_back(std::move(mounted));
+
+    auto attached = co_await attach(source, location.host);
+    if (!attached.first) {
+      entry->active = false;
+      entry->volume->detach();
+      (void)co_await format->closeAll();
+      session->connection()->close();
+      co_return attached.second;
+    }
+    entry->target = attached.first.value();
+    target = entry->target;
+    auto connection = session->connection();
+    base::logInfo(
+        "%s is mounted at %s, signed with %s%s.", source.c_str(), target.c_str(),
+        smb::name(connection->signing()),
+        entry->encrypted
+            ? (std::string(" and encrypted with ") + smb::name(connection->cipher())).c_str()
+            : "");
+    co_return smb::kSuccess;
+  }
+
+  // Unmounts and disconnects the share at a mount point, as Shares.disconnect.
+  base::Async<SystemCallError> disconnect(std::string target) {
+    auto *mounted = byTarget(target);
+    if (!mounted || !co_await reachVfs()) {
+      co_return SystemCallError::kNotFound;
+    }
+    auto source = mounted->source;
+    auto tree = mounted->tree;
+    auto *format = mounted->format;
+    auto request = vfs_->detachRequest();
+    request.setSource(source.c_str());
+    auto answered = co_await request.send();
+    if (!answered.ok() && (answered.status() != SystemCallError::kNotFound)) {
+      co_return answered.status();
+    }
+    // The namespace asked for the unmount; one it no longer knew of is withdrawn here.
+    if (auto *still = bySource(source)) {
+      still->active = false;
+      still->volume->detach();
+    }
+    (void)co_await format->closeAll();
+    (void)co_await tree->disconnect();
+    (void)co_await tree->session()->logoff();
+    tree->session()->connection()->close();
+    base::logInfo("%s was disconnected from %s.", source.c_str(), target.c_str());
+    co_return SystemCallError::kSuccess;
+  }
+
+  // The shares holding files that a server lists, as Shares.list.
+  base::Async<smb::Status> list(std::string url, std::vector<smb::Share> &into) {
+    smb::Location location;
+    if (!smb::parse(url, location)) {
+      co_return smb::kInvalidParameter;
+    }
+    std::shared_ptr<smb::Session> session;
+    if (auto status = co_await logon(location, session)) {
+      co_return status;
+    }
+    std::vector<smb::Share> listed;
+    auto status = co_await session->shares(listed);
+    (void)co_await session->logoff();
+    session->connection()->close();
+    into.clear();
+    for (auto &share : listed) {
+      if (share.disk() && !share.special()) {
+        into.push_back(std::move(share));
+      }
+    }
+    co_return status;
+  }
+
+private:
+  base::Async<smb::Status> logon(const smb::Location &location,
+                                 std::shared_ptr<smb::Session> &into) {
+    if (!co_await reachKeys()) {
+      co_return smb::kAccessDenied;
+    }
+    std::shared_ptr<smb::Connection> connection;
+    if (auto status =
+            co_await smb::Connection::open(executor_, location.host, location.port, connection)) {
+      co_return status;
+    }
+    smb::AgentLogin login(*keys_, location.loginHost(), location.loginUser());
+    auto status = co_await connection->logon(login, into);
+    if (status) {
+      connection->close();
+    }
+    co_return status;
+  }
+
+  // Asks the namespace to mount a source, answering where or why not.
+  base::Async<std::pair<std::optional<std::string>, smb::Status>> attach(const std::string &source,
+                                                                         const std::string &host) {
+    if (!co_await reachVfs()) {
+      co_return std::make_pair(std::nullopt, smb::kInsufficientResources);
+    }
+    auto request = vfs_->attachRequest();
+    request.setService(kFileSystemService);
+    request.setSource(source.c_str());
+    request.setQualifier(host.c_str());
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      base::logError("The namespace would not mount %s: %ld.", source.c_str(),
+                     static_cast<long>(answered.status()));
+      co_return std::make_pair(std::nullopt, (answered.status() == SystemCallError::kExists)
+                                                 ? smb::kObjectNameCollision
+                                                 : smb::kInsufficientResources);
+    }
+    co_return std::make_pair(std::optional<std::string>(answered.results().getTarget().cStr()),
+                             smb::kSuccess);
+  }
+
+  // Opens a service once, serialized so two callers do not both open it.
+  template <typename Client>
+  base::Async<bool> reach(const char *name, std::unique_ptr<base::rpc::Client> &transport,
+                          std::unique_ptr<Client> &client, uint64_t interface) {
+    auto held = co_await reaching_.lock();
+    if (transport && !transport->finished()) {
+      co_return true;
+    }
+    auto opened = co_await base::openService(executor_, name);
+    if (!opened.ok()) {
+      base::logError("Opening %s failed: %ld.", name, static_cast<long>(opened.status()));
+      co_return false;
+    }
+    client.reset();
+    transport =
+        std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(), interface);
+    client = std::make_unique<Client>(*transport);
+    transport->start();
+    co_return true;
+  }
+
+  base::Async<bool> reachKeys() {
+    co_return co_await reach("keys", keysTransport_, keys_, rpc::Keys::kInterfaceId);
+  }
+  base::Async<bool> reachVfs() {
+    co_return co_await reach("vfs", vfsTransport_, vfs_, rpc::Vfs::kInterfaceId);
+  }
+
+  base::Executor &executor_;
+  base::AsyncMutex reaching_;
+  std::unique_ptr<base::rpc::Client> keysTransport_;
+  std::unique_ptr<rpc::Keys::Client> keys_;
+  std::unique_ptr<base::rpc::Client> vfsTransport_;
+  std::unique_ptr<rpc::Vfs::Client> vfs_;
+  std::vector<std::unique_ptr<Mounted>> mounted_;
+};
+
+// What the namespace mounts shares through.
+class FileSystemService final : public rpc::FileSystem::Service {
+public:
+  explicit FileSystemService(Shares &shares) : shares_(shares) {}
+
+  base::rpc::Handled probe(ProbeContext context) override {
+    auto *mounted = shares_.bySource(context.params().getSource().cStr());
+    context.results().setRecognised(mounted != nullptr);
+    if (mounted) {
+      context.results().setLabel(mounted->volume->label().c_str());
+      context.results().setIdentifier(mounted->volume->identifier().c_str());
+      context.results().setFormat("smb");
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mount(MountContext context) override {
+    auto *mounted = shares_.bySource(context.params().getSource().cStr());
+    if (!mounted) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (context.params().getReadOnly()) {
+      mounted->volume->restrict();
+    }
+    context.results().setLabel(mounted->volume->label().c_str());
+    context.results().setIdentifier(mounted->volume->identifier().c_str());
+    context.results().setReadOnly(mounted->volume->readOnly());
+    context.results().setFormat("smb");
+    context.handles.root = base::Channel(mounted->volume->serveRoot());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled space(SpaceContext context) override {
+    auto *mounted = shares_.bySource(context.params().getSource().cStr());
+    filesystem::Space room;
+    if (!mounted) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await mounted->volume->space(room)) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setBlockSize(room.blockSize);
+    context.results().setTotalBlocks(room.totalBlocks);
+    context.results().setFreeBlocks(room.freeBlocks);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled flush(FlushContext context) override {
+    auto *mounted = shares_.bySource(context.params().getSource().cStr());
+    if (!mounted) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await mounted->volume->flush()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled unmount(UnmountContext context) override {
+    auto *mounted = shares_.bySource(context.params().getSource().cStr());
+    if (!mounted) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    mounted->active = false;
+    mounted->volume->detach();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled snapshots(SnapshotsContext context) override {
+    context.results().initNames(0);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled snapshot(SnapshotContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+private:
+  Shares &shares_;
+};
+
+// What programs ask for shares through.
+class SharesService final : public rpc::Shares::Service {
+public:
+  explicit SharesService(Shares &shares) : shares_(shares) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    std::string target;
+    auto status = co_await shares_.connect(context.params().getUrl().cStr(),
+                                           context.params().getEncrypt(), target);
+    if (status == smb::kInvalidParameter) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.results().setStatus(status);
+    context.results().setTarget(target.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled disconnect(DisconnectContext context) override {
+    auto status = co_await shares_.disconnect(context.params().getTarget().cStr());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled connected(ConnectedContext context) override {
+    std::vector<const Mounted *> active;
+    for (const auto &mounted : shares_.mounted()) {
+      if (mounted->active && !mounted->target.empty()) {
+        active.push_back(mounted.get());
+      }
+    }
+    auto list = context.results().initShares(static_cast<unsigned>(active.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setSource(active[index]->source.c_str());
+      list[index].setTarget(active[index]->target.c_str());
+      list[index].setEncrypted(active[index]->encrypted);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled list(ListContext context) override {
+    std::vector<smb::Share> listed;
+    auto status = co_await shares_.list(context.params().getUrl().cStr(), listed);
+    if (status == smb::kInvalidParameter) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.results().setStatus(status);
+    auto shares = context.results().initShares(static_cast<unsigned>(listed.size()));
+    for (unsigned index = 0; index < shares.size(); ++index) {
+      shares[index].setName(listed[index].name.c_str());
+      shares[index].setRemark(listed[index].remark.c_str());
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Shares &shares_;
+};
+
+// Answers the Loader's Provider.connect for both services: the namespace's FileSystem channel for
+// filesystem.smb, and a Shares channel for smb.
+class Provider final : public rpc::Provider::Service {
+public:
+  Provider(base::Executor &executor, Shares &shares)
+      : executor_(executor), files_(shares), shares_(shares) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    std::string_view service = context.params().getService().cStr();
+    if (service == kFileSystemService) {
+      auto server = std::make_unique<rpc::FileSystem::Server>(
+          executor_, context.paramHandles.client.take(), files_);
+      server->start();
+      fileSystems_.push_back(std::move(server));
+    } else {
+      auto server = std::make_unique<rpc::Shares::Server>(
+          executor_, context.paramHandles.client.take(), shares_);
+      server->onEnded([](void *self) { static_cast<Provider *>(self)->scheduleReap(); }, this);
+      server->start();
+      callers_.push_back(std::move(server));
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  // Destroys the Shares connections whose callers have gone; each `smb` command makes one.
+  void scheduleReap() {
+    if (!reaping_) {
+      reaping_ = true;
+      executor_.spawn(reap());
+    }
+  }
+
+  base::Task reap() {
+    reaping_ = false;
+    std::erase_if(callers_,
+                  [](const auto &server) { return server->finished() && server->idle(); });
+    co_return;
+  }
+
+  base::Executor &executor_;
+  FileSystemService files_;
+  SharesService shares_;
+  std::vector<std::unique_ptr<rpc::FileSystem::Server>> fileSystems_;
+  std::vector<std::unique_ptr<rpc::Shares::Server>> callers_;
+  bool reaping_ = false;
+};
+} // namespace
+} // namespace desktop::smbfs
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  auto bootstrap = desktop::base::bootstrapChannel();
+  if (!provider.isValid() || !bootstrap.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  desktop::smbfs::Shares shares(executor);
+  desktop::smbfs::Provider answering(executor, shares);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
+  server.start();
+  executor.run();
+  desktop::base::logError("SmbFs's loop ended, which it should not have.");
+  return 1;
+}

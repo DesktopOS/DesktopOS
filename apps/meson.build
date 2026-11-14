@@ -548,7 +548,7 @@ package_manifests += files('keys/keys.json')
 # Lists a server's SMB shares and a share's directories, and copies files out of one, over the SMB
 # client; see services/smb-proposal.md.
 program_sources += {'smb': files('smb/smb.cpp') + smb_sources}
-program_schemas += {'smb': ['keys', 'network', 'service_registry', 'logger']}
+program_schemas += {'smb': ['keys', 'network', 'smbfs', 'service_registry', 'logger']}
 program_libraries += {'smb': ['libcrypto']}
 program_extra_flags += {'smb': openssl_include}
 app_programs += ['smb']

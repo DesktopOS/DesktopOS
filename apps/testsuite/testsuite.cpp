@@ -127,6 +127,7 @@
 #include <pwd.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <set>
 #include <settings/json.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
@@ -9327,6 +9328,157 @@ static int useSmb() {
 
   forget(*user);
   forget("nobody");
+  return failures;
+}
+
+// A share mounted under /Volumes through SmbFs (services/smb.md), against tools/run.py's Samba
+// fixture: smb connect mounts the plain share, its directories and files read through the namespace
+// as any volume's do, a file larger than a fill among them, a change made on the build machine is
+// seen once the directory is listed again, the mount refuses writes, smb mounts lists it and smb
+// disconnect withdraws it.
+static int useSmbMount() {
+  int failures = 0;
+  auto port = desktop::base::commandLineOption("netsmb");
+  auto user = desktop::base::commandLineOption("netsmbuser");
+  auto http = desktop::base::commandLineOption("nethttp");
+  if (!port || port->empty() || !user || user->empty() || !http) {
+    desktop::base::logInfo("No SMB server was named; skipping the SMB mount checks.");
+    return 0;
+  }
+
+  desktop::base::Channel channel;
+  if (openService("keys", channel) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The key agent could not be opened.");
+    return 1;
+  }
+  desktop::base::rpc::Client transport(std::move(channel), desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  const auto host = "10.0.2.2:" + *port;
+  {
+    auto request = keys.keepPasswordRequest();
+    request.setProtocol("smb");
+    request.setHost(host);
+    request.setUsername(*user);
+    request.setPassword("fixture-password");
+    if (request.send().wait().status() != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("The SMB fixture's login could not be kept.");
+      return 1;
+    }
+  }
+
+  auto run = [&](const std::vector<std::string> &command, long wanted) {
+    long code = -1;
+    std::string errors;
+    auto printed = runToybox(command, code, failures, &errors);
+    if (code != wanted) {
+      desktop::base::logError("%s %s exited %ld, wanted %ld; output: %s%s", command[0].c_str(),
+                              command[1].c_str(), code, wanted, printed.c_str(), errors.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+  auto read = [](const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+
+  const auto url = "smb://" + *user + "@" + host + "/plain";
+  auto target = run({"smb", "connect", url}, 0);
+  while (!target.empty() && (target.back() == '\n')) {
+    target.pop_back();
+  }
+  if (target.rfind("/Volumes/plain", 0)) {
+    desktop::base::logError("smb connect mounted the share at \"%s\".", target.c_str());
+    return failures + 1;
+  }
+  if (run({"smb", "connect", url}, 0) != target + "\n") {
+    desktop::base::logError("Connecting the share again did not answer where it is.");
+    ++failures;
+  }
+  if (run({"smb", "mounts"}, 0).find(target + " smb://" + *user + "@" + host + "/plain") ==
+      std::string::npos) {
+    desktop::base::logError("smb mounts did not list %s.", target.c_str());
+    ++failures;
+  }
+
+  if (read(target + "/hello.txt") != "hello from samba\n") {
+    desktop::base::logError("%s/hello.txt read \"%s\".", target.c_str(),
+                            read(target + "/hello.txt").c_str());
+    ++failures;
+  }
+  if (read(target + "/Folder/nested.txt") != "nested\n") {
+    desktop::base::logError("%s/Folder/nested.txt did not read as written.", target.c_str());
+    ++failures;
+  }
+  std::set<std::string> names;
+  if (auto *directory = opendir(target.c_str())) {
+    while (auto *entry = readdir(directory)) {
+      names.insert(entry->d_name);
+    }
+    closedir(directory);
+  }
+  if (!names.count("hello.txt") || !names.count("Folder") || !names.count("big.bin")) {
+    desktop::base::logError("%s did not list the share's names.", target.c_str());
+    ++failures;
+  }
+
+  // tools/run.py's SMB_FIXTURE_BIG bytes, byte n being n % 251, read through the pages.
+  struct stat big{};
+  constexpr size_t kBig = 3 * 1024 * 1024 + 12345;
+  auto contents = read(target + "/big.bin");
+  auto wrong = (stat((target + "/big.bin").c_str(), &big) != 0) ||
+               (static_cast<size_t>(big.st_size) != kBig) || (contents.size() != kBig);
+  for (size_t at = 0; !wrong && (at < contents.size()); ++at) {
+    wrong = static_cast<uint8_t>(contents[at]) != at % 251;
+  }
+  if (wrong) {
+    desktop::base::logError("%s/big.bin read %zu bytes, not the fixture's.", target.c_str(),
+                            contents.size());
+    ++failures;
+  }
+
+  // A share is read-only for now: writing is refused, not lost.
+  auto written = open((target + "/new.txt").c_str(), O_WRONLY | O_CREAT, 0644);
+  if (written >= 0) {
+    close(written);
+    desktop::base::logError("A file was created on a read-only share.");
+    ++failures;
+  }
+
+  struct statvfs room{};
+  if (statvfs(target.c_str(), &room) || !room.f_blocks) {
+    desktop::base::logError("statvfs on %s found no space.", target.c_str());
+    ++failures;
+  }
+
+  // Changed on the build machine, as another machine would, and seen once the listing that
+  // described it is a second old.
+  if (read(target + "/changing.txt") != "before\n") {
+    desktop::base::logError("%s/changing.txt did not read as the fixture wrote it.",
+                            target.c_str());
+    ++failures;
+  }
+  run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/change"}, 0);
+  usleep(1200 * 1000);
+  auto changed = read(target + "/changing.txt");
+  if (changed != "after, and longer than before\n") {
+    desktop::base::logError("A change made elsewhere read as \"%s\".", changed.c_str());
+    ++failures;
+  }
+
+  run({"smb", "disconnect", target}, 0);
+  struct stat gone{};
+  if (!stat(target.c_str(), &gone)) {
+    desktop::base::logError("%s is still there after smb disconnect.", target.c_str());
+    ++failures;
+  }
+  run({"smb", "disconnect", target}, 1);
+
+  auto request = keys.forgetPasswordRequest();
+  request.setProtocol("smb");
+  request.setHost(host);
+  request.setUsername(*user);
+  (void)request.send().wait();
   return failures;
 }
 
@@ -29970,6 +30122,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useSmb", useSmb)) {
+    return result;
+  }
+  if (auto result = runTest("useSmbMount", useSmbMount)) {
     return result;
   }
 
