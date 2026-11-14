@@ -894,6 +894,19 @@ public:
       }
       list[i].setAppearance(appearance.value_or(0));
       list[i].setConnectable(peer.connectable());
+      std::vector<uint16_t> services;
+      if (peer.le() && peer.le()->parsed_advertising_data()) {
+        for (const auto &uuid : peer.le()->parsed_advertising_data()->get().service_uuids()) {
+          if (auto shortened = uuid.As16Bit()) {
+            services.push_back(*shortened);
+          }
+        }
+      }
+      std::ranges::sort(services);
+      auto listed = list[i].initServices(static_cast<unsigned>(services.size()));
+      for (unsigned j = 0; j < services.size(); ++j) {
+        listed.set(j, services[j]);
+      }
     }
     context.reply();
     co_return;

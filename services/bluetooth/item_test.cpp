@@ -37,7 +37,7 @@ const bar::Entry *entry(const bar::State &state, const char *identifier) {
 }
 
 Picker::Found heard(uint8_t last, const char *name, int8_t rssi, uint16_t appearance,
-                    bool connectable = true) {
+                    bool connectable = true, bool hidService = false) {
   Picker::Found peer;
   peer.address = {0xc0, 0xde, 0x5c, 0, 0, last};
   peer.random = true;
@@ -45,6 +45,7 @@ Picker::Found heard(uint8_t last, const char *name, int8_t rssi, uint16_t appear
   peer.rssi = rssi;
   peer.appearance = appearance;
   peer.connectable = connectable;
+  peer.hidService = hidService;
   return peer;
 }
 } // namespace
@@ -77,20 +78,24 @@ int main() {
             !entry(state, "forget-0")->stays,
         "a device's menu forgets it, and closes");
 
-  // A scan's devices: those that cannot be served or are paired already are left out, and the
-  // rest are listed strongest first.
+  // A scan's devices: those that cannot be served, say nothing of what they are, as a ceiling fan
+  // with only a name, or are paired already are left out, and the rest are listed strongest first.
   picker.heard({heard(1, "MX Master 3S", -40, 0x03c2), heard(2, "Keyboard", -70, 0x03c1),
                 heard(3, "Phone", -30, 0x0040), heard(4, "", -35, 0),
-                heard(5, "Beacon", -50, 0, false), heard(6, "Unnamed kind", -60, 0),
-                heard(7, "Pen\x01", -65, 0x03c7)});
-  check(picker.found.size() == 3 && picker.found[0].name == "Unnamed kind" &&
-            picker.found[1].name == "Pen\x01" && picker.found[2].name == "Keyboard",
+                heard(5, "Beacon", -50, 0, false), heard(6, "HID service", -60, 0, true, true),
+                heard(7, "Pen\x01", -65, 0x03c7), heard(8, "Ceiling fan", -20, 0),
+                heard(9, "Remote", -55, 0x0180, true, true)});
+  check(picker.found.size() == 4 && picker.found[0].name == "Remote" &&
+            picker.found[1].name == "HID service" && picker.found[2].name == "Pen\x01" &&
+            picker.found[3].name == "Keyboard",
         "a scan offers connectable, named HID devices not yet paired, strongest first");
   state = picker.state();
-  check(entry(state, "pair-1") && entry(state, "pair-1")->label == "Pen" &&
-            entry(state, "pair-1")->detail == "Pen, -65 dBm",
+  check(entry(state, "pair-2") && entry(state, "pair-2")->label == "Pen" &&
+            entry(state, "pair-2")->detail == "Pen, -65 dBm",
         "a device's name is shown without control characters, with what it is and its signal");
-  check(entry(state, "pair-0")->detail == "-60 dBm", "a device that says nothing of itself");
+  check(entry(state, "pair-1")->detail == "Input device, -60 dBm" &&
+            entry(state, "pair-0")->detail == "Input device, -55 dBm",
+        "a device listing the HID service is an input device, whatever else its appearance says");
   check(entry(state, "pair-0")->enabled && entry(state, "rescan")->enabled,
         "the devices can be paired with and scanned for");
 

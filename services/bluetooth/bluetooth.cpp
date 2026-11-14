@@ -55,6 +55,9 @@ namespace {
 // Scans are bounded, as the driver bounds them.
 constexpr uint32_t kLongestScan = 60 * 1000;
 
+// The HID service's UUID, which HID devices advertise.
+constexpr uint16_t kHidService = 0x1812;
+
 using Bytes = std::vector<uint8_t>;
 using ControllerAddress = std::array<uint8_t, 6>;
 
@@ -1074,8 +1077,12 @@ private:
         if (!address) {
           continue;
         }
+        bool hidService = false;
+        for (auto service : heard.getServices()) {
+          hidService = hidService || (service == kHidService);
+        }
         peers.push_back({address->bytes, address->random, heard.getName().cStr(), heard.getRssi(),
-                         heard.getAppearance(), heard.getConnectable()});
+                         heard.getAppearance(), heard.getConnectable(), hidService});
       }
       scannedWith_ = adapter->name();
       picker.heard(std::move(peers));

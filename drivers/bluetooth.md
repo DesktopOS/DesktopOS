@@ -393,10 +393,13 @@ The service publishes Bluetooth on the bar as `bar.bluetooth`, a
   connected and opening a menu of its own with its address and Forget This Device.
 - **Pair a Device…** opens the pairing menu, which scans for six seconds each time it is shown
   (the Shell tells the item which menu it shows) and lists what the driver can pair with, strongest
-  first: devices that accept a connection, give a name, and say they are HID devices or say
-  nothing of what they are, without those already paired. The driver serves only HID devices, so
-  phones, watches and headphones are left out. Choosing one pairs with it as `bt pair` does; the
-  menu stays open, saying it is pairing and then what happened.
+  first: devices that accept a connection, give a name, and say they are HID devices, by their
+  appearance or by listing the HID service (`0x1812`), as HID over GATT asks them to, without
+  those already paired. The driver serves only HID devices, so phones, watches and headphones are
+  left out, as are devices that give only a name, such as the ceiling fans near the laptop, which
+  advertise nothing else. Choosing one pairs with it as `bt pair` does; the menu stays open, saying
+  it is pairing and then what happened. A HID device that advertises neither can still be paired
+  with `bt pair`, by the address `bt scan` shows.
 
 Choosing a device is the person asking for the pairing, which [Pairing](#pairing) requires.
 
@@ -506,8 +509,8 @@ What the suite's `useBluetooth` checks, on both architectures, where run.py pass
 the bluetooth service and the driver beneath it:
 
 - The controller comes up, with an address and LE.
-- A scan through the service hears the mouse by name, connectable, with a random address and its
-  appearance.
+- A scan through the service hears the mouse by name, connectable, with a random address, its
+  appearance and the HID service.
 - The bar item's pairing menu, shown, scans and offers the mouse as a mouse, and choosing it bonds
   with it. The service lists it on the controller, connected, with its published device, and the
   bar item lists it connected. The controller holds a bond for it with a long-term key from LE
@@ -557,16 +560,26 @@ On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-l
   firmware again and handed the driver's bonds back. On reconnecting, the mouse asked for 7.5 ms
   0.1 s after encryption and had it 0.5 s after.
 
+A later netboot that day, with a phone nearby, showed:
+
+- Reconnection after a reboot: the bluetooth service handed back the bond it kept, and the
+  background scan, filtered to the mouse, reported nothing else. Its accept list was written once
+  and kept across the scan's restarts every 10.26 s. Sapphire answered the mouse's first directed
+  advertisement with a connection 15 ms later, encrypted with the kept bond, at 7.5 ms.
+- Bluetooth turned off and on.
+- The mouse forgotten and paired again from the bar item, under a new static address whose last
+  byte was one higher. Right after pairing it went straight to 7.5 ms, as `connection-updates.patch`
+  intends.
+- Two ceiling fans in the pairing menu, which advertise only a name; the menu now offers only
+  devices that say they are HID devices ([The bar item](#the-bar-item)).
+
 Still to try, each compared against the Linux trace of the same step:
 
-1. The connection right after pairing at 7.5 ms, which `connection-updates.patch` is for.
-2. Reconnection after a reboot, through the bluetooth service, and how long the cursor takes to
-   respond after a wake. Then Linux on its own channel, which says whether the mouse keeps a bond
-   per channel for one address.
-3. The wheel in whole notches.
-4. Wi-Fi under load with the mouse in use.
-5. Bluetooth off, and what the background scan costs in power, with a phone advertising nearby,
-   and whether its filter keeps the phone's advertisements from the driver (`bthci=1`).
+1. How long the cursor takes to respond after a wake. Then Linux on its own channel, which says
+   whether the mouse keeps a bond per channel for one address.
+2. The wheel in whole notches.
+3. Wi-Fi under load with the mouse in use.
+4. What the background scan costs in power.
 
 ## Data from Linux
 

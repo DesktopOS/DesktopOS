@@ -85,6 +85,9 @@ std::optional<std::array<uint8_t, 6>> parse(std::string_view written) {
   return bytes;
 }
 
+// The HID service's UUID, which HID devices advertise.
+constexpr uint16_t kHidService = 0x1812;
+
 // What a device's GAP appearance says it is, for the common ones.
 const char *appearanceName(uint16_t appearance) {
   switch (appearance) {
@@ -254,12 +257,18 @@ base::Async<int> run(base::Executor &executor, std::vector<std::string> argument
                 [&](unsigned a, unsigned b) { return peers[a].getRssi() > peers[b].getRssi(); });
       for (auto index : order) {
         auto peer = peers[index];
+        // One that lists the HID service without an appearance is an input device too.
+        const char *kind = appearanceName(peer.getAppearance());
+        for (auto service : peer.getServices()) {
+          if (!*kind && (service == kHidService)) {
+            kind = "input device";
+          }
+        }
         printf("%-24s  %s %s  %4d dBm  %s%s\n",
                peer.getName().size() ? peer.getName().cStr() : "(unnamed)",
                text(peer.getAddress()).c_str(),
                peer.getAddress().getType() == ::BluetoothAddressType::RANDOM ? "random" : "public",
-               peer.getRssi(), appearanceName(peer.getAppearance()),
-               peer.getConnectable() ? "" : "  not connectable");
+               peer.getRssi(), kind, peer.getConnectable() ? "" : "  not connectable");
       }
     }
   } else if ((command == "pair") && (arguments.size() >= 2) && (arguments.size() <= 3)) {

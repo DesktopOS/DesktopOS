@@ -408,6 +408,13 @@ base::Task exercise(base::Executor &executor, int &failures) {
       if (peer.getAppearance() != 0x03c2) {
         fail("the mouse did not advertise its appearance");
       }
+      bool hidService = false;
+      for (auto service : peer.getServices()) {
+        hidService = hidService || (service == 0x1812);
+      }
+      if (!hidService) {
+        fail("the mouse did not advertise the HID service");
+      }
       if (!peer.getConnectable()) {
         fail("the mouse is not connectable");
       }

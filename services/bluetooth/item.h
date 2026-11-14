@@ -41,6 +41,8 @@ public:
     int8_t rssi = 0;
     uint16_t appearance = 0;
     bool connectable = false;
+    // Whether its advertisement lists the HID service.
+    bool hidService = false;
   };
 
   // What the service reports: whether there is a controller and it is up, whether Bluetooth is
@@ -114,17 +116,24 @@ public:
     return written;
   }
 
+  // What the bar says a device is: what its appearance says, or for one that lists the HID
+  // service without saying more, an input device.
+  static std::string kindOf(const Found &peer) {
+    auto kind = kindOf(peer.appearance);
+    return kind.empty() && peer.hidService ? "Input device" : kind;
+  }
+
   // Keeps what a scan heard that can be paired with, strongest first: devices that accept a
-  // connection, give a name, and say they are HID devices or say nothing of what they are, and that
-  // are not paired already. The driver serves only HID devices, so phones, watches and headphones
+  // connection, give a name, say they are HID devices, by their appearance or by listing the HID
+  // service, as HID over GATT asks them to, and are not paired already. The driver serves only HID
+  // devices, so phones, watches, headphones and the many things that say nothing of themselves
   // are left out.
   void heard(std::vector<Found> peers) {
     found.clear();
     for (auto &peer : peers) {
       auto paired = std::ranges::any_of(
           devices, [&](const Device &device) { return device.address == text(peer.address); });
-      auto hid = !peer.appearance || !kindOf(peer.appearance).empty();
-      if (peer.connectable && !printable(peer.name).empty() && hid && !paired) {
+      if (peer.connectable && !printable(peer.name).empty() && !kindOf(peer).empty() && !paired) {
         found.push_back(std::move(peer));
       }
     }
@@ -228,7 +237,7 @@ public:
     rows.push_back(bar::Entry::separator("found"));
     for (size_t index = 0; index < found.size(); ++index) {
       const auto &peer = found[index];
-      auto kind = kindOf(peer.appearance);
+      auto kind = kindOf(peer);
       rows.push_back(bar::Entry::action(
           "pair-" + std::to_string(index), printable(peer.name), acting, bar::Mark::None,
           (kind.empty() ? "" : kind + ", ") + std::to_string(peer.rssi) + " dBm"));

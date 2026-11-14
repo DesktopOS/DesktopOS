@@ -32,6 +32,9 @@ struct BluetoothPeer {
   appearance @3 :UInt16;
 
   connectable @4 :Bool;
+
+  # The services its advertisement lists that have 16-bit UUIDs, such as 0x1812 for HID.
+  services @5 :List(UInt16);
 }
 
 # A key a bond holds, and how the pairing that made it protected it.
