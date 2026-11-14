@@ -7736,6 +7736,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "./Hello; print -- relative:$?; ../Apps/Hello; print -- parent:$?; "
       // A command that is not found fails with 127, and the rest of the list still runs.
       "nothere; print -- not-found:$?; "
+      // sh is zsh under another name, found on PATH, which makes it emulate one.
+      "sh -c 'print -- sh:$(emulate)'; "
       // Checks path handling: relative paths use the inherited PWD, and PATH lookup finds the
       // installed toybox links.
       "cd /Desktop/Settings/System || exit 11; wc -c Log.schema.json; "
@@ -8100,6 +8102,7 @@ static int useZsh() {
       "relative:7",
       "parent:7",
       "not-found:127",
+      "sh:sh",
       // A relative name a child could only resolve from an inherited directory, printed by a
       // command the shell found on PATH under its own name.
       "Log.schema.json",

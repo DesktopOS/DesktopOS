@@ -2201,6 +2201,10 @@ foreach name : toybox_commands
   desktop_command += ['--symlink', '/Apps/' + name, 'toybox']
 endforeach
 
+# sh, a link to zsh, which emulates a POSIX shell when it is started under that name, as upstream
+# intends. Scripts written for sh run with `sh script` or `sh -c`; see ports/zsh/README.md#sh.
+desktop_command += ['--symlink', '/Apps/sh', 'zsh']
+
 foreach name : service_programs
   desktop_programs += {'/Services/' + name: name}
 endforeach

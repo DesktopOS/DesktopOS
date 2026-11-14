@@ -23,6 +23,13 @@ inherited streams are duplicated, pipe and pseudoterminal ends are given as they
 descriptors are served or passed. A relative command name with dot components is resolved by name
 first, since the Loader walks none.
 
+## sh
+
+`/Desktop/Apps/sh` is a link to zsh. Started under that name, zsh emulates a POSIX shell, as
+upstream's `--emulate sh` does, so a script written for sh runs with `sh script` or `sh -c`. The
+Loader starts only ELF images and nothing reads a script's `#!` line, and there is no `/bin`, so
+such a script is run by naming the shell rather than the script.
+
 ## Redirection
 
 Builtins, functions and compound commands use zsh's descriptor save/replace/restore
