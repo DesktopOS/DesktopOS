@@ -116,7 +116,15 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(drive.StepError):
             drive.action_of({"type": "a", "timeout": 3})
         with self.assertRaises(drive.StepError):
-            drive.action_of({"press": "a"})
+            drive.action_of({"hover": [1, 2]})
+
+    def test_a_button_can_be_held(self) -> None:
+        self.assertEqual(drive.action_of({"press": [1, 2], "button": "right"}), "press")
+        self.assertEqual(drive.action_of({"release": [3, 4]}), "release")
+        with self.assertRaises(drive.StepError):
+            drive.action_of({"press": [1, 2], "count": 2})
+        with self.assertRaises(drive.StepError):
+            drive.button_of({"button": "fourth"})
 
     def test_a_key_can_be_held(self) -> None:
         self.assertEqual(drive.action_of({"key": "meta", "hold": 2}), "key")
