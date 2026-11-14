@@ -54,3 +54,23 @@ the SHA-256 Arch's `iwlwifi-9260-th-b0-jf-b0-46.ucode.zst` has,
 `f9b5b72373fee20ea8428418427afda7c7d418571f3c1cd167059cacf1e679be`.
 
     05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911  iwlwifi-9260-th-b0-jf-b0-46.ucode
+
+## intel-bluetooth
+
+Firmware for the Bluetooth half of Intel's Wireless-AC 9260, hardware variant `0x12`
+(18) revision `0x10` (16), which the [Bluetooth driver](../drivers/bluetooth.md#the-hardware) loads
+from the controller's bootloader: `ibt-18-16-1.sfi` is the operational firmware, signed
+for the bootloader's secure boot, and `ibt-18-16-1.ddc` the device configuration sent once
+it runs. Build 201 of week 12 2024, as its Write Boot Params command says.
+
+From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20261019`
+(commit `a2dcb924f0897368b0b4f305cbf9808cdda90ce0`), directory `intel/`.
+Redistributable under `LICENCE.ibt_firmware`, from `LICENSES/` in the same commit, which
+also forbids reverse engineering it. On 2026-11-13 both files matched what the laptop's Linux loads: `zstd -19 --check` of each
+gives the SHA-256 Arch's compressed copy had in the Linux capture
+([Data from Linux](../drivers/bluetooth.md#data-from-linux)),
+`0d3c7c44b5ca38425b72c56235d6712f04a77d09ce321ad106468ab70b23cdb7` for the `.sfi` and
+`189cb834d7fcea6b14e35f5dcb5b5906b259781cf5f55cebb3ef16756f3e88f2` for the `.ddc`.
+
+    fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077  ibt-18-16-1.ddc
+    a0604a0685a322e0ab2c3bd019bf862498c7b2b440ca6f515e0c8d7f849ac517  ibt-18-16-1.sfi

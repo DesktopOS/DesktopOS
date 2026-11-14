@@ -2179,6 +2179,17 @@ foreach name : ['iwlwifi-9260-th-b0-jf-b0-46.ucode', 'LICENCE.iwlwifi_firmware']
   desktop_inputs += files('firmware/iwlwifi' / name)
 endforeach
 
+# The firmware drivers/bluetooth loads into the same card's Bluetooth half, with its license beside
+# it. firmware/README.md records its source.
+foreach name : ['ibt-18-16-1.sfi', 'ibt-18-16-1.ddc', 'LICENCE.ibt_firmware']
+  desktop_command += [
+    '--entry',
+    '/Firmware/intel-bluetooth/' + name,
+    files('firmware/intel-bluetooth' / name)[0],
+  ]
+  desktop_inputs += files('firmware/intel-bluetooth' / name)
+endforeach
+
 # Every toybox command, linked to the single binary containing them all, as upstream installs a
 # multicall binary. The shell finds the link on PATH, the Loader follows it to the image, and the
 # image reads its name from argv[0]. The shell needs no list of commands.
