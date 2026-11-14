@@ -30,7 +30,8 @@ struct Item {
   std::vector<std::string> keywords;
 
   // The keys that choose it without opening the menu, as its row shows them, such as "Super+,".
-  // Only shown; the program answers the keys itself.
+  // Only shown: an application's menu gives each row the keys its command is bound to
+  // (library/ui/commands.md), and the Shell those the compositor answers.
   std::string shortcut;
 
   // Ordered before other rows that match as well, among those chosen as often.
@@ -38,6 +39,13 @@ struct Item {
 
   // Reached through search, it asks to be chosen twice; browsed to, it runs at once.
   bool destructive = false;
+
+  // Whether choosing an action runs it. A disabled one is shown, but choosing it does nothing.
+  bool enabled = true;
+
+  // For an action that turns something on and off, whether it is on, which its row shows with a
+  // check. Empty for any other.
+  std::optional<bool> checked;
 
   // A menu whose children take part in search from elsewhere. A menu whose contents are expensive
   // to find leaves them out, and is found itself.
@@ -207,6 +215,8 @@ struct Row {
   std::string identity;
   std::string shortcut;
   bool destructive = false;
+  bool enabled = true;
+  std::optional<bool> checked;
 
   // The item it is, for a menu or an action; a command row has none.
   const Item *item = nullptr;
@@ -217,7 +227,8 @@ struct Row {
   bool operator==(const Row &other) const {
     return kind == other.kind && name == other.name && path == other.path &&
            identity == other.identity && shortcut == other.shortcut &&
-           destructive == other.destructive && item == other.item && command == other.command;
+           destructive == other.destructive && enabled == other.enabled &&
+           checked == other.checked && item == other.item && command == other.command;
   }
 };
 
@@ -364,6 +375,9 @@ public:
       history_.record(row.identity, now);
       return open(*row.item);
     case Row::Kind::kAction:
+      if (!row.enabled) {
+        return {};
+      }
       // Typing found it, so a stray Enter after one letter must not stop the machine.
       if (row.destructive && !query_.empty() && confirming_ != row.identity) {
         confirming_ = row.identity;
@@ -441,6 +455,8 @@ private:
             .identity = item.identity,
             .shortcut = item.shortcut,
             .destructive = item.destructive,
+            .enabled = item.enabled,
+            .checked = item.checked,
             .item = &item};
   }
 
@@ -511,6 +527,9 @@ private:
     std::ranges::stable_sort(found, [](const Found &left, const Found &right) {
       if (left.tier != right.tier) {
         return left.tier < right.tier;
+      }
+      if (left.row.enabled != right.row.enabled) {
+        return left.row.enabled;
       }
       if (left.weight != right.weight) {
         return left.weight > right.weight;

@@ -73,6 +73,11 @@ Element Panel::content() {
     look.menu = row.kind == Row::Kind::kMenu;
     look.selected = index == selected;
     look.confirming = look.selected && model_.confirming() == row.identity;
+    look.disabled = !row.enabled;
+    look.checked = row.checked;
+    if (row.checked == true) {
+      look.picture = Picture::kCheck;
+    }
     if (hooks_.look) {
       hooks_.look(row, look);
     }

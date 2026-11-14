@@ -45,6 +45,8 @@
 #include <string>
 #include <string_view>
 #include <ui/appearance.h>
+#include <ui/commands.h>
+#include <ui/input.h>
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
 #include <unistd.h>
@@ -111,7 +113,17 @@ public:
   // The compositor routes keys to the focused window and wheel events to the hovered window.
   // View navigation stays local; the program receives only the bytes keys send.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
+    // A copy or paste a command asks for meanwhile is waited for here, in order with the keys.
+    reading_ = true;
     for (const auto &event : events) {
+      // The Terminal's commands' keys come before the find bar and the program; a standard request,
+      // as Super+C and Super+V send, goes to the find bar first while it has text to act on.
+      auto pressed = chords_.accept(event);
+      bool request = pressed && event.kind != desktop::window::Input::kKey;
+      if (pressed && !request && commands_ && commands_->press(*pressed)) {
+        (void)co_await asked();
+        continue;
+      }
       if (findBarInput(event)) {
         if (findBar_.clipboardPending()) {
           (void)co_await findBar_.clipboard(window_);
@@ -146,14 +158,14 @@ public:
         screen_.wheel(event.scrollVertical);
         continue;
       }
-      // Waited for here, so keys typed after a paste reach the program after it.
-      if (event.kind == desktop::window::Input::kCopy ||
-          event.kind == desktop::window::Input::kCut) {
-        (void)co_await copy();
+      // Waited for here, so keys typed after a paste reach the program after it. Cut copies, since
+      // nothing can be taken out of the program's output; the other requests are the commands'.
+      if (request && commands_ && commands_->press(*pressed)) {
+        (void)co_await asked();
         continue;
       }
-      if (event.kind == desktop::window::Input::kPaste) {
-        (void)co_await paste();
+      if (event.kind == desktop::window::Input::kCut) {
+        (void)co_await copy();
         continue;
       }
       // Not waited for, since opening may wait for a person to answer a review sheet.
@@ -179,15 +191,17 @@ public:
       }
     }
 
+    // And a copy or paste the menu asked for while a paste here was being waited for.
+    (void)co_await asked();
+    reading_ = false;
+
     // The echo, shown at once rather than paced: typing is answered by what it typed.
     drain();
     co_return co_await present(terminal_.takeReading());
   }
 
-  // What starts another Terminal, for New Terminal Here, given the directory to start in.
-  void setNewTerminal(std::function<void(const std::string &)> open) {
-    newTerminal_ = std::move(open);
-  }
+  // The window's commands, whose keys input runs. See services/terminal.md#menu.
+  void setCommands(desktop::ui::Commands &commands) { commands_ = &commands; }
 
   // The directory New Terminal Here starts in, which the program last named with OSC 7.
   const std::string &directory() const { return screen_.directory(); }
@@ -196,9 +210,22 @@ public:
   // here names.
   void setProgram(uint64_t session) { program_ = session; }
 
-  // The window menu's Copy and Paste, which work as Super+C and Super+V do.
-  void copyFromMenu() { executor_.spawn(menuCommand(false)); }
-  void pasteFromMenu() { executor_.spawn(menuCommand(true)); }
+  // The Copy and Paste commands, which Super+C and Super+V run as well as the menu: from the keys,
+  // in order with what is typed after them.
+  void copyFromMenu() {
+    if (reading_) {
+      clipboardAsked_ = false;
+    } else {
+      executor_.spawn(menuCommand(false));
+    }
+  }
+  void pasteFromMenu() {
+    if (reading_) {
+      clipboardAsked_ = true;
+    } else {
+      executor_.spawn(menuCommand(true));
+    }
+  }
 
   // The menu's commands that move the view or select, as their keys do.
   void jumpFromMenu(bool older) {
@@ -514,6 +541,15 @@ private:
     co_return true;
   }
 
+  // Carries out a copy or paste a command asked for while input was being read.
+  desktop::base::Async<bool> asked() {
+    auto pasting = std::exchange(clipboardAsked_, std::nullopt);
+    if (!pasting) {
+      co_return false;
+    }
+    co_return *pasting ? co_await paste() : co_await copy();
+  }
+
   desktop::base::Task menuCommand(bool pasting) {
     if (pasting) {
       if (!co_await paste() || stopped_) {
@@ -543,23 +579,6 @@ private:
     case ViewCommand::kLive:
       screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
       screen_.clearJump();
-      break;
-    case ViewCommand::kPreviousPrompt:
-      screen_.jumpPrompt(true);
-      break;
-    case ViewCommand::kNextPrompt:
-      screen_.jumpPrompt(false);
-      break;
-    case ViewCommand::kSelectOutput:
-      screen_.selectOutput();
-      break;
-    case ViewCommand::kNewTerminal:
-      if (newTerminal_) {
-        newTerminal_(screen_.directory());
-      }
-      break;
-    case ViewCommand::kFind:
-      openFind();
       break;
     case ViewCommand::kNone:
       break;
@@ -692,7 +711,11 @@ private:
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<desktop::base::Async<bool>> plumbing_;
   uint64_t program_ = 0;
-  std::function<void(const std::string &)> newTerminal_;
+  desktop::ui::ChordReader chords_;
+  desktop::ui::Commands *commands_ = nullptr;
+  // Whether input is being read, and a copy (false) or paste (true) a command asked for meanwhile.
+  bool reading_ = false;
+  std::optional<bool> clipboardAsked_;
   const desktop::ui::Appearance &appearance_;
   desktop::terminal::FindBar findBar_;
   bool findBarPressed_ = false;
@@ -778,8 +801,7 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
-                              Session &session, desktop::ui::launcher::ApplicationMenu &menu,
-                              const std::function<void()> &showSettings) {
+                              Session &session, desktop::ui::launcher::ApplicationMenu &menu) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
@@ -798,14 +820,8 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       }
     }
 
-    // The menu's requests and Super+, are the window's, not the program's.
-    std::erase_if(events, [&](const desktop::window::Event &event) {
-      if (event.kind == desktop::window::Input::kSettings) {
-        showSettings();
-        return true;
-      }
-      return menu.accept(event);
-    });
+    // The menu's requests are the window's, not the program's.
+    std::erase_if(events, [&](const desktop::window::Event &event) { return menu.accept(event); });
 
     (void)co_await session.inputEvents(events);
   }
@@ -1040,37 +1056,55 @@ private:
   bool stopped_ = false;
 };
 
-// What the Terminal's menu holds. See services/terminal.md#menu.
-desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, TerminalLauncher &terminals,
-                                   Session &session) {
-  desktop::ui::launcher::Item root;
-  root.kind = desktop::ui::launcher::Item::Kind::kMenu;
-  auto action = [&root](std::string name, std::string identity, std::string shortcut,
-                        std::vector<std::string> keywords, std::function<void()> run) {
-    desktop::ui::launcher::Item item;
-    item.name = std::move(name);
-    item.identity = std::move(identity);
-    item.shortcut = std::move(shortcut);
-    item.keywords = std::move(keywords);
-    item.run = std::move(run);
-    root.children.push_back(std::move(item));
-  };
-  action("Copy", "copy", "Super+C", {"clipboard", "selection"},
-         [&session] { session.copyFromMenu(); });
-  action("Paste", "paste", "Super+V", {"clipboard"}, [&session] { session.pasteFromMenu(); });
-  action("Find", "find", "Control+Shift+F", {"search", "scrollback"},
-         [&session] { session.findFromMenu(); });
-  action("Previous Prompt", "previous-prompt", "Control+Shift+Up", {"command", "history", "jump"},
-         [&session] { session.jumpFromMenu(true); });
-  action("Next Prompt", "next-prompt", "Control+Shift+Down", {"command", "history", "jump"},
-         [&session] { session.jumpFromMenu(false); });
-  action("Select Output", "select-output", "Control+Shift+O", {"command", "copy"},
-         [&session] { session.selectOutputFromMenu(); });
-  action("New Terminal Here", "new-terminal", "Control+Shift+N", {"shell", "window", "directory"},
-         [&terminals, &session] { terminals.open(session.directory()); });
-  action("Settings", "settings", "Super+,", {"preferences", "colors", "scheme", "scrollback"},
-         [&settings] { settings.show(); });
-  return root;
+// The Terminal's commands, which its menu holds and its keys run. See services/terminal.md#menu.
+std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
+                                             TerminalLauncher &terminals, Session &session) {
+  using desktop::ui::Chord;
+  auto chord = [](std::string_view text) { return Chord::parse(text).value_or(Chord()); };
+  std::vector<desktop::ui::Command> commands;
+  commands.push_back({.id = "copy",
+                      .title = "Copy",
+                      .keywords = {"clipboard", "selection"},
+                      .chord = Chord::request('c'),
+                      .run = [&session] { session.copyFromMenu(); }});
+  commands.push_back({.id = "paste",
+                      .title = "Paste",
+                      .keywords = {"clipboard"},
+                      .chord = Chord::request('v'),
+                      .run = [&session] { session.pasteFromMenu(); }});
+  commands.push_back({.id = "find",
+                      .title = "Find",
+                      .keywords = {"search", "scrollback"},
+                      .chord = chord("Ctrl+Shift+F"),
+                      .run = [&session] { session.findFromMenu(); }});
+  commands.push_back({.id = "previous-prompt",
+                      .title = "Previous Prompt",
+                      .keywords = {"command", "history", "jump"},
+                      .chord = chord("Ctrl+Shift+Up"),
+                      .repeats = true,
+                      .run = [&session] { session.jumpFromMenu(true); }});
+  commands.push_back({.id = "next-prompt",
+                      .title = "Next Prompt",
+                      .keywords = {"command", "history", "jump"},
+                      .chord = chord("Ctrl+Shift+Down"),
+                      .repeats = true,
+                      .run = [&session] { session.jumpFromMenu(false); }});
+  commands.push_back({.id = "select-output",
+                      .title = "Select Output",
+                      .keywords = {"command", "copy"},
+                      .chord = chord("Ctrl+Shift+O"),
+                      .run = [&session] { session.selectOutputFromMenu(); }});
+  commands.push_back({.id = "new-terminal",
+                      .title = "New Terminal Here",
+                      .keywords = {"shell", "window", "directory"},
+                      .chord = chord("Ctrl+Shift+N"),
+                      .run = [&terminals, &session] { terminals.open(session.directory()); }});
+  commands.push_back({.id = "settings",
+                      .title = "Settings",
+                      .keywords = {"preferences", "colors", "scheme", "scrollback"},
+                      .chord = Chord::request(','),
+                      .run = [&settings] { settings.show(); }});
+  return commands;
 }
 } // namespace
 
@@ -1248,16 +1282,15 @@ int main(int argc, char *argv[], char *envp[]) {
 
   executor.spawn(watchWindow(executor, window, screen, session, stopping));
 
-  // The window's menu, which its caption icon and Super+M open, and its settings, which the menu
-  // and Super+, open.
+  // The window's commands, which its keys run and its menu holds, which its caption icon and
+  // Super+M open; Settings is one, which Super+, runs too.
   SettingsLauncher settingsLauncher(executor, envp);
-  std::function<void()> showSettings = [&settingsLauncher] { settingsLauncher.show(); };
   TerminalLauncher terminalLauncher(executor, envp, profileName);
-  session.setNewTerminal(
-      [&terminalLauncher](const std::string &directory) { terminalLauncher.open(directory); });
-  desktop::ui::launcher::ApplicationMenu menu(executor, window, appearance.current(),
+  desktop::ui::Commands commands(
+      [&] { return commandsOf(settingsLauncher, terminalLauncher, session); });
+  session.setCommands(commands);
+  desktop::ui::launcher::ApplicationMenu menu(executor, window, commands, appearance.current(),
                                               {.program = "Terminal"});
-  menu.setRoot(menuOf(settingsLauncher, terminalLauncher, session));
 
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
@@ -1291,7 +1324,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                     failure.format().c_str());
         });
   }
-  executor.spawn(readInput(executor, window, session, menu, showSettings));
+  executor.spawn(readInput(executor, window, session, menu));
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either

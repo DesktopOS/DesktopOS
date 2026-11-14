@@ -70,9 +70,89 @@ std::optional<Key> keyOf(::Key physical) {
     return std::nullopt;
   }
 }
+// The key Super is pressed with for a standard request, as a command's chord names it.
+char requestKey(window::Input kind) {
+  switch (kind) {
+  case window::Input::kCopy:
+    return 'c';
+  case window::Input::kCut:
+    return 'x';
+  case window::Input::kPaste:
+    return 'v';
+  case window::Input::kSelectAll:
+    return 'a';
+  case window::Input::kSettings:
+    return ',';
+  case window::Input::kPlumb:
+    return 'o';
+  default:
+    return 0;
+  }
+}
+
+// Follows a modifier key going down or up. Whether the key was one.
+bool followModifier(::Key physical, bool press, bool &leftShift, bool &rightShift,
+                    bool &leftControl, bool &rightControl, bool &leftAlt, bool &rightAlt) {
+  switch (physical) {
+  case ::Key::LEFT_SHIFT:
+    leftShift = press;
+    return true;
+  case ::Key::RIGHT_SHIFT:
+    rightShift = press;
+    return true;
+  case ::Key::LEFT_CONTROL:
+    leftControl = press;
+    return true;
+  case ::Key::RIGHT_CONTROL:
+    rightControl = press;
+    return true;
+  case ::Key::LEFT_ALT:
+    leftAlt = press;
+    return true;
+  case ::Key::RIGHT_ALT:
+    rightAlt = press;
+    return true;
+  default:
+    return false;
+  }
+}
 } // namespace
 
+std::optional<ChordPress> ChordReader::accept(const window::Event &event) {
+  if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
+      event.kind == window::Input::kFocused) {
+    leftShift_ = rightShift_ = leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
+    return std::nullopt;
+  }
+  if (auto letter = requestKey(event.kind)) {
+    return ChordPress{Chord::request(letter)};
+  }
+  if (event.kind != window::Input::kKey) {
+    return std::nullopt;
+  }
+  bool press = event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
+  auto physical = static_cast<::Key>(event.key);
+  if (followModifier(physical, press, leftShift_, rightShift_, leftControl_, rightControl_,
+                     leftAlt_, rightAlt_) ||
+      !press) {
+    return std::nullopt;
+  }
+  KeyPress chord;
+  chord.shift = leftShift_ || rightShift_;
+  chord.control = leftControl_ || rightControl_;
+  chord.alt = leftAlt_ || rightAlt_;
+  if (auto named = keyOf(physical)) {
+    chord.key = *named;
+  } else if (!event.text.empty()) {
+    chord.text = event.text;
+  } else {
+    return std::nullopt;
+  }
+  return ChordPress{Chord::of(chord), event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT)};
+}
+
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
+  unclaimed_.reset();
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
     // Losing the focus or the input ends clipboard work. Regaining the focus does not: a window
@@ -128,21 +208,35 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   if (event.kind == window::Input::kDragEnded) {
     return tree.dragEnded();
   }
-  // A secret field's text is never sent anywhere.
+  // A secret field's text is never sent anywhere. A request the tree has no use for is the
+  // window's commands'.
   if (event.kind == window::Input::kPlumb) {
     if (auto target = tree.textTarget(); target && !target->secret && !target->plumbed.empty()) {
       plumb_ = std::move(target->plumbed);
+    } else {
+      unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
     }
     return false;
   }
+  if (event.kind == window::Input::kSettings) {
+    unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+    return false;
+  }
   if (event.kind == window::Input::kSelectAll) {
-    return tree.selectAll();
+    if (tree.selectAll()) {
+      return true;
+    }
+    unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+    return false;
   }
   if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
       event.kind == window::Input::kPaste) {
     auto target = tree.textTarget();
     if (clipboard_ || !target ||
         (event.kind != window::Input::kPaste && target->selected.empty())) {
+      if (!clipboard_) {
+        unclaimed_ = ChordPress{Chord::request(requestKey(event.kind))};
+      }
       return false;
     }
     auto kind = event.kind == window::Input::kCopy  ? Tree::Edit::Copy
@@ -210,27 +304,9 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   bool press = event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
   bool repeat = event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT);
   auto physical = static_cast<::Key>(event.key);
-  switch (physical) {
-  case ::Key::LEFT_SHIFT:
-    leftShift_ = press;
+  if (followModifier(physical, press, leftShift_, rightShift_, leftControl_, rightControl_,
+                     leftAlt_, rightAlt_)) {
     return false;
-  case ::Key::RIGHT_SHIFT:
-    rightShift_ = press;
-    return false;
-  case ::Key::LEFT_CONTROL:
-    leftControl_ = press;
-    return false;
-  case ::Key::RIGHT_CONTROL:
-    rightControl_ = press;
-    return false;
-  case ::Key::LEFT_ALT:
-    leftAlt_ = press;
-    return false;
-  case ::Key::RIGHT_ALT:
-    rightAlt_ = press;
-    return false;
-  default:
-    break;
   }
   // Space acts on its release, so its release is the one key-up the tree hears.
   if (physical == ::Key::SPACE && !press) {
@@ -245,13 +321,18 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   chord.control = leftControl_ || rightControl_;
   chord.alt = leftAlt_ || rightAlt_;
   chord.repeat = repeat;
+  // A key no control took is the window's commands'.
   if (auto named = keyOf(physical)) {
     chord.key = *named;
     if (tree.key(chord)) {
       return true;
     }
     // A space no control took is typed.
-    return physical == ::Key::SPACE && !chord.control && !chord.alt && tree.text(" ");
+    if (physical == ::Key::SPACE && !chord.control && !chord.alt && tree.text(" ")) {
+      return true;
+    }
+    unclaimed_ = ChordPress{Chord::of(chord), repeat};
+    return false;
   }
   // What the key types, from the compositor's keymap (window::Event::text): typed text without
   // Control or Alt, and the chord with either.
@@ -263,7 +344,11 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   }
   chord.key = Key::Character;
   chord.text = event.text;
-  return tree.key(chord);
+  if (tree.key(chord)) {
+    return true;
+  }
+  unclaimed_ = ChordPress{Chord::of(chord), repeat};
+  return false;
 }
 
 bool Input::dragOver(Tree &tree, float x, float y, bool entered) {

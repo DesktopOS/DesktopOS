@@ -218,6 +218,25 @@ int run() {
     check(plain.rows().front().shortcut == "Super+S", "a row has its item's shortcut");
   }
 
+  // A disabled action is shown and found, after those that match as well and can run, and choosing
+  // it does nothing; a checked one says so.
+  {
+    auto root = tree();
+    root.children[0].children[0].enabled = false; // Settings
+    root.children[1].children[0].checked = true;  // Sleep
+    Launcher disabled(std::move(root));
+    disabled.type("s", 0);
+    auto found = names(disabled);
+    check(found.size() >= 4 && found[0] == "Sound Tone" && found[3] == "Settings",
+          "a disabled row is found, after those that match as well and can run");
+    check(!disabled.rows()[3].enabled && disabled.rows()[2].checked == true &&
+              !disabled.rows()[0].checked,
+          "a row has its item's state");
+    auto chosen = disabled.choose(3, 0);
+    check(!chosen.close && !chosen.action && disabled.history().uses().empty(),
+          "choosing a disabled row does nothing");
+  }
+
   // A new tree keeps the open menu.
   launcher.reset(0);
   launcher.key(Key::kDown, 0);

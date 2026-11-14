@@ -1409,6 +1409,7 @@ private:
       if (index < 9) {
         item.shortcut = "Super+" + std::to_string(index + 1);
       }
+      item.checked = workspace.identifier == model_.shownWorkspace;
       menu.children.push_back(std::move(item));
     }
     auto made = action("New Workspace", "workspaces/new", {"add", "create"}, false,
@@ -1418,12 +1419,11 @@ private:
     menu.children.push_back(action("Rename Workspace…", "workspaces/rename", {}, false,
                                    [this] { model_.renameWorkspace(model_.shownWorkspace); }));
     // The last workspace cannot be deleted, since every window must be in one.
-    if (model_.workspaces.size() > 1) {
-      auto deleted = action("Delete Workspace", "workspaces/delete", {"remove"}, true,
-                            [this] { model_.deleteWorkspace(model_.shownWorkspace); });
-      deleted.shortcut = "Super+Ctrl+Delete";
-      menu.children.push_back(std::move(deleted));
-    }
+    auto deleted = action("Delete Workspace", "workspaces/delete", {"remove"}, true,
+                          [this] { model_.deleteWorkspace(model_.shownWorkspace); });
+    deleted.shortcut = "Super+Ctrl+Delete";
+    deleted.enabled = model_.workspaces.size() > 1;
+    menu.children.push_back(std::move(deleted));
     menu.children.push_back(action("Reset Arrangement", "workspaces/reset", {"layout"}, true,
                                    [this] { model_.resetWorkspace(model_.shownWorkspace); }));
     return menu;
@@ -1485,9 +1485,9 @@ private:
   }
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, the Apps
-  // menu the launcher's, the Workspaces menu the workspaces picture and the shown workspace a
-  // check, the Settings menu and its rows the Settings application's icon, and Power's rows the
-  // power picture.
+  // menu the launcher's, the Workspaces menu the workspaces picture, the Settings menu and its rows
+  // the Settings application's icon, and Power's rows the power picture. The shown workspace's
+  // check is its row's own.
   launcher::Panel::Hooks launcherHooks() {
     return {.invalidate = [this] { invalidate(); },
             .close = [this] { closeLauncher(); },
@@ -1507,9 +1507,6 @@ private:
                     look.picture = launcher::Picture::kLauncher;
                   } else if (row.identity == "workspaces") {
                     look.picture = launcher::Picture::kWorkspaces;
-                  } else if (row.identity ==
-                             "workspaces/" + std::to_string(model_.shownWorkspace)) {
-                    look.picture = launcher::Picture::kCheck;
                   } else if (row.identity == "settings" || row.identity.starts_with("settings/")) {
                     look.icon = settingsIcon_;
                   } else if (row.identity.starts_with("power")) {

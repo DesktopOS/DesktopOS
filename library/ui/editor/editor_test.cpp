@@ -307,19 +307,14 @@ void finding() {
 }
 
 void requests() {
+  // Saving, opening, starting and closing are the window's commands, whose keys the standard keys
+  // leave to it, along with what the status line says.
   Fixture f("text");
+  f.keys("<C-g>x<CR>");
+  auto said = f.status();
   f.keys("<C-s><C-S-s><C-o><C-n><C-w>");
-  std::vector<Request::Kind> kinds;
-  for (const auto &request : f.requests) {
-    kinds.push_back(request.kind);
-  }
-  check(kinds == std::vector<Request::Kind>{Request::Kind::Save, Request::Kind::SaveAs,
-                                            Request::Kind::Open, Request::Kind::New,
-                                            Request::Kind::Close},
-        "the standard keys ask the application to save, open, start and close");
-  f.lifetime.cancel();
-  f.keys("<C-s>");
-  check(f.requests.size() == 5, "nothing is asked once the owner is gone");
+  check(f.requests.empty() && !said.empty() && f.status() == said,
+        "the standard keys leave Control+S, O, N and W to the window");
 }
 
 void clipboard() {

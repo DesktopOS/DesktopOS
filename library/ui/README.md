@@ -8,7 +8,8 @@ which therefore links `libwindow.so`. A program outside the tree finds it throug
 package.
 
 [Launchers](launcher.md), searchable menus such as the Shell's launcher and each application's
-menu, are built on these controls, as are the [file browser and dialogs](files.md). The
+menu, are built on these controls, as are the [file browser and dialogs](files.md). A window's
+[commands](commands.md), each declared once, are what its menu lists and its keys run. The
 [editor](editor.md) edits many lines of text with standard, vi or Emacs keys.
 
 ## State and identity
@@ -680,7 +681,10 @@ executor turn. The host rebuilds the declaration when the work finishes, as it d
 and counts the work toward `idle` until then, so draining the host waits for it; the work should
 end promptly once its owner stops. Settings saves this way. Other changes that do not arrive as
 this window's input, such as a service notification or a settings watcher, call `invalidate`. `Options::intercept` sees each
-event before the host does and can consume it, and `Options::handled` hears each one after.
+event before the host does and can consume it, and `Options::handled` hears each one after. A host
+given the window's [commands](commands.md) (`Options::commands`) refreshes them with every rebuild,
+runs the one bound to a key or standard request no control took, and rebuilds after any of them
+runs.
 
 When the compositor asks the window to close, its input or configuration connection ends, or a
 frame cannot be acquired, painted or presented, the host stops itself and reports which through

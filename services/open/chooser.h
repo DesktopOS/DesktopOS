@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <ui/appearance.h>
+#include <ui/commands.h>
 #include <ui/files/dialog.h>
 #include <ui/files/listing.h>
 #include <ui/fonts.h>
@@ -58,6 +59,8 @@ private:
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_;
   ui::files::FileDialog dialog_;
+  // The browser's commands, which have no menu here, only their keys.
+  ui::Commands commands_;
   base::Waiters waiters_;
   bool done_ = false;
   std::optional<std::string> chosen_;

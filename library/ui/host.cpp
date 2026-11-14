@@ -111,6 +111,15 @@ bool WindowHost::start() {
     executor_.spawn(configure());
     return true;
   }
+  if (options_.commands) {
+    options_.commands->refresh();
+    // A command run from anywhere, its keys, the window's menu or the launcher, is shown.
+    options_.commands->watch(lifetime_.token(), [this](Commands::Heard heard) {
+      if (heard == Commands::Heard::kRan) {
+        invalidate();
+      }
+    });
+  }
   if (!apply(parent_ ? std::move(*content_) : view_())) {
     return false;
   }
@@ -131,6 +140,9 @@ void WindowHost::invalidate() {
   }
   if (running_ && started_) {
     base::TraceScope span(TraceCategory::kUi, "ui rebuild");
+    if (options_.commands) {
+      options_.commands->refresh();
+    }
     apply(view_());
   }
 }
@@ -492,6 +504,7 @@ WindowHost *WindowHost::popup(const Id &id) {
 }
 
 void WindowHost::stop() {
+  lifetime_.cancel();
   if (!running_) {
     return;
   }
@@ -612,6 +625,13 @@ base::Task WindowHost::input() {
         }
       }
       changed = input_.accept(tree_, event, trigger_) || changed;
+      // What no control took may be a command's, which rebuilds the declaration as it runs.
+      if (const auto &unclaimed = input_.unclaimed(); unclaimed && options_.commands) {
+        options_.commands->press(*unclaimed);
+        if (!running_) {
+          co_return;
+        }
+      }
       edited();
       syncOverlay();
       if (auto out = tree_.takeDrag()) {

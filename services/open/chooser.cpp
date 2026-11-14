@@ -23,6 +23,7 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
       waiters_(executor), host(
                               executor, [this] { return dialog_.view(); }, look.fonts,
                               look.pictures, look.appearance.current().colors, hostOptions()) {
+  commands_.declare([this] { return ui::files::commands(dialog_.browser()); });
   request_.chosen = [this](std::string path) { finish(std::move(path)); };
   request_.canceled = [this] { finish(std::nullopt); };
   dialog_.folderShown = [this](const std::string &folder) {
@@ -43,7 +44,8 @@ ui::WindowHost::Options Chooser::hostOptions() {
   options.name = "file dialog";
   options.padding = 8;
   // Escape cancels, as it does a declared dialog, unless a question of the dialog's is open, whose
-  // own Escape answers it; the browser's keys come next.
+  // own Escape answers it; Backspace next, and the browser's commands' keys once the controls have
+  // had them.
   options.intercept = [this](const window::Event &event) {
     if ((event.kind == window::Input::kKey) &&
         (event.key == static_cast<uint16_t>(::Key::ESCAPE)) &&
@@ -57,6 +59,7 @@ ui::WindowHost::Options Chooser::hostOptions() {
     }
     return false;
   };
+  options.commands = &commands_;
   // Closed from its frame, or gone with the window it was a dialog of.
   options.ended = [this](ui::WindowHost::End) { dialog_.cancel(); };
   return options;

@@ -37,8 +37,9 @@ struct ApplicationMenu::Release {
 };
 
 ApplicationMenu::ApplicationMenu(base::Executor &executor, window::Window &owner,
-                                 const Appearance &appearance, Options options)
-    : executor_(executor), owner_(owner), appearance_(appearance), options_(std::move(options)),
+                                 Commands &commands, const Appearance &appearance, Options options)
+    : executor_(executor), owner_(owner), commands_(commands), appearance_(appearance),
+      options_(std::move(options)),
       panel_({.width = options_.width,
               .rows = options_.rows,
               .history = options_.program.empty()
@@ -50,11 +51,34 @@ ApplicationMenu::ApplicationMenu(base::Executor &executor, window::Window &owner
                       shown->invalidate();
                     }
                   },
-              .close = [this] { close(); }}) {}
+              .close = [this] { close(); }}) {
+  rebuild();
+  commands_.watch(lifetime_.token(), [this](Commands::Heard heard) {
+    if (heard == Commands::Heard::kChanged) {
+      rebuild();
+    }
+  });
+}
 
 ApplicationMenu::~ApplicationMenu() = default;
 
-void ApplicationMenu::setRoot(Item root) {
+// A row for each command, with the keys that run it now and its state, which choosing runs by its
+// id, so the command is the one the window has when it is chosen.
+void ApplicationMenu::rebuild() {
+  Item root;
+  root.kind = Item::Kind::kMenu;
+  for (const auto &command : commands_.all()) {
+    Item item;
+    item.name = command.title;
+    item.identity = command.id;
+    item.keywords = command.keywords;
+    item.shortcut = commands_.chord(command).text();
+    item.destructive = command.destructive;
+    item.enabled = command.enabled;
+    item.checked = command.checked;
+    item.run = [this, id = command.id] { commands_.run(id); };
+    root.children.push_back(std::move(item));
+  }
   panel_.model().setRoot(std::move(root));
   if (auto *shown = host()) {
     shown->invalidate();

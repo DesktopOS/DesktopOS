@@ -1,0 +1,94 @@
+# Commands
+
+A command is something a window can be asked to do, such as Save or Show Hidden Files. A window
+declares each of its commands once, in one place, and everything that offers them reads that
+declaration: its [menu](launcher.md#application-menus) has a row for each, and its keys run them.
+Nothing else says what a command is called or which keys run it, so the keys a menu row shows are
+the keys that run it.
+
+## Declaring
+
+A [`Command`](../../user-include/ui/commands.h) has:
+
+| Field | |
+|---|---|
+| `id` | Stable across runs and unique in the window: lower-case letters, digits and hyphens, as `save-as`. What remembers or runs a command from outside the window, such as the menu's history, knows it by |
+| `title` | As a menu shows it: `Save As…` |
+| `keywords` | Other words a search finds it by, as `reload` for Revert |
+| `chord` | The keys that run it, or none; see [Chords](#chords) |
+| `enabled` | Whether it can run now. A disabled command is shown, grayed, but neither its keys nor its row run it |
+| `checked` | For a command that turns something on and off, whether it is on, which its row shows with a check; empty for any other |
+| `destructive` | Found by a launcher's search, it asks for a second Enter ([launcher.md](launcher.md#destructive-actions)) |
+| `repeats` | A held chord runs it again with each repeat, as Back does; otherwise a repeat does nothing |
+| `run` | What it does |
+
+A window's [`Commands`](../../user-include/ui/commands.h) are built from their declaration, a
+function returning them as the program's state has them now, the way a
+[window host](README.md#window-host) builds its view from `view`. `refresh` builds them again,
+and a [`WindowHost`](../../user-include/ui/host.h) given them (`Options::commands`) refreshes them
+with every rebuild of its view. So a command's state is plain data in the declaration, read from the
+program's state each time, as a control's is: Files declares Copy enabled while its table has focus
+and something is selected, and Show Hidden Files checked while hidden files show. A program that
+draws itself refreshes its commands after anything they depend on changes.
+
+A command runs when its keys are pressed, its menu row is chosen, or anything else asks by its id
+(`Commands::run`); a disabled one does not run, however it is asked. Watchers hear the commands
+change and a command run (`Commands::watch`): the window host rebuilds after a command runs,
+wherever it was asked from, and the menu follows the commands as they change.
+
+## Keys
+
+A window host offers each key to its controls first, and a key none of them took to its commands
+([`Input::unclaimed`](../../user-include/ui/input.h)): a key press or repeat no control used, or a
+standard request the compositor sent for a Super key, Super+C, X, V, A, comma or O
+([services/windows.md](../../services/windows.md#input)), with no text to act on. So a text field
+keeps Control+Z and Super+C while it has focus, the editor keeps every key its keymap uses, and
+Control+S that nothing in the window uses runs Save. A chord that is a command's is taken whether or
+not the command runs: a disabled command's, and a repeat of one that does not repeat, go nowhere.
+
+Super+, is the request for the application's settings, so an application's Settings command
+declares it. The menu's own request, Super+M, and the compositor's other Super keys never reach a
+window's commands.
+
+A program that draws itself, as the [Terminal](../../services/terminal.md#menu) does, has no tree
+to offer keys to first. A [`ChordReader`](../../user-include/ui/input.h) follows its window's
+events to give the chord each key press and request makes, and the program decides where its
+commands' keys come in: the Terminal's come before the program it runs, since the keys a command
+takes are the Terminal's own, while a standard request goes to its find bar first when that has
+text to act on.
+
+### Chords
+
+A [`Chord`](../../user-include/ui/commands.h) is one key with the modifiers held: a key that does not
+type by its name, or the character one that does types, a letter in lower case. Shift is a
+modifier of its own for a letter or a named key, and part of the character for anything else, so
+Control and the key that types `?` is `Ctrl+?`, never `Ctrl+Shift+/`.
+
+Written, as a menu shows a chord and settings name one, it is the modifiers, `Super`, `Ctrl`, `Alt`
+and `Shift` in that order, then the key, joined by `+`: `Ctrl+Shift+S`, `Alt+Left`, `F5`, `Delete`,
+`Super+,`, `Ctrl++`. Reading one ignores case and spaces around the parts, takes `Control` for
+`Ctrl`, and knows a few other names of keys, such as `PgUp`, `Esc` and `Del`. It refuses:
+
+- no key, or two, and a modifier named twice or after the key;
+- a character without Ctrl or Alt, which would only type it;
+- Shift with a character other than a letter;
+- Super with anything but C, X, V, A, comma and O, the keys whose requests reach a window.
+
+A chord runs one command at most. When two commands declare the same chord, the first declared
+keeps it and the other has none.
+
+## Testing
+
+The chords, their text, matching key presses, running, refreshing, watching and the order of
+claims are tested on the build machine (`commands`); the launcher model's disabled and checked rows
+too (`launcher model`). The suite's `useApplicationMenu` shows a menu built from commands, with a
+disabled row that cannot be chosen.
+
+## Limitations
+
+- A command has one chord. Files' Backspace, which goes up outside a text field as Up does, is a
+  key of the browser's own (`ui::files::Shortcuts`) rather than a second chord of Up.
+- Commands are a flat list: an application's menu has no submenus.
+- A context menu's rows are its own, built by the control that opens it, though they may show a
+  command's keys, as Files' do.
+- Find, Replace and Go To are the editor control's own keys, not the Editor's commands.

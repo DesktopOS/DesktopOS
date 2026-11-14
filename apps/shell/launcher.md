@@ -14,7 +14,7 @@ The launcher shows a list of menus, **Apps**, **Workspaces**, **Settings** and *
 - **Workspaces** lists the compositor's workspaces in order, the shown one checked and the first
   nine with their Super+number keys, and choosing one shows it. After them are what the bar's
   [workspace menu](README.md#workspaces) does to the shown workspace: New Workspace, Rename Workspace…, which
-  opens the bar's rename dialog, Delete Workspace, offered only while there is another, and Reset
+  opens the bar's rename dialog, Delete Workspace, disabled while it is the only one, and Reset
   Arrangement. The menu is absent until the compositor answers.
 - **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
   titles, in alphabetical order, and choosing one opens a Settings window showing it, with the
@@ -75,8 +75,8 @@ being searched into. Every menu so far is searched.
 The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
 declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
 and shrinks with the list, and gives application rows their icons, the Apps menu the launcher's
-picture, the Workspaces menu the workspaces picture and the shown workspace a check, the Settings
-menu and its rows the Settings application's icon, and Power's rows the power picture.
+picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
+application's icon, and Power's rows the power picture. The shown workspace's row is checked.
 
 ## Application entries
 

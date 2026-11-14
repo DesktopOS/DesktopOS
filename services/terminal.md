@@ -79,11 +79,23 @@ it, whether or not the Terminal does. With nothing selected, Super+O does nothin
 ## Menu
 
 The Terminal's window has an [application menu](../library/ui/launcher.md#application-menus),
-which its caption icon and Super+M open. It holds **Copy** and **Paste**, which work as Super+C
-and Super+V do (see [Copy and paste](#copy-and-paste)); the commands of
-[shell integration](#shell-integration); **Find**, which opens [the find bar](#finding-text); and
-**Settings**, which opens the settings window above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's
-requests, Super+C/X/V and Super+, reach the Terminal's window and never the program it runs.
+which its caption icon and Super+M open, listing its [commands](../library/ui/commands.md), whose
+keys the Terminal takes before the program it runs sees them:
+
+| Command | Id | Keys |
+|---|---|---|
+| Copy, Paste | `copy`, `paste` | Super+C, Super+V; see [Copy and paste](#copy-and-paste) |
+| Find | `find` | Control+Shift+F; see [Finding text](#finding-text) |
+| Previous Prompt, Next Prompt | `previous-prompt`, `next-prompt` | Control+Shift+Up, Control+Shift+Down |
+| Select Output | `select-output` | Control+Shift+O |
+| New Terminal Here | `new-terminal` | Control+Shift+N |
+| Settings | `settings` | Super+, |
+
+The middle four are [shell integration's](#shell-integration). Copy and Paste run from their keys
+are carried out in order with the keys typed around them, and Super+X copies as Super+C does; while
+the find bar has focus, Super+C, X and V edit its text instead. Choices made in the menu are kept in
+`/User/State/Terminal/Menu.json`. The menu's requests and the commands' keys reach the Terminal's
+window and never the program it runs.
 
 ## Shell integration
 

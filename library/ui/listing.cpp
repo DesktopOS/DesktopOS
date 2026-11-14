@@ -147,6 +147,38 @@ void FileSettings::follow(base::Executor &executor, std::function<void()> change
       });
 }
 
+std::vector<Command> commands(Browser &browser) {
+  auto chord = [](std::string_view text) { return Chord::parse(text).value_or(Chord()); };
+  std::vector<Command> commands;
+  commands.push_back({.id = "back",
+                      .title = "Back",
+                      .keywords = {"previous", "history"},
+                      .chord = chord("Alt+Left"),
+                      .enabled = browser.canBack(),
+                      .repeats = true,
+                      .run = [&browser] { browser.back(); }});
+  commands.push_back({.id = "forward",
+                      .title = "Forward",
+                      .keywords = {"next", "history"},
+                      .chord = chord("Alt+Right"),
+                      .enabled = browser.canForward(),
+                      .repeats = true,
+                      .run = [&browser] { browser.forward(); }});
+  commands.push_back({.id = "up",
+                      .title = "Up",
+                      .keywords = {"parent", "folder"},
+                      .chord = chord("Alt+Up"),
+                      .enabled = browser.canUp(),
+                      .repeats = true,
+                      .run = [&browser] { browser.up(); }});
+  commands.push_back({.id = "refresh",
+                      .title = "Refresh",
+                      .keywords = {"reload", "list again"},
+                      .chord = chord("F5"),
+                      .run = [&browser] { browser.refresh(); }});
+  return commands;
+}
+
 bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused) {
     leftAlt_ = rightAlt_ = false;
@@ -165,21 +197,11 @@ bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event)
     rightAlt_ = press;
     return false;
   }
-  if (!press || !tree.active()) {
+  if (!press || !tree.active() || leftAlt_ || rightAlt_ || key != ::Key::BACKSPACE ||
+      tree.textTarget()) {
     return false;
   }
-  bool alt = leftAlt_ || rightAlt_;
-  if (alt && key == ::Key::LEFT) {
-    browser.back();
-  } else if (alt && key == ::Key::RIGHT) {
-    browser.forward();
-  } else if ((alt && key == ::Key::UP) || (!alt && key == ::Key::BACKSPACE && !tree.textTarget())) {
-    browser.up();
-  } else if (!alt && key == ::Key::F5) {
-    browser.refresh();
-  } else {
-    return false;
-  }
+  browser.up();
   return true;
 }
 

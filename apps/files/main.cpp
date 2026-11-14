@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <keyboard.capnp.h>
 #include <locale/locale.h>
 #include <open.rpc.h>
 #include <open/intent.h>
@@ -58,8 +57,10 @@ public:
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
-        menu_(executor, host.window(), appearance_.current(),
-              {.program = "Files", .idle = [this] { stopIfIdle(); }}) {}
+        menu_(executor, host.window(), commands_, appearance_.current(),
+              {.program = "Files", .idle = [this] { stopIfIdle(); }}) {
+    commands_.declare([this] { return commands(); });
+  }
 
   int result = 0;
 
@@ -88,7 +89,6 @@ public:
     settings_.follow(executor_, [this] {
       if (running_) {
         browser_.showHidden(settings_.showHidden());
-        menu_.setRoot(menu());
         host.invalidate();
       }
     });
@@ -100,7 +100,6 @@ public:
       }
     });
     browser_.conventions(region_->locale());
-    menu_.setRoot(menu());
     loadWidths();
     if (!host.start()) {
       co_return;
@@ -132,12 +131,12 @@ private:
     options.name = "Files";
     options.padding = 4;
     options.tooltips = true;
-    // The window's menu, and the keys the browser answers that its controls do not.
+    // The window's menu, and the key the browser answers that is no command's.
     options.intercept = [this](const window::Event &event) {
       if (menu_.accept(event)) {
         return true;
       }
-      if (shortcuts_.accept(browser_, host.tree(), event) || fileKey(event)) {
+      if (shortcuts_.accept(browser_, host.tree(), event)) {
         host.invalidate();
         return true;
       }
@@ -147,6 +146,7 @@ private:
       }
       return false;
     };
+    options.commands = &commands_;
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
         result = 1;
@@ -175,31 +175,51 @@ private:
     return options;
   }
 
-  // The window's menu: going back, forward and up, listing again, and whether hidden files show.
-  ui::launcher::Item menu() {
-    ui::launcher::Item root;
-    root.kind = ui::launcher::Item::Kind::kMenu;
-    auto action = [&](std::string name, std::string identity, std::string shortcut,
-                      std::function<void()> run) {
-      ui::launcher::Item item;
-      item.name = std::move(name);
-      item.identity = std::move(identity);
-      item.shortcut = std::move(shortcut);
-      item.run = [this, run = std::move(run)] {
-        run();
-        host.invalidate();
-      };
-      root.children.push_back(std::move(item));
-    };
-    action("Back", "back", "Alt+Left", [this] { browser_.back(); });
-    action("Forward", "forward", "Alt+Right", [this] { browser_.forward(); });
-    action("Up", "up", "Alt+Up", [this] { browser_.up(); });
-    action("Refresh", "refresh", "F5", [this] { browser_.refresh(); });
+  // The window's commands: the browser's going back, forward and up and listing again; cutting,
+  // copying, pasting and deleting the selected entry while the table has focus, as its context menu
+  // does; and whether hidden files show. See apps/files/README.md#commands.
+  std::vector<ui::Command> commands() {
+    auto commands = ui::files::commands(browser_);
+    bool files = ui::names(host.tree().focus(), "files") && deleting_.empty() && !choosing_;
+    bool selected = files && browser_.selection();
+    auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
+    commands.push_back({.id = "cut",
+                        .title = "Cut",
+                        .keywords = {"move", "clipboard"},
+                        .chord = ui::Chord::request('x'),
+                        .enabled = selected,
+                        .run = [this] { cut(true); }});
+    commands.push_back({.id = "copy",
+                        .title = "Copy",
+                        .keywords = {"clipboard", "duplicate"},
+                        .chord = ui::Chord::request('c'),
+                        .enabled = selected,
+                        .run = [this] { cut(false); }});
+    commands.push_back({.id = "paste",
+                        .title = "Paste",
+                        .keywords = {"clipboard"},
+                        .chord = ui::Chord::request('v'),
+                        .enabled = files && canPaste_,
+                        .run = [this] { paste(pasteFolder()); }});
+    commands.push_back({.id = "delete",
+                        .title = "Delete",
+                        .keywords = {"remove", "erase"},
+                        .chord = chord("Delete"),
+                        .enabled = selected,
+                        .run = [this] { confirmDelete(); }});
     bool shown = settings_.showHidden();
-    action(shown ? "Hide Hidden Files" : "Show Hidden Files", "hidden", "",
-           [this, shown] { settings_.setShowHidden(!shown); });
-    root.children.back().keywords = {"dot", "hidden", "show", "hide"};
-    return root;
+    commands.push_back({.id = "hidden",
+                        .title = "Show Hidden Files",
+                        .keywords = {"dot", "hidden", "show", "hide"},
+                        .checked = shown,
+                        .run = [this, shown] { settings_.setShowHidden(!shown); }});
+    return commands;
+  }
+
+  // The keys a command has now, as a context menu row shows them.
+  std::string keys(std::string_view id) const {
+    const auto *command = commands_.find(id);
+    return command ? commands_.chord(*command).text() : std::string();
   }
 
   // The browser, the question deleting asks, and the choice of an application to open a file with.
@@ -259,18 +279,18 @@ private:
       items.push_back(ui::separator("opening"));
     }
     items.push_back(ui::menuItem("cut", "Cut", act([this] { cut(true); }), item != nullptr,
-                                 ui::MenuMark::None, "Super+X"));
+                                 ui::MenuMark::None, keys("cut")));
     items.push_back(ui::menuItem("copy", "Copy", act([this] { cut(false); }), item != nullptr,
-                                 ui::MenuMark::None, "Super+C"));
+                                 ui::MenuMark::None, keys("copy")));
     items.push_back(ui::menuItem("paste", "Paste", act([this, beside] { paste(beside); }),
-                                 canPaste_, ui::MenuMark::None, "Super+V"));
+                                 canPaste_, ui::MenuMark::None, keys("paste")));
     if (item && item->folder) {
       items.push_back(ui::menuItem("paste-into", "Paste Into Folder",
                                    act([this, into = item->path] { paste(into); }), canPaste_));
     }
     items.push_back(ui::separator("gap"));
     items.push_back(ui::menuItem("delete", "Delete", act([this] { confirmDelete(); }),
-                                 item != nullptr, ui::MenuMark::None, "Delete"));
+                                 item != nullptr, ui::MenuMark::None, keys("delete")));
     return items;
   }
 
@@ -400,33 +420,6 @@ private:
       }
     }
     openFile(choosing->path, application);
-  }
-
-  // Super+X, Super+C and Super+V, and Delete, while the table has focus.
-  bool fileKey(const window::Event &event) {
-    if (!ui::names(host.tree().focus(), "files") || !deleting_.empty() || choosing_) {
-      return false;
-    }
-    switch (event.kind) {
-    case window::Input::kCut:
-      cut(true);
-      return true;
-    case window::Input::kCopy:
-      cut(false);
-      return true;
-    case window::Input::kPaste:
-      paste(pasteFolder());
-      return true;
-    case window::Input::kKey:
-      if (static_cast<::Key>(event.key) == ::Key::DELETE &&
-          event.keyAction == static_cast<uint8_t>(::KeyAction::PRESS)) {
-        confirmDelete();
-        return true;
-      }
-      return false;
-    default:
-      return false;
-    }
   }
 
   // Where a paste goes without a folder named: the folder holding the selection, which in an
@@ -641,6 +634,7 @@ private:
   };
   std::unique_ptr<Choosing> choosing_;
   ui::files::Browser browser_;
+  ui::Commands commands_;
 
 public:
   ui::WindowHost host;

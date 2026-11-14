@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <ui/appearance.h>
+#include <ui/commands.h>
 #include <ui/fonts.h>
 #include <ui/launcher/panel.h>
 #include <ui/paint.h>
@@ -18,11 +19,11 @@ namespace desktop::ui {
 class WindowHost;
 }
 
-// An application's menu: a launcher over the tree of commands the application defines, shown in
-// the menu the compositor places below its window's caption icon (Window::openMenu), and opened and
-// closed by the window's `menu` requests, which its caption icon and Super+M send. Any window can
-// have one, whether it draws itself or a WindowHost draws it. See
-// library/ui/launcher.md#application-menus.
+// An application's menu: a launcher over the window's commands (ui::Commands), a row for each in
+// the order they are declared, shown in the menu the compositor places below its window's caption
+// icon (Window::openMenu), and opened and closed by the window's `menu` requests, which its caption
+// icon and Super+M send. Any window can have one, whether it draws itself or a WindowHost draws it.
+// See library/ui/launcher.md#application-menus.
 //
 // The owner passes its window's input through accept before handling it. To close, call stop, wait
 // for idle() (the idle callback, or Executor::drain), then destroy it, before stopping the owner's
@@ -44,16 +45,14 @@ public:
     std::function<void()> idle;
   };
 
-  // `owner` is the window the menu belongs to, and `appearance` what it is drawn in; both are the
-  // caller's and must outlive the menu. A change to the appearance is drawn once restyle is called.
-  ApplicationMenu(base::Executor &executor, window::Window &owner, const Appearance &appearance,
-                  Options options);
+  // `owner` is the window the menu belongs to, `commands` its commands, and `appearance` what it is
+  // drawn in; all are the caller's and must outlive the menu. The menu follows the commands as they
+  // change. A change to the appearance is drawn once restyle is called.
+  ApplicationMenu(base::Executor &executor, window::Window &owner, Commands &commands,
+                  const Appearance &appearance, Options options);
   ~ApplicationMenu();
   ApplicationMenu(const ApplicationMenu &) = delete;
   ApplicationMenu &operator=(const ApplicationMenu &) = delete;
-
-  // The tree it shows, keeping the menus open that still exist, as Launcher::setRoot does.
-  void setRoot(Item root);
 
   // One of the owner's events, before the owner handles it. True for a `menu` request, which opens
   // the menu, or closes it if it is open, and which the owner then ignores.
@@ -86,9 +85,11 @@ private:
   void sized(Session &session);
   void forget(Session &session);
   void checkIdle();
+  void rebuild();
 
   base::Executor &executor_;
   window::Window &owner_;
+  Commands &commands_;
   const Appearance &appearance_;
   Options options_;
   Panel panel_;
@@ -105,6 +106,8 @@ private:
   std::vector<std::unique_ptr<Session>> retiring_;
   unsigned work_ = 0;
   bool stopped_ = false, idled_ = false;
+  // Ends the menu's watch of the commands with it.
+  Lifetime lifetime_;
 };
 
 } // namespace desktop::ui::launcher

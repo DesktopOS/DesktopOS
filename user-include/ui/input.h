@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include <string>
+#include <ui/commands.h>
 #include <ui/controls.h>
 #include <utility>
 #include <vector>
@@ -14,6 +15,11 @@ public:
   // Pass the most recently opened popup's trigger, retaining it after closure. A press that
   // dismisses that popup is consumed on its trigger so it cannot reopen on press or release.
   bool accept(Tree &tree, const window::Event &event, const Id &popupTrigger = {});
+
+  // The chord the event accept last took made that nothing in the tree used, for the window's
+  // commands (library/ui/commands.md#keys): a key press or repeat no control took, or a standard
+  // request, Super and its key, with no text to act on. Empty for any other event.
+  const std::optional<ChordPress> &unclaimed() const { return unclaimed_; }
   // The owning input coroutine services clipboard work after each event. The answer reports
   // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
   // Tree and Window alive until the call completes or drains.
@@ -63,6 +69,20 @@ private:
   int32_t clickX_ = 0, clickY_ = 0;
   unsigned clicks_ = 0;
   Id clickField_;
+  bool leftShift_ = false, rightShift_ = false;
+  bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;
+  std::optional<ChordPress> unclaimed_;
+};
+
+// The chords a window's input makes, for a program that draws itself and has no tree to offer them
+// to first, as the Terminal: it follows the modifiers as Input does, and gives each press or repeat
+// of a key other than a modifier, and each standard request the compositor sends for a Super key,
+// as the chord it makes, for the program's commands (Commands::press).
+class Export ChordReader {
+public:
+  std::optional<ChordPress> accept(const window::Event &event);
+
+private:
   bool leftShift_ = false, rightShift_ = false;
   bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;
 };

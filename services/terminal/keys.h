@@ -18,8 +18,10 @@ namespace desktop::terminal {
 // combinations, Enter, Backspace, navigation and function keys. What happens to the bytes then is
 // the line discipline's (library/base-cpp/discipline.h).
 //
-// The view shortcuts are the Terminal's own and send nothing. Kept apart from display and RPC, so
-// every key can be tested without a device or another process.
+// The keys that move the view through the scrollback are the Terminal's own and send nothing; its
+// commands' keys, such as Control+Shift+F, are taken before keys reach this
+// (services/terminal.md#menu). Kept apart from display and RPC, so every key can be tested without
+// a device or another process.
 class Keys {
 public:
   enum class ViewCommand {
@@ -28,11 +30,6 @@ public:
     kPageDown,
     kOldest,
     kLive,
-    kPreviousPrompt,
-    kNextPrompt,
-    kSelectOutput,
-    kNewTerminal,
-    kFind,
   };
 
   // The bytes one key event sends, with the text it types as the compositor's keymap gives it
@@ -54,9 +51,8 @@ public:
   // Whether Control is held, which makes a click on a link open it.
   bool control() const { return leftControl_ || rightControl_; }
 
-  // What the last event asked of the Terminal rather than the program. Shift+Page Up/Down,
-  // Shift+Home/End and the Control+Shift commands are consumed; ordinary typing requests the live
-  // view. See services/terminal.md.
+  // What the last event asked of the Terminal rather than the program. Shift+Page Up/Down and
+  // Shift+Home/End are consumed; ordinary typing requests the live view. See services/terminal.md.
   ViewCommand viewCommand() const { return viewCommand_; }
 
   // Focus loss and queue reset can omit releases. Forget held modifiers.

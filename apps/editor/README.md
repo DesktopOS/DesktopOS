@@ -27,15 +27,34 @@ another file, or starting a new one while there are changes not saved asks wheth
 first, unless the request was forced, as `:q!` is. The window's title is the file's name, after a `*` while it has
 changes not saved.
 
-## Menu and settings
+## Commands
 
-The window's menu, from the caption icon or Super+M, has **New**, **Open…**, **Save**, **Save As…**
-and **Revert**, the other two sets of keys, wrapping and line numbers, and **Settings**. Settings,
-and Super+, run `Editor --settings`, a form over the application's domain `apps.editor`
+The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run:
+
+| Command | Id | Keys | |
+|---|---|---|---|
+| New | `new` | Control+N | Start an empty document |
+| Open… | `open` | Control+O | Open another file in this window |
+| Save | `save` | Control+S | |
+| Save As… | `save-as` | Control+Shift+S | |
+| Revert | `revert` | | Read the file again; disabled for a document never saved |
+| Close | `close` | Control+W | |
+| Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use checked |
+| Wrap Long Lines | `wrap` | | Checked while on |
+| Line Numbers | `numbers` | | Checked while on |
+| Settings | `settings` | Super+, | |
+
+The keys of the file commands are the standard keys': with vi or Emacs keys they have none, since
+those keys have their own ways to save and open (`:w`, `C-x C-s`), which reach the same requests
+([editor.md](../../library/ui/editor.md#requests)).
+
+## Settings
+
+Settings runs `Editor --settings`, a form over the application's domain `apps.editor`
 ([settings.json](settings.json)) in a window of its own, as
 [application settings windows](../settings/README.md#application-settings-windows) are; a change
-reaches every Editor window at once. The menu's choices of keys, wrapping and line numbers are kept
-in the same settings.
+reaches every Editor window at once. The commands choosing keys, wrapping and line numbers change
+the same settings.
 
 | Setting | Default | |
 |---|---|---|

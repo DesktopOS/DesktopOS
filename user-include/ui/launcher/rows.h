@@ -2,15 +2,16 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <ui/control.h>
 #include <ui/controls.h>
 #include <ui/paint.h>
 
 // How a launcher draws a row of its list: a picture, the name, where a search result lives or the
-// keys that choose it, and an arrow on a menu, over the selection color when it is selected. Rows
-// never take keyboard focus, which stays in the search field; a click chooses one and the wheel
-// scrolls the list. See library/ui/launcher.md.
+// keys that choose it, and an arrow on a menu, over the selection color when it is selected, and
+// grayed when it cannot be chosen. Rows never take keyboard focus, which stays in the search field;
+// a click chooses one and the wheel scrolls the list. See library/ui/launcher.md.
 namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
@@ -27,6 +28,13 @@ struct Look {
   bool menu = false;
   bool selected = false;
   bool confirming = false;
+
+  // An action that cannot run now, drawn grayed, which a click does not choose.
+  bool disabled = false;
+
+  // An action that turns something on and off: whether it is on, which the panel shows with the
+  // check picture and an accessibility provider as its state. Empty for any other row.
+  std::optional<bool> checked;
 };
 
 class RowControl : public ui::Control {
@@ -44,6 +52,9 @@ public:
     auto result = ui::Control::semantics(tree, node);
     if (result.enabled) {
       result.actions = {ui::Act::Activate};
+    }
+    if (look_.checked) {
+      result.checked = *look_.checked ? ui::CheckState::On : ui::CheckState::Off;
     }
     return result;
   }
@@ -76,6 +87,9 @@ public:
     }
     auto ink = look_.selected ? colors.selectionText : colors.text;
     auto quiet = look_.selected ? colors.selectionText : colors.secondaryText;
+    if (look_.disabled) {
+      ink = quiet = colors.secondaryText;
+    }
 
     const std::optional<drawing::Icon> *picture = nullptr;
     switch (look_.picture) {
@@ -140,6 +154,7 @@ inline ui::Element row(std::string key, Look look, ui::Action chosen,
   ui::Element element;
   element.key = std::move(key);
   element.label = look.name;
+  element.enabled = !look.disabled;
   element.action = std::move(chosen);
   element.height = RowControl::kHeight;
   element.control = std::make_shared<const RowControl>(std::move(look), std::move(wheel));

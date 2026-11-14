@@ -481,10 +481,16 @@ private:
     auto before = std::make_tuple(session.selection, document->revision(), session.top,
                                   session.left, session.message, session.prompt.has_value(),
                                   session.span, session.keymap->mode(session));
+    // A key clears what the status line said, unless the keys have no use for it, as a chord for
+    // one of the window's commands (library/ui/commands.md#keys), which then reaches the window.
+    auto said = session.message;
     if (keyed) {
       session.message.clear();
     }
     bool changed = input(session);
+    if (keyed && !changed && session.message.empty()) {
+      session.message = std::move(said);
+    }
     if (session.reveal) {
       session.keepCaretShown();
     }

@@ -19,9 +19,25 @@ the same window or another, which
 The columns' widths, once a divider has been dragged, are kept in `/User/State/Files/Columns.json`
 for every Files window, by column key, and read as a window opens.
 
-The window's menu, from the caption icon or Super+M, has Back, Forward, Up and Refresh with their
-shortcuts, and Show Hidden Files or Hide Hidden Files, which saves `system.files.showHidden` for
-every Files window and file dialog. The Settings window shows the same setting under Files.
+## Commands
+
+The window's [commands](../../library/ui/commands.md), which its menu, from the caption icon or
+Super+M, lists and its keys run:
+
+| Command | Id | Keys | |
+|---|---|---|---|
+| Back, Forward, Up | `back`, `forward`, `up` | Alt+Left, Alt+Right, Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
+| Refresh | `refresh` | F5 | List the folder again |
+| Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste |
+| Delete | `delete` | Delete | Ask to delete the selected entry, while the table has focus |
+| Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
+
+In the address bar, Super+X, C and V and Delete edit its text instead, and the table's context menu
+offers the same as Cut, Copy, Paste and Delete with their keys. The Settings window shows the
+hidden files setting under Files.
+
+## Opening files
+
 
 Opening a file, by double-clicking it, pressing Enter on it or choosing **Open** from the table's
 context menu, asks the Open service to open it with the application chosen for its type

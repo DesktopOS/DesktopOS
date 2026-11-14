@@ -31,6 +31,10 @@ most ten rows are shown, scrolled to keep the selected one in view; the wheel sc
 never take keyboard focus from the field. While browsing, a row shows the keys that choose it
 without the launcher, such as "Super+,", where a search result shows its menu instead.
 
+An action that cannot run now (`Item::enabled`) is shown grayed; choosing it does nothing, and it
+stays open. One that turns something on and off (`Item::checked`) shows a check while it is on.
+Both states reach an accessibility provider.
+
 ### Matching and order
 
 Matching ignores case. A row's score is its best tier, best first:
@@ -42,8 +46,8 @@ Matching ignores case. A row's score is its best tier, best first:
    Restart.
 5. The text's characters appear in order in the name ("sttg" finds Settings).
 
-Within a tier, rows are ordered by usage history, then applications before other rows, then
-alphabetically. Browsing a menu without typing uses the menu's own order, so history never reorders
+Within a tier, rows that can run come before those that cannot, then rows are ordered by usage
+history, then applications before other rows, then alphabetically. Browsing a menu without typing uses the menu's own order, so history never reorders
 a menu.
 
 History is kept per row identity, a key stable across runs and unique in the tree, as a count and a
@@ -84,34 +88,38 @@ palette, `ui::hudColors` ([style.md](style.md#hud-surfaces)), and it is drawn in
 ## Application menus
 
 An application's commands are in its windows' menus: there is no menu bar, and an application
-offers no other menu of its own. A window's menu is a launcher over a tree the application builds,
-whatever menus and actions it has, with the typing, keys, matching, history and confirmation above.
+offers no other menu of its own. A window's menu is a launcher over the window's
+[commands](commands.md), a row for each in the order they are declared, with the keys that run it,
+grayed while it is disabled and checked while it is on, and with the typing, keys, matching, history
+and confirmation above.
 It is asked for by the window's caption icon and by Super+M, which the compositor sends the window
 as `menu` requests, and the compositor places it with its top left corner just below the caption
 icon ([Window menus](../../services/windows.md#window-menus)). A second request closes it, as do
 choosing an action, Escape with nothing typed and a click anywhere else.
 
 `ApplicationMenu` is one, for any window: one the program draws itself, as the Terminal does, or
-one a `WindowHost` draws. The program builds the tree (`setRoot`) and passes its window's events
-through `accept` before handling them; `accept` takes the `menu` requests, so the program need
+one a `WindowHost` draws. The program gives it the window's `Commands`, which it follows as they
+change, and passes its window's events through `accept` before handling them; `accept` takes the `menu` requests, so the program need
 not know them. A request from a press on the icon that closed the menu (`dismissedPopup`) leaves it
 closed, so the icon closes the menu as well as opening it. The menu opens its fonts and pictures the
 first time it is shown, draws in the HUD palette of the appearance the program passes it
 (`restyle` after a change), and grows and shrinks with its rows through `Window::setSize`. Its
 history is kept in `/User/State/<program>/Menu.json`.
 
-The Super+, request for an application's settings, `settings`, is not the menu's: the program
-answers it, usually by running the same action as a **Settings** row in its menu, whose
-`shortcut` shows the keys, as the [Terminal's menu](../../services/terminal.md#menu) does.
+The Super+, request for an application's settings, `settings`, is not the menu's: it is the
+chord of the application's **Settings** command ([commands.md](commands.md#keys)), which its menu
+lists with the rest.
 
-The suite's `useApplicationMenu` opens, closes and chooses from one over a real window.
+The suite's `useApplicationMenu` opens, closes and chooses from one over a real window, built from
+commands, one of them disabled.
 
 ## Limitations
 
 - A row's selection is not reported to accessibility (`Semantics` has no selected state).
-- A row's shortcut is text the owner writes; nothing checks it against the keys that answer it.
+- The Shell's launcher shows the compositor's keys as text it writes beside its rows; nothing
+  checks that text against the compositor's bindings. An application's menu shows the keys its
+  commands are bound to.
 - The suite cannot press the caption icon or the keys that ask for an application menu; those are
   tested on the build machine, in the compositor's frame, seat and shortcuts tests.
-- An item has no picture of its own, only what the owner's `look` hook gives its row, which may be
-  a check mark, as the Shell's shown workspace has. The model has no checked or disabled state, so
-  neither is reported to accessibility, and an owner leaves out an action that cannot run.
+- An item has no picture of its own, only what the owner's `look` hook gives its row, or the check
+  of a checked one.

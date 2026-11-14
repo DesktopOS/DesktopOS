@@ -16856,20 +16856,23 @@ static int useApplicationMenu() {
   desktop::base::Executor executor;
   Window owner(executor);
   desktop::ui::Appearance appearance;
-  launcher::ApplicationMenu menu(executor, owner, appearance, {});
   int failures = 0, chosen = 0;
-  launcher::Item root;
-  root.kind = launcher::Item::Kind::kMenu;
-  launcher::Item item;
-  item.name = "Settings";
-  item.identity = "settings";
-  item.shortcut = "Super+,";
-  item.run = [&chosen] { ++chosen; };
-  root.children.push_back(std::move(item));
-  menu.setRoot(std::move(root));
+  bool locked = false;
+  desktop::ui::Commands commands([&] {
+    std::vector<desktop::ui::Command> list;
+    list.push_back({.id = "settings",
+                    .title = "Settings",
+                    .chord = desktop::ui::Chord::request(','),
+                    .run = [&chosen] { ++chosen; }});
+    list.push_back({.id = "locked", .title = "Locked", .enabled = !locked, .run = [&chosen] {
+                      chosen += 10;
+                    }});
+    return list;
+  });
+  launcher::ApplicationMenu menu(executor, owner, commands, appearance, {});
   executor.spawn([](desktop::base::Executor &executor, Window &owner,
-                    launcher::ApplicationMenu &menu, int &chosen,
-                    int &failures) -> desktop::base::Task {
+                    launcher::ApplicationMenu &menu, desktop::ui::Commands &commands, bool &locked,
+                    int &chosen, int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("Application menu: %s", what);
@@ -16914,17 +16917,25 @@ static int useApplicationMenu() {
     key.kind = Input::kKey;
     check(!menu.accept(key), "other events are the owner's");
 
+    // A row for each command, with its keys and its state, following the commands as they change.
+    locked = true;
+    commands.refresh();
     menu.accept(request);
     if (co_await settle(true)) {
-      check(menu.host()->tree().act("row-0", desktop::ui::Act::Activate), "a row can be chosen");
-      check(chosen == 1, "choosing runs its action");
+      auto *tree = &menu.host()->tree();
+      auto semantics = tree->semantics("row-1");
+      check(semantics && !semantics->enabled, "a disabled command's row cannot be chosen");
+      check(!tree->act("row-1", desktop::ui::Act::Activate) && chosen == 0,
+            "and choosing it does nothing");
+      check(tree->act("row-0", desktop::ui::Act::Activate), "a row can be chosen");
+      check(chosen == 1, "choosing runs its command");
       check(co_await settle(false), "and closes the menu");
     } else {
       check(false, "it does not open again");
     }
     owner.close();
     executor.stop();
-  }(executor, owner, menu, chosen, failures));
+  }(executor, owner, menu, commands, locked, chosen, failures));
   executor.run();
   menu.stop();
   owner.stop();

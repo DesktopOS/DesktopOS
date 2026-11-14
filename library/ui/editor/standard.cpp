@@ -193,23 +193,6 @@ private:
       finish(s);
       return goTo(s);
     }
-    if (press.letter('s')) {
-      finish(s);
-      s.request({press.shift ? Request::Kind::SaveAs : Request::Kind::Save});
-      return true;
-    }
-    if (press.letter('o')) {
-      s.request({Request::Kind::Open});
-      return true;
-    }
-    if (press.letter('n')) {
-      s.request({Request::Kind::New});
-      return true;
-    }
-    if (press.letter('w')) {
-      s.request({Request::Kind::Close});
-      return true;
-    }
     if (press.letter('d') && press.shift) {
       return duplicate(s);
     }

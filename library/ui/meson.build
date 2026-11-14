@@ -121,6 +121,18 @@ launcher_test = executable(
 )
 test('launcher model', launcher_test)
 
+# A window's commands: reading and writing chords, matching key presses, running and rebinding.
+commands_test = executable(
+  'commands-test',
+  files('commands_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('commands', commands_test)
+
 # The editor's document: its gap buffer, line starts and history against a plain string.
 document_test = executable(
   'document-test',

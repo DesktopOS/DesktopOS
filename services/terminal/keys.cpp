@@ -184,28 +184,6 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
     }
   }
 
-  if (shifted() && control() && !alt()) {
-    switch (key) {
-    case ::Key::UP:
-      viewCommand_ = ViewCommand::kPreviousPrompt;
-      return {};
-    case ::Key::DOWN:
-      viewCommand_ = ViewCommand::kNextPrompt;
-      return {};
-    case ::Key::O:
-      viewCommand_ = ViewCommand::kSelectOutput;
-      return {};
-    case ::Key::N:
-      viewCommand_ = ViewCommand::kNewTerminal;
-      return {};
-    case ::Key::F:
-      viewCommand_ = ViewCommand::kFind;
-      return {};
-    default:
-      break;
-    }
-  }
-
   std::string bytes;
   if (const auto *sequence = sequenceFor(key)) {
     bytes = modified(sequence);

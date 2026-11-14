@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <ui/commands.h>
 #include <ui/controls.h>
 #include <ui/fonts.h>
 #include <ui/input.h>
@@ -51,6 +52,12 @@ public:
     // Sees each event before the host does, and returns true to consume it, as a surface that
     // closes when it loses focus does. It may stop the host.
     std::function<bool(const window::Event &)> intercept;
+
+    // The window's commands, the owner's, which must outlive the host. The host refreshes them with
+    // every rebuild of the declaration, runs the one a key no control took is bound to, and the
+    // one a standard request with no text to act on is, and rebuilds after any of them runs,
+    // wherever it was asked from. See library/ui/commands.md.
+    Commands *commands = nullptr;
 
     // Hears each event the host routed, with whether it changed the tree, before the declaration is
     // rebuilt. It may change what `view` builds without calling invalidate.
@@ -228,5 +235,7 @@ private:
   bool ownerFocused_ = true;
   // The faces' generation the tree's measure was set for.
   uint64_t measured_ = 0;
+  // Ends the host's watch of the commands with it.
+  Lifetime lifetime_;
 };
 } // namespace desktop::ui

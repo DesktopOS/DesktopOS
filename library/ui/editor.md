@@ -133,7 +133,10 @@ are its own (see [interaction](README.md#interaction)).
 ### Standard keys
 
 The system's keys, as a [field](README.md#text-editing)'s extended to many lines. Clipboard
-commands are Super+C, X and V, as everywhere.
+commands are Super+C, X and V, as everywhere. Saving, opening and the like are the window's
+[commands](commands.md), not the editor's keys: the [Editor](../../apps/editor/README.md#commands)
+gives them Control+S and the rest, which the editor leaves to it, as it does any chord its keys have
+no use for.
 
 | Keys | Effect |
 |---|---|
@@ -154,7 +157,6 @@ commands are Super+C, X and V, as everywhere.
 | Control+H | Replace every match, as one undo step |
 | Control+G | Go to a line, or line:column |
 | Insert | Overwrite characters as typed |
-| Control+S, Control+Shift+S, Control+O, Control+N, Control+W | Ask to save, save as, open, start a new document, close |
 | Escape | Clear the search's tint, then the selection |
 
 Typing is undone a word at a time, and replacing a selection is a step of its own.

@@ -6,9 +6,11 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <ui/commands.h>
 #include <ui/controls.h>
 #include <ui/files/browser.h>
 #include <ui/files/dialog.h>
+#include <vector>
 
 namespace desktop::settings {
 class Store;
@@ -62,9 +64,13 @@ private:
   std::unique_ptr<settings::Watcher> watcher_;
 };
 
-// The keys a browser answers that its controls do not: Alt+Left and Alt+Right go back and forward,
-// Alt+Up, and Backspace outside a text field, go up, and F5 lists the folder again. For a window
-// host's intercept, before the host sees the event.
+// A browser's commands, for the window it is in (library/ui/commands.md): Back, Forward and Up,
+// on Alt+Left, Alt+Right and Alt+Up, each enabled while the browser can go there, and Refresh, on
+// F5, which lists the folder again.
+Export std::vector<Command> commands(Browser &browser);
+
+// The key a browser answers that is no command's: Backspace outside a text field goes up, as Up
+// does. For a window host's intercept, before the host sees the event.
 class Export Shortcuts {
 public:
   // Whether the event was one of these keys, which the caller then consumes.

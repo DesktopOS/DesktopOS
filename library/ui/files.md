@@ -23,9 +23,10 @@ A Browser shows one folder. Its toolbar has Back, Forward and Up, then an addres
 folder's path; typing a path there and pressing Enter goes to it, relative to the folder shown, with
 `.` and `..` resolved. A path naming a file shows its folder with the file selected. A path that
 cannot be listed leaves the folder as it was and the status line says why. Back and Forward go
-through the folders shown, and Up shows the folder holding this one with this one selected. Alt+Left,
-Alt+Right and Alt+Up do the same, as does Backspace when focus is not in a text field, and F5 lists
-the folder again; a window host's intercept passes events to `Shortcuts` for these.
+through the folders shown, and Up shows the folder holding this one with this one selected.
+`commands` gives the window these and Refresh as [commands](commands.md), on Alt+Left, Alt+Right,
+Alt+Up and F5, each enabled while the browser can do it. Backspace when focus is not in a text field
+goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
 
 The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see
 [tables](README.md#tables)); `columnWidths` gives the widths and takes them back, so an owner can
@@ -95,8 +96,9 @@ status line counts the hidden entries left out.
 
 The Files application's table has a context menu: Cut, Copy and Paste, Paste Into Folder on a
 folder, and Delete. A secondary press selects the row under it first, or nothing below the rows,
-where only Paste is offered. Super+X, Super+C and Super+V do the same as the first three, and
-Delete asks to delete, while the table has focus; in the address bar they edit its text as usual.
+where only Paste is offered. The Files application's commands give Super+X, Super+C and Super+V
+the first three, and Delete asking to delete, while the table has focus; in the address bar they
+edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
 the selected folder. One entry is cut or copied at a time, since the table selects one.

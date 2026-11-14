@@ -220,8 +220,10 @@ public:
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
-        dialog_(executor, host), menu_(executor, host.window(), appearance_.current(),
-                                       {.program = "Editor", .idle = [this] { stopIfIdle(); }}) {}
+        dialog_(executor, host), menu_(executor, host.window(), commands_, appearance_.current(),
+                                       {.program = "Editor", .idle = [this] { stopIfIdle(); }}) {
+    commands_.declare([this] { return commands(); });
+  }
 
   int result = 0;
 
@@ -260,7 +262,6 @@ public:
           "", [this](std::string_view, const settings::Value *, const settings::Value *) {
             if (running_) {
               options_ = optionsFrom(settings_.get());
-              menu_.setRoot(menu());
               host.invalidate();
             }
           });
@@ -271,7 +272,6 @@ public:
                              failure.format().c_str());
           });
     }
-    menu_.setRoot(menu());
     if (!host.start()) {
       co_return;
     }
@@ -308,10 +308,6 @@ private:
       if (menu_.accept(event)) {
         return true;
       }
-      if (event.kind == window::Input::kSettings) {
-        showSettings();
-        return true;
-      }
       // Closing a changed document asks first, and asking again keeps the question.
       if (event.kind == window::Input::kClose && document_->modified()) {
         if (!asking_) {
@@ -322,6 +318,7 @@ private:
       }
       return false;
     };
+    options.commands = &commands_;
     options.handled = [this](const window::Event &, bool) { titled(); };
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
@@ -366,50 +363,64 @@ private:
     return root;
   }
 
-  // The window's menu: the file commands, the keys, how the text is shown, and the settings.
-  ui::launcher::Item menu() {
-    ui::launcher::Item root;
-    root.kind = ui::launcher::Item::Kind::kMenu;
-    auto action = [&](std::string name, std::string identity, std::string shortcut,
-                      std::function<void()> run, std::vector<std::string> keywords = {}) {
-      ui::launcher::Item item;
-      item.name = std::move(name);
-      item.identity = std::move(identity);
-      item.shortcut = std::move(shortcut);
-      item.keywords = std::move(keywords);
-      item.run = [this, run = std::move(run)] {
-        run();
-        host.invalidate();
-      };
-      root.children.push_back(std::move(item));
-    };
+  // The window's commands: the file commands, which have keys with the standard keys, whose own
+  // keys vi and Emacs have instead; the keys; how the text is shown; and the settings. See
+  // apps/editor/README.md#commands.
+  std::vector<ui::Command> commands() {
     using Kind = ui::editor::Request::Kind;
     bool standard = options_.keys == ui::editor::Keys::Standard;
-    action("New", "new", standard ? "Ctrl+N" : "", [this] { requested({Kind::New}); });
-    action("Open…", "open", standard ? "Ctrl+O" : "", [this] { requested({Kind::Open}); });
-    action("Save", "save", standard ? "Ctrl+S" : "", [this] { requested({Kind::Save}); });
-    action("Save As…", "save-as", standard ? "Ctrl+Shift+S" : "",
-           [this] { requested({Kind::SaveAs}); });
-    if (!path_.empty()) {
-      action("Revert", "revert", "", [this] { requested({Kind::Revert}); }, {"reload"});
-    }
-    auto choose = [&](ui::editor::Keys keys, const char *value, std::string name) {
-      if (options_.keys != keys) {
-        action(std::move(name), std::string("keys-") + value, "",
-               [this, value] { saveSetting("keys", settings::Value(std::string(value))); },
-               {"keys", "keyboard", "bindings", value});
-      }
+    auto chord = [standard](std::string_view text) {
+      return standard ? ui::Chord::parse(text).value_or(ui::Chord()) : ui::Chord();
     };
-    choose(ui::editor::Keys::Standard, "standard", "Use Standard Keys");
-    choose(ui::editor::Keys::Vi, "vi", "Use vi Keys");
-    choose(ui::editor::Keys::Emacs, "emacs", "Use Emacs Keys");
-    action(options_.wrap ? "Don't Wrap Long Lines" : "Wrap Long Lines", "wrap", "",
-           [this] { saveSetting("wrap", settings::Value(!options_.wrap)); }, {"word wrap"});
-    action(options_.numbers ? "Hide Line Numbers" : "Show Line Numbers", "numbers", "",
-           [this] { saveSetting("lineNumbers", settings::Value(!options_.numbers)); }, {"gutter"});
-    action("Settings", "settings", "Super+,", [this] { showSettings(); },
-           {"preferences", "tabs", "indent"});
-    return root;
+    std::vector<ui::Command> commands;
+    auto request = [this](Kind kind) { return [this, kind] { requested({kind}); }; };
+    commands.push_back(
+        {.id = "new", .title = "New", .chord = chord("Ctrl+N"), .run = request(Kind::New)});
+    commands.push_back({.id = "open",
+                        .title = "Open\u2026",
+                        .chord = chord("Ctrl+O"),
+                        .run = request(Kind::Open)});
+    commands.push_back(
+        {.id = "save", .title = "Save", .chord = chord("Ctrl+S"), .run = request(Kind::Save)});
+    commands.push_back({.id = "save-as",
+                        .title = "Save As\u2026",
+                        .chord = chord("Ctrl+Shift+S"),
+                        .run = request(Kind::SaveAs)});
+    commands.push_back({.id = "revert",
+                        .title = "Revert",
+                        .keywords = {"reload"},
+                        .enabled = !path_.empty(),
+                        .run = request(Kind::Revert)});
+    commands.push_back(
+        {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = request(Kind::Close)});
+    auto keys = [&](ui::editor::Keys keys, const char *value, std::string title) {
+      commands.push_back(
+          {.id = std::string("keys-") + value,
+           .title = std::move(title),
+           .keywords = {"keys", "keyboard", "bindings", value},
+           .checked = options_.keys == keys,
+           .run = [this, value] { saveSetting("keys", settings::Value(std::string(value))); }});
+    };
+    keys(ui::editor::Keys::Standard, "standard", "Standard Keys");
+    keys(ui::editor::Keys::Vi, "vi", "vi Keys");
+    keys(ui::editor::Keys::Emacs, "emacs", "Emacs Keys");
+    commands.push_back({.id = "wrap",
+                        .title = "Wrap Long Lines",
+                        .keywords = {"word wrap"},
+                        .checked = options_.wrap,
+                        .run = [this] { saveSetting("wrap", settings::Value(!options_.wrap)); }});
+    commands.push_back(
+        {.id = "numbers",
+         .title = "Line Numbers",
+         .keywords = {"gutter", "show", "hide"},
+         .checked = options_.numbers,
+         .run = [this] { saveSetting("lineNumbers", settings::Value(!options_.numbers)); }});
+    commands.push_back({.id = "settings",
+                        .title = "Settings",
+                        .keywords = {"preferences", "tabs", "indent"},
+                        .chord = ui::Chord::request(','),
+                        .run = [this] { showSettings(); }});
+    return commands;
   }
 
   // Keeps a setting for every Editor window, which the watcher then brings to this one.
@@ -423,7 +434,7 @@ private:
       return;
     }
     options_ = optionsFrom(settings_.get());
-    menu_.setRoot(menu());
+    host.invalidate();
   }
 
   // Editor --settings, in a process of its own, so it stays open when this window closes.
@@ -691,6 +702,7 @@ private:
   std::string title_;
   std::optional<Asking> asking_;
   std::function<void()> after_;
+  ui::Commands commands_;
 
 public:
   ui::WindowHost host;
