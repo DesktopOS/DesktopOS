@@ -109,6 +109,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::DROP;
     case desktop::compositor::Input::kDragEnded:
       return ::InputKind::DRAG_ENDED;
+    case desktop::compositor::Input::kCommand:
+      return ::InputKind::COMMAND;
     }
 
     return ::InputKind::MOTION;
@@ -262,6 +264,9 @@ public:
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
+
+  // The commands the window last gave with Window.setCommands, in its order.
+  const std::vector<desktop::window::Command> &commands() const { return commands_; }
 
   // Lets this window open HUD surfaces and say where it shows the workspaces; only the panel's
   // service is given these.
@@ -746,6 +751,61 @@ public:
     context.results().setY(y);
     context.results().setWidth(width);
     context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setCommands(SetCommandsContext context) override {
+    auto list = context.params().getCommands();
+    if (list.size() > desktop::window::kMaximumCommands) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    // Read whole before any of it replaces what the window said, so a refusal changes nothing.
+    std::vector<desktop::window::Command> commands;
+    commands.reserve(list.size());
+    auto error = desktop::SystemCallError::kSuccess;
+    auto text = [&](capnp::Text::Reader given, bool empty, std::string &into) {
+      std::string_view value(given.cStr(), given.size());
+      if (value.size() > desktop::window::kMaximumCommandText || (!empty && value.empty())) {
+        error = desktop::SystemCallError::kInvalid;
+      } else if (!desktop::text::valid(value)) {
+        error = desktop::SystemCallError::kIllegalSequence;
+      }
+      into.assign(value);
+    };
+    for (auto given : list) {
+      auto &command = commands.emplace_back();
+      auto id = given.getId();
+      command.id.assign(id.cStr(), id.size());
+      bool named = !command.id.empty() && command.id.size() <= desktop::window::kMaximumCommandId &&
+                   std::ranges::all_of(command.id, [](char c) {
+                     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+                   });
+      if (!named || std::ranges::count(commands, command.id, &desktop::window::Command::id) > 1 ||
+          given.getKeywords().size() > desktop::window::kMaximumKeywords) {
+        error = desktop::SystemCallError::kInvalid;
+        break;
+      }
+      text(given.getTitle(), false, command.title);
+      text(given.getKeys(), true, command.keys);
+      for (auto keyword : given.getKeywords()) {
+        text(keyword, false, command.keywords.emplace_back());
+      }
+      if (error != desktop::SystemCallError::kSuccess) {
+        break;
+      }
+      command.enabled = given.getEnabled();
+      if (given.getToggle()) {
+        command.checked = given.getChecked();
+      }
+      command.destructive = given.getDestructive();
+    }
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    commands_ = std::move(commands);
     context.reply();
     co_return;
   }
@@ -1315,7 +1375,7 @@ private:
     size_t variable = 0;
     for (uint32_t index = 0; index < count; ++index) {
       const auto &event = input_[index];
-      auto bytes = event.text.size();
+      auto bytes = event.text.size() + event.command.size();
       for (const auto &format : event.formats) {
         bytes += format.size() + 8;
       }
@@ -1357,6 +1417,8 @@ private:
         built.setKey(static_cast<::Key>(event.code));
         built.setKeyAction(static_cast<::KeyAction>(event.action));
         built.setText(event.text);
+      } else if (event.kind == desktop::compositor::Input::kCommand) {
+        built.setCommand(event.command);
       } else if (event.kind == desktop::compositor::Input::kButton) {
         built.setButton(static_cast<::Button>(event.code));
         built.setButtonAction(static_cast<::ButtonAction>(event.action));
@@ -1404,6 +1466,7 @@ private:
   std::function<void()> cancelDrag_;
   uint32_t identifier_;
   std::string title_;
+  std::vector<desktop::window::Command> commands_;
 
   // Null until setPayer, which every window the compositor makes for a client gets.
   std::shared_ptr<const desktop::base::Process> payer_;

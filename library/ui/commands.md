@@ -2,7 +2,8 @@
 
 A command is something a window can be asked to do, such as Save or Show Hidden Files. A window
 declares each of its commands once, in one place, and everything that offers them reads that
-declaration: its [menu](launcher.md#application-menus) has a row for each, and its keys run them.
+declaration: its [menu](launcher.md#application-menus) has a row for each, its keys run them, and
+the Shell's launcher finds them while it is the current window.
 Nothing else says what a command is called or which keys run it, so the keys a menu row shows are
 the keys that run it.
 
@@ -101,12 +102,25 @@ so the [settings form](../../apps/settings/README.md#maps) shows it as a map of 
 command, and the `Settings` command sets one as any other key. The schema cannot check that a value
 is a chord; the program does when it reads it.
 
+## Outside the window
+
+A window tells the compositor what its commands are (`Window.setCommands`) as they change, with
+the keys each has now, and the Shell's launcher searches the
+[current window's](../../services/windows.md#window-commands) and runs the one chosen, which reaches
+the window as a `command` event naming its id
+([launcher.md](../../apps/shell/launcher.md#the-current-windows-commands)). A
+[`CommandExport`](../../user-include/ui/input.h) does the window's half: it says what the commands are
+whenever they differ from what the compositor was last told, at most `window::kMaximumCommands` of
+them, and runs the command a `command` event names, if the window has it and it is enabled. A window
+host given commands keeps one; the Terminal keeps its own.
+
 ## Testing
 
 The chords, their text, matching key presses, running, refreshing, watching, the order of claims
 and rebinding from text are tested on the build machine (`commands`); the launcher model's disabled and checked rows
 too (`launcher model`). The suite's `useApplicationMenu` shows a menu built from commands, with a
-disabled row that cannot be chosen.
+disabled row that cannot be chosen, and `useCurrentWindow` gives the compositor commands, reads
+them back and runs one.
 
 ## Limitations
 

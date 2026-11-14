@@ -870,6 +870,13 @@ public:
   // logical units. False without a panel or a current window. See Compositor.currentMenu.
   bool currentMenu(int32_t left, uint32_t width);
 
+  // Answers with the current window's commands. See Compositor.currentCommands.
+  void currentCommands(::Compositor::CurrentCommandsResults::Builder results);
+
+  // Sends `window`, if it is current, `command` for its command `id`, kSuccess, or says why not.
+  // See Compositor.runCommand.
+  desktop::SystemCallError runCommand(uint32_t window, std::string_view id);
+
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
   // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
@@ -3454,6 +3461,56 @@ void Screen::answerCurrent() {
   });
 }
 
+void Screen::currentCommands(::Compositor::CurrentCommandsResults::Builder results) {
+  noticeCurrent();
+  const auto *entry = entryFor(current_);
+  const auto *window = windowFor(current_);
+  results.setWindow(current_);
+  results.setApplication(entry ? entry->application : std::string());
+  if (!window) {
+    results.initCommands(0);
+    return;
+  }
+  const auto &commands = window->commands();
+  auto list = results.initCommands(static_cast<unsigned>(commands.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    const auto &command = commands[index];
+    auto built = list[index];
+    built.setId(command.id);
+    built.setTitle(command.title);
+    auto keywords = built.initKeywords(static_cast<unsigned>(command.keywords.size()));
+    for (unsigned each = 0; each < keywords.size(); ++each) {
+      keywords.set(each, command.keywords[each]);
+    }
+    built.setKeys(command.keys);
+    built.setEnabled(command.enabled);
+    built.setToggle(command.checked.has_value());
+    built.setChecked(command.checked.value_or(false));
+    built.setDestructive(command.destructive);
+  }
+}
+
+desktop::SystemCallError Screen::runCommand(uint32_t window, std::string_view id) {
+  noticeCurrent();
+  auto *service = window && window == current_ ? windowFor(window) : nullptr;
+  if (!service) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  const auto &commands = service->commands();
+  auto found = std::ranges::find(commands, id, &desktop::window::Command::id);
+  if (found == commands.end()) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (!found->enabled) {
+    return desktop::SystemCallError::kInvalid;
+  }
+  desktop::compositor::Event event;
+  event.kind = desktop::compositor::Input::kCommand;
+  event.command.assign(id);
+  service->post(event);
+  return desktop::SystemCallError::kSuccess;
+}
+
 bool Screen::currentMenu(int32_t left, uint32_t width) {
   noticeCurrent();
   auto *entry = entryFor(current_);
@@ -5482,6 +5539,30 @@ public:
     }
     if (!screen_.currentMenu(context.params().getLeft(), context.params().getWidth())) {
       context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled currentCommands(CurrentCommandsContext context) override {
+    if (!allowed(context, "read the current window's commands")) {
+      co_return;
+    }
+    screen_.currentCommands(context.results());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled runCommand(RunCommandContext context) override {
+    if (!allowed(context, "run the current window's commands")) {
+      co_return;
+    }
+    auto id = context.params().getId();
+    auto status =
+        screen_.runCommand(context.params().getWindow(), std::string_view(id.cStr(), id.size()));
+    if (status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     context.reply();

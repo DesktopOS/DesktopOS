@@ -131,6 +131,11 @@ enum InputKind {
   # none when nothing took it or it was canceled. A move leaves the source to remove what it moved,
   # where the target has not.
   dragEnded @27;
+
+  # Run the command `command` names, one this window gave with Window.setCommands, as its own keys
+  # would: the launcher found it there (Compositor.runCommand). A command the window no longer has,
+  # or that cannot run now, is ignored. See services/windows.md, Window commands.
+  command @28;
 }
 
 # One input event.
@@ -198,6 +203,9 @@ struct InputEvent {
 
   # For dragEnter, the formats the drag holds, as Window.drag's items name them.
   formats @17 :List(Text);
+
+  # For `command`, the id of the command to run.
+  command @18 :Text;
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -309,6 +317,34 @@ struct CompositionPass {
 struct ClipboardItem {
   format @0 :Text;
   data @1 :Data;
+}
+
+# One of a window's commands, as Window.setCommands gives it: what a person can ask the window to
+# do, which the launcher finds and the guide to the keys lists. See library/ui/commands.md.
+struct WindowCommand {
+  # Names it to Compositor.runCommand: unique among the window's commands, at most
+  # window::kMaximumCommandId bytes of lower-case letters, digits and hyphens.
+  id @0 :Text;
+
+  # As a menu shows it, and the other words a search finds it by. UTF-8, each at most
+  # window::kMaximumCommandText bytes, the title not empty, and at most window::kMaximumKeywords
+  # keywords.
+  title @1 :Text;
+  keywords @2 :List(Text);
+
+  # The keys that run it, written as library/ui/commands.md writes them ("Ctrl+Shift+S"), or empty
+  # for none. Shown only: the window answers its keys itself.
+  keys @3 :Text;
+
+  # Whether it can run now. A disabled command is listed, but runCommand refuses it.
+  enabled @4 :Bool;
+
+  # Whether it turns something on and off, and if so whether that is on.
+  toggle @5 :Bool;
+  checked @6 :Bool;
+
+  # Whether the launcher asks for a second Enter when a search found it.
+  destructive @7 :Bool;
 }
 
 # A workspace as Compositor.workspaces lists it.
@@ -446,6 +482,19 @@ interface Compositor {
   # it. kNotFound without a panel or a current window, and kAccessDenied without
   # `windows:desktop`. See services/windows.md, Window menus.
   currentMenu @14 (left :Int32, width :UInt32) -> ();
+
+  # The current window's commands, as it last gave them with Window.setCommands, in its order, with
+  # the window as `current` names it; none while there is no current window or it gave none.
+  # Answers at once. kAccessDenied without `windows:desktop`. See services/windows.md, Window
+  # commands.
+  currentCommands @15 () -> (window :UInt32, application :Text, commands :List(WindowCommand));
+
+  # Asks `window` to run its command `id`, sending it `command` on its input queue, as its own keys
+  # would run it. `window` has to be the current window still, and to have given an enabled command
+  # with that id: kNotFound when it is not current or has no such command, and kInvalid for one it
+  # gave as disabled. kAccessDenied without `windows:desktop`. See services/windows.md, Window
+  # commands.
+  runCommand @16 (window :UInt32, id :Text) -> ();
 }
 
 interface Window {
@@ -777,4 +826,15 @@ interface Window {
 
   # Ends a drag this window started without a drop, as Escape does. Nothing while it has none.
   cancelDrag @28 () -> ();
+
+  # Says what this window's commands are, replacing what it said before, so the launcher can find
+  # them while the window is current and the guide to the keys can list them
+  # (Compositor.currentCommands). The window answers its keys itself; the compositor only sends it
+  # `command` for one the launcher chose.
+  #
+  # kInvalid for more than window::kMaximumCommands, an id that is empty, too long, not lower-case
+  # letters, digits and hyphens, or repeated, an empty title, a text too long or too many keywords,
+  # and kIllegalSequence for text that is not UTF-8. A refusal leaves what was said before. See
+  # services/windows.md, Window commands.
+  setCommands @29 (commands :List(WindowCommand)) -> ();
 }

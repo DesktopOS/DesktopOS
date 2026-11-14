@@ -7,8 +7,13 @@ The same surface and colors show the [bar items' notifications](README.md#notifi
 
 ## Behavior
 
-The launcher shows a list of menus, **Apps**, **Workspaces**, **Settings** and **Power**:
+The launcher shows a list of menus, the current window's, **Apps**, **Workspaces**, **Settings**
+and **Power**:
 
+- **The current window's commands**, a menu named for its application, as its launcher entry names
+  it, holding the commands the window gives, with their keys and state; see
+  [below](#the-current-windows-commands). Absent without a current window, or for one that gives
+  none.
 - **Apps** lists the applications installed on the system volume and the user volume, in
   alphabetical order.
 - **Workspaces** lists the compositor's workspaces in order, the shown one checked and the first
@@ -57,16 +62,34 @@ followed by Enter runs vi even when a looser match exists. This is how programs 
 entries stay one keystroke away. A command run this way joins usage history under its text, and is
 offered as a row of its own when later text matches it.
 
+### The current window's commands
+
+The [current window](../../services/windows.md#the-current-window), the one that had focus when the
+launcher opened, tells the compositor its [commands](../../library/ui/commands.md), and the Shell
+reads them each time the launcher opens (`Compositor.currentCommands`), so they arrive a moment after
+it does. Its menu is first, with the application's icon, the selection staying where it was when
+the menu arrives. Its commands are searched with everything else, so typing "prompt" over a
+Terminal finds Previous Prompt and Next Prompt, which say they are in the Terminal. A disabled one is
+shown grayed and choosing it does nothing; one that turns something on is checked while on; a
+destructive one asks for a second Enter when search found it.
+
+Choosing one asks the window to run it (`Compositor.runCommand`), as its keys would. A window that
+has closed or stopped being current since is not asked. History remembers a window's commands by
+its application and the command's id, wherever its windows are.
+
 ## Menu model
 
-The Shell builds the launcher's tree of menus and actions in C++: **Apps** from the
+The Shell builds the launcher's tree of menus and actions in C++: the current window's menu from
+its commands, **Apps** from the
 [application catalog](#application-catalog), **Workspaces** from the compositor's list, which the
 Shell follows for the bar, **Settings** from the system's domains, and **Power**. The tree is
-rebuilt when the catalog or the workspaces change, with the menus open kept open. A row's identity,
-which history uses, is its menu and a key within it: for an application, the program's identity as
+rebuilt when the catalog, the workspaces or the current window's commands change, with the menus
+open kept open. A row's identity, which history uses, is its menu and a key within it: for an
+application, the program's identity as
 [windows.md](../../services/windows.md#where-windows-go-back-to) defines it (its name under
-`/Desktop`, its path in a bundle) plus the entry's arguments; for a workspace, its stable identifier; for a settings domain,
-its name.
+`/Desktop`, its path in a bundle) plus the entry's arguments; for a window's command, that identity
+of its application and the command's id; for a workspace, its stable identifier; for a settings
+domain, its name.
 
 A menu can keep its children out of search from other levels (`Item::searched`), so a later menu
 whose contents are expensive to find, such as Wi-Fi networks, is found by its own name without
@@ -74,8 +97,8 @@ being searched into. Every menu so far is searched.
 
 The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
 declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
-and shrinks with the list, and gives application rows their icons, the Apps menu the launcher's
-picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
+and shrinks with the list, and gives application rows their icons, the current window's menu its
+application's, the Apps menu the launcher's picture, the Workspaces menu the workspaces picture, the Settings menu and its rows the Settings
 application's icon, and Power's rows the power picture. The shown workspace's row is checked.
 
 ## Application entries

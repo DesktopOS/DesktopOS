@@ -3,6 +3,7 @@
 #include <base/timer.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <ui/commands.h>
@@ -56,7 +57,9 @@ public:
     // The window's commands, the owner's, which must outlive the host. The host refreshes them with
     // every rebuild of the declaration, runs the one a key no control took is bound to, and the
     // one a standard request with no text to act on is, and rebuilds after any of them runs,
-    // wherever it was asked from. See library/ui/commands.md.
+    // wherever it was asked from. It tells the compositor of them as they change, for the launcher
+    // and the guide to the keys, and runs the one a `command` event names. See
+    // library/ui/commands.md.
     Commands *commands = nullptr;
 
     // Hears each event the host routed, with whether it changed the tree, before the declaration is
@@ -180,6 +183,8 @@ private:
   base::Task render();
   base::Task configure();
   base::Task repeat();
+  void exportCommands();
+  base::Task exporting();
   base::Task openPopup(Session &session);
   base::Task releasePopup(Session &session);
   template <typename Start> base::Task performing(Start start) {
@@ -235,7 +240,10 @@ private:
   bool ownerFocused_ = true;
   // The faces' generation the tree's measure was set for.
   uint64_t measured_ = 0;
-  // Ends the host's watch of the commands with it.
+  // What the compositor knows of the commands, and whether a coroutine is telling it. Ends the
+  // host's watch of the commands with it.
+  std::optional<CommandExport> exported_;
+  bool exporting_ = false;
   Lifetime lifetime_;
 };
 } // namespace desktop::ui

@@ -70,6 +70,9 @@ enum class Input {
   kDragLeave,
   kDrop,
   kDragEnded,
+
+  // Run the command `command` names, which the launcher chose (Compositor.runCommand).
+  kCommand,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -108,6 +111,9 @@ struct Event {
 
   // When the input behind it reached the machine, or zero; see window.capnp's InputEvent.
   uint64_t time = 0;
+
+  // For kCommand, the id of the command to run.
+  std::string command;
 };
 
 struct Delivery {

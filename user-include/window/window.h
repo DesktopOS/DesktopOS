@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -127,6 +128,10 @@ enum class Input {
   // To the window a drag came from: it ended, with the action the target took in `dragAction`, or
   // none. See services/windows.md, Drag and drop.
   kDragEnded,
+
+  // Run the command `command` names, one given with Window::setCommands, as its keys would: the
+  // launcher found it. See services/windows.md, Window commands.
+  kCommand,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -164,6 +169,8 @@ struct Event {
   uint8_t dragActions = 0;
   uint8_t dragAction = 0;
   std::vector<std::string> formats;
+  // kCommand: the id of the command to run.
+  std::string command;
 };
 
 // A drag's icon: its size in logical units, at most kMaximumDragIcon a side, and the point of it
@@ -273,6 +280,32 @@ struct WorkspaceTarget {
 // As many workspace targets as there can be workspaces.
 inline constexpr size_t kMaximumWorkspaceTargets = 32;
 
+// One of a window's commands, as Window::setCommands gives it: what the launcher finds and the
+// guide to the keys lists. See services/compositor/window.capnp's WindowCommand and
+// library/ui/commands.md.
+struct Command {
+  std::string id;
+  std::string title;
+  std::vector<std::string> keywords;
+
+  // As library/ui/commands.md writes a chord, or empty.
+  std::string keys;
+  bool enabled = true;
+
+  // Whether a command that turns something on and off is on; empty for any other.
+  std::optional<bool> checked;
+  bool destructive = false;
+
+  bool operator==(const Command &) const = default;
+};
+
+// The most commands a window gives, the longest id, the longest title, keyword or keys, and the
+// most keywords a command has.
+inline constexpr size_t kMaximumCommands = 256;
+inline constexpr size_t kMaximumCommandId = 64;
+inline constexpr size_t kMaximumCommandText = 256;
+inline constexpr size_t kMaximumKeywords = 16;
+
 // Owned by one executor thread. Only one acquisition/lease/commit may be active at a
 // time; input and configuration watches may run concurrently. See services/windows.md.
 class Export Window {
@@ -377,6 +410,14 @@ public:
   // Empty says there are none. False if this window is not the panel, or for more than
   // kMaximumWorkspaceTargets. See services/windows.md, Workspaces.
   base::Async<bool> setWorkspaceTargets(std::span<const WorkspaceTarget> targets);
+
+  // Says what this window's commands are, replacing what it said before, for the launcher to find
+  // while it is the current window and the guide to the keys to list; the compositor sends kCommand
+  // for one the launcher chose. False if the compositor refused them: more than kMaximumCommands,
+  // an id that is empty, longer than kMaximumCommandId, repeated or not lower-case letters, digits
+  // and hyphens, an empty title, a text longer than kMaximumCommandText, more than kMaximumKeywords
+  // keywords, or text that is not UTF-8. See services/windows.md, Window commands.
+  base::Async<bool> setCommands(std::span<const Command> commands);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // granted width and height. A floating window or dialog takes it at once, which arrives

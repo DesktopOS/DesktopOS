@@ -113,10 +113,14 @@ bool WindowHost::start() {
   }
   if (options_.commands) {
     options_.commands->refresh();
-    // A command run from anywhere, its keys, the window's menu or the launcher, is shown.
+    exported_.emplace(*options_.commands);
+    // A command run from anywhere, its keys, the window's menu or the launcher, is shown, and what
+    // the commands are now is told to the compositor.
     options_.commands->watch(lifetime_.token(), [this](Commands::Heard heard) {
       if (heard == Commands::Heard::kRan) {
         invalidate();
+      } else {
+        exportCommands();
       }
     });
   }
@@ -129,7 +133,27 @@ bool WindowHost::start() {
   executor_.spawn(render());
   executor_.spawn(input());
   executor_.spawn(configure());
+  exportCommands();
   return true;
+}
+
+// Tells the compositor what the commands are now, from one coroutine at a time, which the host's
+// idle waits for.
+void WindowHost::exportCommands() {
+  if (!running_ || !started_ || exporting_ || !exported_ || !exported_->pending()) {
+    return;
+  }
+  exporting_ = true;
+  ++work_;
+  executor_.spawn(exporting());
+}
+
+base::Task WindowHost::exporting() {
+  Work held(*this);
+  while (running_ && exported_->pending()) {
+    (void)co_await exported_->send(window_);
+  }
+  exporting_ = false;
 }
 
 // A popup's content comes from the declaration that declares it, so every rebuild starts there.
@@ -597,6 +621,13 @@ base::Task WindowHost::input() {
         co_return;
       }
       if (options_.intercept && options_.intercept(event)) {
+        continue;
+      }
+      // A command the launcher chose, which rebuilds the declaration as it runs.
+      if (exported_ && exported_->accept(event)) {
+        if (!running_) {
+          co_return;
+        }
         continue;
       }
       if (event.kind == window::Input::kClose) {

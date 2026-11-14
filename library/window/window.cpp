@@ -471,6 +471,39 @@ base::Async<bool> Window::setWorkspaceTargets(std::span<const WorkspaceTarget> t
   co_return true;
 }
 
+base::Async<bool> Window::setCommands(std::span<const Command> commands) {
+  if (!state_ || commands.size() > kMaximumCommands) {
+    co_return false;
+  }
+  auto request = state_->window.setCommandsRequest();
+  auto list = request.initCommands(static_cast<unsigned>(commands.size()));
+  for (unsigned index = 0; index < commands.size(); ++index) {
+    const auto &command = commands[index];
+    auto entry = list[index];
+    auto text = [](const std::string &value) {
+      return capnp::Text::Reader(value.data(), value.size());
+    };
+    entry.setId(text(command.id));
+    entry.setTitle(text(command.title));
+    auto keywords = entry.initKeywords(static_cast<unsigned>(command.keywords.size()));
+    for (unsigned each = 0; each < keywords.size(); ++each) {
+      keywords.set(each, text(command.keywords[each]));
+    }
+    entry.setKeys(text(command.keys));
+    entry.setEnabled(command.enabled);
+    entry.setToggle(command.checked.has_value());
+    entry.setChecked(command.checked.value_or(false));
+    entry.setDestructive(command.destructive);
+  }
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logWarning("The compositor refused the window's commands with %ld.",
+                     static_cast<long>(answer.status()));
+    co_return false;
+  }
+  co_return true;
+}
+
 base::Async<bool> Window::openMenu(Window &menu, uint32_t width, uint32_t height,
                                    PopupArea *granted) {
   if (!state_ || menu.state_ || menu.acquiring_) {
@@ -832,6 +865,8 @@ Input kindOf(::InputKind kind) {
     return Input::kDrop;
   case ::InputKind::DRAG_ENDED:
     return Input::kDragEnded;
+  case ::InputKind::COMMAND:
+    return Input::kCommand;
   }
 
   return Input::kMotion;
@@ -879,6 +914,7 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     for (auto format : event.getFormats()) {
       carried.formats.emplace_back(format.cStr(), format.size());
     }
+    carried.command.assign(event.getCommand().cStr(), event.getCommand().size());
     input_ = std::max(input_, carried.time);
     into.push_back(carried);
   }

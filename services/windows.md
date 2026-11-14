@@ -1607,6 +1607,26 @@ The suite's `useMenus` checks placement, resizing, replacing and the refusals. T
 seat's handling of it and the keys are tested on the build machine (the frame, seat and shortcuts
 tests).
 
+## Window commands
+
+A window says what its [commands](../library/ui/commands.md) are with `Window.setCommands`: for
+each, an id, a title, the words a search finds it by, the keys that run it as text, whether it can
+run now, whether it turns something on and off and is on, and whether it is destructive. Each call
+replaces the list. The compositor refuses one with too many commands, an id that is not lower-case
+letters, digits and hyphens or that repeats, an empty title, text too long or not UTF-8
+([window.capnp](compositor/window.capnp) gives the limits), and keeps the list before. The window
+answers its own keys; the compositor keeps the list for the desktop to read.
+
+`Compositor.currentCommands` reads the [current window's](#the-current-window) list, with the window
+and its program, at once. `Compositor.runCommand` asks that window to run one, which reaches it as
+`command` on its input queue, naming the id, ordered with its other input. It refuses a window that
+is no longer current, or an id the window did not give, with `kNotFound`, and a command the window
+gave as disabled with `kInvalid`. Both need `windows:desktop`. A window whose commands changed since
+it said ignores a `command` for one it no longer has or cannot run. The Shell's launcher lists the
+current window's commands this way ([launcher.md](../apps/shell/launcher.md#the-current-windows-commands)).
+
+The suite's `useCurrentWindow` gives commands, reads them back, runs one and checks the refusals.
+
 ## HUD surfaces
 
 `Window.hud` opens a HUD surface of the panel: an overlay with no frame for the desktop's own

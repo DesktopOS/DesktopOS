@@ -96,6 +96,8 @@ const char *nameOf(Input kind) {
     return "drop";
   case Input::kDragEnded:
     return "dragEnded";
+  case Input::kCommand:
+    return "command";
   }
 
   return "?";

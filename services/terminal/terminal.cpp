@@ -801,7 +801,8 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
-                              Session &session, desktop::ui::launcher::ApplicationMenu &menu) {
+                              Session &session, desktop::ui::launcher::ApplicationMenu &menu,
+                              desktop::ui::CommandExport &exported) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
@@ -820,8 +821,11 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       }
     }
 
-    // The menu's requests are the window's, not the program's.
-    std::erase_if(events, [&](const desktop::window::Event &event) { return menu.accept(event); });
+    // The menu's requests, and the commands the launcher chose, are the window's, not the
+    // program's.
+    std::erase_if(events, [&](const desktop::window::Event &event) {
+      return menu.accept(event) || exported.accept(event);
+    });
 
     (void)co_await session.inputEvents(events);
   }
@@ -1326,7 +1330,31 @@ int main(int argc, char *argv[], char *envp[]) {
                                     failure.format().c_str());
         });
   }
-  executor.spawn(readInput(executor, window, session, menu));
+  // The compositor is told the commands, for the launcher and the guide to the keys, and again
+  // whenever the settings rebind them.
+  desktop::ui::CommandExport exported(commands);
+  bool exporting = false;
+  auto exportCommands = [&] {
+    if (exporting || stopping || !exported.pending()) {
+      return;
+    }
+    exporting = true;
+    executor.spawn([](desktop::window::Window &window, desktop::ui::CommandExport &exported,
+                      bool &exporting) -> desktop::base::Task {
+      while (exported.pending()) {
+        (void)co_await exported.send(window);
+      }
+      exporting = false;
+    }(window, exported, exporting));
+  };
+  desktop::ui::Lifetime watching;
+  commands.watch(watching.token(), [&](desktop::ui::Commands::Heard heard) {
+    if (heard == desktop::ui::Commands::Heard::kChanged) {
+      exportCommands();
+    }
+  });
+  exportCommands();
+  executor.spawn(readInput(executor, window, session, menu, exported));
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either
@@ -1336,6 +1364,7 @@ int main(int argc, char *argv[], char *envp[]) {
   // loops above is suspended in a call, with everything it references still alive; destroying the
   // window first would resume them into freed memory.
   stopping = true;
+  watching.cancel();
   watcher.reset();
   menu.stop();
   settingsLauncher.stop();

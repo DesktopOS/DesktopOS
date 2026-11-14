@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <keyboard.capnp.h>
@@ -149,6 +150,53 @@ std::optional<ChordPress> ChordReader::accept(const window::Event &event) {
     return std::nullopt;
   }
   return ChordPress{Chord::of(chord), event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT)};
+}
+
+std::vector<window::Command> CommandExport::described(const Commands &commands) {
+  std::vector<window::Command> described;
+  for (const auto &command : commands.all()) {
+    if (described.size() == window::kMaximumCommands) {
+      break;
+    }
+    auto &told = described.emplace_back();
+    told.id = command.id;
+    told.title = command.title;
+    told.keywords.assign(
+        command.keywords.begin(),
+        command.keywords.begin() +
+            static_cast<ptrdiff_t>(std::min(command.keywords.size(), window::kMaximumKeywords)));
+    told.keys = commands.chord(command).text();
+    told.enabled = command.enabled;
+    told.checked = command.checked;
+    told.destructive = command.destructive;
+  }
+  return described;
+}
+
+base::Async<bool> CommandExport::send(window::Window &window) {
+  if (sending_) {
+    co_return false;
+  }
+  sending_ = true;
+  sent_ = commands_.generation();
+  auto described = CommandExport::described(commands_);
+  bool told = true;
+  if (described != told_) {
+    told = co_await window.setCommands(described);
+    if (told) {
+      told_ = std::move(described);
+    }
+  }
+  sending_ = false;
+  co_return told;
+}
+
+bool CommandExport::accept(const window::Event &event) {
+  if (event.kind != window::Input::kCommand) {
+    return false;
+  }
+  commands_.run(event.command);
+  return true;
 }
 
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {

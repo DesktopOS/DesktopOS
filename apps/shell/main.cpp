@@ -1148,9 +1148,83 @@ private:
 
   void openLauncher() {
     closeSurface();
+    // The current window's commands are asked for each time, since they change as it is used.
+    if (windowMenu_) {
+      windowMenu_.reset();
+      rebuildLauncher();
+    }
     launcher_.reset();
     launcherOpen_ = true;
     invalidate();
+    executor_.spawn(findWindowCommands());
+  }
+
+  // The current window's commands, as a menu named for its application, which the launcher lists
+  // first. See apps/shell/launcher.md#the-current-windows-commands.
+  base::Task findWindowCommands() {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto answered = co_await compositorClient_->currentCommandsRequest().send();
+    if (!running_ || !launcherOpen_) {
+      co_return;
+    }
+    if (!answered.ok()) {
+      base::logWarning("Reading the current window's commands failed with %ld.",
+                       static_cast<long>(answered.status()));
+      co_return;
+    }
+    auto results = answered.results();
+    auto window = results.getWindow();
+    if (!window || results.getCommands().size() == 0) {
+      co_return;
+    }
+    std::string application(results.getApplication().cStr());
+    const auto *entry = application.empty() ? nullptr : catalog_.forProgram(application);
+    launcher::Item menu;
+    menu.kind = launcher::Item::Kind::kMenu;
+    menu.name = entry ? entry->name : application.substr(application.rfind('/') + 1);
+    menu.identity = "window";
+    menu.keywords = {"commands", "window"};
+    for (auto command : results.getCommands()) {
+      std::string id(command.getId().cStr());
+      launcher::Item item;
+      item.name = command.getTitle().cStr();
+      // Remembered for the application, wherever its windows are.
+      item.identity = "window/" + application + "/" + id;
+      for (auto keyword : command.getKeywords()) {
+        item.keywords.emplace_back(keyword.cStr());
+      }
+      item.shortcut = command.getKeys().cStr();
+      item.enabled = command.getEnabled();
+      if (command.getToggle()) {
+        item.checked = command.getChecked();
+      }
+      item.destructive = command.getDestructive();
+      item.run = [this, window, id] { executor_.spawn(runWindowCommand(window, id)); };
+      menu.children.push_back(std::move(item));
+    }
+    windowMenu_ = std::move(menu);
+    windowIcon_ = entry ? iconOf(*entry) : nullptr;
+    rebuildLauncher();
+  }
+
+  // Asks the window to run a command its menu in the launcher chose. A window that has closed or is
+  // no longer current since, or no longer has the command, is not asked.
+  base::Task runWindowCommand(uint32_t window, std::string id) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    auto request = compositorClient_->runCommandRequest();
+    request.setWindow(window);
+    request.setId(id);
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok()) {
+      base::logInfo("The window's command %s was not run (%ld).", id.c_str(),
+                    static_cast<long>(answered.status()));
+    }
   }
 
   void closeLauncher() {
@@ -1451,10 +1525,14 @@ private:
     return menu;
   }
 
-  // The tree the launcher shows: Apps, Workspaces, Settings and Power.
+  // The tree the launcher shows: the current window's commands, Apps, Workspaces, Settings and
+  // Power.
   void rebuildLauncher() {
     launcher::Item root;
     root.kind = launcher::Item::Kind::kMenu;
+    if (windowMenu_) {
+      root.children.push_back(*windowMenu_);
+    }
     root.children.push_back(apps_);
     if (auto workspaces = workspacesMenu()) {
       root.children.push_back(std::move(*workspaces));
@@ -1484,10 +1562,10 @@ private:
     return {.history = settings::state::file("Shell", "Launcher.json"), .commands = true};
   }
 
-  // Closing it, and the commands and pictures it shows. Applications get their own icons, the Apps
-  // menu the launcher's, the Workspaces menu the workspaces picture, the Settings menu and its rows
-  // the Settings application's icon, and Power's rows the power picture. The shown workspace's
-  // check is its row's own.
+  // Closing it, and the commands and pictures it shows. Applications get their own icons, as does
+  // the current window's menu, its application's, the Apps menu the launcher's, the Workspaces menu
+  // the workspaces picture, the Settings menu and its rows the Settings application's icon, and
+  // Power's rows the power picture. The shown workspace's check is its row's own.
   launcher::Panel::Hooks launcherHooks() {
     return {.invalidate = [this] { invalidate(); },
             .close = [this] { closeLauncher(); },
@@ -1503,6 +1581,9 @@ private:
                     if (auto found = appIcons_.find(row.identity); found != appIcons_.end()) {
                       look.icon = found->second;
                     }
+                  } else if (row.identity == "window") {
+                    look.picture = launcher::Picture::kApplication;
+                    look.icon = windowIcon_;
                   } else if (row.identity == "apps") {
                     look.picture = launcher::Picture::kLauncher;
                   } else if (row.identity == "workspaces") {
@@ -1809,6 +1890,10 @@ private:
   std::map<std::string, std::unique_ptr<drawing::Icons>> iconSets_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> appIcons_;
   std::shared_ptr<const drawing::Icon> settingsIcon_;
+  // The current window's commands as the launcher's first menu, while it has any, and the icon of
+  // its application.
+  std::optional<launcher::Item> windowMenu_;
+  std::shared_ptr<const drawing::Icon> windowIcon_;
 
   // The system.panel settings, and the programs Quick Launch names, as the setting lists them.
   std::unique_ptr<settings::Store> panel_;

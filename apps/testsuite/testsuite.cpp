@@ -17533,6 +17533,61 @@ static int useCurrentWindow() {
             "a new title was not reported.");
     }
 
+    // The current window's commands, as the launcher reads them, and one it runs.
+    {
+      using desktop::SystemCallError;
+      using desktop::window::Command;
+      std::vector<Command> commands{
+          {.id = "save", .title = "Save", .keywords = {"write"}, .keys = "Ctrl+S"},
+          {.id = "wrap", .title = "Wrap Long Lines", .checked = true},
+          {.id = "locked", .title = "Locked", .enabled = false, .destructive = true}};
+      check(co_await owner.setCommands(commands), "the window's commands were refused.");
+      auto read = [&]() -> desktop::base::Async<bool> {
+        auto answer = co_await compositor.currentCommandsRequest().send();
+        if (!answer.ok() || answer.results().getWindow() != first->window ||
+            answer.results().getCommands().size() != 3) {
+          co_return false;
+        }
+        auto list = answer.results().getCommands();
+        auto text = [](capnp::Text::Reader value) { return std::string_view(value.cStr()); };
+        co_return text(list[0].getId()) == "save" && text(list[0].getKeys()) == "Ctrl+S" &&
+            list[0].getKeywords().size() == 1 && list[0].getEnabled() && !list[0].getToggle() &&
+            list[1].getToggle() && list[1].getChecked() && !list[2].getEnabled() &&
+            list[2].getDestructive() && text(answer.results().getApplication()) == "TestSuite";
+      };
+      check(co_await read(), "the current window's commands were not read back as given.");
+      auto run = [&](uint32_t window, const char *id) {
+        auto request = compositor.runCommandRequest();
+        request.setWindow(window);
+        request.setId(id);
+        return request.send();
+      };
+      check((co_await run(first->window, "save")).ok(), "running a command was refused.");
+      bool heard = false;
+      for (int batch = 0; batch < 8 && !heard && co_await owner.input(events); ++batch) {
+        heard = std::ranges::any_of(events, [](const auto &event) {
+          return event.kind == Input::kCommand && event.command == "save";
+        });
+      }
+      check(heard, "the window was not sent the command run.");
+      check((co_await run(first->window, "missing")).status() == SystemCallError::kNotFound,
+            "a command the window does not have was not refused with kNotFound.");
+      check((co_await run(first->window, "locked")).status() == SystemCallError::kInvalid,
+            "a disabled command was not refused with kInvalid.");
+      check((co_await run(first->window + 1000, "save")).status() == SystemCallError::kNotFound,
+            "a window that is not current was not refused with kNotFound.");
+      check(!co_await owner.setCommands(std::vector<Command>{{.id = "save", .title = "Save"},
+                                                             {.id = "save", .title = "Again"}}),
+            "a repeated id was accepted.");
+      check(!co_await owner.setCommands(std::vector<Command>{{.id = "Save", .title = "Save"}}),
+            "an id with a capital letter was accepted.");
+      check(!co_await owner.setCommands(std::vector<Command>{{.id = "save"}}),
+            "a command without a title was accepted.");
+      check(!co_await owner.setCommands(std::vector<Command>{{.id = "save", .title = "\xff"}}),
+            "a title that is not UTF-8 was accepted.");
+      check(co_await read(), "a refusal changed the commands given before.");
+    }
+
     // Only the panel says where it shows the workspaces, one target for each there can be.
     using desktop::window::WorkspaceTarget;
     std::vector<WorkspaceTarget> targets{{1, {0, 0, 60, 29}}, {2, {60, 0, 60, 29}}};

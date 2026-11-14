@@ -86,4 +86,36 @@ private:
   bool leftShift_ = false, rightShift_ = false;
   bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;
 };
+
+// A window's commands as the compositor knows them (window::Window::setCommands), for the launcher
+// to find while the window is current and the guide to the keys to list, and the commands the
+// launcher chose, which arrive as `command` events. The owner sends them as Input's clipboard work
+// is done: while pending(), one coroutine at a time awaits send(). A WindowHost given commands does
+// this itself; a program that draws itself keeps one. See
+// library/ui/commands.md#outside-the-window.
+class Export CommandExport {
+public:
+  explicit CommandExport(Commands &commands) : commands_(commands) {}
+
+  // Whether the commands changed since the compositor was last told them.
+  bool pending() const { return !sending_ && commands_.generation() != sent_; }
+
+  // Tells the compositor the commands as they are now. False if it refused them, which it logs; a
+  // later change is told again.
+  base::Async<bool> send(window::Window &window);
+
+  // Runs the command a `command` event names, if the window has it and it is enabled. Whether the
+  // event was one.
+  bool accept(const window::Event &event);
+
+  // The commands as the compositor is told them: at most window::kMaximumCommands, each with the
+  // keys that run it now.
+  static std::vector<window::Command> described(const Commands &commands);
+
+private:
+  Commands &commands_;
+  uint64_t sent_ = ~uint64_t{0};
+  std::vector<window::Command> told_;
+  bool sending_ = false;
+};
 } // namespace desktop::ui
