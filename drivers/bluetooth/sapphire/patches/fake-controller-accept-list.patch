@@ -1,0 +1,86 @@
+Sapphire's fake controller answers LE Clear Filter Accept List and LE Add Device To Filter Accept
+List, and a scan with the BASIC_FILTERED policy reports only the peers in the list, as a real
+controller does, for accept-list-tests.patch. fake-controller-header.patch adds the state.
+
+--- a/pw_bluetooth_sapphire/host/testing/fake_controller.cc	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/testing/fake_controller.cc	2026-11-14 09:06:58
+@@ -921,10 +921,16 @@
+   }
+ 
+   return true;
++}
++
++bool FakeController::ScanFilterAccepts(const FakePeer& peer) const {
++  return le_scan_state_.filter_policy !=
++             pwemb::LEScanFilterPolicy::BASIC_FILTERED ||
++         le_filter_accept_list_.count(peer.address()) != 0;
+ }
+ 
+ void FakeController::SendAdvertisingReport(const FakePeer& peer) {
+-  if (!le_scan_state_.enabled) {
++  if (!le_scan_state_.enabled || !ScanFilterAccepts(peer)) {
+     return;
+   }
+ 
+@@ -962,7 +968,7 @@
+ }
+ 
+ void FakeController::SendScanResponseReport(const FakePeer& peer) {
+-  if (!le_scan_state_.enabled) {
++  if (!le_scan_state_.enabled || !ScanFilterAccepts(peer)) {
+     return;
+   }
+ 
+@@ -1892,6 +1898,25 @@
+       std::chrono::milliseconds(params.inquiry_length().Read()) * 1280);
+ }
+ 
++void FakeController::OnLEClearFilterAcceptList() {
++  le_filter_accept_list_.clear();
++  RespondWithCommandComplete(pwemb::OpCode::LE_CLEAR_FILTER_ACCEPT_LIST,
++                             pwemb::StatusCode::SUCCESS);
++}
++
++void FakeController::OnLEAddDeviceToFilterAcceptList(
++    const pwemb::LEAddDeviceToFilterAcceptListCommandView& params) {
++  auto type = DeviceAddress::LeAddrToDeviceAddr(params.address_type().Read());
++  if (type) {
++    le_filter_accept_list_.insert(
++        DeviceAddress(*type, DeviceAddressBytes(params.address())));
++  }
++  RespondWithCommandComplete(
++      static_cast<pwemb::OpCode>(hci_spec::kLEAddDeviceToFilterAcceptList),
++      type ? pwemb::StatusCode::SUCCESS
++           : pwemb::StatusCode::INVALID_HCI_COMMAND_PARAMETERS);
++}
++
+ void FakeController::OnLESetScanEnable(
+     const pwemb::LESetScanEnableCommandView& params) {
+   if (!EnableLegacyScanning()) {
+@@ -6677,7 +6702,9 @@
+     case hci_spec::kEnhancedSetupSynchronousConnection:
+     case hci_spec::kIOCapabilityRequestReply:
+     case hci_spec::kInquiry:
++    case hci_spec::kLEAddDeviceToFilterAcceptList:
+     case hci_spec::kLEClearAdvertisingSets:
++    case hci_spec::kLEClearFilterAcceptList:
+     case hci_spec::kLEConnectionUpdate:
+     case hci_spec::kLECreateConnection:
+     case hci_spec::kLEExtendedCreateConnection:
+@@ -7010,6 +7037,16 @@
+       OnLESetScanParameters(params);
+       break;
+     }
++    case hci_spec::kLEClearFilterAcceptList: {
++      OnLEClearFilterAcceptList();
++      break;
++    }
++    case hci_spec::kLEAddDeviceToFilterAcceptList: {
++      const auto& params = command_packet.view<
++          pwemb::LEAddDeviceToFilterAcceptListCommandView>();
++      OnLEAddDeviceToFilterAcceptList(params);
++      break;
++    }
+     case hci_spec::kLESetExtendedScanParameters: {
+       const auto& params =
+           command_packet.view<pwemb::LESetExtendedScanParametersCommandView>();

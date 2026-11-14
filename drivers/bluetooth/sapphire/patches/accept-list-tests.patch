@@ -1,0 +1,133 @@
+Tests of accept-list.patch: a passive scan reports only bonded peers, through a filtered scan; an
+active scan stays unfiltered; a bond made during a passive scan restarts it with the peer in the
+list; an unchanged list is not written again; and a controller refusing the list leaves the scan
+unfiltered.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 09:07:55
+@@ -2187,7 +2187,125 @@
+   RunUntilIdle();
+   EXPECT_TRUE(scan_enabled());
+   EXPECT_TRUE(session);
++}
++
++// Passive scans through the controller's Filter Accept List, which holds the
++// bonded peers: the peer cache knows two advertisers, and only the bonded one
++// reaches the passive session.
++class LowEnergyDiscoveryManagerAcceptListTest
++    : public LowEnergyDiscoveryManagerTest {
++ protected:
++  void SetUp() override {
++    LowEnergyDiscoveryManagerTest::SetUp();
++    for (const auto& address : {kAddress0, kAddress1}) {
++      test_device()->AddPeer(std::make_unique<FakePeer>(address,
++                                                        dispatcher(),
++                                                        /*connectable=*/true,
++                                                        /*scannable=*/false));
++    }
++    discovery_manager()->set_scan_period(kTestScanPeriod);
++    discovery_manager()->FilterPassiveScans(
++        transport()->command_channel()->AsWeakPtr());
++  }
++
++  static sm::PairingData Bond() {
++    sm::PairingData data;
++    data.peer_ltk = sm::LTK();
++    data.local_ltk = sm::LTK();
++    return data;
++  }
++
++  void AddBondedPeer(const DeviceAddress& address) {
++    ASSERT_TRUE(peer_cache()->AddBondedPeer(BondingData{
++        .identifier = PeerId(address.value().bytes()[0] + 100),
++        .address = address,
++        .name = {},
++        .device_class = {},
++        .le_pairing_data = Bond(),
++        .bredr_link_key = {},
++        .bredr_services = {}}));
++  }
++
++  std::unique_ptr<LowEnergyDiscoverySession> StartPassiveSession() {
++    auto session = StartDiscoverySession(/*active=*/false);
++    session->SetResultCallback(
++        [this](const Peer& peer) { found_.insert(peer.address()); });
++    RunUntilIdle();
++    return session;
++  }
++
++  const std::unordered_set<DeviceAddress>& found() const { return found_; }
++
++ private:
++  std::unordered_set<DeviceAddress> found_;
++};
++
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest, PassiveScanReportsBondedPeers) {
++  AddBondedPeer(kAddress0);
++  ASSERT_TRUE(peer_cache()->NewPeer(kAddress1, /*connectable=*/true));
++
++  auto session = StartPassiveSession();
++  EXPECT_TRUE(test_device()->le_scan_state().enabled);
++  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED,
++            test_device()->le_scan_state().filter_policy);
++  EXPECT_THAT(test_device()->le_filter_accept_list(),
++              ::testing::UnorderedElementsAre(kAddress0));
++  EXPECT_THAT(found(), ::testing::UnorderedElementsAre(kAddress0));
+ }
+ 
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest, ActiveScanIsUnfiltered) {
++  AddBondedPeer(kAddress0);
++  auto session = StartDiscoverySession(/*active=*/true);
++  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_UNFILTERED,
++            test_device()->le_scan_state().filter_policy);
++}
++
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest,
++       PeerBondedDuringPassiveScanJoinsList) {
++  Peer* peer = peer_cache()->NewPeer(kAddress0, /*connectable=*/true);
++  ASSERT_TRUE(peer);
++  auto session = StartPassiveSession();
++  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED,
++            test_device()->le_scan_state().filter_policy);
++  EXPECT_TRUE(test_device()->le_filter_accept_list().empty());
++  EXPECT_TRUE(found().empty());
++
++  ASSERT_TRUE(peer_cache()->StoreLowEnergyBond(peer->identifier(), Bond()));
++  RunUntilIdle();
++  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true, false, true));
++  EXPECT_THAT(test_device()->le_filter_accept_list(),
++              ::testing::UnorderedElementsAre(kAddress0));
++  EXPECT_THAT(found(), ::testing::UnorderedElementsAre(kAddress0));
++}
++
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest,
++       UnchangedListIsNotWrittenAgain) {
++  AddBondedPeer(kAddress0);
++  auto session = StartPassiveSession();
++
++  // Writing the list again at the end of the scan period would fail, and
++  // leave the next period unfiltered.
++  test_device()->SetDefaultResponseStatus(
++      hci_spec::kLEClearFilterAcceptList,
++      pw::bluetooth::emboss::StatusCode::COMMAND_DISALLOWED);
++  RunFor(kTestScanPeriod);
++  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true, false, true));
++  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED,
++            test_device()->le_scan_state().filter_policy);
++}
++
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest,
++       RefusedListLeavesPassiveScanUnfiltered) {
++  AddBondedPeer(kAddress0);
++  test_device()->SetDefaultResponseStatus(
++      hci_spec::kLEAddDeviceToFilterAcceptList,
++      pw::bluetooth::emboss::StatusCode::MEMORY_CAPACITY_EXCEEDED);
++  auto session = StartPassiveSession();
++  EXPECT_TRUE(test_device()->le_scan_state().enabled);
++  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_UNFILTERED,
++            test_device()->le_scan_state().filter_policy);
++  EXPECT_THAT(found(), ::testing::UnorderedElementsAre(kAddress0));
++}
++
+ }  // namespace
+ }  // namespace bt::gap

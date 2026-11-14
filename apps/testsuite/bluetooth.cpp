@@ -53,8 +53,7 @@ constexpr uint32_t kScanMilliseconds = 4000;
 constexpr const char *kMouseName = "MX Master 3S";
 
 // How long the mouse may take to connect again once it wakes: its directed advertising against the
-// driver's slow passive scan
-// (drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service).
+// driver's slow passive scan (drivers/bluetooth.md#reconnection).
 constexpr int kReconnectAttempts = 150;
 
 // The simulated mouse's control connection: a command a line, answered by one line.

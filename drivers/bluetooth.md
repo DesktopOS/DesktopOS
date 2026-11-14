@@ -8,12 +8,13 @@ the radio, and policy in a service that remembers the person's devices and keeps
 
 The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
-GATT are implemented, with the bluetooth service that keeps bonds across boots: under QEMU the
-driver brings up a virtual controller, pairs with a simulated mouse, publishes its HID device and
-connects to it again when it wakes, and the service keeps the bond and hands it back. On the
-laptop, the driver loads the Intel controller's firmware and the MX Master 3S pairs, moves the
-pointer and reconnects ([On the laptop](#on-the-laptop)). The rest, from the background scan's
-filter on, is a proposal, in the order of the [phases](#phases).
+GATT are implemented, with the bluetooth service that keeps bonds across boots and the
+[background scan](#reconnection) a bonded mouse reconnects through: under QEMU the driver brings
+up a virtual controller, pairs with a simulated mouse, publishes its HID device and connects to it
+again when it wakes, and the service keeps the bond and hands it back. On the laptop, the driver
+loads the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects
+([On the laptop](#on-the-laptop)). The rest, from the bar item on, is a proposal, in the order of
+the [phases](#phases).
 
 ## The hardware
 
@@ -185,10 +186,13 @@ The backends Pigweed leaves to an embedder are in [sapphire/](bluetooth/sapphire
 - **The clock** is pw_chrono_stl's, the C++ library's `steady_clock`.
 
 Sapphire's files this tree changes are patched into the build directory, never the submodule,
-each by a patch in [sapphire/patches](bluetooth/sapphire/patches) that says why at its top. A
-patched source or test replaces Sapphire's in the build. A patched header is written by
-[tools/patch-header.py](../tools/patch-header.py) beneath an include directory of the build, at
-the path its includes name, which goes ahead of Sapphire's own on every target's include path.
+each by patches in [sapphire/patches](bluetooth/sapphire/patches), applied in order, that say why
+at their tops. A patched source, test or test fake replaces Sapphire's in the build. A patched
+header is written by [tools/patch-header.py](../tools/patch-header.py) beneath an include
+directory of the build, at the path its includes name, which goes ahead of Sapphire's own on every
+target's include path. That directory is named for the set of patched headers, so that patching
+another header, or no longer patching one, rebuilds everything compiled against them; ninja would
+otherwise keep objects built against the header it shadows.
 
 - `host-buffer-size.patch` fixes a one-byte field Sapphire writes 1024 into while it brings up a
   controller that supports HCI_Host_Buffer_Size, which Sapphire's tests do not reach.
@@ -200,6 +204,11 @@ the path its includes name, which goes ahead of Sapphire's own on every target's
   pairing, its update to the defaults crossed the MX Master 3S's request for 7.5 ms, and the
   pointer moved at 67.5 ms until the mouse asked again half a minute later.
   `connection-updates-tests.patch` changes Sapphire's tests to match and adds one for the wait.
+- `accept-list.patch`, with `low-energy-discovery-manager-header.patch` and
+  `accept-list-adapter.patch`, filters passive scans through the controller's Filter Accept List
+  ([Reconnection](#reconnection)). `accept-list-tests.patch` tests it, against Sapphire's fake
+  controller, which `fake-controller-accept-list.patch` and `fake-controller-header.patch` give an
+  accept list.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -368,22 +377,39 @@ follows the `bluetooth` class, as the wireless service follows radios:
 
 Still proposed:
 
-- **Reconnection.** Sapphire connects to a bonded LE device it sees advertising while its
-  background scan runs. The driver keeps that scan on once it has paired with or been handed a
-  bond, and [serves the link again](#pairing); the proposal keeps it on only while a bonded device
-  that should reconnect is disconnected. Classic devices page the host, which stays connectable
-  while a bonded device wants it.
-- **The background scan costs the processor nothing until a bonded device advertises.** It reports
-  only devices in the controller's accept list, as Linux's does, so advertisers nearby, such as
-  phones, watches and earbuds, never reach the driver. Sapphire's passive scan doesn't filter yet
-  (a TODO in its source), and the port adds the filter. The scan listens at Sapphire's default,
-  the Bluetooth specification's slow setting of 11.25 ms in every 1.28 s, where Linux listens for
-  30 ms in every 60 ms. A woken mouse may then wait up to about 1.3 s, or longer if its first
-  burst of directed advertising falls between windows. [On the laptop](#on-the-laptop) says what
-  measures the wait, and a longer window is the remedy if it is noticeable.
 - **Connecting and disconnecting** a paired device by hand, with `bt connect` and
   `bt disconnect`.
 - **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
+
+### Reconnection
+
+Sapphire connects to a bonded LE device it hears advertising while a passive scan runs, and the
+driver [serves the link again](#pairing). The driver keeps that background scan running while a
+bonded peer it serves is disconnected, and ends it once every one is connected, so the radio
+listens only while there is something to hear.
+
+The scan costs the processor nothing until a bonded device advertises. It reports only the bonded
+peers, through the controller's Filter Accept List, as Linux's does, so advertisers nearby, such
+as phones, watches and earbuds, never reach the driver. `accept-list.patch` adds the filter to
+Sapphire, whose passive scan reported every advertiser and dropped all but known peers in the host
+(a TODO in its source):
+
+- Before a passive scan starts, the list is written with the identity addresses of the bonded LE
+  peers, if they changed since it was last written, and the scan uses the filtered policy. A bond
+  made while the scan runs restarts it, so a device just paired is heard when it next advertises.
+  An active scan, as `bt scan` runs, stays unfiltered.
+- A controller that refuses the list, as one without room for every bonded peer would, scans
+  unfiltered, as before.
+- A peer that advertises from resolvable private addresses is not heard through the list, which
+  would need the controller's resolving list too. Sapphire connects to a bonded peer at its
+  identity address, so it could not reconnect to such a peer anyway ([Later](#later)). The MX
+  Master 3S advertises from its static identity address.
+
+The scan listens at Sapphire's default, the Bluetooth specification's slow setting of 11.25 ms in
+every 1.28 s, where Linux listens for 30 ms in every 60 ms. A woken mouse may then wait up to
+about 1.3 s, or longer if its first burst of directed advertising falls between windows.
+[On the laptop](#on-the-laptop) says what measures the wait, and a longer window is the remedy if
+it is noticeable.
 
 ### Pairing
 
@@ -396,10 +422,11 @@ a `pair` call is connecting to, and refuses every passkey. Keyboards come later,
 entry shown somewhere a program cannot imitate.
 
 `pair` connects, has Sapphire pair at the encrypted level and bond, reads the HID service and
-publishes the device, and replies once it is published. From then on the driver keeps a passive
-scan running, through which Sapphire connects to the bonded peer again when it advertises; the
-driver encrypts that link with the bond's key, without pairing again, and subscribes to the
-peer's reports under the device it already published. Sapphire holds the bond in its peer cache,
+publishes the device, and replies once it is published. From then on, while the peer is
+disconnected, the driver keeps a [passive scan](#reconnection) running, through which Sapphire
+connects to the bonded peer again when it advertises; the driver encrypts that link with the
+bond's key, without pairing again, and subscribes to the peer's reports under the device it
+already published. Sapphire holds the bond in its peer cache,
 so it lasts until the controller is turned off or the driver ends, unless `bonds` handed it to
 something that keeps it and hands it back with `restore`, as the service does. Pairing with a
 device the controller already holds a bond for encrypts with that bond, and fails if the device
@@ -516,7 +543,8 @@ Still to try, each compared against the Linux trace of the same step:
    per channel for one address.
 3. The wheel in whole notches.
 4. Wi-Fi under load with the mouse in use.
-5. Bluetooth off, and what the background scan costs in power before and after its filter.
+5. Bluetooth off, and what the background scan costs in power, with a phone advertising nearby,
+   and whether its filter keeps the phone's advertisements from the driver (`bthci=1`).
 
 ## Data from Linux
 
@@ -548,7 +576,6 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 5. The bluetooth service
 
-- The background scan's accept list, patched into Sapphire.
 - The bar item.
 
 ### 6. The laptop
@@ -566,6 +593,11 @@ long-term key to the controller. Keep the trace within this work.
 - **Battery levels** in the bar item, from the Battery service the MX Master 3S has.
 - **Subscribing from kept handles:** a bonded LE peer's attribute handles kept with its bond in
   Sapphire, so reports flow from the moment of encryption.
+- **Peers that advertise from resolvable private addresses:** their resolving keys in the
+  controller's resolving list, in device privacy mode so that peers using their identity address
+  are still heard, for the background scan; and Sapphire connecting to such a peer by its identity
+  through the resolving list (peer address types `0x02` and `0x03`), where it now connects to the
+  identity address itself.
 - **Audio.**
   - An A2DP source published as an `audio-output` device, with AVDTP, AVRCP and an SBC encoder.
     Android's SBC encoder is Apache-2.0.

@@ -1,0 +1,217 @@
+Sapphire's passive scan reports every advertiser in range to the host, which then drops all but
+the peers it already knows (a TODO in its source says the controller's Filter Accept List should
+do this). On a laptop each phone, watch and earbud nearby would wake the processor while the
+background scan waits for a bonded mouse. This writes the bonded LE peers' identity addresses into
+the Filter Accept List before a passive scan, when they changed since it was last written, and
+scans with the BASIC_FILTERED policy, so the controller reports only them. A bond made while the
+passive scan runs restarts it, so a peer just paired is heard when it next advertises. A
+controller that refuses the list scans unfiltered, as before.
+
+Peers that advertise from resolvable private addresses are not heard through the list. Sapphire
+connects to a bonded peer at its identity address, so it could not reconnect to them anyway; both
+need the controller's resolving list. low-energy-discovery-manager-header.patch adds the state, and
+accept-list-adapter.patch turns the filter on.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 09:06:29
+@@ -16,6 +16,7 @@
+ 
+ #include <lib/fit/function.h>
+ #include <pw_assert/check.h>
++#include <pw_bluetooth/hci_commands.emb.h>
+ 
+ #include <algorithm>
+ #include <vector>
+@@ -24,6 +25,7 @@
+ #include "pw_bluetooth_sapphire/internal/host/gap/peer_cache.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/advertising_packet_filter.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/discovery_filter.h"
++#include "pw_bluetooth_sapphire/internal/host/hci-spec/protocol.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/low_energy_scanner.h"
+ 
+ namespace bt::gap {
+@@ -116,10 +118,125 @@
+ 
+ LowEnergyDiscoveryManager::~LowEnergyDiscoveryManager() {
+   scanner_->set_delegate(nullptr);
++  if (accept_list_listener_) {
++    peer_cache_->remove_peer_updated_callback(*accept_list_listener_);
++  }
+ 
+   DeactivateAndNotifySessions();
++}
++
++void LowEnergyDiscoveryManager::FilterPassiveScans(
++    hci::CommandChannel::WeakPtr command_channel) {
++  accept_list_runner_ =
++      std::make_unique<hci::SequentialCommandRunner>(std::move(command_channel));
++  accept_list_.reset();
++  if (!accept_list_listener_) {
++    accept_list_listener_ = peer_cache_->add_peer_updated_callback(
++        [this](const Peer& peer) { OnPeerUpdatedForAcceptList(peer); });
++  }
++}
++
++bool LowEnergyDiscoveryManager::Accepted(const Peer& peer) {
++  // A peer that bonded without giving its identity has only the private
++  // address it used then, which it will not advertise from again.
++  return peer.le() && peer.le()->bonded() &&
++         !peer.address().IsResolvablePrivate() &&
++         peer.address().type() != DeviceAddress::Type::kLEAnonymous;
++}
++
++std::unordered_set<DeviceAddress>
++LowEnergyDiscoveryManager::AcceptedAddresses() const {
++  std::unordered_set<DeviceAddress> addresses;
++  peer_cache_->ForEach([&addresses](const Peer& peer) {
++    if (Accepted(peer)) {
++      addresses.insert(peer.address());
++    }
++  });
++  return addresses;
++}
++
++void LowEnergyDiscoveryManager::WriteAcceptList(
++    fit::callback<void(bool filtered)> callback) {
++  accept_list_stale_ = false;
++  auto addresses = AcceptedAddresses();
++  if (accept_list_runner_->IsReady() && accept_list_ &&
++      *accept_list_ == addresses) {
++    callback(accept_list_taken_);
++    return;
++  }
++
++  // A scan started again before the last list was written supersedes it; the
++  // list is written afresh, since what the controller holds is unknown.
++  if (!accept_list_runner_->IsReady()) {
++    accept_list_runner_->Cancel();
++  }
++  accept_list_ = addresses;
++  accept_list_taken_ = false;
++
++  namespace pwemb = pw::bluetooth::emboss;
++  accept_list_runner_->QueueCommand(
++      hci::CommandPacket::New<pwemb::LEClearFilterAcceptListCommandWriter>(
++          hci_spec::kLEClearFilterAcceptList));
++  for (const auto& address : addresses) {
++    auto command =
++        hci::CommandPacket::New<pwemb::LEAddDeviceToFilterAcceptListCommandWriter>(
++            hci_spec::kLEAddDeviceToFilterAcceptList);
++    auto params = command.view_t();
++    params.address_type().Write(address.type() == DeviceAddress::Type::kLERandom
++                                    ? pwemb::LEPeerAddressType::RANDOM
++                                    : pwemb::LEPeerAddressType::PUBLIC);
++    params.address().CopyFrom(address.value().view());
++    accept_list_runner_->QueueCommand(std::move(command));
++  }
++  accept_list_runner_->RunCommands(
++      [self = GetWeakPtr(), count = addresses.size(), cb = std::move(callback)](
++          hci::Result<> result) mutable {
++        if (!self.is_alive() || result == ToResult(HostError::kCanceled)) {
++          return;
++        }
++        if (result.is_error()) {
++          bt_log(WARN,
++                 "gap-le",
++                 "controller refused the filter accept list of %zu peer(s), "
++                 "so passive scans are unfiltered: %s",
++                 count,
++                 bt_str(result));
++        } else {
++          bt_log(INFO,
++                 "gap-le",
++                 "passive scans filtered to %zu bonded peer(s)",
++                 count);
++        }
++        self->accept_list_taken_ = result.is_ok();
++        cb(self->accept_list_taken_);
++      });
+ }
+ 
++void LowEnergyDiscoveryManager::OnPeerUpdatedForAcceptList(const Peer& peer) {
++  if (!accept_list_ || accept_list_stale_ ||
++      Accepted(peer) == (accept_list_->count(peer.address()) != 0)) {
++    return;
++  }
++
++  // The peer cache is notifying its listeners, so the scan restarts once it
++  // has. A scan still starting restarts once it has started.
++  accept_list_stale_ = true;
++  pw::Status posted = heap_dispatcher_.Post(
++      [self = GetWeakPtr()](pw::async::Context, pw::Status status) {
++        if (status.ok() && self.is_alive()) {
++          self->RestartStaleFilteredScan();
++        }
++      });
++  PW_DCHECK(posted.ok());
++}
++
++void LowEnergyDiscoveryManager::RestartStaleFilteredScan() {
++  if (accept_list_stale_ && state_.value() == State::kPassive) {
++    bt_log(DEBUG, "gap-le", "bonded peers changed; restarting passive scan");
++    StopScan();
++  }
++}
++
+ void LowEnergyDiscoveryManager::StartDiscovery(
+     bool active,
+     std::vector<hci::DiscoveryFilter> discovery_filters,
+@@ -532,6 +649,7 @@
+   }
+ 
+   NotifyPending();
++  RestartStaleFilteredScan();
+ }
+ 
+ void LowEnergyDiscoveryManager::OnActiveScanStarted() {
+@@ -626,8 +744,6 @@
+   } else {
+     options.interval = kLEPassiveScanInterval;
+     options.window = kLEPassiveScanWindow;
+-    // TODO(armansito): Use the controller filter accept policy to filter
+-    // advertisements.
+   }
+ 
+   // Since we use duplicate filtering, we stop and start the scan
+@@ -635,6 +751,31 @@
+   // scan period for general discovery (by default; |scan_period_| can be
+   // modified, e.g. by unit tests).
+   state_.Set(State::kStarting);
++  inspect_.active_scan_interval_ms.Set(HciScanIntervalToMs(options.interval));
++  inspect_.active_scan_window_ms.Set(HciScanWindowToMs(options.window));
++
++  // A passive scan reports only bonded peers, through the controller's Filter
++  // Accept List when FilterPassiveScans was called.
++  if (!active && accept_list_runner_) {
++    WriteAcceptList([self = GetWeakPtr(), options, cb = std::move(cb)](
++                        bool filtered) mutable {
++      if (!self.is_alive() || self->state_.value() != State::kStarting) {
++        return;
++      }
++      if (filtered) {
++        options.filter_policy =
++            pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED;
++      }
++      self->ApplyFiltersAndStartScan(options, std::move(cb));
++    });
++    return;
++  }
++  ApplyFiltersAndStartScan(options, std::move(cb));
++}
++
++void LowEnergyDiscoveryManager::ApplyFiltersAndStartScan(
++    hci::LowEnergyScanner::ScanOptions options,
++    hci::LowEnergyScanner::ScanStatusCallback cb) {
+   scanner_->ApplyPacketFilters([self = GetWeakPtr(),
+                                 options,
+                                 status_cb =
+@@ -666,9 +807,6 @@
+ 
+     self->scanner_->StartScan(options, std::move(status_cb));
+   });
+-
+-  inspect_.active_scan_interval_ms.Set(HciScanIntervalToMs(options.interval));
+-  inspect_.active_scan_window_ms.Set(HciScanWindowToMs(options.window));
+ }
+ 
+ void LowEnergyDiscoveryManager::StopScan() {

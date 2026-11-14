@@ -1,0 +1,43 @@
+The state fake-controller-accept-list.patch keeps: the Filter Accept List, which tests read.
+
+--- a/pw_bluetooth_sapphire/host/testing/public/pw_bluetooth_sapphire/internal/host/testing/fake_controller.h	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/testing/public/pw_bluetooth_sapphire/internal/host/testing/fake_controller.h	2026-11-14 09:06:58
+@@ -319,6 +319,12 @@
+   // Returns the current LE scan state.
+   const LEScanState& le_scan_state() const { return le_scan_state_; }
+ 
++  // Returns the addresses in the Filter Accept List, which a scan whose filter
++  // policy is BASIC_FILTERED reports alone.
++  const std::unordered_set<DeviceAddress>& le_filter_accept_list() const {
++    return le_filter_accept_list_;
++  }
++
+   // Returns the current LE advertising state for legacy advertising
+   const LEAdvertisingState& legacy_advertising_state() const {
+     return legacy_advertising_state_;
+@@ -875,6 +881,17 @@
+   // Called when a HCI_LE_Set_Extended_Scan_Enable command is received.
+   void OnLESetExtendedScanEnable(
+       const pw::bluetooth::emboss::LESetExtendedScanEnableCommandView& params);
++
++  // Called when a HCI_LE_Clear_Filter_Accept_List command is received.
++  void OnLEClearFilterAcceptList();
++
++  // Called when a HCI_LE_Add_Device_To_Filter_Accept_List command is received.
++  void OnLEAddDeviceToFilterAcceptList(
++      const pw::bluetooth::emboss::LEAddDeviceToFilterAcceptListCommandView&
++          params);
++
++  // Whether the scan's filter policy lets an advertisement from |peer| through.
++  bool ScanFilterAccepts(const FakePeer& peer) const;
+ 
+   // Called when a HCI_LE_Set_Scan_Parameters command is received.
+ 
+@@ -1374,6 +1391,7 @@
+   std::optional<OffloadedA2dpChannel> offloaded_a2dp_channel_state_;
+ 
+   LEScanState le_scan_state_;
++  std::unordered_set<DeviceAddress> le_filter_accept_list_;
+   PacketFilterState packet_filter_state_;
+   LEAdvertisingState legacy_advertising_state_;
+   std::unordered_map<hci_spec::AdvertisingHandle, LEAdvertisingState>

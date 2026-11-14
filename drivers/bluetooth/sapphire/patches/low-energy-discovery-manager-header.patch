@@ -1,0 +1,80 @@
+The state accept-list.patch keeps: what writes the Filter Accept List, the addresses last written
+and whether the controller took them, whether a bond was made since, and the peer cache's callback
+that hears of bonds.
+
+--- a/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 09:05:23
+@@ -17,13 +17,16 @@
+ #include <pw_async/heap_dispatcher.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <unordered_set>
+ 
++#include "pw_bluetooth_sapphire/internal/host/common/device_address.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/inspectable.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/weak_self.h"
+ #include "pw_bluetooth_sapphire/internal/host/gap/gap.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/discovery_filter.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/low_energy_scanner.h"
++#include "pw_bluetooth_sapphire/internal/host/hci/sequential_command_runner.h"
+ 
+ namespace bt {
+ 
+@@ -172,6 +175,16 @@
+ 
+   void set_active_scan_parameters(uint16_t interval, uint16_t window);
+ 
++  // Filters passive scans in the controller, through its Filter Accept List.
++  // A passive scan reports only peers already known, and only bonded ones
++  // connect automatically, so the list holds the identity addresses of the
++  // bonded LE peers and the controller drops every other advertiser. The list
++  // is written before a passive scan when the bonded peers changed since it was
++  // last written, and a bond made during a passive scan restarts the scan. A
++  // controller that refuses the list scans unfiltered. Without this call every
++  // scan is unfiltered.
++  void FilterPassiveScans(hci::CommandChannel::WeakPtr command_channel);
++
+  private:
+   enum class State {
+     kIdle,
+@@ -221,6 +234,22 @@
+   // Tells the scanner to start scanning. Aliases are provided for improved
+   // readability.
+   void StartScan(bool active);
++  void ApplyFiltersAndStartScan(hci::LowEnergyScanner::ScanOptions options,
++                                hci::LowEnergyScanner::ScanStatusCallback cb);
++
++  // Whether a passive scan's Filter Accept List holds |peer|, and the
++  // addresses it holds now.
++  static bool Accepted(const Peer& peer);
++  std::unordered_set<DeviceAddress> AcceptedAddresses() const;
++
++  // Writes the Filter Accept List if the bonded peers changed since it was
++  // last written, and reports whether a passive scan can filter through it.
++  void WriteAcceptList(fit::callback<void(bool filtered)> callback);
++
++  // Notes a peer bonding while a passive scan filters through a list without
++  // it, and restarts the scan, which writes the list again.
++  void OnPeerUpdatedForAcceptList(const Peer& peer);
++  void RestartStaleFilteredScan();
+   inline void StartActiveScan() { StartScan(true); }
+   inline void StartPassiveScan() { StartScan(false); }
+ 
+@@ -298,6 +327,16 @@
+   // discovery manager.
+   hci::LowEnergyScanner* scanner_;  // weak
+ 
++  // What writes the Filter Accept List, while FilterPassiveScans has been
++  // called; the addresses last written to it and whether the controller took
++  // them all; whether a bond was made since; and the peer cache's callback
++  // that hears of bonds.
++  std::unique_ptr<hci::SequentialCommandRunner> accept_list_runner_;
++  std::optional<std::unordered_set<DeviceAddress>> accept_list_;
++  bool accept_list_taken_ = false;
++  bool accept_list_stale_ = false;
++  std::optional<uint64_t> accept_list_listener_;
++
+   BT_DISALLOW_COPY_AND_ASSIGN_ALLOW_MOVE(LowEnergyDiscoveryManager);
+ };
+ 

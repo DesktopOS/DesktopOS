@@ -1,0 +1,14 @@
+Filters the adapter's passive scans through the controller's Filter Accept List
+(accept-list.patch). Applied after host-buffer-size.patch.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter.cc	2026-11-14 09:05:01
++++ b/pw_bluetooth_sapphire/host/gap/adapter.cc	2026-11-14 09:06:29
+@@ -1799,6 +1799,8 @@
+       adapter_node_, kInspectLowEnergyDiscoveryManagerNodeName);
+   le_discovery_manager_->set_peer_connectable_callback(
+       fit::bind_member<&AdapterImpl::OnLeAutoConnectRequest>(this));
++  le_discovery_manager_->FilterPassiveScans(
++      hci_->command_channel()->AsWeakPtr());
+ 
+   PeriodicAdvertisingSyncManager::TransferSyncFn transfer_sync_fn =
+       [self = weak_self_.GetWeakPtr()](

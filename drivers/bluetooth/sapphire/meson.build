@@ -191,14 +191,36 @@ sapphire_layer_sources = {
   ],
 }
 
-# Sapphire's sources this tree changes, each with the patch that does it, applied into the build
-# directory rather than to the submodule (see external/meson.build). Each patch says why at its top.
+# Sapphire's sources this tree changes, its tests and fakes among them, each with the patches that
+# do it, applied in order into the build directory rather than to the submodule (see
+# external/meson.build). Each patch says why at its top.
 sapphire_patches = {
-  'gap/adapter.cc': files('patches/host-buffer-size.patch'),
+  'gap/adapter.cc': files('patches/host-buffer-size.patch', 'patches/accept-list-adapter.patch'),
   'gap/low_energy_connection.cc': files('patches/connection-updates.patch'),
   'gap/low_energy_connection_manager_test.cc': files('patches/connection-updates-tests.patch'),
+  'gap/low_energy_discovery_manager.cc': files('patches/accept-list.patch'),
+  'gap/low_energy_discovery_manager_test.cc': files('patches/accept-list-tests.patch'),
+  'testing/fake_controller.cc': files('patches/fake-controller-accept-list.patch'),
 }
 patch_program = find_program('patch')
+
+# Each patched source by its path, as the build writes it.
+sapphire_patched = {}
+foreach path, patches : sapphire_patches
+  name = path.replace('/', '-')
+  patched = sapphire_host / path
+  step = 0
+  foreach patch : patches
+    step += 1
+    patched = custom_target(
+      'sapphire-' + name + '-' + step.to_string(),
+      input: [patched, patch],
+      output: step == patches.length() ? name : name + '.' + step.to_string(),
+      command: [patch_program, '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
+    )
+  endforeach
+  sapphire_patched += {path: patched}
+endforeach
 
 # Its headers this tree changes, the same way. tools/patch-header.py places each beneath an include
 # directory of the build, at the path its includes name, and that directory goes ahead of Sapphire's
@@ -208,8 +230,25 @@ sapphire_header_patches = {
   'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h': files(
     'patches/low-energy-connection-header.patch',
   ),
+  'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h': files(
+    'patches/low-energy-discovery-manager-header.patch',
+  ),
+  'testing/public/pw_bluetooth_sapphire/internal/host/testing/fake_controller.h': files(
+    'patches/fake-controller-header.patch',
+  ),
 }
-sapphire_patched_include = meson.current_build_dir() / 'patched-include'
+# A header newly patched shadows Sapphire's without ninja noticing, since what it recorded of each
+# object's headers names Sapphire's, and one no longer patched would stay behind in the directory.
+# So the directory is named for the set of patched headers: adding or removing one changes the
+# command line of everything compiled against them, which ninja rebuilds.
+sapphire_header_set = run_command(
+  find_program('python3'),
+  '-c',
+  'import hashlib, sys; print(hashlib.sha256(" ".join(sorted(sys.argv[1:])).encode()).hexdigest()[:12])',
+  sapphire_header_patches.keys(),
+  check: true,
+).stdout().strip()
+sapphire_patched_include = meson.current_build_dir() / 'patched-include-' + sapphire_header_set
 patch_header_tool = find_program(src_root / 'tools' / 'patch-header.py')
 
 sapphire_patched_headers = []
@@ -234,16 +273,7 @@ sapphire_sources = [sapphire_patched_headers]
 foreach layer, sources : sapphire_layer_sources
   foreach source : sources
     path = layer / source
-    if sapphire_patches.has_key(path)
-      sapphire_sources += custom_target(
-        'sapphire-' + layer + '-' + source,
-        input: [sapphire_host / path, sapphire_patches[path]],
-        output: layer + '-' + source,
-        command: [patch_program, '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
-      )
-    else
-      sapphire_sources += files(sapphire_host / path)
-    endif
+    sapphire_sources += sapphire_patched.get(path, files(sapphire_host / path))
   endforeach
   sapphire_include_flags += '-I' + sapphire_host / layer / 'public'
 endforeach
@@ -609,7 +639,8 @@ if sapphire_native_openssl != ''
   )
   foreach layer, sources : sapphire_test_support_sources
     foreach source : sources
-      sapphire_test_support += files(sapphire_host / layer / source)
+      path = layer / source
+      sapphire_test_support += sapphire_patched.get(path, files(sapphire_host / path))
     endforeach
   endforeach
   sapphire_testing_native_library = static_library(
@@ -624,16 +655,7 @@ if sapphire_native_openssl != ''
     layer_sources = []
     foreach source : sources
       path = layer / source
-      if sapphire_patches.has_key(path)
-        layer_sources += custom_target(
-          'sapphire-' + layer + '-' + source,
-          input: [sapphire_host / path, sapphire_patches[path]],
-          output: layer + '-' + source,
-          command: [patch_program, '-s', '-o', '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
-        )
-      else
-        layer_sources += files(sapphire_host / path)
-      endif
+      layer_sources += sapphire_patched.get(path, files(sapphire_host / path))
     endforeach
     layer_test = executable(
       'sapphire-' + layer + '-test',

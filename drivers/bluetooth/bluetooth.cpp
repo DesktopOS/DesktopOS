@@ -200,6 +200,7 @@ private:
 };
 
 struct Controller;
+base::Task keepBackgroundScan(Controller &controller);
 
 // Accepts a pairing only while `pair` asked for one with that peer, and only as Just Works, since
 // the driver has nowhere to show or enter a passkey. See drivers/bluetooth.md#pairing.
@@ -270,17 +271,19 @@ struct Controller {
   std::set<uint64_t> pairing;
   PairingAgent agent;
 
-  // A passive scan, kept while there is a bonded peer: how Sapphire hears one advertising, to
-  // connect to it again.
+  // A passive scan, kept while a bonded peer is disconnected: how Sapphire hears one advertising,
+  // to connect to it again. The controller reports only bonded peers to it.
   bt::gap::LowEnergyDiscoverySessionPtr background;
   bool backgroundStarting = false;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
 
+  // Every change to the peers may start or end the background scan.
   void changed() {
     ++generation;
     changes.notify();
+    executor.spawn(keepBackgroundScan(*this));
   }
 
   // Destroys the forgotten peers no call reaches any longer.
@@ -463,17 +466,26 @@ std::optional<bt::gap::BondingData> readBond(::BluetoothBond::Reader bond) {
   return data;
 }
 
-bool anyBonded(Controller &controller) {
-  bool bonded = false;
-  controller.adapter->peer_cache()->ForEach([&bonded](const bt::gap::Peer &peer) {
-    bonded = bonded || (peer.le() && peer.le()->bonded());
+// Whether a bonded peer this serves is disconnected, and so may advertise to reconnect.
+bool awaitingReconnection(Controller &controller) {
+  auto *cache = controller.adapter->peer_cache();
+  return std::ranges::any_of(controller.peers, [cache](const auto &entry) {
+    auto *peer = cache->FindById(bt::PeerId(entry.first));
+    return peer && peer->le() && peer->le()->bonded() && !entry.second->connected();
   });
-  return bonded;
 }
 
-// Starts the passive scan a bonded peer reconnects through, unless one runs.
+// Runs the passive scan a bonded peer reconnects through while one is disconnected, and ends it
+// once none is, so the radio listens only while there is something to hear.
 base::Task keepBackgroundScan(Controller &controller) {
-  if (!controller.initialized || controller.background || controller.backgroundStarting) {
+  if (!controller.initialized || controller.backgroundStarting) {
+    co_return;
+  }
+  if (!awaitingReconnection(controller)) {
+    controller.background.reset();
+    co_return;
+  }
+  if (controller.background) {
     co_return;
   }
   Busy busy(controller);
@@ -489,6 +501,9 @@ base::Task keepBackgroundScan(Controller &controller) {
   if (!controller.background) {
     base::logWarning("%s could not scan for its bonded peers; they will not reconnect.",
                      controller.name.c_str());
+  } else if (!controller.initialized || !awaitingReconnection(controller)) {
+    // Every peer connected while the scan started.
+    controller.background.reset();
   }
 }
 
@@ -643,7 +658,6 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
   if (restored) {
     base::logInfo("%s: restored %u bond(s).", controller.name.c_str(), restored);
     controller.changed();
-    controller.executor.spawn(keepBackgroundScan(controller));
   }
   return restored;
 }
@@ -943,7 +957,6 @@ public:
     }
     base::logInfo("%s: paired with %s, published as %s.", controller_.name.c_str(),
                   hid.name().c_str(), hid.device.c_str());
-    controller_.executor.spawn(keepBackgroundScan(controller_));
     context.reply();
     co_return;
   }
@@ -1051,9 +1064,6 @@ public:
     }
     base::logInfo("%s: forgot %s.", controller_.name.c_str(), addressName(*address).c_str());
     controller_.changed();
-    if (!anyBonded(controller_)) {
-      controller_.background.reset();
-    }
     controller_.reap();
     context.reply();
     co_return;
