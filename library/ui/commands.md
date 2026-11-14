@@ -4,9 +4,8 @@ A command is something a window can be asked to do, such as Save or Show Hidden 
 declares each of its commands once, in one place, and everything that offers them reads that
 declaration: its [menu](launcher.md#application-menus) has a row for each, its keys run them, the
 Shell's launcher finds them while it is the current window, and holding Super shows the keys that
-run them.
-Nothing else says what a command is called or which keys run it, so the keys a menu row shows are
-the keys that run it.
+run them. Nothing else says what a command is called or which keys run it, so the keys a menu row
+shows are the keys that run it.
 
 ## Declaring
 
@@ -41,12 +40,15 @@ wherever it was asked from, and the menu follows the commands as they change.
 ## Keys
 
 A window host offers each key to its controls first, and a key none of them took to its commands
-([`Input::unclaimed`](../../user-include/ui/input.h)): a key press or repeat no control used, or a
-standard request the compositor sent for a Super key, Super+C, X, V, A, comma or O
-([services/windows.md](../../services/windows.md#input)), with no text to act on. So a text field
-keeps Control+Z and Super+C while it has focus, the editor keeps every key its keymap uses, and
-Control+S that nothing in the window uses runs Save. A chord that is a command's is taken whether or
-not the command runs: a disabled command's, and a repeat of one that does not repeat, go nowhere.
+([`Input::unclaimed`](../../user-include/ui/input.h)): a key press or repeat for which the tree
+reported no change, or a standard request the compositor sent for a Super key, Super+C, X, V, A,
+comma or O ([services/windows.md](../../services/windows.md#input)), with no text to act on. So a
+text field keeps Control+Z, and Super+C while it has a selection, the editor keeps every key its
+keymap uses, and Control+S that nothing in the window uses runs Save. A control that has no use for
+a key must leave everything as it was for the key to reach the commands, which is why the editor
+clears its status line only for keys its keymap takes. A chord that is a command's is taken whether
+or not the command runs: a disabled command's, and a repeat of one that does not repeat, go
+nowhere.
 
 Super+, is the request for the application's settings, so an application's Settings command
 declares it. The menu's own request, Super+M, and the compositor's other Super keys never reach a
@@ -91,8 +93,8 @@ none:
 
 `Commands::rebind` takes them, and `ui::rebind` reads them from the domain's store, which the
 program calls as it starts and each time the domain changes, so a change reaches open windows at
-once. A chord given this way is taken from any command that declares it, so the declared one never
-runs two commands, and when two ids are given one chord the first declared keeps it. A value that is
+once. A chord given this way is taken from any command that declares it, so a chord still runs one
+command, and when two ids are given one chord the first declared keeps it. A value that is
 not a chord is logged and its command keeps its own keys; an id no command has is kept, unused, for
 a command a later version declares. Each application's documentation lists its commands' ids:
 [Editor](../../apps/editor/README.md#commands), [Files](../../apps/files/README.md#commands) and
@@ -120,8 +122,8 @@ host given commands keeps one; the Terminal keeps its own.
 ## Testing
 
 The chords, their text, matching key presses, running, refreshing, watching, the order of claims
-and rebinding from text are tested on the build machine (`commands`); the launcher model's disabled and checked rows
-too (`launcher model`). The suite's `useApplicationMenu` shows a menu built from commands, with a
+and rebinding from text are tested on the build machine (`commands`), and the launcher model's
+disabled and checked rows too (`launcher model`). The suite's `useApplicationMenu` shows a menu built from commands, with a
 disabled row that cannot be chosen, and `useCurrentWindow` gives the compositor commands, reads
 them back and runs one.
 
@@ -136,3 +138,7 @@ them back and runs one.
 - The settings form edits `shortcuts` as text by id, offering neither the ids nor the keys each
   command has, and nothing warns of a chord the form is given that cannot be read until the program
   logs it.
+- The launcher reads the current window's commands as it opens; a change while it is open, such as
+  a command becoming disabled, is not shown, though running it is refused.
+- Only programs built on these commands give the launcher and the guide anything; a port such as
+  Chromium, with menus and keys of its own, gives none.

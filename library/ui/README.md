@@ -298,7 +298,8 @@ A popup menu (`ui::menu`) accepts only `menuItem` and `separator` children. Its 
 `MenuMetrics::kInset` for outer padding, without gaps between its 22-unit rows and 8-unit
 separators. Items have a shared gutter for `MenuMark::Check` or `Radio`, left-aligned labels
 and optional right-aligned shortcut text. Shortcut strings are display labels; they do not
-register key bindings. `menuWidth` measures the widest label and shortcut pair; `menuHeight`
+register key bindings, which are a window's [commands](commands.md)', so a menu showing a command's
+keys takes the text from them, as Files' context menu does. `menuWidth` measures the widest label and shortcut pair; `menuHeight`
 includes all rows and the inset. Constrained menus scroll, with keyboard navigation revealing
 the selected row. Menu content reserves scrollbar space only while it does not fit.
 
