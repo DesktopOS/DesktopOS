@@ -79,7 +79,7 @@ extern "C" int __clock_gettime(clockid_t clk_id, struct timespec *tp) noexcept {
   }
 
   tp->tv_sec = microseconds / 1000000;
-  tp->tv_nsec = microseconds - tp->tv_sec;
+  tp->tv_nsec = static_cast<long>((microseconds % 1000000) * 1000);
   return 0;
 }
 
