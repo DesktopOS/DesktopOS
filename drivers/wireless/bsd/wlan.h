@@ -139,6 +139,11 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
 // BSD_WLAN_WPA2_PERSONAL and ignored for BSD_WLAN_OPEN. Returns once joining has begun, or an
 // OpenBSD errno value; EOPNOTSUPP for security this layer cannot join. A radio its switch holds off
 // begins once the switch is released. Can sleep.
+//
+// A join that keeps failing its handshake is given up on the control thread (bsd_wlan_defer), which
+// leaves the network and so clears the name and key; the status reports the wrong key before that
+// finishes. Join on the control thread, so a join follows a give-up already under way rather than
+// being undone by it.
 int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, const uint8_t *bssid,
                   int security, const uint8_t *pmk);
 

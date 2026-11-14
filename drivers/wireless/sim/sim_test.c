@@ -106,6 +106,27 @@ static int wait_for_bssid(struct ifnet *station, const uint8_t bssid[6], int sec
   }
 }
 
+/*
+ * Waits for what the layer's control thread is doing to finish. A wrong key is reported as soon as
+ * it is seen, while the control thread is still giving the join up, which sleeps and then clears
+ * the radio's name and key; the driver joins on that thread, after it, and so does this.
+ */
+static int settled;
+
+static void settle(void *argument) {
+  (void)argument;
+  settled = 1;
+  wakeup(&settled);
+}
+
+static void wait_for_control_thread(void) {
+  settled = 0;
+  CHECK(bsd_wlan_defer(settle, NULL) == 0);
+  while (!settled) {
+    tsleep_nsec(&settled, PWAIT, "test", MSEC_TO_NSEC(50));
+  }
+}
+
 /* Whether a scan's results hold `bssid` under the name `ssid`, which may be empty. */
 static int scanned(const struct bsd_wlan_network *networks, size_t count, const uint8_t bssid[6],
                    const uint8_t *ssid, size_t ssid_length) {
@@ -186,6 +207,7 @@ int sim_test(void) {
 
   CHECK(bsd_wlan_join(station, ssid, sizeof(ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL, wrong) == 0);
   CHECK(wait_for(station, BSD_WLAN_IDLE, BSD_WLAN_FAILURE_WRONG_KEY, 10));
+  wait_for_control_thread();
 
   CHECK(bsd_wlan_join(station, ssid, sizeof(ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL, pmk) == 0);
   CHECK(wait_for(station, BSD_WLAN_JOINED, BSD_WLAN_FAILURE_NONE, 10));
