@@ -1479,8 +1479,11 @@ endif
 # applies c_args to C and assembly and cpp_args to C++, and passing -std=gnu++23 to a C file is an
 # error.
 #
-# -fno-stack-protector because the canary lives in the thread control block, which these sources
-# allocate; the C library cannot read through a thread pointer it has not yet set up.
+# The rtld group is compiled with -fno-stack-protector, as upstream compiles it. In the Loader, the
+# one static program, it is the startup path that seeds the canary (initStackGuard), so its frames
+# are on the stack while the canary changes and would fail their checks. The other groups keep
+# user_flags' -fstack-protector-strong: their functions return before the canary changes or are
+# entered after.
 #
 # Each group is assembled in three parts: shared flags, the C++ dialect for the C++ form, and the
 # suppressions last so nothing later re-enables a warning.
@@ -1496,7 +1499,6 @@ mlibc_libc_warning_flags = mlibc_common_warning_flags + [
 mlibc_libc_base_flags = mlibc_common_flags + [
   '-DFRG_HAVE_LIBC',
   '-D_GNU_SOURCE',
-  '-fno-stack-protector',
 ]
 
 mlibc_libc_c_flags = mlibc_libc_base_flags + mlibc_libc_warning_flags
@@ -1526,7 +1528,7 @@ mlibc_rtld_flags = mlibc_rtld_base_flags + user_cxx_flags + mlibc_rtld_warning_f
 
 # musl's math and regex routines are C, so they get none of user_cxx_flags. Upstream disables the
 # same warnings for them; they are imported code and will not be cleaned up here.
-mlibc_musl_flags = mlibc_common_flags + ['-fno-stack-protector'] + mlibc_common_warning_flags + [
+mlibc_musl_flags = mlibc_common_flags + mlibc_common_warning_flags + [
   '-Wno-unused',
   '-Wno-implicit',
   '-Wno-parentheses',

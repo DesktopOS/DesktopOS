@@ -316,8 +316,8 @@ not get around:
 
 [library/loader.md](library/loader.md#limitations) lists where declared use stops.
 [hardening.md](hardening.md) describes what limits the reach of a memory safety bug: the kernel
-refusing user memory, kernel stack canaries, bounds-checked containers, address randomization and
-guarded allocation.
+refusing user memory, stack canaries, bounds-checked containers, address randomization and guarded
+allocation.
 
 ## Background
 

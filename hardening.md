@@ -66,6 +66,29 @@ the generator has every seed boot provides, before the first thread exists. Only
 never returns, is on the stack then; a function entered before the change and returning after it
 would fail its check.
 
+## Stack canaries in programs
+
+Programs and libraries are compiled with `-fstack-protector-strong` (`user_flags` in
+[meson.build](meson.build)), and the [SDK](library/sdk.md) passes it on to ports, Mesa included.
+The canary is `__stack_chk_guard`, a global the C library exports, rather than a word of the thread
+control block: the target triples give the compiler no thread-pointer slot for it, and a global
+leaves thread startup free to run before its control block is installed.
+
+Each process gets its own value from the sixteen bytes `AT_RANDOM` points to, which the kernel and
+the Loader fill from the [random generator](kernel/random.md) when they build its entry stack. A
+dynamically linked program copies them in as the first thing `__mlibc_entry` does
+([dynamic.cpp](library/base/mlibc/dynamic.cpp)); in the Loader, the one static program, mlibc's own
+startup does ([entry.cpp](library/base/mlibc/entry.cpp)). Whatever is on the stack while the value
+changes is left unprotected, since it would fail its check on returning: both `__mlibc_entry`s and
+mlibc's rtld group.
+
+A changed canary calls mlibc's `__stack_chk_fail`, which logs and traps, so the process ends as a
+crash the [crash reporter](services/crashreporter.md) records. "stack protector" in the
+[system tests](apps/testsuite/README.md) overruns a local array in a child and checks it ends that
+way.
+
+Ports built before the SDK had the flag keep running without canaries until they are rebuilt.
+
 ## Bounds-checked containers
 
 libc++ runs in its fast hardening mode in the kernel and in programs (the `__config_site`s in

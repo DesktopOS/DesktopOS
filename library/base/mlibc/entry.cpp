@@ -33,8 +33,11 @@ extern "C" {
 [[gnu::visibility("hidden")]] void *__dso_handle = nullptr;
 }
 
-extern "C" void __mlibc_entry(uintptr_t *entryStack,
-                              int (*mainFunction)(int argc, char *argv[], char *env[])) {
+// Not instrumented by the stack protector: __dlapi_enter replaces the canary, seeding it from
+// AT_RANDOM, while this frame is on the stack. mlibc's rtld group, which the call runs in, is
+// compiled without it for the same reason (external/meson.build).
+extern "C" [[gnu::no_stack_protector]] void
+__mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int argc, char *argv[], char *env[])) {
   desktop::base::recordProcessHandles(entryStack);
   desktop::base::recordProgramName(entryStack);
 

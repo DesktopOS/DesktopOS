@@ -21971,6 +21971,28 @@ static int debugTrapsEndTheProcess() {
   return failures;
 }
 
+// Writes past the end of a local array, over the stack protector's canary. The length is volatile
+// so the compiler cannot see the overrun and refuse it or drop the write. Any value it returns
+// means the overwrite went unnoticed.
+[[gnu::noinline]] static int smashStackChild() {
+  char buffer[16];
+  volatile size_t length = 64;
+  memset(buffer, 0x5a, length);
+  return buffer[0] == 0x5a ? 2 : 3;
+}
+
+// A program whose stack frame is overwritten past its end stops at the function's return, through
+// the C library's __stack_chk_fail, as a crash rather than an exit; see hardening.md.
+static int stackProtectorEndsTheProcess() {
+  debugf("Overwriting a stack frame past its end:\n");
+
+#if defined(__x86_64__)
+  return runFaultingChild("--smash-stack", SIGILL);
+#else
+  return runFaultingChild("--smash-stack", SIGTRAP);
+#endif
+}
+
 // Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
 // serves each fill as its own coroutine, and each walks the file's tree through state the fills
 // share; see services/desktopfs/desktopformat.h.
@@ -28925,6 +28947,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--opened-object-fault")) {
     return openedObjectFaultChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--smash-stack")) {
+    return smashStackChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--stack-overflow")) {
     return stackOverflowChild();
   }
@@ -29397,6 +29422,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("debug traps in ring three", debugTrapsEndTheProcess)) {
+    return result;
+  }
+
+  if (auto result = runTest("stack protector", stackProtectorEndsTheProcess)) {
     return result;
   }
 

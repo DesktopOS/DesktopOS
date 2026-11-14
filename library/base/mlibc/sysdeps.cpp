@@ -135,9 +135,11 @@ bool permissionsOf(int protection, desktop::MemoryPermissions &permissions) {
 
 namespace mlibc {
 
+// A trap rather than an exit, so the process ends as a crash the crash reporter records. A failed
+// stack protector check is one of the ways here (mlibc's __stack_chk_fail), and a smashed stack is
+// not something to report as an ordinary exit status.
 void Sysdeps<LibcPanic>::operator()() {
   sysdep<LibcLog>("!!! mlibc panic !!!");
-  sysdep<Exit>(1);
   __builtin_trap();
 }
 

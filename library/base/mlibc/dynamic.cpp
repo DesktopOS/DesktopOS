@@ -25,7 +25,6 @@
 #include <mlibc/dlapi.hpp>
 #include <mlibc/rtld-abi.hpp>
 #include <mlibc/rtld-config.hpp>
-#include <mlibc/stack_protector.hpp>
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <stdint.h>
@@ -39,7 +38,8 @@
 // relocations. This file initializes TLS, runs constructors, exposes program headers
 // to the unwinder, and supplies the dynamic-linker hooks expected by mlibc.
 
-// The stack protector canary, owned by the C library and copied into every control block.
+// The stack protector canary, owned by the C library. The compiler reads it from here rather than
+// from the control block, which still carries a copy for the ABI's sake. See hardening.md.
 extern "C" uintptr_t __stack_chk_guard;
 
 namespace {
@@ -170,10 +170,27 @@ void __dlapi_exit() {}
 
 // What runs between _start and main for a dynamic program.
 //
-// Order matters: the control block first, since any constructor may use thread-local state; then
-// object constructors in the loader's order (dependencies first, the only ordering guarantee); then
-// main.
-void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char **)) {
+// Order matters: the stack protector's canary before anything else, since a frame entered before
+// it changes and returning after would fail its check; the control block next, since any
+// constructor may use thread-local state; then object constructors in the loader's order
+// (dependencies first, the only ordering guarantee); then main.
+//
+// Not instrumented itself, since it is on the stack across the change. It never returns, so it
+// would never check, but that is not something to leave to the optimizer.
+[[gnu::no_stack_protector]] void __mlibc_entry(uintptr_t *entryStack,
+                                               int (*mainFunction)(int, char **, char **)) {
+  // From the sixteen bytes the loader filled from the kernel's generator, which AT_RANDOM points
+  // to, as mlibc's initStackGuard does for a static program. That function is internal to
+  // libbase.so; the canary itself is exported. A program started without them keeps the
+  // placeholder, zero.
+  constexpr uintptr_t kAuxRandom = 25;
+  // Read into a local first, so no protected function is running when the canary changes.
+  if (auto random = desktop::base::auxiliaryValue(entryStack, kAuxRandom)) {
+    uintptr_t guard;
+    __builtin_memcpy(&guard, reinterpret_cast<const void *>(random), sizeof(guard));
+    __stack_chk_guard = guard;
+  }
+
   EntryStack = entryStack;
   desktop::base::recordProcessHandles(entryStack);
   desktop::base::recordProgramName(entryStack);

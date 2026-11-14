@@ -421,15 +421,15 @@ kernel_flags = arch_kernel_flags[arch] + [
 ]
 
 # User-space flags use mlibc headers rather than the kernel's llvm-libc headers.
-# Stack protection is disabled here because early libc startup initializes the TCB
-# that would hold the canary. Unwind tables are needed even for C frames crossed by
-# exceptions. ThinLTO requires a matching compiler and linker version.
-# _LIBUNWIND_IS_NATIVE_ONLY must match in libunwind and every caller because it
-# changes unw_cursor_t's layout.
+# -fstack-protector-strong guards frames with a canary the C library keeps in the global
+# __stack_chk_guard, seeded from AT_RANDOM before anything else runs (hardening.md); the SDK passes
+# it on to ports. Unwind tables are needed even for C frames crossed by exceptions. ThinLTO requires
+# a matching compiler and linker version. _LIBUNWIND_IS_NATIVE_ONLY must match in libunwind and
+# every caller because it changes unw_cursor_t's layout.
 user_flags = standard_flags + user_target_flags + [
   '-ffreestanding',
   '-nostdlibinc',
-  '-fno-stack-protector',
+  '-fstack-protector-strong',
   '-funwind-tables',
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]

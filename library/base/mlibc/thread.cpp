@@ -187,9 +187,9 @@ extern "C" void __mlibc_start_thread();
 //
 // Nothing before the control block is installed may touch thread-local state: a new thread starts
 // with fs at zero (the kernel restores a thread pointer on every switch, and this one has none
-// yet), so a thread-local read would be a null dereference. That includes errno, and would include
-// the stack protector canary if user mode used one; it does not, so this can be an ordinary
-// function.
+// yet), so a thread-local read would be a null dereference. That includes errno. The stack
+// protector's canary is a global rather than a word of the control block (hardening.md), so this
+// can be an ordinary function.
 //
 // `block` is the control block, with kRecorded set if the thread has a record.
 extern "C" void __mlibc_enter_thread(void *entry, void *user_arg, uintptr_t block) {
