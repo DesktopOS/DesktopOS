@@ -58,10 +58,18 @@ interface UsbDevice {
   # `time` is when the interrupt reporting the transfer complete arrived, in microseconds on the
   # monotonic clock, or zero if the controller cannot say: for an interrupt endpoint, when the
   # device's report reached the machine.
+  #
+  # A control or bulk transfer fails with kTimedOut after five seconds. An interrupt transfer has no
+  # deadline, and neither does a bulk IN transfer that is `patient`, for a device that sends when it
+  # has something, as a Bluetooth controller sends ACL data: it waits until the device sends, and
+  # removing the device ends it with kCanceled. A patient transfer copies through a page of the
+  # endpoint's own, so it moves at most a page, and from then on so does every transfer on that
+  # endpoint; it holds up no other endpoint. `patient` means nothing for other endpoints.
   transfer @2 (endpoint :UInt8,
                buffer   :UInt32 $Rpc.handle(pageset),
                offset   :UInt64,
-               length   :UInt32)
+               length   :UInt32,
+               patient  :Bool)
            -> (transferred :UInt32, time :UInt64);
 
   clearHalt @3 (endpoint :UInt8) -> ();

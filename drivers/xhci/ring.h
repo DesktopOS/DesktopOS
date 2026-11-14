@@ -135,6 +135,10 @@ struct Completion {
   bool timedOut = false;
   bool canceled = false;
 
+  // Waits for as long as the device takes, with no deadline: an interrupt transfer's poll, or a
+  // patient bulk IN transfer (usb.capnp).
+  bool waits = false;
+
   // When the interrupt whose event completed it arrived, or zero; see usb.capnp.
   uint64_t arrived = 0;
   std::coroutine_handle<> waiter;

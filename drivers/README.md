@@ -607,7 +607,12 @@ Control and bulk transfers share a device-wide bounce buffer and lock, and time 
 after five seconds. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,
 so a deadline would abandon a queued TRB the controller still owns, and a device-wide
-lock would let one waiting endpoint block every other transfer to the same device.
+lock would let one waiting endpoint block every other transfer to the same device. A
+bulk IN transfer the class driver marks `patient` waits the same way, for a device that
+sends when it has something, as a Bluetooth controller sends ACL data: its endpoint is
+given a page and a lock of its own at its first patient transfer, and from then on moves
+at most a page a transfer ([usb.capnp](usb.capnp)). Suspend leaves such a transfer
+pending, and resume queues it again, as it does an interrupt poll.
 
 The driver performs standardized xHCI firmware ownership handoff and rejects a
 controller that does not release ownership. It selects a usable configuration with

@@ -94,11 +94,13 @@ struct Endpoint {
   Completion completion;
 
   // An interrupt IN transfer legitimately stays pending while the device has nothing to report,
-  // possibly for minutes on an idle keyboard. So it cannot use the device's single bounce buffer
-  // and transfer lock, which would block every other transfer to the device meanwhile: a composite
-  // keyboard and mouse has an interrupt endpoint per interface, and one waiting would stall the
-  // other. These buffers belong to the endpoint, allocated for interrupt endpoints and empty for
-  // the rest, which use the device's.
+  // possibly for minutes on an idle keyboard, as does a patient bulk IN transfer while a Bluetooth
+  // controller has no data. So it cannot use the device's single bounce buffer and transfer lock,
+  // which would block every other transfer to the device meanwhile: a composite keyboard and mouse
+  // has an interrupt endpoint per interface, and one waiting would stall the other. These buffers
+  // belong to the endpoint, allocated for interrupt endpoints when the device is configured and for
+  // a bulk IN endpoint at its first patient transfer, and empty for the rest, which use the
+  // device's.
   DmaPool::Allocation bounce;
   std::unique_ptr<base::AsyncMutex> lock;
 
@@ -265,9 +267,9 @@ public:
         busCallers_(*this) {}
 
   // Holds new transfers and commands, waits out the ones under way, and halts the controller. An
-  // interrupt endpoint's poll stays pending, as it may for minutes on an idle device: resume queues
-  // it again, so the class driver waiting on it never sees the suspend. The class drivers were
-  // suspended first.
+  // interrupt endpoint's poll, or a patient transfer, stays pending, as it may for minutes on an
+  // idle device: resume queues it again, so the class driver waiting on it never sees the suspend.
+  // The class drivers were suspended first.
   base::Async<bool> suspend() {
     suspended_ = true;
     while (inFlight_) {
@@ -476,15 +478,26 @@ public:
     co_return result;
   }
 
+  // `patient` asks a bulk IN transfer to wait with no deadline; see usb.capnp.
   base::Async<TransferResult> endpointTransfer(Device &device, Endpoint &endpoint, void *buffer,
-                                               size_t length) {
+                                               size_t length, bool patient = false) {
     while (suspended_) {
       co_await resumed_;
     }
 
-    // An interrupt endpoint's poll is not waited for by suspend; see suspend().
-    Settling settling(*this, !endpoint.pollsIndefinitely());
+    // An interrupt endpoint's poll, or a patient transfer, is not waited for by suspend; see
+    // suspend().
+    patient = patient && patientCapable(endpoint);
+    auto waits = endpoint.pollsIndefinitely() || patient;
+    Settling settling(*this, !waits);
 
+    if (patient && !endpoint.bounce.memory) {
+      endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
+      if (!endpoint.bounce.memory) {
+        co_return TransferResult{};
+      }
+      endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
+    }
     auto &bounce = transferBuffer(device, endpoint);
     auto held = co_await (endpoint.lock ? *endpoint.lock : device.transferLock).lock();
     if (!device.connected || (length > bounce.size)) {
@@ -501,7 +514,7 @@ public:
     auto trb =
         endpoint.ring.enqueue({bounce.physical, static_cast<uint32_t>(length),
                                trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
-    prepareTransfer(endpoint, trb, static_cast<unsigned>(length));
+    prepareTransfer(endpoint, trb, static_cast<unsigned>(length), waits);
     activeTransfers_[device.slot][endpoint.dci] = &endpoint;
     ringDoorbell(device.slot, endpoint.dci);
     co_await CompletionAwaiter(endpoint.completion);
@@ -516,6 +529,18 @@ public:
   // The buffer an endpoint copies through: its own if it has one. See Endpoint::bounce.
   static DmaPool::Allocation &transferBuffer(Device &device, Endpoint &endpoint) {
     return endpoint.bounce.memory ? endpoint.bounce : device.bounce;
+  }
+
+  // Whether a transfer on the endpoint may be patient: only a bulk IN's.
+  static bool patientCapable(const Endpoint &endpoint) {
+    return (endpoint.transferType() == kTransferBulk) && (endpoint.address & 0x80);
+  }
+
+  // The most a transfer on the endpoint may move: a patient one copies through a page of the
+  // endpoint's own.
+  static size_t transferCapacity(Device &device, Endpoint &endpoint, bool patient) {
+    return (patient && patientCapable(endpoint)) ? kPageSize
+                                                 : transferBuffer(device, endpoint).size;
   }
 
   base::Async<bool> clearEndpointHalt(Device &device, Endpoint &endpoint) {
@@ -855,18 +880,21 @@ private:
     write32(doorbells_, slot * 4, target);
   }
 
-  void prepareTransfer(Endpoint &endpoint, uint64_t expected, unsigned requested) {
+  void prepareTransfer(Endpoint &endpoint, uint64_t expected, unsigned requested,
+                       bool waits = false) {
     endpoint.completion = {};
     endpoint.completion.active = true;
     endpoint.completion.expected = expected;
     endpoint.completion.requested = requested;
     endpoint.completion.serial = ++completionSerial_;
+    endpoint.completion.waits = waits;
 
     // Other transfers get five seconds; a device slower than that has stopped responding. Interrupt
-    // endpoints get no deadline: waiting is their purpose, and a timeout would abandon a queued TRB
-    // the controller still owns and will complete, leaving one more transfer on the ring than the
-    // driver believes. Removal ends such a transfer, through cancelTransfers.
-    if (!endpoint.pollsIndefinitely()) {
+    // endpoints' polls and patient transfers get no deadline: waiting is their purpose, and a
+    // timeout would abandon a queued TRB the controller still owns and will complete, leaving one
+    // more transfer on the ring than the driver believes. Removal ends such a transfer, through
+    // cancelTransfers.
+    if (!waits) {
       executor_.spawn(timeout(endpoint.completion, endpoint.completion.serial));
     }
   }
@@ -1536,7 +1564,7 @@ private:
 
     for (auto &endpoint : device.endpoints) {
       auto &completion = endpoint.completion;
-      if (!endpoint.pollsIndefinitely() || !completion.active || completion.done) {
+      if (!completion.waits || !completion.active || completion.done) {
         continue;
       }
 
@@ -2252,7 +2280,7 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
 
   auto length = static_cast<size_t>(params.getLength());
   auto offset = static_cast<size_t>(params.getOffset());
-  auto capacity = Controller::transferBuffer(device_, *endpoint).size;
+  auto capacity = Controller::transferCapacity(device_, *endpoint, params.getPatient());
   if (!length || (length > capacity) || (offset > std::numeric_limits<size_t>::max() - length)) {
     context.fail(SystemCallError::kOutOfBounds);
     co_return;
@@ -2260,8 +2288,8 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
   try {
     BufferWindow window(context.paramHandles.buffer.release(), offset + length,
                         (endpoint->address & 0x80) != 0);
-    auto result =
-        co_await controller_.endpointTransfer(device_, *endpoint, window.memory() + offset, length);
+    auto result = co_await controller_.endpointTransfer(
+        device_, *endpoint, window.memory() + offset, length, params.getPatient());
     if (!result.ok) {
       context.fail(result.canceled   ? SystemCallError::kCanceled
                    : result.stalled  ? SystemCallError::kNotReady
