@@ -2248,8 +2248,8 @@ desktop_inputs += tz_zoneinfo
 
 # The fixed names POSIX programs look for under /etc and /usr, which the namespace reaches here:
 # /etc through PosixFs, which adds the names it makes, and /usr through a link. The links name the
-# installed trust store and zones by the paths ports look for them under. See
-# services/files.md#posix-names.
+# installed trust store and zones by the paths ports look for them under, and /usr/bin the system's
+# programs, as the namespace's /bin does. See services/files.md#posix-names.
 foreach name : ['group', 'hosts', 'os-release', 'passwd', 'protocols', 'services', 'shells']
   desktop_command += ['--entry', '/Data/Posix/etc/' + name, files('services/posixfs/etc' / name)[0]]
   desktop_inputs += files('services/posixfs/etc' / name)
@@ -2261,6 +2261,9 @@ desktop_command += [
   '--symlink',
   '/Data/Posix/usr/share/zoneinfo',
   '/Desktop/Data/Zoneinfo',
+  '--symlink',
+  '/Data/Posix/usr/bin',
+  '/Desktop/Apps',
 ]
 
 # The license notices that the system's own code and the third-party code built into the image

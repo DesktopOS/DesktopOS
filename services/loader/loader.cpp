@@ -9,6 +9,7 @@
 #include "dynamic.h"
 #include "failures.h"
 #include "image.h"
+#include "interpreter.h"
 #include "manifest.h"
 
 #include <algorithm>
@@ -1888,15 +1889,20 @@ public:
   }
 
   // startFromNamespace's work once the namespace root is reached.
+  //
+  // `interpreted` is set when the program is a file's interpreter, which is not then read for an
+  // interpreter line of its own.
   desktop::base::Async<Session *> startFromRoot(desktop::rpc::Directory::Client &root,
                                                 std::vector<std::string> candidates, bool asService,
                                                 Grants grants, StartOptions options,
                                                 std::vector<std::string> arguments,
-                                                std::vector<std::string> environment) {
+                                                std::vector<std::string> environment,
+                                                bool interpreted = false) {
     std::string path;
     desktop::vfs::Opened opened;
     desktop::base::traceBegin(kTrace, "walkToProgram");
     for (auto &candidate : candidates) {
+      candidate = posixProgramPath(candidate, kAppsDirectory);
       opened = co_await desktop::vfs::openPath(executor_, root, candidate);
       if (opened.status != SystemCallError::kNotFound) {
         path = std::move(candidate);
@@ -1950,6 +1956,34 @@ public:
     }
     if (!runnable) {
       co_return nullptr;
+    }
+
+    // A file starting with #! is run by the interpreter its first line names, given the line's
+    // argument, if any, and then the file's path in place of the program's own name. See
+    // library/loader.md#interpreter-lines.
+    auto line = readInterpreterLine(
+        std::string_view(static_cast<const char *>(program->payload.data), program->payload.size));
+    if (line.present) {
+      if (!line.valid || interpreted || asService) {
+        desktop::base::logWarning("%s was not started: %s.", path.c_str(),
+                                  !line.valid ? "its #! line names no absolute path to run it with"
+                                  : asService ? "a service must be an image"
+                                              : "it names a script to run it with");
+        co_return nullptr;
+      }
+
+      std::vector<std::string> interpreterArguments{line.interpreter};
+      if (!line.argument.empty()) {
+        interpreterArguments.push_back(std::move(line.argument));
+      }
+      interpreterArguments.push_back(path);
+      for (size_t index = 1; index < arguments.size(); ++index) {
+        interpreterArguments.push_back(std::move(arguments[index]));
+      }
+      program.reset();
+      co_return co_await startFromRoot(root, {std::move(line.interpreter)}, false, grants,
+                                       std::move(options), std::move(interpreterArguments),
+                                       std::move(environment), true);
     }
 
     // A system program uses the system's libraries and nothing else. Any other program is in a

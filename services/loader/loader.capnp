@@ -9,7 +9,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # channel can do none of it.
 interface Loader {
   # Launches an app and returns its process handle. Bare names resolve under /Desktop/Apps;
-  # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active.
+  # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active. A file
+  # starting with #! is started by the interpreter it names (library/loader.md#interpreter-lines).
   # Returns kNotFound for a name that is absent and for an image that cannot be started alike, and
   # kBusy for a program or library something has open for writing (library/loader.md#code-files).
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.

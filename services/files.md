@@ -156,7 +156,7 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   `read:` or `write:` and a path), and walks a program it launches, with its bundle's manifest and
   libraries, as the launcher sees the namespace, so a program outside the launcher's view is
   missing too.
-- Vfs resolves a grant through the links it makes, `/User`, `/Home` and `/usr`, since a walk
+- Vfs resolves a grant through the links it makes, `/User`, `/Home`, `/usr` and `/bin`, since a walk
   through `/User` continues on the volume it names.
 - Where a grant holds a directory whole, opening it returns the file system's own channel,
   restricted if the grant gives it only to read, and nothing passes through Vfs. A directory the
@@ -303,7 +303,7 @@ Where links can be made:
 | desktopfs | The target is the object's contents, one block; the image writer makes them too |
 | TmpFs | Held in memory, each charged a page against the [limit](#temporary-files) |
 | FAT | None; `createLink` answers `kNoCall`, which `symlink()` reports as `EPERM` |
-| Namespace, PosixFs, boot archive | Read-only; `/User`, `/Home` and `/usr` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
+| Namespace, PosixFs, boot archive | Read-only; `/User`, `/Home`, `/usr` and `/bin` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
 
 There are no hard links: `link()` and `linkat()` fail with `EPERM` on every file system
 ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)).
@@ -493,14 +493,19 @@ volume.
 ## POSIX names
 
 POSIX programs look for some things at fixed paths that this system keeps elsewhere:
-devices it reaches by opening services, and settings that services hold. Three names
-at the root give them those paths:
+devices it reaches by opening services, settings that services hold, and programs. Four
+names at the root give them those paths:
 
 | Path | What it is |
 |---|---|
 | `/dev` | [Devices](#devices), served by [PosixFs](posixfs/posixfs.cpp) as its `dev` source |
 | `/etc` | [Settings files](#settings-files), served by PosixFs as its `etc` source |
-| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database) |
+| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database), and `bin` one to `/Desktop/Apps` |
+| `/bin` | A link the namespace makes to `/Desktop/Apps`, so `/bin/sh` is the [system's sh](../ports/zsh/README.md#sh) |
+
+The Loader starts a program named under `/bin` or `/usr/bin` as the one under `/Desktop/Apps`,
+with its declaration, rather than as a program outside the system's directories; see
+[interpreter lines](../library/loader.md#interpreter-lines).
 
 As with `/tmp`, VFS publishes `/dev` and `/etc` at assembly and opens
 `filesystem.posix` from the system volume the first time something reaches either,

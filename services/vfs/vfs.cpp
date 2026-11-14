@@ -80,7 +80,9 @@ constexpr const char *kTemporaryFormat = "tmpfs";
 // /dev, where devices such as /dev/null are names that open as streams, and /etc, where the time
 // zone and other state are files and links made from services, both served by one program as two
 // sources. Reached on first use for the same reasons as /tmp. /usr is a link to fixed files on the
-// system volume, since nothing in it is made. See services/files.md#posix-names.
+// system volume, since nothing in it is made, and /bin a link to the system's programs, which the
+// Loader starts as named there (library/loader.md#interpreter-lines). See
+// services/files.md#posix-names.
 constexpr const char *kPosixService = "filesystem.posix";
 constexpr const char *kPosixFormat = "posix";
 constexpr const char *kDeviceMount = "dev";
@@ -89,6 +91,8 @@ constexpr const char *kSettingsMount = "etc";
 constexpr const char *kSettingsSource = "etc";
 constexpr const char *kSharedMount = "usr";
 constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
+constexpr const char *kProgramsMount = "bin";
+constexpr const char *kProgramsTarget = "/Desktop/Apps";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
@@ -526,6 +530,7 @@ public:
     roots.push_back(deviceless(kDeviceMount, kPosixService, kDeviceSource, kPosixFormat, false));
     roots.push_back(deviceless(kSettingsMount, kPosixService, kSettingsSource, kPosixFormat, true));
     roots.push_back({kSharedMount, std::string(), 0, 0, false, kSharedTarget});
+    roots.push_back({kProgramsMount, std::string(), 0, 0, false, kProgramsTarget});
 
     assignInodes(volumes);
     assignInodes(roots);

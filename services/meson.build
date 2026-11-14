@@ -485,6 +485,15 @@ failures_test = executable(
 )
 test('service failures', failures_test)
 
+# How the Loader reads a #! line and maps /bin and /usr/bin to the system's programs.
+interpreter_test = executable(
+  'interpreter-test',
+  files('loader/interpreter_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + meson.project_source_root() / 'user-include'] + first_party_warning_flags,
+)
+test('loader interpreter lines', interpreter_test)
+
 # The same parser run over every manifest the build installs; the top-level meson.build makes the
 # images depend on it, so a mistake fails the build rather than the boot.
 manifest_check = executable(

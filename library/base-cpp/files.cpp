@@ -5064,9 +5064,9 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
     return ENOSYS;
   }
 
-  // No mount point is under the namespace's links, /User, /Home and /usr, so the path is matched
-  // with its links resolved: /User/Home is on the volume mounted at /Volumes/Data. A path that no
-  // longer resolves, such as an open file's after its removal, is matched as named.
+  // No mount point is under the namespace's links, /User, /Home, /usr and /bin, so the path is
+  // matched with its links resolved: /User/Home is on the volume mounted at /Volumes/Data. A path
+  // that no longer resolves, such as an open file's after its removal, is matched as named.
   char real[PATH_MAX];
   if (::realpath(resolved.c_str(), real)) {
     resolved = real;

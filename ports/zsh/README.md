@@ -25,10 +25,12 @@ first, since the Loader walks none.
 
 ## sh
 
-`/Desktop/Apps/sh` is a link to zsh. Started under that name, zsh emulates a POSIX shell, as
-upstream's `--emulate sh` does, so a script written for sh runs with `sh script` or `sh -c`. The
-Loader starts only ELF images and nothing reads a script's `#!` line, and there is no `/bin`, so
-such a script is run by naming the shell rather than the script.
+`/Desktop/Apps/sh` is a link to zsh, which `/bin/sh` reaches too. Started under that name, zsh
+emulates a POSIX shell, as upstream's `--emulate sh` does. A script starting `#!/bin/sh` runs as a
+command, since the Loader starts the interpreter a `#!` line names
+([interpreter lines](../../library/loader.md#interpreter-lines)). One without the line is not run
+by a shell when named as a command, as upstream's would in a forked copy of itself, so it runs
+with `sh script`.
 
 ## Redirection
 

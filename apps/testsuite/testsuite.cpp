@@ -7788,6 +7788,14 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // commands and external commands all redirect the same way. The test creates the directory
       // before the shell starts.
       "dir=\"$DESKTOP_TEST_DATA_ROOT/redirection\"; "
+      // Scripts run as commands by the interpreter their #! line names, given the line's argument
+      // and the script's path ahead of their own, and /bin/sh and /usr/bin/env are the installed
+      // sh and env. See library/loader.md#interpreter-lines.
+      "print -l '#!/bin/sh' 'print -- script:$(emulate):$(basename \"$0\"):$1:$2' > $dir/script; "
+      "chmod +x $dir/script; $dir/script one 'two words'; "
+      "print -l '#!/usr/bin/env zsh' 'print -- env-script:$(emulate)' > $dir/env-script; "
+      "chmod +x $dir/env-script; $dir/env-script; "
+      "/bin/sh -c 'print -- bin-sh:$(emulate)'; "
       "print -- one > $dir/out; print -- two >> $dir/out; "
       // Two reads under one redirection: a compound command run in this shell, so they share the
       // descriptor and the second continues where the first stopped.
@@ -8103,6 +8111,9 @@ static int useZsh() {
       "parent:7",
       "not-found:127",
       "sh:sh",
+      "script:sh:script:one:two words",
+      "env-script:zsh",
+      "bin-sh:sh",
       // A relative name a child could only resolve from an inherited directory, printed by a
       // command the shell found on PATH under its own name.
       "Log.schema.json",

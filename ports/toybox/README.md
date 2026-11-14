@@ -123,7 +123,7 @@ interfaces that have no counterpart here.
 | `iconv` | The C library has no `iconv()` |
 | `ipcs`, `ipcrm` | System V IPC, which the C library does not implement |
 | `strace` | Linux's `ptrace()`; `DESKTOP_TRACE_MESSAGES` traces a program's messages ([trace.md](../../library/trace.md)) |
-| `crond`, `crontab`, `bootchartd` | `crond` runs each job with `/bin/sh`, which does not exist, in a vforked child; upstream builds the other two only with fork |
+| `crond`, `crontab`, `bootchartd` | `crond` runs each job with `/bin/sh` in a vforked child; upstream builds the other two only with fork |
 | `sh`, `toysh`, `bash` and toysh's builtins (`cd`, `export`, `[[` and the rest) | toysh, which upstream lists as unfinished, runs pipelines and subshells in vforked children; [zsh](../zsh/README.md) is the shell |
 | `gitclone`, `gitinit`, `gitremote`, `gitfetch`, `gitcheckout` | Upstream's prototype, which fetches only toybox's own repository, over HTTPS |
 | `less` | Absent from the pinned Toybox source |

@@ -537,6 +537,29 @@ when it is first used.
 `useLaunchHandles` in [launch.cpp](../apps/testsuite/launch.cpp) gives AccessProbe a channel and
 an event and checks the refusals.
 
+## Interpreter lines
+
+A file that starts with `#!` is started by the program its first line names, as POSIX systems
+start a script, whoever launches it: a shell, `posix_spawn`, the launcher. The line must end
+within its first 256 bytes and name an absolute path; whatever follows the path on the line,
+blanks trimmed from both ends, is one argument. The interpreter is started with the arguments
+the interpreter's path, that argument if there is one, the file's path as the Loader found it,
+and then the arguments after the launch's own first. So `/Home/bin/tidy -n`, a file starting
+`#!/bin/sh`, runs `/bin/sh /Home/bin/tidy -n`. The file needs its owner's execute bit, as an
+image does ([permissions](../services/files.md#permissions)).
+
+What the interpreter may do is decided as for any program the caller launches: by its own
+declaration and the caller's authority. The file declares nothing, so a script cannot borrow the
+declaration of the program it is named like. The interpreter itself must be an image, and a
+service must be one too. A line naming a relative path, or none, or one too long, fails the launch
+as a file that is not a program does. A file without a `#!` line is not run by any shell: name the
+shell, as `sh file` does.
+
+A program named under `/bin` or `/usr/bin`, which are links to `/Desktop/Apps`
+([POSIX names](../services/files.md#posix-names)), is started as the one there, so `#!/bin/sh`
+and `#!/usr/bin/env python3` start the installed `sh` and `env` with their declarations.
+[interpreter.h](../services/loader/interpreter.h) reads the line and maps the two directories.
+
 ## Application bundles
 
 A program outside `/Desktop` is in a **bundle**: a directory holding the program and,
