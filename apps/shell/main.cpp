@@ -205,10 +205,18 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's event for the panel: Super+Space.
+    // The compositor's events for the panel: Super+Space, and Super held alone.
     options.intercept = [this](const window::Event &event) {
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
+        return true;
+      }
+      if (event.kind == window::Input::kGuide) {
+        showGuide();
+        return true;
+      }
+      if (event.kind == window::Input::kGuideEnd) {
+        hideGuide();
         return true;
       }
       return false;
@@ -1210,6 +1218,104 @@ private:
     rebuildLauncher();
   }
 
+  // The guide to the keys, shown while a Super key is held alone: the current window's commands
+  // that have keys, under its application's name, beside the desktop's own keys. Not over the
+  // launcher. See apps/shell/README.md#the-guide-to-the-keys.
+  void showGuide() {
+    if (launcherOpen_) {
+      return;
+    }
+    guideWanted_ = true;
+    executor_.spawn(findGuide());
+  }
+
+  void hideGuide() {
+    guideWanted_ = false;
+    if (guide_) {
+      guide_.reset();
+      invalidate();
+    }
+  }
+
+  base::Task findGuide() {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    // The desktop's keys do not change while the compositor runs, so they are read once.
+    if (desktopKeys_.empty()) {
+      auto answered = co_await compositorClient_->desktopKeysRequest().send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logWarning("Reading the desktop's keys failed with %ld.",
+                         static_cast<long>(answered.status()));
+      } else {
+        for (auto key : answered.results().getKeys()) {
+          desktopKeys_.push_back({key.getTitle().cStr(), key.getKeys().cStr(), true});
+        }
+      }
+    }
+    auto answered = co_await compositorClient_->currentCommandsRequest().send();
+    if (!running_ || !guideWanted_) {
+      co_return;
+    }
+    Guide guide;
+    if (answered.ok()) {
+      std::string application(answered.results().getApplication().cStr());
+      const auto *entry = application.empty() ? nullptr : catalog_.forProgram(application);
+      guide.application = entry ? entry->name : application.substr(application.rfind('/') + 1);
+      for (auto command : answered.results().getCommands()) {
+        if (command.getKeys().size()) {
+          guide.window.push_back(
+              {command.getTitle().cStr(), command.getKeys().cStr(), command.getEnabled()});
+        }
+      }
+    }
+    guide_ = std::move(guide);
+    invalidate();
+  }
+
+  // Two columns, the window's keys and the desktop's, each a title at the left and its keys at the
+  // right, the window's left out when it has none.
+  ui::Popup guidePopup() {
+    constexpr float kColumn = 296, kGap = 16, kRow = 18;
+    auto column = [&](std::string key, const std::string &heading,
+                      const std::vector<GuideKey> &keys) {
+      std::vector<ui::Element> rows{ui::label("heading", heading, ui::LabelStyle::Heading)};
+      for (size_t index = 0; index < keys.size(); ++index) {
+        const auto &each = keys[index];
+        auto title = ui::label("title", each.title,
+                               each.enabled ? ui::LabelStyle::Normal : ui::LabelStyle::Secondary);
+        auto written = ui::label("keys", each.keys, ui::LabelStyle::Secondary);
+        written.width = ui::content();
+        rows.push_back(ui::row("key-" + std::to_string(index),
+                               {std::move(title), std::move(written)}, {.gap = 12}));
+      }
+      auto built = ui::column(std::move(key), std::move(rows), {.gap = 0});
+      built.width = kColumn;
+      return built;
+    };
+    std::vector<ui::Element> columns;
+    size_t rows = desktopKeys_.size();
+    if (!guide_->window.empty()) {
+      columns.push_back(column("window", guide_->application, guide_->window));
+      rows = std::max(rows, guide_->window.size());
+    }
+    columns.push_back(column("desktop", "Desktop", desktopKeys_));
+    auto count = static_cast<float>(columns.size());
+    auto content = ui::row("guide", std::move(columns), {.gap = kGap, .alignTop = true});
+    auto popup =
+        ui::hud("guide", std::move(content), count * kColumn + (count - 1) * kGap + 2 * kPadding,
+                static_cast<float>(rows + 1) * kRow + 2 * kPadding, ui::HudPlace::Launcher,
+                {model_.lifetime.token(), [this] { hideGuide(); }});
+    popup.title = "Keys";
+    popup.padding = kPadding;
+    popup.interactive = false;
+    return popup;
+  }
+
   // Asks the window to run a command its menu in the launcher chose. A window that has closed or is
   // no longer current since, or no longer has the command, is not asked.
   base::Task runWindowCommand(uint32_t window, std::string id) {
@@ -1651,6 +1757,9 @@ private:
         bar.popups.push_back(noticePopup(*item));
       }
     }
+    if (guide_ && !launcherOpen_) {
+      bar.popups.push_back(guidePopup());
+    }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_) {
       for (auto &child : bar.children) {
@@ -1894,6 +2003,21 @@ private:
   // its application.
   std::optional<launcher::Item> windowMenu_;
   std::shared_ptr<const drawing::Icon> windowIcon_;
+
+  // The guide to the keys: whether Super is held alone for it, what it shows, and the desktop's
+  // keys, read the first time.
+  struct GuideKey {
+    std::string title;
+    std::string keys;
+    bool enabled = true;
+  };
+  struct Guide {
+    std::string application;
+    std::vector<GuideKey> window;
+  };
+  bool guideWanted_ = false;
+  std::optional<Guide> guide_;
+  std::vector<GuideKey> desktopKeys_;
 
   // The system.panel settings, and the programs Quick Launch names, as the setting lists them.
   std::unique_ptr<settings::Store> panel_;

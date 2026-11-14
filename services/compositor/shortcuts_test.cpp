@@ -255,5 +255,51 @@ int main() {
       ++failures;
     }
   }
+  {
+    // Holding Super alone asks for the guide to the keys; any other key under it does not.
+    auto shortcuts = make();
+    auto alone = [&](const char *what, bool wanted) {
+      if (shortcuts.alone() != wanted) {
+        printf("%s: Super should%s be held alone\n", what, wanted ? "" : " not");
+        ++failures;
+      }
+    };
+    alone("nothing held", false);
+    shortcuts.take(kLeftSuper, kPress);
+    alone("Super pressed", true);
+    shortcuts.take(kLeftSuper, kRepeat);
+    alone("Super repeating", true);
+    shortcuts.take(kRightSuper, kPress);
+    alone("the other Super too", true);
+    shortcuts.take(kShift, kPress);
+    alone("Shift under Super", false);
+    shortcuts.take(kShift, kRelease);
+    alone("Shift let go", false);
+    shortcuts.take(kRightSuper, kRelease);
+    shortcuts.take(kLeftSuper, kRelease);
+    alone("Super let go", false);
+    shortcuts.take(kLeftSuper, kPress);
+    alone("Super pressed again", true);
+    shortcuts.take(kM, kPress);
+    alone("a shortcut under it", false);
+    shortcuts.take(kM, kRelease);
+    shortcuts.take(kLeftSuper, kRelease);
+    shortcuts.take(kLeftSuper, kPress, true);
+    alone("Super passed to a window that captured the keyboard", false);
+    shortcuts.take(kLeftSuper, kRelease, true);
+    shortcuts.take(kShift, kPress);
+    shortcuts.take(kLeftSuper, kPress);
+    alone("a key held from before Super", true);
+    shortcuts.take(kShift, kRepeat);
+    alone("and its repeats", true);
+  }
+  {
+    auto shortcuts = make();
+    const auto &bindings = shortcuts.bindings();
+    if (bindings.empty() || bindings.front().command != Command::kFullScreen) {
+      printf("the bindings should be listed in the order they were made\n");
+      ++failures;
+    }
+  }
   return failures ? 1 : 0;
 }

@@ -140,12 +140,21 @@ public:
         return {std::erase(passed_, code) != 0};
       }
       if (!std::ranges::contains(down_, code)) {
+        if (down_.empty()) {
+          alone_ = true;
+        }
         down_.push_back(code);
         if (captured) {
           passed_.push_back(code);
         }
       }
       return {std::ranges::contains(passed_, code)};
+    }
+
+    // Any other key pressed while Super is held, Shift and Control too, is not asking for the
+    // guide.
+    if (action == 1 && !down_.empty()) {
+      alone_ = false;
     }
 
     if (std::ranges::contains(taken_, code)) {
@@ -175,6 +184,22 @@ public:
   // Whether a Super key is held.
   bool held() const { return !down_.empty(); }
 
+  // Whether a Super key is held with no other key pressed since the first went down, as a person
+  // holds it to see the guide to the keys. Never while a held Super key reached a window, as one
+  // pressed while the keyboard is captured does. See services/windows.md, The guide to the keys.
+  bool alone() const { return !down_.empty() && passed_.empty() && alone_; }
+
+  // A key, with exactly the modifiers it needs besides Super, and the command it gives.
+  struct Binding {
+    uint16_t code;
+    uint8_t modifiers;
+    Command command;
+    uint32_t argument;
+  };
+
+  // In the order they were bound, for listing them.
+  const std::vector<Binding> &bindings() const { return bindings_; }
+
 private:
   // Commands a held key would flip back and forth, or repeat, if its repeats gave them too.
   static bool isToggle(Command command) {
@@ -182,13 +207,6 @@ private:
            (command == Command::kMenu) || (command == Command::kSettings) ||
            (command == Command::kSelectAll);
   }
-
-  struct Binding {
-    uint16_t code;
-    uint8_t modifiers;
-    Command command;
-    uint32_t argument;
-  };
 
   // Keeps `held` to the keys of `kind` that are down.
   static void track(const std::vector<uint16_t> &kind, std::vector<uint16_t> &held, uint16_t code,
@@ -227,5 +245,8 @@ private:
   std::vector<uint16_t> shifts_;
   std::vector<uint16_t> controls_;
   std::vector<uint16_t> taken_;
+
+  // Whether no key but Super has been pressed since a Super key went down with none held.
+  bool alone_ = false;
 };
 } // namespace desktop::compositor

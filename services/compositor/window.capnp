@@ -136,6 +136,12 @@ enum InputKind {
   # would: the launcher found it there (Compositor.runCommand). A command the window no longer has,
   # or that cannot run now, is ignored. See services/windows.md, Window commands.
   command @28;
+
+  # Sent to the panel only. A Super key has been held alone long enough to show the guide to the
+  # keys, and then it was let go or another key was pressed with it, which hides it. See
+  # services/windows.md, The guide to the keys.
+  guide @29;
+  guideEnd @30;
 }
 
 # One input event.
@@ -347,6 +353,14 @@ struct WindowCommand {
   destructive @7 :Bool;
 }
 
+# One of the compositor's own keys, as Compositor.desktopKeys lists them for the guide to the keys:
+# the keys, written as library/ui/commands.md writes a chord ("Super+Ctrl+Left"), or with "1–9"
+# or "Arrows" for a key that stands for several, and what they do.
+struct DesktopKey {
+  keys @0 :Text;
+  title @1 :Text;
+}
+
 # A workspace as Compositor.workspaces lists it.
 struct WorkspaceInfo {
   # Stays with the workspace for its life, unlike its position, which changes as others are made
@@ -495,6 +509,11 @@ interface Compositor {
   # gave as disabled. kAccessDenied without `windows:desktop`. See services/windows.md, Window
   # commands.
   runCommand @16 (window :UInt32, id :Text) -> ();
+
+  # The compositor's own keys, the Super keys services/windows.md lists, one entry for keys that do
+  # the same to different places, in the order the guide to the keys shows them. They do not
+  # change while the compositor runs. kAccessDenied without `windows:desktop`.
+  desktopKeys @17 () -> (keys :List(DesktopKey));
 }
 
 interface Window {

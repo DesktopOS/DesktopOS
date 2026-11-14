@@ -111,6 +111,10 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::DRAG_ENDED;
     case desktop::compositor::Input::kCommand:
       return ::InputKind::COMMAND;
+    case desktop::compositor::Input::kGuide:
+      return ::InputKind::GUIDE;
+    case desktop::compositor::Input::kGuideEnd:
+      return ::InputKind::GUIDE_END;
     }
 
     return ::InputKind::MOTION;

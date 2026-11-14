@@ -38,6 +38,23 @@ the shell's own. Production sets PATH, HOME, TMPDIR, TERM, COLORTERM, LC_CTYPE a
 LANG unset so programs follow the [region settings](../../library/locale.md#the-c-library). Shell does not
 run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 
+## The guide to the keys
+
+Holding a Super key alone for a moment shows the guide to the keys while it is held
+([services/windows.md](../../services/windows.md#the-guide-to-the-keys)): a passive
+[HUD surface](../../services/windows.md#hud-surfaces) where the launcher opens, which takes neither
+the pointer nor focus. Its left column, headed by the focused window's application, lists that
+window's [commands](../../library/ui/commands.md) that have keys, those that cannot run now grayed;
+its right column, **Desktop**, the compositor's keys. A window with no commands with keys leaves
+only the right one. Letting go of Super, or pressing another key with it, hides it, and it is not
+shown while the launcher is open.
+
+The window's commands are read each time it is shown, and the compositor's keys the first time, since
+they do not change. Two columns of 296 units and the twenty rows the desktop's keys take fit a screen
+of 640 by 400 units, as [tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a scale of 2
+is; a window with more commands with keys makes the guide taller, and the compositor holds it inside
+the screen.
+
 ## Power
 
 The [Power service](../../services/power.md) does the work; the shell only

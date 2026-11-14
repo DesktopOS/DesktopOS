@@ -867,6 +867,10 @@ Input kindOf(::InputKind kind) {
     return Input::kDragEnded;
   case ::InputKind::COMMAND:
     return Input::kCommand;
+  case ::InputKind::GUIDE:
+    return Input::kGuide;
+  case ::InputKind::GUIDE_END:
+    return Input::kGuideEnd;
   }
 
   return Input::kMotion;

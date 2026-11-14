@@ -118,6 +118,11 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(drive.StepError):
             drive.action_of({"press": "a"})
 
+    def test_a_key_can_be_held(self) -> None:
+        self.assertEqual(drive.action_of({"key": "meta", "hold": 2}), "key")
+        with self.assertRaises(drive.StepError):
+            drive.action_of({"type": "a", "hold": 2})
+
     def test_key_names(self) -> None:
         self.assertEqual(drive.key_codes("meta-spc"), ["meta_l", "spc"])
         self.assertEqual(drive.key_codes("ctrl-shift-t"), ["ctrl", "shift", "t"])

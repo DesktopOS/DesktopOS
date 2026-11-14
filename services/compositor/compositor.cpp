@@ -560,6 +560,81 @@ constexpr uint64_t kIdleSlack = 1'000'000;
 // How late showing the workspace a dragged window is held over may be, which is not noticed.
 constexpr uint64_t kSpringSlack = 20'000;
 
+// How long a Super key is held alone before the panel is told to show the guide to the keys, and
+// how late that may be. Long enough that a Super key pressed for a shortcut never shows it.
+constexpr uint64_t kGuideDelay = 750'000;
+constexpr uint64_t kGuideSlack = 20'000;
+
+// How the guide to the keys writes a key the compositor binds, as library/ui/commands.md writes
+// chords.
+std::string keyName(uint16_t code) {
+  auto key = static_cast<::Key>(code);
+  auto letter = static_cast<uint16_t>(::Key::A), digit = static_cast<uint16_t>(::Key::DIGIT1);
+  if (key >= ::Key::A && key <= ::Key::Z) {
+    return std::string(1, static_cast<char>('A' + (code - letter)));
+  }
+  if (key >= ::Key::DIGIT1 && key <= ::Key::DIGIT9) {
+    return std::string(1, static_cast<char>('1' + (code - digit)));
+  }
+  switch (key) {
+  case ::Key::COMMA:
+    return ",";
+  case ::Key::SPACE:
+    return "Space";
+  case ::Key::ENTER:
+    return "Enter";
+  case ::Key::ESCAPE:
+    return "Escape";
+  case ::Key::DELETE:
+    return "Delete";
+  case ::Key::PAGE_UP:
+    return "Page Up";
+  case ::Key::PAGE_DOWN:
+    return "Page Down";
+  case ::Key::LEFT:
+    return "Left";
+  case ::Key::RIGHT:
+    return "Right";
+  case ::Key::UP:
+    return "Up";
+  case ::Key::DOWN:
+    return "Down";
+  default:
+    return "?";
+  }
+}
+
+// What the compositor's keys do, as the guide to the keys says it, in the order it shows them.
+// Where one entry stands for several keys, as the four arrows that focus beside, the nine digits
+// that show a workspace or a pair that go both ways, `keys` names them, and the command's first
+// binding gives the modifiers.
+struct DesktopKeyTitle {
+  desktop::compositor::Command command;
+  const char *title;
+  const char *keys = nullptr;
+};
+constexpr DesktopKeyTitle kDesktopKeys[] = {
+    {desktop::compositor::Command::kLauncher, "Launcher"},
+    {desktop::compositor::Command::kMenu, "Window menu"},
+    {desktop::compositor::Command::kSettings, "Application settings"},
+    {desktop::compositor::Command::kCopy, "Copy, cut, paste", "C, X, V"},
+    {desktop::compositor::Command::kSelectAll, "Select all"},
+    {desktop::compositor::Command::kPlumb, "Open what is selected"},
+    {desktop::compositor::Command::kClose, "Close the window"},
+    {desktop::compositor::Command::kFullScreen, "Fullscreen"},
+    {desktop::compositor::Command::kFloat, "Float the window"},
+    {desktop::compositor::Command::kFocusLeft, "Focus the window beside", "Arrows"},
+    {desktop::compositor::Command::kMoveLeft, "Move the window", "Arrows"},
+    {desktop::compositor::Command::kNextTab, "Next or previous tab", "Page Down, Up"},
+    {desktop::compositor::Command::kShowWorkspace, "Show a workspace", "1\u20139"},
+    {desktop::compositor::Command::kSendToWorkspace, "Send the window there", "1\u20139"},
+    {desktop::compositor::Command::kNextWorkspace, "Next or previous workspace", "Right, Left"},
+    {desktop::compositor::Command::kCarryToNextWorkspace, "Carry the window", "Right, Left"},
+    {desktop::compositor::Command::kNewWorkspace, "New workspace"},
+    {desktop::compositor::Command::kDeleteWorkspace, "Delete the workspace"},
+    {desktop::compositor::Command::kReleaseCapture, "Release keyboard capture"},
+};
+
 // Caption text for a font at a scale, or null if its family is not installed, which callers must
 // handle. Without it the compositor still draws windows, borders and buttons, but not caption text.
 std::unique_ptr<desktop::drawing::Text> openTitle(const std::string &family,
@@ -870,6 +945,9 @@ public:
   // logical units. False without a panel or a current window. See Compositor.currentMenu.
   bool currentMenu(int32_t left, uint32_t width);
 
+  // Answers with the compositor's own keys. See Compositor.desktopKeys.
+  void desktopKeys(::Compositor::DesktopKeysResults::Builder results) const;
+
   // Answers with the current window's commands. See Compositor.currentCommands.
   void currentCommands(::Compositor::CurrentCommandsResults::Builder results);
 
@@ -940,6 +1018,12 @@ public:
   // has been held there long enough to show that workspace; see Spring.
   void holdOver(uint32_t window, uint32_t workspace);
   desktop::base::Task watchSpring();
+
+  // Shows the guide to the keys once a Super key has been held alone for kGuideDelay, and hides it
+  // when that ends, by telling the panel. Called after every key the shortcuts see. See
+  // services/windows.md, The guide to the keys.
+  void followGuide();
+  desktop::base::Task watchGuide();
 
   // Takes a window still being dragged to a workspace and shows it there, the drag going on. A
   // window fullscreen there leaves fullscreen, as focusing another window makes it, so the one
@@ -1417,6 +1501,13 @@ private:
   desktop::compositor::Spring spring_;
   desktop::base::Timer springTimer_;
   bool springWatching_ = false;
+
+  // When the guide to the keys is due, while a Super key is held alone; whether its timer is being
+  // waited on; and whether the panel was told to show it.
+  uint64_t guideDue_ = 0;
+  desktop::base::Timer guideTimer_;
+  bool guideWatching_ = false;
+  bool guideShown_ = false;
 
   // The last kPassesKept passes, oldest first.
   std::deque<Pass> passes_;
@@ -2986,6 +3077,7 @@ void Screen::key(uint16_t code, uint8_t action) {
 
   auto captured = seat_.keyboardOwner() != 0 && seat_.keyboardOwner() == seat_.focus();
   auto shortcut = shortcuts_.take(code, action, captured);
+  followGuide();
   if (!shortcut.pass) {
     command(shortcut.command, shortcut.argument);
     return;
@@ -3459,6 +3551,84 @@ void Screen::answerCurrent() {
     wait.context.reply();
     return true;
   });
+}
+
+void Screen::followGuide() {
+  if (!shortcuts_.alone()) {
+    guideDue_ = 0;
+    if (std::exchange(guideShown_, false)) {
+      tellPanel(desktop::compositor::Input::kGuideEnd);
+    }
+    return;
+  }
+  if (guideShown_ || guideDue_ || !panel_) {
+    return;
+  }
+  guideDue_ = monotonicNow() + kGuideDelay;
+  if (!guideTimer_.valid()) {
+    try {
+      guideTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the timer for the guide to the keys (%s).",
+                                thrown.what());
+      return;
+    }
+  }
+  if (!guideWatching_) {
+    guideWatching_ = true;
+    executor_.spawn(watchGuide());
+  }
+}
+
+desktop::base::Task Screen::watchGuide() {
+  // Until Super is let go or used, or the guide is shown. Holding Super again before the wait ends
+  // only moves the deadline.
+  while (guideDue_) {
+    if (monotonicNow() >= guideDue_) {
+      guideDue_ = 0;
+      guideShown_ = true;
+      tellPanel(desktop::compositor::Input::kGuide);
+      break;
+    }
+    guideTimer_.set(desktop::base::Deadline(std::chrono::microseconds(guideDue_)),
+                    std::chrono::microseconds(kGuideSlack));
+    auto status = co_await desktop::base::Awaitable(executor_, guideTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logWarning("Waiting to show the guide to the keys failed with %ld.",
+                                static_cast<long>(status));
+      guideDue_ = 0;
+      break;
+    }
+  }
+  guideWatching_ = false;
+}
+
+void Screen::desktopKeys(::Compositor::DesktopKeysResults::Builder results) const {
+  using desktop::compositor::Modifier;
+  std::vector<std::pair<std::string, const char *>> keys;
+  for (const auto &described : kDesktopKeys) {
+    const auto &bindings = shortcuts_.bindings();
+    auto found = std::ranges::find(bindings, described.command,
+                                   &desktop::compositor::Shortcuts::Binding::command);
+    if (found == bindings.end()) {
+      continue;
+    }
+    std::string written = "Super";
+    if (found->modifiers & Modifier::kControl) {
+      written += "+Ctrl";
+    }
+    if (found->modifiers & Modifier::kShift) {
+      written += "+Shift";
+    }
+    written += '+';
+    written += described.keys ? described.keys : keyName(found->code);
+    keys.emplace_back(std::move(written), described.title);
+  }
+  auto list = results.initKeys(static_cast<unsigned>(keys.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list[index].setKeys(keys[index].first);
+    list[index].setTitle(keys[index].second);
+  }
 }
 
 void Screen::currentCommands(::Compositor::CurrentCommandsResults::Builder results) {
@@ -5550,6 +5720,15 @@ public:
       co_return;
     }
     screen_.currentCommands(context.results());
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled desktopKeys(DesktopKeysContext context) override {
+    if (!allowed(context, "list the desktop's keys")) {
+      co_return;
+    }
+    screen_.desktopKeys(context.results());
     context.reply();
     co_return;
   }

@@ -73,6 +73,11 @@ enum class Input {
 
   // Run the command `command` names, which the launcher chose (Compositor.runCommand).
   kCommand,
+
+  // Sent to the panel only: Super held alone long enough for the guide to the keys, and then let go
+  // or used with another key.
+  kGuide,
+  kGuideEnd,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

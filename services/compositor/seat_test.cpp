@@ -98,6 +98,10 @@ const char *nameOf(Input kind) {
     return "dragEnded";
   case Input::kCommand:
     return "command";
+  case Input::kGuide:
+    return "guide";
+  case Input::kGuideEnd:
+    return "guideEnd";
   }
 
   return "?";

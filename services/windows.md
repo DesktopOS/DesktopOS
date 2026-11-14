@@ -628,6 +628,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
+| Super, held alone | Show the guide to the keys while it is held; see [The guide to the keys](#the-guide-to-the-keys) |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
 window moved while it shares its stack moves out into a new stack on that side; one
@@ -1392,6 +1393,9 @@ rather than as a key: `launcher`, which opens or closes the
 panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
 captured window, as other shortcuts do.
 
+A Super key held alone is the panel's too: `guide` asks it to show
+[the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it.
+
 ### Cursors
 
 Cursors are named: the names are the icons in the Cursors set,
@@ -1626,6 +1630,23 @@ it said ignores a `command` for one it no longer has or cannot run. The Shell's 
 current window's commands this way ([launcher.md](../apps/shell/launcher.md#the-current-windows-commands)).
 
 The suite's `useCurrentWindow` gives commands, reads them back, runs one and checks the refusals.
+
+## The guide to the keys
+
+Holding a Super key alone asks for a guide to the keys that apply: those of the focused window's
+commands, and the compositor's own. Once a Super key has been held 750 ms (`kGuideDelay` in
+[compositor.cpp](compositor/compositor.cpp)) with no other key pressed since the first went down,
+Shift and Control included, the panel hears `guide`; letting go of Super, or pressing any other key
+with it, as a shortcut does, sends `guideEnd`. A Super key that reached a window during
+[keyboard capture](#keyboard-capture) asks for nothing (`Shortcuts::alone` in
+[shortcuts.h](compositor/shortcuts.h), tested on the build machine).
+
+The panel draws the guide. `Compositor.currentCommands` gives it the current window's
+[commands](#window-commands), and `Compositor.desktopKeys` the compositor's keys, each with what it
+does, in the order the guide shows them: one entry stands for keys that do the same to different
+places, as Super and an arrow or a digit, or the same both ways, as Super+Page Down and Up. They are
+written from the compositor's own bindings, so the guide cannot list a key the compositor does not
+answer. The Shell's guide is described in [apps/shell/README.md](../apps/shell/README.md#the-guide-to-the-keys).
 
 ## HUD surfaces
 

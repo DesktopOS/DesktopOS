@@ -2,8 +2,9 @@
 
 A command is something a window can be asked to do, such as Save or Show Hidden Files. A window
 declares each of its commands once, in one place, and everything that offers them reads that
-declaration: its [menu](launcher.md#application-menus) has a row for each, its keys run them, and
-the Shell's launcher finds them while it is the current window.
+declaration: its [menu](launcher.md#application-menus) has a row for each, its keys run them, the
+Shell's launcher finds them while it is the current window, and holding Super shows the keys that
+run them.
 Nothing else says what a command is called or which keys run it, so the keys a menu row shows are
 the keys that run it.
 
@@ -108,7 +109,9 @@ A window tells the compositor what its commands are (`Window.setCommands`) as th
 the keys each has now, and the Shell's launcher searches the
 [current window's](../../services/windows.md#window-commands) and runs the one chosen, which reaches
 the window as a `command` event naming its id
-([launcher.md](../../apps/shell/launcher.md#the-current-windows-commands)). A
+([launcher.md](../../apps/shell/launcher.md#the-current-windows-commands)). The
+[guide to the keys](../../apps/shell/README.md#the-guide-to-the-keys), shown while Super is held,
+lists those that have keys beside the compositor's own. A
 [`CommandExport`](../../user-include/ui/input.h) does the window's half: it says what the commands are
 whenever they differ from what the compositor was last told, at most `window::kMaximumCommands` of
 them, and runs the command a `command` event names, if the window has it and it is enabled. A window

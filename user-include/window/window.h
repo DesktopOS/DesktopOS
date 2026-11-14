@@ -132,6 +132,12 @@ enum class Input {
   // Run the command `command` names, one given with Window::setCommands, as its keys would: the
   // launcher found it. See services/windows.md, Window commands.
   kCommand,
+
+  // Sent to the panel only. A Super key has been held alone long enough to show the guide to the
+  // keys, and then it was let go or another key was pressed with it. See services/windows.md, The
+  // guide to the keys.
+  kGuide,
+  kGuideEnd,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.

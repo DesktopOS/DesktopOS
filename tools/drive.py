@@ -23,6 +23,8 @@ A step file is a JSON list of steps, each an object with one action:
     {"key": "meta-spc"}                                  press keys together: QEMU qcode names joined by "-", plus
                                                          the aliases meta, super, ctrl, enter, space, escape and
                                                          single characters ("ctrl-c", "shift-tab", "meta-q")
+    {"key": "meta", "hold": 2}                           hold them down this many seconds rather than 0.03; the
+                                                         steps after it run while they are held
     {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right or middle, and
                                                          count 2 for a double click
     {"move": [x, y]}                                     move the pointer there
@@ -157,7 +159,7 @@ ALIASES = {
 ACTIONS = {
     "wait": {"timeout"},
     "type": set(),
-    "key": set(),
+    "key": {"hold"},
     "click": {"button", "count"},
     "move": set(),
     "drag": {"button"},
@@ -481,8 +483,11 @@ class Machine:
                 raise StepError("not on the console after " + str(step.get("timeout", WAIT_SECONDS)) + " seconds")
             time.sleep(0.1)
 
-    def send_keys(self, codes: list[str]) -> None:
-        self.qmp.execute("send-key", {"keys": [{"type": "qcode", "data": code} for code in codes], "hold-time": 30})
+    def send_keys(self, codes: list[str], hold: float = 0.03) -> None:
+        # QEMU lets go after the hold time and answers at once, so later steps run while the keys are down.
+        self.qmp.execute(
+            "send-key", {"keys": [{"type": "qcode", "data": code} for code in codes], "hold-time": round(hold * 1000)}
+        )
 
     def do_type(self, text, step) -> str:
         if not isinstance(text, str):
@@ -503,7 +508,10 @@ class Machine:
     def do_key(self, text, step) -> str:
         if not isinstance(text, str) or not text:
             raise StepError("key takes key names joined by -")
-        self.send_keys(key_codes(text))
+        hold = step.get("hold", 0.03)
+        if isinstance(hold, bool) or not isinstance(hold, (int, float)) or not 0 < hold <= 10:
+            raise StepError("hold is seconds, more than 0 and at most 10")
+        self.send_keys(key_codes(text), hold)
         return ""
 
     def pointer(self, x: int, y: int) -> None:
