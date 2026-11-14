@@ -265,7 +265,7 @@ struct Controller {
   std::unique_ptr<rpc::DeviceManager::Client> manager;
 
   // The HID peers paired with or restored, by Sapphire's peer identifier; those forgotten whose
-  // devices' calls may still be in flight; and the pairings asked for.
+  // devices' calls may still be in flight; and the pairings `pair` asked for, until it answers.
   std::map<uint64_t, std::unique_ptr<HidPeer>> peers;
   std::vector<std::unique_ptr<HidPeer>> retired;
   std::set<uint64_t> pairing;
@@ -509,10 +509,11 @@ base::Task keepBackgroundScan(Controller &controller) {
 
 enum class Served { kServed, kInsecure, kNoHid };
 
-// Takes a link to a peer: encrypts it, pairing if asked to or else with the bond's key, then reads
-// and subscribes to its HID service. A link it cannot serve is dropped, which disconnects it.
+// Takes a link to a peer: encrypts it, pairing if `pair` asked for that or else with the bond's
+// key, then reads and subscribes to its HID service. A link it cannot serve is dropped, which
+// disconnects it.
 base::Async<Served> serve(Controller &controller, HidPeer &hid,
-                          std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link, bool pairing) {
+                          std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
   auto id = hid.peer();
   hid.connection = std::move(link);
   hid.connection->set_closed_callback([&controller, &hid] {
@@ -521,15 +522,11 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
     base::logInfo("%s: %s disconnected.", controller.name.c_str(), hid.name().c_str());
   });
 
-  if (pairing) {
-    controller.pairing.insert(id.value());
-  }
   auto secured = std::make_shared<Answer<bool>>(controller.executor);
   controller.adapter->le()->Pair(
       id, bt::sm::SecurityLevel::kEncrypted, bt::sm::BondableMode::Bondable,
       [secured](bt::sm::Result<> status) { secured->set(status.is_ok()); });
   auto encrypted = co_await secured->wait();
-  controller.pairing.erase(id.value());
   auto served = !encrypted                ? Served::kInsecure
                 : (co_await hid.attach()) ? Served::kServed
                                           : Served::kNoHid;
@@ -617,7 +614,7 @@ base::Task reconnect(Controller &controller,
   }
   Busy busy(controller);
   auto &hid = *found->second;
-  auto served = co_await serve(controller, hid, std::move(link), false);
+  auto served = co_await serve(controller, hid, std::move(link));
   if (served == Served::kServed) {
     if (!hid.device.empty()) {
       base::logInfo("%s: %s connected again.", controller.name.c_str(), hid.name().c_str());
@@ -918,6 +915,7 @@ public:
       co_return;
     }
     auto id = peer->identifier();
+    auto bonded = peer->bonded();
     Busy busy(controller_);
     controller_.reap();
 
@@ -941,16 +939,29 @@ public:
                                        addressName(*address));
     }
     auto &hid = *slot;
-    auto served = co_await serve(controller_, hid, std::move(link), true);
+    controller_.pairing.insert(id.value());
+    auto served = co_await serve(controller_, hid, std::move(link));
+    controller_.pairing.erase(id.value());
     if (served != Served::kServed) {
       // A peer never published is not one this serves, so it is not taken back if it reconnects.
       if (hid.device.empty()) {
         controller_.peers.erase(id.value());
       }
+      // Nor is a bond the pairing made with a peer this cannot serve, such as one with no HID
+      // service, kept: it would connect again whenever the peer advertised, only to be dropped.
+      if (!bonded && controller_.adapter->peer_cache()->FindById(id)) {
+        controller_.adapter->le()->Disconnect(id);
+        if (!controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
+          base::logWarning("%s could not drop the bond with peer %s.", controller_.name.c_str(),
+                           bt_str(id));
+        }
+      }
+      controller_.changed();
       context.fail(served == Served::kInsecure ? SystemCallError::kAccessDenied
                                                : SystemCallError::kBadFormat);
       co_return;
     }
+    controller_.changed();
     if (!(co_await publish(controller_, hid))) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -992,10 +1003,13 @@ public:
     while (since && (since == controller_.generation)) {
       co_await controller_.changes;
     }
+    // A bond `pair` is still making is left out until it answers, since one with a peer it
+    // cannot serve is dropped.
     std::vector<const bt::gap::Peer *> bonded;
     if (controller_.initialized) {
-      controller_.adapter->peer_cache()->ForEach([&bonded](const bt::gap::Peer &peer) {
-        if (peer.le() && peer.le()->bond_data()) {
+      controller_.adapter->peer_cache()->ForEach([this, &bonded](const bt::gap::Peer &peer) {
+        if (peer.le() && peer.le()->bond_data() &&
+            !controller_.pairing.contains(peer.identifier().value())) {
           bonded.push_back(&peer);
         }
       });

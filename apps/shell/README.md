@@ -141,14 +141,8 @@ declares `bar.*`, opens each such name the system's manifests declare once it ha
 follows it; an item is on the bar while its service says it is shown. A service that ends is
 opened again, which starts it again, and its item leaves the bar only if it cannot be. The items
 are in the order the `system.panel.items` setting lists
-their names ([panel.json](panel.json)), then by name; the shell follows the setting.
-
-| Item | Service | Pressing it |
-|---|---|---|
-| `bar.battery` | [Power](../../services/power.md#the-battery-on-the-bar) | does nothing |
-| `bar.brightness` | [Compositor](../../services/windows.md#brightness) | opens a slider |
-| `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | opens a slider with Mute below it |
-| `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | opens a menu of networks |
+their names ([panel.json](panel.json)), then by name; the shell follows the setting. The items the
+system's services publish are listed in [library/bar/README.md](../../library/bar/README.md).
 
 An item's menu and slider are anchored popups centered below its icon, which close when they lose
 focus. A slider has focus as it opens, so the arrow keys move it a step and Page Up and Down a page;

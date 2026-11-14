@@ -18,6 +18,8 @@
     "wireless": { "source": "controls/wireless.svg" },
     "wireless-off": { "source": "controls/wireless-off.svg" },
     "wireless-joining": { "source": "controls/wireless-joining.svg" },
+    "bluetooth": { "source": "controls/bluetooth.svg" },
+    "bluetooth-off": { "source": "controls/bluetooth-off.svg" },
     "folder": { "source": "controls/folder.svg" },
     "file": { "source": "controls/file.svg" },
     "back": { "source": "controls/back.svg" },

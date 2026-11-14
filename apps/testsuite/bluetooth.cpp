@@ -7,6 +7,8 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <arpa/inet.h>
+#include <baritem.capnp.h>
+#include <baritem.rpc.h>
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
@@ -38,8 +40,9 @@
 
 // Bluetooth against RootCanal, the virtual controller the guest reaches through a virtio console
 // port, and the simulated MX Master 3S on it (tools/bluetooth/mouse.py), through the bluetooth
-// service and the driver beneath it: the controller comes up, a scan hears the mouse, pairing
-// publishes its HID device, which HidPointer binds, and keeps its bond, the mouse's reports arrive,
+// service and the driver beneath it: the controller comes up, a scan hears the mouse, pairing from
+// the bar item's pairing menu publishes its HID device, which HidPointer binds, and keeps its bond,
+// the bar item lists it connected, the mouse's reports arrive,
 // and once it sleeps and wakes it connects again under the same device. Then Bluetooth is turned
 // off and on, and the service hands the controller the bond it kept, so the mouse connects again
 // without pairing; `bt` lists it, and `bt forget` drops it. Runs where tools/run.py started them
@@ -226,6 +229,36 @@ base::Async<Listed> listed(rpc::BluetoothDevices::Client &bluetooth, const std::
   co_return result;
 }
 
+// An entry the bar item's menu `menu` shows now, by its label: its identifier, empty when the menu
+// has no such entry, whether it is enabled, and its detail.
+struct BarEntry {
+  std::string identifier;
+  bool enabled = false;
+  std::string detail;
+};
+
+base::Async<BarEntry> barEntry(rpc::BarItem::Client &item, std::string_view menu,
+                               std::string_view label) {
+  BarEntry found;
+  auto request = item.stateRequest();
+  request.setSince(0);
+  auto answered = co_await request.send();
+  if (!answered.ok() || !answered.results().getState().getPopup().isMenus()) {
+    co_return found;
+  }
+  for (auto shown : answered.results().getState().getPopup().getMenus()) {
+    if (std::string_view(shown.getIdentifier().cStr()) != menu) {
+      continue;
+    }
+    for (auto entry : shown.getEntries()) {
+      if (!entry.isSeparator() && (std::string_view(entry.getLabel().cStr()) == label)) {
+        found = {entry.getIdentifier().cStr(), entry.getEnabled(), entry.getDetail().cStr()};
+      }
+    }
+  }
+  co_return found;
+}
+
 // Input reports the driver has received from the mouse.
 base::Async<uint64_t> reports(rpc::Bluetooth::Client &controller) {
   uint64_t count = 0;
@@ -303,7 +336,20 @@ base::Task exercise(base::Executor &executor, int &failures) {
                                      rpc::BluetoothDevices::kInterfaceId);
   rpc::BluetoothDevices::Client bluetooth(devicesTransport);
   devicesTransport.start();
+  auto itemChannel = co_await base::openService(executor, "bar.bluetooth");
+  if (!itemChannel.ok()) {
+    fail("the bar's Bluetooth item would not open");
+    devicesTransport.stop();
+    transport.stop();
+    executor.stop();
+    co_return;
+  }
+  base::rpc::Client itemTransport(executor, itemChannel.handles.service.take(),
+                                  rpc::BarItem::kInterfaceId);
+  rpc::BarItem::Client item(itemTransport);
+  itemTransport.start();
   auto stop = [&] {
+    itemTransport.stop();
     devicesTransport.stop();
     transport.stop();
     executor.stop();
@@ -380,22 +426,48 @@ base::Task exercise(base::Executor &executor, int &failures) {
     co_return;
   }
 
-  // Pairing publishes the mouse's HID device, which HidPointer binds, and the service keeps it.
-  auto pair = bluetooth.pairRequest();
-  pair.setController(name.c_str());
-  auto address = pair.initAddress();
-  address.setBytes(capnp::Data::Reader(mouseAddress.data(), mouseAddress.size()));
-  address.setType(mouseType);
-  if (!(co_await pair.send()).ok()) {
-    fail("pairing with the mouse failed");
+  // Pairing as a person does, from the bar item: its pairing menu scans as it is shown and offers
+  // the mouse, and choosing it publishes the mouse's HID device, which HidPointer binds, and the
+  // service keeps it.
+  auto showing = item.openedRequest();
+  showing.setMenu("pair");
+  (void)co_await showing.send();
+  BarEntry offered;
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        offered = co_await barEntry(item, "pair", kMouseName);
+        co_return offered.enabled;
+      }))) {
+    fail("the bar's pairing menu did not offer the mouse");
     stop();
     co_return;
   }
-  auto mouse = co_await listed(bluetooth, name);
-  if (!mouse.found || (mouse.controller != name) || !mouse.connected || mouse.device.empty()) {
-    fail("the paired mouse is not listed as connected and published");
+  if (offered.detail.find("Mouse") == std::string::npos) {
+    fail("the bar's pairing menu did not say the mouse is a mouse");
   }
-  printf("  Paired with the mouse, published as %s.\n", mouse.device.c_str());
+  auto choose = item.activateRequest();
+  choose.setEntry(offered.identifier.c_str());
+  if (!(co_await choose.send()).ok()) {
+    fail("the bar's pairing menu would not pair with the mouse");
+    stop();
+    co_return;
+  }
+  Listed mouse;
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        mouse = co_await listed(bluetooth, name);
+        co_return mouse.found &&mouse.connected && !mouse.device.empty();
+      }))) {
+    fail("pairing with the mouse from the bar failed");
+    stop();
+    co_return;
+  }
+  if ((mouse.controller != name) || (mouse.address != mouseAddress) || (mouse.type != mouseType)) {
+    fail("the paired mouse is not listed with the address the scan heard and its controller");
+  }
+  auto paired = co_await barEntry(item, "devices", kMouseName);
+  if (paired.identifier.empty() || (paired.detail != "Connected")) {
+    fail("the bar item does not list the paired mouse as connected");
+  }
+  printf("  Paired with the mouse from the bar, published as %s.\n", mouse.device.c_str());
 
   auto bonds = co_await controller.bondsRequest().send();
   bool bonded = false;
@@ -554,6 +626,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
     fail("the forgotten mouse stayed connected");
   } else {
     printf("  Forgotten, the mouse was disconnected and its bond dropped.\n");
+  }
+  if (!(co_await barEntry(item, "devices", kMouseName)).identifier.empty()) {
+    fail("the bar item still lists the forgotten mouse");
   }
 
   stop();

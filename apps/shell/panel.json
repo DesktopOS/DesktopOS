@@ -16,7 +16,7 @@
       "type": "array",
       "title": "Bar items",
       "description": "The order of the icons services put on the bar before the clock, each named by the service that shows it. Any not listed follow in order of name.",
-      "default": ["bar.battery", "bar.brightness", "bar.volume", "bar.wireless"],
+      "default": ["bar.battery", "bar.brightness", "bar.volume", "bar.bluetooth", "bar.wireless"],
       "items": {"type": "string"}
     }
   }

@@ -31,7 +31,9 @@ enum class Picture : uint8_t {
   Wireless,
   WirelessOff,
   WirelessJoining,
-  Power
+  Power,
+  Bluetooth,
+  BluetoothOff
 };
 enum class Supply : uint8_t { Battery, Charging, Mains };
 enum class Mark : uint8_t { None, Check, Radio };

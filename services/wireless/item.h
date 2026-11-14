@@ -202,9 +202,11 @@ public:
     return state;
   }
 
-  // The menu the icon opens. Each row stays open, to show what it started.
+  // The menu the icon opens, which scans as it is shown. Each row stays open, to show what it
+  // started.
+  static constexpr const char *kNetworks = "networks";
   bar::Menu networksMenu() const {
-    bar::Menu menu{"networks", {}, kWidth, kRows};
+    bar::Menu menu{kNetworks, {}, kWidth, kRows};
     auto &rows = menu.entries;
     auto acting = available() && !busy && !scanning;
     rows.push_back(

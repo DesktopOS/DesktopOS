@@ -265,7 +265,7 @@ public:
       auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
       if (glyph_ == Icon::Battery) {
         battery(p, b, value_, supply_, tint);
-      } else if (glyph_ == Icon::Wireless && value_ <= 0) {
+      } else if ((glyph_ == Icon::Wireless || glyph_ == Icon::Bluetooth) && value_ <= 0) {
         if (const auto *picture = pictures.of(glyph_)) {
           p.picture(*picture, b, colors.grayText);
         }

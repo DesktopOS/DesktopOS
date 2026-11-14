@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The Bluetooth rune struck through, as Wi-Fi's is while off. -->
+  <path d="M4.5 4.75 L11.5 11.25 L8 14.5 V1.5 L11.5 4.75 L4.5 11.25"
+        fill="none" stroke="#000000" stroke-width="1.4" stroke-linecap="round"
+        stroke-linejoin="round"/>
+  <path d="M2 2 L14 14" fill="none" stroke="#ffffff" stroke-width="3.5"/>
+  <path d="M2 2 L14 14" fill="none" stroke="#000000" stroke-width="1.4"/>
+</svg>

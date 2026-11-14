@@ -973,10 +973,11 @@ package_manifests += files('wireless/wireless.json')
 # See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
 capnp_schemas += {'bluetoothdevices': 'services/bluetooth/bluetoothdevices.capnp'}
 program_sources += {'BluetoothDevices': files('bluetooth/bluetooth.cpp')}
-program_libraries += {'BluetoothDevices': ['settings']}
+program_libraries += {'BluetoothDevices': ['settings', 'bar']}
 program_schemas += {
   'BluetoothDevices': [
     'bluetoothdevices',
+    'baritem',
     'bluetooth',
     'keys',
     'device',
@@ -986,6 +987,14 @@ program_schemas += {
 }
 service_programs += ['BluetoothDevices']
 package_manifests += files('bluetooth/bluetoothdevices.json')
+
+bluetooth_item_test = executable(
+  'bluetooth-item-test',
+  files('bluetooth/item_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('bar bluetooth', bluetooth_item_test)
 
 wireless_policy_test = executable(
   'wireless-policy-test',

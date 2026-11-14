@@ -33,6 +33,7 @@ struct Export Pictures {
   std::optional<drawing::Icon> power;
   std::optional<drawing::Icon> volume, volumeMuted;
   std::optional<drawing::Icon> wireless, wirelessOff, wirelessJoining;
+  std::optional<drawing::Icon> bluetooth, bluetoothOff;
   std::optional<drawing::Icon> folder, file;
   std::optional<drawing::Icon> back, forward, up;
   std::optional<drawing::Icon> workspaces;

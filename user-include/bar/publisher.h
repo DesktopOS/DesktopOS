@@ -29,8 +29,9 @@ class Export Actions {
 public:
   virtual ~Actions();
 
-  // The Shell opened the item's popup.
-  virtual void opened();
+  // The Shell showed the menu `menu`, as the popup opened or in place of another, or with an empty
+  // `menu` opened the level's slider.
+  virtual void opened(std::string menu);
 
   // An entry was chosen, or with an empty entry, the icon pressed. A form for the Shell to show, or
   // an empty one.

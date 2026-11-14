@@ -12,6 +12,7 @@ person does with it.
 | `bar.brightness` | [Compositor](../../services/windows.md#brightness) | a slider |
 | `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | a slider and Mute |
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
+| `bar.bluetooth` | [BluetoothDevices](../../drivers/bluetooth.md#the-bar-item) | a menu of paired devices, and of devices to pair with |
 | `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
 
 ## The protocol
@@ -57,8 +58,10 @@ A **level** is a value set with a vertical slider, with its value and unit above
 (**toggles**) below it, as Mute is below the volume.
 
 Everything an item shows comes from its state, so a menu stays current while it is open: the Wi-Fi
-menu shows a scan's networks as they arrive. The Shell tells an item when it opens its popup
-(`opened`), for an item that refreshes then.
+menu shows a scan's networks as they arrive. The Shell tells an item which of its menus it shows,
+as the popup opens and when an entry opens another menu in its place (`opened`), for an item that
+refreshes a menu then, as Wi-Fi scans for networks when its menu opens and Bluetooth for devices to
+pair with when its pairing menu does.
 
 ### What the Shell does for every item
 

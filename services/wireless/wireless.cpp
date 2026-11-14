@@ -1248,7 +1248,11 @@ public:
     }
   }
 
-  void opened() override { manager_.executor().spawn(scan()); }
+  void opened(std::string menu) override {
+    if (menu == Picker::kNetworks) {
+      manager_.executor().spawn(scan());
+    }
+  }
 
   base::Async<bar::Form> activate(std::string entry) override {
     auto &picker = picker_;

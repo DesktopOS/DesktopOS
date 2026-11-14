@@ -1,0 +1,134 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Bluetooth on the bar
+ *   Desktop Bluetooth Service
+ **********************************************************/
+#include "item.h"
+
+#include <cstdio>
+
+// The bar's Bluetooth on the build machine: its icon and tooltip, which rows of its menus are
+// enabled, and which devices a scan offers to pair with.
+namespace {
+using namespace desktop;
+using namespace desktop::bluetooth_service;
+
+int failures = 0;
+
+void check(bool okay, const char *what) {
+  if (!okay) {
+    printf("check failed: %s\n", what);
+    ++failures;
+  }
+}
+
+const bar::Entry *entry(const bar::State &state, const char *identifier) {
+  for (const auto &menu : state.menus) {
+    for (const auto &each : menu.entries) {
+      if (each.identifier == identifier) {
+        return &each;
+      }
+    }
+  }
+  return nullptr;
+}
+
+Picker::Found heard(uint8_t last, const char *name, int8_t rssi, uint16_t appearance,
+                    bool connectable = true) {
+  Picker::Found peer;
+  peer.address = {0xc0, 0xde, 0x5c, 0, 0, last};
+  peer.random = true;
+  peer.name = name;
+  peer.rssi = rssi;
+  peer.appearance = appearance;
+  peer.connectable = connectable;
+  return peer;
+}
+} // namespace
+
+int main() {
+  Picker picker;
+  check(!picker.state().shown, "a machine without a controller has no Bluetooth icon");
+
+  picker.controller = true;
+  picker.up = true;
+  auto state = picker.state();
+  check(state.shown && state.popup == bar::Popup::Menus &&
+            state.icon.picture == bar::Picture::Bluetooth && state.icon.value <= 0,
+        "a controller with nothing connected shows a gray icon that opens the menu");
+  check(state.menus.front().identifier == Picker::kDevices, "the icon opens the paired devices");
+  check(state.tooltip == "No devices paired", "the tooltip says nothing is paired");
+  check(entry(state, "pair-device") && entry(state, "pair-device")->enabled &&
+            entry(state, "pair-device")->menu == Picker::kPair,
+        "Pair a Device opens the pairing menu");
+
+  picker.devices = {{"c0:de:5c:00:00:01", "MX Master 3S", true}};
+  state = picker.state();
+  check(state.icon.value > 0, "a connected device colors the icon");
+  check(state.tooltip == "Connected to MX Master 3S", "the tooltip names the connected device");
+  const auto *device = entry(state, "device-0");
+  check(device && device->kind == bar::Entry::Kind::Menu && device->detail == "Connected" &&
+            state.menu(device->menu),
+        "a paired device opens a menu of its own");
+  check(entry(state, "forget-0") && entry(state, "forget-0")->enabled &&
+            !entry(state, "forget-0")->stays,
+        "a device's menu forgets it, and closes");
+
+  // A scan's devices: those that cannot be served or are paired already are left out, and the
+  // rest are listed strongest first.
+  picker.heard({heard(1, "MX Master 3S", -40, 0x03c2), heard(2, "Keyboard", -70, 0x03c1),
+                heard(3, "Phone", -30, 0x0040), heard(4, "", -35, 0),
+                heard(5, "Beacon", -50, 0, false), heard(6, "Unnamed kind", -60, 0),
+                heard(7, "Pen\x01", -65, 0x03c7)});
+  check(picker.found.size() == 3 && picker.found[0].name == "Unnamed kind" &&
+            picker.found[1].name == "Pen\x01" && picker.found[2].name == "Keyboard",
+        "a scan offers connectable, named HID devices not yet paired, strongest first");
+  state = picker.state();
+  check(entry(state, "pair-1") && entry(state, "pair-1")->label == "Pen" &&
+            entry(state, "pair-1")->detail == "Pen, -65 dBm",
+        "a device's name is shown without control characters, with what it is and its signal");
+  check(entry(state, "pair-0")->detail == "-60 dBm", "a device that says nothing of itself");
+  check(entry(state, "pair-0")->enabled && entry(state, "rescan")->enabled,
+        "the devices can be paired with and scanned for");
+
+  picker.busy = true;
+  picker.pairing = "Keyboard";
+  state = picker.state();
+  check(!entry(state, "pair-0")->enabled && !entry(state, "rescan")->enabled &&
+            !entry(state, "toggle-bluetooth")->enabled,
+        "nothing else can be done while pairing");
+  check(entry(state, "pair-status")->label == "Pairing with Keyboard…",
+        "the pairing menu says what it is pairing with");
+  picker.busy = false;
+  picker.pairing.clear();
+
+  picker.scanning = true;
+  state = picker.state();
+  check(entry(state, "pair-status")->label == "Looking for devices…" &&
+            !entry(state, "pair-0")->enabled,
+        "a scan under way says so, and holds off pairing");
+  picker.scanning = false;
+
+  picker.off = true;
+  state = picker.state();
+  check(state.icon.picture == bar::Picture::BluetoothOff && state.tooltip == "Bluetooth is off",
+        "Bluetooth off strikes through the icon");
+  check(entry(state, "toggle-bluetooth")->label == "Turn Bluetooth On" &&
+            !entry(state, "pair-device")->enabled && !entry(state, "pair-0")->enabled,
+        "while off, Bluetooth can be turned on, but nothing paired");
+
+  picker.off = false;
+  picker.up = false;
+  check(picker.state().tooltip == "Bluetooth is unavailable",
+        "a controller that is not up says Bluetooth is unavailable");
+
+  if (failures) {
+    printf("%d check(s) failed\n", failures);
+    return 1;
+  }
+  printf("The bar's Bluetooth checks passed.\n");
+  return 0;
+}

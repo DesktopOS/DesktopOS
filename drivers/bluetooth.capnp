@@ -100,7 +100,8 @@ interface Bluetooth {
   # device; replies once the device is published. Only a pairing asked for here is accepted, so a
   # peer cannot pair by approaching. kNotFound for an address no scan heard, kTimedOut if it does
   # not connect, kAccessDenied if pairing fails, and kBadFormat for a peer with no HID service this
-  # reads. A bonded peer is connected again whenever it advertises to this controller.
+  # reads; a bond the failed pairing made is dropped. A bonded peer is connected again whenever it
+  # advertises to this controller.
   pair @2 (address :BluetoothAddress) -> ();
 
   # The peers paired with or restored since the controller was last turned on. Generations start at
@@ -110,8 +111,8 @@ interface Bluetooth {
   devices @3 (since :UInt64) -> (generation :UInt64, devices :List(BluetoothDevice));
 
   # Every bond the controller holds, those made by pairing and those restored, with the generation
-  # `devices` counts, and waiting as it does. Turning the controller off loses its bonds, which a
-  # caller keeping them keeps.
+  # `devices` counts, and waiting as it does; a bond a pairing is making appears once `pair`
+  # answers. Turning the controller off loses its bonds, which a caller keeping them keeps.
   bonds @4 (since :UInt64) -> (generation :UInt64, bonds :List(BluetoothBond)) $Rpc.secret;
 
   # Hands bonds back, as made before the controller was last turned on: each peer is connected

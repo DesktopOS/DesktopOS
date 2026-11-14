@@ -8,13 +8,14 @@ the radio, and policy in a service that remembers the person's devices and keeps
 
 The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
-GATT are implemented, with the bluetooth service that keeps bonds across boots and the
-[background scan](#reconnection) a bonded mouse reconnects through: under QEMU the driver brings
-up a virtual controller, pairs with a simulated mouse, publishes its HID device and connects to it
-again when it wakes, and the service keeps the bond and hands it back. On the laptop, the driver
-loads the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects
-([On the laptop](#on-the-laptop)). The rest, from the bar item on, is a proposal, in the order of
-the [phases](#phases).
+GATT are implemented, with the bluetooth service that keeps bonds across boots, its
+[bar item](#the-bar-item), and the [background scan](#reconnection) a bonded mouse reconnects
+through: under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from
+the bar, publishes its HID device and connects to it again when it wakes, and the service keeps
+the bond and hands it back. On the laptop, the driver loads the Intel controller's firmware and the
+MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). What is
+still to try there is in the [phases](#phases), and the rest is under [Later](#later) or marked
+proposed.
 
 ## The hardware
 
@@ -378,8 +379,26 @@ follows the `bluetooth` class, as the wireless service follows radios:
 Still proposed:
 
 - **Connecting and disconnecting** a paired device by hand, with `bt connect` and
-  `bt disconnect`.
-- **A `bar.bluetooth` bar item** with the paired devices and "Pair a device…".
+  `bt disconnect`, and from the bar item.
+
+### The bar item
+
+The service publishes Bluetooth on the bar as `bar.bluetooth`, a
+[bar item](../library/bar/README.md) described by [item.h](../services/bluetooth/item.h):
+
+- **The icon** is the Bluetooth rune, gray while nothing is connected and struck through while
+  Bluetooth is off. It is absent without a controller. Its tooltip names the connected devices, or
+  says why there are none.
+- **Its menu** turns Bluetooth off and on, and lists the paired devices, each saying whether it is
+  connected and opening a menu of its own with its address and Forget This Device.
+- **Pair a Device…** opens the pairing menu, which scans for six seconds each time it is shown
+  (the Shell tells the item which menu it shows) and lists what the driver can pair with, strongest
+  first: devices that accept a connection, give a name, and say they are HID devices or say
+  nothing of what they are, without those already paired. The driver serves only HID devices, so
+  phones, watches and headphones are left out. Choosing one pairs with it as `bt pair` does; the
+  menu stays open, saying it is pairing and then what happened.
+
+Choosing a device is the person asking for the pairing, which [Pairing](#pairing) requires.
 
 ### Reconnection
 
@@ -424,13 +443,15 @@ entry shown somewhere a program cannot imitate.
 `pair` connects, has Sapphire pair at the encrypted level and bond, reads the HID service and
 publishes the device, and replies once it is published. From then on, while the peer is
 disconnected, the driver keeps a [passive scan](#reconnection) running, through which Sapphire
-connects to the bonded peer again when it advertises; the driver encrypts that link with the
-bond's key, without pairing again, and subscribes to the peer's reports under the device it
-already published. Sapphire holds the bond in its peer cache,
-so it lasts until the controller is turned off or the driver ends, unless `bonds` handed it to
-something that keeps it and hands it back with `restore`, as the service does. Pairing with a
-device the controller already holds a bond for encrypts with that bond, and fails if the device
-has lost it; forgetting the device first makes way for a new pairing.
+connects to the bonded peer again when it advertises; the driver encrypts that link with the bond's
+key, without pairing again, and subscribes to the peer's reports under the device it already
+published. Sapphire holds the bond in its peer cache, so it lasts until the controller is turned off
+or the driver ends, unless `bonds` handed it to something that keeps it and hands it back with
+`restore`, as the service does. `bonds` leaves out a bond until the `pair` making it has answered,
+and a pairing that fails once it has bonded, as with a peer that has no HID service, drops the bond,
+which would otherwise have Sapphire connect to the peer whenever it advertised, only for the driver
+to drop the link. Pairing with a device the controller already holds a bond for encrypts with that
+bond, and fails if the device has lost it; forgetting the device first makes way for a new pairing.
 
 Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
 mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
@@ -487,8 +508,9 @@ the bluetooth service and the driver beneath it:
 - The controller comes up, with an address and LE.
 - A scan through the service hears the mouse by name, connectable, with a random address and its
   appearance.
-- Pairing through the service bonds with it. The service lists it on the controller, connected,
-  with its published device, and the controller holds a bond for it with a long-term key from LE
+- The bar item's pairing menu, shown, scans and offers the mouse as a mouse, and choosing it bonds
+  with it. The service lists it on the controller, connected, with its published device, and the
+  bar item lists it connected. The controller holds a bond for it with a long-term key from LE
   Secure Connections. The mouse agrees: its link is encrypted, it is bonded and its input report
   is subscribed.
 - `HidPointer` binds the device, which the device registry then lists in the class `pointer`.
@@ -500,8 +522,8 @@ the bluetooth service and the driver beneath it:
   the bond from the key agent: the woken mouse connects encrypted and subscribed without pairing,
   as a device `HidPointer` binds, whose report reaches the driver.
 - `bt` lists the mouse as connected, as its device.
-- `bt forget` drops the mouse from the service's list and the controller's bonds, and disconnects
-  it.
+- `bt forget` drops the mouse from the service's list, the bar item's and the controller's bonds,
+  and disconnects it.
 
 A mouse an earlier run left in the service, since the test media's data volume outlasts a run, is
 forgotten first. The suite counts reports at the driver rather than reading `PointerEvent`s,
@@ -573,10 +595,6 @@ Two captures on 2026-11-13, kept outside the repository, gave [The hardware](#th
 long-term key to the controller. Keep the trace within this work.
 
 ## Phases
-
-### 5. The bluetooth service
-
-- The bar item.
 
 ### 6. The laptop
 

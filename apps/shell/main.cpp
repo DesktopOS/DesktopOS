@@ -860,16 +860,20 @@ private:
       break;
     case bar::Popup::Level:
       shownItem_ = item.service;
+      shownMenu_.clear();
       openSurface(Surface::Level);
       break;
     }
-    executor_.spawn(itemOpened(item));
+    executor_.spawn(itemOpened(item, shownMenu_));
   }
 
-  base::Task itemOpened(Item &item) {
+  // Tells the item which of its menus it showed, or with no menu, that its slider opened.
+  base::Task itemOpened(Item &item, std::string menu) {
     Work held(*this);
     if (auto connection = connectionOf(item)) {
-      auto answered = co_await connection->client.openedRequest().send();
+      auto request = connection->client.openedRequest();
+      request.setMenu(menu.c_str());
+      auto answered = co_await request.send();
       if (running_ && !answered.ok()) {
         base::logError("Telling the bar item %s it opened failed with %ld.", item.service.c_str(),
                        static_cast<long>(answered.status()));
@@ -883,6 +887,7 @@ private:
     if (entry.kind == bar::Entry::Kind::Menu) {
       shownMenu_ = entry.menu;
       openSurface(Surface::Menu);
+      executor_.spawn(itemOpened(item, entry.menu));
       return;
     }
     if (!entry.stays) {

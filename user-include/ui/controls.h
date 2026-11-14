@@ -202,6 +202,11 @@ enum class Icon : uint8_t {
   WirelessOff,
   WirelessJoining,
 
+  // The Bluetooth rune, which a nonpositive value draws grey while nothing is connected, and struck
+  // through while Bluetooth is off.
+  Bluetooth,
+  BluetoothOff,
+
   // A folder and a page, for the rows of a table of files.
   Folder,
   File,

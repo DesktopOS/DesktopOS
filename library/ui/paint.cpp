@@ -237,6 +237,8 @@ Pictures::Pictures(const drawing::Icons &set)
       wireless(set.find(icons::controls::kWireless)),
       wirelessOff(set.find(icons::controls::kWirelessOff)),
       wirelessJoining(set.find(icons::controls::kWirelessJoining)),
+      bluetooth(set.find(icons::controls::kBluetooth)),
+      bluetoothOff(set.find(icons::controls::kBluetoothOff)),
       folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
       back(set.find(icons::controls::kBack)), forward(set.find(icons::controls::kForward)),
       up(set.find(icons::controls::kUp)), workspaces(set.find(icons::controls::kWorkspaces)) {}
@@ -270,6 +272,12 @@ const drawing::Icon *Pictures::of(Icon glyph) const {
     break;
   case Icon::WirelessJoining:
     found = &wirelessJoining;
+    break;
+  case Icon::Bluetooth:
+    found = &bluetooth;
+    break;
+  case Icon::BluetoothOff:
+    found = &bluetoothOff;
     break;
   case Icon::Folder:
     found = &folder;

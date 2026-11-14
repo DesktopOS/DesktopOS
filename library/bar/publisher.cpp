@@ -16,7 +16,7 @@ namespace desktop::bar {
 
 Actions::~Actions() = default;
 
-void Actions::opened() {}
+void Actions::opened(std::string) {}
 
 base::Async<Form> Actions::activate(std::string) { co_return Form{}; }
 
@@ -76,7 +76,7 @@ struct Publisher::Connection : public rpc::BarItem::Service {
   }
 
   base::rpc::Handled opened(OpenedContext context) override {
-    publisher.actions_.opened();
+    publisher.actions_.opened(context.params().getMenu().cStr());
     context.reply();
     co_return;
   }

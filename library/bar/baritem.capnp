@@ -18,6 +18,8 @@ interface BarItem {
     wirelessOff @6;
     wirelessJoining @7;
     power @8;
+    bluetooth @9;
+    bluetoothOff @10;
   }
 
   # What a battery shows in its middle: the percentage `value` stands for, a charging bolt or a
@@ -42,8 +44,8 @@ interface BarItem {
     set @1 :Text;
     name @2 :Text;
 
-    # A battery's charge from 0 to 1, or negative for no reading; with `wireless`, positive while
-    # connected, and otherwise drawn gray.
+    # A battery's charge from 0 to 1, or negative for no reading; with `wireless` or `bluetooth`,
+    # positive while connected, and otherwise drawn gray.
     value @3 :Float32;
     supply @4 :Supply;
   }
@@ -194,9 +196,11 @@ interface BarItem {
   # another fails with kNotReady.
   state @0 (since :UInt64) -> (state :State, generation :UInt64);
 
-  # The Shell has opened the item's popup, for an item that refreshes what it shows then, as Wi-Fi
-  # scans.
-  opened @1 () -> ();
+  # The Shell has shown one of the item's menus, which `menu` names: its first as its popup opens,
+  # or another an entry opened in its place. Empty for a level's slider opening. For an item that
+  # refreshes what a menu shows when it is shown, as Wi-Fi scans for networks, and Bluetooth for
+  # devices to pair with.
+  opened @1 (menu :Text) -> ();
 
   # An entry was chosen, from a menu or the notice's actions, or with an empty entry, the icon
   # pressed. Answers once the item has acted, with a form for the Shell to show, or an empty one.

@@ -131,6 +131,10 @@ inline ui::Icon glyphOf(bar::Picture picture) {
     return ui::Icon::WirelessJoining;
   case bar::Picture::Power:
     return ui::Icon::Power;
+  case bar::Picture::Bluetooth:
+    return ui::Icon::Bluetooth;
+  case bar::Picture::BluetoothOff:
+    return ui::Icon::BluetoothOff;
   }
   return ui::Icon::None;
 }
