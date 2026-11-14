@@ -1,0 +1,26 @@
+The adapter's passive scan is filtered (accept-list-adapter.patch), and a filtered scan has no
+period (accept-list.patch). LeSkipAutoConnectBehavior resets a peer's auto-connect behavior by hand
+and waited for a scan period to hear it again; it now restarts the scan, as the connection that
+resets the behavior would by pausing it.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter_test.cc	2026-11-14 10:26:28
++++ b/pw_bluetooth_sapphire/host/gap/adapter_test.cc	2026-11-14 10:27:26
+@@ -824,8 +824,16 @@
+   adapter()->peer_cache()->SetAutoConnectBehaviorForSuccessfulConnection(
+       kPeerId);
+ 
+-  // Advance the scan period.
+-  RunFor(kTestScanPeriod);
++  // The passive scan, filtered to the bonded peer, has no period to hear it
++  // again. A connection pauses the scan and so starts it again, which a new
++  // session stands in for.
++  session = nullptr;
++  RunUntilIdle();
++  adapter()->le()->StartDiscovery(
++      /*active=*/false, {}, [&session](auto cb_session) {
++        session = std::move(cb_session);
++      });
++  RunUntilIdle();
+ 
+   // The peer SHOULD have been auto-connected.
+   ASSERT_TRUE(conn);

@@ -207,9 +207,10 @@ otherwise keep objects built against the header it shadows.
   `connection-updates-tests.patch` changes Sapphire's tests to match and adds one for the wait.
 - `accept-list.patch`, with `low-energy-discovery-manager-header.patch` and
   `accept-list-adapter.patch`, filters passive scans through the controller's Filter Accept List
-  ([Reconnection](#reconnection)). `accept-list-tests.patch` tests it, against Sapphire's fake
-  controller, which `fake-controller-accept-list.patch` and `fake-controller-header.patch` give an
-  accept list.
+  ([Reconnection](#reconnection)), and runs a filtered scan until it is stopped.
+  `accept-list-tests.patch` tests it, against Sapphire's fake controller, which
+  `fake-controller-accept-list.patch` and `fake-controller-header.patch` give an accept list, and
+  `accept-list-adapter-tests.patch` changes an adapter test that waited for the scan period.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -420,8 +421,13 @@ Sapphire, whose passive scan reported every advertiser and dropped all but known
   peers, if they changed since it was last written, and the scan uses the filtered policy. A bond
   made while the scan runs restarts it, so a device just paired is heard when it next advertises.
   An active scan, as `bt scan` runs, stays unfiltered.
+- The filtered scan runs until it is stopped, as Linux's does. Sapphire restarts its other scans
+  every 10.24 s, so that the controller's duplicate filter, which reports each advertiser once a
+  scan, reports them again; each restart is three commands and their events, which would wake the
+  driver and Xhci every 10.24 s while the mouse is away. Hearing a bonded peer connects to it,
+  which pauses the scan, and it starts again afterwards with the filter clear.
 - A controller that refuses the list, as one without room for every bonded peer would, scans
-  unfiltered, as before.
+  unfiltered, as before, and restarts with the period.
 - A peer that advertises from resolvable private addresses is not heard through the list, which
   would need the controller's resolving list too. Sapphire connects to a bonded peer at its
   identity address, so it could not reconnect to such a peer anyway ([Later](#later)). The MX
@@ -432,6 +438,35 @@ every 1.28 s, where Linux listens for 30 ms in every 60 ms. A woken mouse may th
 about 1.3 s, or longer if its first burst of directed advertising falls between windows.
 [On the laptop](#on-the-laptop) says what measures the wait, and a longer window is the remedy if
 it is noticeable.
+
+### Power
+
+What Bluetooth costs the laptop, from its HCI dump of 2026-11-14 ([On the laptop](#on-the-laptop)):
+
+- **A connected mouse at rest costs the processor nothing.** The controller keeps the link at the
+  interval the mouse asks for, 7.5 ms with a peripheral latency of 44, as Linux does, and no packet
+  crossed the bus in 17 s with the mouse connected and still. A moving mouse sends a report about
+  every 7.5 ms, each waking Xhci and the driver once.
+- **A bonded mouse away costs the background scan,** 11.25 ms in every 1.28 s of the radio, which
+  reports nothing until the mouse advertises ([Reconnection](#reconnection)).
+- **A command's timeout wakes nothing once it completes.** Sapphire posts one for each HCI command
+  and cancels it when the command completes, and the [dispatcher](bluetooth/dispatcher.cpp) moves
+  its timer to the next task, or disarms it; Xhci's transfers' deadlines do the same
+  ([Device removal and USB](README.md#device-removal-and-usb)).
+
+Proposed: **USB selective suspend.** The transport keeps a read pending on the event endpoint and
+the bulk IN endpoint for as long as it has the controller, so the xHCI polls the controller through
+the internal hub every millisecond, the event endpoint's interval, and neither the controller's USB
+side nor the hub, which also holds the driverless fingerprint reader, can suspend. The controller
+supports remote wakeup, and the laptop's Linux loads btusb with `enable_autosuspend=Y`, which
+suspends it when no transfer has moved for a while and lets the controller wake it when it has an
+event or ACL data. It would need, in Xhci: suspending and resuming a device's port, on a hub and on
+the root, and enabling its remote wakeup; hearing a resume through a hub's status change endpoint
+or a root port's change event; a way for a class driver to say it is idle, its pending transfers
+waiting across the suspend; and the fingerprint reader suspended while no driver has it, so that the
+hub can suspend. Its cost is a resume, about 30 ms of USB 2.0 signaling and recovery, before the
+first report from a mouse that has been still. What it would save is unmeasured, and is the
+laptop's to measure before it is built.
 
 ### Pairing
 
@@ -564,8 +599,8 @@ A later netboot that day, with a phone nearby, showed:
 
 - Reconnection after a reboot: the bluetooth service handed back the bond it kept, and the
   background scan, filtered to the mouse, reported nothing else. Its accept list was written once
-  and kept across the scan's restarts every 10.26 s. Sapphire answered the mouse's first directed
-  advertisement with a connection 15 ms later, encrypted with the kept bond, at 7.5 ms.
+  and kept across the scan's restarts. Sapphire answered the mouse's first directed advertisement
+  with a connection 15 ms later, encrypted with the kept bond, at 7.5 ms.
 - Bluetooth turned off and on.
 - The mouse forgotten and paired again from the bar item, under a new static address whose last
   byte was one higher. Right after pairing it went straight to 7.5 ms, as `connection-updates.patch`
@@ -579,7 +614,9 @@ Still to try, each compared against the Linux trace of the same step:
    whether the mouse keeps a bond per channel for one address.
 2. The wheel in whole notches.
 3. Wi-Fi under load with the mouse in use.
-4. What the background scan costs in power.
+4. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
+   Linux, the controller autosuspended against kept awake through its `power/control`, which
+   bounds what [selective suspend](#power) could save.
 
 ## Data from Linux
 
@@ -635,7 +672,8 @@ long-term key to the controller. Keep the trace within this work.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
-- **Power:** the radio off when nothing is wanted, sniff mode and subrating, and waking from
+- **Power:** [selective suspend](#power) of the controller's USB side; sniff mode and subrating for
+  Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.
 - **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
   dongles. The Raspberry Pi 4's UART-attached Broadcom controller, over a PL011 driver and H4.

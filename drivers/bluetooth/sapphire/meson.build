@@ -196,6 +196,7 @@ sapphire_layer_sources = {
 # external/meson.build). Each patch says why at its top.
 sapphire_patches = {
   'gap/adapter.cc': files('patches/host-buffer-size.patch', 'patches/accept-list-adapter.patch'),
+  'gap/adapter_test.cc': files('patches/accept-list-adapter-tests.patch'),
   'gap/low_energy_connection.cc': files('patches/connection-updates.patch'),
   'gap/low_energy_connection_manager_test.cc': files('patches/connection-updates-tests.patch'),
   'gap/low_energy_discovery_manager.cc': files('patches/accept-list.patch'),

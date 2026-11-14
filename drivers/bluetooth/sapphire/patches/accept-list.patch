@@ -7,13 +7,19 @@ scans with the BASIC_FILTERED policy, so the controller reports only them. A bon
 passive scan runs restarts it, so a peer just paired is heard when it next advertises. A
 controller that refuses the list scans unfiltered, as before.
 
+A filtered passive scan also runs until it is stopped, as Linux's background scan does, where
+Sapphire restarts every scan each 10.24 s so that its controller's duplicate filter reports each
+advertiser again. Each restart is three commands and their events, which wake the driver and the
+USB controller's driver while the mouse is away. Only bonded peers are reported, and hearing one
+connects to it, which pauses the scan; it starts again afterwards with the filter clear.
+
 Peers that advertise from resolvable private addresses are not heard through the list. Sapphire
 connects to a bonded peer at its identity address, so it could not reconnect to them anyway; both
 need the controller's resolving list. low-energy-discovery-manager-header.patch adds the state, and
 accept-list-adapter.patch turns the filter on.
 
---- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 09:05:01
-+++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 09:06:29
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 10:24:34
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager.cc	2026-11-14 10:26:07
 @@ -16,6 +16,7 @@
  
  #include <lib/fit/function.h>
@@ -39,8 +45,8 @@ accept-list-adapter.patch turns the filter on.
 +  }
  
    DeactivateAndNotifySessions();
-+}
-+
+ }
+ 
 +void LowEnergyDiscoveryManager::FilterPassiveScans(
 +    hci::CommandChannel::WeakPtr command_channel) {
 +  accept_list_runner_ =
@@ -126,8 +132,8 @@ accept-list-adapter.patch turns the filter on.
 +        self->accept_list_taken_ = result.is_ok();
 +        cb(self->accept_list_taken_);
 +      });
- }
- 
++}
++
 +void LowEnergyDiscoveryManager::OnPeerUpdatedForAcceptList(const Peer& peer) {
 +  if (!accept_list_ || accept_list_stale_ ||
 +      Accepted(peer) == (accept_list_->count(peer.address()) != 0)) {
@@ -173,7 +179,7 @@ accept-list-adapter.patch turns the filter on.
    }
  
    // Since we use duplicate filtering, we stop and start the scan
-@@ -635,6 +751,31 @@
+@@ -635,6 +751,36 @@
    // scan period for general discovery (by default; |scan_period_| can be
    // modified, e.g. by unit tests).
    state_.Set(State::kStarting);
@@ -181,7 +187,11 @@ accept-list-adapter.patch turns the filter on.
 +  inspect_.active_scan_window_ms.Set(HciScanWindowToMs(options.window));
 +
 +  // A passive scan reports only bonded peers, through the controller's Filter
-+  // Accept List when FilterPassiveScans was called.
++  // Accept List when FilterPassiveScans was called. Such a scan runs until it
++  // is stopped, without the period that restarts it to hear advertisers again:
++  // a bonded peer heard is connected to, which pauses the scan and so clears
++  // the duplicate filter, and while a peer stays away the processor and the
++  // controller's transport are left idle.
 +  if (!active && accept_list_runner_) {
 +    WriteAcceptList([self = GetWeakPtr(), options, cb = std::move(cb)](
 +                        bool filtered) mutable {
@@ -191,6 +201,7 @@ accept-list-adapter.patch turns the filter on.
 +      if (filtered) {
 +        options.filter_policy =
 +            pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED;
++        options.period = hci::LowEnergyScanner::kPeriodInfinite;
 +      }
 +      self->ApplyFiltersAndStartScan(options, std::move(cb));
 +    });
@@ -205,7 +216,7 @@ accept-list-adapter.patch turns the filter on.
    scanner_->ApplyPacketFilters([self = GetWeakPtr(),
                                  options,
                                  status_cb =
-@@ -666,9 +807,6 @@
+@@ -666,9 +812,6 @@
  
      self->scanner_->StartScan(options, std::move(status_cb));
    });

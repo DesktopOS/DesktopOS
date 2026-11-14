@@ -2,8 +2,8 @@ The state accept-list.patch keeps: what writes the Filter Accept List, the addre
 and whether the controller took them, whether a bond was made since, and the peer cache's callback
 that hears of bonds.
 
---- a/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 09:05:01
-+++ b/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 09:05:23
+--- a/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 10:28:17
++++ b/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h	2026-11-14 10:28:17
 @@ -17,13 +17,16 @@
  #include <pw_async/heap_dispatcher.h>
  
@@ -21,7 +21,7 @@ that hears of bonds.
  
  namespace bt {
  
-@@ -172,6 +175,16 @@
+@@ -172,6 +175,17 @@
  
    void set_active_scan_parameters(uint16_t interval, uint16_t window);
  
@@ -31,14 +31,15 @@ that hears of bonds.
 +  // bonded LE peers and the controller drops every other advertiser. The list
 +  // is written before a passive scan when the bonded peers changed since it was
 +  // last written, and a bond made during a passive scan restarts the scan. A
-+  // controller that refuses the list scans unfiltered. Without this call every
-+  // scan is unfiltered.
++  // filtered scan runs until stopped, without the scan period. A controller
++  // that refuses the list scans unfiltered. Without this call every scan is
++  // unfiltered.
 +  void FilterPassiveScans(hci::CommandChannel::WeakPtr command_channel);
 +
   private:
    enum class State {
      kIdle,
-@@ -221,6 +234,22 @@
+@@ -221,6 +235,22 @@
    // Tells the scanner to start scanning. Aliases are provided for improved
    // readability.
    void StartScan(bool active);
@@ -61,7 +62,7 @@ that hears of bonds.
    inline void StartActiveScan() { StartScan(true); }
    inline void StartPassiveScan() { StartScan(false); }
  
-@@ -298,6 +327,16 @@
+@@ -298,6 +328,16 @@
    // discovery manager.
    hci::LowEnergyScanner* scanner_;  // weak
  

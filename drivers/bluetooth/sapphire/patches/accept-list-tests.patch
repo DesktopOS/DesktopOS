@@ -1,15 +1,14 @@
-Tests of accept-list.patch: a passive scan reports only bonded peers, through a filtered scan; an
-active scan stays unfiltered; a bond made during a passive scan restarts it with the peer in the
-list; an unchanged list is not written again; and a controller refusing the list leaves the scan
-unfiltered.
+Tests of accept-list.patch: a passive scan reports only bonded peers, through a filtered scan,
+which runs until stopped; an active scan stays unfiltered; a bond made during a passive scan
+restarts it with the peer in the list; an unchanged list is not written again; and a controller
+refusing the list leaves the scan unfiltered, with its period.
 
---- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 09:05:01
-+++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 09:07:55
-@@ -2187,7 +2187,125 @@
-   RunUntilIdle();
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 10:24:34
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_discovery_manager_test.cc	2026-11-14 10:26:20
+@@ -2188,6 +2188,145 @@
    EXPECT_TRUE(scan_enabled());
    EXPECT_TRUE(session);
-+}
+ }
 +
 +// Passive scans through the controller's Filter Accept List, which holds the
 +// bonded peers: the peer cache knows two advertisers, and only the bonded one
@@ -29,7 +28,7 @@ unfiltered.
 +    discovery_manager()->FilterPassiveScans(
 +        transport()->command_channel()->AsWeakPtr());
 +  }
-+
+ 
 +  static sm::PairingData Bond() {
 +    sm::PairingData data;
 +    data.peer_ltk = sm::LTK();
@@ -73,8 +72,8 @@ unfiltered.
 +  EXPECT_THAT(test_device()->le_filter_accept_list(),
 +              ::testing::UnorderedElementsAre(kAddress0));
 +  EXPECT_THAT(found(), ::testing::UnorderedElementsAre(kAddress0));
- }
- 
++}
++
 +TEST_F(LowEnergyDiscoveryManagerAcceptListTest, ActiveScanIsUnfiltered) {
 +  AddBondedPeer(kAddress0);
 +  auto session = StartDiscoverySession(/*active=*/true);
@@ -101,16 +100,33 @@ unfiltered.
 +}
 +
 +TEST_F(LowEnergyDiscoveryManagerAcceptListTest,
++       FilteredPassiveScanRunsUntilStopped) {
++  AddBondedPeer(kAddress0);
++  auto session = StartPassiveSession();
++  RunFor(kTestScanPeriod * 3);
++  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true));
++  EXPECT_TRUE(test_device()->le_scan_state().enabled);
++
++  session.reset();
++  RunUntilIdle();
++  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true, false));
++}
++
++TEST_F(LowEnergyDiscoveryManagerAcceptListTest,
 +       UnchangedListIsNotWrittenAgain) {
 +  AddBondedPeer(kAddress0);
 +  auto session = StartPassiveSession();
 +
-+  // Writing the list again at the end of the scan period would fail, and
-+  // leave the next period unfiltered.
++  // Writing the list again when a pause, as for a connection, restarts the
++  // scan would fail, and leave the scan unfiltered.
 +  test_device()->SetDefaultResponseStatus(
 +      hci_spec::kLEClearFilterAcceptList,
 +      pw::bluetooth::emboss::StatusCode::COMMAND_DISALLOWED);
-+  RunFor(kTestScanPeriod);
++  {
++    auto pause = discovery_manager()->PauseDiscovery();
++    RunUntilIdle();
++  }
++  RunUntilIdle();
 +  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true, false, true));
 +  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_FILTERED,
 +            test_device()->le_scan_state().filter_policy);
@@ -127,6 +143,10 @@ unfiltered.
 +  EXPECT_EQ(pw::bluetooth::emboss::LEScanFilterPolicy::BASIC_UNFILTERED,
 +            test_device()->le_scan_state().filter_policy);
 +  EXPECT_THAT(found(), ::testing::UnorderedElementsAre(kAddress0));
++
++  // An unfiltered scan keeps its period.
++  RunFor(kTestScanPeriod);
++  EXPECT_THAT(scan_states(), ::testing::ElementsAre(true, false, true));
 +}
 +
  }  // namespace
