@@ -86,7 +86,9 @@ SystemCall SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle so
 //
 // Used when a file is truncated: the pager tracks the length but the kernel holds the pages, so a
 // file truncated and grown again would otherwise read back its old contents. Dirty pages are
-// discarded too, since they belong to a part of the file that no longer exists.
+// discarded too, since they belong to a part of the file that no longer exists. Pages
+// pagerFailPages failed are forgotten as well, so a pager whose failures pass, as a server's that
+// did not answer may, has them asked for again.
 SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size);
 

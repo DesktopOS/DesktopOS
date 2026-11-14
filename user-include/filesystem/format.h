@@ -157,6 +157,11 @@ private:
 class Export Reader {
 public:
   Reader(base::Executor &executor, ChannelHandle volume);
+
+  // A reader with no device, for a format that moves its files' bytes itself (Format::movesBytes):
+  // its buffers are this process's own memory, describe() reports page-sized blocks and none of
+  // them, flush() has nothing to wait for, and every block transfer fails.
+  explicit Reader(base::Executor &executor);
   ~Reader();
 
   Reader(const Reader &) = delete;
@@ -341,13 +346,27 @@ public:
   // `extent` returns a location, which suffices when the bytes on disk are the file's bytes. A
   // compressed file's stored bytes differ in content and length, so this produces them instead.
   //
-  // `into` is `length` bytes, already zeroed, so ranges past the end of the file need nothing. Only
-  // called for files a listing marked `compressed`.
+  // `into` is `length` bytes, already zeroed, so ranges past the end of the file need nothing.
+  // Called for files a listing marked `compressed`, and for every file of a format that moves its
+  // files' bytes itself (movesBytes).
   virtual base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                                   uint8_t *into) {
     (void)reader, (void)file, (void)offset, (void)length, (void)into;
     co_return false;
   }
+
+  // Whether the format reads its files' bytes itself, through fetch(), rather than saying where on
+  // a device they are: a format with no device, such as a share another machine serves, whose
+  // volume has a Reader without one. A page fetch() could not produce is failed for the faulters
+  // waiting for it then, and asked for again by the next, since such a failure may pass, as a
+  // server's that did not answer in time does. See services/files.md#formats-without-a-device.
+  virtual bool movesBytes() const { return false; }
+
+  // Whether what the volume holds also changes without this volume changing it, as a share changes
+  // when other machines write to it. Its directories are listed again when used a second or more
+  // after they last were, and an open file the new listing gives another length or time has its
+  // cached pages dropped, unless it holds writes not yet written back.
+  virtual bool changedElsewhere() const { return false; }
 
   // Everything below modifies the volume. A read-only format leaves the default implementations,
   // which refuse.

@@ -116,6 +116,14 @@ void pagerSelfTest() {
            "A permanently failed page did not remember what failed it");
   }
 
+  // Discarding forgets each failure, whatever error it kept, so a pager whose failures pass is
+  // asked again (pagerDiscardPages).
+  errors->discard(0, kErrorCount * kPagerPageSize);
+  for (size_t index = 0; index < kErrorCount; ++index) {
+    expect(errors->fault(index * kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait,
+           "Discarding a failed page left it failed");
+  }
+
   expect(target->detach(true), "A pager-backed pageset could not be detached");
   port->take(&delivery, 1);
   expect((delivery.packet.type == PortPacket::Type::kPager) && (delivery.packet.key == kKey) &&
@@ -338,6 +346,14 @@ void pagerSelfTest() {
              (huge->fault(far, false, false).kind == PagesetFault::Kind::kWait) &&
              (huge->tablePages() <= 2 * SlotTable::kMaxHeight),
          "Failing most of a large paged pageset failed the wrong pages or built a slot table");
+
+  // Discarding pages inside a failed span forgets their failure alone.
+  huge->discard(kPagerPageSize, 2 * kPagerPageSize);
+  expect((huge->fault(kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait) &&
+             (huge->fault(2 * kPagerPageSize, false, false).kind == PagesetFault::Kind::kWait) &&
+             (huge->fault(0, false).kind == PagesetFault::Kind::kFailed) &&
+             (huge->fault(3 * kPagerPageSize, false).kind == PagesetFault::Kind::kFailed),
+         "Discarding part of a failed span forgot the wrong pages");
 
   auto second = Pageset::createPaged(pager->state(), kKey + 1, kPagerPageSize);
   auto waiting = second->fault(0, false, true);

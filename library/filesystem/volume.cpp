@@ -8,6 +8,7 @@
  **********************************************************/
 #include <algorithm>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -41,6 +42,10 @@ constexpr size_t kPageSize = 0x1000;
 // them when reclaiming), so this is both when data reaches the disk unprompted and when its memory
 // becomes reclaimable again. See services/files.md.
 constexpr uint64_t kFlushInterval = 5000000;
+
+// How long a directory's listing serves a volume changed elsewhere (Format::changedElsewhere)
+// before it is listed again. As Linux's SMB client caches attributes by default.
+constexpr auto kListingLifetime = std::chrono::seconds(1);
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -221,6 +226,10 @@ struct Volume::State {
     // then show the wrong contents.
     bool stale = false;
 
+    // When the format last listed it, which on a volume changed elsewhere decides when it is
+    // listed again; see current().
+    base::Deadline listed{};
+
     // Change history for Directory.watch.
     Changes changes;
   };
@@ -400,6 +409,15 @@ struct Volume::State {
   // Rereads a directory after a change so what is served next is current.
   base::Async<bool> refresh(Directory &directory);
 
+  // Lists a directory of a volume changed elsewhere again if its listing is kListingLifetime old
+  // or more, before a name in it is looked up. False if it can no longer be listed, as when it was
+  // removed. Does nothing on any other volume, whose directories change only through it.
+  base::Async<bool> current(Directory &directory);
+
+  // Drops a file's cached pages, which something other than this volume changed, and makes room
+  // for `size` bytes, so the next access reads what the format now holds.
+  void forgetPages(File &file, uint64_t size);
+
   // After a name in a directory changed: its entries as the format lists them. `removed` is a
   // stored spelling gone, and `added` the entry the format gave for a name it made, which replaces
   // one spelled the same in another case. Only that entry changes where the format gives entries as
@@ -447,7 +465,7 @@ public:
       : volume_(volume), directory_(directory), restricted_(restricted) {}
 
   base::rpc::Handled open(OpenContext context) override {
-    if (!available(context) || !searchable(context)) {
+    if (!available(context) || !searchable(context) || !co_await current(context)) {
       co_return;
     }
     const auto *entry = findEntry(directory_.entries, context.params().getName().cStr(), false);
@@ -1025,7 +1043,7 @@ public:
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
-    if (!available(context) || !searchable(context)) {
+    if (!available(context) || !searchable(context) || !co_await current(context)) {
       co_return;
     }
     std::string wanted = context.params().getName().cStr();
@@ -1064,8 +1082,9 @@ public:
     Volume::State::Directory *at = &directory_;
     uint32_t consumed = 0;
     for (const auto &name : names) {
-      // One that may not be searched stops the walk, and the caller's openDirectory says why.
-      if (!(at->mode & kOwnerExecute)) {
+      // One that may not be searched stops the walk, and the caller's openDirectory says why, as
+      // does one that can no longer be listed.
+      if (!(at->mode & kOwnerExecute) || !co_await volume_.current(*at)) {
         break;
       }
       const auto *entry = findEntry(at->entries, name.c_str(), true);
@@ -1096,7 +1115,7 @@ public:
   }
 
   base::rpc::Handled readLink(ReadLinkContext context) override {
-    if (!available(context) || !searchable(context)) {
+    if (!available(context) || !searchable(context) || !co_await current(context)) {
       co_return;
     }
     std::string wanted = context.params().getName().cStr();
@@ -1139,6 +1158,10 @@ public:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
+    // Listed again only at the start, so the batches of one listing come from one.
+    if (!context.params().getCursor() && !co_await current(context)) {
+      co_return;
+    }
     if (!listEntries(context.results(), directory_.entries, context.params().getCursor(),
                      volume_.readOnly || restricted_)) {
       context.fail(SystemCallError::kOutOfBounds);
@@ -1174,6 +1197,16 @@ private:
     }
     context.fail(SystemCallError::kAccessDenied);
     return false;
+  }
+
+  // Lists the directory again first if it is on a volume changed elsewhere and its listing is old;
+  // see Volume::State::current. Answers kNotFound if it can no longer be listed.
+  template <typename Context> base::Async<bool> current(Context &context) {
+    if (co_await volume_.current(directory_)) {
+      co_return true;
+    }
+    context.fail(SystemCallError::kNotFound);
+    co_return false;
   }
 
   // What listening on or connecting to `name` meets, since nothing here is a socket: a name that is
@@ -1745,6 +1778,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
   }
 
   directory.entries = std::move(entries);
+  directory.listed = base::MonotonicClock::now();
 
   // Files learn their attributes from their parent's entry, so files in this directory may have new
   // lengths and first blocks. Not a file whose name was removed, which a new file may have taken.
@@ -1768,6 +1802,19 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
     }
 
     const auto &entry = *found->second;
+
+    // On a volume changed elsewhere, what the listing says of a file holding writes not yet
+    // written back is older than what is held here, which wins until it is written; and a file
+    // whose length or time changed elsewhere is read afresh.
+    if (format->changedElsewhere()) {
+      if (!file.granted.empty() || !file.pending.bytes.empty()) {
+        continue;
+      }
+      if ((file.size != entry.size) || (file.modified != entry.modified)) {
+        forgetPages(file, entry.size);
+      }
+    }
+
     if (file.inode != entry.inode) {
       placeFile(index, file.parent, file.name, entry.inode);
     }
@@ -1779,6 +1826,37 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
   }
 
   co_return true;
+}
+
+base::Async<bool> Volume::State::current(Directory &directory) {
+  if (!format->changedElsewhere() || directory.stale) {
+    co_return true;
+  }
+  auto now = base::MonotonicClock::now();
+  if (now - directory.listed < kListingLifetime) {
+    co_return true;
+  }
+  // Marked now rather than when the listing arrives, so callers meanwhile use what is held rather
+  // than each listing the directory again.
+  directory.listed = now;
+  co_return co_await refresh(directory);
+}
+
+void Volume::State::forgetPages(File &file, uint64_t size) {
+  if (file.extent) {
+    (void)base::pagerDiscardPages(pager.handle(), file.pages.handle(), 0,
+                                  static_cast<size_t>(file.extent));
+  }
+  auto wanted = size ? roundUp(size, kPageSize) : kPageSize;
+  if (wanted > file.extent) {
+    try {
+      file.pages.resize(static_cast<size_t>(wanted));
+      file.extent = wanted;
+    } catch (...) {
+      // The pages past the old extent stay out of reach until the file is opened again; what
+      // remains reads afresh either way.
+    }
+  }
 }
 
 base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::string *removed,
@@ -1836,6 +1914,7 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
   if (!co_await format->list(*reader, inode, directory->entries)) {
     co_return nullptr;
   }
+  directory->listed = base::MonotonicClock::now();
 
   // Another request may have opened this directory while it was being listed. There must be one
   // record per directory, since a change made through one record would not appear in another's
@@ -1994,10 +2073,10 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     memset(scratch.data(), 0, length);
   }
 
-  // A file whose bytes are not stored in their final form. There is no location to ask for, so the
-  // format produces them into the buffer, which is why this is a separate entry point. See
-  // services/files.md.
-  if (ok && file.compressed) {
+  // A file whose bytes are not stored in their final form, or a format that moves bytes itself.
+  // There is no location to ask for, so the format produces them into the buffer, which is why
+  // this is a separate entry point. See services/files.md.
+  if (ok && (file.compressed || format->movesBytes())) {
     ok = co_await format->fetch(*reader, file.inode, offset, length, scratch.data());
   } else if (ok) {
     for (uint64_t done = 0; done < length;) {
@@ -2065,6 +2144,12 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
                             static_cast<unsigned long long>(offset));
     base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
                          active ? SystemCallError::kUnexpected : SystemCallError::kCanceled);
+
+    // Except where the failure may pass: those waiting now are told, and the next access asks
+    // again. See Format::movesBytes.
+    if (active && format->movesBytes()) {
+      (void)base::pagerDiscardPages(pager.handle(), file.pages.handle(), offset, length);
+    }
   }
 
   co_return;

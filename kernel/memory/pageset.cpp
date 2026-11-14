@@ -1633,6 +1633,28 @@ void Pageset::discard(size_t offset, size_t size) {
   auto [first, count] = pageRange(offset, size);
   auto end = first + count;
 
+  // Failed pages, each with an entry or a span sharing one, become pages the next access asks the
+  // pager for again (see pagerDiscardPages). A failure fails a range with one error, so this is
+  // usually one fill per range failed, and only its two ends can need nodes. Neither state holds a
+  // frame or is counted, so nothing is unmapped or uncharged.
+  if (pager_) {
+    Spinlock::Region lock(pagesLock_);
+    for (;;) {
+      physaddr_t failed = 0;
+      slots_.visit(first, count, [&failed](size_t, size_t, physaddr_t slot) {
+        if (tagOf(slot) != kFailed) {
+          return true;
+        }
+        failed = slot;
+        return false;
+      });
+      if (!failed) {
+        break;
+      }
+      slots_.fill(first, count, failed, kAllocated);
+    }
+  }
+
   // One page at a time, in the same order as reclaim: empty the slot before unmapping, so a fault
   // in between gets a new page (from the pager, or zeroed), which the revoke will not match. Only
   // stored slots can hold a page, so a sparse range costs what it holds.

@@ -19,6 +19,7 @@
 #include <exception>
 #include <filesystem/format.h>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -123,8 +124,10 @@ struct Pool {
 // Per-reader state, out of line so the header costs includers only the base library.
 struct Reader::State {
   base::Executor &executor;
-  base::rpc::Client transport;
-  rpc::Block::Client block;
+
+  // The block device, absent for a reader with none, whose buffers are its own.
+  std::optional<base::rpc::Client> transport;
+  std::optional<rpc::Block::Client> block;
   Pool pools[kPools];
   bool active = true;
 
@@ -139,11 +142,13 @@ struct Reader::State {
   void cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length);
   void cacheDrop(uint64_t block, uint64_t count);
 
-  State(base::Executor &running, ChannelHandle volume)
-      : executor(running), transport(running, base::Channel(volume), rpc::Block::kInterfaceId),
-        block(transport) {
-    transport.start();
+  State(base::Executor &running, ChannelHandle volume) : executor(running) {
+    transport.emplace(running, base::Channel(volume), rpc::Block::kInterfaceId);
+    block.emplace(*transport);
+    transport->start();
   }
+
+  explicit State(base::Executor &running) : executor(running) {}
 
   static constexpr size_t kNone = ~size_t{0};
 
@@ -258,8 +263,24 @@ base::Async<size_t> Reader::State::acquire(unsigned pool) {
     co_return co_await BufferAwaiter(*this, pool);
   }
 
+  // With no device, a buffer is memory of this process's own, which no transfer names.
+  if (!block) {
+    try {
+      auto pages = base::Pageset::create(kPoolBufferSize[pool]);
+      pages.alloc(0, kPoolBufferSize[pool]);
+      taken.buffers.push_back(std::make_unique<Buffer>(0, std::move(pages), kPoolBufferSize[pool]));
+      co_return taken.buffers.size() - 1;
+    } catch (const std::exception &) {
+      // Out of memory: wait for a buffer this pool already has, if it has one.
+    }
+    if (taken.buffers.empty()) {
+      co_return kNone;
+    }
+    co_return co_await BufferAwaiter(*this, pool);
+  }
+
   ++taken.borrowing;
-  auto request = block.allocateRequest();
+  auto request = block->allocateRequest();
   request.setSize(kPoolBufferSize[pool]);
   auto lent = co_await request.send();
   --taken.borrowing;
@@ -338,6 +359,8 @@ uint32_t Held::id() const { return reader_->state_->pools[pool_].buffers[index_]
 Reader::Reader(base::Executor &executor, ChannelHandle volume)
     : state_(std::make_unique<State>(executor, volume)) {}
 
+Reader::Reader(base::Executor &executor) : state_(std::make_unique<State>(executor)) {}
+
 Reader::~Reader() = default;
 
 size_t Reader::bufferSize() const { return kReadBufferSize; }
@@ -351,7 +374,15 @@ base::Async<bool> Reader::describe() {
     co_return false;
   }
 
-  auto described = co_await state_->block.infoRequest().send();
+  if (!state_->block) {
+    blockSize_ = kPageSize;
+    blockCount_ = 0;
+    readOnly_ = false;
+    discards_ = false;
+    co_return true;
+  }
+
+  auto described = co_await state_->block->infoRequest().send();
   if (!described.ok()) {
     co_return false;
   }
@@ -381,7 +412,7 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const Held &b
                                    uint64_t offset, bool writing) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kBlock, "transfer");
   base::traceCounter(desktop::TraceCategory::kBlock, "transferBlocks", count);
-  if (!state_->active) {
+  if (!state_->active || !state_->block) {
     co_return false;
   }
 
@@ -424,7 +455,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
 
     uint32_t moved = 0;
     if (writing) {
-      auto request = state_->block.writeRequest();
+      auto request = state_->block->writeRequest();
       describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
@@ -433,7 +464,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
 
       moved = answer.results().getTransferred();
     } else {
-      auto request = state_->block.readRequest();
+      auto request = state_->block->readRequest();
       describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
@@ -548,12 +579,13 @@ base::Async<bool> Reader::flush() {
     co_return false;
   }
 
-  // A read-only volume has nothing to make durable. Returning true saves callers a special case.
-  if (readOnly_) {
+  // A read-only volume has nothing to make durable, and a reader with no device nothing to wait
+  // for. Returning true saves callers a special case.
+  if (readOnly_ || !state_->block) {
     co_return true;
   }
 
-  auto answer = co_await state_->block.flushRequest().send();
+  auto answer = co_await state_->block->flushRequest().send();
   co_return answer.ok() || (answer.status() == SystemCallError::kNoCall);
 }
 
@@ -566,7 +598,7 @@ base::Async<bool> Reader::discard(uint64_t block, uint64_t count) {
   state_->cacheDrop(block, count);
 
   for (uint64_t done = 0; done < count;) {
-    auto request = state_->block.discardRequest();
+    auto request = state_->block->discardRequest();
     request.setBlock(block + done);
     request.setCount(count - done);
     auto answer = co_await request.send();
@@ -628,6 +660,8 @@ base::Async<Held> Reader::claim() {
 
 void Reader::cancel() {
   state_->active = false;
-  state_->transport.close();
+  if (state_->transport) {
+    state_->transport->close();
+  }
 }
 } // namespace desktop::filesystem
