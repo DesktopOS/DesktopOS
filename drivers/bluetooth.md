@@ -9,8 +9,9 @@ the radio, and policy in a service that remembers the person's devices and keeps
 The HID layer the mouse is published through, [Sapphire's build](#building-sapphire), the
 [driver over a serial controller](#one-driver-every-controller), [pairing](#pairing) and HID over
 GATT are implemented: under QEMU the driver brings up a virtual controller, pairs with a simulated
-mouse, publishes its HID device and connects to it again when it wakes. The rest, from keeping
-bonds across boots on, is a proposal, in the order of the [phases](#phases).
+mouse, publishes its HID device and connects to it again when it wakes, and hands its bonds out
+and takes them back. The rest, from the service that keeps bonds across boots on, is a proposal,
+in the order of the [phases](#phases).
 
 ## The hardware
 
@@ -220,10 +221,14 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
   armed for the earliest. pw_async's task is the driver's own
   ([sapphire/system](bluetooth/sapphire/system)), since pw_async_basic's admits only its own
   dispatchers.
-- **The class.** Each controller is `bluetooth/<n>`, through [bluetooth.capnp](bluetooth.capnp).
-  So far it says what the controller is, scans, pairs, and lists the devices it has paired with;
-  bonds and forgetting join it with
-  [the service](#mechanism-in-the-driver-policy-in-a-bluetooth-service).
+- **The class.** Each controller is `bluetooth/<n>`, through [bluetooth.capnp](bluetooth.capnp):
+  what the controller is, scanning, pairing, the devices it serves, its bonds, forgetting a peer,
+  and turning it off and on ([Mechanism in the driver](#mechanism-in-the-driver-policy-in-a-bluetooth-service)).
+- **Off and on.** Turning a controller off resets it, which ends its scans and drops its links,
+  withdraws its peers' devices and drops Sapphire's transport, GATT and adapter, and with them
+  every bond. Turning it on makes them afresh, as binding does. The transport's link to the
+  controller stays: [h4.cpp](bluetooth/h4.cpp)'s reader and writer run for as long as the driver
+  has the port, and drop what arrives while no Sapphire transport is lent it.
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a
@@ -269,15 +274,24 @@ report from the controller.
 
 ### Mechanism in the driver, policy in a bluetooth service
 
-The driver keeps no state across boots. For each controller it publishes `bluetooth/<n>`, whose
-interface in [bluetooth.capnp](bluetooth.capnp) so far describes the controller, scans for a
-fixed time, pairs with a peer a scan heard and lists the peers paired with. The proposal adds:
+The driver keeps no state across boots, nor across turning a controller off. For each controller
+it publishes `bluetooth/<n>`, whose interface in [bluetooth.capnp](bluetooth.capnp):
 
-- **The controller:** powered or off.
+- **Describes** the controller, and **scans** for a fixed time.
+- **Pairs** with a peer a scan heard, and lists the **devices** it serves.
+- **Hands out bonds**, as a long poll that answers whenever one is made, changed or forgotten, with
+  every bond the controller holds: each peer's identity address, its long-term keys, identity
+  resolving key and signature key, and how the pairing protected them.
+- **Restores bonds** handed back, so each peer reconnects without pairing again, and its device is
+  published when it first connects.
+- **Forgets** a peer: disconnects it, withdraws its device and drops its bond.
+- **Turns the controller off and on.**
+
+The proposal adds:
+
 - **Discovery:** peers found, as a long poll, the way `WirelessNetworks.status` works.
-- **Connections:** connect, disconnect and forget.
+- **Connections:** connect and disconnect.
 - **Pairing requests:** a long poll that the service answers.
-- **Bonds:** new bonds handed out as they are made, and stored bonds handed back at start.
 
 The service, `services/bluetooth`, is a proposal too, and follows the wireless service:
 
@@ -318,7 +332,8 @@ publishes the device, and replies once it is published. From then on the driver 
 scan running, through which Sapphire connects to the bonded peer again when it advertises; the
 driver encrypts that link with the bond's key, without pairing again, and subscribes to the
 peer's reports under the device it already published. Sapphire holds the bond in its peer cache,
-so it lasts until the driver ends.
+so it lasts until the controller is turned off or the driver ends, unless `bonds` handed it to
+something that keeps it and hands it back with `restore`.
 
 Linux and DesktopOS share the laptop's controller, and so its public address, which is what the
 mouse bonds to. The MX Master 3S keeps a bond on each of its three Easy-Switch channels, so
@@ -380,10 +395,19 @@ What the suite's `useBluetooth` checks, on both architectures, where run.py pass
 - A report the mouse sends reaches the driver.
 - The mouse sleeps and the driver sees it disconnect; it wakes, sends directed advertisements and
   is connected and encrypted again under the same device, whose next report reaches the driver.
+- `bonds` gives the mouse's bond, with a long-term key from LE Secure Connections.
+- Turned off, the controller lists no devices and does not describe itself, and the mouse is
+  disconnected. Turned on, it holds no bonds.
+- Given the bond back, the controller connects to the mouse when it wakes, encrypted and
+  subscribed without pairing again, and publishes it as a device `HidPointer` binds, whose report
+  reaches the driver.
+- `forget` disconnects the mouse and drops it from `devices`, and a wait on `bonds` hears its bond
+  go.
 
 The suite counts reports at the driver rather than reading `PointerEvent`s, because the
-compositor reads pointers in test runs too. Reconnection after a guest restart and `bt forget`
-come with the service, in [phase 5](#5-the-bluetooth-service).
+compositor reads pointers in test runs too. Turning the controller off and on stands in for a
+restart of the driver; reconnection after a guest restart, through bonds the service kept, and
+`bt forget` come with the service, in [phase 5](#5-the-bluetooth-service).
 
 What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
 the real mouse, coexistence with Wi-Fi, and power.
@@ -448,7 +472,6 @@ long-term key to the controller. Keep the trace within this work.
 
 ### 5. The bluetooth service
 
-- Bonds handed out by the driver and handed back to it.
 - `system.bluetooth`, `keys:bluetooth`, bonds restored at boot, and reconnection, with the
   background scan's accept list patched into Sapphire.
 - `bt`, and the bar item.

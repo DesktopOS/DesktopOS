@@ -14,8 +14,11 @@
 #include "pw_assert/check.h"
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/adapter.h"
+#include "pw_bluetooth_sapphire/internal/host/gap/bonding_data.h"
 #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h"
 #include "pw_bluetooth_sapphire/internal/host/gatt/gatt.h"
+#include "pw_bluetooth_sapphire/internal/host/hci-spec/protocol.h"
+#include "pw_bluetooth_sapphire/internal/host/transport/command_channel.h"
 #include "pw_bluetooth_sapphire/internal/host/transport/transport.h"
 #include "pw_bluetooth_sapphire/null_lease_provider.h"
 #include "pw_random/random.h"
@@ -39,6 +42,8 @@
 #include <hid.rpc.h>
 #include <map>
 #include <memory>
+#include <optional>
+#include <pw_bluetooth/hci_commands.emb.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <set>
@@ -54,6 +59,11 @@ namespace {
 // Scans are bounded, so a caller cannot leave the radio scanning.
 constexpr uint32_t kLongestScan = 60 * 1000;
 
+// How long turning a controller off waits for it to answer its reset.
+constexpr auto kResetWait = std::chrono::seconds(2);
+
+using Leases = pw::bluetooth_sapphire::NullLeaseProvider;
+
 // Sapphire's random numbers, for addresses, keys and nonces: the kernel's generator.
 class SystemRandom final : public pw::random::RandomGenerator {
 public:
@@ -68,6 +78,53 @@ public:
     }
   }
   void InjectEntropyBits(uint32_t, uint_fast8_t) override {}
+};
+
+// Lends a controller's link to one Sapphire transport at a time, so that the link, and the reader
+// running on it, outlive each time the controller is brought up.
+class LentController final : public pw::bluetooth::Controller {
+public:
+  explicit LentController(pw::bluetooth::Controller &link) : link_(link) {}
+
+  void SetEventFunction(DataFunction function) override {
+    link_.SetEventFunction(std::move(function));
+  }
+  void SetReceiveAclFunction(DataFunction function) override {
+    link_.SetReceiveAclFunction(std::move(function));
+  }
+  void SetReceiveScoFunction(DataFunction function) override {
+    link_.SetReceiveScoFunction(std::move(function));
+  }
+  void SetReceiveIsoFunction(DataFunction function) override {
+    link_.SetReceiveIsoFunction(std::move(function));
+  }
+  void Initialize(pw::Callback<void(pw::Status)> complete,
+                  pw::Callback<void(pw::Status)> error) override {
+    link_.Initialize(std::move(complete), std::move(error));
+  }
+  void Close(pw::Callback<void(pw::Status)> callback) override { link_.Close(std::move(callback)); }
+  void SendCommand(pw::span<const std::byte> command) override { link_.SendCommand(command); }
+  void SendAclData(pw::span<const std::byte> data) override { link_.SendAclData(data); }
+  void SendScoData(pw::span<const std::byte> data) override { link_.SendScoData(data); }
+  void SendIsoData(pw::span<const std::byte> data) override { link_.SendIsoData(data); }
+  void ConfigureSco(ScoCodingFormat format, ScoEncoding encoding, ScoSampleRate rate,
+                    pw::Callback<void(pw::Status)> callback) override {
+    link_.ConfigureSco(format, encoding, rate, std::move(callback));
+  }
+  void ResetSco(pw::Callback<void(pw::Status)> callback) override {
+    link_.ResetSco(std::move(callback));
+  }
+  void GetFeatures(pw::Callback<void(FeaturesBits)> callback) override {
+    link_.GetFeatures(std::move(callback));
+  }
+  void
+  EncodeVendorCommand(pw::bluetooth::VendorCommandParameters parameters,
+                      pw::Callback<void(pw::Result<pw::span<const std::byte>>)> callback) override {
+    link_.EncodeVendorCommand(std::move(parameters), std::move(callback));
+  }
+
+private:
+  pw::bluetooth::Controller &link_;
 };
 
 struct Controller;
@@ -93,24 +150,47 @@ private:
 };
 
 struct Controller {
-  explicit Controller(base::Executor &executor) : ready(executor), agent(*this) {}
+  Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
+      : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
+        bondsChanged(executor), agent(*this) {}
+
+  base::Executor &executor;
+  Dispatcher &dispatcher;
+  Leases &leases;
 
   std::string name;
+
+  // The link to the controller, kept for as long as the driver has the controller. Each time it is
+  // brought up, Sapphire's transport, GATT and adapter are made afresh over it.
+  std::unique_ptr<pw::bluetooth::Controller> link;
   std::unique_ptr<bt::hci::Transport> hci;
   std::unique_ptr<bt::gatt::GATT> gatt;
   std::unique_ptr<bt::gap::Adapter> adapter;
+
+  // Up: brought up and not on its way off. Failed: the last bring-up failed. Changing: being
+  // turned on or off. `ready` hears each of them change.
   bool initialized = false;
   bool failed = false;
+  bool changing = false;
   base::Waiters ready;
+
+  // Work holding Sapphire's objects across a wait, which turning the controller off waits for.
+  unsigned busy = 0;
+  base::Waiters idle;
+
+  // Counts changes to the bonds the controller holds, for `bonds`.
+  uint64_t bondGeneration = 1;
+  base::Waiters bondsChanged;
 
   // Where the controller's peers are published: under it, through its bus channel.
   uint32_t node = 0;
   std::unique_ptr<base::rpc::Client> managerTransport;
   std::unique_ptr<rpc::DeviceManager::Client> manager;
 
-  // The HID peers paired with, by Sapphire's peer identifier, and the pairings asked for.
+  // The HID peers paired with or restored, by Sapphire's peer identifier; those forgotten whose
+  // devices' calls may still be in flight; and the pairings asked for.
   std::map<uint64_t, std::unique_ptr<HidPeer>> peers;
-  std::vector<std::unique_ptr<HidPeerService>> services;
+  std::vector<std::unique_ptr<HidPeer>> retired;
   std::set<uint64_t> pairing;
   PairingAgent agent;
 
@@ -121,6 +201,32 @@ struct Controller {
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Bluetooth::Server>> callers;
+
+  void bondsMade() {
+    ++bondGeneration;
+    bondsChanged.notify();
+  }
+
+  // Destroys the forgotten peers no call reaches any longer.
+  void reap() {
+    std::erase_if(retired, [](const std::unique_ptr<HidPeer> &hid) { return hid->finished(); });
+  }
+};
+
+// Counts work that holds Sapphire's objects across waits, for turning the controller off.
+class Busy {
+public:
+  explicit Busy(Controller &controller) : controller_(controller) { ++controller_.busy; }
+  ~Busy() {
+    if (--controller_.busy == 0) {
+      controller_.idle.notify();
+    }
+  }
+  Busy(const Busy &) = delete;
+  Busy &operator=(const Busy &) = delete;
+
+private:
+  Controller &controller_;
 };
 
 void PairingAgent::ConfirmPairing(bt::PeerId peer, ConfirmCallback confirm) {
@@ -141,6 +247,24 @@ void fillAddress(::BluetoothAddress::Builder into, const bt::DeviceAddressBytes 
   into.setType(random ? ::BluetoothAddressType::RANDOM : ::BluetoothAddressType::PUBLIC);
 }
 
+void fillAddress(::BluetoothAddress::Builder into, const bt::DeviceAddress &address) {
+  fillAddress(into, address.value(), address.type() == bt::DeviceAddress::Type::kLERandom);
+}
+
+// An LE peer's address as a caller gives it, or nothing for one that cannot be an address.
+std::optional<bt::DeviceAddress> peerAddress(::BluetoothAddress::Reader address) {
+  auto bytes = address.getBytes();
+  if (bytes.size() != bt::kDeviceAddressSize) {
+    return std::nullopt;
+  }
+  std::array<uint8_t, bt::kDeviceAddressSize> leastFirst;
+  std::reverse_copy(bytes.begin(), bytes.end(), leastFirst.begin());
+  return bt::DeviceAddress(address.getType() == ::BluetoothAddressType::RANDOM
+                               ? bt::DeviceAddress::Type::kLERandom
+                               : bt::DeviceAddress::Type::kLEPublic,
+                           bt::DeviceAddressBytes(leastFirst));
+}
+
 // The address as written, most significant byte first and without separators, for device names.
 std::string addressName(const bt::DeviceAddress &address) {
   auto bytes = address.value().bytes();
@@ -153,13 +277,133 @@ std::string addressName(const bt::DeviceAddress &address) {
   return text;
 }
 
+void fillKey(::BluetoothKey::Builder into, const bt::sm::SecurityProperties &security,
+             const bt::UInt128 &value) {
+  into.setValue(capnp::Data::Reader(value.data(), value.size()));
+  into.setAuthenticated(security.authenticated());
+  into.setSecureConnections(security.secure_connections());
+  into.setSize(static_cast<uint8_t>(security.enc_key_size()));
+}
+
+void fillKey(::BluetoothKey::Builder into, const bt::sm::LTK &key) {
+  fillKey(into, key.security(), key.key().value());
+  into.setEdiv(key.key().ediv());
+  into.setRand(key.key().rand());
+}
+
+void fillKey(::BluetoothKey::Builder into, const bt::sm::Key &key) {
+  fillKey(into, key.security(), key.value());
+}
+
+// A key as a caller gives it back, or nothing for one that cannot be a key.
+std::optional<std::pair<bt::sm::SecurityProperties, bt::UInt128>>
+readKey(::BluetoothKey::Reader key) {
+  bt::UInt128 value;
+  auto bytes = key.getValue();
+  if ((bytes.size() != value.size()) || (key.getSize() < bt::hci_spec::kMinEncryptionKeySize) ||
+      (key.getSize() > value.size())) {
+    return std::nullopt;
+  }
+  std::copy(bytes.begin(), bytes.end(), value.begin());
+  auto level = key.getAuthenticated() ? bt::sm::SecurityLevel::kAuthenticated
+                                      : bt::sm::SecurityLevel::kEncrypted;
+  return std::pair(bt::sm::SecurityProperties(level, key.getSize(), key.getSecureConnections()),
+                   value);
+}
+
+std::optional<bt::sm::LTK> readLongTermKey(::BluetoothKey::Reader key) {
+  auto read = readKey(key);
+  if (!read) {
+    return std::nullopt;
+  }
+  return bt::sm::LTK(read->first,
+                     bt::hci_spec::LinkKey(read->second, key.getRand(), key.getEdiv()));
+}
+
+std::optional<bt::sm::Key> readPlainKey(::BluetoothKey::Reader key) {
+  auto read = readKey(key);
+  if (!read) {
+    return std::nullopt;
+  }
+  return bt::sm::Key(read->first, read->second);
+}
+
+// A peer's LE bond as `bonds` gives it.
+void fillBond(::BluetoothBond::Builder into, const bt::gap::Peer &peer) {
+  fillAddress(into.initAddress(), peer.address());
+  if (auto name = peer.name()) {
+    into.setName(name->c_str());
+  }
+  const auto &data = *peer.le()->bond_data();
+  if (data.peer_ltk) {
+    fillKey(into.initPeerLongTermKey(), *data.peer_ltk);
+  }
+  if (data.local_ltk) {
+    fillKey(into.initLocalLongTermKey(), *data.local_ltk);
+  }
+  if (data.irk) {
+    fillKey(into.initIdentityResolvingKey(), *data.irk);
+  }
+  if (data.csrk) {
+    fillKey(into.initSignatureKey(), *data.csrk);
+  }
+}
+
+// A bond as a caller hands it back, under a new peer identifier, or nothing for one that cannot be
+// restored.
+std::optional<bt::gap::BondingData> readBond(::BluetoothBond::Reader bond) {
+  auto address = peerAddress(bond.getAddress());
+  if (!address) {
+    return std::nullopt;
+  }
+  bt::gap::BondingData data;
+  data.identifier = bt::RandomPeerId();
+  data.address = *address;
+  if (bond.hasName() && bond.getName().size()) {
+    data.name = std::string(bond.getName().cStr());
+  }
+  auto &pairing = data.le_pairing_data;
+  if (bond.hasPeerLongTermKey() &&
+      !(pairing.peer_ltk = readLongTermKey(bond.getPeerLongTermKey()))) {
+    return std::nullopt;
+  }
+  if (bond.hasLocalLongTermKey() &&
+      !(pairing.local_ltk = readLongTermKey(bond.getLocalLongTermKey()))) {
+    return std::nullopt;
+  }
+  if (bond.hasIdentityResolvingKey()) {
+    if (!(pairing.irk = readPlainKey(bond.getIdentityResolvingKey()))) {
+      return std::nullopt;
+    }
+    // A bond with a resolving key names the identity it resolves to: the bond's address.
+    pairing.identity_address = *address;
+  }
+  if (bond.hasSignatureKey() && !(pairing.csrk = readPlainKey(bond.getSignatureKey()))) {
+    return std::nullopt;
+  }
+  if (!pairing.peer_ltk && !pairing.local_ltk && !pairing.csrk) {
+    return std::nullopt;
+  }
+  return data;
+}
+
+bool anyBonded(Controller &controller) {
+  bool bonded = false;
+  controller.adapter->peer_cache()->ForEach([&bonded](const bt::gap::Peer &peer) {
+    bonded = bonded || (peer.le() && peer.le()->bonded());
+  });
+  return bonded;
+}
+
 // Starts the passive scan a bonded peer reconnects through, unless one runs.
-base::Task keepBackgroundScan(base::Executor &executor, Controller &controller) {
-  if (controller.background || controller.backgroundStarting) {
+base::Task keepBackgroundScan(Controller &controller) {
+  if (!controller.initialized || controller.background || controller.backgroundStarting) {
     co_return;
   }
+  Busy busy(controller);
   controller.backgroundStarting = true;
-  auto started = std::make_shared<Answer<bt::gap::LowEnergyDiscoverySessionPtr>>(executor);
+  auto started =
+      std::make_shared<Answer<bt::gap::LowEnergyDiscoverySessionPtr>>(controller.executor);
   controller.adapter->le()->StartDiscovery(
       /*active=*/false, {}, [started](bt::gap::LowEnergyDiscoverySessionPtr session) {
         started->set(std::move(session));
@@ -176,7 +420,7 @@ enum class Served { kServed, kInsecure, kNoHid };
 
 // Takes a link to a peer: encrypts it, pairing if asked to or else with the bond's key, then reads
 // and subscribes to its HID service. A link it cannot serve is dropped, which disconnects it.
-base::Async<Served> serve(base::Executor &executor, Controller &controller, HidPeer &hid,
+base::Async<Served> serve(Controller &controller, HidPeer &hid,
                           std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link, bool pairing) {
   auto id = hid.peer();
   hid.connection = std::move(link);
@@ -188,7 +432,7 @@ base::Async<Served> serve(base::Executor &executor, Controller &controller, HidP
   if (pairing) {
     controller.pairing.insert(id.value());
   }
-  auto secured = std::make_shared<Answer<bool>>(executor);
+  auto secured = std::make_shared<Answer<bool>>(controller.executor);
   controller.adapter->le()->Pair(
       id, bt::sm::SecurityLevel::kEncrypted, bt::sm::BondableMode::Bondable,
       [secured](bt::sm::Result<> status) { secured->set(status.is_ok()); });
@@ -205,7 +449,7 @@ base::Async<Served> serve(base::Executor &executor, Controller &controller, HidP
 }
 
 // Publishes a peer's HID device under the controller, once; it stays through disconnections.
-base::Async<bool> publish(base::Executor &executor, Controller &controller, HidPeer &hid) {
+base::Async<bool> publish(Controller &controller, HidPeer &hid) {
   if (!hid.device.empty()) {
     co_return true;
   }
@@ -215,60 +459,192 @@ base::Async<bool> publish(base::Executor &executor, Controller &controller, HidP
   }
   auto identifiers = ::desktop::hid::deviceIdentifiers(hid.vendor(), hid.product(), parsed);
 
-  controller.services.push_back(std::make_unique<HidPeerService>(hid));
-  auto pair = base::Channel::create();
-  hid.server = std::make_unique<rpc::HidDevice::Server>(executor, std::move(pair.first),
-                                                        *controller.services.back());
-  hid.server->start();
+  if (!hid.server) {
+    hid.service = std::make_unique<HidPeerService>(hid);
+    auto pair = base::Channel::create();
+    hid.server = std::make_unique<rpc::HidDevice::Server>(controller.executor,
+                                                          std::move(pair.first), *hid.service);
+    hid.server->start();
 
-  auto name = controller.name + "/" + hid.name();
-  auto request = controller.manager->publishRequest();
-  request.setParent(controller.node);
-  request.setName(name.c_str());
-  auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-  for (unsigned i = 0; i < identifiers.size(); ++i) {
-    names.set(i, identifiers[i].c_str());
+    auto name = controller.name + "/" + hid.name();
+    auto request = controller.manager->publishRequest();
+    request.setParent(controller.node);
+    request.setName(name.c_str());
+    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+    for (unsigned i = 0; i < identifiers.size(); ++i) {
+      names.set(i, identifiers[i].c_str());
+    }
+    request.initRegisters(0);
+    request.setInterruptNumber(0);
+    request.setInterruptFlags(0);
+    request.setMessageRequester(0xffffffffu);
+    request.handles.transport = std::move(pair.second);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logError("Publishing %s failed with %ld.", name.c_str(),
+                     static_cast<long>(response.status()));
+      co_return false;
+    }
+    hid.device = name;
+    hid.deviceId = response.results().getDeviceId();
   }
-  request.initRegisters(0);
-  request.setInterruptNumber(0);
-  request.setInterruptFlags(0);
-  request.setMessageRequester(0xffffffffu);
-  request.handles.transport = std::move(pair.second);
-  auto response = co_await request.send();
-  if (!response.ok()) {
-    base::logError("Publishing %s failed with %ld.", name.c_str(),
-                   static_cast<long>(response.status()));
-    co_return false;
-  }
-  hid.device = name;
   co_return true;
 }
 
-// A bonded peer Sapphire connected to again because it advertised.
-base::Task reconnect(base::Executor &executor, Controller &controller,
+// Withdraws a peer's published device, so its class driver lets go of it, and ends the peer.
+base::Async<bool> withdraw(Controller &controller, std::unique_ptr<HidPeer> hid) {
+  bool withdrawn = true;
+  if (!hid->device.empty()) {
+    auto request = controller.manager->removeRequest();
+    request.setDeviceId(hid->deviceId);
+    auto response = co_await request.send();
+    withdrawn = response.ok();
+    if (!withdrawn) {
+      base::logWarning("Withdrawing %s failed with %ld.", hid->device.c_str(),
+                       static_cast<long>(response.status()));
+    }
+  }
+  hid->end();
+  controller.retired.push_back(std::move(hid));
+  co_return withdrawn;
+}
+
+// A bonded peer Sapphire connected to again because it advertised. One whose bond was restored is
+// published once it first connects.
+base::Task reconnect(Controller &controller,
                      std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
+  if (!controller.initialized) {
+    co_return;
+  }
   auto found = controller.peers.find(link->peer_identifier().value());
   if (found == controller.peers.end()) {
     // Not one this serves; dropping the link disconnects it.
     co_return;
   }
+  Busy busy(controller);
   auto &hid = *found->second;
-  auto served = co_await serve(executor, controller, hid, std::move(link), false);
+  auto served = co_await serve(controller, hid, std::move(link), false);
   if (served == Served::kServed) {
-    base::logInfo("%s: %s connected again.", controller.name.c_str(), hid.name().c_str());
+    if (!hid.device.empty()) {
+      base::logInfo("%s: %s connected again.", controller.name.c_str(), hid.name().c_str());
+    } else if (co_await publish(controller, hid)) {
+      base::logInfo("%s: %s connected with its restored bond, published as %s.",
+                    controller.name.c_str(), hid.name().c_str(), hid.device.c_str());
+    }
   } else {
     base::logWarning("%s: %s reconnected, but %s.", controller.name.c_str(), hid.name().c_str(),
                      served == Served::kInsecure ? "would not encrypt with its bond"
                                                  : "its HID service could not be read");
   }
 }
+
+// Makes Sapphire's transport, GATT and adapter over the controller's link, and has Sapphire reset
+// the controller, read what it supports and bring up L2CAP, GATT and the LE and BR/EDR managers.
+base::Async<bool> bringUp(Controller &controller) {
+  controller.failed = false;
+  controller.hci = std::make_unique<bt::hci::Transport>(
+      std::make_unique<LentController>(*controller.link), controller.dispatcher, controller.leases);
+  controller.gatt = bt::gatt::GATT::Create();
+  controller.adapter = bt::gap::Adapter::Create(
+      controller.dispatcher, controller.hci->GetWeakPtr(), controller.gatt->GetWeakPtr(),
+      bt::gap::Adapter::Config(), controller.leases, std::nullopt);
+  if (!controller.adapter) {
+    base::logError("Sapphire would not make an adapter for %s.", controller.name.c_str());
+    controller.failed = true;
+    co_return false;
+  }
+
+  auto *bound = &controller;
+  auto started = controller.adapter->Initialize(
+      [bound](bool success) {
+        if (!success) {
+          bound->failed = true;
+          base::logError("%s did not come up.", bound->name.c_str());
+          bound->ready.notify();
+          return;
+        }
+        bound->initialized = true;
+        bound->adapter->SetPairingDelegate(bound->agent.GetWeakPtr());
+        bound->adapter->set_auto_connect_callback(
+            [bound](std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
+              bound->executor.spawn(reconnect(*bound, std::move(link)));
+            });
+        bound->adapter->peer_cache()->set_peer_bonded_callback(
+            [bound](const bt::gap::Peer &) { bound->bondsMade(); });
+        const auto &state = bound->adapter->state();
+        base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound->name.c_str(),
+                      bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, state.controller_address)
+                          .ToString()
+                          .c_str(),
+                      static_cast<unsigned>(state.hci_version),
+                      state.IsLowEnergySupported() ? ", LE" : "",
+                      state.IsBREDRSupported() ? ", BR/EDR" : "");
+        bound->ready.notify();
+      },
+      [bound] { base::logWarning("%s's transport closed.", bound->name.c_str()); });
+  if (!started) {
+    base::logError("Sapphire would not start %s.", controller.name.c_str());
+    controller.failed = true;
+    co_return false;
+  }
+  while (!controller.initialized && !controller.failed) {
+    co_await controller.ready;
+  }
+  co_return controller.initialized;
+}
+
+// Turns the controller off: withdraws its peers' devices, resets it, which ends its scans and drops
+// its links, and drops Sapphire's objects, and with them every bond. The link stays, for the next
+// bring-up.
+base::Async<bool> bringDown(Controller &controller) {
+  controller.initialized = false;
+  controller.ready.notify();
+  while (controller.busy) {
+    co_await controller.idle;
+  }
+
+  for (auto &entry : std::exchange(controller.peers, {})) {
+    (void)co_await withdraw(controller, std::move(entry.second));
+  }
+  controller.pairing.clear();
+  controller.background.reset();
+
+  if (controller.hci && controller.hci->command_channel()) {
+    auto reset = std::make_shared<Answer<bool>>(controller.executor);
+    auto sent = controller.hci->command_channel()->SendCommand(
+        bt::hci::CommandPacket::New<pw::bluetooth::emboss::ResetCommandWriter>(
+            bt::hci_spec::kReset),
+        [reset](auto, const bt::hci::EventPacket &) { reset->offer(true); });
+    if (sent.ok()) {
+      controller.executor.spawn(
+          [](base::Executor &executor, std::shared_ptr<Answer<bool>> reset) -> base::Task {
+            auto timer = base::Timer::create();
+            timer.setAfter(kResetWait);
+            (void)co_await base::Awaitable(executor, timer.handle());
+            reset->offer(false);
+          }(controller.executor, reset));
+      if (!co_await reset->wait()) {
+        base::logWarning("%s did not answer its reset.", controller.name.c_str());
+      }
+    }
+  }
+
+  controller.adapter.reset();
+  controller.gatt.reset();
+  controller.link->Close([](pw::Status) {});
+  controller.hci.reset();
+  controller.failed = false;
+  controller.bondsMade();
+  controller.reap();
+  base::logInfo("%s is off.", controller.name.c_str());
+  co_return true;
+}
 } // namespace
 
 // The controller, as the class `bluetooth` reaches it.
 class BluetoothService : public rpc::Bluetooth::Service {
 public:
-  BluetoothService(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller) {}
+  explicit BluetoothService(Controller &controller) : controller_(controller) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     if (!controller_.initialized) {
@@ -290,15 +666,16 @@ public:
       co_return;
     }
 
-    // The session lives as long as this request; dropping it stops discovery. Peers heard are
-    // kept by identifier, so a peer advertising many times is one result.
+    // The session lives as long as this request; dropping it stops discovery, and turning the
+    // controller off ends it. Peers heard are kept by identifier, so a peer advertising many times
+    // is one result.
     struct Scan {
       bt::gap::LowEnergyDiscoverySessionPtr session;
       bool answered = false;
       std::set<uint64_t> heard;
     };
     auto scan = std::make_shared<Scan>();
-    base::Waiters started(executor_);
+    base::Waiters started(controller_.executor);
     controller_.adapter->le()->StartDiscovery(
         /*active=*/true, {}, [scan, &started](bt::gap::LowEnergyDiscoverySessionPtr session) {
           scan->session = std::move(session);
@@ -318,8 +695,12 @@ public:
     auto timer = base::Timer::create();
     timer.setAfter(
         std::chrono::milliseconds(std::min(context.params().getMilliseconds(), kLongestScan)));
-    (void)co_await base::Awaitable(executor_, timer.handle());
+    (void)co_await base::Awaitable(controller_.executor, timer.handle());
     scan->session.reset();
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
 
     // The peer cache owns the peers; one forgotten meanwhile is left out.
     auto *cache = controller_.adapter->peer_cache();
@@ -332,8 +713,7 @@ public:
     auto list = context.results().initPeers(static_cast<unsigned>(peers.size()));
     for (unsigned i = 0; i < peers.size(); ++i) {
       const auto &peer = *peers[i];
-      fillAddress(list[i].initAddress(), peer.address().value(),
-                  peer.address().type() == bt::DeviceAddress::Type::kLERandom);
+      fillAddress(list[i].initAddress(), peer.address());
       if (auto name = peer.name()) {
         list[i].setName(name->c_str());
       }
@@ -355,27 +735,22 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-    auto requested = context.params().getAddress();
-    auto bytes = requested.getBytes();
-    if (bytes.size() != bt::kDeviceAddressSize) {
+    auto address = peerAddress(context.params().getAddress());
+    if (!address) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    std::array<uint8_t, bt::kDeviceAddressSize> leastFirst;
-    std::reverse_copy(bytes.begin(), bytes.end(), leastFirst.begin());
-    bt::DeviceAddress address(requested.getType() == ::BluetoothAddressType::RANDOM
-                                  ? bt::DeviceAddress::Type::kLERandom
-                                  : bt::DeviceAddress::Type::kLEPublic,
-                              bt::DeviceAddressBytes(leastFirst));
-    auto *peer = controller_.adapter->peer_cache()->FindByAddress(address);
+    auto *peer = controller_.adapter->peer_cache()->FindByAddress(*address);
     if (!peer) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
     auto id = peer->identifier();
+    Busy busy(controller_);
+    controller_.reap();
 
-    auto connected =
-        std::make_shared<Answer<std::unique_ptr<bt::gap::LowEnergyConnectionHandle>>>(executor_);
+    auto connected = std::make_shared<Answer<std::unique_ptr<bt::gap::LowEnergyConnectionHandle>>>(
+        controller_.executor);
     controller_.adapter->le()->Connect(
         id,
         [connected](bt::gap::Adapter::LowEnergy::ConnectionResult result) {
@@ -390,10 +765,11 @@ public:
 
     auto &slot = controller_.peers[id.value()];
     if (!slot) {
-      slot = std::make_unique<HidPeer>(executor_, *controller_.gatt, id, addressName(address));
+      slot = std::make_unique<HidPeer>(controller_.executor, *controller_.gatt, id,
+                                       addressName(*address));
     }
     auto &hid = *slot;
-    auto served = co_await serve(executor_, controller_, hid, std::move(link), true);
+    auto served = co_await serve(controller_, hid, std::move(link), true);
     if (served != Served::kServed) {
       // A peer never published is not one this serves, so it is not taken back if it reconnects.
       if (hid.device.empty()) {
@@ -403,13 +779,13 @@ public:
                                                : SystemCallError::kBadFormat);
       co_return;
     }
-    if (!(co_await publish(executor_, controller_, hid))) {
+    if (!(co_await publish(controller_, hid))) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
     base::logInfo("%s: paired with %s, published as %s.", controller_.name.c_str(),
                   hid.name().c_str(), hid.device.c_str());
-    executor_.spawn(keepBackgroundScan(executor_, controller_));
+    controller_.executor.spawn(keepBackgroundScan(controller_));
     context.reply();
     co_return;
   }
@@ -421,8 +797,7 @@ public:
     for (const auto &[identifier, hid] : controller_.peers) {
       auto entry = list[i++];
       if (auto *peer = cache ? cache->FindById(bt::PeerId(identifier)) : nullptr) {
-        fillAddress(entry.initAddress(), peer->address().value(),
-                    peer->address().type() == bt::DeviceAddress::Type::kLERandom);
+        fillAddress(entry.initAddress(), peer->address());
         if (auto name = peer->name()) {
           entry.setName(name->c_str());
         }
@@ -436,19 +811,148 @@ public:
     co_return;
   }
 
+  base::rpc::Handled bonds(BondsContext context) override {
+    auto since = context.params().getSince();
+    while (since && (since == controller_.bondGeneration)) {
+      co_await controller_.bondsChanged;
+    }
+    std::vector<const bt::gap::Peer *> bonded;
+    if (controller_.initialized) {
+      controller_.adapter->peer_cache()->ForEach([&bonded](const bt::gap::Peer &peer) {
+        if (peer.le() && peer.le()->bond_data()) {
+          bonded.push_back(&peer);
+        }
+      });
+    }
+    context.results().setGeneration(controller_.bondGeneration);
+    auto list = context.results().initBonds(static_cast<unsigned>(bonded.size()));
+    for (unsigned i = 0; i < bonded.size(); ++i) {
+      fillBond(list[i], *bonded[i]);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled restore(RestoreContext context) override {
+    while (controller_.changing ||
+           (!controller_.initialized && !controller_.failed && controller_.adapter)) {
+      co_await controller_.ready;
+    }
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    std::vector<bt::gap::BondingData> bonds;
+    for (auto bond : context.params().getBonds()) {
+      auto data = readBond(bond);
+      if (!data) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      bonds.push_back(std::move(*data));
+    }
+
+    auto *cache = controller_.adapter->peer_cache();
+    unsigned restored = 0;
+    for (auto &data : bonds) {
+      // A peer a scan heard is in the cache unbonded, and makes way for its bond.
+      if (auto *held = cache->FindByAddress(data.address)) {
+        if (held->bonded() || !cache->RemoveDisconnectedPeer(held->identifier())) {
+          continue;
+        }
+      }
+      auto id = data.identifier;
+      auto name = addressName(data.address);
+      if (!controller_.adapter->AddBondedPeer(std::move(data))) {
+        base::logWarning("%s would not take back its bond with %s.", controller_.name.c_str(),
+                         name.c_str());
+        continue;
+      }
+      controller_.peers[id.value()] =
+          std::make_unique<HidPeer>(controller_.executor, *controller_.gatt, id, std::move(name));
+      ++restored;
+    }
+    if (restored) {
+      base::logInfo("%s: restored %u bond(s).", controller_.name.c_str(), restored);
+      controller_.bondsMade();
+      controller_.executor.spawn(keepBackgroundScan(controller_));
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forget(ForgetContext context) override {
+    if (!controller_.initialized) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto address = peerAddress(context.params().getAddress());
+    if (!address) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto *peer = controller_.adapter->peer_cache()->FindByAddress(*address);
+    if (!peer) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto id = peer->identifier();
+    Busy busy(controller_);
+    if (auto found = controller_.peers.find(id.value()); found != controller_.peers.end()) {
+      auto hid = std::move(found->second);
+      controller_.peers.erase(found);
+      (void)co_await withdraw(controller_, std::move(hid));
+    }
+
+    // Turning off waits for this, so Sapphire's objects are still here.
+    controller_.adapter->le()->Disconnect(id);
+    if (!controller_.adapter->peer_cache()->RemoveDisconnectedPeer(id)) {
+      base::logWarning("%s could not drop peer %s.", controller_.name.c_str(), bt_str(id));
+    }
+    base::logInfo("%s: forgot %s.", controller_.name.c_str(), addressName(*address).c_str());
+    controller_.bondsMade();
+    if (!anyBonded(controller_)) {
+      controller_.background.reset();
+    }
+    controller_.reap();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setPowered(SetPoweredContext context) override {
+    auto on = context.params().getOn();
+    while (controller_.changing) {
+      co_await controller_.ready;
+    }
+    controller_.changing = true;
+    if (!on && controller_.adapter) {
+      (void)co_await bringDown(controller_);
+    } else if (on && !controller_.adapter) {
+      (void)co_await bringUp(controller_);
+    }
+    controller_.changing = false;
+    controller_.ready.notify();
+    if (on && !controller_.initialized) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
-  base::Executor &executor_;
   Controller &controller_;
 };
 
 class ControllerProvider : public rpc::DeviceProvider::Service {
 public:
-  ControllerProvider(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller), service_(executor, controller) {}
+  explicit ControllerProvider(Controller &controller)
+      : controller_(controller), service_(controller) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::Bluetooth::Server>(
-        executor_, context.paramHandles.client.take(), service_);
+        controller_.executor, context.paramHandles.client.take(), service_);
     server->start();
     controller_.callers.push_back(std::move(server));
     context.reply();
@@ -468,7 +972,6 @@ public:
   }
 
 private:
-  base::Executor &executor_;
   Controller &controller_;
   BluetoothService service_;
 };
@@ -488,21 +991,11 @@ public:
       co_return;
     }
 
-    auto controller = std::make_unique<Controller>(executor_);
+    auto controller = std::make_unique<Controller>(executor_, dispatcher_, leases_);
     controller->name = name;
-    controller->hci = std::make_unique<bt::hci::Transport>(
-        std::make_unique<H4Controller>(executor_, name, std::move(port)), dispatcher_, leases_);
-    controller->gatt = bt::gatt::GATT::Create();
-    controller->adapter = bt::gap::Adapter::Create(
-        dispatcher_, controller->hci->GetWeakPtr(), controller->gatt->GetWeakPtr(),
-        bt::gap::Adapter::Config(), leases_, std::nullopt);
-    if (!controller->adapter) {
-      base::logError("Sapphire would not make an adapter for %s.", name.c_str());
-      context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
+    controller->link = std::make_unique<H4Controller>(executor_, name, std::move(port));
 
-    providers_.push_back(std::make_unique<ControllerProvider>(executor_, *controller));
+    providers_.push_back(std::make_unique<ControllerProvider>(*controller));
     auto pair = base::Channel::create();
     controller->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
         executor_, std::move(pair.first), *providers_.back());
@@ -520,36 +1013,10 @@ public:
     bound.managerTransport->start();
     co_await bound.manager->enumeratedRequest().send();
 
-    // Sapphire resets the controller and reads what it supports, then brings up L2CAP, GATT and
-    // the LE and BR/EDR managers.
-    auto started = bound.adapter->Initialize(
-        [this, &bound](bool success) {
-          if (!success) {
-            bound.failed = true;
-            base::logError("%s did not come up.", bound.name.c_str());
-            bound.ready.notify();
-            return;
-          }
-          bound.initialized = true;
-          bound.adapter->SetPairingDelegate(bound.agent.GetWeakPtr());
-          bound.adapter->set_auto_connect_callback(
-              [this, &bound](std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
-                executor_.spawn(reconnect(executor_, bound, std::move(link)));
-              });
-          const auto &state = bound.adapter->state();
-          base::logInfo("Took %s: Bluetooth controller %s, HCI version %u%s%s.", bound.name.c_str(),
-                        bt::DeviceAddress(bt::DeviceAddress::Type::kBREDR, state.controller_address)
-                            .ToString()
-                            .c_str(),
-                        static_cast<unsigned>(state.hci_version),
-                        state.IsLowEnergySupported() ? ", LE" : "",
-                        state.IsBREDRSupported() ? ", BR/EDR" : "");
-          bound.ready.notify();
-        },
-        [&bound] { base::logWarning("%s's transport closed.", bound.name.c_str()); });
-    if (!started) {
-      base::logError("Sapphire would not start %s.", name.c_str());
-    }
+    bound.changing = true;
+    (void)co_await bringUp(bound);
+    bound.changing = false;
+    bound.ready.notify();
     co_return;
   }
 
@@ -557,7 +1024,7 @@ private:
   base::Executor &executor_;
   Dispatcher dispatcher_;
   SystemRandom random_;
-  pw::bluetooth_sapphire::NullLeaseProvider leases_;
+  Leases leases_;
   std::vector<std::unique_ptr<Controller>> controllers_;
   std::vector<std::unique_ptr<ControllerProvider>> providers_;
 };

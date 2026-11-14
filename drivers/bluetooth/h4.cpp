@@ -33,16 +33,30 @@ H4Controller::~H4Controller() {
 
 void H4Controller::Initialize(pw::Callback<void(pw::Status)> complete,
                               pw::Callback<void(pw::Status)> error) {
+  if (failed_) {
+    complete(pw::Status::Unavailable());
+    return;
+  }
   error_ = std::move(error);
   running_ = true;
-  executor_.spawn(read());
-  executor_.spawn(write());
+  if (!started_) {
+    started_ = true;
+    executor_.spawn(read());
+    executor_.spawn(write());
+  }
   complete(pw::OkStatus());
 }
 
+// The transport closing goes away after this, so nothing it gave is called again.
 void H4Controller::Close(pw::Callback<void(pw::Status)> callback) {
   running_ = false;
-  queued_.notify();
+  event_ = nullptr;
+  acl_ = nullptr;
+  sco_ = nullptr;
+  iso_ = nullptr;
+  error_ = nullptr;
+  received_.clear();
+  outgoing_.clear();
   callback(pw::OkStatus());
 }
 
@@ -142,16 +156,19 @@ bool H4Controller::deliver() {
 
 base::Task H4Controller::read() {
   auto alive = alive_;
-  while (*alive && running_ && !failed_) {
+  while (*alive && !failed_) {
     auto request = port_.readRequest();
     request.setMaximum(kReadSize);
     auto response = co_await request.send();
-    if (!*alive || !running_) {
+    if (!*alive) {
       co_return;
     }
     if (!response.ok()) {
       fail("its port closed");
       co_return;
+    }
+    if (!running_) {
+      continue;
     }
     auto data = response.results().getData();
     received_.insert(received_.end(), data.begin(), data.end());
@@ -164,7 +181,7 @@ base::Task H4Controller::read() {
 
 base::Task H4Controller::write() {
   auto alive = alive_;
-  while (*alive && running_ && !failed_) {
+  while (*alive && !failed_) {
     if (outgoing_.empty()) {
       co_await queued_;
       continue;
@@ -173,7 +190,7 @@ base::Task H4Controller::write() {
     auto request = port_.writeRequest();
     request.setData(capnp::Data::Reader(sending.data(), sending.size()));
     auto response = co_await request.send();
-    if (!*alive || !running_) {
+    if (!*alive) {
       co_return;
     }
     if (!response.ok()) {

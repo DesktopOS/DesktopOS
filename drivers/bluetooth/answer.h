@@ -27,6 +27,13 @@ public:
     ready_.notify();
   }
 
+  // Sets it unless something already has, for a value standing in for an answer that did not come.
+  void offer(T value) {
+    if (!value_) {
+      set(std::move(value));
+    }
+  }
+
   base::Async<T> wait() {
     while (!value_) {
       co_await ready_;

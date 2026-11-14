@@ -26,6 +26,10 @@ namespace desktop::bluetooth {
 // reaches a board's controller. H4 puts a byte naming the packet's kind before each HCI packet:
 // commands and events, ACL, SCO and ISO data. Packets are sent in the order Sapphire hands them
 // over, several to a write when they queue faster than the port takes them.
+//
+// It outlives each Sapphire transport the driver brings up over it: one reader and one writer run
+// from the first Initialize for as long as it lives, and between a Close and the next Initialize
+// what the port sends is dropped, as is a packet cut short by the Close.
 class H4Controller final : public pw::bluetooth::Controller {
 public:
   H4Controller(base::Executor &executor, std::string name, base::Channel port);
@@ -83,6 +87,7 @@ private:
   std::vector<uint8_t> received_;
   std::vector<uint8_t> outgoing_;
   base::Waiters queued_;
+  bool started_ = false;
   bool running_ = false;
   bool failed_ = false;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

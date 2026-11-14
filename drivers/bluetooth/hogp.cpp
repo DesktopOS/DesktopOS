@@ -213,6 +213,16 @@ void HidPeer::detach() {
   ++generation_;
 }
 
+void HidPeer::end() {
+  gone_ = true;
+  detach();
+  ready_.notify();
+  connection.reset();
+  if (server) {
+    server->close();
+  }
+}
+
 base::rpc::Handled HidPeerService::describe(DescribeContext context) {
   context.results().setVendor(peer_.vendor());
   context.results().setProduct(peer_.product());
@@ -224,12 +234,16 @@ base::rpc::Handled HidPeerService::describe(DescribeContext context) {
 }
 
 // Reads wait while the peer is disconnected rather than failing, since it comes back under the same
-// device.
+// device, and fail once it is gone.
 base::rpc::Handled HidPeerService::read(ReadContext context) {
   auto wanted = std::min(context.params().getCount(), kReadBatch);
   auto &queued = peer_.queued();
-  while (wanted && queued.empty()) {
+  while (wanted && queued.empty() && !peer_.gone()) {
     co_await peer_.ready();
+  }
+  if (peer_.gone()) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
   }
 
   auto count = std::min<size_t>(wanted, queued.size());

@@ -1,7 +1,10 @@
 @0xf912c673b765f566;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # One Bluetooth controller, as the Bluetooth driver publishes it under the class `bluetooth`. The
-# driver keeps nothing across boots; what to remember is the bluetooth service's. See
+# driver keeps nothing across boots, nor across turning the controller off: what to remember is the
+# bluetooth service's, which takes each bond from `bonds` and hands it back with `restore`. See
 # drivers/bluetooth.md.
 
 enum BluetoothAddressType {
@@ -31,7 +34,45 @@ struct BluetoothPeer {
   connectable @4 :Bool;
 }
 
-# A peer the driver has paired with and serves.
+# A key a bond holds, and how the pairing that made it protected it.
+struct BluetoothKey {
+  # 16 bytes, least significant first, as the security manager carries them.
+  value @0 :Data;
+
+  # Whether the pairing protected against impersonation, which Just Works does not.
+  authenticated @1 :Bool;
+  secureConnections @2 :Bool;
+
+  # The encryption key's size the pairing agreed, in bytes, from 7 to 16.
+  size @3 :UInt8;
+
+  # A long-term key's EDIV and Rand, which name it when the peer asks for encryption; zero for one
+  # LE Secure Connections made.
+  ediv @4 :UInt16;
+  rand @5 :UInt64;
+}
+
+# What a controller keeps of an LE peer it has bonded with, which connects and encrypts without
+# pairing again. A bond holds a long-term key or a signature key, or both.
+struct BluetoothBond {
+  # The peer's identity address.
+  address @0 :BluetoothAddress;
+  name @1 :Text;
+
+  # The long-term keys: the peer's, which encrypts when this controller connects, and this
+  # controller's, which encrypts when the peer connects. LE Secure Connections makes one key,
+  # given as both.
+  peerLongTermKey @2 :BluetoothKey;
+  localLongTermKey @3 :BluetoothKey;
+
+  # The key that resolves the peer's private addresses to `address`.
+  identityResolvingKey @4 :BluetoothKey;
+
+  # The key that signs the peer's unencrypted writes.
+  signatureKey @5 :BluetoothKey;
+}
+
+# A peer the driver has paired with or been given the bond of, and serves.
 struct BluetoothDevice {
   address @0 :BluetoothAddress;
   name @1 :Text;
@@ -39,7 +80,7 @@ struct BluetoothDevice {
   bonded @3 :Bool;
 
   # The device published for it, such as its HID device, which its class driver binds; empty
-  # until published.
+  # until published, which for a restored bond is once it first connects.
   device @4 :Text;
 
   # Input reports received from it since the driver started.
@@ -48,7 +89,8 @@ struct BluetoothDevice {
 
 interface Bluetooth {
   # The controller's own address and Bluetooth version (the HCI version number: 10 is 5.1), and
-  # which transports it supports. kNotReady until the controller has been brought up.
+  # which transports it supports. kNotReady until the controller has been brought up, and while it
+  # is off.
   describe @0 () -> (address :BluetoothAddress, version :UInt8, lowEnergy :Bool, classic :Bool);
 
   # Scans actively for LE peers for `milliseconds`, then returns every peer heard meanwhile.
@@ -61,6 +103,28 @@ interface Bluetooth {
   # reads. A bonded peer is connected again whenever it advertises to this controller.
   pair @2 (address :BluetoothAddress) -> ();
 
-  # The peers paired with since the driver started.
+  # The peers paired with or restored since the controller was last turned on.
   devices @3 () -> (devices :List(BluetoothDevice));
+
+  # Every bond the controller holds, those made by pairing and those restored. Generations start at
+  # 1; 0 reads now, and a matching generation waits for a bond to be made, changed or forgotten.
+  # Turning the controller off loses its bonds, which a caller keeping them keeps.
+  bonds @4 (since :UInt64) -> (generation :UInt64, bonds :List(BluetoothBond)) $Rpc.secret;
+
+  # Hands bonds back, as made before the controller was last turned on: each peer is connected
+  # again when it advertises to the controller, and its device published when it first connects.
+  # A bond for a peer the controller already holds is left alone. Waits for the controller to come
+  # up. kInvalid for a bond with no long-term or signature key, an address that cannot be a peer's,
+  # or a key that is not 16 bytes, when nothing is restored; kNotReady while off.
+  restore @5 (bonds :List(BluetoothBond)) -> () $Rpc.secret;
+
+  # Forgets a peer: disconnects it, withdraws its device and drops its bond. kNotFound if the
+  # controller holds nothing for that address.
+  forget @6 (address :BluetoothAddress) -> ();
+
+  # Turns the controller off, which resets it, disconnects every peer and withdraws their devices,
+  # and forgets everything the driver held for it; or on, which brings it up afresh and replies
+  # once it is up. Waits for a pairing in progress. Unlike suspend, which keeps the controller's
+  # state, nothing survives off; a caller restores the bonds it keeps.
+  setPowered @7 (on :Bool) -> ();
 }
