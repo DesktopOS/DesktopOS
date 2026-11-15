@@ -69,6 +69,8 @@ ui::WindowHost::Options KeySheet::hostOptions() {
   ui::WindowHost::Options options;
   options.name = "key sheet";
   options.padding = kPadding;
+  // Only the person may answer, as for the review sheet.
+  options.automation = false;
   // Escape refuses this use and keeps no answer, as closing the window does.
   options.intercept = [this](const window::Event &event) {
     if ((event.kind == window::Input::kKey) &&

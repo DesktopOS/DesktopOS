@@ -61,8 +61,8 @@
 //                                that was not set counts as allowed
 //   AccessProbe windows <call>   asks the compositor to rename a workspace no workspace has
 //                                (`workspace`), to make a panel (`panel`), an overlay
-//                                (`overlay`) or a trusted window (`trusted`), or to read the
-//                                clipboard (`clipboard`) from a window
+//                                (`overlay`) or a trusted window (`trusted`), to list the windows
+//                                (`automate`), or to read the clipboard (`clipboard`) from a window
 //                                of its own, which takes focus; renaming nothing counts as
 //                                allowed. Given a channel as startup handle 1, `clipboard` then
 //                                writes a byte to it, waits for one back and reads again, exiting
@@ -595,6 +595,11 @@ desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string 
     auto answered = co_await request.send();
     status = (answered.status() == SystemCallError::kNotFound) ? SystemCallError::kSuccess
                                                                : answered.status();
+  } else if (call == "automate") {
+    auto request = compositor.windowsRequest();
+    request.setSince(0);
+    auto answered = co_await request.send();
+    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
   } else if ((call == "panel") || (call == "overlay") || (call == "trusted") ||
              (call == "clipboard")) {
     auto request = compositor.createWindowRequest();

@@ -323,7 +323,19 @@ public:
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
     result.checked = state();
+    result.settable = result.enabled;
     return result;
+  }
+  // "on" or "off", as activating it would make it, running the action only for a change. A person
+  // cannot make it mixed, so neither can this.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    if (value != "on" && value != "off") {
+      return false;
+    }
+    if ((value == "on") != (state() == CheckState::On)) {
+      activate(tree, node);
+    }
+    return true;
   }
   bool enabled(const Element &e) const override {
     return e.enabled && (checked_.valid() || state_.valid());
@@ -377,7 +389,17 @@ public:
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
     result.checked = selected() ? CheckState::On : CheckState::Off;
+    result.settable = result.enabled;
     return result;
+  }
+  // "on" selects it, as activating it would; a person can only turn a radio button off by selecting
+  // another, so "off" is refused.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    if (value != "on") {
+      return false;
+    }
+    activate(tree, node);
+    return true;
   }
   bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
 

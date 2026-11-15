@@ -312,6 +312,10 @@ inline constexpr size_t kMaximumCommandId = 64;
 inline constexpr size_t kMaximumCommandText = 256;
 inline constexpr size_t kMaximumKeywords = 16;
 
+// How many channels to a window's controls Compositor.automate keeps waiting for the window to take
+// them (Window::automation) before refusing more.
+inline constexpr size_t kMaximumAutomationWaiting = 4;
+
 // Owned by one executor thread. Only one acquisition/lease/commit may be active at a
 // time; input and configuration watches may run concurrently. See services/windows.md.
 class Export Window {
@@ -488,6 +492,12 @@ public:
   base::Async<bool> acceptDrag(uint8_t action);
   base::Async<bool> dropped(std::vector<ClipboardItem> &into);
   base::Async<bool> cancelDrag();
+  // Waits for a program given `windows:automate` to ask for this window's controls
+  // (Compositor.automate) and returns this window's end of the channel it asked for, on which the
+  // window serves Automation (library/automation/automation.capnp); call it again for the next.
+  // Calling it is what offers the controls. Invalid on refusal, as for the trusted window, or once
+  // the window is stopped. See services/windows.md, Automation.
+  base::Async<base::Channel> automation();
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   // Another channel to this window, for code that draws it on its own thread, such as a Vulkan

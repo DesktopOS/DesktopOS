@@ -287,6 +287,7 @@ program_sources += {
     'testsuite/views.cpp',
     'testsuite/reach.cpp',
     'testsuite/opening.cpp',
+    'testsuite/automation.cpp',
     'testsuite/codefiles.cpp',
     'testsuite/devices.cpp',
     'testsuite/settingsfiles.cpp',
@@ -343,6 +344,7 @@ program_libraries += {
     'open',
     'applications',
     'window',
+    'automation',
     'skia',
     'drawing',
     'settings',
@@ -560,6 +562,13 @@ program_sources += {'git-credential-desktop': files('keys/credential.cpp')}
 program_schemas += {'git-credential-desktop': ['keys', 'service_registry', 'logger']}
 app_programs += ['git-credential-desktop']
 package_manifests += files('keys/credential.json')
+
+# Lists the windows, and reads, sets and activates a window's controls; see apps/hey/README.md.
+program_sources += {'hey': files('hey/hey.cpp')}
+program_libraries += {'hey': ['automation', 'window']}
+program_schemas += {'hey': ['service_registry']}
+app_programs += ['hey']
+package_manifests += files('hey/hey.json')
 
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
@@ -1171,6 +1180,10 @@ package_manifests += files('files/files.json')
 # The items services publish on the bar, whose interface services implement and libbar.so carries;
 # see library/bar/README.md. Registered here since library/ is read after the schemas are generated.
 capnp_schemas += {'baritem': 'library/bar/baritem.capnp'}
+
+# Windows' controls as programs outside them reach them, which the toolkit serves and
+# libautomation.so carries; see library/automation/README.md. Registered here for the same reason.
+capnp_schemas += {'automation': 'library/automation/automation.capnp'}
 
 program_sources += {'Shell': files('shell/main.cpp')}
 program_libraries += {

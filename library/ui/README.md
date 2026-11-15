@@ -649,8 +649,15 @@ picker's panel; it does nothing to a text field. `Increment` and `Decrement` mov
 and a scroll region a line, and `Expand` and `Collapse` open and close a list or panel. Each
 node's `actions` say which it takes.
 
-These are local: no accessibility service carries them out of the process yet, and nothing reports
-a change as it happens, so a provider would have to ask again after each frame.
+`Tree::set` gives a node a value as typing or choosing it would, in the text its semantics report:
+a field's or spin box's text, a slider's number, a combo box's choice, `on` or `off` for a check
+box, `on` for a radio button, a color picker's `#RRGGBB`, or a table's row by its first cell. Its
+control takes it with `Control::set`, refusing what a person could not give it, and says it takes
+values with `Semantics::settable`;
+[automation](../automation/README.md#the-protocol) lists what each takes.
+
+The [window host](#window-host) serves these to programs outside the process, as
+[automation](../automation/README.md), which also reports when the tree changes.
 
 ## Window host
 
@@ -683,7 +690,10 @@ executor turn. The host rebuilds the declaration when the work finishes, as it d
 and counts the work toward `idle` until then, so draining the host waits for it; the work should
 end promptly once its owner stops. Settings saves this way. Other changes that do not arrive as
 this window's input, such as a service notification or a settings watcher, call `invalidate`. `Options::intercept` sees each
-event before the host does and can consume it, and `Options::handled` hears each one after. A host
+event before the host does and can consume it, and `Options::handled` hears each one after. Unless
+`Options::automation` is off, as it is for the windows on the trusted path, the host offers the
+window's controls to programs outside it ([automation](../automation/README.md)), and its popups
+offer theirs. A host
 given the window's [commands](commands.md) (`Options::commands`) refreshes them with every rebuild,
 runs the one bound to a key or standard request no control took, and rebuilds after any of them
 runs.

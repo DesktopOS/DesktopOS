@@ -382,7 +382,10 @@ message, and checks against it. Known cases:
   them. **Built** for what exists: the clipboard is the program's with focus, and the panel,
   overlays, closing every window, brightness and workspaces need `windows:desktop`
   ([windows.md](services/windows.md#clipboard)). There is no capture or synthesized input; each
-  would be a scope of its own.
+  would be a scope of its own. [Automation](library/automation/README.md), which reads and drives
+  another window's controls in its own process rather than through the compositor's input, is
+  one, `windows:automate`, which no bundle may declare, and it never reaches the trusted window or
+  the powerbox's dialogs.
 - **Loader, Files and Terminal**, which start and open programs for their callers.
 - **System applications that read untrusted content** run as sandboxed applications. Files can
   reach all of the user's files, so its thumbnails and previews run in

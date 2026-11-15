@@ -730,6 +730,7 @@ struct Semantics {
   bool expanded = false;  // Its list or panel is open.
   bool secret = false;    // Its value is masked.
   bool isDefault = false; // Enter presses it when focus is on something Enter does not press.
+  bool settable = false;  // Tree::set gives it a value.
 
   std::vector<Act> actions; // What Tree::act can do to it.
 };
@@ -1065,10 +1066,13 @@ public:
   // The tree as an accessibility provider sees it, or one node of it (Control::semantics), and
   // what a provider asks of a node: Act::Focus moves focus to anything focusable, and the node's
   // control does the rest (Control::act). Whether it did anything. An activation runs the
-  // node's action, which may replace the tree. See library/ui/README.md#accessibility.
+  // node's action, which may replace the tree. set gives an enabled node a value, as its control
+  // takes one (Control::set), and returns whether it took it. See
+  // library/ui/README.md#accessibility.
   Accessible accessible() const;
   std::optional<Semantics> semantics(std::string_view path) const;
   bool act(std::string_view path, Act act);
+  bool set(std::string_view path, std::string_view value);
   const Node &root() const { return root_; }
   // The node at a path, or else the first, in declaration order, whose path ends with it after a
   // slash, so "apply" finds "window/footer/apply" while no other node's key is "apply". Null for

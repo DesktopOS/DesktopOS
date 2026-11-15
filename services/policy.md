@@ -40,7 +40,8 @@ sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
 - **Answering.** Everything starts checked. Open keeps the answers and opens it with what was left
   checked; Don't Open, Escape or the window closing records nothing and fails the opening with
   `kCanceled`. There is no default button, so Enter does not answer it; the compositor already
-  keeps keys and clicks aimed elsewhere from reaching it.
+  keeps keys and clicks aimed elsewhere from reaching it, and no program can answer it through
+  [automation](../library/automation/README.md#the-trusted-path).
 - **Asking again.** A later opening asks nothing, until the manifest declares something asked about
   and not yet answered, such as the local network or a folder now written that was only read: then
   the sheet says the application has changed and asks for only that, and keeps the earlier answers.

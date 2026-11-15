@@ -46,6 +46,7 @@ public:
     auto result = Control::semantics(tree, node);
     result.value = value_.get();
     result.expanded = tree.overlay() == node.id;
+    result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
     }
@@ -61,6 +62,23 @@ public:
       return open(tree, node);
     }
     return act == Act::Collapse && opened && tree.closeOverlay();
+  }
+  // A color as #RRGGBB, written in capitals as the panel writes it, which an open panel then shows.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    auto rgb = parseColor(value);
+    if (!rgb) {
+      return false;
+    }
+    auto written = formatColor(*rgb);
+    if (written != value_.get()) {
+      value_.set(std::move(written));
+      if (tree.overlay() == node.id) {
+        sync(*stateOf<ColorState>(node));
+      }
+      auto action = node.element.action;
+      action.invoke();
+    }
+    return true;
   }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {

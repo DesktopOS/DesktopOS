@@ -103,6 +103,9 @@ ui::WindowHost::Options Sheet::hostOptions() {
   ui::WindowHost::Options options;
   options.name = "review sheet";
   options.padding = kPadding;
+  // Only the person may answer, so nothing outside reaches the sheet's controls; the compositor
+  // refuses to hand over a trusted window's in any case.
+  options.automation = false;
   // Escape declines, as Don't Open does.
   options.intercept = [this](const window::Event &event) {
     if ((event.kind == window::Input::kKey) &&

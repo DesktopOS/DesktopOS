@@ -78,6 +78,12 @@ public:
     // Hears the host become idle after stopping.
     std::function<void()> idle;
 
+    // Offers the window's controls to programs given `windows:automate`, which read them, give them
+    // values and activate them as a person would (library/automation/README.md). Its popups offer
+    // theirs as it does. Off for a window on the trusted path, whose answers only a person may
+    // give: the review and key sheets and the file dialogs the Open service draws for programs.
+    bool automation = true;
+
     // The folder a relative path sent from this window's text fields with Super+O is taken from,
     // Open.plumb's `folder`, or empty for none; and hears how the Open service answered, for the
     // owner to say what happened. See services/open.md#plumbing.
@@ -116,6 +122,7 @@ public:
       return;
     }
     ++work_;
+    ++performing_;
     executor_.spawn(performing(std::move(start)));
   }
 
@@ -149,6 +156,7 @@ private:
   struct Presented;
   struct Session;
   struct Declared;
+  struct Automating;
   WindowHost(base::Executor &executor, std::function<Element()> view, Fonts &fonts,
              const Pictures &pictures, const Colors &colors, Options options, WindowHost *parent);
   bool apply(Element root);
@@ -185,6 +193,10 @@ private:
   base::Task repeat();
   void exportCommands();
   base::Task exporting();
+  // Serves the channels programs asked for to reach the controls, as the compositor hands them
+  // over, and rebuilds after one of them acted on the tree.
+  base::Task offerAutomation();
+  void automated();
   base::Task openPopup(Session &session);
   base::Task releasePopup(Session &session);
   template <typename Start> base::Task performing(Start start) {
@@ -244,6 +256,12 @@ private:
   // host's watch of the commands with it.
   std::optional<CommandExport> exported_;
   bool exporting_ = false;
+
+  // The channels to the controls programs hold, the declarations applied since start, which
+  // automation reports as its generation, and the work perform runs that has not finished.
+  std::unique_ptr<Automating> automating_;
+  uint64_t generation_ = 1;
+  unsigned performing_ = 0;
   Lifetime lifetime_;
 };
 } // namespace desktop::ui

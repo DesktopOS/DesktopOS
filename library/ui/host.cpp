@@ -1,3 +1,5 @@
+#include "automating.h"
+
 #include <algorithm>
 #include <base/log.h>
 #include <base/registry.h>
@@ -76,7 +78,8 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
                        const Pictures &pictures, const Colors &colors, Options options,
                        WindowHost *parent)
     : executor_(executor), view_(std::move(view)), fonts_(fonts), pictures_(pictures),
-      colors_(colors), options_(std::move(options)), parent_(parent), window_(executor) {
+      colors_(colors), options_(std::move(options)), parent_(parent), window_(executor),
+      automating_(std::make_unique<Automating>(*this)) {
   if (options_.tooltips) {
     tooltip_ = std::make_unique<TooltipPopup>(
         executor, window_, tree_,
@@ -134,6 +137,10 @@ bool WindowHost::start() {
   executor_.spawn(input());
   executor_.spawn(configure());
   exportCommands();
+  if (options_.automation) {
+    ++work_;
+    executor_.spawn(offerAutomation());
+  }
   return true;
 }
 
@@ -174,6 +181,8 @@ void WindowHost::invalidate() {
 // Work perform ran has finished: what it changed is drawn, and it no longer keeps the host busy.
 void WindowHost::performed() {
   invalidate();
+  --performing_;
+  automating_->settled();
   --work_;
   checkIdle();
 }
@@ -201,6 +210,8 @@ bool WindowHost::apply(Element root) {
     end(End::Failed, "the declaration is invalid");
     return false;
   }
+  ++generation_;
+  automating_->changed();
   // Each popup hangs from its element's node, which names it by path.
   std::vector<Declared> declared;
   tree_.each([&](Node &node) {
@@ -341,6 +352,7 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
     Options options;
     options.name = session.popup.title.empty() ? session.popup.id : session.popup.title;
     options.padding = session.popup.padding;
+    options.automation = options_.automation;
     // Losing focus dismisses an anchored popup, as a press elsewhere does through the focus it
     // moves. A dialog stays until it is answered or closed.
     options.intercept = [this, &session](const window::Event &event) {
@@ -533,6 +545,7 @@ void WindowHost::stop() {
     return;
   }
   running_ = false;
+  automating_->stop();
   for (auto &session : sessions_) {
     closePopup(*session);
   }
@@ -1028,8 +1041,11 @@ void WindowHost::syncOverlay() {
   session.overlay = true;
   session.anchor = tree_.overlay();
   session.request = *wanted;
+  // It shows this tree's overlay, whose controls this host's automation reaches, and has none of
+  // its own.
   Options options;
   options.name = options_.name + " popup";
+  options.automation = false;
   session.host = std::unique_ptr<WindowHost>(
       new WindowHost(executor_, {}, fonts_, pictures_, colors_, std::move(options), this));
   session.host->showsOverlay_ = true;

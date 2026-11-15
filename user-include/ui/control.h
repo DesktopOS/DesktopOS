@@ -247,6 +247,11 @@ public:
   // the rest do nothing.
   virtual bool act(Tree &tree, Node &node, Act act) const;
 
+  // An accessibility provider giving it a value (Tree::set), as a person could by typing or
+  // choosing it, in the text its semantics report it holds: whether it took it. A control that
+  // takes values says so in its semantics (Semantics::settable). Unless overridden: none.
+  virtual bool set(Tree &tree, Node &node, std::string_view value) const;
+
   // A secondary press on it, the tree having focused it if it takes focus: whether that did
   // anything, such as opening a context menu as its overlay.
   virtual bool context(Tree &tree, Node &node, float x, float y) const;

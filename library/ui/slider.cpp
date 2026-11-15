@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ui/control.h>
 
 // The slider: a trackbar in whole steps whose thumb a press captures the pointer for. See
@@ -58,6 +59,7 @@ public:
     char text[32];
     std::snprintf(text, sizeof text, "%g", result.current);
     result.value = text;
+    result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Increment, Act::Decrement};
     }
@@ -68,6 +70,18 @@ public:
       return false;
     }
     return slide(node, value_.get() + (act == Act::Increment ? track_.step : -track_.step));
+  }
+  // A number within its range, which lands on a whole step as a drag to it would.
+  bool set(Tree &, Node &node, std::string_view value) const override {
+    std::string text(value);
+    char *end = nullptr;
+    const float parsed = std::strtof(text.c_str(), &end);
+    if (text.empty() || *end != '\0' || !std::isfinite(parsed) || parsed < track_.minimum ||
+        parsed > track_.maximum) {
+      return false;
+    }
+    slide(node, parsed);
+    return true;
   }
 
   // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at

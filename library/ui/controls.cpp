@@ -754,6 +754,13 @@ bool Tree::act(std::string_view path, Act act) {
   revealFocus();
   return true;
 }
+bool Tree::set(std::string_view path, std::string_view value) {
+  auto *node = const_cast<Node *>(std::as_const(*this).find(path));
+  if (!node || !node->element.control || !enabled(node->element)) {
+    return false;
+  }
+  return node->element.control->set(*this, *node, value);
+}
 std::optional<TextTarget> Tree::textTarget() {
   auto *node = active_ ? findMutable(focus_) : nullptr;
   if (!node || !enabled(node->element) || !node->element.control) {

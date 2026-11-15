@@ -1635,6 +1635,23 @@ current window's commands this way ([launcher.md](../apps/shell/launcher.md#the-
 
 The suite's `useCurrentWindow` gives commands, reads them back, runs one and checks the refusals.
 
+## Automation
+
+A program given `windows:automate` can list the windows and reach a window's controls, which the
+window serves itself on a channel the compositor hands both sides; see
+[automation](../library/automation/README.md). `Compositor.windows` lists every window but the
+trusted window, tooltips and a drag's icon, with its kind, owner, program, title, whether it offers
+its controls, and whether it is focused, current and on screen, and waits for a change as
+`Compositor.workspaces` does. A window offers its controls by keeping `Window.automation` waiting,
+and `Compositor.automate` answers that call with one end of a new channel and the asker with the
+other, or keeps the end for the window's next call, up to `window::kMaximumAutomationWaiting` of
+them. Nothing passes through the compositor after that.
+
+`Window.automation` is `kNoCall` for the trusted window, so nothing reaches what the
+[trusted path](#the-trusted-path) asks, and for a tooltip and a drag's icon, which take no input.
+`Compositor.automate` is `kNotFound` for a window it does not list and `kNoCall` for one that has
+not offered its controls. The suite's `useAutomation` checks these.
+
 ## The guide to the keys
 
 Holding a Super key alone asks for a guide to the keys that apply: those of the focused window's
@@ -1709,7 +1726,7 @@ open at a time; a second is `kBusy`.
   does.
 
 There is no screen capture or synthesized input, which the trusted path would also have to keep from
-it. The suite's `useTrusted` checks the refusals, placement, modality and focus.
+it, and a trusted window cannot offer its controls to [automation](#automation). The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## Limits
 

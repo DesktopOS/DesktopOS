@@ -217,7 +217,9 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   (`window::Window::makeDialog`) and passes its channel to `choose`. The service draws a
   `FileDialog` in it with the UI library ([chooser.cpp](open/chooser.cpp)), listing folders as the
   service sees them, the whole namespace. The compositor keeps the program's window modal to it, as
-  for any dialog of the program's, and charges it to the program.
+  for any dialog of the program's, and charges it to the program. Its window host does not offer
+  the dialog's controls to [automation](../library/automation/README.md#the-trusted-path), so only
+  a person chooses in it.
 - **What is given.** Once the person chooses, the service asks the Loader to widen the program's
   view (`Loader.widen`, see [opened programs](../library/loader.md#opened-programs)): the file, to
   read for Open and to write for Save, where a file that does not yet exist may be made. Only then

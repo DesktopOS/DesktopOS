@@ -361,6 +361,47 @@ struct DesktopKey {
   title @1 :Text;
 }
 
+# What kind of window Compositor.windows lists.
+enum WindowKind {
+  # A tiled or floating application window.
+  window @0;
+  # A window's dialog (Window.dialog), whose owner is the window.
+  dialog @1;
+  panel @2;
+  # An anchored popup (Window.popup) or a window's menu (Window.menu), whose owner is the window it
+  # hangs from.
+  popup @3;
+  menu @4;
+  # A HUD surface of the panel (Window.hud).
+  hud @5;
+  # An overlay the desktop placed itself.
+  overlay @6;
+}
+
+# A window as Compositor.windows lists it.
+struct WindowListing {
+  # As Compositor.automate names it.
+  identifier @0 :UInt32;
+  kind @1 :WindowKind;
+
+  # The window a dialog, popup or menu belongs to, or the panel for a HUD surface; zero for none.
+  owner @2 :UInt32;
+
+  # The Loader's name for its program, and its caption's title, empty for a window with none.
+  application @3 :Text;
+  title @4 :Text;
+
+  # Whether it offers its controls (Window.automation), so automate can reach them.
+  automatable @5 :Bool;
+
+  # Whether it has keyboard focus, whether it is the current window (Compositor.current), and
+  # whether it is on screen rather than a tab behind another, in a workspace not shown or a hidden
+  # popup.
+  focused @6 :Bool;
+  current @7 :Bool;
+  shown @8 :Bool;
+}
+
 # A workspace as Compositor.workspaces lists it.
 struct WorkspaceInfo {
   # Stays with the workspace for its life, unlike its position, which changes as others are made
@@ -388,8 +429,9 @@ struct WorkspaceTarget {
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
 # desktop does to the whole session: making the panel or an overlay with createWindow, closeAll,
 # setBrightness and changing workspaces. Without it those fail with kAccessDenied. `windows:trusted`
-# is what makes a trusted window, which only the Policy service is given. Who a caller is comes from
-# its connection (Provider.connect), never from a message.
+# is what makes a trusted window, which only the Policy service is given, and `windows:automate`
+# what lists the windows and reaches their controls (windows and automate). Who a caller is comes
+# from its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -514,6 +556,21 @@ interface Compositor {
   # the same to different places, in the order the guide to the keys shows them. They do not
   # change while the compositor runs. kAccessDenied without `windows:desktop`.
   desktopKeys @17 () -> (keys :List(DesktopKey));
+
+  # Every window but the trusted window, tooltips and a drag's icon, in the order they were made.
+  # Answers at once when `since` differs from the current generation, and otherwise waits for a
+  # change to what it lists, as brightness does. kAccessDenied without `windows:automate`. See
+  # services/windows.md, Automation.
+  windows @18 (since :UInt32) -> (windows :List(WindowListing), generation :UInt32);
+
+  # A channel to `window`'s controls, on which it serves Automation (library/automation/
+  # automation.capnp). Answers at once; the window is handed the other end at its next
+  # Window.automation, and calls on this one wait until it takes it. kNotFound for an identifier
+  # no listed window has, kNoCall for a window that does not offer its controls, kBusy while
+  # window::kMaximumAutomationWaiting channels are waiting for the window to take them, and
+  # kAccessDenied without `windows:automate`. See services/windows.md, Automation.
+  automate @19 (window :UInt32) -> (automation :UInt32 $Rpc.handle(channel));
+
 }
 
 interface Window {
@@ -856,4 +913,13 @@ interface Window {
   # and kIllegalSequence for text that is not UTF-8. A refusal leaves what was said before. See
   # services/windows.md, Window commands.
   setCommands @29 (commands :List(WindowCommand)) -> ();
+
+  # Offers this window's controls to programs given `windows:automate`: answers once one asks
+  # (Compositor.automate) with this window's end of a channel that program holds the other end of,
+  # on which the window serves Automation (library/automation/automation.capnp). Call it again for
+  # the next. A window that has never called it cannot be reached, and one that stops calling it has
+  # askers wait, up to window::kMaximumAutomationWaiting of them. One call at a time: kBusy for
+  # another while one waits. kNoCall for the trusted window, whose questions only a person may
+  # answer, and for a window that takes no input. See services/windows.md, Automation.
+  automation @30 () -> (automation :UInt32 $Rpc.handle(channel));
 }

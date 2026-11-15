@@ -10,6 +10,7 @@ foreach build, options : library_builds
     files(
       'appearance.cpp',
       'appearance_settings.cpp',
+      'automation.cpp',
       'buttons.cpp',
       'color.cpp',
       'combo.cpp',
@@ -47,6 +48,8 @@ foreach build, options : library_builds
       capnp_rpc_generated['filesystem'],
       capnp_generated['open'][0],
       capnp_rpc_generated['open'],
+      capnp_generated['automation'][0],
+      capnp_rpc_generated['automation'],
     ],
     cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags + options['flags'],
     pic: true,
@@ -57,6 +60,7 @@ foreach build, options : library_builds
     input: [
       ui_library,
       window_shared_libraries[build][0],
+      automation_shared_libraries[build][0],
       open_shared_libraries[build][0],
       settings_shared_libraries[build][0],
       locale_shared_libraries[build][0],
@@ -96,6 +100,7 @@ foreach build, options : library_builds
       '@INPUT7@',
       '@INPUT8@',
       '@INPUT9@',
+      '@INPUT10@',
       '-z',
       'max-page-size=0x1000',
       '--eh-frame-hdr',
@@ -107,7 +112,7 @@ ui_shared_library = ui_shared_libraries['production']
 user_libraries += {'ui': ui_shared_library[0]}
 test_user_libraries += {'ui': ui_shared_libraries['test'][0]}
 user_library_schemas += {'ui': []}
-user_library_requires += {'ui': ['window', 'open', 'settings', 'locale', 'drawing', 'skia']}
+user_library_requires += {'ui': ['window', 'automation', 'open', 'settings', 'locale', 'drawing', 'skia']}
 
 # A launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
 # runs on the build machine, like the compositor's shortcuts.

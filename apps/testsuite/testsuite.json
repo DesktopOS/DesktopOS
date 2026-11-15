@@ -6,6 +6,7 @@
     "crashreporter",
     "windows:desktop",
     "windows:trusted",
+    "windows:automate",
     "audio",
     "power",
     "stats",

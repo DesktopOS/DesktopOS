@@ -955,6 +955,14 @@ public:
   // See Compositor.runCommand.
   desktop::SystemCallError runCommand(uint32_t window, std::string_view id);
 
+  // Answers `context` with the windows once their generation differs from the one asked about. See
+  // Compositor.windows.
+  void listWindows(desktop::rpc::Compositor::WindowsContext context);
+
+  // A channel to `window`'s controls, handing the window the other end, or an invalid handle and
+  // why not. See Compositor.automate.
+  desktop::ChannelHandle automate(uint32_t window, desktop::SystemCallError &error);
+
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
   // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
@@ -1630,7 +1638,29 @@ private:
   // Compositor.current reports. Called whenever focus is delivered, after every arrangement and on
   // every wake, which is cheap enough: a few lookups and a comparison.
   void noticeCurrent();
+  void noticeCurrentWindow();
   void answerCurrent();
+
+  // What Compositor.windows lists, a hash of it, its generation, counted from 1, and the calls
+  // waiting for a change. noticeCurrent notices changes too, hashing the list rather than building
+  // it.
+  struct Listed {
+    uint32_t identifier = 0;
+    ::WindowKind kind = ::WindowKind::WINDOW;
+    uint32_t owner = 0;
+    const Entry *entry = nullptr;
+    bool focused = false, current = false, shown = false;
+  };
+  std::vector<Listed> listed();
+  size_t listedHash_ = 0;
+  uint32_t windowsGeneration_ = 1;
+  struct WindowsWait {
+    desktop::rpc::Compositor::WindowsContext context;
+    uint32_t since = 0;
+  };
+  std::vector<WindowsWait> windowsWaits_;
+  void noticeWindows();
+  void answerWindows();
 
   // The window whose menu the last press took focus from, or zero, so Compositor.currentMenu from
   // the panel control pressed closes the menu rather than opening it again.
@@ -1914,6 +1944,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   service->setClipboardGate([this, application] { return focusedProgram(application); });
+
+  // The trusted window's questions are the person's alone to answer, and a tooltip and a drag's
+  // icon take no input.
+  if (!trusted && !tooltip && !dragIcon) {
+    service->allowAutomation([this] { wake(); });
+  }
 
   // Any window that can hold a press can drag; a drag's icon takes none.
   if (!dragIcon) {
@@ -3509,6 +3545,12 @@ void Screen::current(desktop::rpc::Compositor::CurrentContext context) {
 }
 
 void Screen::noticeCurrent() {
+  noticeCurrentWindow();
+  // After the current window, which the list shows.
+  noticeWindows();
+}
+
+void Screen::noticeCurrentWindow() {
   // A window in a workspace taking focus becomes current, as the window it is a dialog of. Focus on
   // the panel, its dialogs or an overlay, such as the current window's own menu, leaves it be while
   // it is shown, and otherwise makes current the window showing the workspace would focus.
@@ -3551,6 +3593,132 @@ void Screen::answerCurrent() {
     wait.context.reply();
     return true;
   });
+}
+
+std::vector<Screen::Listed> Screen::listed() {
+  std::vector<Listed> list;
+  auto focused = seat_.focus();
+  for (const auto &entry : windows_) {
+    if (entry.trusted || entry.tooltip || entry.dragIcon || entry.withdrawn ||
+        entry.server->finished()) {
+      continue;
+    }
+    Listed listing;
+    listing.identifier = entry.service->identifier();
+    listing.entry = &entry;
+    if (entry.parent) {
+      listing.kind = ::WindowKind::DIALOG;
+      listing.owner = entry.parent;
+    } else if (entry.menu) {
+      listing.kind = ::WindowKind::MENU;
+      listing.owner = entry.popupOwner;
+    } else if (entry.popupOwner) {
+      listing.kind = ::WindowKind::POPUP;
+      listing.owner = entry.popupOwner;
+    } else if (entry.hud) {
+      listing.kind = ::WindowKind::HUD;
+      listing.owner = panel_;
+    } else if (listing.identifier == panel_) {
+      listing.kind = ::WindowKind::PANEL;
+    } else if (std::ranges::any_of(overlays_, [&](const Overlay &overlay) {
+                 return overlay.window == listing.identifier;
+               })) {
+      listing.kind = ::WindowKind::OVERLAY;
+    }
+    listing.focused = focused == listing.identifier;
+    listing.current = current_ == listing.identifier;
+    listing.shown = visible(listing.identifier);
+    list.push_back(listing);
+  }
+  return list;
+}
+
+void Screen::noticeWindows() {
+  size_t hash = 0;
+  auto mix = [&hash](size_t value) { hash = hash * 1000003 ^ value; };
+  for (const auto &listing : listed()) {
+    mix(listing.identifier);
+    mix(static_cast<size_t>(listing.kind));
+    mix(listing.owner);
+    mix(std::hash<std::string>()(listing.entry->application));
+    mix(std::hash<std::string>()(listing.entry->service->title()));
+    mix(listing.entry->service->offersAutomation() | listing.focused << 1 | listing.current << 2 |
+        listing.shown << 3);
+  }
+  if (hash == listedHash_) {
+    return;
+  }
+  listedHash_ = hash;
+  ++windowsGeneration_;
+  answerWindows();
+}
+
+void Screen::answerWindows() {
+  if (std::ranges::all_of(windowsWaits_, [this](const WindowsWait &wait) {
+        return wait.since == windowsGeneration_;
+      })) {
+    return;
+  }
+  auto list = listed();
+  std::erase_if(windowsWaits_, [&](WindowsWait &wait) {
+    if (wait.since == windowsGeneration_) {
+      return false;
+    }
+    auto results = wait.context.results();
+    auto windows = results.initWindows(static_cast<unsigned>(list.size()));
+    for (unsigned index = 0; index < windows.size(); ++index) {
+      const auto &listing = list[index];
+      auto built = windows[index];
+      built.setIdentifier(listing.identifier);
+      built.setKind(listing.kind);
+      built.setOwner(listing.owner);
+      built.setApplication(listing.entry->application);
+      built.setTitle(listing.entry->service->title());
+      built.setAutomatable(listing.entry->service->offersAutomation());
+      built.setFocused(listing.focused);
+      built.setCurrent(listing.current);
+      built.setShown(listing.shown);
+    }
+    results.setGeneration(windowsGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
+void Screen::listWindows(desktop::rpc::Compositor::WindowsContext context) {
+  noticeWindows();
+  auto since = context.params().getSince();
+  windowsWaits_.push_back({std::move(context), since});
+  answerWindows();
+}
+
+desktop::ChannelHandle Screen::automate(uint32_t window, desktop::SystemCallError &error) {
+  reap();
+  auto list = listed();
+  auto found = std::ranges::find(list, window, &Listed::identifier);
+  if (found == list.end()) {
+    error = desktop::SystemCallError::kNotFound;
+    return {};
+  }
+  auto &service = *found->entry->service;
+  if (!service.offersAutomation()) {
+    error = desktop::SystemCallError::kNoCall;
+    return {};
+  }
+  desktop::base::ChannelPair pair;
+  try {
+    pair = desktop::base::ChannelRef::create();
+  } catch (const std::exception &thrown) {
+    desktop::base::logWarning("Could not make a channel to a window's controls: %s.",
+                              thrown.what());
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+  error = service.automate(std::move(pair.first));
+  if (error != desktop::SystemCallError::kSuccess) {
+    return {};
+  }
+  return pair.second.release();
 }
 
 void Screen::followGuide() {
@@ -4848,6 +5016,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(currentWaits_, [&caller](const CurrentWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(windowsWaits_, [&caller](const WindowsWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
 }
 
 desktop::base::Task Screen::present() {
@@ -5502,9 +5673,9 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    bool desktop, bool trusted)
+                    bool desktop, bool trusted, bool automate)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        desktop_(desktop), trusted_(trusted) {}
+        desktop_(desktop), trusted_(trusted), automate_(automate) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -5764,6 +5935,29 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled windows(WindowsContext context) override {
+    if (!automating(context, "list the windows")) {
+      co_return;
+    }
+    screen_.listWindows(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled automate(AutomateContext context) override {
+    if (!automating(context, "reach a window's controls")) {
+      co_return;
+    }
+    auto error = desktop::SystemCallError::kSuccess;
+    auto channel = screen_.automate(context.params().getWindow(), error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    context.handles.automation = desktop::base::Channel(channel);
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -5785,14 +5979,27 @@ private:
     return false;
   }
 
+  // Whether this connection may list the windows and reach their controls, failing the call with
+  // kAccessDenied and saying what it lacks if not.
+  template <typename Context> bool automating(Context &context, const char *what) {
+    if (automate_) {
+      return true;
+    }
+    desktop::base::logWarning("%s may not %s: it was not given windows:automate.",
+                              application_.c_str(), what);
+    context.fail(desktop::SystemCallError::kAccessDenied);
+    return false;
+  }
+
   Screen &screen_;
   DisplaySettings &settings_;
 
   // The program this connection is for, as the Loader named it, and whether its manifest gave it
-  // `windows:desktop` and `windows:trusted`. See Provider.connect.
+  // `windows:desktop`, `windows:trusted` and `windows:automate`. See Provider.connect.
   std::string application_;
   bool desktop_;
   bool trusted_;
+  bool automate_;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -5862,10 +6069,12 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "desktop"; });
     auto trusted =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "trusted"; });
+    auto automate =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "automate"; });
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
-        screen_, settings_, parameters.getApplication().cStr(), desktop, trusted);
+        screen_, settings_, parameters.getApplication().cStr(), desktop, trusted, automate);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

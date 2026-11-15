@@ -68,6 +68,8 @@ bool Control::act(Tree &tree, Node &node, Act act) const {
   return true;
 }
 
+bool Control::set(Tree &, Node &, std::string_view) const { return false; }
+
 bool Control::context(Tree &, Node &, float, float) const { return false; }
 uint8_t Control::dragOver(Tree &, Node &, float, float, const DragOffer &, bool &) const {
   return window::kDragNone;

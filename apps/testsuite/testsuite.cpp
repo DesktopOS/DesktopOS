@@ -29546,6 +29546,7 @@ int useRestrictedDirectories(const std::string &root);
 int useFileViews(const std::string &root);
 int useSandboxProfiles(const std::string &root);
 int useOpening(const std::string &root);
+int useAutomation();
 int useCodeFiles(const std::string &root);
 int useDeviceFiles();
 int useSettingsFiles();
@@ -30487,6 +30488,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useTrusted", useTrusted)) {
+    return result;
+  }
+  if (auto result = runTest("useAutomation", useAutomation)) {
     return result;
   }
   if (auto result = runTest("useMenus", useMenus)) {

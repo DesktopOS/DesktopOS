@@ -43,6 +43,9 @@ ui::WindowHost::Options Chooser::hostOptions() {
   ui::WindowHost::Options options;
   options.name = "file dialog";
   options.padding = 8;
+  // Choosing here is what gives the program a file, so only the person may: nothing outside reaches
+  // the dialog's controls.
+  options.automation = false;
   // Escape cancels, as it does a declared dialog, unless a question of the dialog's is open, whose
   // own Escape answers it; Backspace next, and the browser's commands' keys once the controls have
   // had them.

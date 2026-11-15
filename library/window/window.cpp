@@ -669,6 +669,17 @@ base::Async<base::Channel> Window::connect() {
   co_return answer.handles.window.take();
 }
 
+base::Async<base::Channel> Window::automation() {
+  if (!valid()) {
+    co_return base::Channel();
+  }
+  auto answer = co_await state_->window.automationRequest().send();
+  if (!answer.ok() || !valid()) {
+    co_return base::Channel();
+  }
+  co_return answer.handles.automation.take();
+}
+
 base::Async<bool> Window::writeClipboard(std::string_view text) {
   std::vector<ClipboardItem> items;
   if (!text.empty()) {

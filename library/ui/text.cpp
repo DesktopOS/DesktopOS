@@ -221,17 +221,35 @@ public:
     }
   }
 
-  // Its value, masked when secret. Activating it does nothing; a provider focuses it instead.
+  // Its value, masked when secret. Activating it does nothing; a provider focuses it instead, or
+  // sets its text.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     result.value = masked();
     result.secret = options_.secret;
+    result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus};
     }
     return result;
   }
   bool act(Tree &, Node &, Act) const override { return false; }
+  // Replaces the whole text, as selecting it all and typing would, in one undo step, with the caret
+  // after it. Refused past the length limit, or with a character a field cannot hold, such as a
+  // newline.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    if (!typable(value) || value.size() > options_.maxLength) {
+      return false;
+    }
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    if (tree.captured() == node.id) {
+      tree.dropCapture();
+    }
+    state.editing.group = TextEdit::None;
+    replace(tree, node, 0, state.editing.value.size(), std::string(value), TextEdit::None);
+    return true;
+  }
 
   // The keys that edit and move; Up, Down and the page keys go on to the region around it. A key
   // ends a selection drag.
@@ -668,6 +686,17 @@ public:
       return false;
     }
     return step(tree, node, act == Act::Increment ? spin_.step : -spin_.step);
+  }
+  // A number within its range, written as it was given, as typing it would.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    std::string text(value);
+    char *end = nullptr;
+    const double parsed = std::strtod(text.c_str(), &end);
+    if (text.empty() || text.find_first_not_of("0123456789-.") != text.npos || *end != '\0' ||
+        !std::isfinite(parsed) || parsed < spin_.minimum || parsed > spin_.maximum) {
+      return false;
+    }
+    return FieldControl::set(tree, node, value);
   }
 
   // Up and Down step it and the page keys step it further; anything else edits it as a field.

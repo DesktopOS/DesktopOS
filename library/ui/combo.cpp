@@ -51,6 +51,7 @@ public:
     result.value = value_.get();
     result.options = choices_;
     result.expanded = tree.overlay() == node.id;
+    result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
     }
@@ -66,6 +67,15 @@ public:
       return open(tree, node);
     }
     return act == Act::Collapse && opened && tree.closeOverlay();
+  }
+  // One of its choices, as choosing it from the list would.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    auto found = std::find(choices_.begin(), choices_.end(), value);
+    if (found == choices_.end()) {
+      return false;
+    }
+    choose(tree, node, static_cast<size_t>(found - choices_.begin()));
+    return true;
   }
 
   // Its widest choice with room for its text inset, its drop button and its ring, at least 72,

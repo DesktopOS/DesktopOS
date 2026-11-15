@@ -65,7 +65,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line UTF-8 editing](ui/README.md#text-editing) moves by grapheme cluster and Unicode word, with measured pointer placement, selection and undo, and the multi-line [editor](ui/editor.md) lays text out in fixed-width cells with standard, vi and Emacs keys. Controls see key chords with Control and Alt. Other keyboard layouts and IME composition remain framework work. | Chromium event and input-method adapters. |
 | Font resources | [Installed fonts](drawing/README.md#where-fonts-are-found) with family/style lookup and fallback exist, and [locale conventions](locale.md) come from ICU's data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | A [session clipboard](../services/windows.md#clipboard) of MIME-typed formats is shared through Window capabilities; text fields use plain text and Files its own format. The compositor carries [drags](../services/windows.md#drag-and-drop) of the same items between windows, handing them only to the window they are dropped on; tables [drag and take drops](ui/README.md#drag-and-drop), and Files moves files with them. | Browser clipboard and drag adapters with permission policy. |
-| Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility) in the process; an OS protocol for them and for focus changes remains. | Export Chromium's accessibility tree through the same OS protocol. |
+| Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility), and programs given `windows:automate` read, set and activate them over [automation](automation/README.md), which says when they change. An accessibility service, and focus changes delivered as they happen, remain. | Serve Chromium's accessibility tree through the same protocol. |
 | Desktop services and preferences | [Open and save dialogs](ui/files.md#dialogs) run in the application's process and return a path. Notifications, URL launching, theme metrics, contrast, text scale and reduced motion remain. | Electron/Chromium platform integration with consistent OS behavior. |
 
 Some existing limits affect the first native framework:
@@ -172,8 +172,8 @@ The remaining framework contracts are proposals:
 
 - [Incremental updates](#incremental-updates-proposal): knowing which nodes changed, so
   fingerprinting and painting can skip the rest.
-- Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
-  delivering their changes.
+- An accessibility service over [automation](automation/README.md), which delivers what changed
+  rather than a generation to read the tree again by.
 
 Avoid implementing CSS or a DOM just for potential Electron compatibility. Chromium
 would still use Blink. Building React-style syntax over native controls would also
@@ -224,7 +224,8 @@ use the same drawing engine. Settings exercises schema-generated declarative con
 and persists edits through the settings registry.
 The [Editor](../apps/editor/README.md) exercises the multi-line [editor control](ui/editor.md).
 Text composition, proportional multi-line layout, an accessibility service and GPU drawing inside
-clients remain future work.
+clients remain future work. [Automation](automation/README.md) reaches every toolkit window's
+controls from outside it.
 
 The next increments are proposals:
 

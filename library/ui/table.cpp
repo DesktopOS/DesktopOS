@@ -516,10 +516,22 @@ public:
       result.current = static_cast<float>(*selected);
     }
     result.maximum = static_cast<float>(table_.count);
+    result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, Act::Increment, Act::Decrement};
     }
     return result;
+  }
+  // Selects the first row whose first cell is `value`, as its value reports it, and shows it.
+  bool set(Tree &tree, Node &node, std::string_view value) const override {
+    for (size_t index = 0; index < table_.count; ++index) {
+      auto row = table_.row(index);
+      if (!row.cells.empty() && row.cells.front() == value) {
+        select(tree, node, index);
+        return true;
+      }
+    }
+    return false;
   }
   bool act(Tree &tree, Node &node, Act act) const override {
     if (!enabled(node.element)) {

@@ -17,6 +17,7 @@
 #include <deque>
 #include <drawing/raster.h>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -284,6 +285,37 @@ public:
   void allowPopupControl(PlacePopup place, ShowPopup show) {
     placePopup_ = std::move(place);
     showPopup_ = std::move(show);
+  }
+
+  // Lets this window offer its controls to programs given `windows:automate` (Window.automation),
+  // calling `offered` the first time it does; every window but the trusted one, a tooltip and a
+  // drag's icon is given this.
+  void allowAutomation(std::function<void()> offered) {
+    automatable_ = true;
+    offeredHeard_ = std::move(offered);
+  }
+  bool offersAutomation() const { return offered_; }
+
+  // Hands this window its end of a channel a program asked for to reach its controls
+  // (Compositor.automate): at once to its waiting Window.automation, or at its next. kNoCall for a
+  // window that has not offered them, and kBusy past window::kMaximumAutomationWaiting not yet
+  // taken.
+  desktop::SystemCallError automate(desktop::base::Channel end) {
+    if (!automatable_ || !offered_) {
+      return desktop::SystemCallError::kNoCall;
+    }
+    dropClosedOffer();
+    if (offering_) {
+      offering_->handles.automation = std::move(end);
+      offering_->reply();
+      offering_.reset();
+      return desktop::SystemCallError::kSuccess;
+    }
+    if (asked_.size() >= desktop::window::kMaximumAutomationWaiting) {
+      return desktop::SystemCallError::kBusy;
+    }
+    asked_.push_back(std::move(end));
+    return desktop::SystemCallError::kSuccess;
   }
 
   // Lets this window ask to be fullscreen; every window that can be is given this.
@@ -1146,6 +1178,29 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled automation(AutomationContext context) override {
+    if (!automatable_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    dropClosedOffer();
+    if (offering_) {
+      context.fail(desktop::SystemCallError::kBusy);
+      co_return;
+    }
+    if (!std::exchange(offered_, true) && offeredHeard_) {
+      offeredHeard_();
+    }
+    if (!asked_.empty()) {
+      context.handles.automation = std::move(asked_.front());
+      asked_.pop_front();
+      context.reply();
+      co_return;
+    }
+    offering_.emplace(std::move(context));
+    co_return;
+  }
+
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto error = desktop::SystemCallError::kNoCall;
     auto channel = connect_ ? connect_(error) : desktop::ChannelHandle();
@@ -1434,6 +1489,17 @@ private:
     context.reply();
   }
 
+  // Forgets a Window.automation waiting on a channel that has closed, which can answer no one.
+  void dropClosedOffer() {
+    if (!offering_) {
+      return;
+    }
+    const auto *server = offering_->replyTarget().server;
+    if (!server || server->finished()) {
+      offering_.reset();
+    }
+  }
+
   void answer(ConfigureContext &context) {
     context.results().setWidth(width_);
     context.results().setHeight(height_);
@@ -1500,6 +1566,14 @@ private:
 
   std::deque<desktop::compositor::Event> input_;
   std::vector<InputContext> reading_;
+
+  // Whether this window may offer its controls, whether it has, the Window.automation waiting for
+  // a program to ask, and the ends of channels programs asked for that it has not yet taken.
+  bool automatable_ = false;
+  bool offered_ = false;
+  std::function<void()> offeredHeard_;
+  std::optional<AutomationContext> offering_;
+  std::deque<desktop::base::Channel> asked_;
   bool closing_ = false;
   bool focused_ = false;
   bool captured_ = false;

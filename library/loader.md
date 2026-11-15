@@ -130,6 +130,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
+| `windows` | `automate` | listing the windows and reaching their controls; see [automation](automation/README.md) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 | `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |
 | `policy` | `keys` | asking whether a confined program may use one of the person's keys, which may show the key sheet; see [services/policy.md](../services/policy.md#keys) |
