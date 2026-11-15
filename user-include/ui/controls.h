@@ -284,9 +284,10 @@ struct Element {
 // (services/windows.md#hud-surfaces).
 enum class PopupKind : uint8_t { Anchored, Dialog, Hud };
 
-// Where the compositor places a HUD surface: centered below the panel for the launcher, or at the
-// right under it for a notification. See window::HudPlacement.
-enum class HudPlace : uint8_t { Launcher, Notification };
+// Where the compositor places a HUD surface: centered below the panel for the launcher, at the
+// right under it for a notification, or over another window's content, at its size, for keyboard
+// hints (Popup::over). See window::HudPlacement.
+enum class HudPlace : uint8_t { Launcher, Notification, Over };
 
 struct Colors;
 
@@ -321,6 +322,9 @@ struct Popup {
   // takes a later declaration's size.
   HudPlace place = HudPlace::Launcher;
   bool interactive = true;
+  // The window a HudPlace::Over surface lies over, as the compositor numbers windows
+  // (Compositor.windows).
+  uint32_t over = 0;
 
   // The colors it is drawn in, rather than its owner's, as a HUD surface's are. A later
   // declaration's colors replace them.

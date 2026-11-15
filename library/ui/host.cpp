@@ -444,11 +444,12 @@ base::Task WindowHost::openPopup(Session &session) {
       if (popup.interactive) {
         trigger_ = session.anchor;
       }
-      opened = co_await window_.openHud(shown.window(), width, height,
-                                        popup.place == HudPlace::Notification
-                                            ? window::HudPlacement::kNotification
-                                            : window::HudPlacement::kLauncher,
-                                        popup.interactive);
+      opened = co_await window_.openHud(
+          shown.window(), width, height,
+          popup.place == HudPlace::Notification ? window::HudPlacement::kNotification
+          : popup.place == HudPlace::Over       ? window::HudPlacement::kOver
+                                                : window::HudPlacement::kLauncher,
+          popup.interactive, nullptr, popup.over);
     } else {
       Rect anchor;
       if (const auto *node = tree_.find(session.anchor)) {

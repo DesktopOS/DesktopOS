@@ -3,9 +3,10 @@
 A window's controls can be reached from outside it: listed with what each is, what it holds, the
 state it is in and where it is, given values and activated as a person would. One protocol serves
 [`hey`](../../apps/hey/README.md), which does this from the command line; the suite's UI tests,
-which check what a window shows without looking at its pixels; and the
+which check what a window shows without looking at its pixels; the
 [Inspector](../../apps/inspector/README.md), which shows a window's controls and highlights one over
-it.
+it; and the Shell's [keyboard hints](../../apps/shell/README.md#keyboard-hints), which label the
+focused window's controls for activation by typing.
 
 Every window the toolkit shows serves its controls this way; nothing an application writes is
 needed. The controls are the [control tree](../ui/README.md#controls) as its
@@ -46,7 +47,8 @@ sequenceDiagram
 Both calls need `windows:automate`, which a manifest declares and a bundle may not
 ([what a bundle may use](../loader.md#what-a-bundle-may-use)). Like any scope it is bounded by the
 launcher's authority, so a program started by one without it does not have it
-([bounded launches](../loader.md#bounded-launches)). `hey` and the test suite declare it.
+([bounded launches](../loader.md#bounded-launches)). `hey`, the Inspector, the Shell and the test
+suite declare it.
 
 ### The trusted path
 

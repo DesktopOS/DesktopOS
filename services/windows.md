@@ -625,6 +625,7 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
+| Super+J | Label the focused window's controls for activation by typing; see [Panel events](#panel-events) |
 | Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
@@ -1398,7 +1399,9 @@ panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space 
 captured window, as other shortcuts do.
 
 A Super key held alone is the panel's too: `guide` asks it to show
-[the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it.
+[the guide to the keys](#the-guide-to-the-keys), and `guideEnd` to hide it. So is Super+J, `hints`,
+which asks it to label the focused window's controls for activation by typing, or take the labels
+away ([keyboard hints](../apps/shell/README.md#keyboard-hints)).
 
 ### Cursors
 
@@ -1691,6 +1694,11 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
   (`hudArea` in [popup.h](compositor/popup.h), tested on the build machine). `setSize` changes
   the size and places it again by the same rule; `setGeometry` is `kNoCall`. Every arrangement
   places them again, so a fullscreen window hiding the panel moves a notification to the top.
+- **Or over a window.** `over` lays it over the content of a window `Compositor.windows` lists, at
+  that window's size rather than the one given, which `setSize` leaves as it is, for
+  [keyboard hints](../apps/shell/README.md#keyboard-hints). Every arrangement places it again over
+  the window, and it is sent `close` once the window goes or leaves the screen. A window not listed
+  or not on screen is `kNotFound`.
 - **Above everything.** HUD surfaces belong to no workspace, a fullscreen window does not hide
   them, and they are drawn and pointed at above other overlays.
 - **Interactive** ones take keyboard focus as they open, whether or not the panel has it, without

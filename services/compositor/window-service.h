@@ -116,6 +116,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::GUIDE;
     case desktop::compositor::Input::kGuideEnd:
       return ::InputKind::GUIDE_END;
+    case desktop::compositor::Input::kHints:
+      return ::InputKind::HINTS;
     }
 
     return ::InputKind::MOTION;
@@ -170,8 +172,8 @@ public:
   // Opens a HUD surface of this window, the panel, at a content size in logical units, changed to
   // the granted rectangle in output coordinates. See Window.hud.
   using Hud =
-      std::function<desktop::ChannelHandle(uint32_t &, uint32_t &, ::HudPlacement, bool, int32_t &,
-                                           int32_t &, desktop::SystemCallError &)>;
+      std::function<desktop::ChannelHandle(uint32_t &, uint32_t &, ::HudPlacement, bool, uint32_t,
+                                           int32_t &, int32_t &, desktop::SystemCallError &)>;
 
   // Opens this window's menu at a content size in logical units, changed to the granted rectangle
   // in this window's content coordinates. See Window.menu.
@@ -777,7 +779,7 @@ public:
     int32_t x = 0, y = 0;
     auto error = desktop::SystemCallError::kNoMemory;
     auto channel = hud_(width, height, context.params().getPlacement(),
-                        context.params().getInteractive(), x, y, error);
+                        context.params().getInteractive(), context.params().getOver(), x, y, error);
     if (!channel.isValid()) {
       context.fail(error);
       co_return;

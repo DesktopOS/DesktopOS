@@ -79,6 +79,10 @@ enum class Command {
   // Make a workspace after the last and show it, or delete the one shown.
   kNewWorkspace,
   kDeleteWorkspace,
+
+  // Tell the panel to label the focused window's controls, or take the labels away. See
+  // apps/shell/README.md#keyboard-hints.
+  kHints,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any, with the

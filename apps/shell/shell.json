@@ -1,1 +1,1 @@
-{ "program": "Shell", "uses": ["windows:desktop", "power", "open:command", "bar.*"] }
+{ "program": "Shell", "uses": ["windows:desktop", "windows:automate", "power", "open:command", "bar.*"] }

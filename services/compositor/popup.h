@@ -57,8 +57,9 @@ inline Rectangle besideArea(Rectangle output, int32_t x, int32_t y, uint32_t anc
   return {static_cast<uint32_t>(start), static_cast<uint32_t>(top), width, height};
 }
 
-// Where the compositor places a HUD surface, as Window.hud's placement names it.
-enum class HudPlace : uint8_t { kLauncher, kNotification };
+// Where the compositor places a HUD surface, as Window.hud's placement names it. hudArea places the
+// first two; one over a window is that window's content.
+enum class HudPlace : uint8_t { kLauncher, kNotification, kOver };
 
 // A HUD surface's area in logical output coordinates, for content `width` by `height`. `top` is the
 // first row below the panel, or zero while a fullscreen window hides it. The launcher is centered

@@ -142,6 +142,10 @@ enum InputKind {
   # services/windows.md, The guide to the keys.
   guide @29;
   guideEnd @30;
+
+  # Sent to the panel only. Super+J was pressed: label the focused window's controls for activation
+  # by typing, or take the labels away. See apps/shell/README.md#keyboard-hints.
+  hints @31;
 }
 
 # One input event.
@@ -286,6 +290,10 @@ enum HudPlacement {
   # At the right edge just under the panel, or under the top of the output while a fullscreen window
   # hides the panel. For volume and brightness notifications.
   notification @1;
+
+  # Over the content of the window Window.hud's `over` names, at its size, following it as it moves
+  # and closing when it closes or goes off screen. For keyboard hints.
+  over @2;
 }
 
 # One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
@@ -806,9 +814,14 @@ interface Window {
   # unasked, and takes focus only when pressed. A passive one is outside the seat, as a tooltip is:
   # pointer input and focus pass through it.
   #
-  # kNoCall for any window but the panel, kInvalid for a zero dimension, and kNoMemory past the
+  # With `over` placement, it lies over the content of the window `over` names, as Compositor.windows
+  # numbers it, at that window's size rather than `width` and `height`, and setSize leaves it so.
+  #
+  # kNoCall for any window but the panel, kInvalid for a zero dimension, kNotFound for an `over`
+  # window that Compositor.windows does not list or that is not on screen, and kNoMemory past the
   # overlay limit or when its channel cannot be created. See services/windows.md, HUD surfaces.
-  hud @18 (width :UInt32, height :UInt32, placement :HudPlacement, interactive :Bool)
+  hud @18 (width :UInt32, height :UInt32, placement :HudPlacement, interactive :Bool,
+           over :UInt32 = 0)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 
   # Opens this window's menu: a popup, as Window.popup makes one, that the compositor places with

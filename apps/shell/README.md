@@ -51,10 +51,31 @@ only the right one. Letting go of Super, or pressing another key with it, hides 
 shown while the launcher is open.
 
 The window's commands are read each time it is shown, and the compositor's keys the first time, since
-they do not change. Two columns of 296 units and the twenty rows the desktop's keys take fit a screen
-of 640 by 400 units, as [tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a scale of 2
-is; a window with more commands with keys makes the guide taller, and the compositor holds it inside
-the screen.
+they do not change. Two columns of 296 units and the twenty-one rows the desktop's keys take fit a
+screen of 640 by 400 units, as [tools/drive.py](../../tools/drive.py)'s 1280 by 800 pixels at a
+scale of 2 is; a window with more commands with keys makes the guide taller, and the compositor holds
+it inside the screen.
+
+## Keyboard hints
+
+Super+J labels the controls of the focused window, or of the current window while the panel has
+focus, so a person can press or type into one by typing its label
+([panel events](../../services/windows.md#panel-events)). The Shell reads the window's controls over
+[automation](../../library/automation/README.md), and lays a transparent
+[HUD surface](../../services/windows.md#hud-surfaces) over the window's content, at its size, on which
+each control a press acts on, or that is typed into or moved with the keys, has its label at its
+top left, in capitals on yellow. Labels are one letter while there are no more such controls than
+letters, the home row first, and two letters beyond that, given in reading order, top to bottom and
+then left to right along a line.
+
+Typing a label's letters narrows the labels shown to those they begin. Finishing one takes the
+labels away and, once focus is back on the window, which a popup the control opens needs, activates
+the control as a press would, or focuses it if it is a field, spin box, slider or table. A letter no
+label goes on with starts over, Backspace takes the last letter back, and Escape, Super+J again, a
+press or focus leaving the labels takes them away. A window that offers no controls, such as the
+Terminal's, or has none to label, shows none; nor does the trusted window, which does not offer
+them. Choosing the controls and their labels is [hints.h](hints.h), which `shell hints` tests on the
+build machine.
 
 ## Power
 

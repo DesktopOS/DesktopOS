@@ -47,6 +47,9 @@ enum class HudPlacement : uint8_t {
 
   // At the right edge, under the panel, or under the top while a fullscreen window hides it.
   kNotification,
+
+  // Over another window's content, at its size, following it: keyboard hints.
+  kOver,
 };
 
 // How a tiled window asks to open: in its place in the layout, fullscreen, or floating. See
@@ -138,6 +141,10 @@ enum class Input {
   // guide to the keys.
   kGuide,
   kGuideEnd,
+
+  // Sent to the panel only. Super+J was pressed: label the focused window's controls for activation
+  // by typing, or take the labels away. See apps/shell/README.md#keyboard-hints.
+  kHints,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -410,10 +417,12 @@ public:
   // that the compositor places by `placement`, above every other window, fullscreen ones included.
   // `hud` must not be open. An interactive one takes keyboard focus and gives it back to the window
   // that had it when it closes; a passive one takes no input. setSize changes its size later, and
-  // it is placed again by the same rule. `granted` is in output coordinates. False if this window
-  // is not the panel or the compositor refused. See services/windows.md, HUD surfaces.
+  // it is placed again by the same rule. `granted` is in output coordinates. kOver lays it over the
+  // content of the window `over` names, at that window's size, which `width` and `height` are not.
+  // False if this window is not the panel or the compositor refused. See services/windows.md, HUD
+  // surfaces.
   base::Async<bool> openHud(Window &hud, uint32_t width, uint32_t height, HudPlacement placement,
-                            bool interactive, PopupArea *granted = nullptr);
+                            bool interactive, PopupArea *granted = nullptr, uint32_t over = 0);
 
   // Says where this window, which must be the panel, shows each workspace, replacing what it said
   // before: a window dragged by its caption or tab and dropped on one is sent to that workspace.

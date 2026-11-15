@@ -718,7 +718,8 @@ to its `Element::popups`: `ui::popup` hangs below the element as an
 center or end, or below the bottom of the element's window with `belowWindow`, `ui::dialog`
 opens a dialog of the element's window, and `ui::hud` opens a
 [HUD surface](../../services/windows.md#hud-surfaces), which only the desktop panel's window can
-open and which the compositor places by `Popup::place`. The popup's `content` is an ordinary
+open and which the compositor places by `Popup::place`, as the launcher is placed, or over the content
+of the window `Popup::over` names, as keyboard hints are. The popup's `content` is an ordinary
 declaration, which may declare popups of its own. Popup IDs are unique within a declaration. A
 popup with `focus` takes keyboard focus on its first control when it opens, and one with `focusOn`
 on the control that path names, as a file dialog focuses its table or its name field.

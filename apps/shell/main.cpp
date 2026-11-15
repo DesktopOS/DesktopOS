@@ -1,6 +1,8 @@
+#include "hints.h"
 #include "model.h"
 #include <algorithm>
 #include <applications/catalog.h>
+#include <automation/automation.h>
 #include <bar/wire.h>
 #include <baritem.rpc.h>
 #include <base/log.h>
@@ -29,6 +31,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <sys/stat.h>
+#include <ui/control.h>
 #include <ui/host.h>
 #include <ui/launcher/panel.h>
 #include <utility>
@@ -146,6 +149,8 @@ public:
     model_.lifetime.cancel();
     closeSurface();
     closeLauncher();
+    closeHints();
+    desktop_.stop();
     // Following the catalog and the settings keeps directory watches waiting.
     catalogWatcher_.reset();
     panelWatcher_.reset();
@@ -205,10 +210,14 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, and Super held alone.
+    // The compositor's events for the panel: Super+Space, Super held alone, and Super+J.
     options.intercept = [this](const window::Event &event) {
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
+        return true;
+      }
+      if (event.kind == window::Input::kHints) {
+        toggleHints();
         return true;
       }
       if (event.kind == window::Input::kGuide) {
@@ -1318,6 +1327,208 @@ private:
     return popup;
   }
 
+  // Keyboard hints: a label over each control of the focused window a person could press or type
+  // into, read over automation, which typing the label activates or focuses. Super+J shows them and
+  // hides them again. See apps/shell/README.md#keyboard-hints.
+  void toggleHints() {
+    if (hints_ || hintsWanted_) {
+      closeHints();
+      return;
+    }
+    if (launcherOpen_) {
+      return;
+    }
+    closeSurface();
+    hintsWanted_ = true;
+    executor_.spawn(findHints());
+  }
+
+  void closeHints() {
+    hintsWanted_ = false;
+    if (!hints_) {
+      return;
+    }
+    retire(std::move(hints_->controls));
+    hints_.reset();
+    invalidate();
+  }
+
+  // Lets go of a window's controls once nothing waits on them and their reader has ended.
+  void retire(std::shared_ptr<automation::Controls> controls) {
+    if (controls) {
+      controls->stop();
+      retiredControls_.push_back(std::move(controls));
+    }
+    std::erase_if(retiredControls_, [](const std::shared_ptr<automation::Controls> &each) {
+      return each.use_count() == 1 && each->finished();
+    });
+  }
+
+  // Reads the focused window's controls, or the current window's while the panel has focus, and
+  // shows labels over those it can act on, if it offers its controls and has any.
+  base::Task findHints() {
+    Work held(*this);
+    if (!desktopOpened_) {
+      desktopOpened_ = co_await desktop_.open();
+    }
+    std::vector<automation::Window> windows;
+    if (!running_ || !hintsWanted_ || !desktopOpened_ ||
+        co_await desktop_.windows(windows) != SystemCallError::kSuccess || !hintsWanted_) {
+      hintsWanted_ = false;
+      co_return;
+    }
+    const automation::Window *target = nullptr;
+    for (const auto &window : windows) {
+      if (window.focused && window.kind != automation::Kind::Panel &&
+          window.kind != automation::Kind::Hud) {
+        target = &window;
+      }
+    }
+    for (const auto &window : windows) {
+      if (!target && window.current) {
+        target = &window;
+      }
+    }
+    base::Channel channel;
+    if (!target || !target->automatable ||
+        co_await desktop_.automate(target->identifier, channel) != SystemCallError::kSuccess) {
+      hintsWanted_ = false;
+      co_return;
+    }
+    auto identifier = target->identifier;
+    auto controls = std::make_shared<automation::Controls>(executor_, std::move(channel));
+    automation::Node tree;
+    auto status = co_await controls->get("", tree);
+    auto found =
+        status == SystemCallError::kSuccess ? hints::hintsFor(tree) : std::vector<hints::Hint>{};
+    if (!running_ || !hintsWanted_ || found.empty()) {
+      hintsWanted_ = false;
+      retire(std::move(controls));
+      co_return;
+    }
+    hintsWanted_ = false;
+    hints_ = Hints{identifier, std::move(controls), std::move(found), {}};
+    invalidate();
+  }
+
+  // A transparent HUD surface over the window, taking the keys, on which the labels are drawn.
+  ui::Popup hintsPopup() {
+    auto popup = ui::hud("hints", ui::column("labels", {}), 1, 1, ui::HudPlace::Over,
+                         {model_.lifetime.token(), [this] { closeHints(); }});
+    popup.over = hints_->window;
+    popup.title = "Hints";
+    popup.padding = 0;
+    popup.colors = hintColors_;
+    popup.escape = true;
+    popup.intercept = [this](const window::Event &event) { return hintKey(event); };
+    popup.decorate = [this](SkCanvas &canvas, ui::Faces &faces, const window::Configuration &) {
+      paintHints(canvas, faces);
+    };
+    return popup;
+  }
+
+  // A letter narrows the labels to those it begins, and acts on the control whose label it
+  // finishes; one no label goes on with starts over. Backspace takes the last back. A press
+  // anywhere takes the labels away.
+  bool hintKey(const window::Event &event) {
+    if (!hints_) {
+      return false;
+    }
+    if (event.kind == window::Input::kButton) {
+      closeHints();
+      return true;
+    }
+    if (event.kind != window::Input::kKey ||
+        event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
+      return event.kind == window::Input::kKey;
+    }
+    auto &typed = hints_->typed;
+    if (event.key == static_cast<uint16_t>(::Key::BACKSPACE)) {
+      if (!typed.empty()) {
+        typed.pop_back();
+      }
+    } else if (event.text.size() == 1) {
+      auto letter = event.text[0];
+      typed += static_cast<char>(letter >= 'A' && letter <= 'Z' ? letter - 'A' + 'a' : letter);
+      auto narrowed = hints::narrow(hints_->hints, typed);
+      if (narrowed.chosen) {
+        auto chosen = *narrowed.chosen;
+        auto window = hints_->window;
+        auto controls = hints_->controls;
+        closeHints();
+        executor_.spawn(actOnHint(window, std::move(controls), std::move(chosen)));
+        return true;
+      }
+      if (narrowed.matching == 0) {
+        typed.clear();
+      }
+    }
+    invalidate();
+    return true;
+  }
+
+  // Once the labels' surface has given focus back to the window, which a popup the action opens
+  // needs, asks the control for what its label stands for.
+  base::Task actOnHint(uint32_t window, std::shared_ptr<automation::Controls> controls,
+                       hints::Hint hint) {
+    Work held(*this);
+    uint32_t generation = 0;
+    for (int changes = 0; changes < 8 && running_; ++changes) {
+      std::vector<automation::Window> windows;
+      if (co_await desktop_.windows(windows, generation, &generation) !=
+          SystemCallError::kSuccess) {
+        break;
+      }
+      auto found = std::ranges::find(windows, window, &automation::Window::identifier);
+      if (found == windows.end() || found->focused) {
+        break;
+      }
+    }
+    if (running_) {
+      auto status = co_await controls->execute(hint.path, hint.action);
+      if (status != SystemCallError::kSuccess) {
+        base::logInfo("A keyboard hint's %s was refused with %ld.", hint.path.c_str(),
+                      static_cast<long>(status));
+      }
+    }
+    retire(std::move(controls));
+  }
+
+  // Each label still matching what was typed, at the top left of its control: the letters typed
+  // gray and the rest in black, in the bold face, on yellow inside a dark rule.
+  void paintHints(SkCanvas &canvas, ui::Faces &faces) {
+    if (!hints_) {
+      return;
+    }
+    constexpr float kHeight = 16, kInset = 3;
+    constexpr uint32_t kFace = 0x00ffe375, kRule = 0x00404040, kInk = 0x00000000,
+                       kTyped = 0x00807050;
+    SkAutoCanvasRestore restore(&canvas, true);
+    float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
+    canvas.scale(scale, scale);
+    const auto &colors = *hintColors_;
+    ui::Painter painter(canvas, faces, pictures_, colors);
+    const auto &typed = hints_->typed;
+    for (const auto &hint : hints_->hints) {
+      if (!hint.label.starts_with(typed)) {
+        continue;
+      }
+      std::string shown;
+      for (auto letter : hint.label) {
+        shown += static_cast<char>(letter - 'a' + 'A');
+      }
+      auto done = shown.substr(0, typed.size());
+      auto rest = shown.substr(typed.size());
+      auto width = std::ceil(painter.width(shown)) + 2 * kInset;
+      ui::Rect box{std::floor(hint.area.x), std::floor(hint.area.y), width, kHeight};
+      painter.box(box, kFace);
+      painter.ring(box, kRule, kRule);
+      auto x = box.x + kInset;
+      painter.styled(done, x, box.y, kHeight, kTyped, ui::LabelStyle::Heading);
+      painter.styled(rest, x + painter.width(done), box.y, kHeight, kInk, ui::LabelStyle::Heading);
+    }
+  }
+
   // Asks the window to run a command its menu in the launcher chose. A window that has closed or is
   // no longer current since, or no longer has the command, is not asked.
   base::Task runWindowCommand(uint32_t window, std::string id) {
@@ -1763,6 +1974,9 @@ private:
     if (guide_ && !launcherOpen_) {
       bar.popups.push_back(guidePopup());
     }
+    if (hints_) {
+      bar.popups.push_back(hintsPopup());
+    }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_) {
       for (auto &child : bar.children) {
@@ -2010,6 +2224,26 @@ private:
   bool guideWanted_ = false;
   std::optional<Guide> guide_;
   std::vector<GuideKey> desktopKeys_;
+
+  // Keyboard hints: whether Super+J asked for them and they are being read, and while they are
+  // shown, the window, its controls, the labels and what has been typed of one. Windows' controls
+  // no longer used are kept until their readers end. The labels' surface is transparent.
+  struct Hints {
+    uint32_t window = 0;
+    std::shared_ptr<automation::Controls> controls;
+    std::vector<hints::Hint> hints;
+    std::string typed;
+  };
+  bool hintsWanted_ = false;
+  std::optional<Hints> hints_;
+  automation::Desktop desktop_{executor_};
+  bool desktopOpened_ = false;
+  std::vector<std::shared_ptr<automation::Controls>> retiredControls_;
+  std::shared_ptr<const ui::Colors> hintColors_ = [] {
+    ui::Colors colors;
+    colors.faceOpacity = 0;
+    return std::make_shared<const ui::Colors>(colors);
+  }();
 
   // The system.panel settings, and the programs Quick Launch names, as the setting lists them.
   std::unique_ptr<settings::Store> panel_;

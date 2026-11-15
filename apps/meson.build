@@ -1196,7 +1196,18 @@ capnp_schemas += {'automation': 'library/automation/automation.capnp'}
 
 program_sources += {'Shell': files('shell/main.cpp')}
 program_libraries += {
-  'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open', 'locale', 'bar'],
+  'Shell': [
+    'settings',
+    'ui',
+    'window',
+    'skia',
+    'drawing',
+    'applications',
+    'open',
+    'locale',
+    'bar',
+    'automation',
+  ],
 }
 program_schemas += {
   'Shell': ['baritem', 'open', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
@@ -1204,6 +1215,19 @@ program_schemas += {
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']
 package_manifests += files('shell/shell.json')
+
+# Keyboard hints: which of a window's controls are labeled, their labels, and narrowing them as they
+# are typed, on the build machine.
+shell_hints_test = executable(
+  'shell-hints-test',
+  files('shell/hints_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('shell hints', shell_hints_test)
 
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}

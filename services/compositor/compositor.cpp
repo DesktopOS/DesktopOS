@@ -522,6 +522,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
   shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
+  shortcuts.bind(code(::Key::J), Modifier::kNone, Command::kHints);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleaseCapture);
 
@@ -616,6 +617,7 @@ struct DesktopKeyTitle {
 constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kLauncher, "Launcher"},
     {desktop::compositor::Command::kMenu, "Window menu"},
+    {desktop::compositor::Command::kHints, "Label the controls"},
     {desktop::compositor::Command::kSettings, "Application settings"},
     {desktop::compositor::Command::kCopy, "Copy, cut, paste", "C, X, V"},
     {desktop::compositor::Command::kSelectAll, "Select all"},
@@ -716,6 +718,8 @@ public:
     desktop::compositor::HudPlace place = desktop::compositor::HudPlace::kLauncher;
     uint32_t width = 0;
     uint32_t height = 0;
+    // For kOver, the window it lies over.
+    uint32_t over = 0;
   };
 
   // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud. `menu`
@@ -786,11 +790,13 @@ public:
   // is a notification.
   desktop::ChannelHandle openHud(std::string application, Payer payer, uint32_t &width,
                                  uint32_t &height, ::HudPlacement placement, bool interactive,
-                                 int32_t &x, int32_t &y, desktop::SystemCallError &error);
+                                 uint32_t over, int32_t &x, int32_t &y,
+                                 desktop::SystemCallError &error);
 
   // A HUD surface's area for a content size, placed below the panel unless a fullscreen window
-  // hides it.
-  Rectangle hudArea(const Hud &hud) const;
+  // hides it, or the content of the window it lies over, which is empty while that window is gone
+  // or off screen.
+  Rectangle hudArea(const Hud &hud);
 
   // Handles Window.setSize on a HUD surface: places it again at the new size, granted in `width`
   // and `height`. False for any other window.
@@ -1922,10 +1928,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         return connectWindow(identifier, error);
       });
   if (panel) {
-    service->setHud([this, application, payer](
-                        uint32_t &width, uint32_t &height, ::HudPlacement placement,
-                        bool interactive, int32_t &x, int32_t &y, desktop::SystemCallError &error) {
-      return openHud(application, payer, width, height, placement, interactive, x, y, error);
+    service->setHud([this, application, payer](uint32_t &width, uint32_t &height,
+                                               ::HudPlacement placement, bool interactive,
+                                               uint32_t over, int32_t &x, int32_t &y,
+                                               desktop::SystemCallError &error) {
+      return openHud(application, payer, width, height, placement, interactive, over, x, y, error);
     });
     service->setTargets([this](std::vector<desktop::compositor::WorkspaceTarget> targets) {
       targets_ = std::move(targets);
@@ -2240,7 +2247,17 @@ bool Screen::showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint3
   return true;
 }
 
-Rectangle Screen::hudArea(const Hud &hud) const {
+Rectangle Screen::hudArea(const Hud &hud) {
+  if (hud.place == desktop::compositor::HudPlace::kOver) {
+    const auto *over = entryFor(hud.over);
+    if (!over || over->server->finished() || over->trusted || !visible(hud.over) ||
+        over->content.empty()) {
+      return {};
+    }
+    using desktop::compositor::logicalFor;
+    return {logicalFor(over->content.x, scale_), logicalFor(over->content.y, scale_),
+            logicalFor(over->content.width, scale_), logicalFor(over->content.height, scale_)};
+  }
   Rectangle output{0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_),
                    desktop::compositor::logicalFor(scene_.output().height, scale_)};
   auto top =
@@ -2271,13 +2288,24 @@ bool Screen::resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height) {
 
 desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uint32_t &width,
                                        uint32_t &height, ::HudPlacement placement, bool interactive,
-                                       int32_t &x, int32_t &y, desktop::SystemCallError &error) {
+                                       uint32_t over, int32_t &x, int32_t &y,
+                                       desktop::SystemCallError &error) {
   // A closed HUD surface still counts against the overlay limit until it is swept.
   reap();
-  Hud hud{placement == ::HudPlacement::NOTIFICATION ? desktop::compositor::HudPlace::kNotification
-                                                    : desktop::compositor::HudPlace::kLauncher,
-          width, height};
+  using desktop::compositor::HudPlace;
+  Hud hud{placement == ::HudPlacement::NOTIFICATION ? HudPlace::kNotification
+          : placement == ::HudPlacement::OVER       ? HudPlace::kOver
+                                                    : HudPlace::kLauncher,
+          width, height, over};
   auto area = hudArea(hud);
+  // Only over a window listed and on screen.
+  if (hud.place == HudPlace::kOver) {
+    auto list = listed();
+    if (area.empty() || std::ranges::find(list, over, &Listed::identifier) == list.end()) {
+      error = desktop::SystemCallError::kNotFound;
+      return {};
+    }
+  }
   error = desktop::SystemCallError::kNoMemory;
   auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
                               0, 0, area, !interactive, ::Presentation::NORMAL, &hud);
@@ -2297,7 +2325,12 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
   }
   entry->hudRequest.width = width;
   entry->hudRequest.height = height;
+  // One over a window takes the window's size whatever was asked, and has none once the window has
+  // gone.
   auto area = hudArea(entry->hudRequest);
+  if (area.empty()) {
+    return false;
+  }
   width = area.width;
   height = area.height;
   arrange();
@@ -3250,6 +3283,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kLauncher:
     tellPanel(desktop::compositor::Input::kLauncher);
+    return;
+
+  case Command::kHints:
+    tellPanel(desktop::compositor::Input::kHints);
     return;
 
   // To the window whose caption is active: a popup's owner, so Super+M closes the menu it shows.
@@ -4305,8 +4342,14 @@ void Screen::arrange(uint32_t successor) {
   // display.
   // A HUD surface is placed again, since the panel may have come or gone with a fullscreen window.
   for (auto &overlay : overlays_) {
-    if (const auto *entry = entryFor(overlay.window); entry && entry->hud) {
-      overlay.area = hudArea(entry->hudRequest);
+    if (auto *entry = entryFor(overlay.window); entry && entry->hud) {
+      // One over a window that went or left the screen closes, and stays where it was meanwhile.
+      auto area = hudArea(entry->hudRequest);
+      if (area.empty()) {
+        entry->service->close();
+      } else {
+        overlay.area = area;
+      }
       continue;
     }
     if (const auto *entry = entryFor(overlay.window); entry && entry->trusted) {

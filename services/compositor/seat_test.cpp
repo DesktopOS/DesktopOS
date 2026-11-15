@@ -102,6 +102,8 @@ const char *nameOf(Input kind) {
     return "guide";
   case Input::kGuideEnd:
     return "guideEnd";
+  case Input::kHints:
+    return "hints";
   }
 
   return "?";

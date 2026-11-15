@@ -78,6 +78,9 @@ enum class Input {
   // or used with another key.
   kGuide,
   kGuideEnd,
+
+  // Sent to the panel only: Super+J asked for keyboard hints over the focused window.
+  kHints,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

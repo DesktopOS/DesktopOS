@@ -9,6 +9,7 @@
  **********************************************************/
 #include "children.h"
 #include <applications/catalog.h>
+#include <automation/automation.h>
 #include <base/channel.h>
 #include <base/clock.h>
 #include <base/commandline.h>
@@ -17159,11 +17160,12 @@ static int useHud() {
   using desktop::window::Window;
   desktop::base::Executor executor;
   Window panel(executor), tiled(executor), launcher(executor), notification(executor),
-      refused(executor);
+      refused(executor), over(executor);
+  desktop::automation::Desktop desktop(executor);
   int failures = 0;
   executor.spawn([](desktop::base::Executor &executor, Window &panel, Window &tiled,
-                    Window &launcher, Window &notification, Window &refused,
-                    int &failures) -> desktop::base::Task {
+                    Window &launcher, Window &notification, Window &refused, Window &over,
+                    desktop::automation::Desktop &desktop, int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("HUD surfaces: %s", what);
@@ -17242,6 +17244,36 @@ static int useHud() {
       check(false, "the panel could not open an interactive notification");
     }
 
+    // Over a window, as keyboard hints are: at its content's size and place, whatever was asked,
+    // and closed when the window closes. The window is named as Compositor.windows numbers it.
+    std::vector<desktop::automation::Window> listed;
+    const desktop::automation::Window *neighbour = nullptr;
+    if (co_await desktop.open() &&
+        co_await desktop.windows(listed) == desktop::SystemCallError::kSuccess) {
+      neighbour = desktop::automation::findWindow(listed, "HUD neighbour");
+    }
+    if (neighbour) {
+      check(!co_await panel.openHud(refused, 1, 1, HudPlacement::kOver, true, nullptr, UINT32_MAX),
+            "a HUD surface over no window is refused");
+      if (co_await panel.openHud(over, 1, 1, HudPlacement::kOver, true, &granted,
+                                 neighbour->identifier)) {
+        check(granted.width == tiled.configuration().width &&
+                  granted.height == tiled.configuration().height,
+              "a HUD surface over a window is its content's size");
+        check(co_await waitFor(over, Input::kFocused), "it takes focus");
+        check(co_await over.setSize(10, 10, &width, &height) &&
+                  width == tiled.configuration().width,
+              "it keeps the window's size");
+        tiled.close();
+        check(co_await waitFor(over, Input::kClose), "it closes with the window it is over");
+        over.close();
+      } else {
+        check(false, "the panel could not open a HUD surface over a window");
+      }
+    } else {
+      check(false, "the neighbour is not listed");
+    }
+
     if (co_await panel.openHud(launcher, 300, 200, HudPlacement::kLauncher, true)) {
       panel.close();
       check(co_await waitFor(launcher, Input::kClose), "a HUD surface closes with the panel");
@@ -17251,13 +17283,14 @@ static int useHud() {
     }
     tiled.close();
     executor.stop();
-  }(executor, panel, tiled, launcher, notification, refused, failures));
+  }(executor, panel, tiled, launcher, notification, refused, over, desktop, failures));
   executor.run();
-  for (auto *window : {&refused, &notification, &launcher, &tiled, &panel}) {
+  desktop.stop();
+  for (auto *window : {&over, &refused, &notification, &launcher, &tiled, &panel}) {
     window->stop();
   }
   executor.drain();
-  for (auto *window : {&refused, &notification, &launcher, &tiled, &panel}) {
+  for (auto *window : {&over, &refused, &notification, &launcher, &tiled, &panel}) {
     window->close();
   }
   return failures;
