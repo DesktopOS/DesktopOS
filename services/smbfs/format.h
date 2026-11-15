@@ -16,10 +16,10 @@
 #include <string>
 #include <unordered_map>
 
-// One connected share, read through library/filesystem as a format that moves its files' bytes
+// One connected share, served through library/filesystem as a format that moves its files' bytes
 // itself and that other machines change (Format::movesBytes, changedElsewhere). SMB opens files
-// by path, and the library names them by inode, so this keeps where each name it listed is. See
-// services/smb.md.
+// by path, and the library names them by inode, so this keeps where each name it listed or made
+// is. See services/smb.md.
 namespace desktop::smbfs {
 
 class ShareFormat final : public filesystem::Format {
@@ -32,10 +32,13 @@ public:
   base::Async<bool> probe(filesystem::Reader &reader) override;
   const std::string &label() const override { return label_; }
   const std::string &identifier() const override { return identifier_; }
-  bool readOnly() const override { return true; }
+  bool readOnly() const override { return readOnly_; }
   filesystem::Inode root() const override { return root_; }
   bool movesBytes() const override { return true; }
   bool changedElsewhere() const override { return true; }
+  bool entriesAsListed() const override { return true; }
+  bool moves() const override { return true; }
+  bool replaces() const override { return true; }
 
   base::Async<bool> list(filesystem::Reader &reader, filesystem::Inode directory,
                          std::vector<filesystem::Entry> &into) override;
@@ -43,52 +46,116 @@ public:
                                          uint64_t offset, filesystem::ExtentUse use) override;
   base::Async<bool> fetch(filesystem::Reader &reader, filesystem::Inode file, uint64_t offset,
                           uint64_t length, uint8_t *into) override;
+  base::Async<bool> store(filesystem::Reader &reader, filesystem::Inode file, uint64_t offset,
+                          const uint8_t *bytes, uint64_t length) override;
   base::Async<bool> space(filesystem::Reader &reader, filesystem::Space &into) override;
+
+  base::Async<bool> allocate(filesystem::Reader &reader, const filesystem::Place &file,
+                             uint64_t offset, uint64_t length, uint64_t modified,
+                             filesystem::Entry &into) override;
+  base::Async<bool> truncate(filesystem::Reader &reader, const filesystem::Place &file,
+                             uint64_t size, uint64_t modified, filesystem::Entry &into) override;
+  base::Async<bool> setModified(filesystem::Reader &reader, const filesystem::Place &target,
+                                uint64_t modified, filesystem::Entry &into) override;
+  base::Async<bool> setMode(filesystem::Reader &reader, const filesystem::Place &target,
+                            uint16_t mode, filesystem::Entry &into) override;
+  base::Async<bool> create(filesystem::Reader &reader, filesystem::Inode directory,
+                           const std::string &name, bool isDirectory, uint16_t mode,
+                           uint64_t modified, filesystem::Entry &into) override;
+  base::Async<bool> remove(filesystem::Reader &reader, filesystem::Inode directory,
+                           const std::string &name) override;
+  base::Async<bool> orphan(filesystem::Reader &reader, filesystem::Inode directory,
+                           const std::string &name, filesystem::Inode &into) override;
+  base::Async<bool> release(filesystem::Reader &reader, filesystem::Inode orphan) override;
+  base::Async<bool> rename(filesystem::Reader &reader, filesystem::Inode directory,
+                           const std::string &name, filesystem::Inode into, const std::string &to,
+                           bool replace, filesystem::Entry &renamed,
+                           filesystem::Inode &displaced) override;
+  base::Async<bool> commit(filesystem::Reader &reader) override;
+  base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 
   // Closes every handle kept open, before the share is disconnected.
   base::Async<bool> closeAll();
 
   const std::shared_ptr<smb::Tree> &tree() const { return tree_; }
 
+  // Whether a name is one this format hides: a removed file's while something still has it.
+  static bool hidden(const std::string &name);
+
 private:
-  // Where a name the format listed is: its directory and its name there.
+  // Where a name the format listed or made is: its directory and its name there.
   struct Node {
     filesystem::Inode parent = 0;
     std::string name;
   };
 
-  // A file kept open for reading, with what its CREATE said of it, so a listing that says
-  // otherwise can tell the file changed and the handle may read another's bytes.
+  // A file kept open, with what its CREATE said of it, so a listing that says otherwise can tell
+  // the file changed and the handle may read another's bytes. `writable` if it was opened for
+  // writing, and `written` while what was written through it is not yet flushed.
   struct Handle {
     smb::FileId id;
     uint64_t size = 0;
     uint64_t written = 0;
+    bool writable = false;
+    bool flushed = true;
   };
 
-  // The path of a name the format listed, relative to the share; false for one it does not know.
+  // What the format will tell the server of a file at the next commit or sync, rather than at each
+  // write: a length it grew to, and a time it was given.
+  struct Owed {
+    std::optional<uint64_t> length;
+    std::optional<uint64_t> modified;
+  };
+
+  // The path of a name the format listed or made, relative to the share; false for one it does
+  // not know.
   bool pathOf(filesystem::Inode inode, std::string &into) const;
 
-  // The inode a listed name is known by: the server's identifier, or one made up for the mount's
-  // life where the server has none.
+  // The inode a name is known by: the server's identifier, or one made up for the mount's life
+  // where the server has none.
   filesystem::Inode inodeOf(uint64_t fileId, filesystem::Inode parent, const std::string &name);
 
-  // A handle to read a file through, opened by path if none is kept; none if it cannot be opened.
-  base::Async<std::optional<Handle>> handle(filesystem::Inode file);
+  // The inode of the name `name` in `directory`, if the format has seen it.
+  std::optional<filesystem::Inode> named(filesystem::Inode directory,
+                                         const std::string &name) const;
+
+  // The entry the format last knew for a file, with what it owes the server applied.
+  filesystem::Entry known(filesystem::Inode inode) const;
+
+  // A handle to a file, opened by path if none is kept, for writing if `writing`; none if it
+  // cannot be opened.
+  base::Async<std::optional<Handle>> handle(filesystem::Inode file, bool writing);
 
   // Closes the handle kept for a file, if one is.
   base::Async<bool> drop(filesystem::Inode file);
 
+  // Opens a name to change it and closes it again: `change` is given its handle.
+  template <typename Change>
+  base::Async<smb::Status> changing(const std::string &path, uint32_t access, uint32_t options,
+                                    Change change);
+
+  // Tells the server what is owed for a file, and has it flush what was written.
+  base::Async<bool> settle(filesystem::Inode file);
+
   std::shared_ptr<smb::Tree> tree_;
   std::string label_;
   std::string identifier_;
+  bool readOnly_ = true;
   filesystem::Inode root_ = 1;
 
   std::unordered_map<filesystem::Inode, Node> nodes_;
+  std::unordered_map<filesystem::Inode, filesystem::Entry> entries_;
   std::unordered_map<std::string, filesystem::Inode> madeUp_;
   filesystem::Inode nextMadeUp_ = filesystem::Inode{1} << 62;
+  std::unordered_map<filesystem::Inode, Owed> owed_;
 
-  // Kept open for reading, most recently used first, at most kHandles of them; opening one is a
-  // round trip, and a file is read in many fills.
+  // Removed files something still has: the hidden name each was given, which release() deletes, or
+  // empty for one a rename replaced, which the server deleted already.
+  std::unordered_map<filesystem::Inode, std::string> removed_;
+  uint64_t removals_ = 0;
+
+  // Kept open, most recently used first, at most kHandles of them; opening one is a round trip, and
+  // a file is read and written in many fills and writebacks.
   std::list<std::pair<filesystem::Inode, Handle>> handles_;
   base::AsyncMutex opening_;
 };

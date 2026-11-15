@@ -9437,13 +9437,115 @@ static int useSmbMount() {
     ++failures;
   }
 
-  // A share is read-only for now: writing is refused, not lost.
-  auto written = open((target + "/new.txt").c_str(), O_WRONLY | O_CREAT, 0644);
-  if (written >= 0) {
-    close(written);
-    desktop::base::logError("A file was created on a read-only share.");
-    ++failures;
+  // Writing, checked through the server rather than this machine's cache: smb get and smb ls
+  // make connections of their own.
+  auto onServer = [&](const std::string &name) { return run({"smb", "get", url + "/" + name}, 0); };
+  auto listing = [&](const std::string &path) {
+    return run({"smb", "ls", url + (path.empty() ? "" : "/" + path)}, 0);
+  };
+  auto check = [&](bool passed, const char *what) {
+    if (!passed) {
+      desktop::base::logError("On the share: %s.", what);
+      ++failures;
+    }
+  };
+  {
+    std::ofstream(target + "/new.txt", std::ios::trunc) << "written here\n";
   }
+  check(read(target + "/new.txt") == "written here\n", "a new file did not read back");
+  check(onServer("new.txt") == "written here\n", "a new file did not reach the server");
+
+  // Appended and synced, then shortened.
+  {
+    auto appending = open((target + "/new.txt").c_str(), O_WRONLY | O_APPEND);
+    check(appending >= 0, "a file could not be opened to append");
+    check(write(appending, "and more\n", 9) == 9, "appending failed");
+    check(!fsync(appending), "fsync failed");
+    close(appending);
+  }
+  check(onServer("new.txt") == "written here\nand more\n", "an append did not reach the server");
+  check(!truncate((target + "/new.txt").c_str(), 7), "truncating failed");
+  check(onServer("new.txt") == "written", "truncating did not reach the server");
+
+  // A file written in pieces, larger than a writeback collects at once.
+  {
+    std::string pattern(2 * 1024 * 1024 + 4321, '\0');
+    for (size_t at = 0; at < pattern.size(); ++at) {
+      pattern[at] = static_cast<char>(at % 253);
+    }
+    {
+      std::ofstream out(target + "/large.bin", std::ios::binary | std::ios::trunc);
+      for (size_t at = 0; at < pattern.size(); at += 4096) {
+        out.write(pattern.data() + at,
+                  static_cast<std::streamsize>(std::min<size_t>(4096, pattern.size() - at)));
+      }
+    }
+    const auto copy = onTestData("/smb-large.bin");
+    run({"smb", "get", url + "/large.bin", copy}, 0);
+    check(read(copy) == pattern, "a large file did not reach the server whole");
+    unlink(copy.c_str());
+  }
+
+  // Renamed, replacing another, and moved into a new directory.
+  check(!rename((target + "/new.txt").c_str(), (target + "/renamed.txt").c_str()),
+        "renaming failed");
+  check(read(target + "/renamed.txt") == "written", "a renamed file did not read");
+  {
+    std::ofstream(target + "/other.txt") << "other\n";
+  }
+  check(!rename((target + "/other.txt").c_str(), (target + "/renamed.txt").c_str()),
+        "renaming over a file failed");
+  check(onServer("renamed.txt") == "other\n", "renaming over a file did not reach the server");
+  check(!mkdir((target + "/made").c_str(), 0755), "making a directory failed");
+  check(!rename((target + "/renamed.txt").c_str(), (target + "/made/moved.txt").c_str()),
+        "moving into a directory failed");
+  check(listing("made").find("moved.txt") != std::string::npos,
+        "a moved file is not in its directory on the server");
+  errno = 0;
+  check(rmdir((target + "/made").c_str()) && (errno == ENOTEMPTY),
+        "a directory with a file in it was removed");
+  check(!unlink((target + "/made/moved.txt").c_str()) && !rmdir((target + "/made").c_str()),
+        "removing a file and its directory failed");
+  check(listing("").find("made") == std::string::npos, "a removed directory is on the server");
+
+  // Removed while open: still read through what has it, and gone from the share once closed.
+  {
+    std::ofstream(target + "/open.txt") << "still here\n";
+  }
+  {
+    auto held = open((target + "/open.txt").c_str(), O_RDONLY);
+    check(held >= 0, "a file could not be opened");
+    check(!unlink((target + "/open.txt").c_str()), "removing an open file failed");
+    struct stat after{};
+    check(stat((target + "/open.txt").c_str(), &after) != 0, "a removed name is still there");
+    char text[32] = {};
+    check(pread(held, text, sizeof(text) - 1, 0) == 11, "a removed open file did not read");
+    close(held);
+  }
+  auto cleaned = false;
+  for (int tries = 0; !cleaned && (tries < 40); ++tries) {
+    auto listed = listing("");
+    cleaned = (listed.find("open.txt") == std::string::npos) &&
+              (listed.find(".smbfs-removed-") == std::string::npos);
+    if (!cleaned) {
+      usleep(50 * 1000);
+    }
+  }
+  check(cleaned, "a removed file was left on the server once closed");
+
+  // The owner's write bit is the read-only attribute, and a time set is the server's.
+  check(!chmod((target + "/large.bin").c_str(), 0444), "chmod failed");
+  check(listing("").find("-r ") != std::string::npos, "chmod did not set the read-only attribute");
+  check(!chmod((target + "/large.bin").c_str(), 0644), "chmod back failed");
+  struct timespec times[2] = {{0, UTIME_OMIT}, {1700000000, 0}};
+  check(!utimensat(AT_FDCWD, (target + "/large.bin").c_str(), times, 0), "setting a time failed");
+  sync();
+  struct stat dated{};
+  check(!stat((target + "/large.bin").c_str(), &dated) && (dated.st_mtime == 1700000000),
+        "a time set did not stay");
+  // 2023-11-14 22:13 in UTC, a day later at most anywhere east of it.
+  check(listing("").find("2023-11-1") != std::string::npos, "a time set did not reach the server");
+  check(!unlink((target + "/large.bin").c_str()), "removing a large file failed");
 
   struct statvfs room{};
   if (statvfs(target.c_str(), &room) || !room.f_blocks) {

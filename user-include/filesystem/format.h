@@ -355,18 +355,30 @@ public:
     co_return false;
   }
 
-  // Whether the format reads its files' bytes itself, through fetch(), rather than saying where on
-  // a device they are: a format with no device, such as a share another machine serves, whose
-  // volume has a Reader without one. A page fetch() could not produce is failed for the faulters
-  // waiting for it then, and asked for again by the next, since such a failure may pass, as a
-  // server's that did not answer in time does. See services/files.md#formats-without-a-device.
+  // Whether the format reads and writes its files' bytes itself, through fetch() and store(),
+  // rather than saying where on a device they are: a format with no device, such as a share another
+  // machine serves, whose volume has a Reader without one. A page fetch() could not produce is
+  // failed for the faulters waiting for it then, and asked for again by the next, since such a
+  // failure may pass, as a server's that did not answer in time does. See
+  // services/files.md#formats-without-a-device.
   virtual bool movesBytes() const { return false; }
 
   // Whether what the volume holds also changes without this volume changing it, as a share changes
   // when other machines write to it. Its directories are listed again when used a second or more
   // after they last were, and an open file the new listing gives another length or time has its
-  // cached pages dropped, unless it holds writes not yet written back.
+  // cached pages dropped, unless it holds writes not yet written back. Writing a file back takes
+  // back the grants of its clean pages, so a file written here is checked as any other once its
+  // writes are back.
   virtual bool changedElsewhere() const { return false; }
+
+  // For a format that moves its files' bytes itself: writes `length` bytes of a file at `offset`,
+  // as writeback does instead of writing where extent() says. The range ends at the file's length
+  // or on a page boundary. False if they were not written; writeback keeps them and tries again.
+  virtual base::Async<bool> store(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
+                                  uint64_t length) {
+    (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
+    co_return false;
+  }
 
   // Everything below modifies the volume. A read-only format leaves the default implementations,
   // which refuse.

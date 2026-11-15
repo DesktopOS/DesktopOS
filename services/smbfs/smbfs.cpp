@@ -129,7 +129,6 @@ public:
       session->connection()->close();
       co_return smb::kInvalidNetworkResponse;
     }
-    volume->restrict();
 
     // Recorded before the namespace is asked, since it asks this service about the source while
     // it attaches it.
@@ -171,6 +170,12 @@ public:
     auto source = mounted->source;
     auto tree = mounted->tree;
     auto *format = mounted->format;
+
+    // Written back first: the namespace withdraws the mount as it would a removed disk's, which
+    // discards what is not.
+    if (!co_await mounted->volume->flush()) {
+      base::logWarning("Writing %s back before disconnecting it failed.", source.c_str());
+    }
     auto request = vfs_->detachRequest();
     request.setSource(source.c_str());
     auto answered = co_await request.send();

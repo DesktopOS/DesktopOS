@@ -85,8 +85,10 @@ and its volume is served by the same library with these differences. SmbFs's
 [ShareFormat](smbfs/format.h) is the one such format; see [smb.md](smb.md).
 
 - **It moves its files' bytes itself** (`Format::movesBytes`). Every fill asks
-  `Format::fetch`, as a compressed file's does, and the volume's `Reader` has no device:
-  its staging buffers are memory of the process's own, and a block transfer fails.
+  `Format::fetch`, as a compressed file's does, and writeback hands what it collected to
+  `Format::store`, up to the file's last byte rather than the end of its page. The volume's
+  `Reader` has no device: its staging buffers are memory of the process's own, and a block
+  transfer fails.
 - **A failure may pass.** A page `fetch` could not produce is failed, which wakes those
   waiting for it with the error, and then discarded, which the kernel takes as
   forgetting the failure (`pagerDiscardPages`), so the next access asks again. A disk's
@@ -96,8 +98,11 @@ and its volume is served by the same library with these differences. SmbFs's
   SMB client caches attributes by default; looking a name up, opening it, walking through
   the directory or starting to list it after that lists it again first. An open file the
   new listing gives another length or time has its cached pages dropped and is read
-  afresh, unless it holds writes not yet written back, which win until they are. A file
-  something holds open and reads without looking its directory up again is not checked.
+  afresh, unless it holds writes not yet written back, which win until they are. Writing a
+  file back takes back its clean pages' grants, so a file written here is checked as any
+  other once its writes are back; its next store asks for a grant again, which costs the
+  pager a request and the server nothing. A file something holds open and reads without
+  looking its directory up again is not checked.
 
 Reading a page that failed through a mapping, as `read()` does, ends the reading program,
 as a failed disk read does; a server that does not answer therefore ends what reads from

@@ -902,6 +902,11 @@ def start_smb_server() -> str:
             "  server signing = mandatory\n"
             "  ntlm auth = ntlmv2-only\n"
             "  map to guest = never\n"
+            # Samba run as this user on macOS cannot store DOS attributes in a new directory's extended attributes,
+            # and leaves the directory with no permissions; without them, the read-only attribute is mapped to the
+            # owner's write bit.
+            "  store dos attributes = no\n"
+            "  map readonly = yes\n"
             "  server role = standalone server\n"
             "  disable netbios = yes\n"
             "  load printers = no\n"

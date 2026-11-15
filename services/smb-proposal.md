@@ -1,32 +1,9 @@
-# Proposal: writing to SMB shares, and connecting them from Files
+# Proposal: SMB shares that survive a lost connection, and connecting them from Files
 
-Status: proposal. Shares are mounted read-only under `/Volumes` ([smb.md](smb.md)), over the
-[SMB client](../library/smb.md), with logins the [key agent](keys.md#ntlm) keeps. This describes
-what remains: writing, surviving a lost connection, hearing of changes from the server, and
-connecting from Files.
-
-## Writing
-
-A share becomes writable through the volume library's ordinary write path: grants, writeback and
-`File.allocate`. A format without a device moves the bytes itself
-([files.md](files.md#formats-without-a-device)), so writeback asks it to store what it collected
-(`Format::store`, alongside `fetch`) rather than writing to blocks.
-
-| | On a share |
-|---|---|
-| Creating | CREATE with the new name; a name Windows forbids is `kBadFormat` |
-| Writing back | WRITE through a handle kept open for writing |
-| Length | `SET_INFO` with `FileEndOfFileInformation` |
-| Rename, move, replace | One `SET_INFO` with `FileRenameInformation` |
-| Removing an open file | A rename to a hidden name and delete-on-close, since SMB keeps a name until its last handle closes |
-| Times | `SET_INFO` with `FileBasicInformation` |
-| `chmod` | The owner's write bit sets and clears the read-only attribute, as on FAT |
-| `fsync` | Writeback, then `FLUSH` |
-
-A full share or quota is reported when the file is written back, by `fsync` or `close`, rather
-than by `write()`, as NFS and Linux's SMB client report it: asking the server at each `write()`
-would cost a round trip each. `Vfs.flush`, which shutting down asks, waits for a share for a
-bounded time only.
+Status: proposal. Shares are mounted under `/Volumes` and read and written there
+([smb.md](smb.md)), over the [SMB client](../library/smb.md), with logins the
+[key agent](keys.md#ntlm) keeps. This describes what remains: surviving a lost connection,
+hearing of changes from the server, and connecting from Files.
 
 ## Connection lifetime
 
@@ -60,11 +37,9 @@ Change notifications (CHANGE_NOTIFY) would answer `Directory.watch` with changes
 
 ## Phases
 
-1. **Writing**: `Format::store`, creating, writing back, truncating, renaming, removing, times,
-   the read-only attribute, `fsync`, and bounded flushes.
-2. **Reconnection**, and a decision on reads that report `EIO`.
-3. **Leases and notifications**, in place of expiry.
-4. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
+1. **Reconnection**, and a decision on reads that report `EIO`.
+2. **Leases and notifications**, in place of expiry.
+3. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
    saved shares connected at login.
 
 Later, each its own proposal when needed: finding `.local` names and `_smb._tcp` servers

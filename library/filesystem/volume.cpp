@@ -2487,6 +2487,18 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
       bytes = limit - from;
     }
 
+    // A format that moves bytes itself takes them whole, up to the file's last byte rather than
+    // the end of its page, which would lengthen the file where the format keeps it.
+    if (format->movesBytes()) {
+      auto end = std::min<uint64_t>(from + bytes, file.size);
+      if ((end > from) && !co_await format->store(*reader, file.inode, from,
+                                                  scratch.data() + page * kPageSize, end - from)) {
+        co_return false;
+      }
+      page += run;
+      continue;
+    }
+
     for (uint64_t moved = 0; moved < bytes;) {
       auto where = co_await format->extent(*reader, file.inode, from + moved, ExtentUse::kWrite);
 
@@ -2580,6 +2592,17 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   auto runs = std::move(file.granted);
   file.granted.clear();
 
+  // On a volume changed elsewhere, a file holding grants keeps what it holds here over what a
+  // listing says (see refresh), so its clean pages' grants are taken back first: dirty pages keep
+  // theirs and are collected below, and a store to a clean one asks again, after this. See
+  // Format::changedElsewhere.
+  auto keepsGrants = !format->changedElsewhere();
+  if (!keepsGrants) {
+    for (const auto &run : runs) {
+      (void)base::pagerRevokeWrites(pager.handle(), file.pages.handle(), run.offset, run.length);
+    }
+  }
+
   // Where collection stopped if it failed: the run, and how far into it.
   size_t which = 0;
   uint64_t done = 0;
@@ -2619,7 +2642,9 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
         while ((page < pages) && !(dirty & (uint64_t{1} << page))) {
           ++page;
         }
-        file.granted.push_back(File::Granted{at + first * kPageSize, (page - first) * kPageSize});
+        if (keepsGrants) {
+          file.granted.push_back(File::Granted{at + first * kPageSize, (page - first) * kPageSize});
+        }
       }
 
       if (!dirty) {

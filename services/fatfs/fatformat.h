@@ -130,9 +130,9 @@ private:
 
   base::Async<Target> target(Reader &reader, const Place &place);
 
-  // Stores a file's first cluster, length and time where target() found them.
-  base::Async<bool> store(Reader &reader, const Place &place, const Target &found, uint32_t first,
-                          uint64_t size, uint64_t modified);
+  // Writes a file's first cluster, length and time into its record, where target() found it.
+  base::Async<bool> writeRecord(Reader &reader, const Place &place, const Target &found,
+                                uint32_t first, uint64_t size, uint64_t modified);
 
   // What allocate() and truncate() report, with the inode the file is known by afterwards.
   static Entry entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,

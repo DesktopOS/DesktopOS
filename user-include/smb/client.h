@@ -228,6 +228,29 @@ public:
   // how many arrived; kEndOfFile at or past the end.
   base::Async<Status> read(FileId file, uint64_t offset, uint32_t length, Bytes &into);
 
+  // Writes `data` at `offset`, at most maxWrite() bytes of it, answering how many the server took.
+  base::Async<Status> write(FileId file, uint64_t offset, std::span<const uint8_t> data,
+                            uint32_t &written);
+
+  // Has the server make what was written to a file durable.
+  base::Async<Status> flush(FileId file);
+
+  // Sets a file's length.
+  base::Async<Status> setLength(FileId file, uint64_t length);
+
+  // Sets a file's times and attributes (FileBasicInformation). A time of zero, or attributes of
+  // zero, leave that one as it is; attributes of kAttributeNormal clear them all.
+  base::Async<Status> setBasic(FileId file, uint64_t written, uint32_t attributes);
+
+  // Has an open file or directory deleted once its last handle closes (FileDispositionInformation).
+  // A directory that is not empty is refused with kDirectoryNotEmpty, as delete-on-close asked for
+  // when opening it would not be.
+  base::Async<Status> setDeleting(FileId file);
+
+  // Gives an open file or directory the path `to`, relative to the share, replacing what is there
+  // with `replace`.
+  base::Async<Status> rename(FileId file, const std::string &to, bool replace);
+
   // Every entry of an open directory but "." and "..".
   base::Async<Status> list(FileId directory, std::vector<Entry> &into);
 

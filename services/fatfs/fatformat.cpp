@@ -339,8 +339,8 @@ base::Async<FatFormat::Target> FatFormat::target(Reader &reader, const Place &pl
   co_return found;
 }
 
-base::Async<bool> FatFormat::store(Reader &reader, const Place &place, const Target &found,
-                                   uint32_t first, uint64_t size, uint64_t modified) {
+base::Async<bool> FatFormat::writeRecord(Reader &reader, const Place &place, const Target &found,
+                                         uint32_t first, uint64_t size, uint64_t modified) {
   if (found.orphan) {
     found.orphan->cluster = first;
     found.orphan->size = size;
@@ -1000,7 +1000,7 @@ base::Async<bool> FatFormat::allocate(Reader &reader, const Place &file, uint64_
     co_return false;
   }
 
-  if (!co_await store(reader, file, found, first, size, modified)) {
+  if (!co_await writeRecord(reader, file, found, first, size, modified)) {
     co_return false;
   }
 
@@ -1085,7 +1085,7 @@ base::Async<bool> FatFormat::truncate(Reader &reader, const Place &file, uint64_
       // The record lets go of the chain before it is freed, as remove() does, so a crash between
       // the two loses the clusters rather than leaving a record that names free ones.
       first = fat::kFreeCluster;
-      if (!co_await store(reader, file, found, first, size, modified)) {
+      if (!co_await writeRecord(reader, file, found, first, size, modified)) {
         co_return false;
       }
     }
@@ -1101,7 +1101,7 @@ base::Async<bool> FatFormat::truncate(Reader &reader, const Place &file, uint64_
     }
   }
 
-  if (!co_await store(reader, file, found, first, size, modified)) {
+  if (!co_await writeRecord(reader, file, found, first, size, modified)) {
     co_return false;
   }
 

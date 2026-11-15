@@ -48,7 +48,11 @@ constexpr uint16_t kSessionEncrypt = 0x0004;
 constexpr uint32_t kShareFlagEncrypt = 0x00008000;
 constexpr uint8_t kInfoFile = 1;
 constexpr uint8_t kInfoFilesystem = 2;
+constexpr uint8_t kFileBasicInformation = 4;
 constexpr uint8_t kFileInternalInformation = 6;
+constexpr uint8_t kFileRenameInformation = 10;
+constexpr uint8_t kFileDispositionInformation = 13;
+constexpr uint8_t kFileEndOfFileInformation = 20;
 constexpr uint8_t kFileNetworkOpenInformation = 34;
 constexpr uint8_t kFileFsFullSizeInformation = 7;
 constexpr uint8_t kFileIdFullDirectoryInformation = 38;
@@ -1139,6 +1143,114 @@ base::Async<Status> Tree::read(FileId file, uint64_t offset, uint32_t length, By
     co_return kInvalidNetworkResponse;
   }
   into.assign(data.begin(), data.end());
+  co_return response.status;
+}
+
+base::Async<Status> Tree::write(FileId file, uint64_t offset, std::span<const uint8_t> data,
+                                uint32_t &written) {
+  auto connection = session_->connection_->state_;
+  data = data.first(std::min<size_t>(data.size(), connection->maxWrite));
+  auto request = treeRequest(*session_->state_, *state_, Command::kWrite);
+  Writer writer(request.body);
+  writer.u16(49);
+  writer.u16(static_cast<uint16_t>(kHeaderSize + 48)); // DataOffset
+  writer.u32(static_cast<uint32_t>(data.size()));
+  writer.u64(offset);
+  putFileId(writer, file);
+  writer.u32(0); // Channel
+  writer.u32(0); // RemainingBytes
+  writer.u16(0); // WriteChannelInfoOffset
+  writer.u16(0); // WriteChannelInfoLength
+  writer.u32(0); // Flags
+  writer.bytes(data);
+  auto response = co_await connection->transact(std::move(request));
+  if (response.status) {
+    co_return response.status;
+  }
+  Reader reader(response.view());
+  reader.seek(kHeaderSize + 4);
+  written = reader.u32();
+  co_return reader.ok() ? kSuccess : kInvalidNetworkResponse;
+}
+
+base::Async<Status> Tree::flush(FileId file) {
+  auto request = treeRequest(*session_->state_, *state_, Command::kFlush);
+  Writer writer(request.body);
+  writer.u16(24);
+  writer.u16(0);
+  writer.u32(0);
+  putFileId(writer, file);
+  auto response = co_await session_->connection_->state_->transact(std::move(request));
+  co_return response.status;
+}
+
+namespace {
+// SET_INFO of one FILE information class ([MS-SMB2] 2.2.39).
+Request setInfo(const Session::State &session, const Tree::State &tree, FileId file,
+                uint8_t infoClass, std::span<const uint8_t> data) {
+  auto request = treeRequest(session, tree, Command::kSetInfo);
+  Writer writer(request.body);
+  writer.u16(33);
+  writer.u8(kInfoFile);
+  writer.u8(infoClass);
+  writer.u32(static_cast<uint32_t>(data.size()));
+  writer.u16(static_cast<uint16_t>(kHeaderSize + 32)); // BufferOffset
+  writer.u16(0);
+  writer.u32(0); // AdditionalInformation
+  putFileId(writer, file);
+  writer.bytes(data);
+  return request;
+}
+} // namespace
+
+base::Async<Status> Tree::setLength(FileId file, uint64_t length) {
+  Bytes data;
+  Writer(data).u64(length);
+  auto response = co_await session_->connection_->state_->transact(
+      setInfo(*session_->state_, *state_, file, kFileEndOfFileInformation, data));
+  co_return response.status;
+}
+
+base::Async<Status> Tree::setBasic(FileId file, uint64_t written, uint32_t attributes) {
+  Bytes data;
+  Writer writer(data);
+  writer.u64(0); // CreationTime
+  writer.u64(0); // LastAccessTime
+  writer.u64(written);
+  writer.u64(0); // ChangeTime
+  writer.u32(attributes);
+  writer.u32(0);
+  auto response = co_await session_->connection_->state_->transact(
+      setInfo(*session_->state_, *state_, file, kFileBasicInformation, data));
+  co_return response.status;
+}
+
+base::Async<Status> Tree::setDeleting(FileId file) {
+  const uint8_t deleting[1] = {1};
+  auto response = co_await session_->connection_->state_->transact(
+      setInfo(*session_->state_, *state_, file, kFileDispositionInformation, deleting));
+  co_return response.status;
+}
+
+base::Async<Status> Tree::rename(FileId file, const std::string &to, bool replace) {
+  std::string path = to;
+  std::replace(path.begin(), path.end(), '/', '\\');
+  while (!path.empty() && (path.front() == '\\')) {
+    path.erase(path.begin());
+  }
+  Bytes name;
+  if (!toUtf16(path, name)) {
+    co_return kObjectNameInvalid;
+  }
+  Bytes data;
+  Writer writer(data);
+  writer.u8(replace ? 1 : 0);
+  writer.zeros(7);
+  writer.u64(0); // RootDirectory
+  writer.u32(static_cast<uint32_t>(name.size()));
+  writer.bytes(name);
+  auto response = co_await session_->connection_->state_->transact(
+      setInfo(*session_->state_, *state_, file, kFileRenameInformation, data));
   co_return response.status;
 }
 
