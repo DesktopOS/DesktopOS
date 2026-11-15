@@ -375,12 +375,19 @@ void Browser::requestOpened(const std::string &path) {
 }
 
 // A listing for a folder opened in the outline: its contents, or, when it can no longer be
-// listed, closing it.
+// listed, closing it, which the status line explains unless the folder is gone.
 void Browser::listedOpened(const std::string &path, Listing listing) {
   auto keep = selection() ? selection()->path : std::string();
+  auto unreadable = path + " could not be read.";
   if (listing.status == Listing::Status::Listed) {
     opened_[path].entries = std::move(listing.entries);
+    if (message_ == unreadable) {
+      message_.clear();
+    }
   } else {
+    if (listing.status != Listing::Status::NotFound) {
+      message_ = std::move(unreadable);
+    }
     close(path);
     if (options_.outlined) {
       options_.outlined();

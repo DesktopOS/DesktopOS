@@ -3002,8 +3002,19 @@ void browsing() {
   check(outline.opened().size() == 2, "a folder within an opened one opens too");
   outline.refresh("/Home/Alpha/inner");
   list(files::Listing::Status::NotFound);
-  check(outline.opened() == std::vector<std::string>{"/Home/Alpha"} && outlined.size() == 1,
-        "an opened folder that cannot be listed again closes");
+  auto counted = outline.status();
+  check(outline.opened() == std::vector<std::string>{"/Home/Alpha"} && outlined.size() == 1 &&
+            counted.ends_with(" items"),
+        "an opened folder that is gone closes");
+  outline.disclose("/Home/Alpha/inner", true);
+  list(files::Listing::Status::Failed);
+  check(outline.opened() == std::vector<std::string>{"/Home/Alpha"} &&
+            outline.status() == "/Home/Alpha/inner could not be read.",
+        "an opened folder that cannot be read closes and says so");
+  outline.disclose("/Home/Alpha/inner", true);
+  list(files::Listing::Status::Listed, {});
+  check(outline.opened().size() == 2 && outline.status() == counted,
+        "the folder read when opened again clears what was said");
   outline.select("zed");
   outline.open();
   list(files::Listing::Status::Listed, {});

@@ -49,6 +49,8 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
   if (path != "/") {
     auto walked = co_await vfs::openPath(executor, root, path, device);
     if (!walked.ok()) {
+      base::logDebug("%s could not be listed: walking to it answered %ld.", path.c_str(),
+                     static_cast<long>(walked.status));
       result.status = walked.status == SystemCallError::kNotFound ? Listing::Status::NotFound
                                                                   : Listing::Status::Failed;
       rootTransport.close();
@@ -74,6 +76,8 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
     request.setCursor(cursor);
     auto answer = co_await request.send();
     if (!answer.ok()) {
+      base::logDebug("%s could not be listed: Directory.list from %u answered %ld.", path.c_str(),
+                     cursor, static_cast<long>(answer.status()));
       result.status = Listing::Status::Failed;
       break;
     }

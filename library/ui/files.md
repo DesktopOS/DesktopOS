@@ -81,7 +81,7 @@ can change with it.
 Listing again keeps the selection, by path, the folders opened and the scroll, and waits for a
 navigation under way rather than replacing it. When the folder shown has been removed, the Browser
 shows the nearest folder above it that is still there; a folder opened beneath it that can no
-longer be listed closes. Each new watch also calls back as it starts, which lists the
+longer be listed closes, and the status line says so unless the folder is gone. Each new watch also calls back as it starts, which lists the
 folder a second time just after it arrived; that keeps a change made between the listing and the
 start of the watch from being missed.
 
