@@ -727,6 +727,19 @@ void Scene::confirmDrop(const Rectangle &area, uint64_t now) {
   damage(drop_);
 }
 
+void Scene::highlight(const Rectangle &area) {
+  auto clipped = area.meet({0, 0, output_.width, output_.height});
+  if (clipped.empty()) {
+    clipped = {};
+  }
+  if (clipped == highlight_) {
+    return;
+  }
+  damage(highlight_);
+  highlight_ = clipped;
+  damage(highlight_);
+}
+
 void Scene::drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what) {
   if (window.dim.value == 0 && window.attention.value == 0) {
     return;
@@ -1064,7 +1077,7 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
 
 const Buffer *Scene::sole(uint32_t *identifier) const {
   if (animating() || workspaceImage_ || !hintDrawn_.empty() || !drop_.empty() ||
-      !cursor().empty()) {
+      !highlight_.empty() || !cursor().empty()) {
     return nullptr;
   }
 
@@ -1111,6 +1124,18 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
         SkAutoCanvasRestore restore(&canvas, true);
         canvas.clipRect(drawing::rectangle(part));
         drawOutline(canvas, drop_, dropFade_.value);
+      }
+    }
+
+    if (!highlight_.empty()) {
+      auto part = highlight_.meet(what);
+      if (!part.empty()) {
+        SkAutoCanvasRestore restore(&canvas, true);
+        canvas.clipRect(drawing::rectangle(part));
+        SkPaint fill;
+        fill.setColor(SkColorSetA(drawing::opaque(selection_), 0x40));
+        canvas.drawRect(drawing::rectangle(highlight_), fill);
+        drawOutline(canvas, highlight_, 1);
       }
     }
 

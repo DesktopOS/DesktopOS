@@ -645,7 +645,7 @@ button that it is.
 A provider asks for something with `Tree::act`. `Act::Focus` moves focus to anything focusable
 and reveals it. `Activate` does what Space or a press would: presses a button or icon, toggles a
 check box, selects a radio button, activates a menu item, or opens a combo box's list or a color
-picker's panel; it does nothing to a text field. `Increment` and `Decrement` move a slider a step
+picker's panel; it runs a text field's action, as Enter in it does, for one that has one. `Increment` and `Decrement` move a slider a step
 and a scroll region a line, and `Expand` and `Collapse` open and close a list or panel. Each
 node's `actions` say which it takes.
 

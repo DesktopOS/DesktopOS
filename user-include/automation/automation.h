@@ -7,6 +7,7 @@
  *   Desktop Automation Library
  **********************************************************/
 #pragma once
+#include <automation/node.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -25,76 +26,6 @@
 // mirror the schema's, so callers need not include it. Built as libautomation.so, which carries
 // the schema's code for the toolkit that serves it too. See library/automation/README.md.
 namespace desktop::automation {
-
-// What kind of control a node is, in the schema's order.
-enum class Role : uint8_t {
-  Row,
-  Column,
-  Grid,
-  Scroll,
-  List,
-  Table,
-  Label,
-  TextField,
-  Button,
-  Checkbox,
-  RadioButton,
-  Icon,
-  ComboBox,
-  ColorPicker,
-  Slider,
-  SpinBox,
-  Menu,
-  MenuItem,
-  Separator,
-  StatusBar,
-};
-
-// What can be asked of a node; see Automation.execute.
-enum class Action : uint8_t { Focus, Activate, Increment, Decrement, Expand, Collapse };
-
-// A check box's state, a radio button's or a marked menu item's, or None for anything else.
-enum class Checked : uint8_t { None, Off, On, Mixed };
-
-// The longest value a node reports, in bytes; a longer one is cut at a character's end.
-inline constexpr size_t kMaximumValue = 4096;
-
-// How many levels of a tree a read gives at most, which Controls::get takes for all of them.
-inline constexpr uint32_t kEveryLevel = UINT32_MAX;
-
-// A rectangle in the window's logical units, from its content's top left corner.
-struct Area {
-  float x = 0, y = 0, width = 0, height = 0;
-  bool empty() const { return width <= 0 || height <= 0; }
-  bool operator==(const Area &) const = default;
-};
-
-// One control and those inside it, as Automation.Node describes it.
-struct Node {
-  std::string path;
-  Role role = Role::Label;
-  std::string name, description, value;
-  bool valueCut = false;
-  std::vector<std::string> options;
-  float minimum = 0, maximum = 0, current = 0;
-  Checked checked = Checked::None;
-  bool enabled = false, focusable = false, focused = false, pressed = false, expanded = false,
-       secret = false, isDefault = false, settable = false;
-  std::vector<Action> actions;
-  Area bounds, shown;
-  std::vector<Node> children;
-  // How many children it has, which is more than `children` holds where a read left some out.
-  uint32_t childCount = 0;
-
-  bool takes(Action action) const {
-    for (auto each : actions) {
-      if (each == action) {
-        return true;
-      }
-    }
-    return false;
-  }
-};
 
 // What kind of window the compositor lists, in the schema's order.
 enum class Kind : uint8_t { Window, Dialog, Panel, Popup, Menu, Hud, Overlay };
@@ -147,7 +78,15 @@ public:
   // one that does not offer its controls, kBusy while too many wait for it to take theirs.
   base::Async<SystemCallError> automate(uint32_t window, base::Channel &into);
 
+  // Highlights an area of a window's content in its logical units, as Compositor.highlight does,
+  // rounded out to whole units; an empty area takes the highlight away. kNotFound for a window not
+  // listed.
+  base::Async<SystemCallError> highlight(uint32_t window, Area area);
+
+  // Stops it, failing the calls waiting on it. It may be destroyed once finished(), or once its
+  // executor has drained.
   void stop();
+  bool finished() const;
 
 private:
   struct State;
@@ -183,7 +122,10 @@ public:
   base::Async<SystemCallError> changed(uint64_t since, uint64_t &generation);
   base::Async<SystemCallError> settle(uint64_t *generation = nullptr);
 
+  // As Desktop's: destroy it once finished() and no call made on it is still waiting to resume, or
+  // once its executor has drained.
   void stop();
+  bool finished() const;
 
 private:
   struct State;

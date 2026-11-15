@@ -221,8 +221,8 @@ public:
     }
   }
 
-  // Its value, masked when secret. Activating it does nothing; a provider focuses it instead, or
-  // sets its text.
+  // Its value, masked when secret. A provider focuses it or sets its text, and activating one with
+  // an action runs that, as Enter in it does.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     result.value = masked();
@@ -230,10 +230,19 @@ public:
     result.settable = result.enabled;
     if (result.focusable) {
       result.actions = {Act::Focus};
+      if (node.element.action.valid()) {
+        result.actions.push_back(Act::Activate);
+      }
     }
     return result;
   }
-  bool act(Tree &, Node &, Act) const override { return false; }
+  bool act(Tree &tree, Node &node, Act act) const override {
+    if (act != Act::Activate || !enabled(node.element) || !node.element.action.valid()) {
+      return false;
+    }
+    activate(tree, node);
+    return true;
+  }
   // Replaces the whole text, as selecting it all and typing would, in one undo step, with the caret
   // after it. Refused past the length limit, or with a character a field cannot hold, such as a
   // newline.

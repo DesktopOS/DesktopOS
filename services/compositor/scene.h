@@ -201,6 +201,12 @@ public:
   // client image is needed. Cancellation uses hint({}, now) and never confirms a drop.
   void confirmDrop(const Rectangle &area, uint64_t now);
 
+  // What an inspector is pointing at, in output pixels: the selection color, a quarter opaque,
+  // inside a two-unit rule of it, as a hint is drawn but at once, over the windows and the hint and
+  // under the cursor. Empty removes it. See Compositor.highlight.
+  void highlight(const Rectangle &area);
+  const Rectangle &highlight() const { return highlight_; }
+
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
   //
@@ -391,6 +397,9 @@ private:
 
   // The window face, shown beside an outdated buffer. See show().
   uint32_t face_ = ui::Colors{}.face;
+
+  // What an inspector is pointing at; see highlight().
+  Rectangle highlight_;
 
   // Where a dragged window would land, and the color it is shown in. See hint().
   Rectangle hint_;

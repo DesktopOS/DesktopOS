@@ -963,6 +963,10 @@ public:
   // why not. See Compositor.automate.
   desktop::ChannelHandle automate(uint32_t window, desktop::SystemCallError &error);
 
+  // Highlights a rectangle of `window`'s content in its logical units for `caller`, or takes the
+  // highlight away for an empty one; false for a window not listed. See Compositor.highlight.
+  bool highlight(uint32_t window, Rectangle area, const desktop::base::rpc::Server &caller);
+
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
   // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
@@ -1661,6 +1665,17 @@ private:
   std::vector<WindowsWait> windowsWaits_;
   void noticeWindows();
   void answerWindows();
+
+  // What Compositor.highlight last asked for, in its window's logical units, and who asked, whose
+  // connection closing takes it away. placeHighlight puts it in the scene, in output pixels, where
+  // the window is now: called with every arrangement.
+  struct Highlight {
+    uint32_t window = 0;
+    Rectangle area;
+    const desktop::base::rpc::Server *caller = nullptr;
+  };
+  std::optional<Highlight> highlight_;
+  void placeHighlight();
 
   // The window whose menu the last press took focus from, or zero, so Compositor.currentMenu from
   // the panel control pressed closes the menu rather than opening it again.
@@ -3685,6 +3700,45 @@ void Screen::answerWindows() {
   });
 }
 
+bool Screen::highlight(uint32_t window, Rectangle area, const desktop::base::rpc::Server &caller) {
+  if (area.empty()) {
+    highlight_.reset();
+    placeHighlight();
+    return true;
+  }
+  auto list = listed();
+  if (std::ranges::find(list, window, &Listed::identifier) == list.end()) {
+    return false;
+  }
+  highlight_ = Highlight{window, area, &caller};
+  placeHighlight();
+  return true;
+}
+
+void Screen::placeHighlight() {
+  Rectangle shown;
+  if (highlight_) {
+    const auto *entry = entryFor(highlight_->window);
+    if (!entry || entry->server->finished()) {
+      highlight_.reset();
+    } else if (visible(highlight_->window) && !entry->content.empty()) {
+      using desktop::compositor::pixelsFor;
+      const auto &area = highlight_->area;
+      Rectangle within{entry->content.x + pixelsFor(area.x, scale_),
+                       entry->content.y + pixelsFor(area.y, scale_), pixelsFor(area.width, scale_),
+                       pixelsFor(area.height, scale_)};
+      shown = within.meet(entry->content);
+    }
+  }
+  if (shown.empty()) {
+    shown = {};
+  }
+  if (shown != scene_.highlight()) {
+    scene_.highlight(shown);
+    wake();
+  }
+}
+
 void Screen::listWindows(desktop::rpc::Compositor::WindowsContext context) {
   noticeWindows();
   auto since = context.params().getSince();
@@ -4453,6 +4507,7 @@ void Screen::arrange(uint32_t successor) {
   // What the panel shows of the windows: how many each workspace holds, and the current one.
   countWindows();
   noticeCurrent();
+  placeHighlight();
 }
 
 void Screen::redecorate() {
@@ -5019,6 +5074,10 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(windowsWaits_, [&caller](const WindowsWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  if (highlight_ && highlight_->caller == &caller) {
+    highlight_.reset();
+    placeHighlight();
+  }
 }
 
 desktop::base::Task Screen::present() {
@@ -5940,6 +5999,21 @@ public:
       co_return;
     }
     screen_.listWindows(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled highlight(HighlightContext context) override {
+    if (!automating(context, "highlight a window's controls")) {
+      co_return;
+    }
+    auto params = context.params();
+    if (!screen_.highlight(params.getWindow(),
+                           {params.getX(), params.getY(), params.getWidth(), params.getHeight()},
+                           *context.replyTarget().server)) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
     co_return;
   }
 

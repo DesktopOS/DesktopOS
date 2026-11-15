@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A window under a magnifying glass: a white window with a blue caption and two grey controls,
+       and a glass with a dark rim and a brown handle over its lower right, outlined dark so it holds
+       on a light face or a dark one. -->
+  <rect x="0.5" y="1.5" width="12" height="10" fill="#ffffff" stroke="#404040"/>
+  <rect x="1" y="2" width="11" height="2" fill="#2a5db0"/>
+  <rect x="2" y="5.5" width="5" height="1.5" fill="#a0a0a0"/>
+  <rect x="2" y="8" width="3" height="1.5" fill="#a0a0a0"/>
+  <path d="M12 12 L15 15" fill="none" stroke="#5a3a10" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="10" cy="10" r="3.5" fill="#cfe3f7" fill-opacity="0.75"/>
+  <circle cx="10" cy="10" r="3.5" fill="none" stroke="#303030" stroke-width="1.2"/>
+</svg>

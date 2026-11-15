@@ -2,8 +2,10 @@
 
 A window's controls can be reached from outside it: listed with what each is, what it holds, the
 state it is in and where it is, given values and activated as a person would. One protocol serves
-[`hey`](../../apps/hey/README.md), which does this from the command line, and the suite's UI tests,
-which check what a window shows without looking at its pixels.
+[`hey`](../../apps/hey/README.md), which does this from the command line; the suite's UI tests,
+which check what a window shows without looking at its pixels; and the
+[Inspector](../../apps/inspector/README.md), which shows a window's controls and highlights one over
+it.
 
 Every window the toolkit shows serves its controls this way; nothing an application writes is
 needed. The controls are the [control tree](../ui/README.md#controls) as its
@@ -111,7 +113,8 @@ is whole, starting over if the window changed between reads.
 
 Each runs what the control runs when a person does the same, such as a combo box's `changed`
 action. `execute` takes the actions the node lists: `focus` moves keyboard focus to it, `activate`
-does what a press, Space or Enter would, `increment` and `decrement` step a slider, spin box,
+does what a press, Space or Enter would, which for a text field is running its action, as an
+address bar goes where it was told, `increment` and `decrement` step a slider, spin box,
 table's selection or scroll region, and `expand` and `collapse` open and close a combo box's list or
 a color picker's panel.
 
@@ -120,6 +123,15 @@ for a value or action the node does not take, and `kInvalid` for a value it does
 answer to `set` or `execute` comes once the window has rebuilt its declaration after the change.
 Work the action handed to the window host to finish later, such as saving, may still be running;
 `settle` waits for it, and never answers while that work waits for a person, as a file dialog does.
+
+### Highlighting
+
+`Compositor.highlight` draws the selection color over a rectangle of a listed window's content,
+given in its logical units, as a drop hint is drawn, and keeps it over the window as the window
+moves, until it is replaced or taken away or the window or the connection that asked closes
+([windows.md](../../services/windows.md#automation)). The compositor draws it rather than the
+window, so inspecting a window changes nothing it draws, and the highlight is where the window
+is on the screen, whatever the window's program does. It also needs `windows:automate`.
 
 ## The toolkit's side
 
@@ -141,8 +153,10 @@ without the toolkit, such as the Terminal's, offers nothing.
 ## The client
 
 [`<automation/automation.h>`](../../user-include/automation/automation.h), in
-`libautomation.so`, lists the windows (`automation::Desktop`), opens a channel to one, and reads,
-sets and activates its controls (`automation::Controls`), with plain values for nodes and windows.
+`libautomation.so`, lists the windows (`automation::Desktop`), opens a channel to one and
+highlights its controls, and reads, sets and activates them (`automation::Controls`), with plain
+values for nodes and windows; the nodes' are in
+[`<automation/node.h>`](../../user-include/automation/node.h), which builds on the build machine.
 `automation::find` matches a path in a tree read as the window does, and `automation::findWindow`
 finds a window by identifier, program or title. The library also carries the schema's code, which
 libui serves it with.

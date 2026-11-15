@@ -76,16 +76,22 @@ struct Test {
   // Runs hey with `arguments` and returns its exit code, or -1 if it could not be started, with
   // what it printed in `output`. The executor serves the window hey reaches meanwhile.
   base::Async<int> hey(std::vector<std::string> arguments, std::string *output = nullptr) {
+    return program("hey", std::move(arguments), output);
+  }
+
+  // Runs `name` with `arguments`, as hey.
+  base::Async<int> program(const char *name, std::vector<std::string> arguments,
+                           std::string *output = nullptr) {
     int pipe[2];
     if (::pipe(pipe)) {
       co_return -1;
     }
-    std::vector<const char *> argv{"hey"};
+    std::vector<const char *> argv{name};
     for (const auto &argument : arguments) {
       argv.push_back(argument.c_str());
     }
     base::SpawnRequest request;
-    request.name = "hey";
+    request.name = name;
     request.arguments = argv.data();
     request.argumentCount = argv.size();
     request.output = pipe[1];
@@ -121,10 +127,10 @@ struct Test {
 // What the window shows, and what its controls write.
 struct Model {
   ui::State<std::string> name{"Start"}, flavor{"Vanilla"}, count{"3"}, choice{"a"},
-      color{"#336699"};
+      color{"#336699"}, search{""};
   ui::State<bool> agree{false};
   ui::State<float> volume{0.25f};
-  int applied = 0;
+  int applied = 0, searched = 0;
   bool worked = false;
   // What a wait for a change heard, which outlives the check that waits for it.
   bool heard = false;
@@ -264,7 +270,10 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
             ui::names(host.tree().focus(), "name"),
         "a field is focused");
   check(co_await controls.execute("name", Action::Activate) == SystemCallError::kNoCall,
-        "a field is not activated");
+        "a field without an action is not activated");
+  check(co_await controls.execute("search", Action::Activate) == SystemCallError::kSuccess &&
+            model.searched == 1,
+        "a field's action runs as Enter in it would");
   check(co_await controls.execute("never", Action::Activate) == SystemCallError::kNotReady,
         "a disabled button is not activated");
   check(co_await controls.execute("volume", Action::Increment) == SystemCallError::kSuccess &&
@@ -305,6 +314,15 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
   check(co_await test.hey({identifier, "execute", "never"}) == 1, "hey reports a refusal");
   check(co_await test.hey({}, &output) == 0 && output.find(kTitle) != std::string::npos,
         "hey lists the windows");
+
+  // The highlight an inspector shows, which the compositor draws; how it looks is checked by eye.
+  check(co_await desktop.highlight(window.identifier, {4, 4, 40, 20}) == SystemCallError::kSuccess,
+        "a control is highlighted");
+  check(co_await desktop.highlight(UINT32_MAX, {4, 4, 40, 20}) == SystemCallError::kNotFound,
+        "a window no one has is not highlighted");
+  check(co_await desktop.highlight(window.identifier, {}) == SystemCallError::kSuccess,
+        "the highlight is taken away");
+  check(co_await test.program("Inspector", {"--smoke"}) == 0, "the Inspector draws its window");
 
   // The trusted window offers nothing and is not listed.
   {
@@ -376,6 +394,17 @@ base::Task run(Test &test, Model &model, ui::WindowHost &host, Reached &reached)
 } // namespace
 } // namespace desktop::automation_test
 
+namespace desktop::automation_test {
+namespace {
+// A field whose action Enter runs, as an address bar's does.
+ui::Element searchField(Model &model) {
+  auto field = ui::field("search", "Search", model.search.bind(), {.compact = true});
+  field.action = {model.lifetime.token(), [&model] { ++model.searched; }};
+  return field;
+}
+} // namespace
+} // namespace desktop::automation_test
+
 int useAutomation() {
   using namespace desktop;
   using namespace desktop::automation_test;
@@ -393,7 +422,7 @@ int useAutomation() {
     auto token = model.lifetime.token();
     return ui::column(
         "root",
-        {ui::field("name", "Name", model.name.bind()),
+        {ui::field("name", "Name", model.name.bind()), searchField(model),
          ui::checkbox("agree", "Agree", model.agree.bind()),
          ui::comboBox("flavor", {"Vanilla", "Mint", "Lemon"}, model.flavor.bind()),
          ui::slider("volume", "Volume", model.volume.bind(), 0, 1, 0.25f, 0.5f),

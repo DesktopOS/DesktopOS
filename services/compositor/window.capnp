@@ -571,6 +571,14 @@ interface Compositor {
   # kAccessDenied without `windows:automate`. See services/windows.md, Automation.
   automate @19 (window :UInt32) -> (automation :UInt32 $Rpc.handle(channel));
 
+  # Highlights a rectangle of `window`'s content, in its logical units, as an inspector shows where
+  # a control is: the selection color, a quarter opaque, inside a two-unit rule of it, clipped to
+  # the window's content and drawn over every window and under the cursor, while the window is on
+  # screen, following it as it moves. One at a time: a highlight replaces any other. An empty
+  # rectangle takes it away, as the window going or the caller's connection closing do. kNotFound
+  # for a window windows does not list, and kAccessDenied without `windows:automate`. See
+  # services/windows.md, Automation.
+  highlight @20 (window :UInt32, x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
 }
 
 interface Window {

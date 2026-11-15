@@ -1,0 +1,13 @@
+{
+  "program": "Inspector",
+  "uses": ["windows", "windows:automate"],
+  "application": {
+    "launch": [
+      {
+        "name": "Inspector",
+        "keywords": ["controls", "automation", "accessibility", "widgets", "inspect", "debug"],
+        "icon": "inspector"
+      }
+    ]
+  }
+}

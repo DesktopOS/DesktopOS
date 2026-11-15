@@ -1650,7 +1650,16 @@ them. Nothing passes through the compositor after that.
 `Window.automation` is `kNoCall` for the trusted window, so nothing reaches what the
 [trusted path](#the-trusted-path) asks, and for a tooltip and a drag's icon, which take no input.
 `Compositor.automate` is `kNotFound` for a window it does not list and `kNoCall` for one that has
-not offered its controls. The suite's `useAutomation` checks these.
+not offered its controls.
+
+`Compositor.highlight` draws a rectangle of a listed window's content, given in its logical units,
+as the [Inspector](../apps/inspector/README.md) shows the control it describes: the selection color
+a quarter opaque inside a two-unit rule, as a drop hint is drawn, over every window and under the
+cursor, clipped to the window's content and shown only while the window is on screen. It is placed
+again with every arrangement, so it follows the window as it moves, scrolls out of view with it and
+comes back. There is one at a time; a new one replaces it, and an empty rectangle, the window
+going, or the connection that asked for it closing takes it away. The suite's `useAutomation`
+checks these calls; how the highlight looks is checked by eye.
 
 ## The guide to the keys
 

@@ -563,6 +563,15 @@ program_schemas += {'git-credential-desktop': ['keys', 'service_registry', 'logg
 app_programs += ['git-credential-desktop']
 package_manifests += files('keys/credential.json')
 
+# Shows a window's controls as automation reaches them, and highlights one over the window; see
+# apps/inspector/README.md.
+program_sources += {'Inspector': files('inspector/main.cpp')}
+program_libraries += {'Inspector': ['automation', 'ui', 'window', 'skia', 'drawing', 'settings']}
+program_schemas += {'Inspector': ['keyboard', 'pointer', 'service_registry']}
+program_extra_flags += {'Inspector': skia_public_flags}
+app_programs += ['Inspector']
+package_manifests += files('inspector/inspector.json')
+
 # Lists the windows, and reads, sets and activates a window's controls; see apps/hey/README.md.
 program_sources += {'hey': files('hey/hey.cpp')}
 program_libraries += {'hey': ['automation', 'window']}

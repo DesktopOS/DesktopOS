@@ -13,6 +13,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <charconv>
+#include <cmath>
 #include <window.capnp.h>
 #include <window.rpc.h>
 
@@ -213,11 +214,31 @@ base::Async<SystemCallError> Desktop::automate(uint32_t window, base::Channel &i
   co_return SystemCallError::kSuccess;
 }
 
+base::Async<SystemCallError> Desktop::highlight(uint32_t window, Area area) {
+  if (!state_) {
+    co_return SystemCallError::kNotReady;
+  }
+  auto request = state_->compositor.highlightRequest();
+  request.setWindow(window);
+  if (!area.empty()) {
+    auto left = std::max(0.0f, std::floor(area.x));
+    auto top = std::max(0.0f, std::floor(area.y));
+    request.setX(static_cast<uint32_t>(left));
+    request.setY(static_cast<uint32_t>(top));
+    request.setWidth(static_cast<uint32_t>(std::ceil(area.x + area.width) - left));
+    request.setHeight(static_cast<uint32_t>(std::ceil(area.y + area.height) - top));
+  }
+  auto answered = co_await request.send();
+  co_return answered.ok() ? SystemCallError::kSuccess : answered.status();
+}
+
 void Desktop::stop() {
   if (state_) {
     state_->transport.stop();
   }
 }
+
+bool Desktop::finished() const { return !state_ || state_->transport.finished(); }
 
 struct Controls::State {
   State(base::Executor &executor, base::Channel channel)
@@ -356,4 +377,6 @@ base::Async<SystemCallError> Controls::settle(uint64_t *generation) {
 }
 
 void Controls::stop() { state_->transport.stop(); }
+
+bool Controls::finished() const { return state_->transport.finished(); }
 } // namespace desktop::automation
