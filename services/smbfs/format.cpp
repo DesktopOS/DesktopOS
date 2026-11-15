@@ -37,6 +37,12 @@ constexpr uint32_t kDirectoryLease = smb::kLeaseRead | smb::kLeaseHandle;
 constexpr auto kRelinkFor = std::chrono::seconds(20);
 constexpr auto kRelinkAfter = std::chrono::seconds(10);
 
+// A connection lost sooner than this after it was made is made again only after a pause, from the
+// first to the longest, doubling each time in a row.
+constexpr auto kSteadyAfter = std::chrono::seconds(10);
+constexpr auto kFirstPause = std::chrono::milliseconds(500);
+constexpr auto kLongestPause = std::chrono::seconds(16);
+
 // What a removed file something still has is renamed to, in its directory, until release() deletes
 // it: SMB keeps a name until its last handle closes. Listings hide such names.
 constexpr std::string_view kRemovedPrefix = ".smbfs-removed-";
@@ -188,7 +194,9 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     if (!status) {
       break;
     }
-    if (attempt || !lost(status) || !co_await relink(seen)) {
+    if (attempt || !lost(status) || !co_await relink(seen, "listing", status)) {
+      base::logDebug("Listing %s on %s failed: 0x%08x.", path.c_str(), identifier_.c_str(),
+                     static_cast<unsigned>(status));
       co_return false;
     }
   }
@@ -281,7 +289,7 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
       co_return std::nullopt;
     }
     held.reset();
-    if (!co_await relink(seen)) {
+    if (!co_await relink(seen, "opening a file", status)) {
       co_return std::nullopt;
     }
     co_return co_await handle(file, writing, true);
@@ -361,7 +369,7 @@ base::Async<bool> ShareFormat::fetch(filesystem::Reader &, filesystem::Inode fil
       co_return true;
     }
     if (lost(status)) {
-      if (!co_await relink(seen)) {
+      if (!co_await relink(seen, "reading", status)) {
         co_return false;
       }
       continue;
@@ -408,7 +416,7 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
       co_return true;
     }
     if (lost(status)) {
-      if (!co_await relink(seen)) {
+      if (!co_await relink(seen, "writing", status)) {
         co_return false;
       }
       continue;
@@ -441,7 +449,7 @@ base::Async<bool> ShareFormat::space(filesystem::Reader &, filesystem::Space &in
     if (!status) {
       break;
     }
-    if (attempt || !lost(status) || !co_await relink(seen)) {
+    if (attempt || !lost(status) || !co_await relink(seen, "asking for free space", status)) {
       co_return false;
     }
   }
@@ -475,7 +483,8 @@ base::Async<bool> ShareFormat::truncate(filesystem::Reader &, const filesystem::
     auto seen = generation_;
     auto kept = co_await handle(file.inode, true);
     auto status = kept ? co_await tree_->setLength(kept->id, size) : smb::kNotFound;
-    if (lost(status) && co_await relink(seen) && (kept = co_await handle(file.inode, true))) {
+    if (lost(status) && co_await relink(seen, "shortening a file", status) &&
+        (kept = co_await handle(file.inode, true))) {
       status = co_await tree_->setLength(kept->id, size);
     }
     if (status) {
@@ -509,7 +518,7 @@ ShareFormat::changing(const std::string &path, uint32_t access, uint32_t options
   auto status = co_await tree_->create(open, opened);
   // Opened afresh once a lost connection is mended. The change itself is not made again, since the
   // server may have made it before the connection went.
-  if (lost(status) && co_await relink(seen)) {
+  if (lost(status) && co_await relink(seen, "opening to change", status)) {
     status = co_await tree_->create(open, opened);
   }
   if (status) {
@@ -587,7 +596,7 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   smb::Opened opened;
   auto seen = generation_;
   auto status = co_await tree_->create(open, opened);
-  if (lost(status) && co_await relink(seen)) {
+  if (lost(status) && co_await relink(seen, "creating", status)) {
     status = co_await tree_->create(open, opened);
   }
   if (status) {
@@ -779,7 +788,7 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
           status = co_await tree_->setBasic(kept->id, smb::ntlm::fileTime(*owe.modified), 0);
         }
         ok = !status;
-        if (ok || !lost(status) || !co_await relink(seen)) {
+        if (ok || !lost(status) || !co_await relink(seen, "writing back", status)) {
           break;
         }
       }
@@ -820,13 +829,13 @@ bool ShareFormat::lost(smb::Status status) {
   }
 }
 
-base::Async<bool> ShareFormat::relink(uint64_t seen) {
+base::Async<bool> ShareFormat::relink(uint64_t seen, const char *doing, smb::Status lostWith) {
   auto held = co_await relinking_.lock();
   if (generation_ != seen) {
     co_return true;
   }
-  auto started = base::MonotonicClock::now();
-  if (unreachableUntil_ && (started < *unreachableUntil_)) {
+  auto now = base::MonotonicClock::now();
+  if (unreachableUntil_ && (now < *unreachableUntil_)) {
     co_return false;
   }
 
@@ -841,6 +850,24 @@ base::Async<bool> ShareFormat::relink(uint64_t seen) {
   tree_->session()->connection()->close();
 
   auto timer = base::Timer::create();
+  auto lasted = std::chrono::duration_cast<std::chrono::milliseconds>(now - linked_);
+  if (lasted < kSteadyAfter) {
+    auto pause = std::min<std::chrono::milliseconds>(
+        kFirstPause * (1u << std::min(quickLosses_, 5u)), kLongestPause);
+    if (!quickLosses_) {
+      base::logWarning("%s lost its connection %lld ms after making it, as %s answered 0x%08x; "
+                       "connecting again more slowly while that goes on.",
+                       identifier_.c_str(), static_cast<long long>(lasted.count()), doing,
+                       static_cast<unsigned>(lostWith));
+    }
+    ++quickLosses_;
+    timer.setAfter(pause, pause / 4);
+    co_await base::Awaitable(executor_, timer.handle());
+  } else {
+    quickLosses_ = 0;
+  }
+
+  auto started = base::MonotonicClock::now();
   auto wait = std::chrono::milliseconds(500);
   smb::Status status = smb::kSuccess;
   for (;;) {
@@ -849,9 +876,11 @@ base::Async<bool> ShareFormat::relink(uint64_t seen) {
     if (!status) {
       tree_ = std::move(fresh);
       ++generation_;
+      linked_ = base::MonotonicClock::now();
       hearBreaks();
       unreachableUntil_.reset();
-      base::logInfo("%s was connected again.", identifier_.c_str());
+      base::logInfo("%s was connected again, as %s answered 0x%08x.", identifier_.c_str(), doing,
+                    static_cast<unsigned>(lostWith));
       co_return true;
     }
     // A server that answers and refuses is not asked again and again.
@@ -889,7 +918,7 @@ base::Async<bool> ShareFormat::awaitChange(filesystem::Reader &, filesystem::Ino
     if (status) {
       // Mended, the caller lists the directory again, which catches up with what changed while
       // the connection was gone, and asks again.
-      co_return lost(status) && co_await relink(seen);
+      co_return lost(status) && co_await relink(seen, "opening to watch", status);
     }
     watching = watched_.insert_or_assign(directory, Watched{opened.id, seen}).first;
   }
@@ -900,7 +929,7 @@ base::Async<bool> ShareFormat::awaitChange(filesystem::Reader &, filesystem::Ino
   // Closed, as at disconnecting, or no longer good: listening ends, and a later watch starts it
   // again.
   watched_.erase(directory);
-  co_return lost(status) && co_await relink(seen);
+  co_return lost(status) && co_await relink(seen, "watching", status);
 }
 
 base::Async<bool> ShareFormat::commit(filesystem::Reader &) {

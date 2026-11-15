@@ -307,10 +307,15 @@ base::Async<bool> Connection::State::readExactly(uint8_t *into, size_t length) {
       length -= static_cast<size_t>(got);
       continue;
     }
+    // The server closed the connection, or the network ended it: each said apart, for whatever
+    // was waiting on an answer.
     if (got == 0) {
+      fail(kConnectionDisconnected);
       co_return false;
     }
     if ((errno != EAGAIN) && (errno != EINTR)) {
+      base::logDebug("Receiving from %s failed: %d.", host.c_str(), errno);
+      fail(kConnectionReset);
       co_return false;
     }
     co_await base::Awaitable(executor, readiness.handle(),

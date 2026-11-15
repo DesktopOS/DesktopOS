@@ -197,10 +197,13 @@ private:
   static bool lost(smb::Status status);
 
   // Connects the share afresh, unless that was done since `seen`, the generation the failed request
-  // was made in; true once a fresh connection serves the share. Tries for a while, waiting longer
+  // was made in; true once a fresh connection serves the share. `doing` and `status` are the
+  // request that failed and what it answered, for the log. Tries for a while, waiting longer
   // between tries; a server that answers none of them is not tried again for a few seconds, so that
-  // each request meanwhile fails at once rather than waiting through the tries again.
-  base::Async<bool> relink(uint64_t seen);
+  // each request meanwhile fails at once rather than waiting through the tries again. A connection
+  // lost soon after it was made is made again only after a pause, longer each time that happens in
+  // a row, so a server that keeps losing them is not connected to over and over.
+  base::Async<bool> relink(uint64_t seen, const char *doing, smb::Status status);
 
   base::Executor &executor_;
   std::shared_ptr<smb::Tree> tree_;
@@ -211,6 +214,11 @@ private:
   uint64_t generation_ = 0;
   base::AsyncMutex relinking_;
   std::optional<base::Deadline> unreachableUntil_;
+
+  // When the connection in use was made, and how many connections in a row were lost soon after
+  // being made.
+  base::MonotonicClock::time_point linked_ = base::MonotonicClock::now();
+  unsigned quickLosses_ = 0;
   std::string label_;
   std::string identifier_;
   bool readOnly_ = true;

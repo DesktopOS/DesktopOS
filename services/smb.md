@@ -150,6 +150,12 @@ holds up a program, or `sync()` and shutting down, for a bounded time. What writ
 write is kept and written later, and a read that fails ends the program reading, as in
 [formats without a device](files.md#formats-without-a-device).
 
+A connection lost within 10 seconds of being made is made again only after a pause: half a second
+the first time, twice as long each time in a row, and at most 16 seconds. A server that accepts
+connections and then loses them is so not connected to over and over, with every request waiting
+on each. The log says which request found the connection lost and what it answered, with a
+warning when such a run of losses begins and a line each time the share is connected again.
+
 ## Disconnecting
 
 `Shares.disconnect`, which `smb disconnect` asks, writes the share back, has the namespace withdraw
