@@ -41,6 +41,10 @@ struct Caller {
   // given the password may have too.
   bool mayUseNtlm(std::string_view host) const;
 
+  // keys:ntlm, or keys:ntlm/<host>, itself: keeping and replacing an SMB login's password, which
+  // the caller may log on with but never read. See services/keys.md#ntlm.
+  bool mayKeepNtlm(std::string_view host) const;
+
   // keys:wireless: the Wi-Fi networks' keys, which only the wireless service is given.
   bool mayUseWireless() const;
 
@@ -93,16 +97,24 @@ public:
   // kNotFound, kInvalid or kExists as Keys.rename describes.
   SystemCallError rename(std::string_view name, std::string_view to);
 
-  // Passwords and Wi-Fi keys, as Store keeps them, written back whenever they change.
+  // Passwords and Wi-Fi keys, as Store keeps them, written back whenever they change. A password
+  // kept for the session is held here alone and never written, and answers for its login before a
+  // kept one does; keeping one for the store forgets the session's for the same login.
   const KeptPassword *password(const KeptPassword &request) {
     ensureLoaded();
+    if (const auto *found = session_.findPassword(request)) {
+      return found;
+    }
     return others_.findPassword(request);
   }
   const std::vector<KeptPassword> &passwords() {
     ensureLoaded();
     return others_.passwords();
   }
-  bool keepPassword(KeptPassword password);
+  const std::vector<KeptPassword> &sessionPasswords() const { return session_.passwords(); }
+  bool keepPassword(KeptPassword password, bool session = false);
+
+  // Forgets the login's password, both the session's and the store's; false if neither is kept.
   bool forgetPassword(const KeptPassword &login);
   const std::vector<KeptWirelessKey> &wirelessKeys() {
     ensureLoaded();
@@ -144,6 +156,10 @@ private:
 
   // The passwords, Wi-Fi keys and secrets, in a store of their own; its SSH keys are unused.
   Store others_;
+
+  // The passwords kept for the session alone, in a store never written; only its passwords are
+  // used.
+  Store session_;
 
   // Whether the store was read, or found unreadable, or written: anything but not there.
   bool loaded_ = false;

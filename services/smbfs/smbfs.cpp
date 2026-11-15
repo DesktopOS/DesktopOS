@@ -221,6 +221,47 @@ public:
     co_return status;
   }
 
+  // Checks a password a person typed by logging on with it, and has the key agent keep it once the
+  // server accepts it, as Shares.logOn.
+  base::Async<smb::Status> logOn(std::string url, std::string password, bool remember) {
+    smb::Location location;
+    if (!smb::parse(url, location) || location.user.empty() || password.empty()) {
+      co_return smb::kInvalidParameter;
+    }
+    if (!co_await reachKeys()) {
+      co_return smb::kAccessDenied;
+    }
+    std::shared_ptr<smb::Connection> connection;
+    if (auto status =
+            co_await smb::Connection::open(executor_, location.host, location.port, connection)) {
+      co_return status;
+    }
+    smb::PasswordLogin login(location.loginUser(), password);
+    std::shared_ptr<smb::Session> session;
+    auto status = co_await connection->logon(login, session);
+    if (!status) {
+      (void)co_await session->logoff();
+    }
+    connection->close();
+    if (status) {
+      co_return status;
+    }
+    auto request = keys_->keepPasswordRequest();
+    request.setProtocol("smb");
+    request.setHost(location.loginHost().c_str());
+    request.setPath("");
+    request.setUsername(location.loginUser().c_str());
+    request.setPassword(password.c_str());
+    request.setSession(!remember);
+    auto kept = co_await request.send();
+    if (!kept.ok()) {
+      base::logWarning("The key agent would not keep the login for %s: %ld.",
+                       location.loginHost().c_str(), static_cast<long>(kept.status()));
+      co_return smb::kAccessDenied;
+    }
+    co_return smb::kSuccess;
+  }
+
 private:
   // Connects a share afresh for its format, when the connection it was reached through was lost.
   // The arguments are copied, since the format may ask after this caller's frame is gone.
@@ -472,6 +513,19 @@ public:
       shares[index].setName(listed[index].name.c_str());
       shares[index].setRemark(listed[index].remark.c_str());
     }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled logOn(LogOnContext context) override {
+    auto params = context.params();
+    auto status = co_await shares_.logOn(params.getUrl().cStr(), params.getPassword().cStr(),
+                                         params.getRemember());
+    if (status == smb::kInvalidParameter) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.results().setStatus(status);
     context.reply();
     co_return;
   }

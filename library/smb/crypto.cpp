@@ -6,11 +6,15 @@
  *   SMB 3.1.1 and NTLMv2 cryptography
  *   Desktop SMB Client
  **********************************************************/
+#include <algorithm>
+#include <ctime>
 #include <memory>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <smb/crypto.h>
+#include <smb/ntlm.h>
 #include <string.h>
+#include <unistd.h>
 
 namespace desktop::smb {
 namespace {
@@ -356,6 +360,38 @@ bool respond(const uint8_t (&ntowf)[16], const uint8_t (&serverChallenge)[8],
   }
   into.lm.assign(lm, lm + sizeof(lm));
   into.lm.insert(into.lm.end(), clientChallenge, clientChallenge + 8);
+  return true;
+}
+bool answer(std::string_view password, std::string_view username,
+            std::span<const uint8_t> serverChallenge, std::span<const uint8_t> targetInfo,
+            Answer &into) {
+  into.user = username;
+  into.domain.clear();
+  auto backslash = into.user.find('\\');
+  if (backslash != std::string::npos) {
+    into.domain = into.user.substr(0, backslash);
+    into.user.erase(0, backslash + 1);
+  }
+
+  uint8_t challenge[8];
+  uint8_t client[8];
+  uint8_t ntowf[16];
+  if ((serverChallenge.size() != sizeof(challenge)) || getentropy(client, sizeof(client)) ||
+      !ntowfv2(password, into.user, into.domain, ntowf)) {
+    return false;
+  }
+  std::ranges::copy(serverChallenge, challenge);
+  std::span<const uint8_t> stamp;
+  auto dated = ntlm::find(targetInfo, ntlm::Av::kTimestamp, stamp) && (stamp.size() == 8);
+  auto time =
+      dated ? load64(stamp.data()) : ntlm::fileTime(static_cast<uint64_t>(std::time(nullptr)));
+  auto blob = ntlm::clientBlob(time, client, targetInfo);
+  if (!respond(ntowf, challenge, client, blob, into.responses)) {
+    return false;
+  }
+  if (dated) {
+    std::ranges::fill(into.responses.lm, uint8_t{0});
+  }
   return true;
 }
 } // namespace desktop::smb

@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Logging on with the key agent
+ *   Logging on with the key agent or a password
  *   Desktop SMB Client
  **********************************************************/
 #include <smb/agent.h>
@@ -35,6 +35,20 @@ base::Async<Status> AgentLogin::answer(const ntlm::Challenge &challenge, Login &
   into.ntResponse = bytes(results.getNtResponse());
   into.lmResponse = bytes(results.getLmResponse());
   into.sessionKey = bytes(results.getSessionKey());
+  co_return kSuccess;
+}
+
+base::Async<Status> PasswordLogin::answer(const ntlm::Challenge &challenge, Login &into) {
+  Answer answered;
+  if (!smb::answer(password_, user_, challenge.serverChallenge, challenge.targetInfo, answered)) {
+    co_return kLogonFailure;
+  }
+  into.user = answered.user;
+  into.domain = answered.domain;
+  into.ntResponse = answered.responses.nt;
+  into.lmResponse = answered.responses.lm;
+  into.sessionKey.assign(std::begin(answered.responses.sessionBaseKey),
+                         std::end(answered.responses.sessionBaseKey));
   co_return kSuccess;
 }
 } // namespace desktop::smb

@@ -8,7 +8,7 @@ serves each share's files through `library/filesystem` as a
 [smb-proposal.md](smb-proposal.md).
 
 ```sh
-keys keep-password smb://andrew@nas.local     # once; the password on standard input
+smb logon --remember smb://andrew@nas.local   # once; the password on standard input
 smb connect smb://andrew@nas.local/Media      # prints /Volumes/Media
 ls /Volumes/Media
 smb mounts                                    # what is connected, and where
@@ -36,6 +36,18 @@ Opening `smb` is declared use ([loader.md](../library/loader.md#declared-use)): 
 declares it, a program run with full access may open it as any service, and no bundle may declare
 it, so a confined program cannot mount a share with the person's login. Logging on takes
 `keys:ntlm`, which SmbFs declares, and mounting takes `vfs:attach`, which only it declares.
+
+## Logging on
+
+`Shares.logOn` takes an `smb://USER@HOST[:PORT]` URL and a password a person typed. SmbFs connects
+to the server and logs on with that password itself (`PasswordLogin` in
+[agent.h](../user-include/smb/agent.h)), and only once the server accepts it has the key agent keep
+it for the login: for the session alone, or, with `remember`, in the agent's store, replacing one
+kept there ([keys.md](keys.md#passwords)). A password the server refuses is answered with
+STATUS_LOGON_FAILURE and kept nowhere. `connect` and `list` then log on through the agent as
+before; SmbFs holds the password only while it checks it. `keys:ntlm` is what lets it keep and
+replace an SMB login ([keys.md](keys.md#ntlm)). `smb logon [--remember] URL` asks it, reading the
+password from standard input, without echo on a terminal.
 
 ## Files on a share
 
@@ -144,12 +156,14 @@ Nothing is connected again after SmbFs ends or the machine restarts.
 ## Tests
 
 The suite's `useSmbMount` ([testsuite.cpp](../apps/testsuite/testsuite.cpp)) runs against
-`tools/run.py`'s Samba fixture: `smb connect` mounts its plain share, connecting again answers the
-same place, `smb mounts` lists it, its files and directories read through the namespace, a 3 MB
+`tools/run.py`'s Samba fixture: `Shares.logOn` refuses a wrong password and keeps nothing, and
+keeps the right one for the session; `smb connect` mounts its plain share, connecting again answers
+the same place, `smb mounts` lists it, its files and directories read through the namespace, a 3 MB
 file among them, and `statvfs` reports its space. Writing is checked through `smb get` and
 `smb ls`, which connect afresh and so see the server rather than the cache: a new file, an append
 synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a file and into a new
-directory, a directory refusing removal while it holds a file, a file removed while open read
+directory, renaming a directory with one listed inside it, a directory refusing removal while it
+holds a file, a file removed while open read
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
 and a time set reaching the server. After that:
 
@@ -162,6 +176,7 @@ and a time set reaching the server. After that:
   every connection to it;
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through
   Samba's own client);
+- logging on again with `remember` keeps the password in the agent's store;
 - and `smb disconnect` withdraws the mount.
 
 The client's own tests are in [library/smb.md](../library/smb.md#tests).

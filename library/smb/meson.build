@@ -1,5 +1,5 @@
 # The SMB 3.1.1 client: user-include/smb, compiled into each program that speaks it rather than
-# shared, since only a few do. See services/smb-proposal.md.
+# shared, since only a few do. See library/smb.md.
 #
 # smb_ntlm_sources are what the key agent needs to answer a challenge: the NTLM messages and the
 # hashing. smb_sources are the whole client, which also needs the network and keys schemas and

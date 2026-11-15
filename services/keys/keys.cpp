@@ -20,12 +20,12 @@
 #include <base/system/channel.h>
 #include <base/system/object.h>
 #include <ctime>
+#include <filesystem/name.h>
 #include <keys.rpc.h>
 #include <memory>
 #include <optional>
 #include <service_registry.rpc.h>
 #include <smb/crypto.h>
-#include <smb/ntlm.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -195,46 +195,6 @@ std::string loginKey(const KeptPassword &login) {
 }
 std::string loginName(const KeptPassword &login) { return login.username + " at " + login.host; }
 
-// NTLMv2's answer to a challenge with `password`, for Keys.ntlm. The response is dated with the
-// challenge's timestamp when it has one, and the LMv2 response is then left as zeros, as
-// [MS-NLMP] 3.1.5.1.2 has a client do.
-struct NtlmAnswer {
-  std::string user;
-  std::string domain;
-  smb::Responses responses;
-};
-bool answerChallenge(const KeptPassword &login, std::span<const uint8_t> serverChallenge,
-                     std::span<const uint8_t> targetInfo, NtlmAnswer &into) {
-  into.user = login.username;
-  into.domain.clear();
-  auto backslash = into.user.find('\\');
-  if (backslash != std::string::npos) {
-    into.domain = into.user.substr(0, backslash);
-    into.user.erase(0, backslash + 1);
-  }
-
-  uint8_t challenge[8];
-  uint8_t client[8];
-  uint8_t ntowf[16];
-  if ((serverChallenge.size() != sizeof(challenge)) || getentropy(client, sizeof(client)) ||
-      !smb::ntowfv2(login.password, into.user, into.domain, ntowf)) {
-    return false;
-  }
-  std::ranges::copy(serverChallenge, challenge);
-  std::span<const uint8_t> stamp;
-  auto dated = smb::ntlm::find(targetInfo, smb::ntlm::Av::kTimestamp, stamp) && (stamp.size() == 8);
-  auto time = dated ? smb::load64(stamp.data())
-                    : smb::ntlm::fileTime(static_cast<uint64_t>(std::time(nullptr)));
-  auto blob = smb::ntlm::clientBlob(time, client, targetInfo);
-  if (!smb::respond(ntowf, challenge, client, blob, into.responses)) {
-    return false;
-  }
-  if (dated) {
-    std::ranges::fill(into.responses.lm, uint8_t{0});
-  }
-  return true;
-}
-
 // One caller's connection to the Keys interface.
 class Connection final : public rpc::Keys::Service {
 public:
@@ -372,11 +332,11 @@ public:
         co_return;
       }
     }
-    NtlmAnswer answer;
+    smb::Answer answer;
     auto challenge = params.getServerChallenge();
     auto info = params.getTargetInfo();
-    if (!answerChallenge(*login, {challenge.begin(), challenge.size()}, {info.begin(), info.size()},
-                         answer)) {
+    if (!smb::answer(login->password, login->username, {challenge.begin(), challenge.size()},
+                     {info.begin(), info.size()}, answer)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -402,19 +362,25 @@ public:
       co_return;
     }
     // Without keys:manage, only a login not kept yet, as Git's helper keeps what a person typed:
-    // replacing one would let a program change what others are given.
-    auto kept = std::ranges::any_of(keeper_.passwords(),
-                                    [&](const KeptPassword &held) { return held.same(login); });
-    if (!caller_.mayManage() && (kept || !caller_.mayUsePassword(login.host))) {
+    // replacing one would let a program change what others are given. An SMB login's password is
+    // never given to whoever logs on with it, so keys:ntlm may replace one, as SmbFs does with
+    // what a person typed once the server accepted it.
+    auto session = context.params().getSession();
+    const auto &held = session ? keeper_.sessionPasswords() : keeper_.passwords();
+    auto kept =
+        std::ranges::any_of(held, [&](const KeptPassword &other) { return other.same(login); });
+    auto smb = filesystem::sameName(login.protocol, "smb") && caller_.mayKeepNtlm(login.host);
+    if (!caller_.mayManage() && !smb && (kept || !caller_.mayUsePassword(login.host))) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     auto name = loginName(login);
-    if (!keeper_.keepPassword(std::move(login))) {
+    if (!keeper_.keepPassword(std::move(login), session)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    base::logInfo("%s kept the password for %s.", caller_.application.c_str(), name.c_str());
+    base::logInfo("%s kept the password for %s%s.", caller_.application.c_str(), name.c_str(),
+                  session ? " for the session" : "");
     context.reply();
     co_return;
   }
@@ -439,13 +405,20 @@ public:
       co_return;
     }
     const auto &passwords = keeper_.passwords();
-    auto list = context.results().initLogins(static_cast<unsigned>(passwords.size()));
-    for (unsigned index = 0; index < list.size(); ++index) {
-      list[index].setProtocol(passwords[index].protocol.c_str());
-      list[index].setHost(passwords[index].host.c_str());
-      list[index].setPath(passwords[index].path.c_str());
-      list[index].setUsername(passwords[index].username.c_str());
-      list[index].setAdded(passwords[index].added);
+    const auto &session = keeper_.sessionPasswords();
+    auto list =
+        context.results().initLogins(static_cast<unsigned>(passwords.size() + session.size()));
+    unsigned index = 0;
+    for (const auto *logins : {&passwords, &session}) {
+      for (const auto &login : *logins) {
+        list[index].setProtocol(login.protocol.c_str());
+        list[index].setHost(login.host.c_str());
+        list[index].setPath(login.path.c_str());
+        list[index].setUsername(login.username.c_str());
+        list[index].setAdded(login.added);
+        list[index].setSession(logins == &session);
+        ++index;
+      }
     }
     context.reply();
     co_return;

@@ -392,6 +392,7 @@ program_schemas += {
     'power',
     'policy',
     'keys',
+    'smbfs',
     'crashreporter',
     'baritem',
     'iommutest',
@@ -545,8 +546,8 @@ program_schemas += {'keys': ['keys', 'service_registry', 'logger']}
 app_programs += ['keys']
 package_manifests += files('keys/keys.json')
 
-# Lists a server's SMB shares and a share's directories, and copies files out of one, over the SMB
-# client; see services/smb-proposal.md.
+# Lists a server's SMB shares and a share's directories, copies files out of one and has SmbFs mount
+# them, over the SMB client; see library/smb.md#the-smb-command.
 program_sources += {'smb': files('smb/smb.cpp') + smb_sources}
 program_schemas += {'smb': ['keys', 'network', 'smbfs', 'service_registry', 'logger']}
 program_libraries += {'smb': ['libcrypto']}

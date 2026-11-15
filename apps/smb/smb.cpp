@@ -21,7 +21,9 @@
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <termios.h>
 #include <time.h>
+#include <unistd.h>
 #include <vector>
 
 // Lists a server's shares and a share's directories, and copies a file out of one, logging on
@@ -35,6 +37,7 @@ int usage(int status) {
   fprintf(output,
           "usage: smb connect [--encrypt] smb://[USER@]HOST[:PORT]/SHARE\n"
           "       smb disconnect /Volumes/NAME\n"
+          "       smb logon [--remember] smb://USER@HOST[:PORT]\n"
           "       smb mounts\n"
           "       smb shares smb://[USER@]HOST[:PORT]\n"
           "       smb ls [--encrypt] smb://[USER@]HOST[:PORT]/SHARE[/PATH]\n"
@@ -42,9 +45,11 @@ int usage(int status) {
           "  Speaks SMB 3.1.1 to a server, signing everything and encrypting where the\n"
           "  server or share asks, or with --encrypt, always. connect mounts a share under\n"
           "  /Volumes and prints where; disconnect unmounts it. The login is the one the key\n"
-          "  agent keeps for the host and user: keys keep-password smb://USER@HOST. A user\n"
-          "  of a domain is DOMAIN;USER in the URL. get writes to standard output without a\n"
-          "  FILE. info prints what was negotiated.\n");
+          "  agent keeps for the host and user: keys keep-password smb://USER@HOST, or logon,\n"
+          "  which reads a password from standard input, logs on with it and has the agent\n"
+          "  keep it once the server accepts it, for this session or, with --remember, in\n"
+          "  its store. A user of a domain is DOMAIN;USER in the URL. get writes to standard\n"
+          "  output without a FILE. info prints what was negotiated.\n");
   return status;
 }
 
@@ -77,8 +82,34 @@ struct Command {
   smb::Location location;
   std::string url;
   bool encrypt = false;
+  bool remember = false;
   std::string file;
 };
+
+// Reads one line from standard input, with echo off while a terminal is reading it.
+std::string readPassword(const smb::Location &location) {
+  termios saved{};
+  auto terminal = isatty(STDIN_FILENO) && !tcgetattr(STDIN_FILENO, &saved);
+  if (terminal) {
+    fprintf(stderr, "Password for %s at %s: ", location.loginUser().c_str(),
+            location.loginHost().c_str());
+    auto quiet = saved;
+    quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
+  }
+  std::string password;
+  for (int character = 0; ((character = getchar()) != EOF) && (character != '\n');) {
+    password += static_cast<char>(character);
+  }
+  if (terminal) {
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+    fprintf(stderr, "\n");
+  }
+  if (!password.empty() && (password.back() == '\r')) {
+    password.pop_back();
+  }
+  return password;
+}
 
 // connect, disconnect and mounts, which SmbFs answers.
 base::Async<int> mounting(base::Executor &executor, Command command) {
@@ -105,6 +136,21 @@ base::Async<int> mounting(base::Executor &executor, Command command) {
       result = 1;
     } else {
       printf("%s\n", answered.results().getTarget().cStr());
+    }
+  } else if (command.verb == "logon") {
+    auto password = readPassword(command.location);
+    auto request = shares.logOnRequest();
+    request.setUrl(command.url.c_str());
+    request.setPassword(password.c_str());
+    request.setRemember(command.remember);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      fprintf(stderr, "smb: %s.\n",
+              password.empty() ? "no password was given" : "SmbFs refused to log on");
+      result = 1;
+    } else if (auto status = answered.results().getStatus()) {
+      report("logging on to", command.location.loginHost(), status);
+      result = 1;
     }
   } else if (command.verb == "disconnect") {
     auto request = shares.disconnectRequest();
@@ -302,15 +348,17 @@ int main(int argc, char *argv[], char *[]) {
   std::vector<std::string_view> operands;
   for (int index = 2; index < argc; ++index) {
     std::string_view argument = argv[index];
-    if ((argument == "--encrypt") && (command.verb != "shares")) {
+    if ((argument == "--encrypt") && (command.verb != "shares") && (command.verb != "logon")) {
       command.encrypt = true;
+    } else if ((argument == "--remember") && (command.verb == "logon")) {
+      command.remember = true;
     } else {
       operands.push_back(argument);
     }
   }
 
-  auto mounts =
-      (command.verb == "connect") || (command.verb == "disconnect") || (command.verb == "mounts");
+  auto mounts = (command.verb == "connect") || (command.verb == "disconnect") ||
+                (command.verb == "mounts") || (command.verb == "logon");
   if (command.verb == "mounts") {
     if (!operands.empty()) {
       return usage(1);
@@ -334,7 +382,8 @@ int main(int argc, char *argv[], char *[]) {
     return usage(1);
   }
   if ((needsShare && command.location.share.empty()) ||
-      ((command.verb == "get") && command.location.path.empty())) {
+      ((command.verb == "get") && command.location.path.empty()) ||
+      ((command.verb == "logon") && command.location.user.empty())) {
     return usage(1);
   }
   if (operands.size() == 2) {

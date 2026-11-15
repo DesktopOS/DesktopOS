@@ -10,6 +10,7 @@
 #include <smb/wire.h>
 #include <span>
 #include <stdint.h>
+#include <string>
 #include <string_view>
 
 // Everything this client and the key agent compute, through OpenSSL: NTLMv2's responses
@@ -88,4 +89,18 @@ struct Responses {
 // NTLMv2's responses to a server challenge, over the client blob ntlm::clientBlob made.
 bool respond(const uint8_t (&ntowf)[16], const uint8_t (&serverChallenge)[8],
              const uint8_t (&clientChallenge)[8], std::span<const uint8_t> blob, Responses &into);
+
+// The whole answer to a server's challenge with a password, as the key agent computes it for
+// Keys.ntlm: the user and domain to name, from a user name written USER or DOMAIN\USER, and the
+// responses over a client challenge of random bytes. They are dated with the target information's
+// timestamp where it has one, and the LMv2 response is then left empty, as [MS-NLMP] 3.1.5.1.2 has
+// a client do. False for a server challenge not of 8 bytes.
+struct Answer {
+  std::string user;
+  std::string domain;
+  Responses responses;
+};
+bool answer(std::string_view password, std::string_view username,
+            std::span<const uint8_t> serverChallenge, std::span<const uint8_t> targetInfo,
+            Answer &into);
 } // namespace desktop::smb

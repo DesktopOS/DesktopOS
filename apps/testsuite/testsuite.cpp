@@ -133,6 +133,8 @@
 #include <settings/watcher.h>
 #include <signal.h>
 #include <skia/fonts.h>
+#include <smb/status.h>
+#include <smbfs.rpc.h>
 #include <spawn.h>
 #include <sqlite3.h>
 #include <stats.capnp.h>
@@ -9333,11 +9335,9 @@ static int useSmb() {
   return failures;
 }
 
-// A share mounted under /Volumes through SmbFs (services/smb.md), against tools/run.py's Samba
-// fixture: smb connect mounts the plain share, its directories and files read through the namespace
-// as any volume's do, a file larger than a fill among them, a change made on the build machine is
-// seen once the directory is listed again, the mount refuses writes, smb mounts lists it and smb
-// disconnect withdraws it.
+// A share mounted under /Volumes through SmbFs, against tools/run.py's Samba fixture: logging on
+// with a password typed, then reading, writing, leases, a lost connection, watching and
+// disconnecting, as services/smb.md#tests lists them.
 static int useSmbMount() {
   int failures = 0;
   auto port = desktop::base::commandLineOption("netsmb");
@@ -9356,16 +9356,60 @@ static int useSmbMount() {
   desktop::base::rpc::Client transport(std::move(channel), desktop::rpc::Keys::kInterfaceId);
   desktop::rpc::Keys::Client keys(transport);
   const auto host = "10.0.2.2:" + *port;
+
+  // Logging on with a password a person typed (Shares.logOn): one the server refuses is not kept,
+  // and one it accepts is kept for the session, then, remembered, in the agent's store.
+  if (openService("smb", channel) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("SmbFs could not be opened.");
+    return 1;
+  }
+  desktop::base::rpc::Client sharesTransport(std::move(channel),
+                                             desktop::rpc::Shares::kInterfaceId);
+  desktop::rpc::Shares::Client shares(sharesTransport);
+  auto logOn = [&](const char *password, bool remember) {
+    auto request = shares.logOnRequest();
+    request.setUrl(("smb://" + *user + "@" + host).c_str());
+    request.setPassword(password);
+    request.setRemember(remember);
+    auto answered = request.send().wait();
+    return answered.ok() ? answered.results().getStatus() : UINT32_MAX;
+  };
+  auto kept = [&]() -> std::string {
+    auto answered = keys.loginsRequest().send().wait();
+    if (!answered.ok()) {
+      return "unlisted";
+    }
+    for (auto login : answered.results().getLogins()) {
+      if ((std::string(login.getProtocol().cStr()) == "smb") &&
+          (std::string(login.getHost().cStr()) == host) &&
+          (std::string(login.getUsername().cStr()) == *user)) {
+        return login.getSession() ? "session" : "store";
+      }
+    }
+    return "none";
+  };
   {
-    auto request = keys.keepPasswordRequest();
+    auto request = keys.forgetPasswordRequest();
     request.setProtocol("smb");
     request.setHost(host);
     request.setUsername(*user);
-    request.setPassword("fixture-password");
-    if (request.send().wait().status() != desktop::SystemCallError::kSuccess) {
-      desktop::base::logError("The SMB fixture's login could not be kept.");
-      return 1;
-    }
+    (void)request.send().wait();
+  }
+  if (logOn("not-the-password", false) != desktop::smb::kLogonFailure) {
+    desktop::base::logError("Logging on with a wrong password was not refused.");
+    ++failures;
+  }
+  if (kept() != "none") {
+    desktop::base::logError("A password the server refused was kept.");
+    ++failures;
+  }
+  if (logOn("fixture-password", false) != desktop::smb::kSuccess) {
+    desktop::base::logError("Logging on with the fixture's password failed.");
+    return failures + 1;
+  }
+  if (kept() != "session") {
+    desktop::base::logError("A password the server accepted was not kept for the session.");
+    ++failures;
   }
 
   auto run = [&](const std::vector<std::string> &command, long wanted) {
@@ -9649,6 +9693,10 @@ static int useSmbMount() {
   }
   check(read(target + "/elsewhere.txt") == "from elsewhere\n",
         "a file added elsewhere did not read");
+
+  check(logOn("fixture-password", true) == desktop::smb::kSuccess,
+        "logging on to remember the password failed");
+  check(kept() == "store", "a remembered password was not kept in the agent's store");
 
   run({"smb", "disconnect", target}, 0);
   struct stat gone{};

@@ -40,13 +40,19 @@ interface Keys $Rpc.secret {
       -> (username :Text, password :Text);
 
   # Keeps a password for a login, replacing one kept for the same protocol, host, path and user
-  # name. With `keys:manage`, always; with a scope that would let the caller read it, only where
-  # none is kept, as Git's helper stores what a person typed. kAccessDenied otherwise; kInvalid for
-  # an empty protocol, host, user name or password, or one holding a line break.
-  keepPassword @5 (protocol :Text, host :Text, path :Text, username :Text, password :Text) -> ();
+  # name. With `keys:manage`, always; for an SMB login (protocol "smb"), with `keys:ntlm` or
+  # `keys:ntlm/<host>`, always too, since that caller may log on with it but never read it; with a
+  # scope that would let the caller read it, only where none is kept, as Git's helper stores what a
+  # person typed. kAccessDenied otherwise; kInvalid for an empty protocol, host, user name or
+  # password, or one holding a line break.
+  #
+  # With `session`, the password is kept until the agent ends rather than in the store, and answers
+  # for its login before one kept in the store does; keeping one in the store forgets the session's.
+  keepPassword @5 (protocol :Text, host :Text, path :Text, username :Text, password :Text,
+                   session :Bool) -> ();
 
-  # Forgets the password kept for exactly this login. kAccessDenied without `keys:manage`;
-  # kNotFound if none is.
+  # Forgets the password kept for exactly this login, in the store and for the session.
+  # kAccessDenied without `keys:manage`; kNotFound if none is.
   forgetPassword @6 (protocol :Text, host :Text, path :Text, username :Text) -> ();
 
   # Every login a password is kept for, without the passwords. kAccessDenied without `keys:manage`.
@@ -147,6 +153,9 @@ struct Login {
 
   # When it was kept, in seconds since the epoch.
   added @4 :Int64;
+
+  # Whether it is kept for the session alone, until the agent ends, rather than in the store.
+  session @5 :Bool;
 }
 
 enum KeyType {

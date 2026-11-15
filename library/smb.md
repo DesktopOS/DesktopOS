@@ -60,9 +60,11 @@ A session logs on with NTLM's messages sent bare in SESSION_SETUP rather than wr
 which Samba and Windows both accept. The client asks for NTLMv2's extended session security without
 key exchange and sends no MIC: SMB 3.1.1's pre-authentication hash already covers every message
 of the exchange. It adds a target name of `cifs/<host>` to the challenge's target information, as
-Windows clients do. An `Authenticator` answers the challenge; the `smb` command's is the key
-agent's `Keys.ntlm` ([services/keys.md](../services/keys.md#ntlm)), so the password is never the
-client's. A session the server logs on as a guest or anonymously, which cannot sign, is refused with
+Windows clients do. An `Authenticator` answers the challenge ([agent.h](../user-include/smb/agent.h)):
+`AgentLogin` asks the key agent's `Keys.ntlm` ([services/keys.md](../services/keys.md#ntlm)), so the
+password is never the client's, and `PasswordLogin` answers with a password it was given, as SmbFs
+checks one a person typed. The agent and `PasswordLogin` compute the answer alike, with
+`smb::answer` ([crypto.h](../user-include/smb/crypto.h)). A session the server logs on as a guest or anonymously, which cannot sign, is refused with
 `kLogonFailure`.
 
 ## What is protected
@@ -119,11 +121,14 @@ smb info --encrypt smb://andrew@nas.local/Media   # what was negotiated, encrypt
 ```
 
 [apps/smb/smb.cpp](../apps/smb/smb.cpp) logs on with the login the key agent keeps for the host and
-user (`keys keep-password smb://andrew@nas.local`), and says so when there is none. A user of a
-domain is written `DOMAIN;andrew` in the URL. Its manifest gives it `keys:ntlm`,
+user, and says so when there is none. `smb logon [--remember] smb://andrew@nas.local` reads a
+password from standard input and has SmbFs log on with it and, once the server accepts it, the
+agent keep it, for the session or, remembered, in its store
+([services/smb.md](../services/smb.md#logging-on)); `keys keep-password` keeps one unchecked. A
+user of a domain is written `DOMAIN;andrew` in the URL. Its manifest gives it `keys:ntlm`,
 `network:local` and `network:internet`, which looking a name up needs, and `smb`, the service
-through which `smb connect`, `smb disconnect` and `smb mounts` have SmbFs mount and unmount
-shares ([services/smb.md](../services/smb.md)).
+through which `smb connect`, `smb disconnect`, `smb mounts` and `smb logon` ask SmbFs
+([services/smb.md](../services/smb.md)).
 
 ## Limitations
 

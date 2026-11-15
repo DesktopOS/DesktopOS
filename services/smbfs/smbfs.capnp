@@ -22,6 +22,13 @@ interface Shares {
 
   # The shares holding files that the server an smb:// URL names lists, without connecting any.
   list @3 (url :Text) -> (status :UInt32, shares :List(Listed));
+
+  # Logs on to the server an smb:// URL names, as its user, with a password a person typed, and once
+  # the server accepts it, has the key agent keep it for that login, which connect and list then
+  # log on with: for the session alone, or in the agent's store with `remember`. Nothing is kept
+  # for a password the server refuses (STATUS_LOGON_FAILURE). kInvalid for a URL naming no user or
+  # an empty password. See services/smb.md#logging-on.
+  logOn @4 (url :Text, password :Text, remember :Bool) -> (status :UInt32);
 }
 
 struct Connected {

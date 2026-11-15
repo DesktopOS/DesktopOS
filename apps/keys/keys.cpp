@@ -205,8 +205,9 @@ int logins(desktop::rpc::Keys::Client &keys) {
     return refused("listing", "the logins", answered.status());
   }
   for (auto login : answered.results().getLogins()) {
-    printf("%s://%s@%s%s%s\n", login.getProtocol().cStr(), login.getUsername().cStr(),
-           login.getHost().cStr(), login.getPath().size() ? "/" : "", login.getPath().cStr());
+    printf("%s://%s@%s%s%s%s\n", login.getProtocol().cStr(), login.getUsername().cStr(),
+           login.getHost().cStr(), login.getPath().size() ? "/" : "", login.getPath().cStr(),
+           login.getSession() ? " (this session)" : "");
   }
   return 0;
 }

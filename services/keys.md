@@ -109,6 +109,11 @@ program that wants it; the key sheet says so.
   named with `--netrc-file` is the only place asked.
 - **Keeping one by hand**: `keys keep-password https://user@host` reads it from standard input,
   without echo on a terminal, and `keys logins` lists what is kept, without the passwords.
+- **For the session alone**: a password kept with `Keys.keepPassword`'s `session` is held in the
+  agent's memory until it ends, never written to the store, and answers for its login before one
+  the store keeps; keeping one in the store forgets the session's, and forgetting a login forgets
+  both. `keys logins` marks it `(this session)`. SmbFs keeps what a person typed this way unless
+  they ask for it to be remembered ([smb.md](smb.md#logging-on)).
 
 A login's fields cannot hold a line break, which Git's protocol could not carry, and a scope names a
 host without its port, since a scope cannot hold a colon: `keys:password/example.com` covers
@@ -131,7 +136,11 @@ keys keep-password smb://andrew@nas.local
 ```
 
 A caller with `keys:password` for the host may have the answer as well as the password, so either
-scope allows it. A confined caller's first use of a login asks the person, as for a password. The
+scope allows it. A confined caller's first use of a login asks the person, as for a password.
+`keys:ntlm` itself, or `keys:ntlm/<host>`, also allows keeping an SMB login's password and
+replacing one kept, for the session or in the store: whoever holds it can log on with the login
+already but never read it, and SmbFs keeps what a person typed once the server accepted it. No
+bundle may declare the scope. The
 response is dated with the challenge's timestamp where it has one, and its LMv2 half is then left
 empty, as [MS-NLMP] 3.1.5.1.2 has a client do. The user name is uppercased in ASCII only, so a name
 with other letters in another case fails where Windows would match it.

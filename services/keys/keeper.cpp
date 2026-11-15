@@ -99,12 +99,16 @@ bool Caller::mayUsePassword(std::string_view host) const {
 }
 
 bool Caller::mayUseNtlm(std::string_view host) const {
+  return mayUsePassword(host) || mayKeepNtlm(host);
+}
+
+bool Caller::mayKeepNtlm(std::string_view host) const {
   auto name = hostName(host);
-  return mayUsePassword(host) || std::ranges::any_of(scopes, [&](const std::string &scope) {
-           std::string_view held(scope);
-           return (held == "ntlm") ||
-                  (held.starts_with("ntlm/") && filesystem::sameName(held.substr(5), name));
-         });
+  return std::ranges::any_of(scopes, [&](const std::string &scope) {
+    std::string_view held(scope);
+    return (held == "ntlm") ||
+           (held.starts_with("ntlm/") && filesystem::sameName(held.substr(5), name));
+  });
 }
 
 void Keeper::load() {
@@ -274,19 +278,25 @@ SystemCallError Keeper::rename(std::string_view name, std::string_view to) {
   return SystemCallError::kSuccess;
 }
 
-bool Keeper::keepPassword(KeptPassword password) {
+bool Keeper::keepPassword(KeptPassword password, bool session) {
   ensureLoaded();
+  if (session) {
+    return session_.keepPassword(std::move(password));
+  }
+  auto login = password;
   if (!others_.keepPassword(std::move(password))) {
     return false;
   }
+  session_.forgetPassword(login);
   save();
   return true;
 }
 
 bool Keeper::forgetPassword(const KeptPassword &login) {
   ensureLoaded();
+  auto session = session_.forgetPassword(login);
   if (!others_.forgetPassword(login)) {
-    return false;
+    return session;
   }
   save();
   return true;

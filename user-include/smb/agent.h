@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Logging on with the key agent
+ *   Logging on with the key agent or a password
  *   Desktop SMB Client
  **********************************************************/
 #pragma once
@@ -11,8 +11,9 @@
 #include <smb/client.h>
 #include <string>
 
-// Answers a server's challenge with Keys.ntlm, so the password stays with the key agent. The caller
-// needs `keys:ntlm` (or `keys:password`) for the host; see services/keys.md#ntlm.
+// Answering a server's challenge: with Keys.ntlm, so the password stays with the key agent, for
+// which the caller needs `keys:ntlm` (or `keys:password`) for the host (services/keys.md#ntlm), or
+// with a password given.
 namespace desktop::smb {
 
 class AgentLogin final : public Authenticator {
@@ -30,5 +31,20 @@ private:
   rpc::Keys::Client &keys_;
   std::string host_;
   std::string user_;
+};
+
+// Answers a server's challenge with a password it was given, as SmbFs checks one a person typed
+// before the key agent keeps it. `user` is written USER or DOMAIN\USER, as Location::loginUser
+// gives it.
+class PasswordLogin final : public Authenticator {
+public:
+  PasswordLogin(std::string user, std::string password)
+      : user_(std::move(user)), password_(std::move(password)) {}
+
+  base::Async<Status> answer(const ntlm::Challenge &challenge, Login &into) override;
+
+private:
+  std::string user_;
+  std::string password_;
 };
 } // namespace desktop::smb
