@@ -62,7 +62,9 @@ has no settings window of its own, so the `Settings` command changes them:
    again, saying so.
 3. **A share**, chosen among those the server lists that hold files, when the address named none.
 
-The share connected, the window shows it, at the mount point SmbFs answered under `/Volumes`.
+**Connect at startup**, on the step that connects, also saves the share, to be connected again each
+time the machine starts ([saved shares](../../services/smb.md#saved-shares)). The share connected,
+the window shows it, at the mount point SmbFs answered under `/Volumes`.
 Whatever stops a step is said in the dialog in a person's terms, such as a server that cannot be
 reached or a share it does not have.
 

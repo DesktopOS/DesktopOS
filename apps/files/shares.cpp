@@ -130,7 +130,7 @@ ui::Popup Shares::dialog() {
   switch (dialog_->step) {
   case Step::kAddress:
     content = addressView();
-    height = 200;
+    height = 222;
     step = "address";
     break;
   case Step::kLogin:
@@ -141,8 +141,8 @@ ui::Popup Shares::dialog() {
   case Step::kChoice:
     content = choiceView();
     height = (dialog_->shares.size() > kMostRadioButtons)
-                 ? 112
-                 : 86 + 22 * static_cast<float>(dialog_->shares.size());
+                 ? 134
+                 : 108 + 22 * static_cast<float>(dialog_->shares.size());
     step = "choice";
     break;
   }
@@ -176,6 +176,7 @@ ui::Element Shares::addressView() {
                                "nas.local, or smb://nas.local/Media."));
   rows.push_back(ui::field("address", "Server", dialog_->address.bind()));
   rows.push_back(ui::field("user", "User name (optional)", dialog_->user.bind()));
+  rows.push_back(ui::checkbox("save", "Connect at startup", dialog_->save.bind()));
   rows.push_back(ui::paragraph("message", dialog_->busy ? "Connecting..." : dialog_->message,
                                ui::LabelStyle::Secondary));
   rows.push_back(buttons("Connect", [this] { takeAddress(); }));
@@ -212,6 +213,7 @@ ui::Element Shares::choiceView() {
                                      dialog_->share.bind()));
     }
   }
+  rows.push_back(ui::checkbox("save", "Connect at startup", dialog_->save.bind()));
   rows.push_back(ui::paragraph("message", dialog_->busy ? "Connecting..." : dialog_->message,
                                ui::LabelStyle::Secondary));
   rows.push_back(buttons("Connect", [this] { takeShare(); }));
@@ -313,6 +315,7 @@ base::Async<bool> Shares::proceed() {
   } else {
     auto request = reached->shares.connectRequest();
     request.setUrl(location.url().c_str());
+    request.setSave(dialog_->save.get());
     auto answered = co_await request.send();
     if (!alive(token) || !dialog_) {
       co_return false;

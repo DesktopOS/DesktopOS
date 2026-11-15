@@ -10,8 +10,9 @@ interface Shares {
   # Connects the share an smb:// URL names (<smb/url.h>) and mounts it, answering where. A share
   # already connected for the URL's host, port, user and share answers where it is. With `encrypt`,
   # everything sent to the share is encrypted, whether or not the server asks; a server that
-  # encrypts nothing answers STATUS_NOT_SUPPORTED. A URL naming no share is kInvalid.
-  connect @0 (url :Text, encrypt :Bool) -> (status :UInt32, target :Text);
+  # encrypts nothing answers STATUS_NOT_SUPPORTED. With `save`, a share connected is added to those
+  # connected again at startup (system.shares). A URL naming no share is kInvalid.
+  connect @0 (url :Text, encrypt :Bool, save :Bool) -> (status :UInt32, target :Text);
 
   # Unmounts and disconnects the share mounted at `target`, a path under /Volumes. Files open on it
   # fail with kCanceled. kNotFound if no share is mounted there.

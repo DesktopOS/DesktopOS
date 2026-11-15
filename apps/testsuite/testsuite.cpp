@@ -9429,7 +9429,25 @@ static int useSmbMount() {
   };
 
   const auto url = "smb://" + *user + "@" + host + "/plain";
-  auto target = run({"smb", "connect", url}, 0);
+  // Saved to be connected again at startup (system.shares), from an empty list.
+  auto savedShares = [&](std::optional<desktop::settings::Value::Array> replace) {
+    desktop::settings::Diagnostic error;
+    auto store = desktop::settings::domain::open({}, "system.shares", error);
+    if (!store) {
+      desktop::base::logError("The saved shares could not be read: %s.", error.format().c_str());
+      ++failures;
+      return desktop::settings::Value::Array{};
+    }
+    if (replace &&
+        (!store->set("saved", desktop::settings::Value(*replace), error) || !store->save(error))) {
+      desktop::base::logError("The saved shares could not be written: %s.", error.format().c_str());
+      ++failures;
+    }
+    const auto *saved = store->get("saved");
+    return saved && saved->isArray() ? saved->asArray() : desktop::settings::Value::Array{};
+  };
+  (void)savedShares(desktop::settings::Value::Array{});
+  auto target = run({"smb", "connect", "--save", url}, 0);
   while (!target.empty() && (target.back() == '\n')) {
     target.pop_back();
   }
@@ -9698,6 +9716,11 @@ static int useSmbMount() {
         "logging on to remember the password failed");
   check(kept() == "store", "a remembered password was not kept in the agent's store");
 
+  auto saved = savedShares(std::nullopt);
+  const auto *savedUrl = saved.empty() ? nullptr : saved.front().find("url");
+  check((saved.size() == 1) && savedUrl && savedUrl->isString() && (savedUrl->asString() == url),
+        "connecting with --save did not save the share");
+
   run({"smb", "disconnect", target}, 0);
   struct stat gone{};
   if (!stat(target.c_str(), &gone)) {
@@ -9705,6 +9728,29 @@ static int useSmbMount() {
     ++failures;
   }
   run({"smb", "disconnect", target}, 1);
+
+  // A saved share not connected is connected when the saved shares change, as at startup: here,
+  // to encrypt it, which the plain share allows.
+  {
+    desktop::settings::Value::Object entry;
+    entry.emplace_back("url", desktop::settings::Value(url));
+    entry.emplace_back("encrypt", desktop::settings::Value(true));
+    desktop::settings::Value::Array changed;
+    changed.emplace_back(std::move(entry));
+    (void)savedShares(std::move(changed));
+  }
+  auto back = false;
+  for (int tries = 0; !back && (tries < 100); ++tries) {
+    back = !stat(target.c_str(), &gone);
+    if (!back) {
+      usleep(100 * 1000);
+    }
+  }
+  check(back, "a saved share was not connected again");
+  if (back) {
+    run({"smb", "disconnect", target}, 0);
+  }
+  (void)savedShares(desktop::settings::Value::Array{});
 
   auto request = keys.forgetPasswordRequest();
   request.setProtocol("smb");

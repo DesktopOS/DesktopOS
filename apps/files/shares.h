@@ -80,6 +80,7 @@ private:
     ui::State<std::string> user{""};
     ui::State<std::string> password{""};
     ui::State<bool> remember{true};
+    ui::State<bool> save{false};
     ui::State<std::string> share{""};
     std::vector<std::pair<std::string, std::string>> shares;
 

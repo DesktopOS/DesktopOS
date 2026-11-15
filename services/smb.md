@@ -10,7 +10,7 @@ from a shell. What remains to be built is in [smb-proposal.md](smb-proposal.md).
 
 ```sh
 smb logon --remember smb://andrew@nas.local   # once; the password on standard input
-smb connect smb://andrew@nas.local/Media      # prints /Volumes/Media
+smb connect --save smb://andrew@nas.local/Media   # prints /Volumes/Media; connected at startup
 ls /Volumes/Media
 smb mounts                                    # what is connected, and where
 smb disconnect /Volumes/Media
@@ -49,6 +49,24 @@ STATUS_LOGON_FAILURE and kept nowhere. `connect` and `list` then log on through 
 before; SmbFs holds the password only while it checks it. `keys:ntlm` is what lets it keep and
 replace an SMB login ([keys.md](keys.md#ntlm)). `smb logon [--remember] URL` asks it, reading the
 password from standard input, without echo on a terminal.
+
+## Saved shares
+
+The `system.shares` settings ([settings.json](smbfs/settings.json)) list the shares connected again
+each time the machine starts, each by its URL, which `Shares.connect` adds with `save`, as
+Connect to Server's **Connect at startup** and `smb connect --save` ask. Settings lists them under
+Shares, where one is removed; removing one leaves it connected until it is disconnected, and
+disconnecting one leaves it saved.
+
+SmbFs starts at boot for them (`"start": "boot"` in [smbfs.json](smbfs/smbfs.json)) and follows the
+settings, which are on the user volume, as the key agent's logins are, so the list is known only
+once the logins can be read. Each saved share not connected is then tried: a few times at first,
+two seconds apart and twice as long each time after, as the network comes up; then, while its
+server cannot be reached, each time the network's configuration changes
+(`Network.configuration`), as when Wi-Fi joins, and every 15 minutes besides, for a server that was
+off. A server that answers and refuses, as for a password the agent does not keep or a share it
+does not have, is logged and not tried again until the saved shares change or the machine starts
+again. Changing the saved shares tries those not connected at once.
 
 ## Files on a share
 
@@ -178,6 +196,7 @@ and a time set reaching the server. After that:
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through
   Samba's own client);
 - logging on again with `remember` keeps the password in the agent's store;
-- and `smb disconnect` withdraws the mount.
+- the share, connected with `smb connect --save`, is in `system.shares`, and once `smb disconnect`
+  withdraws it, changing the saved shares connects it again.
 
 The client's own tests are in [library/smb.md](../library/smb.md#tests).

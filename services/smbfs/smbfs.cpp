@@ -8,6 +8,7 @@
  **********************************************************/
 #include "format.h"
 
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -15,14 +16,22 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
+#include <base/waiters.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/volume.h>
 #include <keys.rpc.h>
 #include <memory>
+#include <network.capnp.h>
+#include <network.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <set>
+#include <settings/registry.h>
+#include <settings/watcher.h>
 #include <smb/agent.h>
+#include <smb/status.h>
 #include <smb/url.h>
 #include <smbfs.capnp.h>
 #include <smbfs.rpc.h>
@@ -53,27 +62,135 @@ struct Mounted {
   bool active = true;
 };
 
-// A user name as a URL holds one, with what would end it escaped.
-std::string escaped(const std::string &text) {
-  std::string out;
-  for (auto character : text) {
-    if ((character == '@') || (character == '/') || (character == ':') || (character == ';') ||
-        (character == '%') || (character == '\\')) {
-      static constexpr char kDigits[] = "0123456789ABCDEF";
-      out.push_back('%');
-      out.push_back(kDigits[static_cast<unsigned char>(character) >> 4]);
-      out.push_back(kDigits[static_cast<unsigned char>(character) & 15]);
-    } else {
-      out.push_back(character);
+// The shares connected again each time the machine starts, as system.shares lists them (see
+// services/smb.md#saved-shares). SmbFs adds those Shares.connect is asked to save, and follows the
+// file for changes made in Settings.
+class Saved {
+public:
+  struct Entry {
+    std::string url;
+    bool encrypt = false;
+  };
+
+  Saved(base::Executor &executor, std::function<void()> changed) {
+    settings::Diagnostic error;
+    store_ = settings::domain::open({}, "system.shares", error);
+    if (!store_ || !error.message.empty()) {
+      base::logWarning("The saved shares could not be read: %s.", error.format().c_str());
+    }
+    if (store_) {
+      store_->subscribe("",
+                        [changed = std::move(changed)](std::string_view, const settings::Value *,
+                                                       const settings::Value *) { changed(); });
+      watcher_ = std::make_unique<settings::Watcher>(
+          executor, *store_, settings::Roots{}, "system.shares",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The saved shares were not read again: %s.", error.format().c_str());
+          });
     }
   }
-  return out;
+
+  std::vector<Entry> entries() const {
+    std::vector<Entry> saved;
+    for (const auto &value : list()) {
+      const auto *url = value.find("url");
+      const auto *encrypt = value.find("encrypt");
+      if (url && url->isString()) {
+        saved.push_back({url->asString(), encrypt && encrypt->isBoolean() && encrypt->asBoolean()});
+      }
+    }
+    return saved;
+  }
+
+  // Adds a share, by the source it is mounted as, unless one is saved for it already.
+  bool add(const std::string &source, bool encrypt) {
+    if (!store_) {
+      return false;
+    }
+    auto saved = list();
+    for (const auto &value : saved) {
+      if (const auto *url = value.find("url");
+          url && url->isString() && (sourceOf(url->asString()) == source)) {
+        return true;
+      }
+    }
+    settings::Value::Object entry;
+    entry.emplace_back("url", settings::Value(source));
+    if (encrypt) {
+      entry.emplace_back("encrypt", settings::Value(true));
+    }
+    saved.emplace_back(std::move(entry));
+    settings::Diagnostic error;
+    if (!store_->set("saved", settings::Value(std::move(saved)), error) || !store_->save(error)) {
+      base::logWarning("The share %s was not saved: %s.", source.c_str(), error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
+  // The source a share's URL is mounted as: the URL of its server, port, user and share, with no
+  // path; empty for a URL naming no share.
+  static std::string sourceOf(const std::string &url) {
+    smb::Location location;
+    if (!smb::parse(url, location) || location.share.empty()) {
+      return {};
+    }
+    location.path.clear();
+    return location.url();
+  }
+
+private:
+  settings::Value::Array list() const {
+    const auto *saved = store_ ? store_->get("saved") : nullptr;
+    return saved && saved->isArray() ? saved->asArray() : settings::Value::Array{};
+  }
+
+  std::unique_ptr<settings::Store> store_;
+  std::unique_ptr<settings::Watcher> watcher_;
+};
+
+// A saved share that cannot be reached is tried this many times at first, the first after
+// kFirstRetry and each after twice the wait before, as the network comes up at boot; then each time
+// the network's configuration changes, and every kRetryEvery besides, for a server that was off.
+constexpr unsigned kQuickTries = 5;
+constexpr auto kFirstRetry = std::chrono::seconds(2);
+constexpr auto kRetryEvery = std::chrono::minutes(15);
+
+// Whether connecting failed because the server could not be reached, which waiting may mend.
+bool unreachable(smb::Status status) {
+  switch (status) {
+  case smb::kNameNotResolved:
+  case smb::kHostUnreachable:
+  case smb::kNetworkUnreachable:
+  case smb::kConnectionRefused:
+  case smb::kConnectionDisconnected:
+  case smb::kConnectionReset:
+  case smb::kIoTimeout:
+    return true;
+  default:
+    return false;
+  }
 }
 
 // What SmbFs holds: the shares it connected and the services it uses.
 class Shares {
 public:
-  explicit Shares(base::Executor &executor) : executor_(executor), reaching_(executor) {}
+  explicit Shares(base::Executor &executor)
+      : executor_(executor), reaching_(executor), retry_(executor),
+        saved_(executor, [this] { connectSaved(); }) {}
+
+  // Connects every saved share not connected or being connected: at startup, and when the saved
+  // shares change.
+  void connectSaved() {
+    for (const auto &entry : saved_.entries()) {
+      auto source = Saved::sourceOf(entry.url);
+      if (source.empty() || bySource(source) || trying_.count(source)) {
+        continue;
+      }
+      trying_.insert(source);
+      executor_.spawn(trySaved(entry, source));
+    }
+  }
 
   Mounted *bySource(const std::string &source) {
     for (auto &mounted : mounted_) {
@@ -95,17 +212,19 @@ public:
 
   const std::vector<std::unique_ptr<Mounted>> &mounted() const { return mounted_; }
 
-  // Connects the share a URL names and mounts it, as Shares.connect.
-  base::Async<smb::Status> connect(std::string url, bool encrypt, std::string &target) {
+  // Connects the share a URL names and mounts it, as Shares.connect, saving it to be connected
+  // again at startup with `save`.
+  base::Async<smb::Status> connect(std::string url, bool encrypt, bool save, std::string &target) {
     smb::Location location;
     if (!smb::parse(url, location) || location.share.empty()) {
       co_return smb::kInvalidParameter;
     }
-    auto user = location.loginUser();
-    auto source = "smb://" + (user.empty() ? std::string() : escaped(user) + "@") +
-                  location.loginHost() + "/" + location.share;
+    auto source = Saved::sourceOf(url);
     if (auto *known = bySource(source)) {
       target = known->target;
+      if (save) {
+        (void)saved_.add(source, encrypt);
+      }
       co_return smb::kSuccess;
     }
 
@@ -159,6 +278,9 @@ public:
         entry->encrypted
             ? (std::string(" and encrypted with ") + smb::name(connection->cipher())).c_str()
             : "");
+    if (save) {
+      (void)saved_.add(source, encrypt);
+    }
     co_return smb::kSuccess;
   }
 
@@ -263,6 +385,97 @@ public:
   }
 
 private:
+  // Tries a saved share until it is connected, it is no longer saved, or its server refuses it for
+  // a reason trying again would not change, such as a password the key agent does not keep (see
+  // kQuickTries).
+  base::Task trySaved(Saved::Entry entry, std::string source) {
+    auto timer = base::Timer::create();
+    auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(kFirstRetry);
+    unsigned tries = 0;
+    for (;;) {
+      auto saved = saved_.entries();
+      auto still = std::any_of(saved.begin(), saved.end(), [&](const Saved::Entry &held) {
+        return Saved::sourceOf(held.url) == source;
+      });
+      if (!still || bySource(source)) {
+        break;
+      }
+      std::string target;
+      auto status = co_await connect(entry.url, entry.encrypt, false, target);
+      if (!status) {
+        break;
+      }
+      if (!unreachable(status)) {
+        const auto *described = smb::describe(status);
+        base::logWarning("The saved share %s could not be connected: %s.", source.c_str(),
+                         described ? described : "the server refused it");
+        break;
+      }
+      if (++tries < kQuickTries) {
+        timer.setAfter(wait, wait / 4);
+        co_await base::Awaitable(executor_, timer.handle());
+        wait *= 2;
+        continue;
+      }
+      base::logDebug("%s cannot be reached; it is tried again when the network changes.",
+                     source.c_str());
+      ++waiting_;
+      if (!followingNetwork_) {
+        executor_.spawn(followNetwork());
+      }
+      if (!ticking_) {
+        executor_.spawn(tick());
+      }
+      co_await retry_;
+      --waiting_;
+      tries = 0;
+      wait = std::chrono::duration_cast<std::chrono::milliseconds>(kFirstRetry);
+    }
+    trying_.erase(source);
+  }
+
+  // Wakes the saved shares that could not be reached each time the network's configuration
+  // changes, for as long as any waits.
+  base::Task followNetwork() {
+    followingNetwork_ = true;
+    auto opened = co_await base::openService(executor_, "network");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Network::kInterfaceId);
+      rpc::Network::Client network(transport);
+      transport.start();
+      uint64_t generation = 0;
+      while (waiting_) {
+        auto request = network.configurationRequest();
+        request.setSince(generation);
+        auto answered = co_await request.send();
+        if (!answered.ok()) {
+          break;
+        }
+        // The first answer is the configuration now, which only names its generation.
+        auto first = !generation;
+        generation = answered.results().getGeneration();
+        if (!first) {
+          retry_.notify();
+        }
+      }
+      transport.stop();
+    }
+    followingNetwork_ = false;
+  }
+
+  // Wakes them every kRetryEvery besides, for a server that was off, for as long as any waits.
+  base::Task tick() {
+    ticking_ = true;
+    auto timer = base::Timer::create();
+    while (waiting_) {
+      timer.setAfter(kRetryEvery, kRetryEvery / 4);
+      co_await base::Awaitable(executor_, timer.handle());
+      retry_.notify();
+    }
+    ticking_ = false;
+  }
+
   // Connects a share afresh for its format, when the connection it was reached through was lost.
   // The arguments are copied, since the format may ask after this caller's frame is gone.
   base::Async<smb::Status> relogon(smb::Location location, bool encrypt,
@@ -353,6 +566,15 @@ private:
   std::unique_ptr<base::rpc::Client> vfsTransport_;
   std::unique_ptr<rpc::Vfs::Client> vfs_;
   std::vector<std::unique_ptr<Mounted>> mounted_;
+
+  // Saved shares being tried, by source; those waiting for the network to change, and what wakes
+  // them.
+  std::set<std::string> trying_;
+  unsigned waiting_ = 0;
+  bool followingNetwork_ = false;
+  bool ticking_ = false;
+  base::Waiters retry_;
+  Saved saved_;
 };
 
 // What the namespace mounts shares through.
@@ -461,8 +683,9 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::string target;
-    auto status = co_await shares_.connect(context.params().getUrl().cStr(),
-                                           context.params().getEncrypt(), target);
+    auto status =
+        co_await shares_.connect(context.params().getUrl().cStr(), context.params().getEncrypt(),
+                                 context.params().getSave(), target);
     if (status == smb::kInvalidParameter) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -603,6 +826,8 @@ int main(int, char *[], char *[]) {
   desktop::smbfs::Provider answering(executor, shares);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
+  // SmbFs starts at boot to connect the saved shares again (services/smb.md#saved-shares).
+  shares.connectSaved();
   executor.run();
   desktop::base::logError("SmbFs's loop ended, which it should not have.");
   return 1;

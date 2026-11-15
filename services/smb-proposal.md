@@ -3,13 +3,8 @@
 Status: proposal. Shares are mounted under `/Volumes`, read and written there under leases, and
 connected again after a lost connection ([smb.md](smb.md)), over the
 [SMB client](../library/smb.md), with logins the [key agent](keys.md#ntlm) keeps; Files connects
-and disconnects them ([apps/files](../apps/files/README.md#shares)). This describes what remains:
-shares connected again at login, and reads that report failure.
-
-## Saved shares
-
-Shares a person chooses to keep, in a settings domain, connected again once the network and the
-user volume are there, and listed in Settings, where one is forgotten.
+and disconnects them ([apps/files](../apps/files/README.md#shares)), and saved ones are connected
+again at startup. This describes what remains: reads that report failure, and durable handles.
 
 ## Reads that fail
 
@@ -24,8 +19,7 @@ elsewhere meanwhile is not opened again as another.
 
 ## Phases
 
-1. **Saved shares** connected at login.
-2. **Reads that report `EIO`**, once measured, and durable handles.
+1. **Reads that report `EIO`**, once measured, and durable handles.
 
 Later, each its own proposal when needed: finding `.local` names and `_smb._tcp` servers
 (the network service has no mDNS), WS-Discovery, forwarding byte-range locks to the server,

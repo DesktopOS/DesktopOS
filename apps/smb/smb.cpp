@@ -35,7 +35,7 @@ using namespace desktop;
 int usage(int status) {
   auto *output = status ? stderr : stdout;
   fprintf(output,
-          "usage: smb connect [--encrypt] smb://[USER@]HOST[:PORT]/SHARE\n"
+          "usage: smb connect [--encrypt] [--save] smb://[USER@]HOST[:PORT]/SHARE\n"
           "       smb disconnect /Volumes/NAME\n"
           "       smb logon [--remember] smb://USER@HOST[:PORT]\n"
           "       smb mounts\n"
@@ -44,12 +44,13 @@ int usage(int status) {
           "       smb get [--encrypt] smb://[USER@]HOST[:PORT]/SHARE/PATH [FILE]\n"
           "  Speaks SMB 3.1.1 to a server, signing everything and encrypting where the\n"
           "  server or share asks, or with --encrypt, always. connect mounts a share under\n"
-          "  /Volumes and prints where; disconnect unmounts it. The login is the one the key\n"
-          "  agent keeps for the host and user: keys keep-password smb://USER@HOST, or logon,\n"
-          "  which reads a password from standard input, logs on with it and has the agent\n"
-          "  keep it once the server accepts it, for this session or, with --remember, in\n"
-          "  its store. A user of a domain is DOMAIN;USER in the URL. get writes to standard\n"
-          "  output without a FILE. info prints what was negotiated.\n");
+          "  /Volumes and prints where, and with --save connects it again at startup;\n"
+          "  disconnect unmounts it. The login is the one the key agent keeps for the host\n"
+          "  and user: keys keep-password smb://USER@HOST, or logon, which reads a password\n"
+          "  from standard input, logs on with it and has the agent keep it once the server\n"
+          "  accepts it, for this session or, with --remember, in its store. A user of a\n"
+          "  domain is DOMAIN;USER in the URL. get writes to standard output without a FILE.\n"
+          "  info prints what was negotiated.\n");
   return status;
 }
 
@@ -83,6 +84,7 @@ struct Command {
   std::string url;
   bool encrypt = false;
   bool remember = false;
+  bool save = false;
   std::string file;
 };
 
@@ -126,6 +128,7 @@ base::Async<int> mounting(base::Executor &executor, Command command) {
     auto request = shares.connectRequest();
     request.setUrl(command.url.c_str());
     request.setEncrypt(command.encrypt);
+    request.setSave(command.save);
     auto answered = co_await request.send();
     if (!answered.ok()) {
       fprintf(stderr, "smb: SmbFs refused to connect %s (%ld).\n", command.url.c_str(),
@@ -352,6 +355,8 @@ int main(int argc, char *argv[], char *[]) {
       command.encrypt = true;
     } else if ((argument == "--remember") && (command.verb == "logon")) {
       command.remember = true;
+    } else if ((argument == "--save") && (command.verb == "connect")) {
+      command.save = true;
     } else {
       operands.push_back(argument);
     }

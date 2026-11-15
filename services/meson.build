@@ -381,7 +381,7 @@ program_sources += {'SmbFs': files('smbfs/smbfs.cpp', 'smbfs/format.cpp') + smb_
 program_schemas += {
   'SmbFs': ['smbfs', 'filesystem', 'vfs', 'keys', 'network', 'service_registry', 'logger'],
 }
-program_libraries += {'SmbFs': ['filesystem', 'libcrypto']}
+program_libraries += {'SmbFs': ['filesystem', 'libcrypto', 'settings']}
 program_extra_flags += {'SmbFs': openssl_include}
 service_programs += ['SmbFs']
 package_manifests += files('smbfs/smbfs.json')
