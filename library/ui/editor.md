@@ -74,9 +74,10 @@ search are tinted `selectionRow`. The caret is a rule between characters, a box 
 and visual modes, hollow while the window is not focused, and over a tab's last cell), or a line
 under one (overwriting, and a vi command waiting for more keys).
 
-The status line, in the fixed-width face on the face color, shows at its left a message, or a prompt
-and what has been typed at it with its own caret, or the mode, and at its right the caret's line and
-column (`Ln 3, Col 14`), counting characters. A message stays until the next key. A prompt is a line
+The status line, on the face color, shows at its left a message, or a prompt and what has been typed
+at it with its own caret, or the mode, and at its right the caret's line and column (`Ln 3, Col 14`),
+counting characters. A prompt is in the fixed-width face, as the text it searches or commands is; the
+rest is in the UI font. A message stays until the next key. A prompt is a line
 of input the keys open, such as a search or vi's command line: it edits as a field does, with
 Control+A, E, B, F, K, U, W and H as in a shell, Up and Down bringing back what was entered before,
 Enter to take it and Escape or Control+G to drop it. Text a prompt opens with is selected: typing or

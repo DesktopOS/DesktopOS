@@ -876,6 +876,8 @@ void EditorControl::paintStatus(Painter &p, Session &session, bool focused) cons
   auto bar = view.status;
   p.box(bar, colors.face);
   p.box({bar.x, bar.y, bar.width, 1}, colors.shadow);
+  // A prompt is typed in the document's cells, as the text it searches or commands is; what the
+  // line says and where the caret is are in the UI font, as the window's other labels are.
   auto *face = p.faces.monospace() ? p.faces.monospace() : &p.faces.text();
   Cells cells{p.canvas, *face, p.scale(), view.cell};
   float top = bar.y + 2;
@@ -883,7 +885,7 @@ void EditorControl::paintStatus(Painter &p, Session &session, bool focused) cons
   const float cw = view.cell.width;
   auto [line, column] = session.place();
   auto ruler = "Ln " + std::to_string(line) + ", Col " + std::to_string(column);
-  float rulerX = bar.x + bar.width - 4 - ScrollBar::kWidth - static_cast<float>(ruler.size()) * cw;
+  float rulerX = bar.x + bar.width - 4 - ScrollBar::kWidth - p.width(ruler);
   SkAutoCanvasRestore restore(&p.canvas, true);
   p.canvas.clipRect(rect({bar.x, bar.y, bar.width, bar.height}));
   if (session.prompt) {
@@ -909,10 +911,10 @@ void EditorControl::paintStatus(Painter &p, Session &session, bool focused) cons
   } else {
     auto said = !session.message.empty() ? session.message : session.keymap->mode(session);
     if (!said.empty()) {
-      cells.draw(said, x, top, colors.text);
+      p.text(said, x, top, view.cell.height, colors.text);
     }
   }
-  cells.draw(ruler, rulerX, top, colors.secondaryText);
+  p.text(ruler, rulerX, top, view.cell.height, colors.secondaryText);
 }
 } // namespace
 
