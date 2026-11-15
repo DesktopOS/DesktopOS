@@ -789,6 +789,38 @@ base::Async<bool> ShareFormat::relink(uint64_t seen) {
   co_return false;
 }
 
+base::Async<bool> ShareFormat::awaitChange(filesystem::Reader &, filesystem::Inode directory) {
+  auto seen = generation_;
+  auto tree = tree_;
+  auto watching = watched_.find(directory);
+  if ((watching == watched_.end()) || (watching->second.generation != seen)) {
+    std::string path;
+    if (!pathOf(directory, path)) {
+      co_return false;
+    }
+    smb::Open open;
+    open.path = path;
+    open.access = smb::kReadData | smb::kReadAttributes | smb::kSynchronize;
+    open.options = smb::kDirectoryFile;
+    smb::Opened opened;
+    auto status = co_await tree->create(open, opened);
+    if (status) {
+      // Mended, the caller lists the directory again, which catches up with what changed while
+      // the connection was gone, and asks again.
+      co_return lost(status) && co_await relink(seen);
+    }
+    watching = watched_.insert_or_assign(directory, Watched{opened.id, seen}).first;
+  }
+  auto status = co_await tree->notify(watching->second.id);
+  if ((status == smb::kSuccess) || (status == smb::kNotifyEnumDirectory)) {
+    co_return true;
+  }
+  // Closed, as at disconnecting, or no longer good: listening ends, and a later watch starts it
+  // again.
+  watched_.erase(directory);
+  co_return lost(status) && co_await relink(seen);
+}
+
 base::Async<bool> ShareFormat::commit(filesystem::Reader &) {
   std::vector<filesystem::Inode> files;
   for (const auto &[inode, owe] : owed_) {
@@ -813,6 +845,12 @@ base::Async<bool> ShareFormat::sync(filesystem::Reader &, filesystem::Inode file
 }
 
 base::Async<bool> ShareFormat::closeAll() {
+  // Each answers the notification waiting on it with STATUS_NOTIFY_CLEANUP, which ends listening.
+  auto watched = std::move(watched_);
+  watched_.clear();
+  for (const auto &[directory, watching] : watched) {
+    (void)co_await tree_->close(watching.id);
+  }
   while (!handles_.empty()) {
     auto handle = handles_.front().second;
     handles_.pop_front();

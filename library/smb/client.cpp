@@ -57,6 +57,9 @@ constexpr uint8_t kFileNetworkOpenInformation = 34;
 constexpr uint8_t kFileFsFullSizeInformation = 7;
 constexpr uint8_t kFileIdFullDirectoryInformation = 38;
 constexpr uint8_t kRestartScans = 0x01;
+constexpr uint32_t kNotifyNames = 0x00000003;    // FILE_NOTIFY_CHANGE_FILE_NAME, _DIR_NAME
+constexpr uint32_t kNotifyContents = 0x0000005c; // _ATTRIBUTES, _SIZE, _LAST_WRITE, _CREATION
+constexpr uint32_t kNotifyBuffer = 4096;
 constexpr uint32_t kFsctlPipeTransceive = 0x0011c017;
 // What a named pipe is opened with: reading and writing its data, attributes and extended
 // attributes, as Windows opens one.
@@ -1319,6 +1322,20 @@ base::Async<Status> Tree::list(FileId directory, std::vector<Entry> &into) {
       at += next;
     }
   }
+}
+
+base::Async<Status> Tree::notify(FileId directory) {
+  auto request = treeRequest(*session_->state_, *state_, Command::kChangeNotify);
+  request.expected = static_cast<uint32_t>(kHeaderSize + 8 + kNotifyBuffer);
+  Writer writer(request.body);
+  writer.u16(32);
+  writer.u16(0); // Flags: this directory alone
+  writer.u32(kNotifyBuffer);
+  putFileId(writer, directory);
+  writer.u32(kNotifyNames | kNotifyContents);
+  writer.u32(0);
+  auto response = co_await session_->connection_->state_->transact(std::move(request));
+  co_return response.status;
 }
 
 base::Async<Status> Tree::attributes(FileId file, Attributes &into) {

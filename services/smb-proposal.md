@@ -3,7 +3,7 @@
 Status: proposal. Shares are mounted under `/Volumes`, read and written there and connected again
 after a lost connection ([smb.md](smb.md)), over the [SMB client](../library/smb.md), with logins
 the [key agent](keys.md#ntlm) keeps. This describes what remains: reads that report failure,
-hearing of changes from the server, and connecting from Files.
+leases, and connecting from Files.
 
 ## Reads that fail
 
@@ -16,12 +16,11 @@ local files anything measurable is the question to answer first.
 Durable handles would keep files open across a lost connection, so a file renamed or replaced
 elsewhere meanwhile is not opened again as another.
 
-## Leases and notifications
+## Leases
 
 With leases the server says when cached pages and listings stop being valid, so a listing need not
 expire after a second, and an open file read without its directory being used again is still
 current. A lease break that ends write caching is acknowledged once the file is written back.
-Change notifications (CHANGE_NOTIFY) would answer `Directory.watch` with changes made elsewhere.
 
 ## Files and saved shares
 
@@ -34,7 +33,7 @@ Change notifications (CHANGE_NOTIFY) would answer `Directory.watch` with changes
 
 ## Phases
 
-1. **Leases and notifications**, in place of expiry.
+1. **Leases**, in place of expiry.
 2. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
    saved shares connected at login.
 3. **Reads that report `EIO`**, once measured, and durable handles.

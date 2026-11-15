@@ -254,6 +254,13 @@ public:
   // Every entry of an open directory but "." and "..".
   base::Async<Status> list(FileId directory, std::vector<Entry> &into);
 
+  // Waits until a name in an open directory is added, removed or renamed, or a file's length,
+  // time or attributes change (CHANGE_NOTIFY), which may take any time; the server holds changes
+  // made between waits on the same handle. kNotifyEnumDirectory when it lost track of what
+  // changed, kNotifyCleanup once the handle closes. What changed is not read: a caller lists the
+  // directory again.
+  base::Async<Status> notify(FileId directory);
+
   base::Async<Status> attributes(FileId file, Attributes &into);
   base::Async<Status> space(FileId file, Space &into);
 

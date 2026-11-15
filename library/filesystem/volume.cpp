@@ -230,6 +230,9 @@ struct Volume::State {
     // listed again; see current().
     base::Deadline listed{};
 
+    // Whether listen() is waiting for the format to say something here changed elsewhere.
+    bool listening = false;
+
     // Change history for Directory.watch.
     Changes changes;
   };
@@ -417,6 +420,11 @@ struct Volume::State {
   // Drops a file's cached pages, which something other than this volume changed, and makes room
   // for `size` bytes, so the next access reads what the format now holds.
   void forgetPages(File &file, uint64_t size);
+
+  // On a volume changed elsewhere, while something watches a directory: lists it again whenever
+  // the format says something there changed (Format::awaitChange), which tells the watchers, until
+  // the format can no longer say. A later watch starts it again.
+  base::Task listen(Directory &directory);
 
   // After a name in a directory changed: its entries as the format lists them. `removed` is a
   // stored spelling gone, and `added` the entry the format gave for a name it made, which replaces
@@ -1008,6 +1016,12 @@ public:
   base::rpc::Handled watch(WatchContext context) override {
     if (!available(context)) {
       co_return;
+    }
+
+    // Changes made elsewhere reach a watcher through listening, which this starts.
+    if (volume_.format->changedElsewhere() && !directory_.listening && volume_.active) {
+      directory_.listening = true;
+      volume_.executor.spawn(volume_.listen(directory_));
     }
 
     auto seen = context.params().getSeen();
@@ -1777,7 +1791,38 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
     co_return false;
   }
 
-  directory.entries = std::move(entries);
+  // On a volume changed elsewhere, what the new listing changed is reported to the directory's
+  // watchers as a change made here would be: a name added, removed, or holding something else.
+  if (format->changedElsewhere()) {
+    std::unordered_map<std::string_view, const Entry *> before;
+    before.reserve(directory.entries.size());
+    for (const auto &entry : directory.entries) {
+      before.emplace(entry.name, &entry);
+    }
+    std::vector<std::pair<std::string, ::ChangeKind>> changes;
+    for (const auto &entry : entries) {
+      auto found = before.find(entry.name);
+      if (found == before.end()) {
+        changes.emplace_back(entry.name, ::ChangeKind::ADDED);
+        continue;
+      }
+      const auto &was = *found->second;
+      if ((was.inode != entry.inode) || (was.size != entry.size) ||
+          (was.modified != entry.modified) || (was.kind != entry.kind)) {
+        changes.emplace_back(entry.name, ::ChangeKind::CHANGED);
+      }
+      before.erase(found);
+    }
+    for (const auto &[name, entry] : before) {
+      changes.emplace_back(std::string(name), ::ChangeKind::REMOVED);
+    }
+    directory.entries = std::move(entries);
+    for (const auto &[name, kind] : changes) {
+      directory.changes.record(name, kind);
+    }
+  } else {
+    directory.entries = std::move(entries);
+  }
   directory.listed = base::MonotonicClock::now();
 
   // Files learn their attributes from their parent's entry, so files in this directory may have new
@@ -1840,6 +1885,17 @@ base::Async<bool> Volume::State::current(Directory &directory) {
   // than each listing the directory again.
   directory.listed = now;
   co_return co_await refresh(directory);
+}
+
+base::Task Volume::State::listen(Directory &directory) {
+  directory.listening = true;
+  while (active && !directory.stale && co_await format->awaitChange(*reader, directory.inode)) {
+    if (!active || directory.stale) {
+      break;
+    }
+    (void)co_await refresh(directory);
+  }
+  directory.listening = false;
 }
 
 void Volume::State::forgetPages(File &file, uint64_t size) {

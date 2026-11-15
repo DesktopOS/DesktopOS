@@ -683,7 +683,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
     FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
-    file on the SMB fixture's plain share, /smb/restart, which restarts its server, and for --install, /install/,
+    file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which restarts its
+    server, and for --install, /install/,
     the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
     the one served."""
 
@@ -715,6 +716,11 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"logged in\n")
             else:
                 self.reply(401, b"who are you?\n", {"WWW-Authenticate": 'Basic realm="fixture"'})
+        elif self.path == "/smb/add" and smb_fixture_directory:
+            if add_smb_file():
+                self.reply(200, b"added\n")
+            else:
+                self.reply(500, b"smbclient could not add the file\n")
         elif self.path == "/smb/restart" and smb_fixture_directory:
             if restart_smbd():
                 self.reply(200, b"restarted\n")
@@ -984,6 +990,34 @@ def launch_smbd() -> bool:
             return False
         time.sleep(0.1)
     return False
+
+
+def add_smb_file() -> bool:
+    """Adds elsewhere.txt to the SMB fixture's plain share through Samba's own client, as another machine would, so that
+    Samba tells whoever waits on the share's changes; it hears nothing of a file written into its directory on macOS,
+    where it has no kernel notifications."""
+    assert smb_fixture_server and smb_fixture_directory
+    smbclient = shutil.which("smbclient") or "/opt/homebrew/bin/smbclient"
+    local = os.path.join(smb_fixture_directory, "elsewhere.txt")
+    with open(local, "w") as out:
+        out.write("from elsewhere\n")
+    _, config, port = smb_fixture_server
+    added = subprocess.run(
+        [
+            smbclient,
+            f"--configfile={config}",
+            "-p",
+            str(port),
+            "-U",
+            f"{getpass.getuser()}%{SMB_FIXTURE_PASSWORD}",
+            "//127.0.0.1/plain",
+            "-c",
+            f"put {local} elsewhere.txt",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    return added.returncode == 0
 
 
 def restart_smbd() -> bool:

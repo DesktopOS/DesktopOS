@@ -371,6 +371,16 @@ public:
   // writes are back.
   virtual bool changedElsewhere() const { return false; }
 
+  // For a format whose volume is changed elsewhere: returns once something in a directory may have
+  // changed, as a share's server says, which may take any time, and false once it cannot say, or
+  // never could (the default). The library asks while something watches the directory, lists it
+  // again each time, and tells the watchers what the listing changed. See
+  // services/files.md#formats-without-a-device.
+  virtual base::Async<bool> awaitChange(Reader &reader, Inode directory) {
+    (void)reader, (void)directory;
+    co_return false;
+  }
+
   // For a format that moves its files' bytes itself: writes `length` bytes of a file at `offset`,
   // as writeback does instead of writing where extent() says. The range ends at the file's length
   // or on a page boundary. False if they were not written; writeback keeps them and tries again.

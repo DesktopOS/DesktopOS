@@ -9580,6 +9580,35 @@ static int useSmbMount() {
     ++failures;
   }
 
+  // A file another machine adds is reported to whatever watches the share's directory, by the
+  // server's change notifications, with nothing here using the directory meanwhile.
+  {
+    desktop::base::Executor executor;
+    int calls = 0;
+    desktop::vfs::PathWatch watching(
+        executor, target, [&calls] { ++calls; }, 0, desktop::vfs::PathWatch::Scope::kContents);
+    auto runUntil = [&](int wanted) {
+      auto waiting = [&]() -> desktop::base::Task {
+        auto timer = desktop::base::Timer::create();
+        for (int waited = 0; (calls < wanted) && (waited < 500); ++waited) {
+          timer.setAfter(std::chrono::milliseconds(10));
+          (void)co_await desktop::base::Awaitable(executor, timer.handle());
+        }
+        executor.stop();
+      };
+      executor.spawn(waiting());
+      executor.run();
+    };
+    runUntil(1);
+    check(calls >= 1, "watching the share's directory did not begin");
+    auto before = calls;
+    run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/add"}, 0);
+    runUntil(before + 1);
+    check(calls > before, "a file added elsewhere was not reported to a watcher");
+  }
+  check(read(target + "/elsewhere.txt") == "from elsewhere\n",
+        "a file added elsewhere did not read");
+
   run({"smb", "disconnect", target}, 0);
   struct stat gone{};
   if (!stat(target.c_str(), &gone)) {

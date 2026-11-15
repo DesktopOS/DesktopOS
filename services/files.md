@@ -103,6 +103,13 @@ and its volume is served by the same library with these differences. SmbFs's
   other once its writes are back; its next store asks for a grant again, which costs the
   pager a request and the server nothing. A file something holds open and reads without
   looking its directory up again is not checked.
+- **Watchers hear of it.** Whatever a new listing finds added, removed or changed is
+  reported to the directory's watchers, as a change made here is. While something watches a
+  directory (`Directory.watch`), the library also waits on the format for a sign that
+  something there changed (`Format::awaitChange`), which a share's server gives, and lists
+  the directory again each time, so a watcher hears of a change with nothing here using the
+  directory. Waiting goes on for as long as the volume is mounted, once begun, and starts
+  again with a later watch if the format stopped giving signs.
 
 Reading a page that failed through a mapping, as `read()` does, ends the reading program,
 as a failed disk read does; a server that does not answer therefore ends what reads from

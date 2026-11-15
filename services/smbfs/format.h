@@ -77,6 +77,7 @@ public:
                            const std::string &name, filesystem::Inode into, const std::string &to,
                            bool replace, filesystem::Entry &renamed,
                            filesystem::Inode &displaced) override;
+  base::Async<bool> awaitChange(filesystem::Reader &reader, filesystem::Inode directory) override;
   base::Async<bool> commit(filesystem::Reader &reader) override;
   base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 
@@ -178,6 +179,14 @@ private:
   // empty for one a rename replaced, which the server deleted already.
   std::unordered_map<filesystem::Inode, std::string> removed_;
   uint64_t removals_ = 0;
+
+  // A directory awaitChange() waits on, kept open so the server holds what changes between waits,
+  // with the connection's generation it was opened in.
+  struct Watched {
+    smb::FileId id;
+    uint64_t generation = 0;
+  };
+  std::unordered_map<filesystem::Inode, Watched> watched_;
 
   // Kept open, most recently used first, at most kHandles of them; opening one is a round trip, and
   // a file is read and written in many fills and writebacks.

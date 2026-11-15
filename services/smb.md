@@ -73,7 +73,11 @@ share's maximal access):
 - **Free space** is `FileFsFullSizeInformation`'s, for `df` and `statvfs`.
 - **Changes made elsewhere** are seen as a [format without a
   device](files.md#formats-without-a-device) sees them: a directory used a second or more after it
-  was listed is listed again, and an open file whose length or time changed is read afresh.
+  was listed is listed again, and an open file whose length or time changed is read afresh. A
+  directory something watches is kept open with a CHANGE_NOTIFY waiting on it, which the server
+  answers when a name in it is added, removed or renamed or a file's length, time or attributes
+  change; the directory is then listed again and its watchers told, so Files sees another machine's
+  change as it happens. A waiting notification costs the connection nothing while nothing changes.
 
 ## Lost connections
 
@@ -105,8 +109,8 @@ Nothing is connected again after SmbFs ends or the machine restarts.
 - No durable handles: a file is opened again by path after a lost connection, so one renamed or
   replaced elsewhere meanwhile is opened as what has its name now, and a removed file something
   still has is reopened by its hidden name, or not at all if a rename replaced it.
-- No leases or change notifications: a change made elsewhere is seen only when its directory is
-  used, and `Directory.watch` reports only changes made here.
+- No leases: a file read through what has it open, without its directory being used or watched, is
+  not checked against the server.
 - Byte-range locks are this machine's alone, as on any volume.
 
 ## Tests
@@ -119,8 +123,14 @@ file among them, and `statvfs` reports its space. Writing is checked through `sm
 synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a file and into a new
 directory, a directory refusing removal while it holds a file, a file removed while open read
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
-and a time set reaching the server. A file the fixture changes on the build machine's side
-(`/smb/change`) reads changed once its directory's listing is a second old, a file is written and
-read back after the fixture's server restarts (`/smb/restart`), which loses every connection to it,
-and `smb disconnect` withdraws the mount. The client's own tests are in
-[library/smb.md](../library/smb.md#tests).
+and a time set reaching the server. After that:
+
+- a file the fixture changes on the build machine's side (`/smb/change`) reads changed once its
+  directory's listing is a second old;
+- a file is written and read back after the fixture's server restarts (`/smb/restart`), which loses
+  every connection to it;
+- a watcher of the share's directory hears of a file another client adds (`/smb/add`, through
+  Samba's own client);
+- and `smb disconnect` withdraws the mount.
+
+The client's own tests are in [library/smb.md](../library/smb.md#tests).
