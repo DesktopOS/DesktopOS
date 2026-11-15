@@ -268,6 +268,9 @@ base::Async<int> run(base::Executor &executor, Command command) {
       printf("Signing:    %s\n", smb::name(connection->signing()));
       printf("Cipher:     %s\n", smb::name(connection->cipher()));
       printf("Session:    %s\n", session->encrypted() ? "encrypted" : "signed");
+      printf("Leases:     %s\n", connection->directoryLeasing() ? "files and directories"
+                                 : connection->leasing()        ? "files"
+                                                                : "none");
       printf("Largest:    %u read, %u write, %u transaction\n", connection->maxRead(),
              connection->maxWrite(), connection->maxTransact());
       if (tree) {

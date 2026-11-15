@@ -667,8 +667,9 @@ def start_ntp_server(refuse: bool = False) -> int:
 # The SSH fixture's keys, by name, which FixtureHandler serves under /ssh/. Set by start_ssh_server.
 ssh_fixture_keys: dict[str, bytes] = {}
 
-# The SMB fixture's directory, whose plain/changing.txt FixtureHandler's /smb/change rewrites as SMB_FIXTURE_CHANGED, as
-# another machine would change a file on a share, for the suite's useSmbMount. Set by start_smb_server.
+# The SMB fixture's directory, whose plain/changing.txt FixtureHandler's /smb/change rewrites as SMB_FIXTURE_CHANGED
+# through Samba, as another machine would change a file on a share, for the suite's useSmbMount. Set by
+# start_smb_server.
 smb_fixture_directory: str | None = None
 SMB_FIXTURE_CHANGED = "after, and longer than before\n"
 
@@ -717,7 +718,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.reply(401, b"who are you?\n", {"WWW-Authenticate": 'Basic realm="fixture"'})
         elif self.path == "/smb/add" and smb_fixture_directory:
-            if add_smb_file():
+            if put_smb_file("elsewhere.txt", "from elsewhere\n"):
                 self.reply(200, b"added\n")
             else:
                 self.reply(500, b"smbclient could not add the file\n")
@@ -727,9 +728,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.reply(500, b"smbd did not start again\n")
         elif self.path == "/smb/change" and smb_fixture_directory:
-            with open(os.path.join(smb_fixture_directory, "plain", "changing.txt"), "w") as out:
-                out.write(SMB_FIXTURE_CHANGED)
-            self.reply(200, b"changed\n")
+            if put_smb_file("changing.txt", SMB_FIXTURE_CHANGED):
+                self.reply(200, b"changed\n")
+            else:
+                self.reply(500, b"smbclient could not change the file\n")
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
         elif install_fixture and self.path.startswith("/install/"):
@@ -872,8 +874,8 @@ def start_smb_server() -> str:
     then skips those checks.
 
     Two shares: plain, which signs, holding hello.txt, Folder/nested.txt, big.bin and changing.txt, which /smb/change
-    rewrites; and secret, which demands encryption, holding secret.txt. Signing is mandatory and NTLMv1 and guests are
-    refused, as a Synology's are.
+    rewrites through Samba; and secret, which demands encryption, holding secret.txt. Signing is mandatory and NTLMv1
+    and guests are refused, as a Synology's are.
 
     A reaper started beside smbd kills every process naming this run's directory, smbd and the helpers it starts for
     share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
@@ -992,15 +994,16 @@ def launch_smbd() -> bool:
     return False
 
 
-def add_smb_file() -> bool:
-    """Adds elsewhere.txt to the SMB fixture's plain share through Samba's own client, as another machine would, so that
-    Samba tells whoever waits on the share's changes; it hears nothing of a file written into its directory on macOS,
-    where it has no kernel notifications."""
+def put_smb_file(name: str, contents: str) -> bool:
+    """Writes a file on the SMB fixture's plain share through Samba's own client, as another machine would, so that
+    Samba breaks the leases on it and tells whoever waits on the share's changes. It hears nothing of a file written
+    into its directory on its own machine: it has no kernel notifications on macOS, and leases cover only what changes
+    through it."""
     assert smb_fixture_server and smb_fixture_directory
     smbclient = shutil.which("smbclient") or "/opt/homebrew/bin/smbclient"
-    local = os.path.join(smb_fixture_directory, "elsewhere.txt")
+    local = os.path.join(smb_fixture_directory, "put-" + name)
     with open(local, "w") as out:
-        out.write("from elsewhere\n")
+        out.write(contents)
     _, config, port = smb_fixture_server
     added = subprocess.run(
         [
@@ -1012,7 +1015,7 @@ def add_smb_file() -> bool:
             f"{getpass.getuser()}%{SMB_FIXTURE_PASSWORD}",
             "//127.0.0.1/plain",
             "-c",
-            f"put {local} elsewhere.txt",
+            f"put {local} {name}",
         ],
         capture_output=True,
         check=False,

@@ -7,9 +7,12 @@
  *   Desktop SMB Client
  **********************************************************/
 #pragma once
+#include <array>
 #include <base/async.h>
 #include <base/executor.h>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <smb/crypto.h>
 #include <smb/ntlm.h>
 #include <smb/status.h>
@@ -19,8 +22,7 @@
 
 // A connection to one server, the sessions logged on over it and the shares they connect, as
 // coroutines on one executor. Every call answers with an NTSTATUS, the server's or this client's
-// own (<smb/status.h>). Nothing here knows about pages or the namespace. See
-// services/smb-proposal.md.
+// own (<smb/status.h>). Nothing here knows about pages or the namespace. See library/smb.md.
 //
 // A Connection is shared: each Session holds it and each Tree its Session, and the coroutine
 // reading its socket holds it until the socket closes. close() ends it for every holder.
@@ -108,6 +110,24 @@ struct FileId {
   uint64_t volatileId = 0;
 };
 
+// What a lease lets a client keep ([MS-SMB2] 2.2.13.2.8): what it read, writes not yet sent, and
+// handles the program using them has closed.
+inline constexpr uint32_t kLeaseRead = 0x01;
+inline constexpr uint32_t kLeaseHandle = 0x02;
+inline constexpr uint32_t kLeaseWrite = 0x04;
+
+using LeaseKey = std::array<uint8_t, 16>;
+
+// A lease asked for with an open ([MS-SMB2] 2.2.13.2.10). Every open naming one key shares one
+// lease, which ends when the last of them closes, so a client's own opens of a file never break
+// its lease on the file. `parent` names the client's lease on the directory the name is in, which
+// a change made through this open then does not break.
+struct LeaseRequest {
+  LeaseKey key{};
+  uint32_t state = 0;
+  std::optional<LeaseKey> parent;
+};
+
 // What CREATE is asked for. `path` is relative to the share, with '/' between names; empty names
 // its root.
 struct Open {
@@ -117,11 +137,27 @@ struct Open {
   uint32_t disposition = kOpenExisting;
   uint32_t options = 0;
   uint32_t attributes = 0;
+  std::optional<LeaseRequest> lease;
 };
 
+// `lease` is what the server granted of what was asked for, none if it granted no lease, and
+// `epoch` counts the lease's changes of state, which breaks go on counting.
 struct Opened {
   FileId id;
   Attributes attributes;
+  uint32_t lease = 0;
+  uint16_t epoch = 0;
+};
+
+// A server taking back part of a lease ([MS-SMB2] 2.2.23.2): the lease on `key` goes from `from` to
+// `to`. With `acknowledge`, what broke it waits until the client says it is done
+// (Tree::acknowledge), or until the server gives up waiting, which Windows does after 35 seconds.
+struct LeaseBreak {
+  LeaseKey key{};
+  uint32_t from = 0;
+  uint32_t to = 0;
+  uint16_t epoch = 0;
+  bool acknowledge = false;
 };
 
 // Free space, as FileFsFullSizeInformation reports it.
@@ -168,6 +204,14 @@ public:
 
   // Why the connection ended, or kSuccess while it has not.
   Status failure() const;
+
+  // Called, on the executor, with each lease break the server sends, from within the coroutine
+  // reading the connection, so it must not wait for anything; replaces the one called before.
+  void onLeaseBreak(std::function<void(const LeaseBreak &)> handler);
+
+  // Whether the server grants leases on files, and on directories.
+  bool leasing() const;
+  bool directoryLeasing() const;
 
   const std::string &host() const;
   Cipher cipher() const;
@@ -260,6 +304,10 @@ public:
   // changed, kNotifyCleanup once the handle closes. What changed is not read: a caller lists the
   // directory again.
   base::Async<Status> notify(FileId directory);
+
+  // Tells the server a lease broken with LeaseBreak::acknowledge is now `state`, once what the
+  // client held under the old one is done with: writes it kept sent, handles it kept closed.
+  base::Async<Status> acknowledge(const LeaseKey &key, uint32_t state);
 
   base::Async<Status> attributes(FileId file, Attributes &into);
   base::Async<Status> space(FileId file, Space &into);

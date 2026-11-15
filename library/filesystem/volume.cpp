@@ -44,8 +44,12 @@ constexpr size_t kPageSize = 0x1000;
 constexpr uint64_t kFlushInterval = 5000000;
 
 // How long a directory's listing serves a volume changed elsewhere (Format::changedElsewhere)
-// before it is listed again. As Linux's SMB client caches attributes by default.
+// before it is listed again: as Linux's SMB client keeps attributes by default, and as it keeps a
+// directory's entries under a lease (Format::listingHeld). A server's lease covers what changes
+// through the server, and a held listing still expires for what changes on the server's own disk,
+// which Samba, for one, does not see.
 constexpr auto kListingLifetime = std::chrono::seconds(1);
+constexpr auto kHeldListingLifetime = std::chrono::seconds(30);
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -230,6 +234,10 @@ struct Volume::State {
     // listed again; see current().
     base::Deadline listed{};
 
+    // Whether the format said it, or a file in it, changed (Format::Break), so that its next use
+    // lists it again whatever its listing's age or lease.
+    bool outdated = false;
+
     // Whether listen() is waiting for the format to say something here changed elsewhere.
     bool listening = false;
 
@@ -413,8 +421,9 @@ struct Volume::State {
   base::Async<bool> refresh(Directory &directory);
 
   // Lists a directory of a volume changed elsewhere again if its listing is kListingLifetime old
-  // or more, before a name in it is looked up. False if it can no longer be listed, as when it was
-  // removed. Does nothing on any other volume, whose directories change only through it.
+  // or more (kHeldListingLifetime while the format holds it), or a break outdated it, before a
+  // name in it is looked up. False if it can no longer be listed, as when it was removed. Does
+  // nothing on any other volume, whose directories change only through it.
   base::Async<bool> current(Directory &directory);
 
   // Drops a file's cached pages, which something other than this volume changed, and makes room
@@ -425,6 +434,11 @@ struct Volume::State {
   // the format says something there changed (Format::awaitChange), which tells the watchers, until
   // the format can no longer say. A later watch starts it again.
   base::Task listen(Directory &directory);
+
+  // On a volume changed elsewhere, from mounting on: does what each break the format reports asks
+  // (Format::awaitBreak), each beside the others, and answers it.
+  base::Task awaitBreaks();
+  base::Task broken(Format::Break done);
 
   // After a name in a directory changed: its entries as the format lists them. `removed` is a
   // stored spelling gone, and `added` the entry the format gave for a name it made, which replaces
@@ -1786,6 +1800,8 @@ uint64_t Volume::State::now() const {
 }
 
 base::Async<bool> Volume::State::refresh(Directory &directory) {
+  // Cleared first, so a break while the format lists marks the directory again.
+  directory.outdated = false;
   std::vector<Entry> entries;
   if (!co_await format->list(*reader, directory.inode, entries)) {
     co_return false;
@@ -1878,7 +1894,9 @@ base::Async<bool> Volume::State::current(Directory &directory) {
     co_return true;
   }
   auto now = base::MonotonicClock::now();
-  if (now - directory.listed < kListingLifetime) {
+  auto age = now - directory.listed;
+  if (!directory.outdated && ((age < kListingLifetime) || ((age < kHeldListingLifetime) &&
+                                                           format->listingHeld(directory.inode)))) {
     co_return true;
   }
   // Marked now rather than when the listing arrives, so callers meanwhile use what is held rather
@@ -1896,6 +1914,63 @@ base::Task Volume::State::listen(Directory &directory) {
     (void)co_await refresh(directory);
   }
   directory.listening = false;
+}
+
+base::Task Volume::State::awaitBreaks() {
+  while (active) {
+    auto done = co_await format->awaitBreak(*reader);
+    if (!done) {
+      break;
+    }
+    executor.spawn(broken(*done));
+  }
+}
+
+base::Task Volume::State::broken(Format::Break done) {
+  std::vector<size_t> open;
+  if (active) {
+    auto [first, last] = filesByInode.equal_range(done.inode);
+    for (auto at = first; at != last; ++at) {
+      open.push_back(at->second);
+    }
+  }
+
+  // What is written here goes to the server before it lets another at the file: the pages, then
+  // the length and time they leave owed.
+  if (done.writeBack) {
+    for (auto index : open) {
+      (void)co_await writeBack(index);
+    }
+    if (!open.empty() && active) {
+      (void)co_await format->sync(*reader, done.inode);
+    }
+  }
+
+  if (done.stale && active) {
+    // A file is read afresh, and its directory listed again for its length and time when next used,
+    // rather than now, since the change may not have been made yet: the server lets it be once the
+    // break is answered. Watchers hear of it from awaitChange() once it is made. Pages holding
+    // writes not yet stored win, as they do in refresh().
+    std::optional<Inode> parent;
+    for (auto index : open) {
+      auto &file = *files[index];
+      if (file.stale) {
+        continue;
+      }
+      parent = file.parent;
+      if (file.granted.empty() && file.pending.bytes.empty()) {
+        forgetPages(file, file.size);
+      }
+    }
+    for (auto &directory : directories) {
+      if (!directory->stale &&
+          ((directory->inode == done.inode) || (parent && (directory->inode == *parent)))) {
+        directory->outdated = true;
+      }
+    }
+  }
+
+  (void)co_await format->answer(*reader, done);
 }
 
 void Volume::State::forgetPages(File &file, uint64_t size) {
@@ -2976,6 +3051,9 @@ base::Async<bool> Volume::mount() {
   // Only once the volume is readable, so that a pager exists exactly when there is something for it
   // to answer about.
   state_->executor.spawn(state_->serve());
+  if (state_->format->changedElsewhere()) {
+    state_->executor.spawn(state_->awaitBreaks());
+  }
 
   co_return true;
 }

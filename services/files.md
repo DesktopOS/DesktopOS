@@ -95,14 +95,22 @@ and its volume is served by the same library with these differences. SmbFs's
   failure stays, since its next read would fail too.
 - **Others change it** (`Format::changedElsewhere`). A directory's listing serves for a
   second (`kListingLifetime` in [volume.cpp](../library/filesystem/volume.cpp)), as Linux's
-  SMB client caches attributes by default; looking a name up, opening it, walking through
-  the directory or starting to list it after that lists it again first. An open file the
+  SMB client caches attributes by default, or for 30 seconds while the format holds it
+  (`Format::listingHeld`, `kHeldListingLifetime`), as a lease the server breaks when the
+  directory changes does; looking a name up, opening it, walking through the directory or
+  starting to list it after that lists it again first. An open file the
   new listing gives another length or time has its cached pages dropped and is read
   afresh, unless it holds writes not yet written back, which win until they are. Writing a
   file back takes back its clean pages' grants, so a file written here is checked as any
   other once its writes are back; its next store asks for a grant again, which costs the
   pager a request and the server nothing. A file something holds open and reads without
-  looking its directory up again is not checked.
+  looking its directory up again is not checked, unless a break says it changed.
+- **What it let the volume keep, it may take back** (`Format::awaitBreak`), as SMB's lease
+  breaks do. The library waits for breaks from mounting on, and does what each asks, each
+  beside the others: writes the file back and has the format sync it, before the server lets
+  another client at it; drops the file's clean pages, and marks its directory, or the directory
+  broken, to be listed again at its next use whatever its listing's age or hold; then answers
+  the break (`Format::answer`).
 - **Watchers hear of it.** Whatever a new listing finds added, removed or changed is
   reported to the directory's watchers, as a change made here is. While something watches a
   directory (`Directory.watch`), the library also waits on the format for a sign that

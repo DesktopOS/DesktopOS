@@ -15,7 +15,7 @@
 // The three NTLM messages a session setup carries ([MS-NLMP] 2.2.1), sent bare rather than wrapped
 // in SPNEGO, as Samba and Windows both accept, and the NTLMv2 client blob the key agent's response
 // is computed over (3.3.2). Free of OpenSSL: the hashing is in <smb/crypto.h>. See
-// services/smb-proposal.md.
+// library/smb.md#logging-on.
 namespace desktop::smb::ntlm {
 
 inline constexpr uint32_t kNegotiateUnicode = 0x00000001;

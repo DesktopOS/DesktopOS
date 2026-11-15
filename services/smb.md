@@ -73,11 +73,37 @@ share's maximal access):
 - **Free space** is `FileFsFullSizeInformation`'s, for `df` and `statvfs`.
 - **Changes made elsewhere** are seen as a [format without a
   device](files.md#formats-without-a-device) sees them: a directory used a second or more after it
-  was listed is listed again, and an open file whose length or time changed is read afresh. A
-  directory something watches is kept open with a CHANGE_NOTIFY waiting on it, which the server
-  answers when a name in it is added, removed or renamed or a file's length, time or attributes
-  change; the directory is then listed again and its watchers told, so Files sees another machine's
-  change as it happens. A waiting notification costs the connection nothing while nothing changes.
+  was listed is listed again, or 30 seconds while a lease holds its listing (below), and an open
+  file whose length or time changed is read afresh. A directory something watches is kept open
+  with a CHANGE_NOTIFY waiting on it, which the server answers when a name in it is added, removed
+  or renamed or a file's length, time or attributes change; the directory is then listed again and
+  its watchers told, so Files sees another machine's change as it happens. A waiting notification
+  costs the connection nothing while nothing changes.
+
+## Leases
+
+Where the server grants them, the format asks for a lease with every open: to cache reads, writes
+and handles of a file, and the listing and handles of a directory. Each file and directory has a key
+of its own for the mount's life, and every open of it names that key, with its directory's as the
+parent's, so the format's own opens and changes break none of its leases. Samba grants leases on
+files, and on directories from 4.22 on (`smb3 directory leases`); a server that grants none is used
+as without them. What the leases are for:
+
+- **Writes kept here.** Another client opening a file this machine holds writes to breaks the
+  lease's write caching, and before the break is answered the volume writes the file back, and the
+  format sends the length and time it owes and FLUSHes, so the other client reads what was written
+  here rather than what the five-second writeback last sent.
+- **Reads.** Another client changing a file breaks the read caching, and the volume drops the
+  file's pages, so a program holding the file open reads it afresh rather than what it read
+  before, and lists its directory again when next used, for its length.
+- **Listings.** A directory whose listing a lease covers has its handle kept open, so the lease
+  lasts; up to 16 are. Its listing then serves for 30 seconds rather than one, since the server
+  breaks the lease when another client changes the directory.
+
+A break is answered by closing what the format keeps open under the lease, which ends it, rather
+than by acknowledging it; the next use opens the file or directory again and asks for the lease
+afresh. A file opened afresh whose length or time is not what the volume last knew, as after a
+lease ended unbroken with its handle or the connection was lost, is read afresh too.
 
 ## Lost connections
 
@@ -109,8 +135,10 @@ Nothing is connected again after SmbFs ends or the machine restarts.
 - No durable handles: a file is opened again by path after a lost connection, so one renamed or
   replaced elsewhere meanwhile is opened as what has its name now, and a removed file something
   still has is reopened by its hidden name, or not at all if a rename replaced it.
-- No leases: a file read through what has it open, without its directory being used or watched, is
-  not checked against the server.
+- Leases cover what changes through the server. A change made on the server's own disk, by its
+  own programs, breaks none, as Samba sees none: it is seen once a listing expires, after 30
+  seconds for one a lease holds, and a file held open and read without its directory being used or
+  watched is not checked for it.
 - Byte-range locks are this machine's alone, as on any volume.
 
 ## Tests
@@ -125,8 +153,11 @@ directory, a directory refusing removal while it holds a file, a file removed wh
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
 and a time set reaching the server. After that:
 
-- a file the fixture changes on the build machine's side (`/smb/change`) reads changed once its
-  directory's listing is a second old;
+- a file written and held open, neither synced nor closed, reads as written through `smb get`, whose
+  open breaks the lease that let the writes wait here;
+- a file the fixture changes through Samba's own client (`/smb/change`) reads afresh through a
+  descriptor that held it open, as the lease on it breaks, and with its new length once looked up
+  again;
 - a file is written and read back after the fixture's server restarts (`/smb/restart`), which loses
   every connection to it;
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through

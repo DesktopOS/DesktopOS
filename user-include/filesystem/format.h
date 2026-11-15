@@ -14,6 +14,7 @@
 #include <desktop/export.h>
 #include <filesystem/mode.h>
 #include <memory>
+#include <optional>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
@@ -365,10 +366,10 @@ public:
 
   // Whether what the volume holds also changes without this volume changing it, as a share changes
   // when other machines write to it. Its directories are listed again when used a second or more
-  // after they last were, and an open file the new listing gives another length or time has its
-  // cached pages dropped, unless it holds writes not yet written back. Writing a file back takes
-  // back the grants of its clean pages, so a file written here is checked as any other once its
-  // writes are back.
+  // after they last were, unless the format holds their listings (listingHeld), and an open file
+  // the new listing gives another length or time has its cached pages dropped, unless it holds
+  // writes not yet written back. Writing a file back takes back the grants of its clean pages, so
+  // a file written here is checked as any other once its writes are back.
   virtual bool changedElsewhere() const { return false; }
 
   // For a format whose volume is changed elsewhere: returns once something in a directory may have
@@ -379,6 +380,42 @@ public:
   virtual base::Async<bool> awaitChange(Reader &reader, Inode directory) {
     (void)reader, (void)directory;
     co_return false;
+  }
+
+  // What a format whose server lets it cache, until the server takes that back, says the volume
+  // must do when it is taken back, as SMB's lease breaks say. See
+  // services/files.md#formats-without-a-device.
+  struct Break {
+    Inode inode = 0;
+    // Hand what is written to the file here but not yet stored to the format, through store()
+    // and then sync(): the server lets others at the file once the format answers.
+    bool writeBack = false;
+    // What the volume holds of it may no longer be what the server has: a file's pages are
+    // dropped, unless they hold writes not yet stored, and a directory is listed again.
+    bool stale = false;
+    // The format's own, for answer().
+    uint64_t token = 0;
+  };
+
+  // For a format whose volume is changed elsewhere: returns once its server takes back something
+  // the volume may hold, which may take any time, and nothing once it will say no more (the
+  // default). The library asks from mounting on, does what each asks, then answers it.
+  virtual base::Async<std::optional<Break>> awaitBreak(Reader &reader) {
+    (void)reader;
+    co_return std::nullopt;
+  }
+
+  // Tells the format the volume did what a break asked.
+  virtual base::Async<bool> answer(Reader &reader, const Break &done) {
+    (void)reader, (void)done;
+    co_return true;
+  }
+
+  // For a format whose volume is changed elsewhere: whether its server has promised to say when a
+  // directory changes (awaitBreak), so that its listing is not listed again for being old.
+  virtual bool listingHeld(Inode directory) const {
+    (void)directory;
+    return false;
   }
 
   // For a format that moves its files' bytes itself: writes `length` bytes of a file at `offset`,

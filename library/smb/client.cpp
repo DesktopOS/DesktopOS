@@ -34,7 +34,9 @@ namespace desktop::smb {
 namespace {
 
 constexpr uint16_t kDialect = 0x0311;
+constexpr uint32_t kCapabilityLeasing = 0x00000002;
 constexpr uint32_t kCapabilityLargeMtu = 0x00000004;
+constexpr uint32_t kCapabilityDirectoryLeasing = 0x00000020;
 constexpr uint32_t kCapabilityEncryption = 0x00000040;
 constexpr uint16_t kSigningEnabled = 0x0001;
 constexpr uint16_t kSigningRequired = 0x0002;
@@ -61,6 +63,14 @@ constexpr uint32_t kNotifyNames = 0x00000003;    // FILE_NOTIFY_CHANGE_FILE_NAME
 constexpr uint32_t kNotifyContents = 0x0000005c; // _ATTRIBUTES, _SIZE, _LAST_WRITE, _CREATION
 constexpr uint32_t kNotifyBuffer = 4096;
 constexpr uint32_t kFsctlPipeTransceive = 0x0011c017;
+constexpr uint8_t kOplockLevelLease = 0xff;
+constexpr uint32_t kLeaseParentKeySet = 0x00000004;
+constexpr uint32_t kLeaseBreakAckRequired = 0x00000001;
+constexpr uint16_t kLeaseBreakSize = 44;
+constexpr uint16_t kLeaseAcknowledgmentSize = 36;
+// A version 2 lease context's data: key, state, flags, duration, parent key, epoch and two reserved
+// bytes ([MS-SMB2] 2.2.13.2.10).
+constexpr uint32_t kLeaseContextData = 52;
 // What a named pipe is opened with: reading and writing its data, attributes and extended
 // attributes, as Windows opens one.
 constexpr uint32_t kPipeAccess = 0x0012019f;
@@ -139,6 +149,9 @@ struct Connection::State : std::enable_shared_from_this<State> {
   uint32_t maxWrite = 65536;
   uint32_t maxTransact = 65536;
   bool multiCredit = false;
+  bool leasing = false;
+  bool directoryLeasing = false;
+  std::function<void(const LeaseBreak &)> leaseBroken;
   uint8_t preauth[64] = {};
   uint8_t clientGuid[16] = {};
 
@@ -481,9 +494,29 @@ void Connection::State::dispatch(std::span<const uint8_t> message, const Header 
     return;
   }
 
-  // Oplock and lease breaks come unasked. Nothing here asks for either yet.
+  // Lease breaks come unasked, and unsigned, since they belong to no session. Oplock breaks, which
+  // only an open that asked for an oplock is sent, never come.
   if (header.messageId == kUnsolicitedMessage) {
-    base::logDebug("%s sent an unasked %u.", host.c_str(), static_cast<unsigned>(header.command));
+    Reader reader(message);
+    reader.seek(kHeaderSize);
+    if ((header.command != Command::kOplockBreak) || (reader.u16() != kLeaseBreakSize)) {
+      base::logDebug("%s sent an unasked %u.", host.c_str(), static_cast<unsigned>(header.command));
+      return;
+    }
+    LeaseBreak broken;
+    broken.epoch = reader.u16();
+    broken.acknowledge = reader.u32() & kLeaseBreakAckRequired;
+    auto key = reader.bytes(broken.key.size());
+    broken.from = reader.u32();
+    broken.to = reader.u32();
+    if (!reader.ok()) {
+      fail(kInvalidNetworkResponse);
+      return;
+    }
+    std::copy(key.begin(), key.end(), broken.key.begin());
+    if (leaseBroken) {
+      leaseBroken(broken);
+    }
     return;
   }
 
@@ -647,7 +680,8 @@ base::Async<Status> negotiate(std::shared_ptr<Connection::State> state) {
   writer.u16(1);
   writer.u16(kSigningEnabled | kSigningRequired);
   writer.u16(0);
-  writer.u32(kCapabilityLargeMtu | kCapabilityEncryption);
+  writer.u32(kCapabilityLeasing | kCapabilityLargeMtu | kCapabilityDirectoryLeasing |
+             kCapabilityEncryption);
   writer.bytes(state->clientGuid);
   auto offsetAt = writer.size();
   writer.u32(0);
@@ -715,6 +749,8 @@ base::Async<Status> negotiate(std::shared_ptr<Connection::State> state) {
     co_return kDialectRefused;
   }
   state->multiCredit = capabilities & kCapabilityLargeMtu;
+  state->leasing = capabilities & kCapabilityLeasing;
+  state->directoryLeasing = capabilities & kCapabilityDirectoryLeasing;
 
   // A server that names no signing algorithm signs with CMAC; one with no cipher encrypts nothing.
   auto preauthenticated = false;
@@ -810,6 +846,14 @@ uint32_t Connection::maxRead() const { return state_->maxRead; }
 uint32_t Connection::maxWrite() const { return state_->maxWrite; }
 
 uint32_t Connection::maxTransact() const { return state_->maxTransact; }
+
+void Connection::onLeaseBreak(std::function<void(const LeaseBreak &)> handler) {
+  state_->leaseBroken = std::move(handler);
+}
+
+bool Connection::leasing() const { return state_->leasing; }
+
+bool Connection::directoryLeasing() const { return state_->directoryLeasing; }
 
 struct Session::State {
   uint64_t id = 0;
@@ -1070,8 +1114,8 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
   auto request = treeRequest(*session_->state_, *state_, Command::kCreate);
   Writer writer(request.body);
   writer.u16(57);
-  writer.u8(0);  // SecurityFlags
-  writer.u8(0);  // RequestedOplockLevel: none
+  writer.u8(0); // SecurityFlags
+  writer.u8(open.lease ? kOplockLevelLease : 0);
   writer.u32(2); // ImpersonationLevel: impersonation
   writer.u64(0); // SmbCreateFlags
   writer.u64(0); // Reserved
@@ -1082,6 +1126,7 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
   writer.u32(open.options);
   writer.u16(static_cast<uint16_t>(kHeaderSize + 56));
   writer.u16(static_cast<uint16_t>(name.size()));
+  auto contextsAt = writer.size();
   writer.u32(0); // CreateContextsOffset
   writer.u32(0); // CreateContextsLength
   writer.bytes(name);
@@ -1089,17 +1134,87 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
   if (name.empty()) {
     writer.u8(0);
   }
+  if (open.lease) {
+    // One context, "RqLs": its header, its name padded to eight bytes, then its data.
+    writer.align(8);
+    auto start = writer.size();
+    writer.u32(0);  // Next: none
+    writer.u16(16); // NameOffset
+    writer.u16(4);  // NameLength
+    writer.u16(0);  // Reserved
+    writer.u16(24); // DataOffset
+    writer.u32(kLeaseContextData);
+    writer.bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>("RqLs"), 4));
+    writer.u32(0);
+    writer.bytes(open.lease->key);
+    writer.u32(open.lease->state);
+    writer.u32(open.lease->parent ? kLeaseParentKeySet : 0);
+    writer.u64(0); // LeaseDuration
+    writer.bytes(open.lease->parent.value_or(LeaseKey{}));
+    writer.u16(0); // Epoch
+    writer.u16(0); // Reserved
+    writer.put32(contextsAt, static_cast<uint32_t>(kHeaderSize + start));
+    writer.put32(contextsAt + 4, static_cast<uint32_t>(writer.size() - start));
+  }
   auto response = co_await session_->connection_->state_->transact(std::move(request));
   if (response.status) {
     co_return response.status;
   }
   Reader reader(response.view());
+  reader.seek(kHeaderSize + 2);
+  auto oplockLevel = reader.u8();
   reader.seek(kHeaderSize + 8);
   into.attributes = readAttributes(reader);
   reader.skip(4); // Reserved2
   into.id.persistent = reader.u64();
   into.id.volatileId = reader.u64();
-  co_return reader.ok() ? kSuccess : kInvalidNetworkResponse;
+  auto contexts = reader.u32();
+  auto contextsLength = reader.u32();
+  if (!reader.ok()) {
+    co_return kInvalidNetworkResponse;
+  }
+
+  // What was granted of a lease is in the response's own "RqLs" context.
+  into.lease = 0;
+  into.epoch = 0;
+  if ((oplockLevel != kOplockLevelLease) || !open.lease) {
+    co_return kSuccess;
+  }
+  for (size_t at = contexts; contextsLength && (at < contexts + contextsLength);) {
+    reader.seek(at);
+    auto next = reader.u32();
+    auto nameOffset = reader.u16();
+    auto nameLength = reader.u16();
+    reader.skip(2);
+    auto dataOffset = reader.u16();
+    auto dataLength = reader.u32();
+    auto named = reader.at(at + nameOffset, nameLength);
+    if (!reader.ok()) {
+      co_return kInvalidNetworkResponse;
+    }
+    if ((nameLength == 4) && !memcmp(named.data(), "RqLs", 4) && (dataLength >= 32)) {
+      reader.seek(at + dataOffset);
+      auto key = reader.bytes(16);
+      auto state = reader.u32();
+      if (reader.ok() && std::equal(key.begin(), key.end(), open.lease->key.begin())) {
+        into.lease = state;
+      }
+      // Version 2 goes on with the duration and the parent's key, then the epoch.
+      if (dataLength >= kLeaseContextData) {
+        reader.seek(at + dataOffset + 48);
+        into.epoch = reader.u16();
+      }
+      if (!reader.ok()) {
+        co_return kInvalidNetworkResponse;
+      }
+      break;
+    }
+    if (!next) {
+      break;
+    }
+    at += next;
+  }
+  co_return kSuccess;
 }
 
 base::Async<Status> Tree::close(FileId file) {
@@ -1334,6 +1449,19 @@ base::Async<Status> Tree::notify(FileId directory) {
   putFileId(writer, directory);
   writer.u32(kNotifyNames | kNotifyContents);
   writer.u32(0);
+  auto response = co_await session_->connection_->state_->transact(std::move(request));
+  co_return response.status;
+}
+
+base::Async<Status> Tree::acknowledge(const LeaseKey &key, uint32_t state) {
+  auto request = treeRequest(*session_->state_, *state_, Command::kOplockBreak);
+  Writer writer(request.body);
+  writer.u16(kLeaseAcknowledgmentSize);
+  writer.u16(0); // Reserved
+  writer.u32(0); // Flags
+  writer.bytes(key);
+  writer.u32(state);
+  writer.u64(0); // LeaseDuration
   auto response = co_await session_->connection_->state_->transact(std::move(request));
   co_return response.status;
 }

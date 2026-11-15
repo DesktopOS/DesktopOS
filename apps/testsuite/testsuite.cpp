@@ -9220,7 +9220,7 @@ static int useRsync() {
   return failures;
 }
 
-// SMB shares through the smb command and the client under it (services/smb-proposal.md), against
+// SMB shares through the smb command and the client under it (library/smb.md), against
 // tools/run.py's Samba fixture: a server's shares, a share's directories and files, a file larger
 // than three reads, a share that demands encryption and one asked to encrypt, and what a person is
 // told for a wrong password, a login the key agent does not keep, and a missing share or file. The
@@ -9293,9 +9293,11 @@ static int useSmb() {
     ++failures;
   }
 
-  // Samba prefers GMAC and AES-128-GCM, so asking for both first gets them.
+  // Samba prefers GMAC and AES-128-GCM, so asking for both first gets them, and from 4.22 on
+  // leases directories as well as files.
   run({"smb", "info", url + "/plain"}, 0,
-      {"Signing:    AES-128-GMAC", "Cipher:     AES-128-GCM", "plain, signed"});
+      {"Signing:    AES-128-GMAC", "Cipher:     AES-128-GCM", "Leases:     files and directories",
+       "plain, signed"});
   run({"smb", "info", url + "/secret"}, 0, {"secret, encrypted"});
   run({"smb", "info", "--encrypt", url + "/plain"}, 0, {"plain, encrypted"});
   run({"smb", "get", url + "/secret/secret.txt"}, 0, {"for encrypted eyes only"});
@@ -9467,6 +9469,18 @@ static int useSmbMount() {
   check(!truncate((target + "/new.txt").c_str(), 7), "truncating failed");
   check(onServer("new.txt") == "written", "truncating did not reach the server");
 
+  // Written and held open, neither synced nor closed, so the writes are only here: another client
+  // opening the file breaks the lease that let this machine keep them, and they reach the server
+  // before it reads.
+  {
+    auto holding = open((target + "/held.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    check(holding >= 0, "a file could not be made");
+    check(write(holding, "kept here\n", 10) == 10, "writing a held file failed");
+    check(onServer("held.txt") == "kept here\n", "another client did not read writes kept here");
+    close(holding);
+    check(!unlink((target + "/held.txt").c_str()), "removing a held file failed");
+  }
+
   // A file written in pieces, larger than a writeback collects at once.
   {
     std::string pattern(2 * 1024 * 1024 + 4321, '\0');
@@ -9501,6 +9515,20 @@ static int useSmbMount() {
         "moving into a directory failed");
   check(listing("made").find("moved.txt") != std::string::npos,
         "a moved file is not in its directory on the server");
+
+  // A directory with one listed in it, whose handle the lease on its listing keeps open, renamed
+  // and back: Samba refuses to rename a directory below which the connection has a handle open.
+  check(!mkdir((target + "/made/inner").c_str(), 0755), "making a nested directory failed");
+  if (auto *inner = opendir((target + "/made/inner").c_str())) {
+    while (readdir(inner)) {
+    }
+    closedir(inner);
+  }
+  check(!rename((target + "/made").c_str(), (target + "/remade").c_str()),
+        "renaming a directory with a listed one in it failed");
+  check(!rename((target + "/remade").c_str(), (target + "/made").c_str()),
+        "renaming a directory back failed");
+  check(!rmdir((target + "/made/inner").c_str()), "removing a nested directory failed");
   errno = 0;
   check(rmdir((target + "/made").c_str()) && (errno == ENOTEMPTY),
         "a directory with a file in it was removed");
@@ -9565,15 +9593,28 @@ static int useSmbMount() {
     ++failures;
   }
 
-  // Changed on the build machine, as another machine would, and seen once the listing that
-  // described it is a second old.
+  // Changed through the server by another client, as another machine would: the lease on what this
+  // machine read of it breaks, so a program holding it open reads it afresh, and the next look at
+  // its directory lists it again, for its new length.
   if (read(target + "/changing.txt") != "before\n") {
     desktop::base::logError("%s/changing.txt did not read as the fixture wrote it.",
                             target.c_str());
     ++failures;
   }
+  auto holding = open((target + "/changing.txt").c_str(), O_RDONLY);
+  char was[16] = {};
+  check((holding >= 0) && (pread(holding, was, sizeof(was), 0) == 7), "a held file did not read");
   run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/change"}, 0);
-  usleep(1200 * 1000);
+  auto fresh = false;
+  for (int tries = 0; !fresh && (tries < 40); ++tries) {
+    char now[16] = {};
+    fresh = (pread(holding, now, sizeof(now), 0) > 0) && !memcmp(now, "after", 5);
+    if (!fresh) {
+      usleep(50 * 1000);
+    }
+  }
+  check(fresh, "a file held open did not read what another client wrote");
+  close(holding);
   auto changed = read(target + "/changing.txt");
   if (changed != "after, and longer than before\n") {
     desktop::base::logError("A change made elsewhere read as \"%s\".", changed.c_str());

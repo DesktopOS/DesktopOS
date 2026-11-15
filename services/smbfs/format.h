@@ -9,9 +9,12 @@
 #pragma once
 #include <base/clock.h>
 #include <base/executor.h>
+#include <base/waiters.h>
+#include <deque>
 #include <filesystem/format.h>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <smb/client.h>
@@ -78,10 +81,14 @@ public:
                            bool replace, filesystem::Entry &renamed,
                            filesystem::Inode &displaced) override;
   base::Async<bool> awaitChange(filesystem::Reader &reader, filesystem::Inode directory) override;
+  base::Async<std::optional<Break>> awaitBreak(filesystem::Reader &reader) override;
+  base::Async<bool> answer(filesystem::Reader &reader, const Break &done) override;
+  bool listingHeld(filesystem::Inode directory) const override;
   base::Async<bool> commit(filesystem::Reader &reader) override;
   base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 
-  // Closes every handle kept open, before the share is disconnected.
+  // Closes every handle kept open, before the share is disconnected, after which no break is
+  // reported.
   base::Async<bool> closeAll();
 
   const std::shared_ptr<smb::Tree> &tree() const { return tree_; }
@@ -137,10 +144,50 @@ private:
   // Closes the handle kept for a file, if one is.
   base::Async<bool> drop(filesystem::Inode file);
 
-  // Opens a name to change it and closes it again: `change` is given its handle.
+  // Opens a name to change it and closes it again: `change` is given its handle. `lease` is what
+  // leaseFor() asks for the name, so the change breaks none of this format's own leases.
   template <typename Change>
   base::Async<smb::Status> changing(const std::string &path, uint32_t access, uint32_t options,
-                                    Change change);
+                                    std::optional<smb::LeaseRequest> lease, Change change);
+
+  // A lease on what an inode names, asked for with each open of it, and on the directory it is in
+  // as its parent; none where the server grants no lease on such a thing.
+  std::optional<smb::LeaseRequest> leaseFor(filesystem::Inode inode, bool directory);
+
+  // Records what an open of an inode was granted of its lease.
+  void granted(filesystem::Inode inode, const smb::Opened &opened);
+
+  // A lease key no inode has; false if no random bytes could be had, when no lease is asked for.
+  bool freshKey(smb::LeaseKey &into);
+
+  // Gives an inode a new lease key, as when the server refuses the one it had
+  // (STATUS_INVALID_PARAMETER: a key names one file, and a made-up inode may come to name another).
+  bool rekey(filesystem::Inode inode);
+
+  // Forgets a name that is gone: where it was, what it was, what it owed and its lease.
+  void forget(filesystem::Inode inode);
+
+  // Opens with `open`, asking for the inode's lease, and again with a new key if the server
+  // refuses that one.
+  base::Async<smb::Status> opening(std::shared_ptr<smb::Tree> tree, smb::Open &open,
+                                   filesystem::Inode inode, bool directory, smb::Opened &into);
+
+  // Has the current connection report its lease breaks to leaseBroken().
+  void hearBreaks();
+  void leaseBroken(const smb::LeaseBreak &broken, uint64_t generation);
+
+  // Keeps a directory's handle open so its lease on the listing lasts, closing the least recently
+  // listed beyond kListings; closes the one a directory had kept.
+  base::Async<bool> keepListing(filesystem::Inode directory, smb::FileId id);
+  base::Async<bool> closeListing(filesystem::Inode directory);
+
+  // Closes the handle awaitChange() keeps for a directory, which ends what waits on it.
+  base::Async<bool> closeWatched(filesystem::Inode directory);
+
+  // Closes whatever the format keeps open below a directory, files, listings and watches, since a
+  // server may refuse to rename a directory below which the connection has something open, as
+  // Samba does.
+  base::Async<bool> closeBelow(filesystem::Inode directory);
 
   // Tells the server what is owed for a file, and has it flush what was written.
   base::Async<bool> settle(filesystem::Inode file);
@@ -192,5 +239,32 @@ private:
   // a file is read and written in many fills and writebacks.
   std::list<std::pair<filesystem::Inode, Handle>> handles_;
   base::AsyncMutex opening_;
+
+  // A lease's key, made when first asked for and kept for the mount's life, and what the server
+  // last said the lease is: `breaking` while a break is being done, which no open meanwhile
+  // undoes.
+  struct Lease {
+    smb::LeaseKey key{};
+    uint32_t state = 0;
+    std::optional<uint32_t> breaking;
+  };
+  std::unordered_map<filesystem::Inode, Lease> leases_;
+  std::map<smb::LeaseKey, filesystem::Inode> leased_;
+
+  // Directories whose handles are kept open for the lease on their listing, most recently listed
+  // first.
+  std::list<std::pair<filesystem::Inode, smb::FileId>> listings_;
+
+  // Breaks not yet taken by awaitBreak(), and those taken and not yet answered, by token, with the
+  // connection's generation they came on.
+  struct Breaking {
+    smb::LeaseBreak broken;
+    uint64_t generation = 0;
+  };
+  std::deque<Break> untaken_;
+  std::unordered_map<uint64_t, Breaking> breaks_;
+  uint64_t nextBreak_ = 1;
+  base::Waiters breaking_;
+  bool closed_ = false;
 };
 } // namespace desktop::smbfs

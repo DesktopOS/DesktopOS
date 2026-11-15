@@ -17,12 +17,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <string_view>
+#include <unistd.h>
 
 namespace desktop::smbfs {
 namespace {
 
-// Handles kept open at once.
+// Handles kept open at once: files', and directories' for the leases on their listings.
 constexpr size_t kHandles = 32;
+constexpr size_t kListings = 16;
+
+// What leases are asked for: a file's reads, writes and handles, and a directory's listing and
+// handles, since nothing is written to a directory itself.
+constexpr uint32_t kFileLease = smb::kLeaseRead | smb::kLeaseWrite | smb::kLeaseHandle;
+constexpr uint32_t kDirectoryLease = smb::kLeaseRead | smb::kLeaseHandle;
 
 // How long a lost connection is tried again for, and how long after that requests fail at once
 // before it is tried again. Requests wait through the tries, so the first bounds how long a server
@@ -64,9 +71,9 @@ ShareFormat::ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tr
                          Reconnect reconnect, std::string label, std::string identifier)
     : executor_(executor), tree_(std::move(tree)), reconnect_(std::move(reconnect)),
       relinking_(executor), label_(std::move(label)), identifier_(std::move(identifier)),
-      opening_(executor) {}
+      opening_(executor), breaking_(executor) {}
 
-ShareFormat::~ShareFormat() = default;
+ShareFormat::~ShareFormat() { tree_->session()->connection()->onLeaseBreak(nullptr); }
 
 bool ShareFormat::hidden(const std::string &name) { return name.starts_with(kRemovedPrefix); }
 
@@ -93,6 +100,7 @@ base::Async<bool> ShareFormat::probe(filesystem::Reader &) {
 
   // Writable as far as the server lets this session write the share.
   readOnly_ = !(tree_->maximalAccess() & (smb::kWriteData | smb::kAppendData));
+  hearBreaks();
   co_return true;
 }
 
@@ -166,10 +174,16 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     auto seen = generation_;
     auto tree = tree_;
     smb::Opened opened;
-    auto status = co_await tree->create(open, opened);
+    auto status = co_await opening(tree, open, directory, true, opened);
     if (!status) {
       status = co_await tree->list(opened.id, listed);
-      (void)co_await tree->close(opened.id);
+      // Kept open while the server leases the listing, which stays current until it says otherwise
+      // (listingHeld).
+      if (!status && (opened.lease & smb::kLeaseRead) && (generation_ == seen) && !closed_) {
+        (void)co_await keepListing(directory, opened.id);
+      } else {
+        (void)co_await tree->close(opened.id);
+      }
     }
     if (!status) {
       break;
@@ -227,6 +241,7 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
                                                                     bool writing, bool retried) {
   std::optional<base::AsyncMutex::Guard> held;
   held.emplace(co_await opening_.lock());
+  std::optional<smb::FileId> reading;
   for (auto at = handles_.begin(); at != handles_.end(); ++at) {
     if (at->first != file) {
       continue;
@@ -235,24 +250,30 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
       handles_.splice(handles_.begin(), handles_, at);
       co_return handles_.front().second;
     }
-    // Kept for reading only: opened again for writing.
-    auto id = at->second.id;
+    // Kept for reading only: opened again for writing, and closed once that is open, so that the
+    // lease both share lasts.
+    reading = at->second.id;
     handles_.erase(at);
-    (void)co_await tree_->close(id);
     break;
   }
 
   std::string path;
-  if (!pathOf(file, path)) {
-    co_return std::nullopt;
-  }
+  auto known = pathOf(file, path);
   smb::Open open;
   open.path = path;
   open.access = writing ? kWriting : kReading;
   open.options = smb::kNonDirectoryFile;
   smb::Opened opened;
   auto seen = generation_;
-  if (auto status = co_await tree_->create(open, opened)) {
+  auto tree = tree_;
+  auto status = known ? co_await opening(tree, open, file, false, opened) : smb::kNotFound;
+  if (reading && (generation_ == seen)) {
+    (void)co_await tree->close(*reading);
+  }
+  if (!known) {
+    co_return std::nullopt;
+  }
+  if (status) {
     base::logDebug("Opening %s on %s failed: 0x%08x.", path.c_str(), identifier_.c_str(),
                    static_cast<unsigned>(status));
     // Relinked without the lock every other open waits for, and opened once more afresh.
@@ -265,15 +286,33 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
     }
     co_return co_await handle(file, writing, true);
   }
+
+  // A file opened afresh may have changed since the volume last read it, with no lease to say so,
+  // as when the handle that held one was closed or the connection lost: the volume reads it
+  // afresh. Not one owing the server a length or time, which the server has yet to hear of.
+  auto entry = entries_.find(file);
+  if (!reading && (entry != entries_.end()) && !owed_.count(file) &&
+      ((entry->second.size != opened.attributes.size) ||
+       (entry->second.modified != smb::unixSeconds(opened.attributes.written)))) {
+    Break changed;
+    changed.inode = file;
+    changed.stale = true;
+    untaken_.push_back(changed);
+    breaking_.notify();
+  }
+
   handles_.emplace_front(
       file, Handle{opened.id, opened.attributes.size, opened.attributes.written, writing, true});
   while (handles_.size() > kHandles) {
-    auto victim = handles_.back().second;
+    auto [inode, victim] = handles_.back();
     handles_.pop_back();
-    if (!victim.flushed) {
-      (void)co_await tree_->flush(victim.id);
+    if (auto lease = leases_.find(inode); lease != leases_.end()) {
+      lease->second.state = 0;
     }
-    (void)co_await tree_->close(victim.id);
+    if (!victim.flushed) {
+      (void)co_await tree->flush(victim.id);
+    }
+    (void)co_await tree->close(victim.id);
   }
   co_return handles_.front().second;
 }
@@ -283,6 +322,9 @@ base::Async<bool> ShareFormat::drop(filesystem::Inode file) {
     if (at->first == file) {
       auto handle = at->second;
       handles_.erase(at);
+      if (auto lease = leases_.find(file); lease != leases_.end()) {
+        lease->second.state = 0;
+      }
       if (!handle.flushed) {
         (void)co_await tree_->flush(handle.id);
       }
@@ -454,12 +496,14 @@ base::Async<bool> ShareFormat::setModified(filesystem::Reader &, const filesyste
 }
 
 template <typename Change>
-base::Async<smb::Status> ShareFormat::changing(const std::string &path, uint32_t access,
-                                               uint32_t options, Change change) {
+base::Async<smb::Status>
+ShareFormat::changing(const std::string &path, uint32_t access, uint32_t options,
+                      std::optional<smb::LeaseRequest> lease, Change change) {
   smb::Open open;
   open.path = path;
   open.access = access;
   open.options = options;
+  open.lease = lease;
   smb::Opened opened;
   auto seen = generation_;
   auto status = co_await tree_->create(open, opened);
@@ -488,6 +532,7 @@ base::Async<bool> ShareFormat::setMode(filesystem::Reader &, const filesystem::P
   auto status = co_await changing(
       path, smb::kReadAttributes | smb::kWriteAttributes | smb::kSynchronize,
       isDirectory ? smb::kDirectoryFile : smb::kNonDirectoryFile,
+      leaseFor(target.inode, isDirectory),
       [&](const smb::Opened &opened) -> base::Async<smb::Status> {
         kept = opened.attributes.attributes;
         // A directory's read-only attribute means something else to Windows, so only a file's
@@ -527,6 +572,18 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   open.attributes = isDirectory                         ? smb::kAttributeDirectory
                     : !(mode & filesystem::kOwnerWrite) ? smb::kAttributeReadOnly
                                                         : 0;
+  // Asked for with a key of its own, which becomes the new name's once its inode is known; and with
+  // the directory's, whose lease making the name then does not break.
+  auto connection = tree_->session()->connection();
+  smb::LeaseKey key{};
+  if ((isDirectory ? connection->directoryLeasing() : connection->leasing()) && freshKey(key)) {
+    smb::LeaseRequest lease{key, isDirectory ? kDirectoryLease : kFileLease, std::nullopt};
+    if (auto parent = leases_.find(directory);
+        (parent != leases_.end()) && (parent->second.key != smb::LeaseKey{})) {
+      lease.parent = parent->second.key;
+    }
+    open.lease = lease;
+  }
   smb::Opened opened;
   auto seen = generation_;
   auto status = co_await tree_->create(open, opened);
@@ -541,6 +598,15 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   uint64_t id = 0;
   (void)co_await tree_->identity(opened.id, id);
   auto inode = inodeOf(id, directory, name);
+  if (open.lease) {
+    auto &lease = leases_[inode];
+    if (lease.key != smb::LeaseKey{}) {
+      leased_.erase(lease.key);
+    }
+    lease.key = key;
+    leased_[key] = inode;
+    granted(inode, opened);
+  }
 
   filesystem::Entry entry;
   entry.name = name;
@@ -554,6 +620,7 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   // A new file is written next, so its handle is kept for that.
   if (isDirectory) {
     (void)co_await tree_->close(opened.id);
+    leases_[inode].state = 0;
   } else {
     auto held = co_await opening_.lock();
     handles_.emplace_front(inode, Handle{opened.id, 0, opened.attributes.written, true, true});
@@ -571,17 +638,21 @@ base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode di
   }
   (void)co_await drop(*inode);
   auto isDirectory = known(*inode).directory();
-  auto status = co_await changing(joined(parent, name), kRemoving,
-                                  isDirectory ? smb::kDirectoryFile : smb::kNonDirectoryFile,
-                                  [&](const smb::Opened &opened) -> base::Async<smb::Status> {
-                                    co_return co_await tree_->setDeleting(opened.id);
-                                  });
+  // A directory the server is told to delete goes once its last handle closes, so the format's
+  // own are closed first.
+  if (isDirectory) {
+    (void)co_await closeListing(*inode);
+    (void)co_await closeWatched(*inode);
+  }
+  auto status = co_await changing(
+      joined(parent, name), kRemoving, isDirectory ? smb::kDirectoryFile : smb::kNonDirectoryFile,
+      leaseFor(*inode, isDirectory), [&](const smb::Opened &opened) -> base::Async<smb::Status> {
+        co_return co_await tree_->setDeleting(opened.id);
+      });
   if (status) {
     co_return false;
   }
-  nodes_.erase(*inode);
-  entries_.erase(*inode);
-  owed_.erase(*inode);
+  forget(*inode);
   co_return true;
 }
 
@@ -598,6 +669,7 @@ base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode di
   auto hiddenName = std::string(kRemovedPrefix) + suffix;
   auto target = joined(parent, hiddenName);
   auto status = co_await changing(joined(parent, name), kRemoving, smb::kNonDirectoryFile,
+                                  leaseFor(*inode, false),
                                   [&](const smb::Opened &opened) -> base::Async<smb::Status> {
                                     co_return co_await tree_->rename(opened.id, target, false);
                                   });
@@ -613,14 +685,13 @@ base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode di
 base::Async<bool> ShareFormat::release(filesystem::Reader &, filesystem::Inode orphan) {
   (void)co_await drop(orphan);
   auto path = removed_[orphan];
+  auto lease = leaseFor(orphan, false);
   removed_.erase(orphan);
-  nodes_.erase(orphan);
-  entries_.erase(orphan);
-  owed_.erase(orphan);
+  forget(orphan);
   if (path.empty()) {
     co_return true;
   }
-  auto status = co_await changing(path, kRemoving, smb::kNonDirectoryFile,
+  auto status = co_await changing(path, kRemoving, smb::kNonDirectoryFile, lease,
                                   [&](const smb::Opened &opened) -> base::Async<smb::Status> {
                                     co_return co_await tree_->setDeleting(opened.id);
                                   });
@@ -647,11 +718,17 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
   // A server refuses to replace a file open through another handle, this format's own included.
   if (replaced && (*replaced != *inode)) {
     (void)co_await drop(*replaced);
+    (void)co_await closeListing(*replaced);
   }
-  auto status = co_await changing(
-      from, kRemoving, 0, [&](const smb::Opened &opened) -> base::Async<smb::Status> {
-        co_return co_await tree_->rename(opened.id, destination, replace);
-      });
+  auto isDirectory = known(*inode).directory();
+  if (isDirectory) {
+    (void)co_await closeBelow(*inode);
+  }
+  auto status =
+      co_await changing(from, kRemoving, 0, leaseFor(*inode, isDirectory),
+                        [&](const smb::Opened &opened) -> base::Async<smb::Status> {
+                          co_return co_await tree_->rename(opened.id, destination, replace);
+                        });
   if (status) {
     co_return false;
   }
@@ -665,9 +742,7 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
       removed_[*replaced] = std::string();
       nodes_[*replaced] = Node{into, std::string()};
     } else {
-      nodes_.erase(*replaced);
-      entries_.erase(*replaced);
-      owed_.erase(*replaced);
+      forget(*replaced);
     }
   }
   nodes_[*inode] = Node{into, to};
@@ -686,7 +761,7 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
       if (ok && owe.modified) {
         ok = !co_await changing(
             path, smb::kWriteAttributes | smb::kSynchronize, smb::kDirectoryFile,
-            [&](const smb::Opened &opened) -> base::Async<smb::Status> {
+            leaseFor(file, true), [&](const smb::Opened &opened) -> base::Async<smb::Status> {
               co_return co_await tree_->setBasic(opened.id, smb::ntlm::fileTime(*owe.modified), 0);
             });
       }
@@ -755,8 +830,14 @@ base::Async<bool> ShareFormat::relink(uint64_t seen) {
     co_return false;
   }
 
-  // What was kept open went with the connection, so there is nothing to close.
+  // What was kept open went with the connection, so there is nothing to close, and so did the
+  // leases.
   handles_.clear();
+  listings_.clear();
+  for (auto &[inode, lease] : leases_) {
+    lease.state = 0;
+    lease.breaking.reset();
+  }
   tree_->session()->connection()->close();
 
   auto timer = base::Timer::create();
@@ -768,6 +849,7 @@ base::Async<bool> ShareFormat::relink(uint64_t seen) {
     if (!status) {
       tree_ = std::move(fresh);
       ++generation_;
+      hearBreaks();
       unreachableUntil_.reset();
       base::logInfo("%s was connected again.", identifier_.c_str());
       co_return true;
@@ -844,12 +926,294 @@ base::Async<bool> ShareFormat::sync(filesystem::Reader &, filesystem::Inode file
   co_return co_await settle(file);
 }
 
+std::optional<smb::LeaseRequest> ShareFormat::leaseFor(filesystem::Inode inode, bool directory) {
+  auto connection = tree_->session()->connection();
+  if (!inode || !(directory ? connection->directoryLeasing() : connection->leasing())) {
+    return std::nullopt;
+  }
+  auto &lease = leases_[inode];
+  if ((lease.key == smb::LeaseKey{}) && !rekey(inode)) {
+    return std::nullopt;
+  }
+  smb::LeaseRequest request;
+  request.key = lease.key;
+  request.state = directory ? kDirectoryLease : kFileLease;
+  if (auto node = nodes_.find(inode); node != nodes_.end()) {
+    if (auto parent = leases_.find(node->second.parent);
+        (parent != leases_.end()) && (parent->second.key != smb::LeaseKey{})) {
+      request.parent = parent->second.key;
+    }
+  }
+  return request;
+}
+
+void ShareFormat::granted(filesystem::Inode inode, const smb::Opened &opened) {
+  auto &lease = leases_[inode];
+  lease.state = opened.lease;
+  if (lease.breaking) {
+    lease.state &= *lease.breaking;
+  }
+}
+
+bool ShareFormat::freshKey(smb::LeaseKey &into) {
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    if (getentropy(into.data(), into.size())) {
+      break;
+    }
+    if ((into != smb::LeaseKey{}) && !leased_.count(into)) {
+      return true;
+    }
+  }
+  into = {};
+  return false;
+}
+
+bool ShareFormat::rekey(filesystem::Inode inode) {
+  auto &lease = leases_[inode];
+  if (lease.key != smb::LeaseKey{}) {
+    leased_.erase(lease.key);
+  }
+  lease.state = 0;
+  if (!freshKey(lease.key)) {
+    return false;
+  }
+  leased_[lease.key] = inode;
+  return true;
+}
+
+void ShareFormat::forget(filesystem::Inode inode) {
+  nodes_.erase(inode);
+  entries_.erase(inode);
+  owed_.erase(inode);
+  if (auto lease = leases_.find(inode); lease != leases_.end()) {
+    leased_.erase(lease->second.key);
+    leases_.erase(lease);
+  }
+}
+
+base::Async<smb::Status> ShareFormat::opening(std::shared_ptr<smb::Tree> tree, smb::Open &open,
+                                              filesystem::Inode inode, bool directory,
+                                              smb::Opened &into) {
+  open.lease = leaseFor(inode, directory);
+  auto status = co_await tree->create(open, into);
+  if ((status == smb::kInvalidParameter) && open.lease && rekey(inode)) {
+    open.lease = leaseFor(inode, directory);
+    status = co_await tree->create(open, into);
+  }
+  if (!status && open.lease) {
+    granted(inode, into);
+  }
+  co_return status;
+}
+
+void ShareFormat::hearBreaks() {
+  auto generation = generation_;
+  tree_->session()->connection()->onLeaseBreak(
+      [this, generation](const smb::LeaseBreak &broken) { leaseBroken(broken, generation); });
+}
+
+void ShareFormat::leaseBroken(const smb::LeaseBreak &broken, uint64_t generation) {
+  if (closed_ || (generation != generation_)) {
+    return;
+  }
+  // A key this format no longer knows is answered as it is, with nothing for the volume to do.
+  Break done;
+  if (auto found = leased_.find(broken.key); found != leased_.end()) {
+    auto inode = found->second;
+    auto &lease = leases_[inode];
+    lease.state = broken.to;
+    lease.breaking = broken.to;
+    auto directory = known(inode).directory();
+    done.inode = inode;
+    done.writeBack =
+        !directory && (broken.from & smb::kLeaseWrite) && !(broken.to & smb::kLeaseWrite);
+    done.stale = (broken.from & smb::kLeaseRead) && !(broken.to & smb::kLeaseRead);
+  }
+  done.token = nextBreak_++;
+  breaks_[done.token] = Breaking{broken, generation};
+  untaken_.push_back(done);
+  breaking_.notify();
+}
+
+base::Async<std::optional<filesystem::Format::Break>>
+ShareFormat::awaitBreak(filesystem::Reader &) {
+  while (untaken_.empty() && !closed_) {
+    co_await breaking_;
+  }
+  if (closed_) {
+    co_return std::nullopt;
+  }
+  auto next = untaken_.front();
+  untaken_.pop_front();
+  co_return next;
+}
+
+base::Async<bool> ShareFormat::answer(filesystem::Reader &, const Break &done) {
+  auto found = breaks_.find(done.token);
+  if (found == breaks_.end()) {
+    co_return true;
+  }
+  auto breaking = found->second;
+  breaks_.erase(found);
+  // A lease goes with the connection it was granted on.
+  if (closed_ || (breaking.generation != generation_)) {
+    co_return true;
+  }
+  auto tree = tree_;
+  auto kept = false;
+  if (done.inode) {
+    // What was kept open under the lease is closed, which ends the lease, and so the break; the
+    // next use opens it again and asks for the lease afresh.
+    if (known(done.inode).directory()) {
+      (void)co_await closeListing(done.inode);
+      kept = std::any_of(listings_.begin(), listings_.end(),
+                         [&](const auto &listing) { return listing.first == done.inode; });
+    } else {
+      (void)co_await drop(done.inode);
+      kept = std::any_of(handles_.begin(), handles_.end(),
+                         [&](const auto &handle) { return handle.first == done.inode; });
+    }
+    if (auto lease = leases_.find(done.inode); lease != leases_.end()) {
+      lease->second.breaking.reset();
+      if (!kept) {
+        lease->second.state = 0;
+      }
+    }
+  }
+
+  // Unless something opened it again meanwhile, keeping the lease, which is then acknowledged.
+  if (breaking.broken.acknowledge && (kept || !done.inode) &&
+      (breaking.generation == generation_)) {
+    if (auto status = co_await tree->acknowledge(breaking.broken.key, breaking.broken.to)) {
+      base::logDebug("Acknowledging a lease break on %s failed: 0x%08x.", identifier_.c_str(),
+                     static_cast<unsigned>(status));
+    }
+  }
+  co_return true;
+}
+
+bool ShareFormat::listingHeld(filesystem::Inode directory) const {
+  auto lease = leases_.find(directory);
+  if ((lease == leases_.end()) || !(lease->second.state & smb::kLeaseRead)) {
+    return false;
+  }
+  return std::any_of(listings_.begin(), listings_.end(),
+                     [&](const auto &listing) { return listing.first == directory; });
+}
+
+base::Async<bool> ShareFormat::keepListing(filesystem::Inode directory, smb::FileId id) {
+  std::optional<smb::FileId> replaced;
+  for (auto at = listings_.begin(); at != listings_.end(); ++at) {
+    if (at->first == directory) {
+      replaced = at->second;
+      listings_.erase(at);
+      break;
+    }
+  }
+  listings_.emplace_front(directory, id);
+  auto tree = tree_;
+  while (listings_.size() > kListings) {
+    auto [inode, victim] = listings_.back();
+    listings_.pop_back();
+    if (auto lease = leases_.find(inode); lease != leases_.end()) {
+      lease->second.state = 0;
+    }
+    (void)co_await tree->close(victim);
+  }
+  // Closed after the one replacing it opened, so the lease both share lasts.
+  if (replaced) {
+    (void)co_await tree->close(*replaced);
+  }
+  co_return true;
+}
+
+base::Async<bool> ShareFormat::closeWatched(filesystem::Inode directory) {
+  auto found = watched_.find(directory);
+  if (found == watched_.end()) {
+    co_return false;
+  }
+  auto watching = found->second;
+  watched_.erase(found);
+  if (watching.generation == generation_) {
+    (void)co_await tree_->close(watching.id);
+  }
+  co_return true;
+}
+
+base::Async<bool> ShareFormat::closeBelow(filesystem::Inode directory) {
+  auto below = [&](filesystem::Inode inode) {
+    for (int depth = 0; (depth < 4096) && (inode != root_); ++depth) {
+      auto node = nodes_.find(inode);
+      if (node == nodes_.end()) {
+        return false;
+      }
+      inode = node->second.parent;
+      if (inode == directory) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::vector<filesystem::Inode> files;
+  std::vector<filesystem::Inode> listings;
+  std::vector<filesystem::Inode> watched;
+  for (const auto &[inode, handle] : handles_) {
+    if (below(inode)) {
+      files.push_back(inode);
+    }
+  }
+  for (const auto &[inode, id] : listings_) {
+    if (below(inode)) {
+      listings.push_back(inode);
+    }
+  }
+  for (const auto &[inode, watching] : watched_) {
+    if (below(inode)) {
+      watched.push_back(inode);
+    }
+  }
+  for (auto inode : files) {
+    (void)co_await drop(inode);
+  }
+  for (auto inode : listings) {
+    (void)co_await closeListing(inode);
+  }
+  for (auto inode : watched) {
+    (void)co_await closeWatched(inode);
+  }
+  co_return true;
+}
+
+base::Async<bool> ShareFormat::closeListing(filesystem::Inode directory) {
+  for (auto at = listings_.begin(); at != listings_.end(); ++at) {
+    if (at->first == directory) {
+      auto id = at->second;
+      listings_.erase(at);
+      if (auto lease = leases_.find(directory); lease != leases_.end()) {
+        lease->second.state = 0;
+      }
+      (void)co_await tree_->close(id);
+      co_return true;
+    }
+  }
+  co_return false;
+}
+
 base::Async<bool> ShareFormat::closeAll() {
+  closed_ = true;
+  breaking_.notify();
+  tree_->session()->connection()->onLeaseBreak(nullptr);
+
   // Each answers the notification waiting on it with STATUS_NOTIFY_CLEANUP, which ends listening.
   auto watched = std::move(watched_);
   watched_.clear();
   for (const auto &[directory, watching] : watched) {
     (void)co_await tree_->close(watching.id);
+  }
+  auto listings = std::move(listings_);
+  listings_.clear();
+  for (const auto &[directory, id] : listings) {
+    (void)co_await tree_->close(id);
   }
   while (!handles_.empty()) {
     auto handle = handles_.front().second;

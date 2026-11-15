@@ -89,11 +89,25 @@ waits as long as the server takes; any other unanswered after 60 seconds ends th
 idle connection costs no wakeups. `close()`, a lost socket or a failed check fails every request in
 flight and every one after with the reason.
 
-`Tree` offers CREATE, CLOSE, READ, QUERY_DIRECTORY (`FileIdFullDirectoryInformation`, so each entry
-carries the server's file identifier), the attributes from `FileNetworkOpenInformation`, free space
-from `FileFsFullSizeInformation`, and FSCTLs. A READ answers at most the server's largest read.
-`Session::shares` binds srvsvc on IPC$'s pipe of that name and calls NetrShareEnum at level 1,
-reading the answer's fragments from the pipe until the last.
+`Tree` offers CREATE, CLOSE, READ, WRITE, FLUSH, QUERY_DIRECTORY (`FileIdFullDirectoryInformation`,
+so each entry carries the server's file identifier), CHANGE_NOTIFY, the attributes from
+`FileNetworkOpenInformation`, the file identifier from `FileInternalInformation`, free space from
+`FileFsFullSizeInformation`, setting a length, times and attributes, a rename and a deletion with
+SET_INFO, and FSCTLs. A READ answers at most the server's largest read, and a WRITE takes at most
+its largest write. `Session::shares` binds srvsvc on IPC$'s pipe of that name and calls
+NetrShareEnum at level 1, reading the answer's fragments from the pipe until the last.
+
+## Leases
+
+Negotiation offers leasing and directory leasing, and `Connection::leasing()` and
+`directoryLeasing()` say whether the server offered them back. An `Open` may ask for a lease
+(`LeaseRequest`), sent as a version 2 lease context: the caller's key, the caching it wants, and the
+key of its lease on the name's directory, which a change made through the open then does not break.
+`Opened::lease` is what the server granted, none where it granted no lease. A lease break arrives
+unasked and unsigned, since it belongs to no session; `Connection::onLeaseBreak`'s handler is given
+each, from the coroutine reading the socket, and `Tree::acknowledge` answers one the server waits
+on. Oplocks, the older form, are never asked for. A forged break could have SmbFs drop pages or
+close handles it keeps, which costs it round trips and nothing more.
 
 ## The smb command
 
@@ -113,8 +127,9 @@ shares ([services/smb.md](../services/smb.md)).
 
 ## Limitations
 
-- No compound requests, leases or oplocks, durable handles, reconnection, DFS referrals,
-  multichannel, compression or SMB over QUIC.
+- No compound requests, oplocks, durable handles, DFS referrals, multichannel, compression or SMB
+  over QUIC. A lost connection is not connected again here; SmbFs connects afresh
+  ([services/smb.md](../services/smb.md#lost-connections)).
 - No Kerberos, since nothing in the system speaks it, so a server that refuses NTLM cannot be
   reached.
 - A READ's data is copied out of the received message rather than into the caller's pages.
