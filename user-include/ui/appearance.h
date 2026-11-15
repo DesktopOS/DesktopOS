@@ -56,11 +56,17 @@ struct Colors {
   // whose dark surface a bevel drawn in its colors would not show.
   bool flat = false;
 
-  // HUD surfaces: the launcher and the volume and brightness notifications. Dark and translucent,
-  // the one deliberate departure from the classic look; see library/ui/style.md#hud-surfaces.
+  // Whether ui::paint rules a one-unit `latched` outline around the window's edge, over what the
+  // tree draws: true only in a palette hudColors() makes for a popup, which has no frame.
+  bool outline = false;
+
+  // The desktop's own surfaces: the bar, the launcher, menus and notifications. Dark and
+  // translucent, the one deliberate departure from the classic look; see
+  // library/ui/style.md#hud-surfaces.
   struct Hud {
     uint32_t background = 0x00181e2a; // from the accent
-    uint32_t opacity = 88;            // percent
+    uint32_t opacity = 88;            // percent, the bar's
+    uint32_t popupOpacity = 95;       // percent, the launcher's, menus' and notifications'
     uint32_t field = 0x00272e3b;      // from the accent
     uint32_t text = 0x00eef1f5;
     uint32_t secondaryText = 0x0098a2b0;
@@ -94,11 +100,18 @@ struct Colors {
 // library/ui/style.md#schemes.
 Export Colors accented(Colors colors);
 
-// A palette for a HUD surface, from `colors.hud`: the face is the HUD's background at its opacity,
-// text and selections are the HUD's, a field's well is the search field color with its bevel drawn
-// in the same color, and buttons, icons and sliders are drawn flat (Colors::flat). See
+// Which of the desktop's own surfaces a HUD palette is for.
+enum class HudSurface : uint8_t {
+  Bar,   // The panel, at `hud.opacity`, which draws its own rule along its bottom edge.
+  Popup, // What opens over windows: at `hud.popupOpacity`, outlined (Colors::outline).
+};
+
+// A palette for one of the desktop's own surfaces, from `colors.hud`: the face is the HUD's
+// background at the surface's opacity, text and selections are the HUD's, a field's well is the
+// search field color with its bevel drawn in the same color, rules and `latched` are `hud.rule`,
+// and buttons, icons and sliders are drawn flat (Colors::flat). See
 // library/ui/style.md#hud-surfaces.
-Export Colors hudColors(const Colors &colors);
+Export Colors hudColors(const Colors &colors, HudSurface surface);
 
 struct Export Font {
   std::string family = "Noto Sans";

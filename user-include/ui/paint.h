@@ -43,14 +43,14 @@ struct Export Pictures {
   const drawing::Icon *of(Icon glyph) const;
 };
 
-// Draws at the scale `faces` were sized for. Canvas, faces and picture resources remain
-// caller-owned.
+// Draws at the scale `faces` were sized for, over the whole canvas, and outlines its edge when
+// `colors` ask for it (Colors::outline). Canvas, faces and picture resources remain caller-owned.
 Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
                   const Colors &colors);
 // Which pixels of a window differ from the frame last presented. It fingerprints what each node
-// draws by itself, and the window's background, the root's padding, the overlay and the owner's
-// decoration, by drawing them on a canvas that keeps a hash of each drawing operation and the
-// pixels it covers rather than pixels, then compares each with what it drew last frame. An
+// draws by itself, and the window's background, the root's padding, the overlay, the outline and
+// the owner's decoration, by drawing them on a canvas that keeps a hash of each drawing operation
+// and the pixels it covers rather than pixels, then compares each with what it drew last frame. An
 // operation it cannot hash, such as one with a shader, makes its piece count as changed every
 // frame. See library/ui/README.md#drawing-and-shutdown.
 class Export Damage {

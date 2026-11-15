@@ -113,7 +113,7 @@ void ApplicationMenu::open() {
   if (!pictures_) {
     pictures_.emplace(Pictures::installed());
   }
-  colors_ = hudColors(appearance_.colors);
+  colors_ = hudColors(appearance_.colors, HudSurface::Popup);
   panel_.reset();
 
   session_ = std::make_unique<Session>();
@@ -239,7 +239,7 @@ void ApplicationMenu::restyle() {
   if (fontsOpen_) {
     fonts_.restyle(appearance_);
   }
-  colors_ = hudColors(appearance_.colors);
+  colors_ = hudColors(appearance_.colors, HudSurface::Popup);
   if (auto *shown = host()) {
     shown->invalidate();
   }

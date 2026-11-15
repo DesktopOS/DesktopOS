@@ -595,9 +595,10 @@ public:
   }
   float padding(float) const override { return MenuMetrics::kInset; }
   void paintPadding(Painter &p, const Tree &, const Node &node) const override {
+    // A flat palette's shadow is its field color, which would not show against its face.
     const auto inset = MenuMetrics::kInset;
-    p.ring({0, 0, node.bounds.width + 2 * inset, node.bounds.height + 2 * inset}, p.colors.shadow,
-           p.colors.shadow);
+    const auto rule = p.colors.flat ? p.colors.latched : p.colors.shadow;
+    p.ring({0, 0, node.bounds.width + 2 * inset, node.bounds.height + 2 * inset}, rule, rule);
   }
 
   std::optional<bool> rootKey(Tree &tree, Node &node, const KeyPress &press) const override {

@@ -7,9 +7,10 @@ publish, such as the battery, brightness, volume and Wi-Fi, and a local-time clo
 written as the [region settings](../../library/locale.md#the-region-settings) have it. A one-unit rule sets the workspaces apart from the
 launcher, and Quick Launch from the current window. The controls the UI library has no control for,
 the workspace and application buttons and the rules, are the shell's own ([bar.h](bar.h)).
-It is dark and translucent, drawn with the HUD palette (`ui::hudColors`) as the launcher and
-notifications are, and so are the menus, sliders and tooltips it opens; the Rename dialog and the
-items' dialogs keep the classic palette, since the compositor frames them as windows. See
+It is dark and translucent, drawn with the bar's HUD palette (`ui::hudColors`). The launcher,
+notifications and the menus and sliders it opens are drawn with the denser, outlined palette of
+HUD surfaces that open over windows; the Rename dialog and the items' dialogs keep the classic
+palette, since the compositor frames them as windows. See
 [HUD surfaces](../../library/ui/style.md#hud-surfaces).
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.

@@ -744,8 +744,8 @@ what changed, destroys the raster wrapper and commits the lease with those pixel
 [`ui::Damage`](../../user-include/ui/paint.h) finds what changed. Each frame it draws the tree on a
 canvas that keeps, instead of pixels, a hash of every drawing operation, with the matrix and clip
 it is drawn under, and the pixels it could cover: piece by piece, for each node's own drawing
-without its children, the window's background, the root's padding, the overlay and the owner's
-decoration. A piece that is new, gone, or hashes differently from the frame last presented
+without its children, the window's background, the root's padding, the overlay, the outline a
+[HUD palette](style.md#hud-surfaces) asks for and the owner's decoration. A piece that is new, gone, or hashes differently from the frame last presented
 damages what it covered then and covers now; a new size or scale damages everything. Paths are
 hashed by their geometry, and images and text by identity, since icons and shaped text are kept
 between frames. An operation it cannot hash, such as one with a shader as the color panel's gradients

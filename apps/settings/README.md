@@ -69,7 +69,7 @@ precedence. These annotations select the UI; they do not constrain values writte
 through the settings registry.
 
 Mouse and touchpad pointer speeds and touchpad tap sensitivity use steps of
-0.05; display brightness, audio volume and the desktop bar's opacity use steps of one percent. Dragging, arrow keys and the
+0.05; display brightness, audio volume and the HUD opacities use steps of one percent. Dragging, arrow keys and the
 wheel update the preview and readout; Apply saves it. Values loaded between steps retain their exact stored spelling
 until the slider is moved. Number gestures write seven significant decimal digits,
 with exact schema bounds at the endpoints. Defaults, domain switching and changes

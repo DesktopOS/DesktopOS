@@ -1531,6 +1531,52 @@ void outlines() {
   }
 }
 
+// A popup's HUD palette rules a one-unit outline around the window in `hud.rule`, at any scale,
+// over a face denser than the bar's, which draws none.
+void hudOutline() {
+  ui::Colors scheme;
+  auto bar = ui::hudColors(scheme, ui::HudSurface::Bar);
+  auto popup = ui::hudColors(scheme, ui::HudSurface::Popup);
+  check(popup.faceOpacity > bar.faceOpacity && popup.latched == scheme.hud.rule,
+        "a popup's HUD face is denser than the bar's, and its rules are the HUD's");
+  for (uint32_t scale : {120u, 240u}) {
+    constexpr uint32_t width = 60, height = 40;
+    auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+    auto thickness = scale / window::kUnitScale;
+    auto faces = ui::Faces::open(kFamily, 12, scale);
+    check(faces != nullptr, "HUD outline faces opened");
+    if (!faces) {
+      continue;
+    }
+    ui::Tree tree;
+    tree.update(ui::column("root", {}));
+    tree.layout(width, height);
+    for (const auto *colors : {&bar, &popup}) {
+      std::vector<uint32_t> pixels(size_t(pw) * ph);
+      auto surface = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
+      check(surface && ui::paint(*surface->getCanvas(), tree, *faces, controlPictures(), *colors),
+            "a HUD surface painted");
+      if (!surface) {
+        continue;
+      }
+      auto ruled = [&](uint32_t x, uint32_t y) {
+        return pixels[size_t(y) * pw + x] == (0xff000000 | scheme.hud.rule);
+      };
+      bool edges = true;
+      for (uint32_t i = 0; i < thickness; ++i) {
+        edges = edges && ruled(i, ph / 2) && ruled(pw - 1 - i, ph / 2) && ruled(pw / 2, i) &&
+                ruled(pw / 2, ph - 1 - i);
+      }
+      const bool inside = ruled(thickness, ph / 2) || ruled(pw / 2, thickness);
+      if (colors == &popup) {
+        check(edges && !inside, "a popup's HUD surface has a one-unit outline");
+      } else {
+        check(!ruled(0, ph / 2) && !ruled(pw / 2, 0), "the bar has no outline");
+      }
+    }
+  }
+}
+
 void choicePainting() {
   ui::Colors colors;
   ui::State<ui::CheckState> mixed(ui::CheckState::Mixed);
@@ -4268,6 +4314,7 @@ int tests(const char *output) {
   check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");
   icons();
   outlines();
+  hudOutline();
   choicePainting();
   secretPainting();
   popupPainting();

@@ -26,6 +26,14 @@ bool color(const Value &scheme, std::string_view key, uint32_t &into) {
   return true;
 }
 
+// A percentage from a scheme's `key`, when it sets one from 0 to 100.
+void percent(const Value &scheme, std::string_view key, uint32_t &into) {
+  if (const Value *value = scheme.atPath(key);
+      value && value->isInteger() && value->asInteger() >= 0 && value->asInteger() <= 100) {
+    into = static_cast<uint32_t>(value->asInteger());
+  }
+}
+
 void font(const Store &store, const std::string &key, Font &into) {
   if (const Value *family = store.get("fonts." + key + ".family"); family && family->isString()) {
     into.family = family->asString();
@@ -125,10 +133,8 @@ Colors schemeColors(const Value &scheme) {
   color(scheme, "hud.text", c.hud.text);
   color(scheme, "hud.secondaryText", c.hud.secondaryText);
   color(scheme, "hud.selectionText", c.hud.selectionText);
-  if (const Value *opacity = scheme.atPath("hud.opacity");
-      opacity && opacity->isInteger() && opacity->asInteger() >= 0 && opacity->asInteger() <= 100) {
-    c.hud.opacity = static_cast<uint32_t>(opacity->asInteger());
-  }
+  percent(scheme, "hud.opacity", c.hud.opacity);
+  percent(scheme, "hud.popupOpacity", c.hud.popupOpacity);
   c = accented(c);
   color(scheme, "selection", c.selection);
   color(scheme, "selectionRow", c.selectionRow);
@@ -162,12 +168,15 @@ Colors accented(Colors colors) {
   return colors;
 }
 
-Colors hudColors(const Colors &colors) {
+Colors hudColors(const Colors &colors, HudSurface surface) {
   const auto &hud = colors.hud;
+  const auto popup = surface == HudSurface::Popup;
   Colors made = colors;
   made.face = hud.background;
-  made.faceOpacity = static_cast<uint8_t>((std::min<uint32_t>(hud.opacity, 100) * 255 + 50) / 100);
+  const auto opacity = std::min<uint32_t>(popup ? hud.popupOpacity : hud.opacity, 100);
+  made.faceOpacity = static_cast<uint8_t>((opacity * 255 + 50) / 100);
   made.flat = true;
+  made.outline = popup;
   made.window = hud.field;
   made.text = hud.text;
   made.secondaryText = hud.secondaryText;

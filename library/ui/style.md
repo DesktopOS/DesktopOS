@@ -176,15 +176,26 @@ The desktop's own surfaces are the one deliberate departure from the classic loo
 the menus, sliders and tooltips it opens, the launcher and the volume and brightness notifications,
 which are [HUD surfaces](../../services/windows.md#hud-surfaces), and windows' menus. They are dark,
 translucent and without frame or title bar, so they read as the desktop's own rather than an
-application's. Their colors are a scheme's `hud`: a background covering `hud.opacity` percent of
-what is beneath, and opaque text, secondary text, search field,
-selection and rules. `ui::hudColors` makes their palette. Its `Colors::faceOpacity` carries the
-opacity to the UI host, which then draws into
+application's. Their colors are a scheme's `hud`: a background covering part of what is beneath,
+and opaque text, secondary text, search field, selection and rules. `ui::hudColors` makes their
+palette for one of two kinds of surface:
+
+- **The bar** covers `hud.opacity` percent, 88 by default, and rules its own bottom edge. It
+  sits over the wallpaper or a window's title bar, rarely over text.
+- **What opens over windows**, the launcher, the bar's menus and sliders, the key guide,
+  notifications and windows' menus, covers `hud.popupOpacity` percent, 95 by default, so the text
+  of a window beneath does not ghost through its rows, and has a one-unit `hud.rule` outline
+  (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws the outline around
+  the window's edge, over what its tree draws.
+
+The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
 controls as plates rather than bevels: a push button is a plate in the field color, a toolbar icon
 has none at rest, and either is `latched` under the pointer and the selection while held. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
-color under the pointer. Only the background is translucent; nothing behind it is blurred.
+color under the pointer, and a menu's rule is `latched` rather than `shadow`. Only the background
+is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition
+effect, and is not built.
 
 ## Schemes
 

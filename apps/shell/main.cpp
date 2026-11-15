@@ -729,6 +729,7 @@ private:
                                                       }});
     popup.title = item.state.name;
     popup.padding = kPadding;
+    popup.colors = surfaceColors_;
     popup.interactive = actions;
     return popup;
   }
@@ -1312,6 +1313,7 @@ private:
                 {model_.lifetime.token(), [this] { hideGuide(); }});
     popup.title = "Keys";
     popup.padding = kPadding;
+    popup.colors = surfaceColors_;
     popup.interactive = false;
     return popup;
   }
@@ -1709,6 +1711,7 @@ private:
                 ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { closeLauncher(); }});
     popup.title = "Launcher";
     popup.padding = kPadding;
+    popup.colors = surfaceColors_;
     popup.focus = true;
     popup.intercept = [this](const window::Event &event) { return launcher_.key(event); };
     popup.failed = {model_.lifetime.token(), [this] {
@@ -1875,9 +1878,8 @@ private:
                : ui::popup(id, std::move(content), width, height, std::move(dismissed));
     popup.title = title;
     popup.padding = kPadding;
-    if (dialog) {
-      popup.colors = std::make_shared<const ui::Colors>(appearance_.current().colors);
-    }
+    popup.colors =
+        dialog ? std::make_shared<const ui::Colors>(appearance_.current().colors) : surfaceColors_;
     popup.belowWindow = true;
     popup.align = kind == Surface::Workspaces ? ui::PopupAlign::Start : ui::PopupAlign::Center;
     popup.escape = kind == Surface::Form;
@@ -1892,20 +1894,6 @@ private:
                       status_ = "Could not open the " + title;
                     }};
 
-    // An overlay draws its own edge, since overlays have no compositor frame; otherwise a slider
-    // would be an unbounded patch of the panel's color. Menus draw theirs, and the dialogs have
-    // frames.
-    if (kind == Surface::Level) {
-      popup.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
-        auto size = canvas.getBaseLayerSize();
-        SkPaint outline;
-        outline.setColor(drawing::opaque(barColors_.latched));
-        outline.setStyle(SkPaint::kStroke_Style);
-        canvas.drawRect(
-            SkRect::MakeWH(static_cast<float>(size.width()), static_cast<float>(size.height())),
-            outline);
-      };
-    }
     if (!smokeItem_.empty()) {
       popup.presented = [this, kind] { itemDrawn(kind); };
     }
@@ -1917,7 +1905,9 @@ private:
   // open keeps the old one.
   void restyle() {
     fonts_.restyle(appearance_.current());
-    barColors_ = ui::hudColors(appearance_.current().colors);
+    barColors_ = ui::hudColors(appearance_.current().colors, ui::HudSurface::Bar);
+    surfaceColors_ = std::make_shared<const ui::Colors>(
+        ui::hudColors(appearance_.current().colors, ui::HudSurface::Popup));
     invalidate();
   }
 
@@ -1960,9 +1950,11 @@ private:
   ui::Pictures pictures_ = ui::Pictures::installed();
   Model model_;
   std::string status_;
-  // The bar is dark and translucent, a HUD surface's palette, and so is every surface it opens but
-  // the dialogs. See apps/shell/README.md.
-  ui::Colors barColors_ = ui::hudColors(appearance_.current().colors);
+  // The bar is dark and translucent, a HUD palette, and so is every surface it opens but the
+  // dialogs, in the denser, outlined palette of what opens over windows. See apps/shell/README.md.
+  ui::Colors barColors_ = ui::hudColors(appearance_.current().colors, ui::HudSurface::Bar);
+  std::shared_ptr<const ui::Colors> surfaceColors_ = std::make_shared<const ui::Colors>(
+      ui::hudColors(appearance_.current().colors, ui::HudSurface::Popup));
   ui::WindowHost bar_;
 
   // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the

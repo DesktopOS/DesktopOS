@@ -82,7 +82,8 @@ A `Panel` is what an owner shows. It builds its content each time the owner's vi
 the size the surface should be, and answers keys through `Panel::key`, which the owner installs as
 its surface's `intercept`. It asks its owner, through `Panel::Hooks`, to rebuild, to close, to run a
 command, and to give each row its picture, which only the owner knows. Its colors are the HUD
-palette, `ui::hudColors` ([style.md](style.md#hud-surfaces)), and it is drawn into a
+palette of a surface over windows, `ui::hudColors` with `HudSurface::Popup`
+([style.md](style.md#hud-surfaces)), and it is drawn into a
 [translucent](../../services/windows.md#translucent-windows) buffer; what is behind is not blurred.
 
 ## Application menus

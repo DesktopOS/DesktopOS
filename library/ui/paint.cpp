@@ -32,6 +32,14 @@ void box(SkCanvas &canvas, Rect r, uint32_t color) {
 void ring(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
   drawing::edge(canvas, rect(r), light, dark);
 }
+// The one-unit rule around the edge of a `width` x `height` pixel window, drawn in logical units,
+// when its palette asks for one (Colors::outline).
+void outline(SkCanvas &canvas, int width, int height, float scale, const Colors &colors) {
+  if (colors.outline) {
+    ring(canvas, {0, 0, static_cast<float>(width) / scale, static_cast<float>(height) / scale},
+         colors.latched, colors.latched);
+  }
+}
 void raise(SkCanvas &canvas, Rect r, const Colors &colors) {
   ring(canvas, r, colors.highlight, colors.raiseShadow);
 }
@@ -321,6 +329,8 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
       open && open->element.control && !tree.overlayHosted()) {
     open->element.control->paintOverlay(painter, tree, *open);
   }
+  auto size = canvas.getBaseLayerSize();
+  outline(canvas, size.width(), size.height(), scale, colors);
   return true;
 }
 bool paintOverlay(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
@@ -615,6 +625,7 @@ SkRegion Damage::changed(const Tree &tree, Faces &faces, const Pictures &picture
       open && open->element.control && !tree.overlayHosted()) {
     piece("/overlay", true, [&] { open->element.control->paintOverlay(painter, tree, *open); });
   }
+  piece("/outline", true, [&] { outline(canvas, width, height, scale, colors); });
   if (decorate) {
     piece("/decoration", false, [&] { decorate(canvas); });
   }
