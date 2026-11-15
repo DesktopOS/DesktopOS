@@ -75,6 +75,20 @@ share's maximal access):
   device](files.md#formats-without-a-device) sees them: a directory used a second or more after it
   was listed is listed again, and an open file whose length or time changed is read afresh.
 
+## Lost connections
+
+A request that fails because the connection, the session or the share's connection on it has gone,
+as when the network drops, the machine sleeps or the server restarts, is made again once the share
+is connected afresh: a new connection, logged on through the key agent again, with the files the
+format kept open opened again by path. A request the server may already have carried out, such as a
+rename whose answer was lost, is not made again; opening, reading, writing, listing and setting a
+length or time are. Requests wait while it tries, for up to 20 seconds, waiting longer between
+tries; a server that answers and refuses the login or the share is not asked again. After that,
+requests fail at once for 10 seconds before the next one tries again, so a server that has gone
+holds up a program, or `sync()` and shutting down, for a bounded time. What writeback could not
+write is kept and written later, and a read that fails ends the program reading, as in
+[formats without a device](files.md#formats-without-a-device).
+
 ## Disconnecting
 
 `Shares.disconnect`, which `smb disconnect` asks, writes the share back, has the namespace withdraw
@@ -82,14 +96,15 @@ the mount, as a removed disk's volume is withdrawn, closes what the format kept 
 the share and logs off. Files open on it fail with `kCanceled`. `sync()` and shutting down write a
 share back as any volume (`Vfs.flush`); a server that does not answer holds that up until its
 requests time out, after a minute. If SmbFs ends, the namespace withdraws what it mounted.
-Nothing is connected again on its own: not after SmbFs ends, the machine restarts or the
-connection is lost.
+Nothing is connected again after SmbFs ends or the machine restarts.
 
 ## Limitations
 
-- No reconnection: a lost connection fails reads until the share is disconnected and connected
-  again, and a program reading a page the server did not supply ends; see
+- A program reading a page the server did not supply ends; see
   [formats without a device](files.md#formats-without-a-device).
+- No durable handles: a file is opened again by path after a lost connection, so one renamed or
+  replaced elsewhere meanwhile is opened as what has its name now, and a removed file something
+  still has is reopened by its hidden name, or not at all if a rename replaced it.
 - No leases or change notifications: a change made elsewhere is seen only when its directory is
   used, and `Directory.watch` reports only changes made here.
 - Byte-range locks are this machine's alone, as on any volume.
@@ -105,6 +120,7 @@ synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a fil
 directory, a directory refusing removal while it holds a file, a file removed while open read
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
 and a time set reaching the server. A file the fixture changes on the build machine's side
-(`/smb/change`) reads changed once its directory's listing is a second old, and `smb disconnect`
-withdraws the mount. The client's own tests are in
+(`/smb/change`) reads changed once its directory's listing is a second old, a file is written and
+read back after the fixture's server restarts (`/smb/restart`), which loses every connection to it,
+and `smb disconnect` withdraws the mount. The client's own tests are in
 [library/smb.md](../library/smb.md#tests).

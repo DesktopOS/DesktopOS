@@ -9547,6 +9547,18 @@ static int useSmbMount() {
   check(listing("").find("2023-11-1") != std::string::npos, "a time set did not reach the server");
   check(!unlink((target + "/large.bin").c_str()), "removing a large file failed");
 
+  // The server restarting loses every connection to it, and the share is connected again for what
+  // is asked of it next: its directory, listed again once a second old, and a file made in it.
+  run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/restart"}, 0);
+  usleep(1200 * 1000);
+  {
+    std::ofstream(target + "/after-restart.txt") << "connected again\n";
+  }
+  check(read(target + "/after-restart.txt") == "connected again\n",
+        "a file written after the server restarted did not read back");
+  check(onServer("after-restart.txt") == "connected again\n",
+        "a file written after the server restarted did not reach it");
+
   struct statvfs room{};
   if (statvfs(target.c_str(), &room) || !room.f_blocks) {
     desktop::base::logError("statvfs on %s found no space.", target.c_str());

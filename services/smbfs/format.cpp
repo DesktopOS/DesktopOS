@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <base/log.h>
+#include <base/timer.h>
 #include <filesystem/mode.h>
 #include <filesystem/name.h>
 #include <optional>
@@ -22,6 +23,12 @@ namespace {
 
 // Handles kept open at once.
 constexpr size_t kHandles = 32;
+
+// How long a lost connection is tried again for, and how long after that requests fail at once
+// before it is tried again. Requests wait through the tries, so the first bounds how long a server
+// that has gone holds up whatever is reading, writing or shutting down.
+constexpr auto kRelinkFor = std::chrono::seconds(20);
+constexpr auto kRelinkAfter = std::chrono::seconds(10);
 
 // What a removed file something still has is renamed to, in its directory, until release() deletes
 // it: SMB keeps a name until its last handle closes. Listings hide such names.
@@ -54,8 +61,9 @@ std::string joined(const std::string &directory, const std::string &name) {
 } // namespace
 
 ShareFormat::ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tree,
-                         std::string label, std::string identifier)
-    : tree_(std::move(tree)), label_(std::move(label)), identifier_(std::move(identifier)),
+                         Reconnect reconnect, std::string label, std::string identifier)
+    : executor_(executor), tree_(std::move(tree)), reconnect_(std::move(reconnect)),
+      relinking_(executor), label_(std::move(label)), identifier_(std::move(identifier)),
       opening_(executor) {}
 
 ShareFormat::~ShareFormat() = default;
@@ -153,15 +161,22 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
   open.path = path;
   open.access = smb::kReadData | smb::kReadAttributes | smb::kSynchronize;
   open.options = smb::kDirectoryFile;
-  smb::Opened opened;
-  if (co_await tree_->create(open, opened)) {
-    co_return false;
-  }
   std::vector<smb::Entry> listed;
-  auto status = co_await tree_->list(opened.id, listed);
-  (void)co_await tree_->close(opened.id);
-  if (status) {
-    co_return false;
+  for (int attempt = 0;; ++attempt) {
+    auto seen = generation_;
+    auto tree = tree_;
+    smb::Opened opened;
+    auto status = co_await tree->create(open, opened);
+    if (!status) {
+      status = co_await tree->list(opened.id, listed);
+      (void)co_await tree->close(opened.id);
+    }
+    if (!status) {
+      break;
+    }
+    if (attempt || !lost(status) || !co_await relink(seen)) {
+      co_return false;
+    }
   }
 
   into.clear();
@@ -209,8 +224,9 @@ base::Async<filesystem::Extent> ShareFormat::extent(filesystem::Reader &, filesy
 }
 
 base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::Inode file,
-                                                                    bool writing) {
-  auto held = co_await opening_.lock();
+                                                                    bool writing, bool retried) {
+  std::optional<base::AsyncMutex::Guard> held;
+  held.emplace(co_await opening_.lock());
   for (auto at = handles_.begin(); at != handles_.end(); ++at) {
     if (at->first != file) {
       continue;
@@ -235,10 +251,19 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
   open.access = writing ? kWriting : kReading;
   open.options = smb::kNonDirectoryFile;
   smb::Opened opened;
+  auto seen = generation_;
   if (auto status = co_await tree_->create(open, opened)) {
     base::logDebug("Opening %s on %s failed: 0x%08x.", path.c_str(), identifier_.c_str(),
                    static_cast<unsigned>(status));
-    co_return std::nullopt;
+    // Relinked without the lock every other open waits for, and opened once more afresh.
+    if (retried || !lost(status)) {
+      co_return std::nullopt;
+    }
+    held.reset();
+    if (!co_await relink(seen)) {
+      co_return std::nullopt;
+    }
+    co_return co_await handle(file, writing, true);
   }
   handles_.emplace_front(
       file, Handle{opened.id, opened.attributes.size, opened.attributes.written, writing, true});
@@ -272,6 +297,7 @@ base::Async<bool> ShareFormat::fetch(filesystem::Reader &, filesystem::Inode fil
                                      uint64_t length, uint8_t *into) {
   auto most = tree_->session()->connection()->maxRead();
   for (int attempt = 0; attempt < 2; ++attempt) {
+    auto seen = generation_;
     auto kept = co_await handle(file, false);
     if (!kept) {
       co_return false;
@@ -292,6 +318,12 @@ base::Async<bool> ShareFormat::fetch(filesystem::Reader &, filesystem::Inode fil
     if (!status || (status == smb::kEndOfFile)) {
       co_return true;
     }
+    if (lost(status)) {
+      if (!co_await relink(seen)) {
+        co_return false;
+      }
+      continue;
+    }
     if (!stale(status)) {
       base::logWarning("Reading %llu bytes of a file on %s failed: 0x%08x.",
                        static_cast<unsigned long long>(length), identifier_.c_str(),
@@ -307,6 +339,7 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
                                      const uint8_t *bytes, uint64_t length) {
   auto most = std::min(tree_->session()->connection()->maxWrite(), kWriteChunk);
   for (int attempt = 0; attempt < 2; ++attempt) {
+    auto seen = generation_;
     auto kept = co_await handle(file, true);
     if (!kept) {
       co_return false;
@@ -332,6 +365,12 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
       }
       co_return true;
     }
+    if (lost(status)) {
+      if (!co_await relink(seen)) {
+        co_return false;
+      }
+      continue;
+    }
     if (!stale(status)) {
       base::logWarning("Writing %llu bytes of a file on %s failed: 0x%08x.",
                        static_cast<unsigned long long>(length), identifier_.c_str(),
@@ -347,15 +386,22 @@ base::Async<bool> ShareFormat::space(filesystem::Reader &, filesystem::Space &in
   smb::Open open;
   open.access = smb::kReadAttributes | smb::kSynchronize;
   open.options = smb::kDirectoryFile;
-  smb::Opened opened;
-  if (co_await tree_->create(open, opened)) {
-    co_return false;
-  }
   smb::Space space;
-  auto status = co_await tree_->space(opened.id, space);
-  (void)co_await tree_->close(opened.id);
-  if (status) {
-    co_return false;
+  for (int attempt = 0;; ++attempt) {
+    auto seen = generation_;
+    auto tree = tree_;
+    smb::Opened opened;
+    auto status = co_await tree->create(open, opened);
+    if (!status) {
+      status = co_await tree->space(opened.id, space);
+      (void)co_await tree->close(opened.id);
+    }
+    if (!status) {
+      break;
+    }
+    if (attempt || !lost(status) || !co_await relink(seen)) {
+      co_return false;
+    }
   }
   into.blockSize = uint64_t{space.sectorsPerUnit} * space.bytesPerSector;
   into.totalBlocks = space.totalUnits;
@@ -384,8 +430,13 @@ base::Async<bool> ShareFormat::truncate(filesystem::Reader &, const filesystem::
   if (size >= serverSize) {
     owed_[file.inode].length = size;
   } else {
+    auto seen = generation_;
     auto kept = co_await handle(file.inode, true);
-    if (!kept || co_await tree_->setLength(kept->id, size)) {
+    auto status = kept ? co_await tree_->setLength(kept->id, size) : smb::kNotFound;
+    if (lost(status) && co_await relink(seen) && (kept = co_await handle(file.inode, true))) {
+      status = co_await tree_->setLength(kept->id, size);
+    }
+    if (status) {
       co_return false;
     }
     entries_[file.inode].size = size;
@@ -410,11 +461,19 @@ base::Async<smb::Status> ShareFormat::changing(const std::string &path, uint32_t
   open.access = access;
   open.options = options;
   smb::Opened opened;
-  if (auto status = co_await tree_->create(open, opened)) {
+  auto seen = generation_;
+  auto status = co_await tree_->create(open, opened);
+  // Opened afresh once a lost connection is mended. The change itself is not made again, since the
+  // server may have made it before the connection went.
+  if (lost(status) && co_await relink(seen)) {
+    status = co_await tree_->create(open, opened);
+  }
+  if (status) {
     co_return status;
   }
-  auto status = co_await change(opened);
-  auto closed = co_await tree_->close(opened.id);
+  auto tree = tree_;
+  status = co_await change(opened);
+  auto closed = co_await tree->close(opened.id);
   co_return status ? status : closed;
 }
 
@@ -469,7 +528,12 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
                     : !(mode & filesystem::kOwnerWrite) ? smb::kAttributeReadOnly
                                                         : 0;
   smb::Opened opened;
-  if (auto status = co_await tree_->create(open, opened)) {
+  auto seen = generation_;
+  auto status = co_await tree_->create(open, opened);
+  if (lost(status) && co_await relink(seen)) {
+    status = co_await tree_->create(open, opened);
+  }
+  if (status) {
     base::logDebug("Creating %s on %s failed: 0x%08x.", open.path.c_str(), identifier_.c_str(),
                    static_cast<unsigned>(status));
     co_return false;
@@ -626,15 +690,24 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
               co_return co_await tree_->setBasic(opened.id, smb::ntlm::fileTime(*owe.modified), 0);
             });
       }
-    } else if (auto kept = co_await handle(file, true)) {
-      if (owe.length) {
-        ok = !co_await tree_->setLength(kept->id, *owe.length);
-      }
-      if (ok && owe.modified) {
-        ok = !co_await tree_->setBasic(kept->id, smb::ntlm::fileTime(*owe.modified), 0);
-      }
     } else {
-      ok = false;
+      // Telling the server a length or a time again does no harm, so both are told again after a
+      // lost connection is mended.
+      for (int attempt = 0; attempt < 2; ++attempt) {
+        auto seen = generation_;
+        auto kept = co_await handle(file, true);
+        auto status = kept ? smb::kSuccess : smb::kNotFound;
+        if (kept && owe.length) {
+          status = co_await tree_->setLength(kept->id, *owe.length);
+        }
+        if (kept && !status && owe.modified) {
+          status = co_await tree_->setBasic(kept->id, smb::ntlm::fileTime(*owe.modified), 0);
+        }
+        ok = !status;
+        if (ok || !lost(status) || !co_await relink(seen)) {
+          break;
+        }
+      }
     }
     if (ok) {
       auto &entry = entries_[file];
@@ -643,13 +716,77 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
       owed_.erase(file);
     }
   }
+  // Marked before the request, which other requests may run beside, changing the list; a write
+  // meanwhile marks it again.
+  std::optional<smb::FileId> unflushed;
   for (auto &[inode, handle] : handles_) {
     if ((inode == file) && !handle.flushed) {
-      ok = !co_await tree_->flush(handle.id) && ok;
+      unflushed = handle.id;
       handle.flushed = true;
     }
   }
+  if (unflushed) {
+    ok = !co_await tree_->flush(*unflushed) && ok;
+  }
   co_return ok;
+}
+
+bool ShareFormat::lost(smb::Status status) {
+  switch (status) {
+  case smb::kConnectionDisconnected:
+  case smb::kConnectionReset:
+  case smb::kIoTimeout:
+  case smb::kUserSessionDeleted:
+  case smb::kNetworkSessionExpired:
+  case smb::kNetworkNameDeleted:
+    return true;
+  default:
+    return false;
+  }
+}
+
+base::Async<bool> ShareFormat::relink(uint64_t seen) {
+  auto held = co_await relinking_.lock();
+  if (generation_ != seen) {
+    co_return true;
+  }
+  auto started = base::MonotonicClock::now();
+  if (unreachableUntil_ && (started < *unreachableUntil_)) {
+    co_return false;
+  }
+
+  // What was kept open went with the connection, so there is nothing to close.
+  handles_.clear();
+  tree_->session()->connection()->close();
+
+  auto timer = base::Timer::create();
+  auto wait = std::chrono::milliseconds(500);
+  smb::Status status = smb::kSuccess;
+  for (;;) {
+    std::shared_ptr<smb::Tree> fresh;
+    status = co_await reconnect_(fresh);
+    if (!status) {
+      tree_ = std::move(fresh);
+      ++generation_;
+      unreachableUntil_.reset();
+      base::logInfo("%s was connected again.", identifier_.c_str());
+      co_return true;
+    }
+    // A server that answers and refuses is not asked again and again.
+    auto refused = (status == smb::kLogonFailure) || (status == smb::kAccessDenied) ||
+                   (status == smb::kNoPassword) || (status == smb::kBadNetworkName) ||
+                   (status == smb::kDialectRefused);
+    if (refused || (base::MonotonicClock::now() + wait - started > kRelinkFor)) {
+      break;
+    }
+    timer.setAfter(wait, wait / 4);
+    co_await base::Awaitable(executor_, timer.handle());
+    wait = std::min<std::chrono::milliseconds>(wait * 2, std::chrono::seconds(4));
+  }
+  unreachableUntil_ = base::MonotonicClock::now() + kRelinkAfter;
+  base::logWarning("%s could not be connected again: 0x%08x.", identifier_.c_str(),
+                   static_cast<unsigned>(status));
+  co_return false;
 }
 
 base::Async<bool> ShareFormat::commit(filesystem::Reader &) {

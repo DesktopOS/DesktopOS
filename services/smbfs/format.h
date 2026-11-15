@@ -7,8 +7,10 @@
  *   Desktop SMB File System
  **********************************************************/
 #pragma once
+#include <base/clock.h>
 #include <base/executor.h>
 #include <filesystem/format.h>
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -24,8 +26,12 @@ namespace desktop::smbfs {
 
 class ShareFormat final : public filesystem::Format {
 public:
-  ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tree, std::string label,
-              std::string identifier);
+  // Connects the share afresh, logging on again, when the connection it was reached through is
+  // lost: SmbFs's, which knows the share's address and login.
+  using Reconnect = std::function<base::Async<smb::Status>(std::shared_ptr<smb::Tree> &)>;
+
+  ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tree, Reconnect reconnect,
+              std::string label, std::string identifier);
   ~ShareFormat() override;
 
   const char *name() const override { return "smb"; }
@@ -124,7 +130,8 @@ private:
 
   // A handle to a file, opened by path if none is kept, for writing if `writing`; none if it
   // cannot be opened.
-  base::Async<std::optional<Handle>> handle(filesystem::Inode file, bool writing);
+  base::Async<std::optional<Handle>> handle(filesystem::Inode file, bool writing,
+                                            bool retried = false);
 
   // Closes the handle kept for a file, if one is.
   base::Async<bool> drop(filesystem::Inode file);
@@ -137,7 +144,25 @@ private:
   // Tells the server what is owed for a file, and has it flush what was written.
   base::Async<bool> settle(filesystem::Inode file);
 
+  // Whether a request failed because the connection, the session or the share's connection on it
+  // is gone, which connecting afresh may mend.
+  static bool lost(smb::Status status);
+
+  // Connects the share afresh, unless that was done since `seen`, the generation the failed request
+  // was made in; true once a fresh connection serves the share. Tries for a while, waiting longer
+  // between tries; a server that answers none of them is not tried again for a few seconds, so that
+  // each request meanwhile fails at once rather than waiting through the tries again.
+  base::Async<bool> relink(uint64_t seen);
+
+  base::Executor &executor_;
   std::shared_ptr<smb::Tree> tree_;
+  Reconnect reconnect_;
+
+  // Counts the connections the share has been reached through, so a request that failed on one
+  // already replaced does not replace it again.
+  uint64_t generation_ = 0;
+  base::AsyncMutex relinking_;
+  std::optional<base::Deadline> unreachableUntil_;
   std::string label_;
   std::string identifier_;
   bool readOnly_ = true;

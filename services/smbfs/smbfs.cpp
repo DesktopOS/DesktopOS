@@ -45,7 +45,6 @@ struct Mounted {
   std::string source;
   std::string target;
   bool encrypted = false;
-  std::shared_ptr<smb::Tree> tree;
   ShareFormat *format = nullptr;
   std::unique_ptr<filesystem::Volume> volume;
 
@@ -120,7 +119,10 @@ public:
       co_return status;
     }
 
-    auto made = std::make_unique<ShareFormat>(executor_, tree, location.share,
+    auto reconnect = [this, location, encrypt](std::shared_ptr<smb::Tree> &into) {
+      return relogon(location, encrypt, into);
+    };
+    auto made = std::make_unique<ShareFormat>(executor_, tree, std::move(reconnect), location.share,
                                               "smb:" + location.loginHost() + "/" + location.share);
     auto *format = made.get();
     auto volume = std::make_unique<filesystem::Volume>(
@@ -135,7 +137,6 @@ public:
     auto mounted = std::make_unique<Mounted>();
     mounted->source = source;
     mounted->encrypted = tree->encrypted();
-    mounted->tree = tree;
     mounted->format = format;
     mounted->volume = std::move(volume);
     auto *entry = mounted.get();
@@ -168,7 +169,6 @@ public:
       co_return SystemCallError::kNotFound;
     }
     auto source = mounted->source;
-    auto tree = mounted->tree;
     auto *format = mounted->format;
 
     // Written back first: the namespace withdraws the mount as it would a removed disk's, which
@@ -188,6 +188,9 @@ public:
       still->volume->detach();
     }
     (void)co_await format->closeAll();
+    // The format's, which is another than the one first connected once a lost connection was
+    // mended.
+    auto tree = format->tree();
     (void)co_await tree->disconnect();
     (void)co_await tree->session()->logoff();
     tree->session()->connection()->close();
@@ -219,6 +222,21 @@ public:
   }
 
 private:
+  // Connects a share afresh for its format, when the connection it was reached through was lost.
+  // The arguments are copied, since the format may ask after this caller's frame is gone.
+  base::Async<smb::Status> relogon(smb::Location location, bool encrypt,
+                                   std::shared_ptr<smb::Tree> &into) {
+    std::shared_ptr<smb::Session> session;
+    if (auto status = co_await logon(location, session)) {
+      co_return status;
+    }
+    auto status = co_await session->connect(location.share, encrypt, into);
+    if (status) {
+      session->connection()->close();
+    }
+    co_return status;
+  }
+
   base::Async<smb::Status> logon(const smb::Location &location,
                                  std::shared_ptr<smb::Session> &into) {
     if (!co_await reachKeys()) {

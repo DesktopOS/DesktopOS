@@ -1,23 +1,20 @@
-# Proposal: SMB shares that survive a lost connection, and connecting them from Files
+# Proposal: what SMB shares still lack, and connecting them from Files
 
-Status: proposal. Shares are mounted under `/Volumes` and read and written there
-([smb.md](smb.md)), over the [SMB client](../library/smb.md), with logins the
-[key agent](keys.md#ntlm) keeps. This describes what remains: surviving a lost connection,
+Status: proposal. Shares are mounted under `/Volumes`, read and written there and connected again
+after a lost connection ([smb.md](smb.md)), over the [SMB client](../library/smb.md), with logins
+the [key agent](keys.md#ntlm) keeps. This describes what remains: reads that report failure,
 hearing of changes from the server, and connecting from Files.
 
-## Connection lifetime
+## Reads that fail
 
-A lost connection, from the network going or the machine sleeping, would be reconnected by
-SmbFs: a new session, logged on through the agent again, with each open file reopened, through a
-durable handle where the server granted one and by name otherwise, and requests in flight sent
-again. Pages wait meanwhile; after a bounded time reads fail, and writeback keeps its pages to try
-again. Disconnecting withdraws the mount, and pages not yet written are lost, as when a disk is
-pulled.
+A share is connected again after a lost connection ([smb.md](smb.md#lost-connections)), but a read
+the server never answers still ends the program reading, since `read()` copies from the file's
+mapping ([files.md](files.md#formats-without-a-device)). A kernel copy for reads, as `pagesetWrite`
+is for writes, would let `read()` report `EIO`, for every file system; whether it costs reads of
+local files anything measurable is the question to answer first.
 
-A read that fails now ends the program reading, since `read()` copies from the file's mapping
-([files.md](files.md#formats-without-a-device)). A kernel copy for reads, as `pagesetWrite` is
-for writes, would let `read()` report `EIO`, for every file system; whether it costs reads of local
-files anything measurable is the question to answer first.
+Durable handles would keep files open across a lost connection, so a file renamed or replaced
+elsewhere meanwhile is not opened again as another.
 
 ## Leases and notifications
 
@@ -37,10 +34,10 @@ Change notifications (CHANGE_NOTIFY) would answer `Directory.watch` with changes
 
 ## Phases
 
-1. **Reconnection**, and a decision on reads that report `EIO`.
-2. **Leases and notifications**, in place of expiry.
-3. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
+1. **Leases and notifications**, in place of expiry.
+2. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
    saved shares connected at login.
+3. **Reads that report `EIO`**, once measured, and durable handles.
 
 Later, each its own proposal when needed: finding `.local` names and `_smb._tcp` servers
 (the network service has no mDNS), WS-Discovery, forwarding byte-range locks to the server,

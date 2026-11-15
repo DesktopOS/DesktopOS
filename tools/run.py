@@ -683,7 +683,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
     FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
-    file on the SMB fixture's plain share, and for --install, /install/,
+    file on the SMB fixture's plain share, /smb/restart, which restarts its server, and for --install, /install/,
     the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
     the one served."""
 
@@ -715,6 +715,11 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"logged in\n")
             else:
                 self.reply(401, b"who are you?\n", {"WWW-Authenticate": 'Basic realm="fixture"'})
+        elif self.path == "/smb/restart" and smb_fixture_directory:
+            if restart_smbd():
+                self.reply(200, b"restarted\n")
+            else:
+                self.reply(500, b"smbd did not start again\n")
         elif self.path == "/smb/change" and smb_fixture_directory:
             with open(os.path.join(smb_fixture_directory, "plain", "changing.txt"), "w") as out:
                 out.write(SMB_FIXTURE_CHANGED)
@@ -847,6 +852,9 @@ SMB_FIXTURE_PASSWORD = "fixture-password"
 # of them. Its byte n is n % 251, which the suite checks.
 SMB_FIXTURE_BIG = 3 * 1024 * 1024 + 12345
 
+# How the SMB fixture's smbd is started, its program, configuration and port, which /smb/restart starts it with again.
+smb_fixture_server: tuple[str, str, int] | None = None
+
 # Keeps the SMB fixture's reaper's pipe open for as long as this program runs; see start_smb_server.
 smb_reaper: subprocess.Popen[bytes] | None = None
 
@@ -864,7 +872,7 @@ def start_smb_server() -> str:
     A reaper started beside smbd kills every process naming this run's directory, smbd and the helpers it starts for
     share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
     Samba run from inetd would leave those helpers running."""
-    global smb_reaper, smb_fixture_directory
+    global smb_reaper, smb_fixture_directory, smb_fixture_server
     smbd = shutil.which("samba-dot-org-smbd") or "/opt/homebrew/sbin/samba-dot-org-smbd"
     pdbedit = shutil.which("pdbedit") or "/opt/homebrew/bin/pdbedit"
     if not os.path.exists(smbd) or not os.path.exists(pdbedit):
@@ -935,14 +943,8 @@ def start_smb_server() -> str:
         check=True,
     )
 
-    with open(os.path.join(directory, "log", "smbd.out"), "w") as log:
-        server = subprocess.Popen(
-            [smbd, "-s", config, "--foreground", "--no-process-group"],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=log,
-            start_new_session=True,
-        )
+    smb_fixture_server = (smbd, config, port)
+    started = launch_smbd()
     smb_reaper = subprocess.Popen(
         [
             sys.executable,
@@ -954,16 +956,49 @@ def start_smb_server() -> str:
         stdin=subprocess.PIPE,
         start_new_session=True,
     )
+    if started:
+        return f"netsmb={port} netsmbuser={user}"
+    print(f"Samba did not start; see {directory}/log. The suite's SMB checks will be skipped.", file=sys.stderr)
+    return ""
+
+
+def launch_smbd() -> bool:
+    """Starts the SMB fixture's smbd in a session of its own, which start_smb_server described in smb_fixture_server,
+    and returns whether it listened within ten seconds."""
+    assert smb_fixture_server and smb_fixture_directory
+    smbd, config, port = smb_fixture_server
+    with open(os.path.join(smb_fixture_directory, "log", "smbd.out"), "a") as log:
+        server = subprocess.Popen(
+            [smbd, "-s", config, "--foreground", "--no-process-group"],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as attempt:
             if not attempt.connect_ex(("127.0.0.1", port)):
-                return f"netsmb={port} netsmbuser={user}"
+                return True
         if server.poll() is not None:
+            return False
+        time.sleep(0.1)
+    return False
+
+
+def restart_smbd() -> bool:
+    """Ends the SMB fixture's smbd and the helpers it started, so every connection to it is lost, as when a server
+    restarts, and starts it again on the same port."""
+    assert smb_fixture_directory
+    subprocess.run(["pkill", "-f", os.path.join(smb_fixture_directory, "smb.conf")], check=False)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if subprocess.run(
+            ["pgrep", "-f", os.path.join(smb_fixture_directory, "smb.conf")], capture_output=True
+        ).returncode:
             break
         time.sleep(0.1)
-    print(f"Samba did not start; see {directory}/log. The suite's SMB checks will be skipped.", file=sys.stderr)
-    return ""
+    return launch_smbd()
 
 
 def set_memory(command: list[str], size: str) -> None:
