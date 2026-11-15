@@ -166,7 +166,7 @@ Enter or **Older** moves to the next match toward older output, and Shift+Enter 
 next toward newer, wrapping at either end. The count, such as `3 of 12`, runs from the newest. The
 match moved to is [selected](#copy-and-paste), so Super+C copies it and it stays selected when the
 search ends; the view scrolls it clear of the bar. Every other match in view is tinted
-`colors.selectionRow`. Output keeps being searched, and the count kept current, while the bar is open.
+the appearance's `selectionRow` color. Output keeps being searched, and the count kept current, while the bar is open.
 
 Super+C copies the field's selection when it has one and the screen's selection otherwise; Super+V, X
 and A act on the field while it has the keyboard.

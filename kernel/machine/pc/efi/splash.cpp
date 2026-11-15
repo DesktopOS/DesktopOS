@@ -33,7 +33,7 @@ constexpr int64_t kLogoY = 300;
 constexpr int64_t kLogoWidth = 672;
 constexpr int64_t kLogoHeight = 212;
 
-// Painted when the pictures cannot be: the default desktop color, colors.desktop in
+// Painted when the pictures cannot be: the default desktop color, the Standard scheme's in
 // library/ui/appearance.json, which the kernel console also uses.
 constexpr uint8_t kDesktop[3] = {0x27, 0x31, 0x3b};
 

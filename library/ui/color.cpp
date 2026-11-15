@@ -79,7 +79,8 @@ public:
     auto rgb = parseColor(value_.get());
     p.box(swatch, shown.available && rgb ? *rgb : colors.face);
     p.ring(swatch, colors.shadow, colors.shadow);
-    if (!rgb) {
+    // Empty is no color rather than a wrong one, as an optional setting left unset is.
+    if (!rgb && !value_.get().empty()) {
       p.text("?", swatch.x + 3, swatch.y, swatch.height, colors.grayText);
     }
     p.dropArrow(b.x + b.width - 11, b.y + (b.height - 4) / 2,

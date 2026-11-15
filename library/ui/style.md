@@ -9,17 +9,17 @@ pointer and Encarta 96's scroll bar. Everything is drawn from lines, fills and v
 scales with the display.
 
 Colors and fonts are settings in the `system.appearance` domain, whose schema is
-[appearance.json](appearance.json). This document names colors by their key there (`colors.face`),
-and the schema holds their defaults. The domain also holds the desktop's
-[wallpaper](../../services/windows.md#the-desktop).
+[appearance.json](appearance.json). The colors are a [scheme](#schemes)'s, and this document names
+them by their key within one (`face`, `hud.rule`); the schema holds Standard's. The domain also
+holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
 
 ## Principles
 
 - **Flat at rest, raised under the pointer.** A control at rest has at most a one-unit rule. Under
   the pointer it raises by one unit, and pressed it sinks by one. Nothing moves or changes size,
   except that a pressed control's contents shift one unit down and right.
-- **Fill says what a control is.** `colors.window` (white) takes typing or a choice;
-  `colors.face` (gray) is pressed.
+- **Fill says what a control is.** `window` (white) takes typing or a choice; `face` (gray) is
+  pressed.
 - **Flat color.** Gradients are used for title bars and the color picker's spectrum and hue strip.
 - **Crisp edges, smooth glyphs.** Axis-aligned fills and outlines snap to device pixels.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
@@ -54,7 +54,7 @@ JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
 
 Section headings use the UI family and size in bold, with regular text as a fallback. Settings
 reserves a 26-unit heading row, adding space above and below the ink between groups. Supporting
-labels use `colors.secondaryText`; status messages use normal text. Text baselines and horizontal
+labels use `secondaryText`; status messages use normal text. Text baselines and horizontal
 centering round once at the UI's device scale.
 
 ## Controls
@@ -150,8 +150,8 @@ toolbar button is. A dialog has only Close. A tab too narrow for every button dr
 Fullscreen. The bar is a
 gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is
 unfocused.
-The default active gradient uses white text over dark blues; the inactive gradient uses dark
-text over light grays. User-selected colors are drawn as supplied.
+The active gradient runs from the scheme's accent to a lighter tone of it, with white text; the
+inactive gradient uses dark text over light grays. Colors a scheme sets are drawn as supplied.
 Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
 full border.
 
@@ -160,7 +160,7 @@ buttons. The tab shown is the gradient; the others are the face inside a one-uni
 control at rest, with their titles in `text`.
 
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them in
-`colors.hud.rule`. It is drawn in the [HUD look](#hud-surfaces), as are the menus, sliders and
+`hud.rule`. It is drawn in the [HUD look](#hud-surfaces), as are the menus, sliders and
 tooltips it opens; its dialogs are framed and classic.
 
 With GPU composition, floating surfaces have soft shadows, popups and dialogs reveal from their
@@ -176,8 +176,8 @@ The desktop's own surfaces are the one deliberate departure from the classic loo
 the menus, sliders and tooltips it opens, the launcher and the volume and brightness notifications,
 which are [HUD surfaces](../../services/windows.md#hud-surfaces), and windows' menus. They are dark,
 translucent and without frame or title bar, so they read as the desktop's own rather than an
-application's. Their colors are `colors.hud` in `system.appearance`: a background covering
-`colors.hud.opacity` percent of what is beneath, and opaque text, secondary text, search field,
+application's. Their colors are a scheme's `hud`: a background covering `hud.opacity` percent of
+what is beneath, and opaque text, secondary text, search field,
 selection and rules. `ui::hudColors` makes their palette. Its `Colors::faceOpacity` carries the
 opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
@@ -185,6 +185,34 @@ controls as plates rather than bevels: a push button is a plate in the field col
 has none at rest, and either is `latched` under the pointer and the selection while held. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
 color under the pointer. Only the background is translucent; nothing behind it is blurred.
+
+## Schemes
+
+A color scheme is a named set of every color above, and `scheme` in `system.appearance` chooses
+the one drawn in. Standard is the Windows 2000 look; the others the schema ships differ only in
+their `accent`, as the Windows 2000 schemes mostly differed in their title bars and selection. A
+person can change a shipped scheme or add one in Settings, and a scheme may set any color itself.
+
+Each scheme is made from its `accent`. The selection and the focused title bar's left end are the
+accent itself, and these colors, which the scheme leaves empty unless it sets them, are made from
+it by `ui::accented`:
+
+| Color | Made as |
+|---|---|
+| `caption.activeEnd` | the accent, 0.25 lighter |
+| `pointedRule` | a mid tone, at about half the accent's chroma |
+| `selectionRow` | a pale tint, at a quarter of its chroma |
+| `hud.selection` | a mid tone a little more saturated than the accent, for white text on a dark surface |
+| `hud.background`, `hud.field`, `hud.rule` | three dark tones, at a fifth of its chroma |
+
+Each keeps the accent's hue at a fixed OKLCH lightness, and the share of its chroma that
+[appearance.cpp](appearance.cpp) gives, reduced where sRGB cannot show it. Lightness in OKLCH is
+perceptual, so every accent gives the contrasts Standard's navy does, a gray accent gives grays,
+and the HUD leans toward the scheme's hue without leaving near-black. From Standard's navy, the
+fractions make the Windows 2000 title bar and Office 2000 rule and selection row blues.
+
+The other colors, the face, the bevels, the text and the unfocused title bar, are the same in
+every shipped scheme, so a scheme cannot make a bevel or a label unreadable unless it sets them.
 
 ## Icons
 

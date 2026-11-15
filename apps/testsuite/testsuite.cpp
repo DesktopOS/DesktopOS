@@ -11364,10 +11364,8 @@ static int useSettingsCommand() {
     appearance.push_back(key);
     return true;
   });
-  for (const char *key :
-       {"system.appearance.colors", "system.appearance.colors.face",
-        "system.appearance.colors.caption", "system.appearance.colors.caption.activeStart",
-        "system.appearance.fonts.ui.size"}) {
+  for (const char *key : {"system.appearance.scheme", "system.appearance.schemes",
+                          "system.appearance.fonts.ui.size"}) {
     if (std::find(appearance.begin(), appearance.end(), key) == appearance.end()) {
       desktop::base::logError("  Settings list printed no %s: %s", key, keys.c_str());
       ++failures;

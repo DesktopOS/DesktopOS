@@ -731,6 +731,24 @@ void mapForm() {
             form.refresh(*registry, "apps.maps") &&
             Form::entryNames(*map) == std::vector<std::string>{"Classic", "Paper", "Night"},
         "an entry added elsewhere appears");
+
+  // An optional key with no empty spelling is unset by emptying it, as a color a scheme makes
+  // from its accent is.
+  form.field("apps.maps.schemes.Paper.link")->content.set("https://example.com/");
+  check(form.apply(*registry, error) && registry->get("apps.maps.schemes.Paper.link"),
+        "an optional key is written");
+  form.field("apps.maps.schemes.Paper.link")->content.set("");
+  tree.update(form.view());
+  check(ui::enabled(tree.find("apply")->element), "an optional key emptied leaves Apply enabled");
+  check(form.apply(*registry, error) && !registry->get("apps.maps.schemes.Paper.link") &&
+            registry->get("apps.maps.schemes.Paper.background")->asString() == "#FFFFFF",
+        "and Apply unsets it, keeping the rest of its entry");
+  form.field("apps.maps.schemes.Paper.link")->content.set("https://example.com/");
+  check(form.apply(*registry, error), "an optional key is written again");
+  form.restoreDefaults();
+  check(form.field("apps.maps.schemes.Paper.link")->content.get().empty() &&
+            form.apply(*registry, error) && !registry->get("apps.maps.schemes.Paper.link"),
+        "Restore defaults empties an optional key its schema ships no value for");
   removeTree(root);
 }
 
@@ -1419,9 +1437,13 @@ void appearance() {
   check(ui::Appearance::from(defaults) == ui::Appearance{},
         "the built-in appearance is the schema's defaults");
 
+  check(ui::accented(ui::Colors{}) == ui::Colors{},
+        "the built-in colors marked as made from the accent are what it makes");
+
   Store edited(schema);
   check(edited.loadText("",
-                        R"({"colors": {"face": "#102030"},
+                        R"({"scheme": "Brick",
+                            "schemes": {"Brick": {"face": "#102030", "hud": {"rule": "#010203"}}},
                             "fonts": {"ui": {"size": 14}, "monospace": {"size": 16}},
                             "wallpaper": {"image": "/User/Home/Beach.jpg", "placement": "tile"}})",
                         error),
@@ -1434,6 +1456,36 @@ void appearance() {
         "the wallpaper's path and placement are read");
   check(look.colors.text == ui::Colors{}.text && look.caption.bold,
         "and everything else keeps its default");
+
+  // Brick ships only its accent, so the rest of its accent's family is made from it, except the
+  // one color the user set.
+  ui::Colors brick;
+  brick.accent = look.colors.accent;
+  brick = ui::accented(brick);
+  check(look.colors.accent != ui::Colors{}.accent && look.colors.selection == look.colors.accent &&
+            look.colors.caption.activeStart == look.colors.accent &&
+            look.colors.caption.activeEnd == brick.caption.activeEnd &&
+            look.colors.hud.background == brick.hud.background &&
+            look.colors.hud.rule == 0x00010203,
+        "a scheme's colors come from its accent unless it sets them");
+  check(look.colors.hud.background != ui::Colors{}.hud.background &&
+            look.colors.selectionRow != ui::Colors{}.selectionRow,
+        "a different accent makes different colors");
+
+  Store unknown(schema);
+  check(unknown.loadText("", R"({"scheme": "Nowhere"})", error) &&
+            ui::Appearance::from(unknown).colors == ui::Colors{},
+        "a scheme no scheme has draws in the built-in colors");
+
+  // A gray accent makes grays: nothing in the family leans toward a hue it does not have.
+  ui::Colors gray;
+  gray.accent = 0x00505050;
+  gray = ui::accented(gray);
+  for (uint32_t made : {gray.caption.activeEnd, gray.pointedRule, gray.selectionRow,
+                        gray.hud.selection, gray.hud.background, gray.hud.field, gray.hud.rule}) {
+    auto r = made >> 16 & 0xff, g = made >> 8 & 0xff, b = made & 0xff;
+    check(std::max({r, g, b}) - std::min({r, g, b}) <= 1, "a gray accent makes grays");
+  }
 }
 
 // Flexible button positions exercise pixel phases at fractional DPI. Opposite edges

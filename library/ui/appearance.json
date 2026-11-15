@@ -1,136 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Appearance",
-  "description": "Colors, fonts and the wallpaper for controls, window frames and the desktop. See library/ui/style.md for where each is used.",
+  "description": "The color scheme, fonts and wallpaper for controls, window frames and the desktop. See library/ui/style.md for where each is used.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "colors": {
-      "type": "object",
-      "title": "Colors",
-      "additionalProperties": false,
-      "properties": {
-        "face": {
-          "type": "string", "format": "color", "default": "#D4D0C8",
-          "title": "Face",
-          "description": "Control faces, window borders, menus and the panel."
-        },
-        "window": {
-          "type": "string", "format": "color", "default": "#FFFFFF",
-          "title": "Window",
-          "description": "Fields, combo boxes, lists and drop-down lists."
-        },
-        "text": {
-          "type": "string", "format": "color", "default": "#000000",
-          "title": "Text",
-          "description": "Text and glyphs."
-        },
-        "grayText": {
-          "type": "string", "format": "color", "default": "#808080",
-          "title": "Disabled text",
-          "description": "Text and glyphs of a disabled control."
-        },
-        "secondaryText": {
-          "type": "string", "format": "color", "default": "#595650",
-          "title": "Secondary text",
-          "description": "Supporting labels and keyboard help."
-        },
-        "highlight": {
-          "type": "string", "format": "color", "default": "#FFFFFF",
-          "title": "Highlight",
-          "description": "The light half of a raise or sink, and of an etched line."
-        },
-        "shadow": {
-          "type": "string", "format": "color", "default": "#808080",
-          "title": "Shadow",
-          "description": "The one-unit rule around a control at rest, and the dark half of an etched line."
-        },
-        "raiseShadow": {
-          "type": "string", "format": "color", "default": "#606060",
-          "title": "Raise shadow",
-          "description": "The dark half of a one-unit raise or sink: a control under the pointer or pressed."
-        },
-        "darkShadow": {
-          "type": "string", "format": "color", "default": "#404040",
-          "title": "Dark shadow",
-          "description": "The rule around the default push button."
-        },
-        "latched": {
-          "type": "string", "format": "color", "default": "#E6E3DD",
-          "title": "Latched",
-          "description": "The fill of a latched toolbar button, and the scroll bar and trackbar channel."
-        },
-        "pointedRule": {
-          "type": "string", "format": "color", "default": "#7488AD",
-          "title": "Pointed rule",
-          "description": "The rule around a check box or radio button under the pointer."
-        },
-        "selection": {
-          "type": "string", "format": "color", "default": "#0A246A",
-          "title": "Selection",
-          "description": "Selected text and the highlighted menu row."
-        },
-        "selectionText": {
-          "type": "string", "format": "color", "default": "#FFFFFF",
-          "title": "Selection text",
-          "description": "Text drawn on the selection color."
-        },
-        "selectionRow": {
-          "type": "string", "format": "color", "default": "#C8D3E8",
-          "title": "Selection row",
-          "description": "The row behind a selected list item in the focused window."
-        },
-        "inactiveSelectionRow": {
-          "type": "string", "format": "color", "default": "#E4E2DD",
-          "title": "Unfocused selection row",
-          "description": "The row behind a selected list item in any other window. Its label sits on the face color."
-        },
-        "scrollThumb": {
-          "type": "string", "format": "color", "default": "#ADA9A0",
-          "title": "Scroll thumb",
-          "description": "The scroll bar thumb while the pointer is elsewhere."
-        },
-        "scrollThumbPointed": {
-          "type": "string", "format": "color", "default": "#404040",
-          "title": "Pointed scroll thumb",
-          "description": "The scroll bar thumb while the pointer is anywhere on its bar."
-        },
-        "desktop": {
-          "type": "string", "format": "color", "default": "#27313B",
-          "title": "Desktop",
-          "description": "The screen where no window covers it."
-        },
-        "caption": {
-          "type": "object",
-          "title": "Title bars",
-          "description": "Each title bar is a left-to-right gradient from its start color to its end color.",
-          "additionalProperties": false,
-          "properties": {
-            "activeStart": {"type": "string", "format": "color", "default": "#0A246A", "title": "Focused, left"},
-            "activeEnd": {"type": "string", "format": "color", "default": "#4972A5", "title": "Focused, right"},
-            "activeText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Focused title"},
-            "inactiveStart": {"type": "string", "format": "color", "default": "#B0ADA6", "title": "Unfocused, left"},
-            "inactiveEnd": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused, right"},
-            "inactiveText": {"type": "string", "format": "color", "default": "#3C3B38", "title": "Unfocused title"}
-          }
-        },
-        "hud": {
-          "type": "object",
-          "title": "Desktop bar, launcher and menus",
-          "description": "The dark, translucent surfaces that are the desktop's own: the bar and the menus and sliders it opens, the launcher, the volume and brightness notifications, and windows' menus.",
-          "additionalProperties": false,
-          "properties": {
-            "background": {"type": "string", "format": "color", "default": "#1C2026", "title": "Background"},
-            "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Opacity", "x-ui-unit": "%", "description": "How much of the background covers what is beneath. Text and the selection stay opaque.", "x-ui-control": "slider"},
-            "field": {"type": "string", "format": "color", "default": "#2A3039", "title": "Search field"},
-            "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},
-            "secondaryText": {"type": "string", "format": "color", "default": "#98A2B0", "title": "Secondary text"},
-            "selection": {"type": "string", "format": "color", "default": "#335FB8", "title": "Selection"},
-            "selectionText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Selected text"},
-            "rule": {"type": "string", "format": "color", "default": "#38404B", "title": "Rules", "description": "Separators and the level meter's track."}
-          }
-        }
-      }
+    "scheme": {
+      "type": "string",
+      "title": "Color scheme",
+      "description": "The scheme below that controls, window frames, the desktop and the desktop bar draw in. A name no scheme has draws in Standard's built-in colors.",
+      "x-ui-keys-of": "schemes",
+      "default": "Standard"
     },
     "wallpaper": {
       "type": "object",
@@ -187,6 +67,152 @@
           "properties": {
             "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to JetBrainsMono Nerd Font Mono.", "x-ui-control": "font", "x-ui-font": "fixed"},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units", "x-ui-control": "spin"}
+          }
+        }
+      }
+    },
+    "schemes": {
+      "type": "object",
+      "title": "Color schemes",
+      "description": "Color schemes by name. Each is an accent and the colors made from it; a scheme may set any of those itself, and each other color it leaves out is Standard's.",
+      "x-ui-entry-noun": "scheme",
+      "default": {
+        "Standard": {},
+        "Brick": {"accent": "#7A1E14"},
+        "Eggplant": {"accent": "#4B2466"},
+        "Maple": {"accent": "#6B3A10"},
+        "Marine": {"accent": "#0B4F63"},
+        "Slate": {"accent": "#3A4A5C"},
+        "Spruce": {"accent": "#1E4D2B"}
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "accent": {
+            "type": "string", "format": "color", "default": "#0A246A",
+            "title": "Accent",
+            "description": "The one color the scheme is made from: the selection, the focused title bar and the colors left empty below."
+          },
+          "face": {
+            "type": "string", "format": "color", "default": "#D4D0C8",
+            "title": "Face",
+            "description": "Control faces, window borders, menus and the panel."
+          },
+          "window": {
+            "type": "string", "format": "color", "default": "#FFFFFF",
+            "title": "Window",
+            "description": "Fields, combo boxes, lists and drop-down lists."
+          },
+          "text": {
+            "type": "string", "format": "color", "default": "#000000",
+            "title": "Text",
+            "description": "Text and glyphs."
+          },
+          "grayText": {
+            "type": "string", "format": "color", "default": "#808080",
+            "title": "Disabled text",
+            "description": "Text and glyphs of a disabled control."
+          },
+          "secondaryText": {
+            "type": "string", "format": "color", "default": "#595650",
+            "title": "Secondary text",
+            "description": "Supporting labels and keyboard help."
+          },
+          "highlight": {
+            "type": "string", "format": "color", "default": "#FFFFFF",
+            "title": "Highlight",
+            "description": "The light half of a raise or sink, and of an etched line."
+          },
+          "shadow": {
+            "type": "string", "format": "color", "default": "#808080",
+            "title": "Shadow",
+            "description": "The one-unit rule around a control at rest, and the dark half of an etched line."
+          },
+          "raiseShadow": {
+            "type": "string", "format": "color", "default": "#606060",
+            "title": "Raise shadow",
+            "description": "The dark half of a one-unit raise or sink: a control under the pointer or pressed."
+          },
+          "darkShadow": {
+            "type": "string", "format": "color", "default": "#404040",
+            "title": "Dark shadow",
+            "description": "The rule around the default push button."
+          },
+          "latched": {
+            "type": "string", "format": "color", "default": "#E6E3DD",
+            "title": "Latched",
+            "description": "The fill of a latched toolbar button, and the scroll bar and trackbar channel."
+          },
+          "pointedRule": {
+            "type": "string", "format": "color",
+            "title": "Pointed rule",
+            "description": "The rule around a check box or radio button under the pointer. Left empty, made from the accent."
+          },
+          "selection": {
+            "type": "string", "format": "color",
+            "title": "Selection",
+            "description": "Selected text and the highlighted menu row. Left empty, made from the accent."
+          },
+          "selectionText": {
+            "type": "string", "format": "color", "default": "#FFFFFF",
+            "title": "Selection text",
+            "description": "Text drawn on the selection color."
+          },
+          "selectionRow": {
+            "type": "string", "format": "color",
+            "title": "Selection row",
+            "description": "The row behind a selected list item in the focused window. Left empty, made from the accent."
+          },
+          "inactiveSelectionRow": {
+            "type": "string", "format": "color", "default": "#E4E2DD",
+            "title": "Unfocused selection row",
+            "description": "The row behind a selected list item in any other window. Its label sits on the face color."
+          },
+          "scrollThumb": {
+            "type": "string", "format": "color", "default": "#ADA9A0",
+            "title": "Scroll thumb",
+            "description": "The scroll bar thumb while the pointer is elsewhere."
+          },
+          "scrollThumbPointed": {
+            "type": "string", "format": "color", "default": "#404040",
+            "title": "Pointed scroll thumb",
+            "description": "The scroll bar thumb while the pointer is anywhere on its bar."
+          },
+          "desktop": {
+            "type": "string", "format": "color", "default": "#27313B",
+            "title": "Desktop",
+            "description": "The screen where no window covers it."
+          },
+          "caption": {
+            "type": "object",
+            "title": "Title bars",
+            "description": "Each title bar is a left-to-right gradient from its start color to its end color.",
+            "additionalProperties": false,
+            "properties": {
+              "activeStart": {"type": "string", "format": "color", "title": "Focused, left", "description": "Left empty, the accent."},
+              "activeEnd": {"type": "string", "format": "color", "title": "Focused, right", "description": "Left empty, made from the accent."},
+              "activeText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Focused title"},
+              "inactiveStart": {"type": "string", "format": "color", "default": "#B0ADA6", "title": "Unfocused, left"},
+              "inactiveEnd": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused, right"},
+              "inactiveText": {"type": "string", "format": "color", "default": "#3C3B38", "title": "Unfocused title"}
+            }
+          },
+          "hud": {
+            "type": "object",
+            "title": "Desktop bar, launcher and menus",
+            "description": "The dark, translucent surfaces that are the desktop's own: the bar and the menus and sliders it opens, the launcher, the volume and brightness notifications, and windows' menus.",
+            "additionalProperties": false,
+            "properties": {
+              "background": {"type": "string", "format": "color", "title": "Background", "description": "Left empty, made from the accent."},
+              "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Opacity", "x-ui-unit": "%", "description": "How much of the background covers what is beneath. Text and the selection stay opaque.", "x-ui-control": "slider"},
+              "field": {"type": "string", "format": "color", "title": "Search field", "description": "Left empty, made from the accent."},
+              "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},
+              "secondaryText": {"type": "string", "format": "color", "default": "#98A2B0", "title": "Secondary text"},
+              "selection": {"type": "string", "format": "color", "title": "Selection", "description": "Left empty, made from the accent."},
+              "selectionText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Selected text"},
+              "rule": {"type": "string", "format": "color", "title": "Rules", "description": "Separators and the level meter's track. Left empty, made from the accent."}
+            }
           }
         }
       }

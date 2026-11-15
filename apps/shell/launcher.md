@@ -208,7 +208,7 @@ used.
 Their buffers are [translucent](../../services/windows.md#translucent-windows), premultiplied
 `argb8888` blended over what is beneath on both backends: blending a HUD-sized surface is cheap on
 the CPU too. What is behind is not blurred; that would be a GPU-only effect, and its cost is
-unmeasured. Their colors are `colors.hud` in `system.appearance`
+unmeasured. Their colors are the chosen scheme's `hud` in `system.appearance`
 ([style.md](../../library/ui/style.md#hud-surfaces)), which `ui::hudColors` turns into a palette.
 
 Super+Space reaches the Shell as a [panel event](../../services/windows.md#panel-events), and

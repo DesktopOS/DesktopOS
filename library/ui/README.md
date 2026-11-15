@@ -87,7 +87,7 @@ scroll instead. A fill gets its share and keeps to its limits; what a limit hold
 given to the others. A label clips its text, and a `ui::paragraph` breaks its text at spaces
 with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
 which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
-text, a same-sized bold heading, or secondary text in `colors.secondaryText`. Headings fall back
+text, a same-sized bold heading, or secondary text in the `secondaryText` color. Headings fall back
 to regular text when bold is unavailable.
 
 `ui::labelled` makes a row of a label and the controls it names. In a `ui::grid`, the first
@@ -462,7 +462,8 @@ Picker gestures write the binding before the optional guarded change action runs
 changing hue at black only moves the marker until brightness changes. Direct hex
 editing uses the ordinary [text editing](#text-editing) contract, including clipboard
 and undo, and does not invoke the picker's action. An incomplete or invalid hex value
-shows a question mark on the swatch; opening it starts from black. The caller owns
+shows a question mark on the swatch, and an empty one, as an optional setting left unset has, an
+empty swatch; opening either starts from black. The caller owns
 validation of direct edits before saving, as Settings does through its schema.
 
 ## Controls

@@ -263,6 +263,8 @@ public:
       const auto *node = field.node;
       if (const auto *fallback = element(field, node ? node->find("default") : nullptr)) {
         set(field, *fallback);
+      } else if (unsettable(field)) {
+        field.content.set(std::string());
       }
     }
     status = "Preview defaults restored for " + group->heading + ".";
@@ -839,6 +841,9 @@ private:
       if (value) {
         take(*field, *value);
         set(*field, *value);
+      } else if (unsettable(*field)) {
+        field->loaded.clear();
+        field->content.set(std::string());
       }
       field->external = false;
     }
@@ -1078,12 +1083,12 @@ private:
   // What keeps Apply disabled: the first edit, in any domain and not only the one shown, that Apply
   // would write without a value, named by where it is; nothing when every edit has one. A field
   // Apply leaves alone may be empty: an optional key the store does not hold, such as a plumbing
-  // rule's file when the rule makes a URL.
+  // rule's file when the rule makes a URL. So may one Apply resets (unsettable).
   std::string missing() const {
     auto filled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
       return field.type == "object" || field.type == "boolean" || field.type == "array" ||
              field.map || field.readOnly || !field.content.get().empty() || emptyAllowed(field) ||
-             !written(fields, 0, fields.size(), field);
+             unsettable(field) || !written(fields, 0, fields.size(), field);
     };
     // The domain's heading, then an array element's array, as their headings show them.
     auto place = [this](const Field &field) {
@@ -1134,6 +1139,15 @@ private:
     return !minimum || (minimum->isInteger() && minimum->asInteger() == 0);
   }
 
+  // Whether emptying a field unsets its key, which Apply then resets: one with no default and no
+  // empty spelling, such as a color a scheme makes from its accent unless it is given one. The
+  // value of the layers below the user's, if they hold one, comes back.
+  static bool unsettable(const Field &field) {
+    return field.node && !field.readOnly && !field.array && !field.map && field.type != "object" &&
+           field.type != "boolean" && field.type != "array" && !field.node->find("default") &&
+           !emptyAllowed(field);
+  }
+
   bool collect(const Group &group, Changes &changes, Diagnostic &error) const {
     for (size_t index = group.first; index < group.first + group.count; ++index) {
       const auto &field = *fields_[index];
@@ -1143,7 +1157,7 @@ private:
         }
         continue;
       }
-      if (!collectField(fields_, group.first, group.count, field, changes.updates, error)) {
+      if (!collectField(fields_, group.first, group.count, field, changes, error)) {
         return false;
       }
     }
@@ -1171,7 +1185,7 @@ private:
         changes.updates.push_back({key, Value(Value::Object{})});
       }
       for (const auto &field : entry->fields) {
-        if (!collectField(entry->fields, 0, entry->fields.size(), *field, changes.updates, error)) {
+        if (!collectField(entry->fields, 0, entry->fields.size(), *field, changes, error)) {
           return false;
         }
       }
@@ -1210,13 +1224,18 @@ private:
   }
 
   // One control's edit, if it has one. An array's elements are among `fields[first, first+count)`,
-  // and the array is written whole when any element was edited.
+  // and the array is written whole when any element was edited. An unsettable field emptied is
+  // reset.
   static bool collectField(const std::vector<std::unique_ptr<Field>> &fields, size_t first,
-                           size_t count, const Field &field, std::vector<SettingUpdate> &updates,
-                           Diagnostic &error) {
+                           size_t count, const Field &field, Changes &changes, Diagnostic &error) {
     if (field.type == "object" || field.readOnly || !written(fields, first, count, field)) {
       return true;
     }
+    if (unsettable(field) && field.content.get().empty()) {
+      changes.resets.push_back(field.key);
+      return true;
+    }
+    auto &updates = changes.updates;
     if (field.array) {
       if (updates.empty() || updates.back().path != field.key) {
         updates.push_back({field.key, Value(Value::Array{})});

@@ -953,8 +953,8 @@ once and leaves its application's place as it was.
 
 ## The desktop
 
-Where no window covers, the screen shows the desktop: `colors.desktop` in `system.appearance`,
-and over it the picture `wallpaper.image` names, placed as `wallpaper.placement` says. The
+Where no window covers, the screen shows the desktop: the chosen scheme's `desktop` color in
+`system.appearance`, and over it the picture `wallpaper.image` names, placed as `wallpaper.placement` says. The
 [schema](../library/ui/appearance.json) describes the placements; center and tile draw a picture
 pixel per logical unit, so the picture follows display scaling as everything else does. By
 default the picture is the boot splash's scene, filling the screen, so the first frame continues
