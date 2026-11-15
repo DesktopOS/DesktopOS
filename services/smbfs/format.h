@@ -91,6 +91,7 @@ public:
                            bool replace, filesystem::Entry &renamed,
                            filesystem::Inode &displaced) override;
   base::Async<bool> awaitChange(filesystem::Reader &reader, filesystem::Inode directory) override;
+  base::Async<bool> stopAwaiting(filesystem::Reader &reader, filesystem::Inode directory) override;
   base::Async<std::optional<Break>> awaitBreak(filesystem::Reader &reader) override;
   base::Async<bool> answer(filesystem::Reader &reader, const Break &done) override;
   bool listingHeld(filesystem::Inode directory) const override;
@@ -144,7 +145,8 @@ private:
   bool pathOf(filesystem::Inode inode, std::string &into) const;
 
   // The inode a name is known by: the server's identifier, or one made up for the mount's life
-  // where the server has none.
+  // where the server has none. inodeOf() also records the name as where the inode is.
+  filesystem::Inode identify(uint64_t fileId, filesystem::Inode parent, const std::string &name);
   filesystem::Inode inodeOf(uint64_t fileId, filesystem::Inode parent, const std::string &name);
 
   // The inode of the name `name` in `directory`, if the format has seen it.
@@ -184,6 +186,11 @@ private:
 
   // Forgets a name that is gone: where it was, what it was, what it owed and its lease.
   void forget(filesystem::Inode inode);
+
+  // Records that the format changed where an inode is, once the server has: made, renamed or
+  // removed it. A listing under way meanwhile may show the server as it was before, so list() keeps
+  // what the format did over what it shows.
+  void moved(filesystem::Inode inode);
 
   // Opens with `open`, asking for the inode's lease, and again with a new key if the server
   // refuses that one.
@@ -232,6 +239,12 @@ private:
   filesystem::Inode root_ = 1;
 
   std::unordered_map<filesystem::Inode, Node> nodes_;
+
+  // Counts the format's changes to where inodes are (moved()), and, while any listing is under way,
+  // the count at each inode's latest, which a listing compares with the count when it began.
+  uint64_t moves_ = 0;
+  std::unordered_map<filesystem::Inode, uint64_t> movedAt_;
+  unsigned listingsUnderway_ = 0;
   std::unordered_map<filesystem::Inode, filesystem::Entry> entries_;
   std::unordered_map<std::string, filesystem::Inode> madeUp_;
   filesystem::Inode nextMadeUp_ = filesystem::Inode{1} << 62;

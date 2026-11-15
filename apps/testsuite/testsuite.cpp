@@ -9587,6 +9587,28 @@ static int useSmbMount() {
     unlink(copy.c_str());
   }
 
+  // The share's directory is watched through what follows, as Files watches the folder it shows:
+  // the listings each change sets off, which the server may answer from before a change made here
+  // after them, must not undo it.
+  desktop::base::Executor watchedExecutor;
+  auto watchedCalls = 0;
+  auto watched = std::make_unique<desktop::vfs::PathWatch>(
+      watchedExecutor, target, [&watchedCalls] { ++watchedCalls; }, 0,
+      desktop::vfs::PathWatch::Scope::kContents);
+  {
+    auto waiting = [&]() -> desktop::base::Task {
+      auto timer = desktop::base::Timer::create();
+      for (int waited = 0; (watchedCalls < 1) && (waited < 500); ++waited) {
+        timer.setAfter(std::chrono::milliseconds(10));
+        (void)co_await desktop::base::Awaitable(watchedExecutor, timer.handle());
+      }
+      watchedExecutor.stop();
+    };
+    watchedExecutor.spawn(waiting());
+    watchedExecutor.run();
+  }
+  check(watchedCalls >= 1, "watching the share's directory did not begin");
+
   // Renamed, replacing another, and moved into a new directory.
   check(!rename((target + "/new.txt").c_str(), (target + "/renamed.txt").c_str()),
         "renaming failed");
@@ -9622,6 +9644,7 @@ static int useSmbMount() {
   check(!unlink((target + "/made/moved.txt").c_str()) && !rmdir((target + "/made").c_str()),
         "removing a file and its directory failed");
   check(listing("").find("made") == std::string::npos, "a removed directory is on the server");
+  watched.reset();
 
   // Removed while open: still read through what has it, and gone from the share once closed.
   {

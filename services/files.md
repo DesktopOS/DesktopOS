@@ -116,8 +116,10 @@ and its volume is served by the same library with these differences. SmbFs's
   directory (`Directory.watch`), the library also waits on the format for a sign that
   something there changed (`Format::awaitChange`), which a share's server gives, and lists
   the directory again each time, so a watcher hears of a change with nothing here using the
-  directory. Waiting goes on for as long as the volume is mounted, once begun, and starts
-  again with a later watch if the format stopped giving signs.
+  directory. Waiting goes on while a channel that watched the directory is open; when the last
+  closes, the library has the format end it (`Format::stopAwaiting`), as SMB's does by closing
+  the handle it waits on. A later watch starts it again, as it does if the format stopped
+  giving signs.
 
 Reading a page that failed through a mapping, as `read()` does, ends the reading program,
 as a failed disk read does; a server that does not answer therefore ends what reads from

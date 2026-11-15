@@ -115,7 +115,10 @@ share's maximal access):
   with a CHANGE_NOTIFY waiting on it, which the server answers when a name in it is added, removed
   or renamed or a file's length, time or attributes change; the directory is then listed again and
   its watchers told, so Files sees another machine's change as it happens. A waiting notification
-  costs the connection nothing while nothing changes.
+  costs the connection nothing while nothing changes, and the handle is closed once nothing
+  watches the directory. A listing the server answered from before a change this machine made
+  there, as one a notification sets off can be, leaves that change as made: the name stays where
+  it was put, or gone.
 
 ## Leases
 

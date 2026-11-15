@@ -375,11 +375,18 @@ public:
   // For a format whose volume is changed elsewhere: returns once something in a directory may have
   // changed, as a share's server says, which may take any time, and false once it cannot say, or
   // never could (the default). The library asks while something watches the directory, lists it
-  // again each time, and tells the watchers what the listing changed. See
+  // again each time, and tells the watchers what the listing changed; stopAwaiting() ends it. See
   // services/files.md#formats-without-a-device.
   virtual base::Async<bool> awaitChange(Reader &reader, Inode directory) {
     (void)reader, (void)directory;
     co_return false;
+  }
+
+  // Ends what awaitChange() waits on for a directory, which then returns false, once nothing
+  // watches the directory any more. Nothing to do by default.
+  virtual base::Async<bool> stopAwaiting(Reader &reader, Inode directory) {
+    (void)reader, (void)directory;
+    co_return true;
   }
 
   // What a format whose server lets it cache, until the server takes that back, says the volume

@@ -18,6 +18,7 @@
 #include <string.h>
 #include <string_view>
 #include <unistd.h>
+#include <unordered_set>
 
 namespace desktop::smbfs {
 namespace {
@@ -120,16 +121,29 @@ bool ShareFormat::pathOf(filesystem::Inode inode, std::string &into) const {
   return false;
 }
 
-filesystem::Inode ShareFormat::inodeOf(uint64_t fileId, filesystem::Inode parent,
-                                       const std::string &name) {
+filesystem::Inode ShareFormat::identify(uint64_t fileId, filesystem::Inode parent,
+                                        const std::string &name) {
   filesystem::Inode inode = fileId;
   if (!inode || (inode == root_)) {
     auto key = std::to_string(parent) + "/" + name;
     auto known = madeUp_.find(key);
     inode = (known != madeUp_.end()) ? known->second : (madeUp_[key] = nextMadeUp_++);
   }
+  return inode;
+}
+
+filesystem::Inode ShareFormat::inodeOf(uint64_t fileId, filesystem::Inode parent,
+                                       const std::string &name) {
+  auto inode = identify(fileId, parent, name);
   nodes_[inode] = Node{parent, name};
   return inode;
+}
+
+void ShareFormat::moved(filesystem::Inode inode) {
+  ++moves_;
+  if (listingsUnderway_) {
+    movedAt_[inode] = moves_;
+  }
 }
 
 std::optional<filesystem::Inode> ShareFormat::named(filesystem::Inode directory,
@@ -164,6 +178,22 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
   if (!pathOf(directory, path)) {
     co_return false;
   }
+  // What the format changes while the server lists is newer than the listing may be.
+  struct Underway {
+    ShareFormat &format;
+    explicit Underway(ShareFormat &listing) : format(listing) { ++format.listingsUnderway_; }
+    ~Underway() {
+      if (!--format.listingsUnderway_) {
+        format.movedAt_.clear();
+      }
+    }
+  } underway(*this);
+  auto began = moves_;
+  auto movedSince = [&](filesystem::Inode inode) {
+    auto at = movedAt_.find(inode);
+    return (at != movedAt_.end()) && (at->second > began);
+  };
+
   smb::Open open;
   open.path = path;
   open.access = smb::kReadData | smb::kReadAttributes | smb::kSynchronize;
@@ -196,14 +226,29 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
 
   into.clear();
   into.reserve(listed.size());
+  std::unordered_set<filesystem::Inode> included;
+  // A name the format made, renamed or removed while the server listed is where the format put it,
+  // as the listing may show the server from before: under its name now, if it is still here.
+  auto keep = [&](filesystem::Inode inode) {
+    auto node = nodes_.find(inode);
+    if ((node != nodes_.end()) && (node->second.parent == directory) &&
+        !node->second.name.empty() && !hidden(node->second.name) && included.insert(inode).second) {
+      into.push_back(known(inode));
+    }
+  };
   std::vector<filesystem::Inode> changed;
   for (const auto &found : listed) {
     if (hidden(found.name)) {
       continue;
     }
+    if (auto inode = identify(found.fileId, directory, found.name); movedSince(inode)) {
+      keep(inode);
+      continue;
+    }
     filesystem::Entry entry;
     entry.name = found.name;
     entry.inode = inodeOf(found.fileId, directory, found.name);
+    included.insert(entry.inode);
     auto isDirectory = found.attributes.directory();
     entry.kind = isDirectory ? filesystem::Kind::kDirectory : filesystem::Kind::kFile;
     entry.size = isDirectory ? 0 : found.attributes.size;
@@ -224,6 +269,11 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
       }
     }
     into.push_back(known(entry.inode));
+  }
+  for (const auto &[inode, at] : movedAt_) {
+    if (at > began) {
+      keep(inode);
+    }
   }
   for (auto inode : changed) {
     (void)co_await drop(inode);
@@ -600,6 +650,7 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   uint64_t id = 0;
   (void)co_await tree_->identity(opened.id, id);
   auto inode = inodeOf(id, directory, name);
+  moved(inode);
   if (open.lease) {
     auto &lease = leases_[inode];
     if (lease.key != smb::LeaseKey{}) {
@@ -636,6 +687,8 @@ base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode di
   auto inode = named(directory, name);
   std::string parent;
   if (!inode || !pathOf(directory, parent)) {
+    base::logDebug("Removing %s on %s failed: where it is is not known.", name.c_str(),
+                   identifier_.c_str());
     co_return false;
   }
   (void)co_await drop(*inode);
@@ -652,9 +705,12 @@ base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode di
         co_return co_await tree_->setDeleting(opened.id);
       });
   if (status) {
+    base::logDebug("Removing %s on %s failed: 0x%08x.", joined(parent, name).c_str(),
+                   identifier_.c_str(), static_cast<unsigned>(status));
     co_return false;
   }
   forget(*inode);
+  moved(*inode);
   co_return true;
 }
 
@@ -679,6 +735,7 @@ base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode di
     co_return false;
   }
   nodes_[*inode] = Node{directory, hiddenName};
+  moved(*inode);
   removed_[*inode] = target;
   into = *inode;
   co_return true;
@@ -690,6 +747,7 @@ base::Async<bool> ShareFormat::release(filesystem::Reader &, filesystem::Inode o
   auto lease = leaseFor(orphan, false);
   removed_.erase(orphan);
   forget(orphan);
+  moved(orphan);
   if (path.empty()) {
     co_return true;
   }
@@ -712,6 +770,8 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
   std::string from;
   std::string destination;
   if (!inode || !pathOf(*inode, from) || !pathOf(into, destination) || hidden(to)) {
+    base::logDebug("Renaming %s on %s failed: where it is is not known.", name.c_str(),
+                   identifier_.c_str());
     co_return false;
   }
   destination = joined(destination, to);
@@ -732,6 +792,8 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
                           co_return co_await tree_->rename(opened.id, destination, replace);
                         });
   if (status) {
+    base::logDebug("Renaming %s to %s on %s failed: 0x%08x.", from.c_str(), destination.c_str(),
+                   identifier_.c_str(), static_cast<unsigned>(status));
     co_return false;
   }
 
@@ -746,8 +808,10 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
     } else {
       forget(*replaced);
     }
+    moved(*replaced);
   }
   nodes_[*inode] = Node{into, to};
+  moved(*inode);
   renamed = known(*inode);
   co_return true;
 }
@@ -907,6 +971,11 @@ base::Async<bool> ShareFormat::awaitChange(filesystem::Reader &, filesystem::Ino
   // again.
   watched_.erase(directory);
   co_return lost(status) && co_await relink(seen, "watching", status);
+}
+
+// Closing the handle answers the notification waiting on it with STATUS_NOTIFY_CLEANUP.
+base::Async<bool> ShareFormat::stopAwaiting(filesystem::Reader &, filesystem::Inode directory) {
+  co_return co_await closeWatched(directory);
 }
 
 base::Async<bool> ShareFormat::commit(filesystem::Reader &) {

@@ -238,8 +238,12 @@ struct Volume::State {
     // lists it again whatever its listing's age or lease.
     bool outdated = false;
 
-    // Whether listen() is waiting for the format to say something here changed elsewhere.
+    // Whether listen() is waiting for the format to say something here changed elsewhere; how many
+    // channels have watched the directory and are still open, which it waits for; and whether the
+    // last of them closing ended what it waits on (unwatched()).
     bool listening = false;
+    unsigned watchers = 0;
+    bool quieted = false;
 
     // Change history for Directory.watch.
     Changes changes;
@@ -432,8 +436,13 @@ struct Volume::State {
 
   // On a volume changed elsewhere, while something watches a directory: lists it again whenever
   // the format says something there changed (Format::awaitChange), which tells the watchers, until
-  // the format can no longer say. A later watch starts it again.
+  // nothing watches it or the format can no longer say. A later watch starts it again.
   base::Task listen(Directory &directory);
+
+  // The last channel that watched a directory closed: ends what listen() waits on
+  // (Format::stopAwaiting), unless a watch comes again first.
+  void unwatched(Directory &directory);
+  base::Task stopAwaiting(Inode directory);
 
   // On a volume changed elsewhere, from mounting on: does what each break the format reports asks
   // (Format::awaitBreak), each beside the others, and answers it.
@@ -1032,7 +1041,12 @@ public:
       co_return;
     }
 
-    // Changes made elsewhere reach a watcher through listening, which this starts.
+    // Changes made elsewhere reach a watcher through listening, which this starts and which lasts
+    // while a channel that watched is open.
+    if (!watching_) {
+      watching_ = true;
+      ++directory_.watchers;
+    }
     if (volume_.format->changedElsewhere() && !directory_.listening && volume_.active) {
       directory_.listening = true;
       volume_.executor.spawn(volume_.listen(directory_));
@@ -1068,6 +1082,9 @@ public:
   void end() {
     ended_ = true;
     directory_.changes.release(this);
+    if (std::exchange(watching_, false) && !--directory_.watchers) {
+      volume_.unwatched(directory_);
+    }
   }
 
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
@@ -1249,6 +1266,10 @@ private:
   Volume::State::Directory &directory_;
   bool restricted_ = false;
   bool ended_ = false;
+
+  // Whether this channel has watched the directory, which counts it among its watchers until it
+  // closes.
+  bool watching_ = false;
 
 public:
   Volume::State::Directory &directory() { return directory_; }
@@ -1907,13 +1928,38 @@ base::Async<bool> Volume::State::current(Directory &directory) {
 
 base::Task Volume::State::listen(Directory &directory) {
   directory.listening = true;
-  while (active && !directory.stale && co_await format->awaitChange(*reader, directory.inode)) {
+  while (active && !directory.stale && directory.watchers) {
+    auto changed = co_await format->awaitChange(*reader, directory.inode);
     if (!active || directory.stale) {
+      break;
+    }
+    // Ended by unwatched(), which a watch coming again meanwhile carries on from; or the format
+    // can no longer say, which a later watch tries again.
+    if (!changed) {
+      if (std::exchange(directory.quieted, false)) {
+        continue;
+      }
       break;
     }
     (void)co_await refresh(directory);
   }
+  // What the format keeps for waiting goes too, once nothing watches.
+  if (active && !directory.stale && !directory.watchers) {
+    (void)co_await format->stopAwaiting(*reader, directory.inode);
+  }
   directory.listening = false;
+  directory.quieted = false;
+}
+
+void Volume::State::unwatched(Directory &directory) {
+  if (directory.listening && active) {
+    directory.quieted = true;
+    executor.spawn(stopAwaiting(directory.inode));
+  }
+}
+
+base::Task Volume::State::stopAwaiting(Inode directory) {
+  (void)co_await format->stopAwaiting(*reader, directory);
 }
 
 base::Task Volume::State::awaitBreaks() {
