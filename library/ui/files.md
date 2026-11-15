@@ -29,7 +29,8 @@ Alt+Up and F5, each enabled while the browser can do it. Backspace when focus is
 goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
 
 The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see
-[tables](README.md#tables)); `columnWidths` gives the widths and takes them back, so an owner can
+[tables](README.md#tables)). Each row shows a folder or a page, or the picture `Options::icon` gives
+it, as Files gives a share's mount point a network drive; `columnWidths` gives the widths and takes them back, so an owner can
 keep them, and `Options::resized` says when dragging changed them. Folders always come before files, whichever column
 the table is sorted by and whichever way; within each, names compare by the locale's collation, with
 runs of digits by their value (`file2` before `file10`) and then by their bytes, so the order is the

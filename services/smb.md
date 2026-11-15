@@ -4,8 +4,9 @@ SmbFs connects shares other machines serve over SMB 3.1.1, such as a Synology's 
 PC's, and mounts each under `/Volumes` beside local volumes. It speaks through the
 [SMB client](../library/smb.md), logs on with the logins the [key agent](keys.md#ntlm) keeps, and
 serves each share's files through `library/filesystem` as a
-[format without a device](files.md#formats-without-a-device). What remains to be built is in
-[smb-proposal.md](smb-proposal.md).
+[format without a device](files.md#formats-without-a-device). Files connects and disconnects
+shares with Connect to Server ([apps/files](../apps/files/README.md#shares)), and the `smb` command
+from a shell. What remains to be built is in [smb-proposal.md](smb-proposal.md).
 
 ```sh
 smb logon --remember smb://andrew@nas.local   # once; the password on standard input
@@ -32,8 +33,8 @@ failed call, so the `smb` command can say why in a person's terms: a login the a
 a password the server refuses, a share it does not have. `Shares.list` answers the shares a server
 lists that hold files, as `smb shares` prints, and `Shares.connected` what is connected.
 
-Opening `smb` is declared use ([loader.md](../library/loader.md#declared-use)): the `smb` command
-declares it, a program run with full access may open it as any service, and no bundle may declare
+Opening `smb` is declared use ([loader.md](../library/loader.md#declared-use)): Files and the `smb`
+command declare it, a program run with full access may open it as any service, and no bundle may declare
 it, so a confined program cannot mount a share with the person's login. Logging on takes
 `keys:ntlm`, which SmbFs declares, and mounting takes `vfs:attach`, which only it declares.
 

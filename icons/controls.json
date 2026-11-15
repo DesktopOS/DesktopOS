@@ -22,6 +22,7 @@
     "bluetooth-off": { "source": "controls/bluetooth-off.svg" },
     "folder": { "source": "controls/folder.svg" },
     "file": { "source": "controls/file.svg" },
+    "share": { "source": "controls/share.svg" },
     "back": { "source": "controls/back.svg" },
     "forward": { "source": "controls/forward.svg" },
     "up": { "source": "controls/up.svg" },

@@ -700,6 +700,14 @@ void Browser::drop(std::optional<size_t> row, uint8_t action,
   }
 }
 
+Icon Browser::iconOf(const Item &item) const {
+  auto chosen = options_.icon ? options_.icon(item) : Icon::None;
+  if (chosen != Icon::None) {
+    return chosen;
+  }
+  return item.folder ? Icon::Folder : Icon::File;
+}
+
 Element Browser::table(std::string key, const Lifetime &owner) {
   Table table;
   table.columns = {{std::string(kName), "Name"},
@@ -714,7 +722,7 @@ Element Browser::table(std::string key, const Lifetime &owner) {
     auto disclosure = !options_.outline || !item.folder ? Disclosure::None
                       : item.open                       ? Disclosure::Open
                                                         : Disclosure::Closed;
-    return TableRow{item.folder ? Icon::Folder : Icon::File,
+    return TableRow{iconOf(item),
                     {item.name,
                      item.folder ? std::string() : formatSize(item.size, options_.locale),
                      formatTime(item.modified, options_.locale)},
@@ -740,8 +748,8 @@ Element Browser::table(std::string key, const Lifetime &owner) {
         return std::nullopt;
       }
       const auto &item = shown_[index];
-      return DragOut{dragItems({item.path}), window::kDragCopy | window::kDragMove,
-                     item.folder ? Icon::Folder : Icon::File, item.name};
+      return DragOut{dragItems({item.path}), window::kDragCopy | window::kDragMove, iconOf(item),
+                     item.name};
     };
   }
   if (options_.dropped) {

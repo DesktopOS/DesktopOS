@@ -1150,9 +1150,20 @@ program_extra_flags += {'Editor': skia_public_flags}
 app_programs += ['Editor']
 package_manifests += files('editor/editor.json')
 
-program_sources += {'Files': files('files/main.cpp')}
+# Browses folders in a window, and connects shares other machines serve, for which it takes the SMB
+# client's URLs and status codes; see apps/files/README.md.
+program_sources += {
+  'Files': files(
+    '../library/smb/status.cpp',
+    '../library/smb/url.cpp',
+    'files/main.cpp',
+    'files/shares.cpp',
+  ),
+}
 program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}
-program_schemas += {'Files': ['keyboard', 'pointer', 'open', 'service_registry']}
+program_schemas += {
+  'Files': ['keyboard', 'pointer', 'open', 'service_registry', 'smbfs', 'vfs'],
+}
 program_extra_flags += {'Files': skia_public_flags}
 app_programs += ['Files']
 package_manifests += files('files/files.json')

@@ -184,6 +184,10 @@ public:
     // How names sort and sizes and times are written: en-US by default. An owner following the
     // region settings gives it theirs, and conventions() gives it a change.
     locale::Locale locale;
+
+    // The picture a row shows, and a drag of it carries, in place of the folder or the page:
+    // Icon::None keeps those, as it does without this. Files shows a share's mount point so.
+    std::function<Icon(const Item &)> icon;
   };
 
   explicit Browser(Options options);
@@ -288,6 +292,9 @@ public:
   void conventions(locale::Locale locale);
 
 private:
+  // The picture a row shows: the owner's (Options::icon), or the folder or the page.
+  Icon iconOf(const Item &item) const;
+
   void request(std::string path, std::string select, bool visit);
   void requestOpened(const std::string &path);
   void listedOpened(const std::string &path, Listing listing);

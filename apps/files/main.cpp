@@ -1,3 +1,4 @@
+#include "shares.h"
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -46,7 +47,14 @@ public:
                       },
                   .opened = [this](const ui::files::Item &item) { openFile(item.path); },
                   .selected = [this] { titled(); },
-                  .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
+                  .shown =
+                      [this](const std::string &folder) {
+                        folders_.follow(browser_, folder);
+                        // Which folders are shares matters in /Volumes and below.
+                        if ((folder == "/") || ui::files::within(folder, "/Volumes")) {
+                          shares_.refresh();
+                        }
+                      },
                   .outline = true,
                   .outlined = [this] { folders_.outline(browser_); },
                   .menu = [this] { return contextMenu(); },
@@ -55,6 +63,10 @@ public:
                   .dropped =
                       [this](ui::files::FileList files, std::string folder) {
                         transfer(std::move(files), std::move(folder));
+                      },
+                  .icon =
+                      [this](const ui::files::Item &item) {
+                        return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
                       }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
@@ -211,6 +223,22 @@ private:
                         .chord = chord("Delete"),
                         .enabled = selected,
                         .run = [this] { confirmDelete(); }});
+    commands.push_back({.id = "connect",
+                        .title = "Connect to Server\u2026",
+                        .keywords = {"smb", "share", "network", "server", "mount", "nas"},
+                        .chord = chord("Ctrl+K"),
+                        .enabled = !shares_.asking(),
+                        .run = [this] { shares_.ask(); }});
+    auto disconnecting = disconnectable();
+    commands.push_back({.id = "disconnect",
+                        .title = "Disconnect",
+                        .keywords = {"smb", "share", "network", "unmount", "eject"},
+                        .enabled = disconnecting.has_value(),
+                        .run = [this, disconnecting] {
+                          if (disconnecting) {
+                            shares_.disconnect(*disconnecting);
+                          }
+                        }});
     bool shown = settings_.showHidden();
     commands.push_back({.id = "hidden",
                         .title = "Show Hidden Files",
@@ -253,6 +281,9 @@ private:
     auto root = browser_.view("browser", lifetime_);
     if (choosing_) {
       root.popups.push_back(openWithDialog());
+    }
+    if (shares_.asking()) {
+      root.popups.push_back(shares_.dialog());
     }
     if (!deleting_.empty()) {
       auto cancel = ui::Action{lifetime_.token(), [this] { deleting_.clear(); }};
@@ -317,7 +348,36 @@ private:
     items.push_back(ui::separator("gap"));
     items.push_back(ui::menuItem("delete", "Delete", act([this] { confirmDelete(); }),
                                  item != nullptr, ui::MenuMark::None, keys("delete")));
+    if (item && shares_.isShare(item->path)) {
+      items.push_back(ui::separator("share"));
+      items.push_back(ui::menuItem("disconnect", "Disconnect",
+                                   act([this, path = item->path] { shares_.disconnect(path); })));
+    }
     return items;
+  }
+
+  // The share Disconnect disconnects: the one selected, or the one the folder shown is on.
+  std::optional<std::string> disconnectable() const {
+    if (const auto *item = browser_.selection(); item && shares_.isShare(item->path)) {
+      return item->path;
+    }
+    return shares_.shareOf(browser_.folder());
+  }
+
+  // Shows a share once Connect to Server connected it, and leaves one disconnected.
+  void connected(const std::string &target) {
+    browser_.go(target);
+    host.invalidate();
+  }
+  void disconnected(const std::string &target, const std::string &failure) {
+    if (!failure.empty()) {
+      browser_.report(failure);
+    } else if (ui::files::within(browser_.folder(), target)) {
+      browser_.go("/Volumes");
+    } else {
+      browser_.refresh();
+    }
+    host.invalidate();
   }
 
   // Opens a file through the Open service, with the application the person chose for its type or
@@ -670,6 +730,14 @@ public:
 
 private:
   ui::launcher::ApplicationMenu menu_;
+  files::Shares shares_{
+      executor_,
+      host,
+      lifetime_,
+      {.changed = [this] { host.invalidate(); },
+       .connected = [this](const std::string &target) { connected(target); },
+       .disconnected = [this](const std::string &target,
+                              const std::string &failure) { disconnected(target, failure); }}};
 };
 
 // Where the window starts: the folder or file it was opened with, the folder named on the command

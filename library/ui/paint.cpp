@@ -240,8 +240,9 @@ Pictures::Pictures(const drawing::Icons &set)
       bluetooth(set.find(icons::controls::kBluetooth)),
       bluetoothOff(set.find(icons::controls::kBluetoothOff)),
       folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
-      back(set.find(icons::controls::kBack)), forward(set.find(icons::controls::kForward)),
-      up(set.find(icons::controls::kUp)), workspaces(set.find(icons::controls::kWorkspaces)) {}
+      share(set.find(icons::controls::kShare)), back(set.find(icons::controls::kBack)),
+      forward(set.find(icons::controls::kForward)), up(set.find(icons::controls::kUp)),
+      workspaces(set.find(icons::controls::kWorkspaces)) {}
 
 const drawing::Icon *Pictures::of(Icon glyph) const {
   const std::optional<drawing::Icon> *found = nullptr;
@@ -284,6 +285,9 @@ const drawing::Icon *Pictures::of(Icon glyph) const {
     break;
   case Icon::File:
     found = &file;
+    break;
+  case Icon::Share:
+    found = &share;
     break;
   case Icon::Back:
     found = &back;

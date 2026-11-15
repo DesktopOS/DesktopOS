@@ -33,6 +33,10 @@ struct Location {
 
   // The user name as the key agent keeps it: DOMAIN\USER, or USER alone.
   std::string loginUser() const;
+
+  // The URL that parses back to this: smb://[DOMAIN;][USER@]HOST[:PORT][/SHARE[/PATH]], with the
+  // port only when it is not the usual one and percent-escapes for what would end a part.
+  std::string url() const;
 };
 
 // False if `url` is not an smb:// URL naming a host.

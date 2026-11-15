@@ -1,18 +1,15 @@
-# Proposal: what SMB shares still lack, and connecting them from Files
+# Proposal: what SMB shares still lack
 
 Status: proposal. Shares are mounted under `/Volumes`, read and written there under leases, and
 connected again after a lost connection ([smb.md](smb.md)), over the
-[SMB client](../library/smb.md), with logins the [key agent](keys.md#ntlm) keeps. This describes
-what remains: connecting from Files, and reads that report failure.
+[SMB client](../library/smb.md), with logins the [key agent](keys.md#ntlm) keeps; Files connects
+and disconnects them ([apps/files](../apps/files/README.md#shares)). This describes what remains:
+shares connected again at login, and reads that report failure.
 
-## Files and saved shares
+## Saved shares
 
-- **Connect to Server** in Files: an address, a choice among the server's shares
-  (`Shares.list`), and a login dialog with Remember, whose password goes to the key agent, kept or
-  for the session alone. Files and Settings would declare `smb`, as the `smb` command does.
-- **Disconnect** on a share's volume, and an icon telling a share from a disk.
-- **Saved shares** in a settings domain, connected again once the network and the user volume are
-  there.
+Shares a person chooses to keep, in a settings domain, connected again once the network and the
+user volume are there, and listed in Settings, where one is forgotten.
 
 ## Reads that fail
 
@@ -27,8 +24,7 @@ elsewhere meanwhile is not opened again as another.
 
 ## Phases
 
-1. **Files**: Connect to Server, choosing a share, a login dialog with Remember, Disconnect, and
-   saved shares connected at login.
+1. **Saved shares** connected at login.
 2. **Reads that report `EIO`**, once measured, and durable handles.
 
 Later, each its own proposal when needed: finding `.local` names and `_smb._tcp` servers

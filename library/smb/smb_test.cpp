@@ -181,6 +181,25 @@ void urls() {
   check("no host", !parse("smb:///x", location));
   check("a bad port", !parse("smb://nas:99999/x", location) && !parse("smb://nas:x/y", location));
   check("a bad escape", !parse("smb://nas/a%zz", location));
+
+  // Written back, a location parses to itself.
+  Location written;
+  written.domain = "WORK";
+  written.user = "j@doe";
+  written.host = "fd00::1";
+  written.port = 4455;
+  written.share = "Team Files";
+  written.path = "a/b c";
+  Location read;
+  check("a location is written as a URL",
+        written.url() == "smb://WORK;j%40doe@[fd00::1]:4455/Team%20Files/a/b%20c");
+  check("a URL written parses back",
+        parse(written.url(), read) && (read.domain == written.domain) &&
+            (read.user == written.user) && (read.host == written.host) &&
+            (read.port == written.port) && (read.share == written.share) &&
+            (read.path == written.path));
+  check("a server alone is written without a share",
+        parse("smb://nas", read) && (read.url() == "smb://nas"));
 }
 
 void shares() {

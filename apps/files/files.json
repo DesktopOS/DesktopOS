@@ -1,6 +1,6 @@
 {
   "program": "Files",
-  "uses": ["windows", "open"],
+  "uses": ["windows", "open", "smb"],
   "files": "all",
   "application": {
     "launch": [

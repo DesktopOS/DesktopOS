@@ -31,6 +31,8 @@ Super+M, lists and its keys run:
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste |
 | Delete | `delete` | Delete | Ask to delete the selected entry, while the table has focus |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
+| Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
+| Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 
 In the address bar, Super+X, C and V and Delete edit its text instead, and the table's context menu
 offers the same as Cut, Copy, Paste and Delete with their keys. The Settings window shows the
@@ -41,6 +43,36 @@ The application's own domain, `apps.files` ([settings.json](settings.json)), hol
 [rebinding](../../library/ui/commands.md#rebinding)), kept in `/User/State/Files/Settings.json`. Files
 has no settings window of its own, so the `Settings` command changes them:
 `Settings set apps.files.shortcuts.refresh Ctrl+R`.
+
+## Shares
+
+**Connect to Server…** connects a share another machine serves, through SmbFs
+([services/smb.md](../../services/smb.md)), in a dialog of the window
+([shares.cpp](shares.cpp)):
+
+1. **The server**: its name or address, as `nas.local`, `smb://nas.local/Media` or
+   `\\nas.local\Media`, and a user name, which may be left empty to log on as whoever the key agent
+   keeps a login for there. SmbFs lists the server's shares (`Shares.list`), or connects the one
+   the address names.
+2. **A login**, asked for when the key agent keeps none for the server, or keeps one the server
+   refuses: a user name, a password, and **Remember the password**, checked at first. SmbFs logs on
+   with it and has the agent keep it once the server accepts it, in its store when remembered and
+   for the session otherwise (`Shares.logOn`; see
+   [logging on](../../services/smb.md#logging-on)). A password the server refuses is asked for
+   again, saying so.
+3. **A share**, chosen among those the server lists that hold files, when the address named none.
+
+The share connected, the window shows it, at the mount point SmbFs answered under `/Volumes`.
+Whatever stops a step is said in the dialog in a person's terms, such as a server that cannot be
+reached or a share it does not have.
+
+The namespace's mounts (`Vfs.mounts`) say which folders are shares: those whose sources are
+`smb://` URLs, learned again whenever the window shows `/`, `/Volumes` or a folder below it. A share's
+mount point shows a network drive rather than a folder. **Disconnect**, in the window's menu and,
+for a share selected, the table's context menu, has SmbFs write the share back and unmount it, and
+the window leaves it for `/Volumes`. SmbFs is opened only to connect, log on or disconnect, so a
+window that does none of those starts nothing. Files declares `smb` to open it
+([files.json](files.json)).
 
 ## Opening files
 

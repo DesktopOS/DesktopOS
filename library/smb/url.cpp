@@ -52,6 +52,41 @@ std::string Location::loginHost() const {
 
 std::string Location::loginUser() const { return domain.empty() ? user : domain + "\\" + user; }
 
+std::string Location::url() const {
+  // Escapes a byte that would end the part it is in, or that a URL may not hold.
+  auto escaped = [](std::string_view text, std::string_view ending) {
+    static constexpr char kDigits[] = "0123456789ABCDEF";
+    std::string out;
+    for (auto character : text) {
+      auto byte = static_cast<unsigned char>(character);
+      if ((byte <= ' ') || (byte >= 0x7f) || (character == '%') || (character == '?') ||
+          (character == '#') || (ending.find(character) != std::string_view::npos)) {
+        out += '%';
+        out += kDigits[byte >> 4];
+        out += kDigits[byte & 15];
+      } else {
+        out += character;
+      }
+    }
+    return out;
+  };
+  std::string out = "smb://";
+  if (!user.empty()) {
+    if (!domain.empty()) {
+      out += escaped(domain, ";@/:\\") + ";";
+    }
+    out += escaped(user, ";@/:\\") + "@";
+  }
+  out += loginHost();
+  if (!share.empty()) {
+    out += "/" + escaped(share, "/");
+    if (!path.empty()) {
+      out += "/" + escaped(path, "");
+    }
+  }
+  return out;
+}
+
 bool parse(std::string_view url, Location &into) {
   constexpr std::string_view kScheme = "smb://";
   if ((url.size() < kScheme.size()) || (url.substr(0, kScheme.size()) != kScheme)) {
