@@ -152,8 +152,10 @@ gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair
 unfocused.
 The active gradient runs from the scheme's accent to a lighter tone of it, with white text; the
 inactive gradient uses dark text over light grays. Colors a scheme sets are drawn as supplied.
-Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
-full border.
+Neighboring tiles share one splitter rather than each drawing a border: 3 units of the face with a
+one-unit `shadow` rule down the middle, the same weight as the rule at the screen's edge. The rules
+of the splitters meet in a T where three tiles meet, and a cross where four do. Either side of the
+rule drags the divider.
 
 A stack of windows divides the title bar evenly into tabs, each with its own icon, title and caption
 buttons. The tab shown is the gradient; the others are the face inside a one-unit `shadow` rule, as a
@@ -235,8 +237,6 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **Splitter.** Tiles each draw a full border, so neighbors have 6 units of border between them
-  rather than sharing one 3-unit splitter.
 - **Missing controls.** See the [implemented controls](README.md). Group boxes,
   menu bars, submenus and toolbar strips remain future work. The list view
   ([`ui::table`](README.md#tables)) has its details view only, and its header items have no

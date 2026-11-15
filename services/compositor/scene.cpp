@@ -211,7 +211,10 @@ Rectangle Scene::footprint(const Window &window) const {
   if (window.surface == Surface::kTrusted && !window.frame.empty()) {
     return {0, 0, output_.width, output_.height};
   }
-  return effects_ && window.castsShadow() ? shadowBounds(window.frame) : window.frame;
+  if (effects_ && window.castsShadow()) {
+    return shadowBounds(window.frame);
+  }
+  return window.frame;
 }
 
 void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what) {
@@ -275,8 +278,8 @@ Scene::Window *Scene::find(uint32_t window) {
   return nullptr;
 }
 
-void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
-                  Surface surface, uint32_t parent, bool stationary) {
+void Scene::place(uint32_t window, const Bounds &frame, const Rectangle &content, Surface surface,
+                  uint32_t parent, bool stationary) {
   stationary |= surface == Surface::kPanel || surface == Surface::kPopup ||
                 surface == Surface::kTrusted || surface == Surface::kIcon;
   auto *existing = find(window);
@@ -289,8 +292,9 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
     return;
   }
 
-  if (existing->frame == frame && existing->where == content && existing->surface == surface &&
-      existing->parent == parent && existing->stationary == stationary) {
+  if (existing->frame == frame && existing->frame.shared == frame.shared &&
+      existing->where == content && existing->surface == surface && existing->parent == parent &&
+      existing->stationary == stationary) {
     return;
   }
 

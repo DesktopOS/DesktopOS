@@ -4100,6 +4100,10 @@ void Screen::arrange(uint32_t successor) {
     auto *workspace = workspaces_.holding(identifier);
     auto tiled = workspace && workspace->layout.holds(identifier);
     auto area = workspace ? workspace->areaOf(identifier) : Rectangle{};
+    // Tiles cover the workspace exactly, so a side of one not on its edge meets another's.
+    auto shared = tiled ? desktop::compositor::Sides{area.x > 0, area.y > 0, area.right() < width,
+                                                     area.bottom() < height - reserved}
+                        : desktop::compositor::Sides{};
     area.y += reserved;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
@@ -4116,19 +4120,25 @@ void Screen::arrange(uint32_t successor) {
 
     // Logical coordinates are converted to output pixels here. The frame is inset in pixels because
     // pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width): a content rectangle computed in
-    // logical units would not line up with the border drawn around it.
-    Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_),
-                    desktop::compositor::pixelsFor(area.y, scale_),
-                    desktop::compositor::pixelsFor(area.width, scale_),
-                    desktop::compositor::pixelsFor(area.height, scale_)};
+    // logical units would not line up with the border drawn around it. For the same reason a
+    // tile's edges are each converted, so that neighbors meet without overlapping and each draws
+    // its own part of the splitter between them.
+    auto left = desktop::compositor::pixelsFor(area.x, scale_);
+    auto top = desktop::compositor::pixelsFor(area.y, scale_);
+    desktop::compositor::Bounds frame{
+        tiled ? Rectangle{left, top, desktop::compositor::pixelsFor(area.right(), scale_) - left,
+                          desktop::compositor::pixelsFor(area.bottom(), scale_) - top}
+              : Rectangle{left, top, desktop::compositor::pixelsFor(area.width, scale_),
+                          desktop::compositor::pixelsFor(area.height, scale_)},
+        shared};
     auto fullscreen = workspace && workspace->fullScreen() == identifier;
     if (fullscreen) {
       // Use the physical output extent so fractional density cannot leave an uncovered edge.
-      frame = {0, 0, scene_.output().width, scene_.output().height};
+      frame = Rectangle{0, 0, scene_.output().width, scene_.output().height};
     }
     // Equal rectangles give drawing and input the same undecorated content area.
     auto content = (fullscreen || identifier == panel_ || overlayFor(identifier))
-                       ? frame
+                       ? static_cast<const Rectangle &>(frame)
                        : scene_.frame().content(frame);
 
     // A HUD surface is the panel's, and closes with it.

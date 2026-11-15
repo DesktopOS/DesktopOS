@@ -224,7 +224,7 @@ std::string_view cursorFor(Part part);
 // `dialog` says the window is itself a dialog, whose frame has only a close button.
 struct Placement {
   uint32_t window = 0;
-  Rectangle frame;
+  Bounds frame;
   Rectangle content;
   uint32_t scale = kUnitScale;
   std::vector<uint32_t> tabs;
@@ -439,7 +439,7 @@ private:
   std::vector<uint32_t> grabWindows_;
   int32_t grabX_ = 0;
   int32_t grabY_ = 0;
-  Rectangle grabFrame_;
+  Bounds grabFrame_;
 
   // A drag of content: the window it came from (zero for none), what it offers and holds, what the
   // keys leave of that, the content under the pointer that hears it, and that window's answer.

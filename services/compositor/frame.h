@@ -57,6 +57,28 @@ enum class Part {
   kBottomRight,
 };
 
+// The sides of a frame that meet a neighboring tile's frame rather than the screen's edge.
+struct Sides {
+  bool left = false;
+  bool top = false;
+  bool right = false;
+  bool bottom = false;
+
+  constexpr bool operator==(const Sides &) const = default;
+};
+
+// A frame's rectangle, in output pixels, and the sides it shares with neighboring tiles. A bare
+// rectangle converts to a frame sharing none, as a floating window's is. It compares as a
+// rectangle, so a caller that cares compares `shared` too.
+struct Bounds : Rectangle {
+  constexpr Bounds() = default;
+  constexpr Bounds(const Rectangle &area, Sides shared = {}) : Rectangle(area), shared(shared) {}
+  constexpr Bounds(uint32_t x, uint32_t y, uint32_t width, uint32_t height, Sides shared = {})
+      : Rectangle{x, y, width, height}, shared(shared) {}
+
+  Sides shared;
+};
+
 // Whether a drag on this part resizes: every edge and corner does.
 bool resizes(Part part);
 
@@ -104,6 +126,13 @@ struct Chrome {
 // Compositor-owned window borders, caption and buttons. Clients receive only the
 // content rectangle. Geometry uses output pixels so rounding cannot leave gaps
 // between the content and border. Drawing needs no I/O and can be tested on the host.
+//
+// A border is a rule at its outer edge and the face inside it. Two tiles that meet share one
+// splitter of a border's width rather than each drawing a border: the face, a rule and the face
+// again. The tile on the right of the splitter or below it draws the rule and the face after it as
+// its border on that side, and the tile before it draws only the face before the rule. So a frame
+// always rules its left and top, and its right and bottom only at the screen's edge, and where
+// three or four tiles meet the rules join in a T or a cross whichever frame is drawn first.
 class Frame {
 public:
   // In logical units at scale 1.0: a 3-unit border and a 20-unit caption, a unit thinner and two
@@ -163,9 +192,9 @@ public:
   uint32_t border() const { return border_; }
   uint32_t caption() const { return caption_; }
 
-  // The client's area within a frame, and the frame that would produce a given content area. Empty
-  // for a frame with no room, which callers must reject before drawing.
-  Rectangle content(const Rectangle &frame) const;
+  // The client's area within a frame, and the frame sharing no side that would produce a given
+  // content area. Empty for a frame with no room, which callers must reject before drawing.
+  Rectangle content(const Bounds &frame) const;
   Rectangle around(const Rectangle &content) const;
 
   // The minimum size, in output pixels.
@@ -173,40 +202,49 @@ public:
   uint32_t minimumHeight() const { return minimumHeight_; }
 
   // The caption strip inside the border, holding the title and buttons.
-  Rectangle captionOf(const Rectangle &frame) const;
+  Rectangle captionOf(const Bounds &frame) const;
 
   // One of `tabs` tabs: the caption strip divided among them, exactly, so the last takes what the
   // others round off. The whole strip for a single tab, and for none.
-  Rectangle tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const;
+  Rectangle tabOf(const Bounds &frame, uint32_t tabs, uint32_t index) const;
 
   // The caption buttons and the icon of one tab. Empty where the tab has no room for them, and for
   // a dialog's buttons other than Close.
-  Rectangle buttonOf(const Rectangle &frame, Part part, uint32_t tabs = 1, uint32_t index = 0,
+  Rectangle buttonOf(const Bounds &frame, Part part, uint32_t tabs = 1, uint32_t index = 0,
                      bool dialog = false) const;
-  Rectangle iconOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
+  Rectangle iconOf(const Bounds &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
   // What a press on the icon reaches, kMenu: the caption's height and the icon's width with the
   // padding on either side, so the press need not land on the picture itself. Empty with the icon.
-  Rectangle menuOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
+  Rectangle menuOf(const Bounds &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
   // The part of a frame of `tabs` tabs at a point. For kCaption, kMenu and the caption buttons,
   // `tab` is set to the index of the tab the point is in. A dialog's frame has only Close.
-  Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1, uint32_t *tab = nullptr,
+  Part hit(const Bounds &frame, int32_t x, int32_t y, uint32_t tabs = 1, uint32_t *tab = nullptr,
            bool dialog = false) const;
 
   // Draws chrome in pixel coordinates, clipped to what and the canvas. Content is untouched.
   // `focus` blends the inactive and active caption colors (0 to 1); negative uses chrome.active.
   // The two gradient images are cached, so intermediate focus values need no new surfaces.
-  void paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, const Rectangle &what,
+  void paint(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome, const Rectangle &what,
              float focus = -1) const;
 
 private:
+  // How far in from each side of a frame its content and caption start.
+  struct Insets {
+    uint32_t left;
+    uint32_t top;
+    uint32_t right;
+    uint32_t bottom;
+  };
+  Insets insets(const Bounds &frame) const;
+
   void fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
   void bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
              uint32_t dark) const;
-  void paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
+  void paintCaption(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome,
                     const Rectangle &clip, float focus) const;
-  void paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
+  void paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome, uint32_t index,
                 const Rectangle &clip, float focus) const;
   void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered, bool pressed,
                    bool latched, const Rectangle &clip) const;
@@ -232,6 +270,8 @@ private:
   uint32_t scale_;
   uint32_t ring_;
   uint32_t border_;
+  // The face a frame draws on a side it shares with the tile after it, before that tile's rule.
+  uint32_t before_;
   uint32_t caption_;
   uint32_t buttonWidth_;
   uint32_t buttonHeight_;

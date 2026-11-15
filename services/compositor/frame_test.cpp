@@ -716,6 +716,66 @@ void tabs() {
   check("another tab's is not", over.at(dark.x, dark.y) == picture.at(dark.x, dark.y));
 }
 
+// Three tiles, one on the left and two stacked on the right, share one splitter on each divider:
+// the face, a rule and the face, at 1x one pixel each. Its rules meet in a T, and whichever frame
+// is drawn first, the screen is the same.
+void splitters() {
+  using desktop::compositor::Bounds;
+  using desktop::compositor::Sides;
+
+  Frame frame(120, nullptr, windowIcons());
+  check("a splitter at 1x is a border wide", frame.border() == 3);
+  Bounds left({0, 0, 300, 400}, Sides{.right = true});
+  Bounds upper({300, 0, 300, 200}, Sides{.left = true, .bottom = true});
+  Bounds lower({300, 200, 300, 200}, Sides{.left = true, .top = true});
+
+  Chrome chrome;
+  chrome.title = "Tile";
+  auto draw = [&](std::initializer_list<const Bounds *> order) {
+    auto picture = std::make_unique<Picture>(600, 400, kNothing);
+    auto output = picture->asRaster();
+    auto surface = desktop::drawing::wrapRaster(output);
+    check("splitter target wraps", bool(surface));
+    for (const auto *tile : order) {
+      if (surface) {
+        frame.paint(*surface->getCanvas(), *tile, chrome, {0, 0, 600, 400});
+      }
+    }
+    return picture;
+  };
+  auto picture = draw({&left, &upper, &lower});
+  check("the splitters do not depend on the order frames are drawn in",
+        draw({&lower, &upper, &left})->pixels == picture->pixels);
+
+  checkRectangle("a tile gives the splitter on its right one unit", frame.content(left),
+                 {3, 3 + frame.caption(), 296, 394 - frame.caption()});
+  checkRectangle("and the tile on its other side two", frame.content(lower),
+                 {302, 202 + frame.caption(), 295, 195 - frame.caption()});
+
+  check("the content left of the splitter is the client's", picture->at(298, 300) == kNothing);
+  check("the splitter begins with the face", picture->at(299, 300) == kFace);
+  check("its rule is in the middle", picture->at(300, 300) == kFlat);
+  check("and the face follows it", picture->at(301, 300) == kFace);
+  check("before the next tile's content", picture->at(302, 300) == kNothing);
+
+  check("a stacked splitter begins with the face", picture->at(450, 199) == kFace);
+  check("with the rule in the middle", picture->at(450, 200) == kFlat);
+  check("and the face before the caption", picture->at(450, 201) == kFace);
+  check("the rule across meets the rule down", picture->at(301, 200) == kFlat);
+  check("and stops there", picture->at(299, 200) == kFace);
+  check("the screen's top edge is one rule across the splitter",
+        picture->at(299, 0) == kFlat && picture->at(300, 0) == kFlat);
+  check("as is its bottom", picture->at(299, 399) == kFlat && picture->at(301, 399) == kFlat);
+
+  // Either tile's part of a splitter grabs the divider it shows.
+  checkPart("the left tile's part of the splitter", frame.hit(left, 299, 300), Part::kRight);
+  checkPart("the right tile's", frame.hit(lower, 300, 300), Part::kLeft);
+  checkPart("the face after the rule", frame.hit(lower, 301, 300), Part::kLeft);
+  checkPart("the upper tile's part across", frame.hit(upper, 450, 199), Part::kBottom);
+  checkPart("the lower tile's", frame.hit(lower, 450, 201), Part::kTop);
+  checkPart("the lower tile's corner at the T", frame.hit(lower, 301, 201), Part::kTopLeft);
+}
+
 int main() {
   openTitleText();
   titleSizes();
@@ -727,6 +787,7 @@ int main() {
   clipping();
   titles();
   tabs();
+  splitters();
 
   if (failures) {
     printf("%d frame check(s) failed.\n", failures);

@@ -739,7 +739,11 @@ survives a display of a different size. Dragging a frame edge or corner moves th
 divider that forms that edge; an edge at the screen boundary is not a divider and
 does not move. A divider stops where either side would fall below
 `Frame::kMinimumWidth` or `kMinimumHeight`. Frame geometry is converted to output
-pixels before insetting content, avoiding inconsistent rounding along shared edges.
+pixels before insetting content, avoiding inconsistent rounding along shared edges, and
+each of a tile's edges is converted on its own, so neighbors meet without a gap or an
+overlap. Neighbors share the [splitter](../library/ui/style.md#windows-and-the-panel)
+between them, each drawing its own part (see `Frame`), so a press on either part drags
+the divider.
 
 Frames are drawn as [the visual style](../library/ui/style.md#windows-and-the-panel)
 describes, in the `system.appearance` colors: a flat border, gradient caption, and

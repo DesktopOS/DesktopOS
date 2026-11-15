@@ -102,12 +102,12 @@ public:
   void setWallpaper(sk_sp<SkImage> wallpaper);
 
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
-  // is the whole window including chrome, and `content` is where the client's buffer goes.
-  // Identical rectangles mean an undecorated window.
+  // is the whole window including chrome, with the sides it shares with neighboring tiles, and
+  // `content` is where the client's buffer goes. Identical rectangles mean an undecorated window.
   // `parent` is a dialog's direct parent, or zero. A shown child dims that parent's frame with
   // effects; each parent is shaded once even when several children are shown. stationary keeps
   // a surface fixed during workspace slides; panels and popups are always stationary.
-  void place(uint32_t window, const Rectangle &frame, const Rectangle &content,
+  void place(uint32_t window, const Bounds &frame, const Rectangle &content,
              Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false);
 
   // Paints the workspace without the panel, popups or other stationary surfaces, including
@@ -284,7 +284,7 @@ private:
 
     // The whole window and the client's part of it. Two rectangles rather than one plus an inset,
     // since the inset is Frame's calculation and should not be stored twice. Equal means no chrome.
-    Rectangle frame;
+    Bounds frame;
     Rectangle where;
     Buffer buffer;
     Chrome chrome;

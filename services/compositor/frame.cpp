@@ -85,6 +85,9 @@ Frame::Frame(uint32_t scale, drawing::Text *title, const drawing::Icons *picture
   ring_ =
       static_cast<uint32_t>(drawing::strokePixels(kRing, static_cast<float>(scale_) / kUnitScale));
   border_ = std::max(ring_, pixelsFor(kRing * kRings, scale_));
+  // Half the face, rounded down, so at a scale where the face is odd the extra pixel is after the
+  // rule, with the tile that draws it.
+  before_ = (border_ - ring_) / 2;
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
   buttonInset_ = atLeastOne(pixelsFor(kButtonInset, scale_));
   buttonWidth_ = atLeastOne(pixelsFor(kButtonWidth, scale_));
@@ -96,14 +99,22 @@ Frame::Frame(uint32_t scale, drawing::Text *title, const drawing::Icons *picture
   minimumHeight_ = pixelsFor(kMinimumHeight, scale_);
 }
 
-Rectangle Frame::content(const Rectangle &frame) const {
-  auto taken = 2 * border_;
-  if (frame.width <= taken || frame.height <= taken + caption_) {
+Frame::Insets Frame::insets(const Bounds &frame) const {
+  const auto &shared = frame.shared;
+  return {shared.left ? border_ - before_ : border_, shared.top ? border_ - before_ : border_,
+          shared.right ? before_ : border_, shared.bottom ? before_ : border_};
+}
+
+Rectangle Frame::content(const Bounds &frame) const {
+  auto inset = insets(frame);
+  auto across = inset.left + inset.right;
+  auto down = inset.top + inset.bottom + caption_;
+  if (frame.width <= across || frame.height <= down) {
     return {};
   }
 
-  return {frame.x + border_, frame.y + border_ + caption_, frame.width - taken,
-          frame.height - taken - caption_};
+  return {frame.x + inset.left, frame.y + inset.top + caption_, frame.width - across,
+          frame.height - down};
 }
 
 Rectangle Frame::around(const Rectangle &content) const {
@@ -115,17 +126,20 @@ Rectangle Frame::around(const Rectangle &content) const {
           content.height + 2 * border_ + caption_};
 }
 
-Rectangle Frame::captionOf(const Rectangle &frame) const {
-  if (frame.width <= 2 * border_ || frame.height <= 2 * border_) {
+Rectangle Frame::captionOf(const Bounds &frame) const {
+  auto inset = insets(frame);
+  auto across = inset.left + inset.right;
+  auto down = inset.top + inset.bottom;
+  if (frame.width <= across || frame.height <= down) {
     return {};
   }
 
-  auto height = frame.height - 2 * border_;
-  return {frame.x + border_, frame.y + border_, frame.width - 2 * border_,
+  auto height = frame.height - down;
+  return {frame.x + inset.left, frame.y + inset.top, frame.width - across,
           height < caption_ ? height : caption_};
 }
 
-Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
+Rectangle Frame::tabOf(const Bounds &frame, uint32_t tabs, uint32_t index) const {
   auto strip = captionOf(frame);
   if (tabs <= 1 || strip.empty() || index >= tabs) {
     return index == 0 ? strip : Rectangle{};
@@ -140,7 +154,7 @@ Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) co
   return {strip.x + left, strip.y, edge(index + 1) - left, strip.height};
 }
 
-Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index,
+Rectangle Frame::buttonOf(const Bounds &frame, Part part, uint32_t tabs, uint32_t index,
                           bool dialog) const {
   auto strip = tabOf(frame, tabs, index);
   auto position = std::find(std::begin(kButtons), std::end(kButtons), part);
@@ -162,7 +176,7 @@ Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint
   return {strip.right() - taken, top, buttonWidth_, buttonHeight_};
 }
 
-Rectangle Frame::iconOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
+Rectangle Frame::iconOf(const Bounds &frame, uint32_t tabs, uint32_t index) const {
   auto strip = tabOf(frame, tabs, index);
   if (strip.empty() || strip.height < icon_ || strip.width <= padding_ + icon_) {
     return {};
@@ -171,7 +185,7 @@ Rectangle Frame::iconOf(const Rectangle &frame, uint32_t tabs, uint32_t index) c
   return {strip.x + padding_, strip.y + (strip.height - icon_) / 2, icon_, icon_};
 }
 
-Rectangle Frame::menuOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
+Rectangle Frame::menuOf(const Bounds &frame, uint32_t tabs, uint32_t index) const {
   auto icon = iconOf(frame, tabs, index);
   if (icon.empty()) {
     return {};
@@ -180,7 +194,7 @@ Rectangle Frame::menuOf(const Rectangle &frame, uint32_t tabs, uint32_t index) c
   return {strip.x, strip.y, std::min(strip.width, 2 * padding_ + icon_), strip.height};
 }
 
-Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab,
+Part Frame::hit(const Bounds &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab,
                 bool dialog) const {
   if (x < 0 || y < 0) {
     return Part::kNone;
@@ -194,10 +208,13 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uin
   auto column = static_cast<uint32_t>(x);
   auto row = static_cast<uint32_t>(y);
 
-  auto left = column < frame.x + border_;
-  auto right = column >= frame.right() - border_;
-  auto top = row < frame.y + border_;
-  auto bottom = row >= frame.bottom() - border_;
+  // A shared side's part of the splitter grabs the divider as a whole border does, and the tile on
+  // the splitter's other side grabs the same divider with the rest.
+  auto inset = insets(frame);
+  auto left = column < frame.x + inset.left;
+  auto right = column >= frame.right() - inset.right;
+  auto top = row < frame.y + inset.top;
+  auto bottom = row >= frame.bottom() - inset.bottom;
 
   if (left || right || top || bottom) {
     // A corner takes priority over its two edges, so it can be dragged diagonally.
@@ -407,7 +424,7 @@ void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle 
   icon->draw(canvas, palette());
 }
 
-void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
+void Frame::paintCaption(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome,
                          const Rectangle &clip, float focus) const {
   auto count = chrome.tabs.size() > 1 ? static_cast<uint32_t>(chrome.tabs.size()) : 1u;
   for (uint32_t index = 0; index < count; ++index) {
@@ -415,7 +432,7 @@ void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome 
   }
 }
 
-void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
+void Frame::paintTab(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome, uint32_t index,
                      const Rectangle &clip, float focus) const {
   auto alone = chrome.tabs.size() < 2;
   auto count = alone ? 1u : static_cast<uint32_t>(chrome.tabs.size());
@@ -532,7 +549,7 @@ sk_sp<SkImage> Frame::captionGradient(SkCanvas &canvas, uint32_t width, uint32_t
   return image;
 }
 
-void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
+void Frame::paint(SkCanvas &canvas, const Bounds &frame, const Chrome &chrome,
                   const Rectangle &what, float focus) const {
   auto clip = what.meet(frame);
   if (clip.empty()) {
@@ -542,10 +559,34 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(clip));
 
-  // One rule around the face-colored grab margin. The complete border is sized once, so its
-  // thickness is independent of the rule's rounding. The client area is never filled here.
-  drawing::edge(canvas, drawing::rectangle(frame), colors_.face, colors_.face, border_);
-  bevel(canvas, frame, clip, colors_.shadow, colors_.shadow);
+  // The face-colored grab margin, then a rule along the outer edge of each side the frame rules,
+  // the frame's full length so it meets the rules of the sides beside it. The complete border is
+  // sized once, so its thickness is independent of the rule's rounding. The client area is never
+  // filled here.
+  auto inset = insets(frame);
+  auto across = inset.left + inset.right;
+  auto down = inset.top + inset.bottom;
+  if (frame.width <= across || frame.height <= down) {
+    fill(canvas, frame, clip, colors_.face);
+  } else {
+    auto middle = frame.height - down;
+    fill(canvas, {frame.x, frame.y, frame.width, inset.top}, clip, colors_.face);
+    fill(canvas, {frame.x, frame.bottom() - inset.bottom, frame.width, inset.bottom}, clip,
+         colors_.face);
+    fill(canvas, {frame.x, frame.y + inset.top, inset.left, middle}, clip, colors_.face);
+    fill(canvas, {frame.right() - inset.right, frame.y + inset.top, inset.right, middle}, clip,
+         colors_.face);
+  }
+
+  auto rule = std::min({ring_, frame.width, frame.height});
+  fill(canvas, {frame.x, frame.y, frame.width, rule}, clip, colors_.shadow);
+  fill(canvas, {frame.x, frame.y, rule, frame.height}, clip, colors_.shadow);
+  if (!frame.shared.right) {
+    fill(canvas, {frame.right() - rule, frame.y, rule, frame.height}, clip, colors_.shadow);
+  }
+  if (!frame.shared.bottom) {
+    fill(canvas, {frame.x, frame.bottom() - rule, frame.width, rule}, clip, colors_.shadow);
+  }
 
   paintCaption(canvas, frame, chrome, clip,
                focus < 0 ? (chrome.active ? 1 : 0) : std::clamp(focus, 0.0f, 1.0f));
