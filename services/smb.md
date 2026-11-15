@@ -28,6 +28,11 @@ namespace lists, which `mount` and `smb mounts` print, is `smb://USER@HOST[:PORT
 one already connected answers where it is. With `encrypt`, everything sent to the share is
 encrypted whether or not the server asks.
 
+The shares of one server connected as one user share a connection and a session, each with a tree
+connection of its own, as Windows and macOS clients share theirs; a server may drop a connection
+when another from the same machine logs on. `Shares.list` lists through that session, and
+`Shares.logOn` checks a password with a session of its own on that connection, when it is good.
+
 Whatever the server or the network decides is answered as an NTSTATUS in the reply rather than as a
 failed call, so the `smb` command can say why in a person's terms: a login the agent does not keep,
 a password the server refuses, a share it does not have. `Shares.list` answers the shares a server
@@ -40,8 +45,9 @@ it, so a confined program cannot mount a share with the person's login. Logging 
 
 ## Logging on
 
-`Shares.logOn` takes an `smb://USER@HOST[:PORT]` URL and a password a person typed. SmbFs connects
-to the server and logs on with that password itself (`PasswordLogin` in
+`Shares.logOn` takes an `smb://USER@HOST[:PORT]` URL and a password a person typed. SmbFs logs on
+with that password itself, on the connection the server's shares use or else on one of its own
+(`PasswordLogin` in
 [agent.h](../user-include/smb/agent.h)), and only once the server accepts it has the key agent keep
 it for the login: for the session alone, or, with `remember`, in the agent's store, replacing one
 kept there ([keys.md](keys.md#passwords)). A password the server refuses is answered with
@@ -140,8 +146,10 @@ lease ended unbroken with its handle or the connection was lost, is read afresh 
 
 A request that fails because the connection, the session or the share's connection on it has gone,
 as when the network drops, the machine sleeps or the server restarts, is made again once the share
-is connected afresh: a new connection, logged on through the key agent again, with the files the
-format kept open opened again by path. A request the server may already have carried out, such as a
+is connected afresh: the first of the server's shares to find the session lost makes a new
+connection, logged on through the key agent again, and the others connect through it, each opening
+the files it kept open again by path. A share whose tree connection alone was lost connects it
+again on the session it has. A request the server may already have carried out, such as a
 rename whose answer was lost, is not made again; opening, reading, writing, listing and setting a
 length or time are. Requests wait while it tries, for up to 20 seconds, waiting longer between
 tries; a server that answers and refuses the login or the share is not asked again. After that,
@@ -154,16 +162,17 @@ A connection lost within 10 seconds of being made is made again only after a pau
 the first time, twice as long each time in a row, and at most 16 seconds. A server that accepts
 connections and then loses them is so not connected to over and over, with every request waiting
 on each. The log says which request found the connection lost and what it answered, with a
-warning when such a run of losses begins and a line each time the share is connected again.
+warning when such a run of losses begins and a line each time a share is connected again.
 
 ## Disconnecting
 
 `Shares.disconnect`, which `smb disconnect` asks, writes the share back, has the namespace withdraw
-the mount, as a removed disk's volume is withdrawn, closes what the format kept open, disconnects
-the share and logs off. Files open on it fail with `kCanceled`. `sync()` and shutting down write a
+the mount, as a removed disk's volume is withdrawn, closes what the format kept open and
+disconnects the share, then logs off and closes the connection unless another share of the server
+uses it. Files open on it fail with `kCanceled`. `sync()` and shutting down write a
 share back as any volume (`Vfs.flush`); a server that does not answer holds that up until its
-requests time out, after a minute. If SmbFs ends, the namespace withdraws what it mounted.
-Nothing is connected again after SmbFs ends or the machine restarts.
+requests time out, after a minute. If SmbFs ends, the namespace withdraws what it mounted. Only
+the [saved shares](#saved-shares) are connected again after SmbFs ends or the machine restarts.
 
 ## Limitations
 
@@ -184,7 +193,9 @@ The suite's `useSmbMount` ([testsuite.cpp](../apps/testsuite/testsuite.cpp)) run
 `tools/run.py`'s Samba fixture: `Shares.logOn` refuses a wrong password and keeps nothing, and
 keeps the right one for the session; `smb connect` mounts its plain share, connecting again answers
 the same place, `smb mounts` lists it, its files and directories read through the namespace, a 3 MB
-file among them, and `statvfs` reports its space. Writing is checked through `smb get` and
+file among them, and `statvfs` reports its space. The fixture's secret share, connected beside it,
+reads through the same connection to the server (`/smb/connections`), and disconnecting it leaves
+the plain share connected. Writing is checked through `smb get` and
 `smb ls`, which connect afresh and so see the server rather than the cache: a new file, an append
 synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a file and into a new
 directory, renaming a directory with one listed inside it, a directory refusing removal while it

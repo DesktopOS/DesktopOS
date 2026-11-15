@@ -685,7 +685,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
     FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
     file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which restarts its
-    server, and for --install, /install/,
+    server, /smb/connections, how many connections its server has, and for --install, /install/,
     the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
     the one served."""
 
@@ -727,6 +727,12 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"restarted\n")
             else:
                 self.reply(500, b"smbd did not start again\n")
+        elif self.path == "/smb/connections" and smb_fixture_directory:
+            count = smb_connections()
+            if count is None:
+                self.reply(500, b"lsof could not count the connections\n")
+            else:
+                self.reply(200, f"{count}\n".encode())
         elif self.path == "/smb/change" and smb_fixture_directory:
             if put_smb_file("changing.txt", SMB_FIXTURE_CHANGED):
                 self.reply(200, b"changed\n")
@@ -1036,6 +1042,22 @@ def restart_smbd() -> bool:
             break
         time.sleep(0.1)
     return launch_smbd()
+
+
+def smb_connections() -> int | None:
+    """Counts the connections the SMB fixture's smbd holds open, each a client's connection: smbd serves each in a
+    process of its own, which lsof finds by the fixture's port."""
+    assert smb_fixture_server
+    port = smb_fixture_server[2]
+    listed = subprocess.run(
+        ["lsof", "-nP", "-a", "-c", "samba-dot-org", f"-iTCP:{port}", "-sTCP:ESTABLISHED", "-F", "n"],
+        capture_output=True,
+        text=True,
+    )
+    # lsof exits 1 when it finds nothing, which is no connection.
+    if listed.returncode not in (0, 1):
+        return None
+    return len({line for line in listed.stdout.splitlines() if line.startswith("n") and "->" in line})
 
 
 def set_memory(command: list[str], size: str) -> None:

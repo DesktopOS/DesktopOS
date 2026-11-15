@@ -37,12 +37,6 @@ constexpr uint32_t kDirectoryLease = smb::kLeaseRead | smb::kLeaseHandle;
 constexpr auto kRelinkFor = std::chrono::seconds(20);
 constexpr auto kRelinkAfter = std::chrono::seconds(10);
 
-// A connection lost sooner than this after it was made is made again only after a pause, from the
-// first to the longest, doubling each time in a row.
-constexpr auto kSteadyAfter = std::chrono::seconds(10);
-constexpr auto kFirstPause = std::chrono::milliseconds(500);
-constexpr auto kLongestPause = std::chrono::seconds(16);
-
 // What a removed file something still has is renamed to, in its directory, until release() deletes
 // it: SMB keeps a name until its last handle closes. Listings hide such names.
 constexpr std::string_view kRemovedPrefix = ".smbfs-removed-";
@@ -79,7 +73,7 @@ ShareFormat::ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tr
       relinking_(executor), label_(std::move(label)), identifier_(std::move(identifier)),
       opening_(executor), breaking_(executor) {}
 
-ShareFormat::~ShareFormat() { tree_->session()->connection()->onLeaseBreak(nullptr); }
+ShareFormat::~ShareFormat() = default;
 
 bool ShareFormat::hidden(const std::string &name) { return name.starts_with(kRemovedPrefix); }
 
@@ -106,7 +100,6 @@ base::Async<bool> ShareFormat::probe(filesystem::Reader &) {
 
   // Writable as far as the server lets this session write the share.
   readOnly_ = !(tree_->maximalAccess() & (smb::kWriteData | smb::kAppendData));
-  hearBreaks();
   co_return true;
 }
 
@@ -831,6 +824,10 @@ bool ShareFormat::lost(smb::Status status) {
 
 base::Async<bool> ShareFormat::relink(uint64_t seen, const char *doing, smb::Status lostWith) {
   auto held = co_await relinking_.lock();
+  // A share being disconnected is not connected again.
+  if (closed_) {
+    co_return false;
+  }
   if (generation_ != seen) {
     co_return true;
   }
@@ -839,45 +836,25 @@ base::Async<bool> ShareFormat::relink(uint64_t seen, const char *doing, smb::Sta
     co_return false;
   }
 
-  // What was kept open went with the connection, so there is nothing to close, and so did the
-  // leases.
+  // What was kept open went with the tree, so there is nothing to close, and so did the leases.
   handles_.clear();
   listings_.clear();
   for (auto &[inode, lease] : leases_) {
     lease.state = 0;
     lease.breaking.reset();
   }
-  tree_->session()->connection()->close();
 
   auto timer = base::Timer::create();
-  auto lasted = std::chrono::duration_cast<std::chrono::milliseconds>(now - linked_);
-  if (lasted < kSteadyAfter) {
-    auto pause = std::min<std::chrono::milliseconds>(
-        kFirstPause * (1u << std::min(quickLosses_, 5u)), kLongestPause);
-    if (!quickLosses_) {
-      base::logWarning("%s lost its connection %lld ms after making it, as %s answered 0x%08x; "
-                       "connecting again more slowly while that goes on.",
-                       identifier_.c_str(), static_cast<long long>(lasted.count()), doing,
-                       static_cast<unsigned>(lostWith));
-    }
-    ++quickLosses_;
-    timer.setAfter(pause, pause / 4);
-    co_await base::Awaitable(executor_, timer.handle());
-  } else {
-    quickLosses_ = 0;
-  }
-
   auto started = base::MonotonicClock::now();
   auto wait = std::chrono::milliseconds(500);
   smb::Status status = smb::kSuccess;
+  Lost lost{tree_->session(), doing, lostWith};
   for (;;) {
     std::shared_ptr<smb::Tree> fresh;
-    status = co_await reconnect_(fresh);
+    status = co_await reconnect_(lost, fresh);
     if (!status) {
       tree_ = std::move(fresh);
       ++generation_;
-      linked_ = base::MonotonicClock::now();
-      hearBreaks();
       unreachableUntil_.reset();
       base::logInfo("%s was connected again, as %s answered 0x%08x.", identifier_.c_str(), doing,
                     static_cast<unsigned>(lostWith));
@@ -887,7 +864,7 @@ base::Async<bool> ShareFormat::relink(uint64_t seen, const char *doing, smb::Sta
     auto refused = (status == smb::kLogonFailure) || (status == smb::kAccessDenied) ||
                    (status == smb::kNoPassword) || (status == smb::kBadNetworkName) ||
                    (status == smb::kDialectRefused);
-    if (refused || (base::MonotonicClock::now() + wait - started > kRelinkFor)) {
+    if (refused || closed_ || (base::MonotonicClock::now() + wait - started > kRelinkFor)) {
       break;
     }
     timer.setAfter(wait, wait / 4);
@@ -1035,16 +1012,11 @@ base::Async<smb::Status> ShareFormat::opening(std::shared_ptr<smb::Tree> tree, s
   co_return status;
 }
 
-void ShareFormat::hearBreaks() {
-  auto generation = generation_;
-  tree_->session()->connection()->onLeaseBreak(
-      [this, generation](const smb::LeaseBreak &broken) { leaseBroken(broken, generation); });
-}
-
-void ShareFormat::leaseBroken(const smb::LeaseBreak &broken, uint64_t generation) {
-  if (closed_ || (generation != generation_)) {
+void ShareFormat::leaseBroken(const smb::Connection *from, const smb::LeaseBreak &broken) {
+  if (closed_ || (tree_->session()->connection().get() != from)) {
     return;
   }
+  auto generation = generation_;
   // A key this format no longer knows is answered as it is, with nothing for the volume to do.
   Break done;
   if (auto found = leased_.find(broken.key); found != leased_.end()) {
@@ -1231,7 +1203,6 @@ base::Async<bool> ShareFormat::closeListing(filesystem::Inode directory) {
 base::Async<bool> ShareFormat::closeAll() {
   closed_ = true;
   breaking_.notify();
-  tree_->session()->connection()->onLeaseBreak(nullptr);
 
   // Each answers the notification waiting on it with STATUS_NOTIFY_CLEANUP, which ends listening.
   auto watched = std::move(watched_);

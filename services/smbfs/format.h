@@ -29,9 +29,19 @@ namespace desktop::smbfs {
 
 class ShareFormat final : public filesystem::Format {
 public:
-  // Connects the share afresh, logging on again, when the connection it was reached through is
-  // lost: SmbFs's, which knows the share's address and login.
-  using Reconnect = std::function<base::Async<smb::Status>(std::shared_ptr<smb::Tree> &)>;
+  // What a request found when its share's connection, session or tree was lost: the session its
+  // tree was on, the request, and what it answered.
+  struct Lost {
+    std::shared_ptr<smb::Session> session;
+    const char *doing = "";
+    smb::Status status = 0;
+  };
+
+  // Connects the share afresh when what it was reached through is lost: SmbFs's, which knows the
+  // share's address and login and shares one session to a server among its shares, so it connects
+  // the session again only if no other share has done so already.
+  using Reconnect =
+      std::function<base::Async<smb::Status>(const Lost &, std::shared_ptr<smb::Tree> &)>;
 
   ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tree, Reconnect reconnect,
               std::string label, std::string identifier);
@@ -90,6 +100,14 @@ public:
   // Closes every handle kept open, before the share is disconnected, after which no break is
   // reported.
   base::Async<bool> closeAll();
+
+  // Whether a lease key is one of this share's, so that a break of it that arrives on the session
+  // its shares share is this share's to do.
+  bool leases(const smb::LeaseKey &key) const { return leased_.count(key) != 0; }
+
+  // A lease break that arrived on a connection, which is ignored unless this share's tree is on
+  // it. A key the share does not know is answered as it is.
+  void leaseBroken(const smb::Connection *from, const smb::LeaseBreak &broken);
 
   const std::shared_ptr<smb::Tree> &tree() const { return tree_; }
 
@@ -172,10 +190,6 @@ private:
   base::Async<smb::Status> opening(std::shared_ptr<smb::Tree> tree, smb::Open &open,
                                    filesystem::Inode inode, bool directory, smb::Opened &into);
 
-  // Has the current connection report its lease breaks to leaseBroken().
-  void hearBreaks();
-  void leaseBroken(const smb::LeaseBreak &broken, uint64_t generation);
-
   // Keeps a directory's handle open so its lease on the listing lasts, closing the least recently
   // listed beyond kListings; closes the one a directory had kept.
   base::Async<bool> keepListing(filesystem::Inode directory, smb::FileId id);
@@ -197,12 +211,10 @@ private:
   static bool lost(smb::Status status);
 
   // Connects the share afresh, unless that was done since `seen`, the generation the failed request
-  // was made in; true once a fresh connection serves the share. `doing` and `status` are the
-  // request that failed and what it answered, for the log. Tries for a while, waiting longer
+  // was made in; true once a fresh tree serves the share. `doing` and `status` are the request that
+  // failed and what it answered, for the log and for Reconnect. Tries for a while, waiting longer
   // between tries; a server that answers none of them is not tried again for a few seconds, so that
-  // each request meanwhile fails at once rather than waiting through the tries again. A connection
-  // lost soon after it was made is made again only after a pause, longer each time that happens in
-  // a row, so a server that keeps losing them is not connected to over and over.
+  // each request meanwhile fails at once rather than waiting through the tries again.
   base::Async<bool> relink(uint64_t seen, const char *doing, smb::Status status);
 
   base::Executor &executor_;
@@ -214,11 +226,6 @@ private:
   uint64_t generation_ = 0;
   base::AsyncMutex relinking_;
   std::optional<base::Deadline> unreachableUntil_;
-
-  // When the connection in use was made, and how many connections in a row were lost soon after
-  // being made.
-  base::MonotonicClock::time_point linked_ = base::MonotonicClock::now();
-  unsigned quickLosses_ = 0;
   std::string label_;
   std::string identifier_;
   bool readOnly_ = true;

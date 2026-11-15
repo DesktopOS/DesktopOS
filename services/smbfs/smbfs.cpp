@@ -22,6 +22,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem/volume.h>
 #include <keys.rpc.h>
+#include <map>
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -49,10 +50,44 @@ namespace {
 
 constexpr const char *kFileSystemService = "filesystem.smb";
 
+// A connection lost sooner than this after it was made is made again only after a pause, from the
+// first to the longest, doubling each time in a row.
+constexpr auto kSteadyAfter = std::chrono::seconds(10);
+constexpr auto kFirstPause = std::chrono::milliseconds(500);
+constexpr auto kLongestPause = std::chrono::seconds(16);
+
+// A session to a server as one user, which every share connected from that server as that user
+// uses, as Windows and macOS clients share one connection to a server among its shares; a server
+// may drop a connection when another from the same machine logs on. See
+// services/smb.md#connecting.
+struct Link {
+  explicit Link(base::Executor &executor) : logging(executor) {}
+
+  std::shared_ptr<smb::Session> session;
+
+  // When the session's connection was made, and how many in a row were lost soon after.
+  base::MonotonicClock::time_point made;
+  unsigned quickLosses = 0;
+
+  // Held while the session is replaced, so one share replaces it and the others use the new one.
+  base::AsyncMutex logging;
+
+  // What uses the session: the shares mounted through it, and calls under way. The shares are
+  // also where its lease breaks go.
+  unsigned users = 0;
+  std::vector<ShareFormat *> formats;
+};
+
+// The key of a server's Link: its host and port, and the user.
+std::string linkKey(const smb::Location &location) {
+  return location.loginHost() + "/" + location.loginUser();
+}
+
 // One share connected and mounted.
 struct Mounted {
   std::string source;
   std::string target;
+  std::string link;
   bool encrypted = false;
   ShareFormat *format = nullptr;
   std::unique_ptr<filesystem::Volume> volume;
@@ -228,26 +263,35 @@ public:
       co_return smb::kSuccess;
     }
 
+    // The share uses its server's session from here until it is disconnected, or until this
+    // fails.
+    auto key = linkKey(location);
+    auto link = linkFor(key);
+    ++link->users;
     std::shared_ptr<smb::Session> session;
-    if (auto status = co_await logon(location, session)) {
+    if (auto status = co_await sessionFor(location, nullptr, session)) {
+      (void)co_await release(key, nullptr);
       co_return status;
     }
     std::shared_ptr<smb::Tree> tree;
     if (auto status = co_await session->connect(location.share, encrypt, tree)) {
-      session->connection()->close();
+      (void)co_await release(key, nullptr);
       co_return status;
     }
 
-    auto reconnect = [this, location, encrypt](std::shared_ptr<smb::Tree> &into) {
-      return relogon(location, encrypt, into);
+    auto reconnect = [this, location, encrypt](const ShareFormat::Lost &lost,
+                                               std::shared_ptr<smb::Tree> &into) {
+      return relogon(location, encrypt, lost, into);
     };
     auto made = std::make_unique<ShareFormat>(executor_, tree, std::move(reconnect), location.share,
                                               "smb:" + location.loginHost() + "/" + location.share);
     auto *format = made.get();
+    link->formats.push_back(format);
     auto volume = std::make_unique<filesystem::Volume>(
         executor_, std::move(made), std::make_unique<filesystem::Reader>(executor_));
     if (!co_await volume->mount()) {
-      session->connection()->close();
+      (void)co_await tree->disconnect();
+      (void)co_await release(key, format);
       co_return smb::kInvalidNetworkResponse;
     }
 
@@ -255,6 +299,7 @@ public:
     // it attaches it.
     auto mounted = std::make_unique<Mounted>();
     mounted->source = source;
+    mounted->link = key;
     mounted->encrypted = tree->encrypted();
     mounted->format = format;
     mounted->volume = std::move(volume);
@@ -266,7 +311,8 @@ public:
       entry->active = false;
       entry->volume->detach();
       (void)co_await format->closeAll();
-      session->connection()->close();
+      (void)co_await format->tree()->disconnect();
+      (void)co_await release(key, format);
       co_return attached.second;
     }
     entry->target = attached.first.value();
@@ -311,11 +357,9 @@ public:
     }
     (void)co_await format->closeAll();
     // The format's, which is another than the one first connected once a lost connection was
-    // mended.
-    auto tree = format->tree();
-    (void)co_await tree->disconnect();
-    (void)co_await tree->session()->logoff();
-    tree->session()->connection()->close();
+    // mended. The session goes with the last share using it.
+    (void)co_await format->tree()->disconnect();
+    (void)co_await release(mounted->link, format);
     base::logInfo("%s was disconnected from %s.", source.c_str(), target.c_str());
     co_return SystemCallError::kSuccess;
   }
@@ -326,14 +370,17 @@ public:
     if (!smb::parse(url, location)) {
       co_return smb::kInvalidParameter;
     }
+    // Through the session the server's shares use, if any are connected.
+    auto key = linkKey(location);
+    ++linkFor(key)->users;
     std::shared_ptr<smb::Session> session;
-    if (auto status = co_await logon(location, session)) {
+    if (auto status = co_await sessionFor(location, nullptr, session)) {
+      (void)co_await release(key, nullptr);
       co_return status;
     }
     std::vector<smb::Share> listed;
     auto status = co_await session->shares(listed);
-    (void)co_await session->logoff();
-    session->connection()->close();
+    (void)co_await release(key, nullptr);
     into.clear();
     for (auto &share : listed) {
       if (share.disk() && !share.special()) {
@@ -353,9 +400,18 @@ public:
     if (!co_await reachKeys()) {
       co_return smb::kAccessDenied;
     }
+    // Checked with a session of its own, on the connection the server's shares use if they have a
+    // good one, so that no new connection makes the server drop theirs.
+    auto key = linkKey(location);
     std::shared_ptr<smb::Connection> connection;
-    if (auto status =
-            co_await smb::Connection::open(executor_, location.host, location.port, connection)) {
+    auto shared = false;
+    if (auto found = links_.find(key); (found != links_.end()) && found->second->session &&
+                                       !found->second->session->connection()->failure()) {
+      connection = found->second->session->connection();
+      ++found->second->users;
+      shared = true;
+    } else if (auto status = co_await smb::Connection::open(executor_, location.host, location.port,
+                                                            connection)) {
       co_return status;
     }
     smb::PasswordLogin login(location.loginUser(), password);
@@ -364,7 +420,12 @@ public:
     if (!status) {
       (void)co_await session->logoff();
     }
-    connection->close();
+    session.reset();
+    if (shared) {
+      (void)co_await release(key, nullptr);
+    } else {
+      connection->close();
+    }
     if (status) {
       co_return status;
     }
@@ -476,19 +537,134 @@ private:
     ticking_ = false;
   }
 
-  // Connects a share afresh for its format, when the connection it was reached through was lost.
-  // The arguments are copied, since the format may ask after this caller's frame is gone.
-  base::Async<smb::Status> relogon(smb::Location location, bool encrypt,
+  // Connects a share afresh for its format, when the connection, session or tree it was reached
+  // through was lost. The arguments are copied, since the format may ask after this caller's frame
+  // is gone.
+  base::Async<smb::Status> relogon(smb::Location location, bool encrypt, ShareFormat::Lost lost,
                                    std::shared_ptr<smb::Tree> &into) {
+    std::shared_ptr<smb::Session> session;
+    if (auto status = co_await sessionFor(location, &lost, session)) {
+      co_return status;
+    }
+    co_return co_await session->connect(location.share, encrypt, into);
+  }
+
+  std::shared_ptr<Link> linkFor(const std::string &key) {
+    auto &link = links_[key];
+    if (!link) {
+      link = std::make_shared<Link>(executor_);
+    }
+    return link;
+  }
+
+  // The session to a share's server as its user: the one its other shares use while that is good,
+  // or a new one. `lost`, from a share that found its session lost, names that session: one
+  // another share has replaced already is not replaced again, and a share whose tree alone went
+  // keeps it. Replacing the session closes its connection, from which every share on it then
+  // connects again, and a connection a share found lost soon after it was made is made again only
+  // after a pause (kSteadyAfter), so a server that keeps losing them is not connected to over and
+  // over.
+  base::Async<smb::Status> sessionFor(const smb::Location &location, const ShareFormat::Lost *lost,
+                                      std::shared_ptr<smb::Session> &into) {
+    auto key = linkKey(location);
+    auto link = linkFor(key);
+    auto held = co_await link->logging.lock();
+    auto good = link->session && !link->session->connection()->failure();
+    if (good &&
+        (!lost || (lost->session != link->session) || (lost->status == smb::kNetworkNameDeleted))) {
+      into = link->session;
+      co_return smb::kSuccess;
+    }
+    if (auto replaced = std::exchange(link->session, nullptr)) {
+      replaced->connection()->onLeaseBreak(nullptr);
+      replaced->connection()->close();
+      auto now = base::MonotonicClock::now();
+      auto lasted = std::chrono::duration_cast<std::chrono::milliseconds>(now - link->made);
+      if (lost && (lasted < kSteadyAfter)) {
+        auto pause = std::min<std::chrono::milliseconds>(
+            kFirstPause * (1u << std::min(link->quickLosses, 5u)), kLongestPause);
+        if (!link->quickLosses) {
+          base::logWarning("The connection to %s was lost %lld ms after it was made, as %s "
+                           "answered 0x%08x; it is made again more slowly while that goes on.",
+                           location.loginHost().c_str(), static_cast<long long>(lasted.count()),
+                           lost->doing, static_cast<unsigned>(lost->status));
+        }
+        ++link->quickLosses;
+        auto timer = base::Timer::create();
+        timer.setAfter(pause, pause / 4);
+        co_await base::Awaitable(executor_, timer.handle());
+      } else {
+        link->quickLosses = 0;
+      }
+    }
     std::shared_ptr<smb::Session> session;
     if (auto status = co_await logon(location, session)) {
       co_return status;
     }
-    auto status = co_await session->connect(location.share, encrypt, into);
-    if (status) {
+    // Released meanwhile by the last share using it, which a share disconnected while it connected
+    // again leaves nobody to release this one.
+    if (auto current = links_.find(key); (current == links_.end()) || (current->second != link)) {
       session->connection()->close();
+      co_return smb::kNetworkNameDeleted;
     }
-    co_return status;
+    link->session = session;
+    link->made = base::MonotonicClock::now();
+    hearBreaks(link, *session->connection());
+    into = std::move(session);
+    co_return smb::kSuccess;
+  }
+
+  // Gives each lease break the session's connection hears to the share whose lease it is, or, for a
+  // key none of them has, to one of them to answer as it is.
+  static void hearBreaks(const std::shared_ptr<Link> &link, smb::Connection &connection) {
+    const auto *from = &connection;
+    connection.onLeaseBreak(
+        [held = std::weak_ptr<Link>(link), from](const smb::LeaseBreak &broken) {
+          auto link = held.lock();
+          if (!link) {
+            return;
+          }
+          ShareFormat *answering = nullptr;
+          for (auto *format : link->formats) {
+            if (format->tree()->session()->connection().get() != from) {
+              continue;
+            }
+            if (format->leases(broken.key)) {
+              answering = format;
+              break;
+            }
+            if (!answering) {
+              answering = format;
+            }
+          }
+          if (answering) {
+            answering->leaseBroken(from, broken);
+          }
+        });
+  }
+
+  // Ends a use of a server's session: a share's, which no longer hears its lease breaks, or a
+  // call's. The last use logs off and closes the connection.
+  base::Async<bool> release(const std::string &key, ShareFormat *format) {
+    auto found = links_.find(key);
+    if (found == links_.end()) {
+      co_return false;
+    }
+    std::erase(found->second->formats, format);
+    if (--found->second->users) {
+      co_return true;
+    }
+    auto link = std::move(found->second);
+    links_.erase(found);
+    if (link->session) {
+      auto connection = link->session->connection();
+      connection->onLeaseBreak(nullptr);
+      if (!connection->failure()) {
+        (void)co_await link->session->logoff();
+      }
+      connection->close();
+    }
+    co_return true;
   }
 
   base::Async<smb::Status> logon(const smb::Location &location,
@@ -566,6 +742,10 @@ private:
   std::unique_ptr<base::rpc::Client> vfsTransport_;
   std::unique_ptr<rpc::Vfs::Client> vfs_;
   std::vector<std::unique_ptr<Mounted>> mounted_;
+
+  // The sessions shares use, one per server and user (linkKey). Shared with whatever is connecting
+  // through one, which may outlive its last use.
+  std::map<std::string, std::shared_ptr<Link>> links_;
 
   // Saved shares being tried, by source; those waiting for the network to change, and what wakes
   // them.

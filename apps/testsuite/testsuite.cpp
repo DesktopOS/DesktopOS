@@ -9474,6 +9474,31 @@ static int useSmbMount() {
     desktop::base::logError("%s/Folder/nested.txt did not read as written.", target.c_str());
     ++failures;
   }
+
+  // Another share of the same server, which demands encryption, shares the first's connection, as
+  // other clients' shares do: a server may drop a connection when another from the same machine
+  // logs on. Disconnecting it leaves the first connected.
+  {
+    auto secret = run({"smb", "connect", "smb://" + *user + "@" + host + "/secret"}, 0);
+    while (!secret.empty() && (secret.back() == '\n')) {
+      secret.pop_back();
+    }
+    if (read(secret + "/secret.txt") != "for encrypted eyes only\n") {
+      desktop::base::logError("A second share of the server, %s, did not read.", secret.c_str());
+      ++failures;
+    }
+    auto connections = run({"curl", "-sS", "http://10.0.2.2:" + *http + "/smb/connections"}, 0);
+    if (connections != "1\n") {
+      desktop::base::logError("Two shares of one server took %s connections to it.",
+                              connections.c_str());
+      ++failures;
+    }
+    run({"smb", "disconnect", secret}, 0);
+    if (read(target + "/hello.txt") != "hello from samba\n") {
+      desktop::base::logError("Disconnecting one share of a server ended another's.");
+      ++failures;
+    }
+  }
   std::set<std::string> names;
   if (auto *directory = opendir(target.c_str())) {
     while (auto *entry = readdir(directory)) {
