@@ -119,6 +119,9 @@
 //                                starts AccessProbe widened <path> [write] seeing what it sees,
 //                                with its startup handle 1, and exits with its code
 //   AccessProbe wait             waits until startup handle 1 is written to or closed
+//   AccessProbe recent <path>    checks that <path> is missing, asks the Open service for its
+//                                recent documents, and reads <path> if it is among them: kMissing
+//                                if it is not
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
 //                                with the one named <key>: kMissing if it is not among them,
 //                                kRefused if connecting or signing is refused
@@ -401,6 +404,31 @@ int probeOpen(bool command, std::vector<const char *> arguments) {
   }
   auto answer = request.send().wait();
   return exitOfOpened(answer);
+}
+
+// Whether `path` is out of reach until this program asks the Open service for its recent
+// documents, and can be read once it has: kMissing if it is not among them.
+int probeRecent(const char *path) {
+  if (probeFile("read", path) != kMissing) {
+    return kFailed;
+  }
+  auto opened = desktop::base::openService("open");
+  if (!opened.ok()) {
+    return exitFor(opened.status());
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  auto answer = broker.recentRequest().send().wait();
+  if (!answer.ok()) {
+    return exitFor(answer.status());
+  }
+  for (auto file : answer.results().getFiles()) {
+    if (!strcmp(file.getPath().cStr(), path)) {
+      return probeFile("read", path);
+    }
+  }
+  return kMissing;
 }
 
 // Asks the Open service to open `files`, to read, with the application it chooses for them, and
@@ -1082,6 +1110,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 4) && !strcmp(argv[1], "inherits") && !strcmp(argv[3], "write")) {
     return probeInherits(argv[0], argv[2], "write");
   }
+  if ((argc == 3) && !strcmp(argv[1], "recent")) {
+    return probeRecent(argv[2]);
+  }
   if ((argc == 2) && !strcmp(argv[1], "wait")) {
     return probeWait();
   }
@@ -1125,7 +1156,7 @@ int main(int argc, char *argv[], char *[]) {
                     "lists <dir> <name> | command <program> <arguments> | "
                     "open <path> <entry> <url> [<file>...] | files <file>... | "
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
-                    "widened <path> [write] | inherits <path> [write] | wait | "
+                    "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
                     "reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name> | agent <key> | "
                     "password <host> | keys wireless | secret <name>\n");

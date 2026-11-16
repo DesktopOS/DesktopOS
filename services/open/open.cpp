@@ -28,6 +28,7 @@
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
+#include <iterator>
 #include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
@@ -189,10 +190,12 @@ public:
   }
 
   // Adds files, each a path and whether it may be written, to what the running program `session`
-  // sees, through the Loader, as `grantor` sees them when it is not zero.
+  // sees, through the Loader, as `grantor` sees them when it is not zero, setting `application`,
+  // when given, to the program as the Loader names it, and `given` to what was added.
   base::Async<SystemCallError> widen(uint64_t session,
                                      std::vector<std::pair<std::string, bool>> files, bool chosen,
-                                     uint64_t grantor) {
+                                     uint64_t grantor, std::string *application = nullptr,
+                                     std::vector<std::pair<std::string, bool>> *given = nullptr) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       co_return opened.status();
@@ -212,7 +215,44 @@ public:
     request.setGrantor(grantor);
     auto widened = co_await request.send();
     transport.stop();
+    if (widened.ok() && application) {
+      *application = widened.results().getApplication().cStr();
+    }
+    if (widened.ok() && given) {
+      given->clear();
+      for (auto grant : widened.results().getGiven()) {
+        given->emplace_back(grant.getPath().cStr(), grant.getWrite());
+      }
+    }
     co_return widened.status();
+  }
+
+  // Puts files given to `application`, each a path and whether it may be written, on its recent
+  // documents, which the Policy service keeps for an application. See
+  // services/open.md#recent-documents.
+  base::Async<SystemCallError> remember(const std::string &application,
+                                        const std::vector<std::pair<std::string, bool>> &files) {
+    if (!applications::keptFor(application) || files.empty()) {
+      co_return SystemCallError::kSuccess;
+    }
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await policy(status);
+    if (!connection) {
+      co_return status;
+    }
+    auto request = connection->policy.keepRecentRequest();
+    request.setApplication(application.c_str());
+    auto kept = request.initFiles(static_cast<unsigned>(files.size()));
+    for (unsigned index = 0; index < kept.size(); ++index) {
+      kept[index].setPath(files[index].first.c_str());
+      kept[index].setWrite(files[index].second);
+    }
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      base::logWarning("What %s was given was not kept among its recent documents: %ld.",
+                       application.c_str(), static_cast<long>(answer.status()));
+    }
+    co_return answer.status();
   }
 
   // A connection to the Policy service, which keeps what a person approved applications to do and
@@ -667,6 +707,13 @@ public:
 
     auto launched = co_await request.send();
     transport.stop();
+    if (launched.ok() && !opening.intent.files.empty()) {
+      std::vector<std::pair<std::string, bool>> given;
+      for (const auto &file : opening.intent.files) {
+        given.emplace_back(file.path, file.write);
+      }
+      (void)co_await remember(identityOf(opening.name), given);
+    }
     if (!launched.ok()) {
       status = launched.status();
       // A name that runs nothing is usually a mistyped command, which the caller reports.
@@ -1240,75 +1287,65 @@ public:
     }
 
     // A startup file the namespace protects is given to save only while the person who chose it is
-    // there to, so it is kept for no later run and answered with no token.
-    if (save && protectedFile(*chosen)) {
-      context.results().setPath(chosen->c_str());
+    // there to, so it is kept for no later run.
+    if (!(save && protectedFile(*chosen))) {
+      (void)co_await broker_.remember(application_, {{*chosen, save}});
+    }
+    context.results().setPath(chosen->c_str());
+    context.reply();
+    co_return;
+  }
+
+  // What this application was given before, given again. See services/open.md#recent-documents.
+  base::rpc::Handled recent(RecentContext context) override {
+    if (!applications::keptFor(application_)) {
+      context.results().initFiles(0);
       context.reply();
       co_return;
     }
-
-    // Kept by the Policy service for a later run, under the token the program holds; a program
-    // nothing is kept for is given the file and no token.
     auto status = SystemCallError::kSuccess;
     auto connection = co_await broker_.policy(status);
     if (!connection) {
       context.fail(status);
       co_return;
     }
-    auto keep = connection->policy.keepFileRequest();
-    keep.setApplication(application_.c_str());
-    keep.setPath(chosen->c_str());
-    keep.setWrite(save);
-    auto kept = co_await keep.send();
-    if (!kept.ok()) {
-      context.fail(kept.status());
+    auto request = connection->policy.recentRequest();
+    request.setApplication(application_.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
       co_return;
     }
-    context.results().setPath(chosen->c_str());
-    context.results().setToken(kept.results().getToken());
+    std::vector<std::pair<std::string, bool>> files;
+    for (auto file : answer.results().getFiles()) {
+      files.emplace_back(file.getPath().cStr(), file.getWrite());
+    }
+    if (!files.empty()) {
+      if (auto widened = co_await broker_.widen(session_, files, false, 0);
+          widened != SystemCallError::kSuccess) {
+        context.fail(widened);
+        co_return;
+      }
+    }
+    auto listed = context.results().initFiles(static_cast<unsigned>(files.size()));
+    for (unsigned index = 0; index < listed.size(); ++index) {
+      listed[index].setPath(files[index].first.c_str());
+      listed[index].setWrite(files[index].second);
+    }
     context.reply();
     co_return;
   }
 
-  base::rpc::Handled redeem(RedeemContext context) override {
+  base::rpc::Handled forgetRecent(ForgetRecentContext context) override {
     auto status = SystemCallError::kSuccess;
     auto connection = co_await broker_.policy(status);
     if (!connection) {
       context.fail(status);
       co_return;
     }
-    auto request = connection->policy.redeemFileRequest();
+    auto request = connection->policy.forgetRecentRequest();
     request.setApplication(application_.c_str());
-    request.setToken(context.params().getToken());
-    auto redeemed = co_await request.send();
-    if (!redeemed.ok()) {
-      context.fail(redeemed.status());
-      co_return;
-    }
-    std::string path = redeemed.results().getPath().cStr();
-    auto write = redeemed.results().getWrite();
-
-    if (auto status = co_await broker_.widen(session_, path, write, false);
-        status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-    context.results().setPath(path.c_str());
-    context.results().setWrite(write);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled forget(ForgetContext context) override {
-    auto status = SystemCallError::kSuccess;
-    auto connection = co_await broker_.policy(status);
-    if (!connection) {
-      context.fail(status);
-      co_return;
-    }
-    auto request = connection->policy.forgetFileRequest();
-    request.setApplication(application_.c_str());
-    request.setToken(context.params().getToken());
+    request.setPath(context.params().getPath());
     auto forgotten = co_await request.send();
     if (!forgotten.ok()) {
       context.fail(forgotten.status());
@@ -1374,12 +1411,29 @@ public:
       co_return;
     }
 
-    auto status = co_await broker_.widen(context.params().getSession(), std::move(files), false,
-                                         context.params().getGrantor());
+    std::string target;
+    std::vector<std::pair<std::string, bool>> given;
+    auto status = co_await broker_.widen(context.params().getSession(), files, false,
+                                         context.params().getGrantor(), &target, &given);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
     }
+
+    // Kept with the rights given, which the grantor's view may have lowered to reading. One the
+    // grantor sees only part of with those rights, given with what it reads or does not see below
+    // it held back, is not kept, since giving it again whole would give more.
+    std::vector<std::pair<std::string, bool>> kept;
+    for (const auto &[path, write] : files) {
+      std::vector<std::pair<std::string, bool>> under;
+      std::ranges::copy_if(given, std::back_inserter(under), [&](const auto &grant) {
+        return filesystem::view::holds(path, grant.first);
+      });
+      if ((under.size() == 1) && filesystem::view::same(under.front().first, path)) {
+        kept.push_back(under.front());
+      }
+    }
+    (void)co_await broker_.remember(target, kept);
     context.reply();
     co_return;
   }

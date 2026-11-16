@@ -9,9 +9,9 @@
 #include "../loader/manifest.h"
 #include "approvals.h"
 #include "folders.h"
-#include "grants.h"
 #include "keyanswers.h"
 #include "keysheet.h"
+#include "recents.h"
 #include "sheet.h"
 
 #include <algorithm>
@@ -35,6 +35,7 @@
 #include <service_registry.rpc.h>
 #include <settings/state.h>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -55,26 +56,14 @@ constexpr const char *kManageScope = "manage";
 // services/vfs/vfs.cpp).
 constexpr const char *kProgram = "Policy";
 constexpr const char *kApprovalsFile = "Approvals.json";
-constexpr const char *kGrantsFile = "Grants.json";
+constexpr const char *kRecentFile = "Recent.json";
+
+// The most files one keepRecent names.
+constexpr size_t kMostKept = 64;
 constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
-
-// A token no one can guess: 128 random bits in hexadecimal.
-std::string newToken() {
-  uint8_t bytes[16] = {};
-  if (getentropy(bytes, sizeof(bytes)) != 0) {
-    return {};
-  }
-  std::string token;
-  for (auto byte : bytes) {
-    constexpr const char *kDigits = "0123456789abcdef";
-    token += kDigits[byte >> 4];
-    token += kDigits[byte & 15];
-  }
-  return token;
-}
 
 // The bundle directory of an installed bundle's program, such as /User/Apps/Doom for
 // /User/Apps/Doom/Doom, or empty for any other path.
@@ -219,41 +208,38 @@ public:
     co_return status;
   }
 
-  // Keeps `path` for `application`, setting `token` to what gives it again, or leaving it empty for
-  // a program nothing is kept for.
-  SystemCallError keepFile(const std::string &application, const std::string &path, bool write,
-                           std::string &token) {
-    if (!filesystem::view::checkPath(path)) {
-      return SystemCallError::kInvalid;
+  // Puts `files`, each a path and whether it may be changed, on the recent documents of
+  // `application`, unless it is a program nothing is kept for.
+  SystemCallError keepRecent(const std::string &application,
+                             const std::vector<std::pair<std::string, bool>> &files) {
+    for (const auto &[path, write] : files) {
+      if (!filesystem::view::checkPath(path)) {
+        return SystemCallError::kInvalid;
+      }
     }
     if (!applications::keptFor(application)) {
       return SystemCallError::kSuccess;
     }
-    auto made = newToken();
-    if (made.empty()) {
-      return SystemCallError::kUnexpected;
+    auto recents = loadRecents();
+    auto at = now();
+    for (const auto &[path, write] : files) {
+      recents.add(application, path, write, at);
     }
-    token = grants().add(application, path, write, std::move(made), now()).token;
-    keepGrants();
-    return SystemCallError::kSuccess;
+    return keepRecents(recents) ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
   }
 
-  // The grant `token` names for `application`, marked as given now, or null.
-  const Grant *redeemFile(const std::string &application, const std::string &token) {
-    const auto *grant =
-        applications::keptFor(application) ? grants().use(application, token, now()) : nullptr;
-    if (grant) {
-      keepGrants();
+  // The recent documents of `application`, most recent first, forgetting any no longer there.
+  std::vector<Recent> recent(const std::string &application) {
+    auto recents = loadRecents();
+    if (prune(recents)) {
+      (void)keepRecents(recents);
     }
-    return grant;
+    return recents.of(application);
   }
 
-  bool forgetFile(const std::string &application, const std::string &token) {
-    if (!grants().forget(application, token)) {
-      return false;
-    }
-    keepGrants();
-    return true;
+  bool forgetRecent(const std::string &application, const std::string &path) {
+    auto recents = loadRecents();
+    return recents.forget(application, path) && keepRecents(recents);
   }
 
   // Keeps `path` for `application` to see whenever it is opened, setting `kept` unless it is a
@@ -284,18 +270,24 @@ public:
   // `folders`, which this reads, and the files given.
   struct Kept {
     const Review *review = nullptr;
-    std::vector<const Grant *> files;
+    std::vector<Recent> recent;
     std::vector<const Folder *> folders;
   };
   std::map<std::string, Kept> list(Approvals &approvals, Folders &folders) {
     approvals = load();
     folders = loadFolders();
+    auto recents = loadRecents();
+    if (prune(recents)) {
+      (void)keepRecents(recents);
+    }
     std::map<std::string, Kept> kept;
     for (const auto &[application, review] : approvals.all()) {
       kept[application].review = &review;
     }
-    for (const auto &grant : grants().all()) {
-      kept[grant.application].files.push_back(&grant);
+    for (const auto &held : recents.all()) {
+      if (kept[held.application].recent.empty()) {
+        kept[held.application].recent = recents.of(held.application);
+      }
     }
     for (const auto &folder : folders.all()) {
       kept[folder.application].folders.push_back(&folder);
@@ -534,24 +526,21 @@ private:
     return approvals;
   }
 
-  // The files given to programs, read the first time they are needed. This service alone writes
-  // them, so they are not read again.
-  Grants &grants() {
-    if (!grantsRead_) {
-      grantsRead_ = true;
-      settings::Value value;
-      settings::Diagnostic error;
-      auto missing = false;
-      if (settings::state::read(settings::state::file(kProgram, kGrantsFile), value, missing,
-                                error) &&
-          !grants_.load(value)) {
-        base::logWarning("The files given to programs could not be read, so none are kept.");
-      } else if (!missing && !error.message.empty()) {
-        base::logWarning("The files given to programs could not be read: %s.",
-                         error.format().c_str());
-      }
+  // The recent documents, read for each use, so that a change another program with the whole
+  // namespace wrote, as the test suite does, is followed.
+  Recents loadRecents() {
+    Recents recents;
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(settings::state::file(kProgram, kRecentFile), value, missing,
+                              error) &&
+        !recents.load(value)) {
+      base::logWarning("The recent documents could not be read, so none are kept.");
+    } else if (!missing && !error.message.empty()) {
+      base::logWarning("The recent documents could not be read: %s.", error.format().c_str());
     }
-    return grants_;
+    return recents;
   }
 
   bool keepFolders(const Folders &folders) {
@@ -565,22 +554,40 @@ private:
     return true;
   }
 
-  // Keeps what grants() holds, which a later run of each program redeems.
-  void keepGrants() {
+  bool keepRecents(const Recents &recents) {
     settings::Diagnostic error;
-    if (!settings::state::write(settings::state::file(kProgram, kGrantsFile), grants_.save(),
+    if (!settings::state::write(settings::state::file(kProgram, kRecentFile), recents.save(),
                                 error)) {
-      base::logWarning("The files given to programs could not be kept: %s.",
-                       error.format().c_str());
+      base::logWarning("The recent documents could not be kept: %s.", error.format().c_str());
+      return false;
     }
+    return true;
+  }
+
+  // Forgets the documents no longer there, as this service sees the namespace: those whose folder
+  // is there without them. One whose folder is missing too may be on a volume not mounted now, and
+  // is kept. True if any were forgotten.
+  static bool prune(Recents &recents) {
+    std::vector<std::pair<std::string, std::string>> gone;
+    for (const auto &recent : recents.all()) {
+      struct stat status{};
+      auto slash = recent.path.rfind('/');
+      auto folder = (slash == 0) ? std::string("/") : recent.path.substr(0, slash);
+      if ((::stat(recent.path.c_str(), &status) != 0) && (errno == ENOENT) &&
+          (::stat(folder.c_str(), &status) == 0)) {
+        gone.emplace_back(recent.application, recent.path);
+      }
+    }
+    for (const auto &[application, path] : gone) {
+      (void)recents.forget(application, path);
+    }
+    return !gone.empty();
   }
 
   base::Executor &executor_;
   Look look_;
   base::Waiters turn_;
   bool busy_ = false;
-  Grants grants_;
-  bool grantsRead_ = false;
 };
 
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
@@ -605,45 +612,49 @@ public:
     co_return;
   }
 
-  base::rpc::Handled keepFile(KeepFileContext context) override {
+  base::rpc::Handled keepRecent(KeepRecentContext context) override {
     if (!mayOpen(context)) {
       co_return;
     }
     auto params = context.params();
-    std::string token;
-    auto status = keeper_.keepFile(params.getApplication().cStr(), params.getPath().cStr(),
-                                   params.getWrite(), token);
+    if (params.getFiles().size() > kMostKept) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    std::vector<std::pair<std::string, bool>> files;
+    for (auto file : params.getFiles()) {
+      files.emplace_back(file.getPath().cStr(), file.getWrite());
+    }
+    auto status = keeper_.keepRecent(params.getApplication().cStr(), files);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
     }
-    context.results().setToken(token.c_str());
     context.reply();
     co_return;
   }
 
-  base::rpc::Handled redeemFile(RedeemFileContext context) override {
+  base::rpc::Handled recent(RecentContext context) override {
     if (!mayOpen(context)) {
       co_return;
     }
-    const auto *grant = keeper_.redeemFile(context.params().getApplication().cStr(),
-                                           context.params().getToken().cStr());
-    if (!grant) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
+    auto kept = keeper_.recent(context.params().getApplication().cStr());
+    auto files = context.results().initFiles(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < files.size(); ++index) {
+      files[index].setPath(kept[index].path.c_str());
+      files[index].setWrite(kept[index].write);
+      files[index].setUsed(kept[index].used);
     }
-    context.results().setPath(grant->path.c_str());
-    context.results().setWrite(grant->write);
     context.reply();
     co_return;
   }
 
-  base::rpc::Handled forgetFile(ForgetFileContext context) override {
+  base::rpc::Handled forgetRecent(ForgetRecentContext context) override {
     if (!mayOpen_ && !mayManage(context)) {
       co_return;
     }
-    if (!keeper_.forgetFile(context.params().getApplication().cStr(),
-                            context.params().getToken().cStr())) {
+    if (!keeper_.forgetRecent(context.params().getApplication().cStr(),
+                              context.params().getPath().cStr())) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -669,12 +680,11 @@ public:
         fillItems(entry.initDeclined(static_cast<unsigned>(held.review->declined.size())),
                   held.review->declined);
       }
-      auto files = entry.initFiles(static_cast<unsigned>(held.files.size()));
-      for (unsigned file = 0; file < files.size(); ++file) {
-        files[file].setPath(held.files[file]->path.c_str());
-        files[file].setWrite(held.files[file]->write);
-        files[file].setToken(held.files[file]->token.c_str());
-        files[file].setUsed(held.files[file]->used);
+      auto recent = entry.initRecent(static_cast<unsigned>(held.recent.size()));
+      for (unsigned file = 0; file < recent.size(); ++file) {
+        recent[file].setPath(held.recent[file].path.c_str());
+        recent[file].setWrite(held.recent[file].write);
+        recent[file].setUsed(held.recent[file].used);
       }
       auto chosen = entry.initFolders(static_cast<unsigned>(held.folders.size()));
       for (unsigned folder = 0; folder < chosen.size(); ++folder) {

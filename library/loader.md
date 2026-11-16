@@ -634,9 +634,9 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   [where windows go back to](../services/windows.md#where-windows-go-back-to)). `/User/Apps/Doom/Doom` is stable, but a
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
   a stick can arrive with a different identity, and workspace placement memory with
-  it. What is kept for an application, its data directory and the files the
-  [powerbox](../services/open.md#saved-grants) gave it, belongs only to
-  [installed bundles](#installed-bundles).
+  it. What is kept for an application, its data directory, its
+  [recent documents](../services/open.md#recent-documents) and the folders chosen for it, belongs
+  only to [installed bundles](#installed-bundles).
 - **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
   bundle is launched from a shell by its absolute path. The desktop panel's launcher
   goes through the Loader and resolves a bare name.

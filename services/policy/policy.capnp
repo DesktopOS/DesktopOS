@@ -20,31 +20,33 @@ interface Policy {
   # sheet could be shown.
   review @0 (program :Text) -> (approval :Loader.Approval);
 
-  # Keeps a file the person chose for `application` in a file dialog, named as the Loader names it
-  # to its services, and answers the token that gives it to that program again in a later run. A
-  # file already kept for it keeps its first token, and becomes writable if `write` is set. The
-  # token is empty for a program nothing is kept for: one outside the system and the installed
-  # bundles (services/open.md#saved-grants).
+  # Puts `files`, given to `application` by a file dialog, a drop or an opening, on its list of
+  # recent documents, named as the Loader names it to its services: each goes to the top, and one
+  # already there becomes writable if it is given to write now (`used` is ignored). An application
+  # keeps at most policy::Recents::kPerApplication (32), past which the one given longest ago goes.
+  # Nothing is kept for a program outside the system and the installed bundles
+  # (services/open.md#recent-documents).
   #
-  # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold.
-  keepFile @1 (application :Text, path :Text, write :Bool) -> (token :Text);
+  # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold, or more
+  # than 64 files.
+  keepRecent @1 (application :Text, files :List(KeptFile)) -> ();
 
-  # The file `token` names for `application`, as keepFile kept it. kAccessDenied without
-  # `policy:open`; kNotFound for a token never kept for that program, or since forgotten.
-  redeemFile @2 (application :Text, token :Text) -> (path :Text, write :Bool);
+  # The recent documents of `application`, most recently given first, leaving out and forgetting
+  # any that is no longer there. kAccessDenied without `policy:open`.
+  recent @2 (application :Text) -> (files :List(KeptFile));
 
-  # Forgets the file `token` names for `application`, so it gives nothing again, as the program
-  # asks through Open.forget or a person does on the Privacy page. What a running program sees is
-  # left as it is. kAccessDenied without `policy:open` or `policy:manage`; kNotFound as for
-  # redeemFile.
-  forgetFile @3 (application :Text, token :Text) -> ();
+  # Forgets `path` from the recent documents of `application`, or every one of them when `path` is
+  # empty, so it is not given again, as the program asks through Open.forgetRecent or a person does
+  # on the Privacy page. What a running program sees is left as it is. kAccessDenied without
+  # `policy:open` or `policy:manage`; kNotFound when nothing was forgotten.
+  forgetRecent @3 (application :Text, path :Text) -> ();
 
   # The calls below are the Privacy page's in Settings, the one holder of `policy:manage`, and fail
   # with kAccessDenied without it. They only take away: anything given is given on a review sheet
   # or in a file dialog, forgetFolder too. What they take away applies from the application's next
   # start.
 
-  # Every application anything is kept for: its answers, the files given to it and the folders
+  # Every application anything is kept for: its answers, its recent documents and the folders
   # chosen for it, ordered by name; and every answer about the person's keys, by sandbox.
   list @4 () -> (applications :List(Kept), keys :List(KeyAnswer));
 
@@ -140,16 +142,15 @@ struct Kept {
   application @0 :Text;
   approved @1 :List(Item);
   declined @2 :List(Item);
-  files @3 :List(KeptFile);
+  recent @3 :List(KeptFile);
   folders @4 :List(KeptFolder);
 }
 
-# A file given to an application in a file dialog, under the token it redeems it with.
+# One of an application's recent documents: a file or folder it was given.
 struct KeptFile {
   path @0 :Text;
   write @1 :Bool;
-  token @2 :Text;
 
   # When it was last given, in seconds since the epoch.
-  used @3 :Int64;
+  used @2 :Int64;
 }

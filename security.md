@@ -85,8 +85,8 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
 - **An application's own data is the user's data.** A mail client's data directory holds the
   user's mail. A spawned application sees its data directory only where it falls within its
   launcher's authority, as it sees anything else, so a sandboxed shell cannot run `Mail --export`
-  to read mail out. **Built** for data directories and saved powerbox grants, which a spawned
-  program redeems only as itself, and only an [application](#identity) has; approved grants follow
+  to read mail out. **Built** for data directories and recent documents, which a spawned program
+  is given again only as itself, and only an [application](#identity) has; approved grants follow
   with the review sheet.
 
 ### Opening
@@ -252,16 +252,17 @@ no manifest would have everything its opener has, so its sheet says so and asks 
 ### The powerbox
 
 Open and save dialogs, drag and drop, "open with" and URL opening run in trusted processes and add
-what is chosen to what the application sees. Picking the file is the consent. A grant made through
-the powerbox lasts until it is revoked: the application gets a token, which is redeemed for that
-identity only, so "recent files" keep working across restarts.
+what is chosen to what the application sees. Picking the file is the consent. A person picking a
+file needs no later review; what keeps reaching past the application, the network, folders and keys,
+does. So a file given lasts while the program runs, and goes on the application's list of
+**recent documents**, which it can ask to be given again in a later run, until the person forgets
+it; a folder chosen lasts until it is revoked.
 
 **Built** for open and save dialogs: the [Open service](services/open.md#the-powerbox) draws them in
 a dialog of the application's window and widens its file view, rather than handing it a `File`
-capability, since the C library's descriptors are paths; and it keeps grants under tokens. **Built**
-for "open with" too: Files opens the application a person chose with the file, which the Loader adds
-to what it sees ([handlers](services/open.md#choosing-an-application)), and keeps no token. **Built**
-for drag and drop: a drop hands the files a drag carries to the program whose window it lands on, as
+capability, since the C library's descriptors are paths. **Built** for "open with" too: Files opens
+the application a person chose with the file, which the Loader adds to what it sees
+([handlers](services/open.md#choosing-an-application)). **Built** for drag and drop: a drop hands the files a drag carries to the program whose window it lands on, as
 the dragging program sees them, until it ends ([dropped files](services/open.md#dropped-files)),
 and a Terminal passes them on to the sandbox its shell runs in
 ([dropping files](services/terminal.md#dropping-files)). Pasting files gives nothing, since any
@@ -274,26 +275,22 @@ same dialog for a program that never shows it ([chosen folders](services/open.md
 The dialog says the application will see everything in the folder, what is added later included,
 and refuses one that holds applications' data.
 
-**Proposed: how long a file grant lasts, and recent documents.** A person picking a file needs no
-later review; what keeps reaching past the application, the network, folders and keys, does. So:
-
-- **A file** given by a dialog, a drop or "open with" lasts while the program runs, and goes on the
-  application's list of **recent documents**, which the Policy service keeps, a few dozen for each
-  application, in place of the tokens each application keeps today. `Open.recent` answers the list
-  and gives the files on it again in a later run, so an Open Recent menu needs nothing of its own,
-  and being on the list is what gives the file again: clearing it takes that away. The Privacy page
-  shows the list as one line, with what is on it shown on request.
-- **A folder dropped** lasts while the program runs and goes on the recent list as a file does.
+**Built** for recent documents: a file or folder given by a dialog, a drop or an opening goes on
+the application's list, which the Policy service keeps, 32 for each application, and `Open.recent`
+answers and gives again, so an Open Recent menu needs nothing of the application's own; being on
+the list is what gives a file again, and forgetting it, by the application or on the Privacy page,
+which shows the list as one line, takes that away ([recent documents](services/open.md#recent-documents)).
 
 ### Revocation
 
-Settings has a Privacy page listing every application's approved grants and saved powerbox grants,
-each of which can be revoked. A revocation applies from the application's next start; ending
+Settings has a Privacy page listing every application's approved grants, recent documents and
+chosen folders, each of which can be taken away. A revocation applies from the application's next start; ending
 capabilities already open needs revocable Vfs channels, and can follow.
 
 **Built**: the [Privacy page](apps/settings/README.md#privacy) lists what the
 [Policy service](services/policy.md#the-privacy-page) keeps, and revokes an approval or a chosen
-folder, forgets a file, or forgets an application's answers so that its review sheet asks again. It
+folder, forgets recent documents, or forgets an application's answers so that its review sheet asks
+again. It
 only takes away, so it needs no trusted path; anything given is given on a review sheet or in a
 file dialog, its own Add Folder included, which shows the Open service's Choose Folder dialog.
 
@@ -430,7 +427,8 @@ socket's layout and its own ring indices to itself and bounds the client's
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
 [file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
 and `network:local`, the [review sheet](#the-review-sheet) on the
-[trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
+[trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with drops, chosen
+folders and recent documents,
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
 `sandbox`, a [key agent](#keys) for keys and passwords that asks on first use, identity from the connection
 in the [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for

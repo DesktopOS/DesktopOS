@@ -165,7 +165,8 @@ installed bundle:
 
 - "Allowed:" and what it was approved on its review sheet, each with Revoke, which declines it;
 - "Not allowed:" and what it was not;
-- the files chosen for it in a file dialog, each to read or to read and change, with Forget;
+- how many recent documents it may open again, with Show, which lists each with Forget, and Forget
+  All ([recent documents](../../services/open.md#recent-documents));
 - the folders chosen for it, each seen or seen and changed, with Revoke;
 - Add Folder and Add Folder to Change, which show the system's Choose Folder dialog for it
   ([chosen folders](../../services/open.md#chosen-folders)), so that it sees the folder chosen

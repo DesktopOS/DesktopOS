@@ -106,16 +106,15 @@ private:
 
 // An open, save or Choose Folder dialog the system shows over the owner's window: the Open service
 // draws a FileDialog in a dialog of that window, in its own process, and the owner hears the path
-// chosen once this program can reach it, with a token that gives it the same file in a later run
-// (Open.redeem). A folder chosen it sees whenever it starts, with no token. The program sees
-// nothing of the folders browsed. Waiting is the host's work, so
+// chosen once this program can reach it. A file chosen goes on the application's recent documents,
+// which Open.recent gives again in a later run, and a folder chosen it sees whenever it starts. The
+// program sees nothing of the folders browsed. Waiting is the host's work, so
 // the host is not idle while a dialog is shown; the owner cancels it when stopping, before draining
 // the host. See library/ui/files.md#dialogs and services/open.md#the-powerbox.
 class Export SystemFileDialog {
 public:
   struct Chosen {
     std::string path;
-    std::string token;
   };
 
   struct Request {

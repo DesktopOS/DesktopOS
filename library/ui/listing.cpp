@@ -325,7 +325,7 @@ base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
     asking->transport->stop();
     status = answer.status();
     if (answer.ok()) {
-      chosen = {answer.results().getPath().cStr(), answer.results().getToken().cStr()};
+      chosen = {answer.results().getPath().cStr()};
     }
   }
   if (asking->canceled) {

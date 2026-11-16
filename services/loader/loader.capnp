@@ -180,12 +180,16 @@ interface Loader {
   # files the namespace protects (services/files.md#file-views); a saved grant given again is not
   # chosen. `grantor`, when not zero, is the running program whose files they are, as a drag's
   # source is the program whose files are dropped: each must be wholly within what it sees, and is
-  # given only as it sees it, read only where it may only read.
+  # given only as it sees it, read only where it may only read. Answers with the program's
+  # `application`, as the Loader names it to its services (Provider.connect), which the Open
+  # service keeps recent documents under, and the grants `given` as they were added, which with a
+  # grantor may be narrower than asked.
   #
   # kAccessDenied unless the caller was given `loader:open`, or for a file the grantor does not
   # see; kNotFound for a session that has ended and kInvalid for a malformed grant. See
   # library/loader.md#opened-programs.
-  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64) -> ();
+  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64)
+      -> (application :Text, given :List(FileGrant));
 
   # Gives the running program `session`, which the caller launched, the files and folders at
   # `paths`, each as the caller sees it, read only where the caller may only read, as a Terminal

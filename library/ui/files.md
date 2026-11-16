@@ -172,8 +172,9 @@ dialog.show({.mode = ui::files::FileDialog::Mode::Open,
 The dialog is the [powerbox](../../services/open.md#the-powerbox): the program makes a dialog of
 its window (`window::Window::makeDialog`) and hands it to the Open service, which draws a
 `FileDialog` in it from its own process, listing folders as it sees them. The program sees nothing
-of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path,
-with a token that gives the program the same file in a later run, or none where nothing is kept. Waiting counts as the host's
+of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path, and
+goes on the application's [recent documents](../../services/open.md#recent-documents), which
+`Open.recent` gives it again in a later run. Waiting counts as the host's
 work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog is 600 by 420
 units, holding the Browser's toolbar and table, a File name field, a Files of type list, a status
 line, and Open or Save beside Cancel. It starts in the request's folder, or the folder of the file it names
@@ -198,7 +199,7 @@ name chooses the folder shown, and with a folder's name, which selecting one put
 folder; a name with a slash goes to that folder, and going into a folder empties the field. Its
 `check` sees each folder before it is chosen, as a Save's does; the Open service refuses folders
 holding applications' data. A `SystemFileDialog` request's `write` asks for the folder to change as
-well as read, and the program then sees it every time it starts, with no token
+well as read, and the program then sees it every time it starts
 ([chosen folders](../../services/open.md#chosen-folders)).
 
 A program that saves by writing a temporary file beside the one chosen and renaming it over it

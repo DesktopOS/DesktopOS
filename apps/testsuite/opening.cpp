@@ -158,6 +158,7 @@ std::string read(const std::string &path) {
 // review sheet itself needs a person. See services/policy.md.
 const std::string kApprovals = "/User/State/Policy/Approvals.json";
 const std::string kFolders = "/User/State/Policy/Folders.json";
+const std::string kRecent = "/User/State/Policy/Recent.json";
 
 // Answers OpenProbe's review sheet: its use of the local network, and its folder `declared`, each
 // approved or declined. Its use of `open` is not asked about.
@@ -223,7 +224,9 @@ void privacy(Checks &checks, const std::string &program, const std::string &decl
   checks.expect(revoke(), static_cast<int>(SystemCallError::kNotFound),
                 "revoking what is no longer approved");
   checks.expect(forget(), 0, "forgetting an application's answers");
-  checks.expect(approvedOf(), -1, "an application whose answers are forgotten");
+  // Still listed, by the recent documents the Intent entry's opening gave it, with nothing
+  // approved.
+  checks.expect(approvedOf(), 0, "an application whose answers are forgotten");
   checks.expect(forget(), static_cast<int>(SystemCallError::kNotFound),
                 "forgetting answers there are none of");
   checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
@@ -274,6 +277,40 @@ void chosenFolder(Checks &checks, const std::string &program, const std::string 
     (void)unlink(kFolders.c_str());
   } else {
     (void)write(kFolders, kept);
+  }
+}
+
+// The documents an application was given before, which Open.recent gives it again: none until it
+// is given one, then that one, until the Privacy page forgets them. The suite writes what a dialog
+// would keep. See services/open.md#recent-documents.
+void recentDocuments(Checks &checks, const std::string &program, const std::string &file) {
+  auto kept = read(kRecent);
+  (void)unlink(kRecent.c_str());
+  checks.expect(application(program, "Recent", kNoTerminal), kMissing,
+                "a file an opened bundle was never given");
+  checks.expect(write(kRecent, R"({"recent": [{"application": ")" + program + R"(", "path": ")" +
+                                   file + R"(", "write": false, "used": 1}]})"),
+                true, "giving OpenProbe a file");
+  checks.expect(application(program, "Recent", kNoTerminal), kAllowed,
+                "a recent document given again");
+
+  auto opened = base::openService("policy");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Policy service");
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+  auto forget = policy.forgetRecentRequest();
+  forget.setApplication(program.c_str());
+  checks.expect(static_cast<int>(forget.send().wait().status()), 0,
+                "forgetting an application's recent documents");
+  checks.expect(application(program, "Recent", kNoTerminal), kMissing,
+                "a recent document once forgotten");
+  if (kept.empty()) {
+    (void)unlink(kRecent.c_str());
+  } else {
+    (void)write(kRecent, kept);
   }
 }
 
@@ -345,12 +382,13 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                       {"name": "Declared", "arguments": ["write", "%s/file"]},
                       {"name": "Bundle", "arguments": ["read", "%s"]},
                       {"name": "Folder", "arguments": ["read", "%s/file"]},
+                      {"name": "Recent", "arguments": ["recent", "%s"]},
                       {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]},
                       {"name": "Open", "arguments": ["service", "open"]},
                       {"name": "Network", "arguments": ["service", "network"]}
                     ]}})",
                 declared.c_str(), given.c_str(), outside.c_str(), declared.c_str(),
-                manifest.c_str(), chosen.c_str(), kProbe);
+                manifest.c_str(), chosen.c_str(), outside.c_str(), kProbe);
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) || !write(manifest, text) || mkdir(declared.c_str(), 0755) ||
       !write(given, "given") || mkdir(chosen.c_str(), 0755) || !write(chosen + "/file", "chosen") ||
@@ -400,6 +438,7 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   checks.expect(application(program, "Folder", kNoTerminal), kMissing,
                 "a file in a folder no one chose for an opened bundle");
   chosenFolder(checks, program, chosen);
+  recentDocuments(checks, program, outside);
 
   // The same bundle anywhere but /User/Apps runs as a command line does: its manifest still bounds
   // what it uses, but it sees what a terminal would and is given no data directory.
@@ -1053,13 +1092,36 @@ void given(Checks &checks, const std::string &outside) {
   const View reads = {{"/Desktop", false}, {folder, false}};
   checks.expect(widening(checks, outside, reads, true, give(writing.session, true)), kAllowed,
                 "a file dropped, given to write as the program dragging it may");
+
+  // What was dropped is among the recent documents of the program it was dropped on.
+  auto policyOpened = base::openService("policy");
+  if (policyOpened.ok()) {
+    base::rpc::Client transport(policyOpened.handles.service.take(), rpc::Policy::kInterfaceId);
+    rpc::Policy::Client policy(transport);
+    auto recorded = false;
+    auto list = policy.listRequest().send().wait();
+    if (list.ok()) {
+      for (auto entry : list.results().getApplications()) {
+        for (auto file : entry.getRecent()) {
+          recorded =
+              recorded || ((std::string(entry.getApplication().cStr()) == "AccessProbe") &&
+                           (std::string(file.getPath().cStr()) == outside) && file.getWrite());
+        }
+      }
+    }
+    checks.expect(recorded, true, "a file dropped, among its target's recent documents");
+    auto forget = policy.forgetRecentRequest();
+    forget.setApplication("AccessProbe");
+    (void)forget.send().wait();
+  }
   checks.expect(widening(checks, outside, desktop, false, give(blind.session, false)),
                 -static_cast<int>(SystemCallError::kAccessDenied),
                 "a file dropped that the program dragging it does not see");
 }
 
-// The powerbox's refusals, which need no person: a dialog it was not given a window for, and tokens
-// never given. Choosing a file needs a person, so it is checked by hand; see services/open.md.
+// The powerbox's refusals, which need no person: a dialog it was not given a window for, and a
+// recent document never given. Choosing a file needs a person, so it is checked by hand; see
+// services/open.md.
 void powerbox(Checks &checks) {
   auto opened = base::openService("open");
   if (!opened.ok()) {
@@ -1073,15 +1135,10 @@ void powerbox(Checks &checks) {
   checks.expect(static_cast<int>(choose.send().wait().status()),
                 static_cast<int>(SystemCallError::kInvalid), "a file dialog without a window");
 
-  auto redeem = broker.redeemRequest();
-  redeem.setToken("0123456789abcdef0123456789abcdef");
-  checks.expect(static_cast<int>(redeem.send().wait().status()),
-                static_cast<int>(SystemCallError::kNotFound), "a token never given");
-
-  auto forget = broker.forgetRequest();
-  forget.setToken("0123456789abcdef0123456789abcdef");
+  auto forget = broker.forgetRecentRequest();
+  forget.setPath("/Never/Given");
   checks.expect(static_cast<int>(forget.send().wait().status()),
-                static_cast<int>(SystemCallError::kNotFound), "forgetting a token never given");
+                static_cast<int>(SystemCallError::kNotFound), "forgetting a document never given");
 }
 } // namespace
 } // namespace desktop::opening_test

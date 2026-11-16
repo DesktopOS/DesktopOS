@@ -40,15 +40,14 @@ interface Open {
   # with Window.dialog and passes on, and answers once the person chooses a file or closes it. The
   # caller can then reach the file chosen, at `path`, as it reaches any other: with Open, to read;
   # with Save, to write or make, where the person agreed to replace one that exists, or to give the
-  # program a startup file the namespace protects. `token` gives the same file to this program
-  # again in a later run (see redeem); it is empty for a program that is not an application, one
-  # outside the system and the installed bundles, and for a protected file saved, for which nothing
-  # is kept (services/open.md#saved-grants). A dialog the person closes fails with kCanceled; one
-  # whose caller closes its connection first is closed too.
+  # program a startup file the namespace protects. The file goes on the application's recent
+  # documents, which `recent` gives again in a later run, except a protected file saved, which is
+  # given for this run only (services/open.md#recent-documents). A dialog the person closes fails
+  # with kCanceled; one whose caller closes its connection first is closed too.
   #
   # With Folder, the person chooses a folder, which the caller sees whole, to read, or with `write`
   # to change as well, and which an application sees every time it is opened from then on, until
-  # the person revokes it on the Privacy page (services/open.md#chosen-folders); `token` is empty.
+  # the person revokes it on the Privacy page (services/open.md#chosen-folders).
   # The dialog refuses a folder that holds applications' data. `application`, which only a caller
   # given `open:folders` may name, as the Privacy page's Add Folder does, chooses the folder for
   # that application rather than the caller, kept for its next opening; the caller sees nothing.
@@ -61,15 +60,19 @@ interface Open {
   # `application` with another mode or naming no application.
   choose @2 (dialog :UInt32 $Rpc.handle(channel), mode :DialogMode, title :Text, path :Text,
              name :Text, filters :List(DialogFilter), write :Bool, application :Text)
-      -> (path :Text, token :Text);
+      -> (path :Text);
 
-  # Gives this program a file chosen for it in an earlier run again, as choose gave it. kNotFound
-  # for a token that was never given to this program, or has been forgotten.
-  redeem @3 (token :Text) -> (path :Text, write :Bool);
+  # This application's recent documents, the files and folders a file dialog, a drop or an opening
+  # gave it, most recently given first, each given to it again, as it was given, by the time this
+  # answers: so an Open Recent menu, or reopening what was open, needs nothing kept by the
+  # application. Empty for a program that is not an application. See
+  # services/open.md#recent-documents.
+  recent @3 () -> (files :List(RecentFile));
 
-  # Forgets a token, so it gives nothing again. What the program sees now is left as it is.
-  # kNotFound as for redeem.
-  forget @4 (token :Text) -> ();
+  # Forgets `path` from this application's recent documents, or all of them when `path` is empty,
+  # so that `recent` does not give it again, as a Clear Recent command would. What the program sees
+  # now is left as it is. kNotFound when nothing was forgotten.
+  forgetRecent @4 (path :Text) -> ();
 
   # The types of `files`, each an absolute path the caller sees, and the installed applications
   # that open them all, first the one `files` would choose: the person's choice for their type, or
@@ -132,6 +135,14 @@ interface Open {
   # no files, more than window::kMaximumDragFiles (user-include/window/drag.h), or a path that is not
   # absolute or holds `.` or `..`. See services/open.md#dropped-files.
   give @10 (session :UInt64, grantor :UInt64, files :List(GivenFile)) -> ();
+}
+
+# One of an application's recent documents (Open.recent).
+struct RecentFile {
+  path @0 :Text;
+
+  # Whether it may be changed.
+  write @1 :Bool;
 }
 
 # A file Open.give hands to a program.

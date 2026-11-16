@@ -332,7 +332,7 @@ program_sources += {
   'Policy': files(
     'policy/policy.cpp',
     'policy/approvals.cpp',
-    'policy/grants.cpp',
+    'policy/recents.cpp',
     'policy/folders.cpp',
     'policy/keyanswers.cpp',
     'policy/keysheet.cpp',
@@ -545,13 +545,13 @@ log_filter_test = executable(
 )
 test('log filtering', log_filter_test)
 
-# The files the Policy service keeps for programs, tested the same way, with the settings library's
-# JSON, which the service saves them in.
-grants_test = executable(
-  'grants-test',
+# The recent documents the Policy service keeps for applications, tested the same way, with the
+# settings library's JSON, which the service saves them in.
+recents_test = executable(
+  'recents-test',
   files(
-    'policy/grants_test.cpp',
-    'policy/grants.cpp',
+    'policy/recents_test.cpp',
+    'policy/recents.cpp',
     '../library/settings/value.cpp',
     '../library/settings/path.cpp',
     '../library/settings/json.cpp',
@@ -563,7 +563,7 @@ grants_test = executable(
     '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + first_party_warning_flags,
 )
-test('policy grants', grants_test)
+test('policy recent documents', recents_test)
 
 # The folders the Policy service keeps for applications, tested the same way.
 folders_test = executable(

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <ui/controls.h>
 #include <ui/files/listing.h>
@@ -14,10 +15,10 @@ namespace desktop::ui {
 class WindowHost;
 } // namespace desktop::ui
 
-// The Settings window's Privacy page: what each application was approved on its review sheet, the
-// files and folders chosen for it, and whether each sandbox may use the person's keys, each of
-// which can be taken away, as the Policy service keeps them, and a folder can be chosen for an
-// application in the system's Choose Folder dialog. See README.md#privacy.
+// The Settings window's Privacy page: what each application was approved on its review sheet, its
+// recent documents and the folders chosen for it, and whether each sandbox may use the person's
+// keys, each of which can be taken away, as the Policy service keeps them, and a folder can be
+// chosen for an application in the system's Choose Folder dialog. See README.md#privacy.
 namespace desktop::settings {
 
 class PrivacyPage {
@@ -42,7 +43,6 @@ private:
   struct File {
     std::string path;
     bool write = false;
-    std::string token;
   };
   struct Folder {
     std::string path;
@@ -51,7 +51,7 @@ private:
   struct Application {
     std::string program;
     std::vector<Item> approved, declined;
-    std::vector<File> files;
+    std::vector<File> recent;
     std::vector<Folder> folders;
   };
   // An answer about a key, for the sandbox it was given for.
@@ -65,8 +65,9 @@ private:
 
   // What the page asks of the Policy service: a change, then the list again. A key's answer is
   // forgotten by its sandbox, in `program`, and its key, in `token`.
-  // A folder is forgotten by its application, in `program`, and its path, in `token`.
-  enum class Change { kNone, kRevoke, kForgetFile, kForgetAnswers, kForgetKey, kForgetFolder };
+  // A folder or a recent document is forgotten by its application, in `program`, and its path, in
+  // `token`, which is empty to forget every recent document.
+  enum class Change { kNone, kRevoke, kForgetRecent, kForgetAnswers, kForgetKey, kForgetFolder };
   struct Request {
     Change change = Change::kNone;
     std::string program;
@@ -87,6 +88,8 @@ private:
   std::string status_;
   ui::Lifetime lifetime_;
   std::vector<Application> applications_;
+  // The applications whose recent documents are shown one by one.
+  std::set<std::string> expanded_;
   std::vector<KeyAnswer> keys_;
   bool loaded_ = false, busy_ = false;
 };

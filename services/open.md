@@ -52,7 +52,8 @@ launcher's Settings menu opens it.
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
 installs it as bundles with launch entries and with `opens`, to check what opened programs see,
 intents, files' types and the applications chosen for them, plumbing, URLs opened by their scheme,
-widening a running program's view, and the refusals, the powerbox's and the sniffer's included.
+widening a running program's view, recent documents, chosen folders, and the refusals, the
+powerbox's and the sniffer's included.
 Choosing a file and pressing Super+O need a person, so the dialogs and the key are checked by
 hand.
 
@@ -224,7 +225,8 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   view (`Loader.widen`, see [opened programs](../library/loader.md#opened-programs)): the file, to
   read for Open and to write for Save, where a file that does not yet exist may be made. Only then
   does `choose` answer with the path, which the program opens as any other. A program that sees
-  the whole namespace is given nothing more.
+  the whole namespace is given nothing more. The file goes on the application's
+  [recent documents](#recent-documents).
 - **Protected files.** A file saved is given as **chosen**, so it may be written even where it is
   one of the startup files the namespace keeps read-only in every view, such as `~/.zshrc` (see
   [file views](files.md#file-views)). Before a Save chooses one, the dialog says which program
@@ -246,28 +248,26 @@ widened view works for every program, ported ones included, where a handed chann
 to be written for it. Views hide and never rename, so the path means the same thing in the program
 as in the dialog.
 
-### Saved grants
+### Recent documents
 
-Each file given is kept, with the program it was given to and a token, by the
-[Policy service](policy.md), which keeps what a person allowed each application, in
-`/User/State/Policy/Grants.json`, which no file view lets be written (see
-[file views](files.md#file-views)). `choose` answers with the token, and the program keeps it, as in
-a list of recent files. In a later run, `Open.redeem` with the token gives the program the file
-again, and `Open.forget` forgets it, as a person can on the Settings window's
-[Privacy page](../apps/settings/README.md#privacy). A token is honored only for the program it was
-given to, as the Loader names it to its services, and gives nothing to any other. A file given again
-keeps its first token, and becomes writable if it is given to write. A program keeps at most
-`Grants::kPerApplication` (256) grants, past which the one given longest ago goes.
-[grants.h](policy/grants.h) holds the rules, which the `policy grants` host test checks.
+A file a person chooses in a file dialog, drops on an application's window
+([dropped files](#dropped-files)), or opens with one, as any opening with an intent's files does,
+is the application's until it ends, and goes on its list of **recent documents**, which the
+[Policy service](policy.md#recent-documents) keeps. `Open.recent` answers the caller's list, most
+recently given first, and gives it every file and folder on it again, as each was given, by the time
+it answers, so a program's Open Recent menu, or reopening what it had open, needs nothing the
+program keeps itself. Being on the list is what gives a file again: `Open.forgetRecent` takes one
+off, or all with no path, and so does the Settings window's
+[Privacy page](../apps/settings/README.md#privacy), which shows the list as one line, each document
+on request. Nothing is given again without the program asking, and a file given again is never
+chosen, so a startup file the namespace protects is given only to read.
 
-Grants are kept only for applications: the system's programs and what is inside a bundle
+The list is kept only for applications: the system's programs and what is inside a bundle
 [installed](../library/loader.md#installed-bundles) in `/User/Apps`, which nothing confined can
 change. A program anywhere else is named by its path, and whatever can write that path decides what
-runs under the name, so it is given the file it chose and an empty token, and redeems nothing.
-
-A protected startup file saved is kept for no program, and `choose` answers it with an empty token:
-the person agreed to it for this run, and a later run asks again. A grant redeemed is never chosen,
-so one kept for such a file before it was protected gives it only to read.
+runs under the name, so it is given what it chose and nothing is kept for it. A protected startup
+file saved is kept for no program: the person agreed to it for this run, and a later run asks
+again.
 
 ## Chosen folders
 
@@ -276,7 +276,7 @@ so one kept for such a file before it was protected gives it only to read.
 the folder chosen, including what is added to it later, every time it starts, until the person
 revokes it in Settings > Privacy. The program is given the folder whole, to read, or with `write` to
 change as well, and the [Policy service](policy.md#chosen-folders) keeps it for the program, if it
-is an application, with no token: from then on every opening of the application asks the service
+is an application: from then on every opening of the application asks the service
 for its folders and passes them to the Loader (`Loader.launch`'s `kept`), which adds them to its
 [opened view](../library/loader.md#opened-programs) as an intent's files are, with no grantor, since
 no program passes them on. They are not chosen, so a startup file the namespace protects inside one
@@ -309,8 +309,9 @@ Loader gives each file only if the grantor sees all of it, and only as it sees i
 may only read is given to read whatever the drag asked, and what it does not see within a folder
 stays unseen. A file it does not see refuses the whole request with `kAccessDenied`. The program,
 and what it launched that sees what it sees, has them until it ends. Nothing is kept for a later
-run, and they are not chosen, so a startup file the namespace protects stays read only. Only a
-caller given `open:give` may ask, which only the compositor declares and no bundle may.
+run but the [recent documents](#recent-documents) the files join, and they are not chosen, so a
+startup file the namespace protects stays read only. Only a caller given `open:give` may ask, which
+only the compositor declares and no bundle may.
 
 A Terminal [passes what is dropped on it to its shell](terminal.md#dropping-files), whose sandbox
 may see less than the Terminal does. Pasting files gives nothing: the clipboard is read by whichever

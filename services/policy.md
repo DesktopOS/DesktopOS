@@ -1,13 +1,12 @@
 # Policy
 
-The Policy service keeps what a person has approved each application to do and the files they chose
-for it, and asks them on the [trusted path](windows.md#the-trusted-path): the policy service of
+The Policy service keeps what a person has approved each application to do, the files it was given
+and the folders chosen for it, and asks them on the [trusted path](windows.md#the-trusted-path): the policy service of
 [security.md](../security.md#policy-and-the-trusted-path). [policy.capnp](policy/policy.capnp) is
 its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a caller by the
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
-the [Open service](open.md) declares, lets it ask what an application may have and keep, give again
-and forget the files a person chose for one in a file dialog, as
-[saved grants](open.md#saved-grants) describes, and keep and read the folders chosen for one
+the [Open service](open.md) declares, lets it ask what an application may have, keep, read and
+forget its [recent documents](#recent-documents), and keep and read the folders chosen for one
 ([chosen folders](#chosen-folders)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:manage`, which only Settings declares, lets it list and take back what
@@ -76,6 +75,19 @@ namespace is followed; the test suite answers sheets this way in `useOpening`
 whether a bundle is opened by entry, bare name or path, and that what is not asked about is given
 whatever was declined. The sheet itself needs a person, so it is checked by hand.
 
+## Recent documents
+
+Each file or folder given to an application by a file dialog, a drop or an opening
+([recent documents](open.md#recent-documents)) is put on its list by `keepRecent`, for an
+application only: one already there goes to the top, writable if either giving said so, and an
+application keeps at most `Recents::kPerApplication` (32), past which the one given longest ago
+goes. `recent` answers an application's list, most recent first. Both it and `list` forget a
+document no longer there, one whose folder is there without it, so a document on a volume not
+mounted now is kept. The list is in `/User/State/Policy/Recent.json`, which no file view lets be
+written, and is read for every use, so the test suite gives a document by writing it.
+[recents.h](policy/recents.h) holds the rules, which the `policy recent documents` host test
+checks.
+
 ## Chosen folders
 
 A folder a person chose for an application in a Choose Folder dialog
@@ -119,13 +131,14 @@ ahead, a second use asked nothing, and the Privacy page listed the answer.
 
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
 answers: each application the service keeps anything for, by name, with what it was approved and
-declined, each in the review sheet's words, and the files given to it; and each answer about a key,
-by the sandbox or application it was given for, and the folders chosen for each application. What
-an application has without being asked is not kept, so it is not listed. Four calls change it, and each only takes away, so
-none needs the trusted path:
+declined, each in the review sheet's words, its recent documents and the folders chosen for it; and
+each answer about a key, by the sandbox or application it was given for. What an application has
+without being asked is not kept, so it is not listed. Five calls change it, and each only takes
+away, so none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
-- `forgetFile` forgets a file given, so its token gives nothing again.
+- `forgetRecent` forgets one of an application's recent documents, or all of them, so they are not
+  given again.
 - `forgetAnswers` forgets every answer an application was given, so its review sheet asks again the
   next time it is opened.
 - `forgetKey` forgets the answer about one key for one sandbox, so its next use asks again.

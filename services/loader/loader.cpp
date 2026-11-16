@@ -2453,10 +2453,18 @@ public:
       }
     }
 
+    auto application = target->application;
+    auto given = grants;
     auto status = co_await widenSandbox(*target, std::move(grants), asking->application);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
+    }
+    context.results().setApplication(application.c_str());
+    auto listed = context.results().initGiven(static_cast<unsigned>(given.size()));
+    for (unsigned index = 0; index < listed.size(); ++index) {
+      listed[index].setPath(given[index].path.c_str());
+      listed[index].setWrite(given[index].write && !given[index].hidden);
     }
     context.reply();
     co_return;

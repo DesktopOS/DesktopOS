@@ -65,8 +65,9 @@ ui::Element PrivacyPage::view() {
   std::vector<Element> rows;
   rows.push_back(paragraph(
       "privacy-introduction",
-      "What you allowed each application when it was first opened, the files and folders you chose "
-      "for it, and the keys you let sandboxes and applications use. Applications also do what "
+      "What you allowed each application when it was first opened, the documents it may open "
+      "again, the folders you chose for it, and the keys you let sandboxes and applications use. "
+      "Applications also do what "
       "needs no permission, such as showing windows and playing sound, which is not listed. "
       "Whatever you take away, an application does without from the next time it starts. Ask "
       "Again forgets your answers, so that you are asked again at the next opening or use. A "
@@ -102,19 +103,43 @@ ui::Element PrivacyPage::view() {
       parts.push_back(
           label(id, "Not allowed: " + application.declined[item].text, LabelStyle::Secondary));
     }
-    for (size_t file = 0; file < application.files.size(); ++file) {
-      const auto &given = application.files[file];
-      auto id = key + "-file" + std::to_string(file);
-      parts.push_back(row(id, {label(id + "-path", (given.write ? "Chosen to read and change: "
-                                                                : "Chosen to read: ") +
-                                                       given.path),
-                               spacer(id + "-gap"),
-                               button(id + "-forget", "Forget",
+    // Recent documents, the files it was given, as one line until shown one by one.
+    if (!application.recent.empty()) {
+      auto id = key + "-recent";
+      auto shown = expanded_.contains(application.program);
+      auto count = application.recent.size();
+      parts.push_back(row(id, {label(id + "-count", "Recent documents: " + std::to_string(count)),
+                               button(id + "-show", shown ? "Hide" : "Show",
                                       {lifetime_.token(),
-                                       [this, program = application.program, token = given.token] {
-                                         perform({Change::kForgetFile, program, {}, token});
+                                       [this, program = application.program, shown] {
+                                         if (shown) {
+                                           expanded_.erase(program);
+                                         } else {
+                                           expanded_.insert(program);
+                                         }
+                                         if (host_) {
+                                           host_->invalidate();
+                                         }
+                                       }},
+                                      enabled),
+                               button(id + "-forget", "Forget All",
+                                      {lifetime_.token(),
+                                       [this, program = application.program] {
+                                         perform({Change::kForgetRecent, program, {}, {}});
                                        }},
                                       enabled)}));
+      for (size_t file = 0; shown && (file < count); ++file) {
+        const auto &given = application.recent[file];
+        auto fileId = id + std::to_string(file);
+        parts.push_back(
+            row(fileId, {label(fileId + "-path", given.path + (given.write ? " (to change)" : "")),
+                         button(fileId + "-forget", "Forget",
+                                {lifetime_.token(),
+                                 [this, program = application.program, path = given.path] {
+                                   perform({Change::kForgetRecent, program, {}, path});
+                                 }},
+                                enabled)}));
+      }
     }
     for (size_t folder = 0; folder < application.folders.size(); ++folder) {
       const auto &chosen = application.folders[folder];
@@ -122,7 +147,6 @@ ui::Element PrivacyPage::view() {
       parts.push_back(row(id, {label(id + "-path", (chosen.write ? "Sees and changes the folder "
                                                                  : "Sees the folder ") +
                                                        chosen.path),
-                               spacer(id + "-gap"),
                                button(id + "-revoke", "Revoke",
                                       {lifetime_.token(),
                                        [this, program = application.program, path = chosen.path] {
@@ -219,12 +243,14 @@ base::Async<bool> PrivacyPage::run(Request request) {
     done = "Taken away. " + name + " does without it from the next time it starts.";
     break;
   }
-  case Change::kForgetFile: {
-    auto forget = policy.forgetFileRequest();
+  case Change::kForgetRecent: {
+    auto forget = policy.forgetRecentRequest();
     forget.setApplication(request.program.c_str());
-    forget.setToken(request.token.c_str());
+    forget.setPath(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = "Forgotten. " + name + " is not given the file again.";
+    done = request.token.empty()
+               ? "Forgotten. " + name + " is not given its recent documents again."
+               : "Forgotten. " + name + " is not given the file again.";
     break;
   }
   case Change::kForgetAnswers: {
@@ -271,8 +297,8 @@ base::Async<bool> PrivacyPage::run(Request request) {
     };
     items(kept.getApproved(), application.approved);
     items(kept.getDeclined(), application.declined);
-    for (auto file : kept.getFiles()) {
-      application.files.push_back({file.getPath().cStr(), file.getWrite(), file.getToken().cStr()});
+    for (auto file : kept.getRecent()) {
+      application.recent.push_back({file.getPath().cStr(), file.getWrite()});
     }
     for (auto folder : kept.getFolders()) {
       application.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
