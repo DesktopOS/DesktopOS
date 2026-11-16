@@ -82,6 +82,7 @@
 #include <dirent.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/edid.h>
 #include <dlfcn.h>
 #include <entropy.capnp.h>
 #include <entropy.rpc.h>
@@ -15772,6 +15773,33 @@ static desktop::base::Task openDevice(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// The first output of the display reached on `display`: the one the compositor composes onto, and
+// where the display's accelerator presents. Invalid if the display gave none.
+static desktop::base::Channel openFirstOutput(desktop::base::Executor &executor,
+                                              desktop::base::Channel display) {
+  desktop::base::Channel output;
+  desktop::base::rpc::Client transport(executor, std::move(display),
+                                       desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client engine(transport);
+  transport.start();
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &engine,
+                    desktop::base::Channel &output) -> desktop::base::Task {
+    auto request = engine.outputRequest();
+    request.setIdentifier(0);
+    auto opened = co_await request.send();
+    if (opened.ok()) {
+      output = opened.handles.output.take();
+    } else {
+      debugf("  opening the display's first output failed with %ld.\n",
+             static_cast<long>(opened.status()));
+    }
+    executor.stop();
+  }(executor, engine, output));
+  executor.run();
+  transport.close();
+  return output;
+}
+
 static int firmwareFramebufferPixels() {
   int failures = 0;
   auto expect = [&](bool ok, const char *what) {
@@ -15880,11 +15908,11 @@ static int presentOnAmdGpu() {
   uint32_t width = 0;
   uint32_t height = 0;
   {
-    desktop::base::rpc::Client transport(executor, std::move(device),
-                                         desktop::rpc::Display::kInterfaceId);
-    desktop::rpc::Display::Client display(transport);
+    desktop::base::rpc::Client transport(executor, openFirstOutput(executor, std::move(device)),
+                                         desktop::rpc::Output::kInterfaceId);
+    desktop::rpc::Output::Client display(transport);
     transport.start();
-    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
+    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Output::Client &display,
                       uint32_t &width, uint32_t &height) -> desktop::base::Task {
       auto mode = co_await display.modeRequest().send();
       if (mode.ok()) {
@@ -15903,10 +15931,136 @@ static int presentOnAmdGpu() {
   return desktop::testAmdGpuPresentation(width, height);
 }
 
-// Exercise the selected display through the same shared-memory contract as the compositor.
-// `firmware` is a display in the mode firmware set, which must match the firmware's handoff.
+// The display engine's own calls: its outputs, the first of them lit, and the configurations it
+// refuses. Leaves `output` a channel to the first output, for displayCaller.
+static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor,
+                                               desktop::rpc::Display::Client &engine,
+                                               desktop::base::Channel &output, int &failures) {
+  auto listed = co_await [&] {
+    auto request = engine.outputsRequest();
+    request.setSince(0);
+    return request.send();
+  }();
+  if (!listed.ok() || !listed.results().getOutputs().size()) {
+    debugf("  listing the outputs failed with %ld, or there were none.\n",
+           static_cast<long>(listed.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto generation = listed.results().getGeneration();
+  auto outputs = listed.results().getOutputs();
+  for (auto described : outputs) {
+    printf(
+        "Output %u (%s): %s, %s, %ux%u, %u modes, %zu bytes of EDID.\n", described.getIdentifier(),
+        described.getConnector().cStr(), described.getConnected() ? "connected" : "not connected",
+        described.getLit() ? "lit" : "unlit", described.getMode().getWidth(),
+        described.getMode().getHeight(), described.getModes().size(), described.getEdid().size());
+  }
+
+  // Every driver lights its first output, and offers the mode it shows first; virtio-gpu and the
+  // firmware framebuffer number their outputs from zero.
+  auto first = outputs[0];
+  auto mode = first.getMode();
+  if ((first.getIdentifier() != 0) || !first.getConnected() || !first.getLit() ||
+      !mode.getWidth() || !mode.getHeight() || !first.getModes().size() ||
+      (first.getModes()[0].getWidth() != mode.getWidth()) ||
+      (first.getModes()[0].getHeight() != mode.getHeight())) {
+    debugf("  the first output is not lit at the first of its modes.\n");
+    ++failures;
+  }
+
+  // An EDID, where there is one, is one: it parses, and its preferred timing is the mode offered.
+  if (first.getEdid().size()) {
+    auto bytes = first.getEdid();
+    auto parsed = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
+    if (!parsed || parsed->timings.empty() ||
+        (parsed->timings.front().width != first.getModes()[0].getWidth()) ||
+        (parsed->timings.front().height != first.getModes()[0].getHeight())) {
+      debugf("  the first output's EDID does not parse, or prefers another mode.\n");
+      ++failures;
+    } else {
+      debugf("  its EDID names %s.\n", parsed->identity().c_str());
+    }
+  }
+
+  // Configurations refused whole, and one asking for what is already so, which changes nothing.
+  auto configure =
+      [&](std::initializer_list<std::tuple<uint32_t, bool, uint32_t, uint32_t>> settings) {
+        auto request = engine.configureRequest();
+        auto list = request.initOutputs(static_cast<unsigned>(settings.size()));
+        unsigned index = 0;
+        for (const auto &[identifier, lit, width, height] : settings) {
+          list[index].setIdentifier(identifier);
+          list[index].setLit(lit);
+          list[index].initMode().setWidth(width);
+          list[index].getMode().setHeight(height);
+          ++index;
+        }
+        return request.send();
+      };
+  auto width = mode.getWidth();
+  auto height = mode.getHeight();
+  auto refused = [&failures](const char *what, desktop::SystemCallError status) {
+    if (status != desktop::SystemCallError::kInvalid) {
+      debugf("  configuring %s answered %ld rather than kInvalid.\n", what,
+             static_cast<long>(status));
+      ++failures;
+    }
+  };
+  refused("an output it does not have",
+          (co_await configure({{1000, true, width, height}})).status());
+  refused("an output named twice",
+          (co_await configure({{0, true, width, height}, {0, true, width, height}})).status());
+  refused("a mode it does not offer", (co_await configure({{0, true, 1, 1}})).status());
+  auto same = co_await configure({{0, true, width, height}});
+  if (!same.ok()) {
+    debugf("  configuring the first output as it is failed with %ld.\n",
+           static_cast<long>(same.status()));
+    ++failures;
+  }
+
+  auto unknown = co_await [&] {
+    auto request = engine.outputRequest();
+    request.setIdentifier(1000);
+    return request.send();
+  }();
+  if (unknown.status() != desktop::SystemCallError::kInvalid) {
+    debugf("  opening an output the display does not have answered %ld rather than kInvalid.\n",
+           static_cast<long>(unknown.status()));
+    ++failures;
+  }
+
+  // Nothing changed, so asking from the current generation stays pending.
+  auto current = [&] {
+    auto request = engine.outputsRequest();
+    request.setSince(generation);
+    return request.send();
+  }();
+  auto opened = co_await [&] {
+    auto request = engine.outputRequest();
+    request.setIdentifier(0);
+    return request.send();
+  }();
+  if (current.await_ready()) {
+    debugf("  listing the outputs from the current generation answered, and nothing changed.\n");
+    ++failures;
+  }
+  if (!opened.ok()) {
+    debugf("  opening the first output failed with %ld.\n", static_cast<long>(opened.status()));
+    ++failures;
+  } else {
+    output = opened.handles.output.take();
+  }
+  executor.stop();
+}
+
+// Exercise the selected display's first output through the same shared-memory contract as the
+// compositor. `firmware` is a display in the mode firmware set, which must match the firmware's
+// handoff.
 static desktop::base::Task displayCaller(desktop::base::Executor &executor,
-                                         desktop::rpc::Display::Client &display, int &failures,
+                                         desktop::rpc::Output::Client &display, int &failures,
                                          bool firmware) {
   auto mode = co_await display.modeRequest().send();
   if (!mode.ok()) {
@@ -16783,11 +16937,11 @@ static int useWindows() {
       return 1;
     }
 
-    desktop::base::rpc::Client transport(executor, std::move(device),
-                                         desktop::rpc::Display::kInterfaceId);
-    desktop::rpc::Display::Client display(transport);
+    desktop::base::rpc::Client transport(executor, openFirstOutput(executor, std::move(device)),
+                                         desktop::rpc::Output::kInterfaceId);
+    desktop::rpc::Output::Client display(transport);
     transport.start();
-    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
+    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Output::Client &display,
                       uint32_t &width, uint32_t &height) -> desktop::base::Task {
       auto mode = co_await display.modeRequest().send();
       if (mode.ok()) {
@@ -19645,9 +19799,23 @@ static int useDisplay() {
     return 1;
   }
 
-  desktop::base::rpc::Client transport(executor, std::move(device),
-                                       desktop::rpc::Display::kInterfaceId);
-  desktop::rpc::Display::Client display(transport);
+  desktop::base::Channel output;
+  {
+    desktop::base::rpc::Client transport(executor, std::move(device),
+                                         desktop::rpc::Display::kInterfaceId);
+    desktop::rpc::Display::Client engine(transport);
+    transport.start();
+    executor.spawn(displayEngineCaller(executor, engine, output, failures));
+    executor.run();
+    transport.close();
+  }
+  if (!output.valid()) {
+    return failures ? failures : 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, std::move(output),
+                                       desktop::rpc::Output::kInterfaceId);
+  desktop::rpc::Output::Client display(transport);
   transport.start();
   executor.spawn(displayCaller(executor, display, failures, firmware));
   executor.run();

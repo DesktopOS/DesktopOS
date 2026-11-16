@@ -687,8 +687,8 @@ public:
   Screen(desktop::base::Executor &executor, uint32_t scale, desktop::ui::Appearance appearance);
   ~Screen();
 
-  bool attach(desktop::rpc::Display::Client &display);
-  void serve(desktop::rpc::Display::Client &display) { display_ = &display; }
+  bool attach(desktop::rpc::Output::Client &display);
+  void serve(desktop::rpc::Output::Client &display) { display_ = &display; }
 
   // Composes on the GPU from here on where it can, and says which it chose. Called once, after
   // attach() and before any window exists. On the GPU, the executor must then run with main()'s
@@ -1104,7 +1104,7 @@ public:
   // draws everything damaged during it.
   void wake();
 
-  // The display's Display.showing changed: what the screen shows, and whether the framebuffer was
+  // The output's Output.showing changed: what the screen shows, and whether the framebuffer was
   // last flushed through the compositor's connection. Redraws everything when the screen is not
   // the compositor's picture.
   void showing(bool framebuffer, bool flushedHere);
@@ -1401,7 +1401,7 @@ private:
   desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
 
   desktop::base::Executor &executor_;
-  desktop::rpc::Display::Client *display_ = nullptr;
+  desktop::rpc::Output::Client *display_ = nullptr;
 
   // The display's framebuffer, sized for its largest mode rather than the current one. Mapped once;
   // a resize moves the mode within this memory.
@@ -4753,7 +4753,7 @@ void Screen::redecorate() {
 // Reads the mode and framebuffer once at startup. A free function because it runs before there is a
 // Screen.
 desktop::base::Task readMode(desktop::base::Executor &executor,
-                             desktop::rpc::Display::Client &display, uint32_t &width,
+                             desktop::rpc::Output::Client &display, uint32_t &width,
                              uint32_t &height, uint32_t &stride, uint32_t &generation,
                              desktop::PagesetHandle &pages) {
   auto mode = co_await display.modeRequest().send();
@@ -4772,7 +4772,7 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
   executor.stop();
 }
 
-bool Screen::attach(desktop::rpc::Display::Client &display) {
+bool Screen::attach(desktop::rpc::Output::Client &display) {
   // Before the display, since a missing family only means captions without text, not a failure.
   // Chosen once here rather than per mode, since a resize only sizes the text again.
   titleFamily_ =
@@ -6793,8 +6793,8 @@ desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &
 }
 
 // Follows what the display shows, which another program can change: see Screen::showing. Stops
-// quietly on a display that does not offer Display.showing.
-desktop::base::Task watchShowing(desktop::rpc::Display::Client &display, Screen &screen) {
+// quietly on an output that does not offer Output.showing.
+desktop::base::Task watchShowing(desktop::rpc::Output::Client &display, Screen &screen) {
   uint32_t generation = 0;
   for (;;) {
     auto request = display.showingRequest();
@@ -6820,7 +6820,7 @@ desktop::base::Task watchShowing(desktop::rpc::Display::Client &display, Screen 
 // Manager binds again is a new one this process does not have. The Compositor is essential, so
 // ending here restarts the machine. See library/loader.md#when-a-service-ends.
 desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
-                                 desktop::rpc::Display::Client &display, Screen &screen,
+                                 desktop::rpc::Output::Client &display, Screen &screen,
                                  uint32_t generation) {
   for (;;) {
     auto request = display.watchRequest();
@@ -6843,6 +6843,13 @@ desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
     auto height = changed.results().getHeight();
     generation = changed.results().getGeneration();
 
+    // Put out, as when its display is taken away: the screen keeps its size until keepLit lights
+    // the output again, and what is drawn meanwhile reaches nothing.
+    if (!width || !height) {
+      desktop::base::logInfo("The output went dark; the screen keeps its size until it is lit.");
+      continue;
+    }
+
     if (!screen.resize(width, height, changed.results().getStride())) {
       co_return;
     }
@@ -6850,6 +6857,92 @@ desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
     desktop::base::logInfo("The screen is %ux%u at a scale of %u/120.", width, height,
                            screen.scale());
     screen.wake();
+  }
+}
+// Lights `identifier` at `mode`. False, with the reason logged, if the display refuses.
+desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, uint32_t identifier,
+                                       ::OutputMode::Reader mode) {
+  auto request = engine.configureRequest();
+  auto setting = request.initOutputs(1)[0];
+  setting.setIdentifier(identifier);
+  setting.setLit(true);
+  auto wanted = setting.initMode();
+  wanted.setWidth(mode.getWidth());
+  wanted.setHeight(mode.getHeight());
+  wanted.setRefreshMillihertz(mode.getRefreshMillihertz());
+  auto configured = co_await request.send();
+  if (!configured.ok()) {
+    desktop::base::logError("Lighting output %u at %ux%u failed with %ld.", identifier,
+                            mode.getWidth(), mode.getHeight(),
+                            static_cast<long>(configured.status()));
+    co_return false;
+  }
+  desktop::base::logInfo("Lit output %u at %ux%u.", identifier, mode.getWidth(), mode.getHeight());
+  co_return true;
+}
+
+// Chooses the output to compose onto and opens it: the first lit, or else the first with a display
+// connected, which is lit at its preferred mode, or else the first. One output, until the
+// compositor drives several; see services/displays-proposal.md.
+desktop::base::Task openOutput(desktop::base::Executor &executor,
+                               desktop::rpc::Display::Client &engine, uint32_t &chosen,
+                               desktop::base::Channel &found) {
+  auto request = engine.outputsRequest();
+  request.setSince(0);
+  auto listed = co_await request.send();
+  if (!listed.ok()) {
+    desktop::base::logError("Listing the display's outputs failed with %ld.",
+                            static_cast<long>(listed.status()));
+    executor.stop();
+    co_return;
+  }
+
+  auto outputs = listed.results().getOutputs();
+  std::optional<unsigned> lit;
+  std::optional<unsigned> connected;
+  for (unsigned index = 0; index < outputs.size(); ++index) {
+    if (!lit && outputs[index].getLit()) {
+      lit = index;
+    }
+    if (!connected && outputs[index].getConnected() && outputs[index].getModes().size()) {
+      connected = index;
+    }
+  }
+  if (outputs.size()) {
+    auto index = lit ? *lit : (connected ? *connected : 0);
+    chosen = outputs[index].getIdentifier();
+    if (!lit && connected) {
+      (void)co_await lightOutput(engine, chosen, outputs[index].getModes()[0]);
+    }
+    auto opening = engine.outputRequest();
+    opening.setIdentifier(chosen);
+    auto opened = co_await opening.send();
+    if (opened.ok()) {
+      found = opened.handles.output.take();
+    }
+  }
+  executor.stop();
+}
+
+// Lights the output composed onto again when a display is connected to it after one was taken
+// away, which put it out (see Display.outputs), at the display's preferred mode.
+desktop::base::Task keepLit(desktop::rpc::Display::Client &engine, uint32_t chosen) {
+  uint32_t generation = 0;
+  for (;;) {
+    auto request = engine.outputsRequest();
+    request.setSince(generation);
+    auto listed = co_await request.send();
+    if (!listed.ok()) {
+      // An ended driver is watchDisplay's to report.
+      co_return;
+    }
+    generation = listed.results().getGeneration();
+    for (auto output : listed.results().getOutputs()) {
+      if ((output.getIdentifier() == chosen) && output.getConnected() && !output.getLit() &&
+          output.getModes().size()) {
+        (void)co_await lightOutput(engine, chosen, output.getModes()[0]);
+      }
+    }
   }
 }
 } // namespace
@@ -6906,10 +6999,25 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  // Kept for the life of the program, since every frame flushes through it.
-  desktop::base::rpc::Client displayTransport(executor, std::move(device),
-                                              desktop::rpc::Display::kInterfaceId);
-  desktop::rpc::Display::Client display(displayTransport);
+  // Both kept for the life of the program: the display engine, which lights the output again when
+  // its display comes back, and the output, since every frame flushes through it.
+  desktop::base::rpc::Client engineTransport(executor, std::move(device),
+                                             desktop::rpc::Display::kInterfaceId);
+  desktop::rpc::Display::Client engine(engineTransport);
+  engineTransport.start();
+
+  uint32_t outputIdentifier = 0;
+  desktop::base::Channel outputChannel;
+  executor.spawn(openOutput(executor, engine, outputIdentifier, outputChannel));
+  executor.run();
+  if (!outputChannel.valid()) {
+    desktop::base::logError("The display has no output to compose onto.");
+    return 1;
+  }
+
+  desktop::base::rpc::Client displayTransport(executor, std::move(outputChannel),
+                                              desktop::rpc::Output::kInterfaceId);
+  desktop::rpc::Output::Client display(displayTransport);
   displayTransport.start();
 
   DisplaySettings displaySettings;
@@ -6936,6 +7044,7 @@ int main(int, char *argv[], char *[]) {
 
   executor.spawn(watchDisplay(displayTransport, display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));
+  executor.spawn(keepLit(engine, outputIdentifier));
 
   // Counted from startup, as if the boot were input. Plugged in until the firmware says otherwise,
   // which a machine without ACPI never does.

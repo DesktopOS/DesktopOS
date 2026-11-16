@@ -22,10 +22,10 @@ A display driver whose device has a GPU offers it in two places:
   wait for that, answering `kNoCall` if bring-up failed.
 - **The display's accelerator.** [`Display.accelerator`](display.capnp) on `display/N`
   returns a channel to the same GPU, answering `kNoCall` where there is none.
-  `Display.frame` and `Display.flush` remain available independently.
+  `Output.frame` and `Output.flush` remain available independently.
 
-The two differ only in presenting. The screen is the display's, so only resources made or
-adopted through the accelerator can be shown with `GpuResource.present`; through the
+The two differ only in presenting. The screen, the display's first output, is the display's, so
+only resources made or adopted through the accelerator can be shown with `GpuResource.present`; through the
 `gpu` device it answers `kAccessDenied`. A program that draws through the `gpu` device and
 presents through the display, as Mesa's `VK_KHR_display` does, exports what it drew and
 adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
@@ -166,7 +166,7 @@ instead completes at a flip, on a timeline of its own. No fence is needed, since
 finishes the pixels first, and UTM's QEMU retires a fence that carries no ring index only when
 the low 32 bits it signals reach the command's whole 64-bit fence ID, which a token holding its
 context in the high half never does. The framebuffer goes back on the screen at the next
-`Display.flush`, resize or unblanking, and before the shown blob is destroyed, so the scanout
+`Output.flush`, resize or unblanking, and before the shown blob is destroyed, so the scanout
 never names a freed resource. A resource is served on every channel `createBlob`, `share` and
 `adopt` gave for it, presents through those made or adopted through the accelerator, and is
 released when the last closes, at `destroy`, or when the context that made it closes. The
@@ -186,7 +186,7 @@ of each affected cache line; the cache operations do not synchronize GPU work.
 Commands to the device run concurrently, each in its own slot of the driver's DMA pool: one
 large slot for attach-backing and capsets, and up to fifteen one-page slots for everything else.
 The host answers a fenced `submit` only when its GPU work completes, which holds that slot but
-nothing else, so `Display.flush` proceeds while GPU work runs. Fenced commands may hold all but
+nothing else, so `Output.flush` proceeds while GPU work runs. Fenced commands may hold all but
 four small slots, so unfenced commands always find one however much GPU work is queued. Commands
 wait for a free slot rather than failing; a client queuing faster than the GPU finishes has its
 `submit` answered late. Flushes, resizes and `present` take turns on the displayed resource; a
@@ -198,7 +198,7 @@ tokens can complete out of order, so a dependency is checked against the context
 tokens rather than its latest.
 
 On 2026-09-26, with the UTM 5.0.6 aarch64 test build, a temporary test kept the GPU busy with
-submissions of about 100 ms each while making 60 small `Display.flush` calls. All 60 completed,
+submissions of about 100 ms each while making 60 small `Output.flush` calls. All 60 completed,
 with a mean of 0.85 ms and a maximum of 3.1 ms.
 
 On the UTM machine the screen comes from 2D resources until a Venus program presents; see

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <device.rpc.h>
 #include <display.rpc.h>
+#include <display/outputs.h>
 #include <display/showing.h>
 #include <memory>
 #include <service_registry.rpc.h>
@@ -20,11 +21,11 @@ namespace desktop::firmwarefb {
 namespace {
 constexpr size_t kPageSize = 4096;
 
-class Display final : public rpc::Display::Service, public rpc::DeviceProvider::Service {
+// The one output: the screen firmware lit, in its mode.
+class Framebuffer final : public rpc::Output::Service {
 public:
-  Display(base::Executor &executor, FramebufferLayout layout, base::Pageset aperture, size_t offset,
-          size_t extent)
-      : executor_(executor), layout_(layout), aperture_(std::move(aperture)) {
+  Framebuffer(FramebufferLayout layout, base::Pageset aperture, size_t offset, size_t extent)
+      : layout_(layout), aperture_(std::move(aperture)) {
     apertureMapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
     scanout_ = reinterpret_cast<volatile uint8_t *>(apertureMapping_.map(
                    aperture_, extent, MemoryPermissions::kReadWrite, MemoryCache::kWriteCombining,
@@ -40,15 +41,6 @@ public:
     // Only the copy starts black. The scanout keeps the boot splash until the first flush replaces
     // it, rather than going black while the compositor starts.
     memset(pixels_, 0, frameSize_);
-  }
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto caller = std::make_unique<rpc::Display::Server>(executor_,
-                                                         context.paramHandles.client.take(), *this);
-    caller->start();
-    callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
   }
 
   base::rpc::Handled mode(ModeContext context) override {
@@ -117,11 +109,6 @@ public:
     co_return;
   }
 
-  base::rpc::Handled accelerator(AcceleratorContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
-  }
-
   // Firmware's handoff says nothing about a backlight, so there is none to set.
   base::rpc::Handled brightness(BrightnessContext context) override {
     context.fail(SystemCallError::kNoCall);
@@ -144,6 +131,56 @@ public:
     co_return;
   }
 
+  // `caller`'s channel has ended: drops the calls it left waiting.
+  void forget(const base::rpc::Server &caller) {
+    std::erase_if(watchers_, [&caller](const WatchContext &context) {
+      return context.replyTarget().server == &caller;
+    });
+    showing_.forget(&caller);
+  }
+
+private:
+  template <typename Context> void answer(Context &context) {
+    context.results().setWidth(layout_.width);
+    context.results().setHeight(layout_.height);
+    context.results().setStride(layout_.width * 4);
+    context.results().setGeneration(1);
+    context.reply();
+  }
+
+  FramebufferLayout layout_;
+  base::Pageset aperture_;
+  base::Vmar apertureMapping_;
+  volatile uint8_t *scanout_ = nullptr;
+  base::Pageset frame_;
+  base::Vmar frameMapping_;
+  uint32_t *pixels_ = nullptr;
+  size_t frameSize_ = 0;
+  bool blanked_ = false;
+  std::vector<WatchContext> watchers_;
+  display::Showing showing_;
+};
+
+// The device: Display for the framebuffer's one output, which nothing tells is built in, so it is
+// not said to be.
+class Device final : public rpc::DeviceProvider::Service {
+public:
+  Device(base::Executor &executor, FramebufferLayout layout, base::Pageset aperture, size_t offset,
+         size_t extent)
+      : executor_(executor), framebuffer_(layout, std::move(aperture), offset, extent),
+        display_(executor, framebuffer_,
+                 {.connector = "Firmware", .width = layout.width, .height = layout.height},
+                 [this](const base::rpc::Server &caller) { framebuffer_.forget(caller); }) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto caller = std::make_unique<rpc::Display::Server>(
+        executor_, context.paramHandles.client.take(), display_);
+    caller->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
   // Refused. Waking from suspend leaves the display engine as power-on left it, and firmware does
   // not run its graphics driver again on that path: QEMU's VGA, for one, comes back in text mode.
   // This driver only knows the framebuffer's memory, not how to program the device behind it, so
@@ -159,28 +196,11 @@ public:
   }
 
 private:
-  template <typename Context> void answer(Context &context) {
-    context.results().setWidth(layout_.width);
-    context.results().setHeight(layout_.height);
-    context.results().setStride(layout_.width * 4);
-    context.results().setGeneration(1);
-    context.reply();
-  }
-
   base::Executor &executor_;
-  FramebufferLayout layout_;
-  base::Pageset aperture_;
-  base::Vmar apertureMapping_;
-  volatile uint8_t *scanout_ = nullptr;
-  base::Pageset frame_;
-  base::Vmar frameMapping_;
-  uint32_t *pixels_ = nullptr;
-  size_t frameSize_ = 0;
-  bool blanked_ = false;
+  Framebuffer framebuffer_;
+  display::SingleOutput display_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
-  std::vector<WatchContext> watchers_;
-  display::Showing showing_;
 };
 
 class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {
@@ -223,7 +243,7 @@ public:
     try {
       auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
       auto device =
-          std::make_unique<Display>(executor_, layout, std::move(aperture), offset, extent);
+          std::make_unique<Device>(executor_, layout, std::move(aperture), offset, extent);
       auto pair = base::Channel::create();
       device->start(std::move(pair.first));
       devices_.push_back(std::move(device));
@@ -240,7 +260,7 @@ public:
 
 private:
   base::Executor &executor_;
-  std::vector<std::unique_ptr<Display>> devices_;
+  std::vector<std::unique_ptr<Device>> devices_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
 } // namespace

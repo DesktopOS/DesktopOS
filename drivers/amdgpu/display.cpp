@@ -131,6 +131,9 @@ Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
   programmed_ = linear_;
   // The DP DTO's phase is the pixel clock in Hz, as panel.cpp reads it.
   pixelClockKhz_ = mmio.read(kDpDto0Phase) / 1000;
+  auto frame = uint64_t{(mmio.read(kOtg0HTotal) & kOtgTotalMask) + 1} *
+               ((mmio.read(kOtg0VTotal) & kOtgTotalMask) + 1);
+  refreshMillihertz_ = static_cast<uint32_t>(uint64_t{pixelClockKhz_} * 1'000'000 / frame);
   dumpHubp(mmio);
   if (underflowed()) {
     base::logError("The first pipe underflowed before the driver started.");
@@ -499,11 +502,8 @@ base::Async<bool> Presenter::resume() {
   co_return true;
 }
 
-DisplayService::DisplayService(base::Executor &executor, Presenter &presenter,
-                               volatile uint8_t *scanout, rpc::Gpu::Service &gpu,
-                               Backlight *backlight)
-    : executor_(executor), presenter_(presenter), mode_(presenter.mode()), scanout_(scanout),
-      gpu_(gpu), backlight_(backlight) {
+PanelOutput::PanelOutput(Presenter &presenter, volatile uint8_t *scanout, Backlight *backlight)
+    : presenter_(presenter), mode_(presenter.mode()), scanout_(scanout), backlight_(backlight) {
   frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
   presenter_.onShown([this](const void *owner) {
     if (owner) {
@@ -529,7 +529,7 @@ DisplayService::DisplayService(base::Executor &executor, Presenter &presenter,
   }
 }
 
-template <typename Context> void DisplayService::answer(Context &context) const {
+template <typename Context> void PanelOutput::answer(Context &context) const {
   context.results().setWidth(mode_.width);
   context.results().setHeight(mode_.height);
   context.results().setStride(mode_.width * 4);
@@ -537,12 +537,12 @@ template <typename Context> void DisplayService::answer(Context &context) const 
   context.reply();
 }
 
-base::rpc::Handled DisplayService::mode(ModeContext context) {
+base::rpc::Handled PanelOutput::mode(ModeContext context) {
   answer(context);
   co_return;
 }
 
-base::rpc::Handled DisplayService::frame(FrameContext context) {
+base::rpc::Handled PanelOutput::frame(FrameContext context) {
   auto pages =
       frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
                        PagesetRights::kDuplicate | PagesetRights::kObserve);
@@ -554,7 +554,7 @@ base::rpc::Handled DisplayService::frame(FrameContext context) {
 // Copies the clipped rectangle into the scanout. The top byte is written as zero, as FirmwareFb
 // writes it, so the pipe's alpha never depends on what a caller left there. The caller completes
 // the writes, once for however many rectangles it copies.
-void DisplayService::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+void PanelOutput::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
   if ((x >= mode_.width) || (y >= mode_.height)) {
     return;
   }
@@ -572,7 +572,7 @@ void DisplayService::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t heigh
 // The copy is made even while blanked: the pipe is not reading the scanout then, and unblanking
 // shows it as it is. A client's presented buffer gives way to the CPU surface at the next vertical
 // sync; the reply does not wait for it.
-base::rpc::Handled DisplayService::flush(FlushContext context) {
+base::rpc::Handled PanelOutput::flush(FlushContext context) {
   auto rectangles = context.params().getRectangles();
   if (rectangles.size() == 0) {
     context.reply();
@@ -587,12 +587,12 @@ base::rpc::Handled DisplayService::flush(FlushContext context) {
   context.reply();
 }
 
-base::rpc::Handled DisplayService::showing(ShowingContext context) {
+base::rpc::Handled PanelOutput::showing(ShowingContext context) {
   showing_.watch(std::move(context));
   co_return;
 }
 
-base::rpc::Handled DisplayService::watch(WatchContext context) {
+base::rpc::Handled PanelOutput::watch(WatchContext context) {
   if (context.params().getSince() != 1) {
     answer(context);
   } else {
@@ -601,32 +601,19 @@ base::rpc::Handled DisplayService::watch(WatchContext context) {
   co_return;
 }
 
-void DisplayService::forget(const base::rpc::Server &caller) {
+void PanelOutput::forget(const base::rpc::Server &caller) {
   std::erase_if(watchers_, [&caller](const WatchContext &context) {
     return context.replyTarget().server == &caller;
   });
   showing_.forget(&caller);
 }
 
-base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
-  // The gate's calls wait for bring-up to decide, so a finished server can still have one.
-  std::erase_if(accelerators_,
-                [](const auto &server) { return server->finished() && server->idle(); });
-  auto pair = base::Channel::create();
-  auto server = std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), gpu_);
-  server->start();
-  accelerators_.push_back(std::move(server));
-  context.handles.gpu = std::move(pair.second);
-  context.reply();
-  co_return;
-}
-
 // The panel shows black while firmware's timing keeps running. The backlight goes off once the
 // picture is black, and comes back on once the picture is back.
-base::rpc::Handled DisplayService::blank(BlankContext context) {
+base::rpc::Handled PanelOutput::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
 
-  // Unblanking shows the whole framebuffer as it is (see Display.blank), but the scanout holds only
+  // Unblanking shows the whole framebuffer as it is (see Output.blank), but the scanout holds only
   // what was flushed, and a caller need not flush while the screen is dark. Without this, whatever
   // changed meanwhile stayed stale on the laptop until drawn over.
   if (!blanked) {
@@ -640,7 +627,7 @@ base::rpc::Handled DisplayService::blank(BlankContext context) {
   context.reply();
 }
 
-base::rpc::Handled DisplayService::brightness(BrightnessContext context) {
+base::rpc::Handled PanelOutput::brightness(BrightnessContext context) {
   if (!backlight_) {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -649,7 +636,7 @@ base::rpc::Handled DisplayService::brightness(BrightnessContext context) {
   context.reply();
 }
 
-base::rpc::Handled DisplayService::setBrightness(SetBrightnessContext context) {
+base::rpc::Handled PanelOutput::setBrightness(SetBrightnessContext context) {
   if (!backlight_) {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -658,7 +645,7 @@ base::rpc::Handled DisplayService::setBrightness(SetBrightnessContext context) {
   context.reply();
 }
 
-base::rpc::Handled DisplayService::setCursor(SetCursorContext context) {
+base::rpc::Handled PanelOutput::setCursor(SetCursorContext context) {
   if (!presenter_.hasCursor()) {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -679,7 +666,7 @@ base::rpc::Handled DisplayService::setCursor(SetCursorContext context) {
   context.reply();
 }
 
-base::rpc::Handled DisplayService::moveCursor(MoveCursorContext context) {
+base::rpc::Handled PanelOutput::moveCursor(MoveCursorContext context) {
   if (!presenter_.hasCursor()) {
     context.fail(SystemCallError::kNoCall);
     co_return;
@@ -687,5 +674,28 @@ base::rpc::Handled DisplayService::moveCursor(MoveCursorContext context) {
   auto parameters = context.params();
   co_await presenter_.moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
   context.reply();
+}
+PanelDisplay::PanelDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
+                           rpc::Gpu::Service &gpu)
+    : display::SingleOutput(executor, panel,
+                            {.connector = "eDP",
+                             .builtIn = true,
+                             .width = presenter.mode().width,
+                             .height = presenter.mode().height,
+                             .refreshMillihertz = presenter.refreshMillihertz()},
+                            [&panel](const base::rpc::Server &caller) { panel.forget(caller); }),
+      gpu_(gpu) {}
+
+base::rpc::Handled PanelDisplay::accelerator(AcceleratorContext context) {
+  // The gate's calls wait for bring-up to decide, so a finished server can still have one.
+  std::erase_if(accelerators_,
+                [](const auto &server) { return server->finished() && server->idle(); });
+  auto pair = base::Channel::create();
+  auto server = std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), gpu_);
+  server->start();
+  accelerators_.push_back(std::move(server));
+  context.handles.gpu = std::move(pair.second);
+  context.reply();
+  co_return;
 }
 } // namespace desktop::amdgpu

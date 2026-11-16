@@ -249,15 +249,26 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool display, b
                                                   desktop::rpc::Display::kInterfaceId);
       desktop::rpc::Display::Client displayClient(displayTransport);
       displayTransport.start();
-      auto mode = co_await displayClient.modeRequest().send();
+      // The mode is output 0's, the output the accelerator's resources are presented on.
+      auto outputRequest = displayClient.outputRequest();
+      outputRequest.setIdentifier(0);
+      auto output = co_await outputRequest.send();
       auto accelerated = co_await displayClient.acceleratorRequest().send();
       displayTransport.stop();
       if (accelerated.ok()) {
         okay = co_await adopt(gpu, accelerated.handles.gpu.take(), kAnyProtocol);
       }
-      if (okay && mode.ok()) {
-        gpu.displayWidth = mode.results().getWidth();
-        gpu.displayHeight = mode.results().getHeight();
+      if (okay && output.ok()) {
+        desktop::base::rpc::Client outputTransport(gpu.executor, output.handles.output.take(),
+                                                   desktop::rpc::Output::kInterfaceId);
+        desktop::rpc::Output::Client outputClient(outputTransport);
+        outputTransport.start();
+        auto mode = co_await outputClient.modeRequest().send();
+        outputTransport.stop();
+        if (mode.ok()) {
+          gpu.displayWidth = mode.results().getWidth();
+          gpu.displayHeight = mode.results().getHeight();
+        }
       }
     }
   }

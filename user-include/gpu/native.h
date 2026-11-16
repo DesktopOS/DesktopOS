@@ -39,8 +39,8 @@ Export desktop_gpu *desktop_gpu_open(uint32_t protocol);
 // program must declare `devices:display` to open. Null if the display has none.
 Export desktop_gpu *desktop_gpu_open_display(void);
 
-// The mode of the display a GPU was reached through: its width and height in pixels. -1 for a GPU
-// that is not a display's.
+// The mode of the output a GPU's resources are presented on, the first output of the display it was
+// reached through: its width and height in pixels. -1 for a GPU that is not a display's.
 Export int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t *height);
 Export void desktop_gpu_close(desktop_gpu *gpu);
 Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities);

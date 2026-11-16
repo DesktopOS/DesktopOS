@@ -6,6 +6,12 @@ Every program with a window is a client, normally through the
 [window library](../user-include/window/window.h): the [shell](../apps/shell/README.md),
 Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) among them.
 
+It composes onto one output of `display/0` ([display.capnp](../drivers/display.capnp)): the first
+lit, or else the first with a display connected, which it lights at the display's preferred mode.
+A display taken away puts its output out; the screen then keeps its size, and the compositor lights
+the output again when a display is connected to it. Driving several outputs is
+[proposed](displays-proposal.md).
+
 | Component | Responsibility |
 |---|---|
 | `Scene` | Combine window buffers into damaged output regions |
@@ -38,7 +44,7 @@ is the CPU.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
-rectangles in one `Display.flush`, which the driver shows together. A failed flush marks
+rectangles in one `Output.flush`, which the driver shows together. A failed flush marks
 every rectangle damaged again, since it does not say which reached the screen.
 
 The compositor makes these pagesets but the client pays for them: `Compositor.createWindow`
@@ -275,8 +281,8 @@ backend. This also applies to `composition=cpu` and the CPU compositor in QEMU, 
 
 ### Sharing the screen
 
-Other programs can change what the screen shows: a `Display.flush` shows the framebuffer, and
-a Vulkan program presents its own images. `Display.showing` reports each change
+Other programs can change what the screen shows: a `Output.flush` shows the framebuffer, and
+a Vulkan program presents its own images. `Output.showing` reports each change
 ([display.capnp](../drivers/display.capnp)), with whether the screen shows the framebuffer
 and whether the compositor's connection flushed it last. The compositor's own flushes and
 presents change nothing it reacts to. It redraws the whole screen when the screen is not its
@@ -290,7 +296,7 @@ picture:
 
 While another program's image is shown, the compositor leaves it alone rather than fight
 for the screen. On the CPU, though, its next flush still shows the framebuffer again, as
-`Display.flush` always does. AMD, VirtioGpu and FirmwareFb implement `Display.showing`
+`Output.flush` always does. AMD, VirtioGpu and FirmwareFb implement `Output.showing`
 with the shared `display::Showing` ([showing.h](../user-include/display/showing.h)).
 
 On the laptop on 2026-09-30, composing on the GPU, the desktop came back as soon as the
@@ -1073,7 +1079,7 @@ device queues. Pointer coordinates are whole logical units, so sub-unit precisio
 is lost at higher scales.
 
 The cursor is drawn by the display engine where the compositor composes on the GPU and the
-display takes a cursor (`Display.setCursor`, `Display.moveCursor`). The pointer moving then costs a
+display takes a cursor (`Output.setCursor`, `Output.moveCursor`). The pointer moving then costs a
 few register writes and no GPU pass, so the GPU stays in its low-power state, and the cursor moves
 without waiting for a pass. A fullscreen window's buffer can be shown as it is with the cursor over
 it. Everywhere else, including the CPU path, QEMU and UTM, and with `cursor=software` on the boot
@@ -1340,7 +1346,7 @@ window or with `Settings set` applies from the next report.
 
 ### Display blanking
 
-The Compositor turns the picture off with `Display.blank` (see
+The Compositor turns the picture off with `Output.blank` (see
 [display.capnp](../drivers/display.capnp)) once no keyboard or pointer input has arrived for
 `system.power.displayOffOnBattery` minutes while the machine runs on its battery, five by default,
 or `system.power.displayOffOnAC` minutes otherwise, ten by default
@@ -1390,7 +1396,7 @@ warning says so.
 ### Brightness
 
 The Compositor owns the display's brightness, a percentage from 0, the dimmest the panel stays lit
-at, to 100. It is the only program that sets the backlight, through `Display.setBrightness` (see
+at, to 100. It is the only program that sets the backlight, through `Output.setBrightness` (see
 [display.capnp](../drivers/display.capnp)), and saves key and RPC changes to
 `system.display.brightness`, 100 by default. Other programs read, follow and set it through
 `Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp).
@@ -1802,7 +1808,8 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-The compositor drives one output and has no subsurfaces. On the GPU path there are no overlay
+The compositor drives one output (see [Multiple displays](displays-proposal.md)) and has no
+subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 
@@ -1845,7 +1852,7 @@ visual timing and cost there have not been checked.
 
 The Compositor records its last 1024 composition passes that drew something: how long
 drawing the damage took (recording it, on the GPU), how long presenting it took (the
-pass's one `Display.flush` round trip on the CPU, and until the image was on the screen on
+pass's one `Output.flush` round trip on the CPU, and until the image was on the screen on
 the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
 to draw it. `Compositor.passes(since)`
 returns those after a sequence number. `Compositor.redraw` damages the whole screen and
@@ -1874,7 +1881,7 @@ Presenting on the CPU path, from `tools/run.py test aarch64 --headless --command
 measure=composition` (virtio-gpu, 2560x1920, TCG on QEMU 11.1.1) and the same on x86_64
 with `--hardware` (the firmware framebuffer over QEMU's standard VGA, 3840x2160), on an
 M1 Pro MacBook Pro, 2026-10-09. Medians of `presentMicroseconds` from two runs on
-aarch64 and one on x86_64, flushing each rectangle with a `Display.flush` of its own and
+aarch64 and one on x86_64, flushing each rectangle with a `Output.flush` of its own and
 flushing them all with one, as the compositor does.
 The moving overlay is the only workload whose passes present two rectangles; every
 other pass presents one.

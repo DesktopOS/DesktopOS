@@ -125,7 +125,7 @@ interface GpuResource {
 
   # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB, including its
   # format values (1 is B8G8R8A8, 2 is B8G8R8X8); the first version accepts one packed plane and a
-  # full-resource rectangle. kNotReady while Display.blank has the display off.
+  # full-resource rectangle. kNotReady while Output.blank has output 0 off, or it is unlit.
   #
   # With `timeline` zero the blob is on the screen when this answers. Otherwise the answer means the
   # flip is queued, and `completion` is reached on that timeline of the resource's context once the

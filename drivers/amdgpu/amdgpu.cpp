@@ -588,9 +588,9 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-    // Callers that have gone, swept here since a connection is the next thing to happen. A flush
-    // can still be waiting for the screen, so a server goes once idle too; the calls a caller left
-    // waiting on the display are dropped first, or it never would be.
+    // Callers that have gone, swept here since a connection is the next thing to happen. A server
+    // goes once idle too, and the Display.outputs calls a caller left waiting are dropped first,
+    // or it never would be.
     std::erase_if(servers_, [this](const auto &server) {
       if (!server->finished()) {
         return false;
@@ -606,7 +606,7 @@ public:
     co_return;
   }
 
-  void show(DisplayService &display) { display_ = &display; }
+  void show(PanelDisplay &display) { display_ = &display; }
 
   Gate &gate() { return gate_; }
 
@@ -625,7 +625,7 @@ private:
   Suspendable &device_;
   Gate gate_;
   GpuFront displayGpu_;
-  DisplayService *display_ = nullptr;
+  PanelDisplay *display_ = nullptr;
   std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
   std::vector<GpuCaller> gpuServers_;
 };
@@ -1163,9 +1163,11 @@ private:
     }
     presenter_ = std::make_unique<Presenter>(executor_, mmio_, *scanout);
     backlight_ = Backlight::take(mmio_);
-    display_ = std::make_unique<DisplayService>(
-        executor_, *presenter_, carveOut_ + (scanout->address - memory.gpu), callers_.displayGpu(),
-        backlight_ ? &*backlight_ : nullptr);
+    panelOutput_ =
+        std::make_unique<PanelOutput>(*presenter_, carveOut_ + (scanout->address - memory.gpu),
+                                      backlight_ ? &*backlight_ : nullptr);
+    display_ = std::make_unique<PanelDisplay>(executor_, *presenter_, *panelOutput_,
+                                              callers_.displayGpu());
     callers_.show(*display_);
     giveCursorMemory();
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
@@ -4153,7 +4155,8 @@ private:
   Callers callers_{executor_, *this};
   std::unique_ptr<Presenter> presenter_;
   std::optional<Backlight> backlight_;
-  std::unique_ptr<DisplayService> display_;
+  std::unique_ptr<PanelOutput> panelOutput_;
+  std::unique_ptr<PanelDisplay> display_;
   // What lights the panel again after a suspend, or why there is nothing that can.
   std::unique_ptr<Panel> panel_;
   std::string panelWhy_ = "the video BIOS has not been read yet";

@@ -302,7 +302,7 @@ struct CompositionPass {
   # Counts passes from 1, so a caller asks for those after the last it saw.
   sequence @0 :UInt64;
 
-  # Drawing the damage, and presenting it: on the CPU, the pass's one Display.flush round trip
+  # Drawing the damage, and presenting it: on the CPU, the pass's one Output.flush round trip
   # with every rectangle. Nothing is presented while the display is blanked.
   compositeMicroseconds @1 :UInt32;
   presentMicroseconds @2 :UInt32;
@@ -494,7 +494,7 @@ interface Compositor {
   # brightness keys, and saves key and RPC changes. It also follows changes saved by Settings.
   #
   # Answers at once when `since` differs from the current generation, and otherwise waits for a
-  # change, as Display.watch does, so passing back the generation answered last follows the
+  # change, as Output.watch does, so passing back the generation answered last follows the
   # brightness. Generations start at 1, so 0 reads the current one. kNoCall when the display has
   # no backlight the compositor can set; the first call after startup can wait for the compositor
   # to learn which.
@@ -618,7 +618,7 @@ interface Window {
   # The compositor creates it rather than the client, so it can allocate memory it could later scan
   # out from directly, and so a client cannot hand it memory that would fault while it composes.
   #
-  # The stride is returned rather than derived from the width, as with Display.mode, since an
+  # The stride is returned rather than derived from the width, as with Output.mode, since an
   # allocator may align rows. The pages cover at least `stride` times `height` bytes, which is all a
   # client maps; a GPU allocation may have more after that. `buffer` identifies it in later calls.
   #

@@ -285,6 +285,12 @@ inline constexpr Register kOtg0BlackColor{Block::kDce, 2, 0x1b63, "OTG0_OTG_BLAC
 inline constexpr Register kOtg0FrameCount{Block::kDce, 2, 0x1b4c, "OTG0_OTG_STATUS_FRAME_COUNT"};
 inline constexpr uint32_t kOtgFrameCountMask = 0x00ffffff;
 
+// The first timing generator's frame: its width in pixels and height in lines, blanking included,
+// each less one.
+inline constexpr Register kOtg0HTotal{Block::kDce, 2, 0x1b2a, "OTG0_OTG_H_TOTAL"};
+inline constexpr Register kOtg0VTotal{Block::kDce, 2, 0x1b2f, "OTG0_OTG_V_TOTAL"};
+inline constexpr uint32_t kOtgTotalMask = 0x00007fff;
+
 // The panel's backlight PWM. The active count is a 16-bit fixed-point share of the period, whose
 // integer part is the period's BITCNT bits, 16 when BITCNT is zero; the group lock holds a new
 // count back until it is released. See The backlight in the README.

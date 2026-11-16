@@ -294,9 +294,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
     written; its completion is on timeline 3 and is reached when the flip interrupt says the
     blob is on the screen. One flip is in flight at a time, so a present made while another
-    is waiting waits for it. `Display.flush` copies its rectangles from the framebuffer
+    is waiting waits for it. `Output.flush` copies its rectangles from the framebuffer
     callers draw into to the surface the pipe scans out, and unblanking copies all of it,
-    since a caller need not flush while the screen is dark. `Display.flush` flips back to
+    since a caller need not flush while the screen is dark. `Output.flush` flips back to
     the CPU surface, and a blob, or
     everything of a context's, leaves the screen before its memory is freed. A flip whose
     interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
@@ -670,7 +670,7 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
 1. Holds clients: a context made or closed, a submission or a buffer freed waits until
    resume, and the kernel rings take nothing more. What they already have is given up to
    2 s to complete. The video engine is then stopped and powered down if it was up.
-2. Blanks the pipe as `Display.blank` does and holds it: a flip meanwhile is taken as
+2. Blanks the pipe as `Output.blank` does and holds it: a flip meanwhile is taken as
    while blanked, and blanking waits. The backlight's PWM goes to zero.
 3. Records the pipe's configuration (below), then switches the panel off as amdgpu's
    display core drops a stream on eDP: the backlight enable off, the stream stopped at the

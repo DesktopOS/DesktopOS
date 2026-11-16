@@ -15,6 +15,7 @@
 namespace desktop::virtiogpu {
 
 constexpr unsigned kFeatureVirgl = 0;
+constexpr unsigned kFeatureEdid = 1;
 constexpr unsigned kFeatureResourceBlob = 3;
 constexpr unsigned kFeatureContextInit = 4;
 
@@ -31,6 +32,7 @@ constexpr uint32_t kCmdTransferToHost2d = 0x0105;
 constexpr uint32_t kCmdResourceAttachBacking = 0x0106;
 constexpr uint32_t kCmdGetCapsetInfo = 0x0108;
 constexpr uint32_t kCmdGetCapset = 0x0109;
+constexpr uint32_t kCmdGetEdid = 0x010a;
 constexpr uint32_t kCmdResourceCreateBlob = 0x010c;
 constexpr uint32_t kCmdSetScanoutBlob = 0x010d;
 constexpr uint32_t kCmdContextCreate = 0x0200;
@@ -47,6 +49,7 @@ constexpr uint32_t kRespOkNoData = 0x1100;
 constexpr uint32_t kRespOkDisplayInfo = 0x1101;
 constexpr uint32_t kRespOkCapsetInfo = 0x1102;
 constexpr uint32_t kRespOkCapset = 0x1103;
+constexpr uint32_t kRespOkEdid = 0x1104;
 constexpr uint32_t kRespOkMapInfo = 0x1106;
 constexpr uint32_t kRespErrorUnspecified = 0x1200;
 
@@ -129,6 +132,22 @@ struct MemoryEntry {
   uint64_t address;
   uint32_t length;
   uint32_t padding;
+} __attribute__((packed));
+
+// Get-EDID, for one scanout, and its answer: up to a kilobyte of EDID, base block first.
+struct GetEdid {
+  Header header;
+  uint32_t scanoutId;
+  uint32_t padding;
+} __attribute__((packed));
+
+constexpr uint32_t kMaxEdid = 1024;
+
+struct Edid {
+  Header header;
+  uint32_t size;
+  uint32_t padding;
+  uint8_t edid[kMaxEdid];
 } __attribute__((packed));
 
 struct SetScanout {

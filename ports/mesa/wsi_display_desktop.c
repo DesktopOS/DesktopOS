@@ -39,7 +39,8 @@
 
 #include <gpu/native.h>
 
-/* Display.mode reports no refresh rate. The laptop's panel measured 60.1 Hz by its flips. */
+/* desktop_gpu_display_mode reports no refresh rate. The laptop's panel measured 60.1 Hz by its
+ * flips. */
 #define DESKTOP_REFRESH_MILLIHERTZ 60000
 
 /* What VK_KHR_display reports for a display with no stated size: 96 pixels to the inch. */

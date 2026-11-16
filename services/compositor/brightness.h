@@ -27,7 +27,7 @@ inline double steppedBrightness(double percent, bool up) {
   return std::clamp(next * kBrightnessStep, 0.0, 100.0);
 }
 
-// A brightness percentage as Display.setBrightness's level: a share of 65535, bounded. A value that
+// A brightness percentage as Output.setBrightness's level: a share of 65535, bounded. A value that
 // is not a number is the brightest.
 inline uint16_t brightnessLevel(double percent) {
   if (!std::isfinite(percent)) {

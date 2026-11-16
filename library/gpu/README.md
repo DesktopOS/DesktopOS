@@ -49,7 +49,8 @@ without mapping it: this is how the compositor hands a client memory the GPU als
 when the resource is destroyed, so the resource has to outlive every mapping of it.
 `desktop_gpu_open_display` opens the GPU of `display/0` whatever it speaks, as that
 display's accelerator, which needs `devices:display`, and `desktop_gpu_display_mode`
-reports that display's size, which is what window-system code presenting there needs.
+reports the size of that display's first output, where its resources are presented, which is what
+window-system code presenting there needs.
 
 `desktop_gpu_resource_present` shows a resource on the display whose GPU it is, if it was
 made or imported through `desktop_gpu_open_display`'s connection: a `gpu` device's

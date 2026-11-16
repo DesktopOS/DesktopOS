@@ -586,7 +586,7 @@ public:
 
   desktop::base::rpc::Handled configure(ConfigureContext context) override {
     // A client that is behind is answered immediately; one that is current waits. Uses the
-    // generation rather than a subscription, as Display.watch does, since only the client knows
+    // generation rather than a subscription, as Output.watch does, since only the client knows
     // what it was last told.
     if (context.params().getSince() != generation_) {
       answer(context);

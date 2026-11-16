@@ -2,7 +2,7 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# A rectangle of the framebuffer, in pixels.
+# A rectangle of an output's framebuffer, in pixels.
 #
 # Clipped to the mode rather than rejected, so a caller that rounded outward need not be exact.
 struct DisplayRectangle {
@@ -12,32 +12,124 @@ struct DisplayRectangle {
   height @3 :UInt32;
 }
 
-# The display device class.
+# A picture an output can show: its size in pixels, and how many times a second it is shown, in
+# thousandths of a hertz, or zero where the device has no refresh rate, as a virtual display has
+# none.
+struct OutputMode {
+  width @0 :UInt32;
+  height @1 :UInt32;
+  refreshMillihertz @2 :UInt32;
+}
+
+# One output of a display engine: a connector, and the display plugged into it, if any.
+struct OutputInfo {
+  # Fixed for the connector's life, which is the driver's, so a caller names the output by it with
+  # Display.output and Display.configure. Not a position: outputs need not be numbered from zero or
+  # without gaps.
+  identifier @0 :UInt32;
+
+  # A name for the connector a person can read, such as "eDP" or "Virtual 2", unique among the
+  # display's outputs. With the identifier it tells apart two displays whose EDIDs carry no serial
+  # number.
+  connector @1 :Text;
+
+  # A display that is part of the machine, as a laptop's panel is.
+  builtIn @2 :Bool;
+
+  # Whether a display is plugged in, or, for a virtual output, shown by the host.
+  connected @3 :Bool;
+
+  # The connected display's EDID, its base block and any extensions as it gave them, or empty when
+  # nothing is connected or the display gave none. See <display/edid.h>.
+  edid @4 :Data;
+
+  # What Display.configure can light the output at, the display's preferred mode first. Empty when
+  # nothing is connected.
+  modes @5 :List(OutputMode);
+
+  # Whether the output shows a picture, and the mode it shows it at. An unlit output's mode is
+  # zero.
+  lit @6 :Bool;
+  mode @7 :OutputMode;
+}
+
+# What Display.configure is asked to make of one output.
+struct OutputSetting {
+  identifier @0 :UInt32;
+
+  # Lit at `mode`, which must be one of the output's modes; a refresh rate of zero takes the first of
+  # the modes with that size. Unlit, `mode` is ignored.
+  lit @1 :Bool;
+  mode @2 :OutputMode;
+}
+
+# The display device class: a display engine and its outputs.
 #
-# CPU presentation through a shared RAM pageset and damaged rectangles. Pixel data does not
-# cross the RPC channel. Drivers retain private ownership of hardware scanout storage.
+# A driver serves one per engine, `display/0` for the first. What an output shows, and the calls
+# that draw it, are on its own channel, Output, which Display.output gives. The display decides
+# what can be lit together, since its outputs share the engine's pipes, clocks and memory
+# bandwidth; which outputs are lit, and at what mode, is the caller's to decide. See
+# services/displays-proposal.md for how the compositor uses this.
+interface Display {
+  # Every output, in identifier order, and a generation that changes whenever any of what they
+  # describe does: a display plugged in or taken away, a new EDID, a mode lit or put out, or a
+  # mode a virtual display's host gave. Replies at once when `since` differs from the current
+  # generation, and otherwise waits for a change, as Output.watch does.
+  #
+  # A display that goes away puts its output out: an output is lit only while connected. Lighting it
+  # again when a display comes back is the caller's decision.
+  outputs @0 (since :UInt32) -> (generation :UInt32, outputs :List(OutputInfo));
+
+  # A channel speaking Output for one output, lit or not. kInvalid for an identifier the display does
+  # not have. Every channel to an output reaches the same screen.
+  output @1 (identifier :UInt32) -> (output :UInt32 $Rpc.handle(channel));
+
+  # Lights, changes or puts out the outputs named, all of them or, on a failure, none: kInvalid for
+  # an output the display does not have, one named twice, a mode the output does not offer, or
+  # lighting an output with nothing connected; kOutOfBounds for a combination the engine cannot
+  # drive at once; kNoCall for a change the driver cannot make at all, as the firmware framebuffer
+  # can neither put its output out nor change its mode. Outputs not named stay as they are, and
+  # naming an output as it is changes nothing.
+  configure @2 (outputs :List(OutputSetting)) -> ();
+
+  # A channel speaking Gpu when the complete native accelerated path is available. CPU displays
+  # and virtio devices without Venus, blob, context-init and host-visible-memory support answer
+  # kNoCall. Callers retain Output.frame and Output.flush as an independent fallback.
+  #
+  # The same GPU is also the gpu device this display presents, which programs that only draw
+  # open instead. Only resources made or adopted through this channel can be presented on the
+  # screen, which is output 0's; see drivers/gpu.md.
+  accelerator @3 () -> (gpu :UInt32 $Rpc.handle(channel));
+}
+
+# One output: CPU presentation through a shared RAM pageset and damaged rectangles. Pixel data does
+# not cross the RPC channel. Drivers retain private ownership of hardware scanout storage.
 #
 # The Compositor draws windows, decorations and the cursor into this framebuffer and flushes
 # damaged regions, and moves the cursor to the display engine where it has one, so a pointer moving
-# costs no drawing. The display interface supplies storage and presentation, not drawing operations.
-interface Display {
+# costs no drawing. The output supplies storage and presentation, not drawing operations.
+#
+# An unlit output keeps its framebuffer, which still accepts writes, and its mode is zero by zero;
+# flush answers and shows nothing, as while blanked.
+interface Output {
   # The picture's size and row pitch. The stride is reported rather than derived from the width,
   # since a device may align rows, and a caller computing width * 4 would then write diagonally.
   #
-  # The mode can change: a resizable host window is a display that changes size, so the mode carries
-  # its generation and watch() reports the next one.
+  # The mode can change: a resizable host window is a display that changes size, and an output is
+  # lit and put out. So the mode carries its generation and watch() reports the next one.
   mode @0 () -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 
   # The pixels, in little-endian 0xXXRRGGBB: blue in the lowest byte, top byte ignored.
   #
   # One pageset, mapped writable by its holder. Every caller gets a handle to the same one (there is
-  # one framebuffer, owned by the device), so two programs mapping it write to one screen;
-  # arbitrating that is a job for a layer above.
+  # one framebuffer per output, owned by the device), so two programs mapping it write to one
+  # screen; arbitrating that is a job for a layer above.
   #
   # Its size, which objectInfo reports, never changes and is the largest supported mode, not the
-  # current one. A handle given to a caller cannot be revoked and may already be mapped, so a resize
-  # moves the mode within this memory rather than replacing it, trading the unused memory for never
-  # breaking a mapping.
+  # current one. A handle given to a caller cannot be revoked and may already be mapped, so a mode
+  # change moves the mode within this memory rather than replacing it, trading the unused memory for
+  # never breaking a mapping. For the same reason an output keeps it while unlit and while nothing
+  # is connected.
   frame @1 () -> (pages :UInt32 $Rpc.handle(pageset));
 
   # Reports that rectangles of the framebuffer changed and should be shown.
@@ -60,15 +152,6 @@ interface Display {
   # nowhere to record what each has seen.
   watch @3 (since :UInt32) -> (width :UInt32, height :UInt32, stride :UInt32, generation :UInt32);
 
-  # A channel speaking Gpu when the complete native accelerated path is available. CPU displays
-  # and virtio devices without Venus, blob, context-init and host-visible-memory support answer
-  # kNoCall. Callers retain frame() and flush() as an independent fallback.
-  #
-  # The same GPU is also the gpu device this display presents, which programs that only draw
-  # open instead. Only resources made or adopted through this channel can be presented on the
-  # screen; see drivers/gpu.md.
-  accelerator @4 () -> (gpu :UInt32 $Rpc.handle(channel));
-
   # Turns the picture off or back on. Blanked, the screen shows black or no signal, whichever the
   # device can do; the framebuffer still accepts writes and flush still answers, but nothing flushed
   # reaches the screen. Unblanking shows the whole framebuffer as it is then, so a caller need not
@@ -80,47 +163,47 @@ interface Display {
   #
   # A display with a backlight it controls switches it off while blanked and back on at its
   # brightness after; others leave the backlight on.
-  blank @5 (blanked :Bool) -> ();
+  blank @4 (blanked :Bool) -> ();
 
   # What the screen shows, so a caller drawing on it learns another has taken it or given it back.
   # `framebuffer` says whether it shows the framebuffer, rather than a GPU image a GPU context
-  # presented. `flushedHere` says whether the framebuffer was last flushed through this connection:
+  # presented. `flushedHere` says whether the framebuffer was last flushed through this channel:
   # false while an image is shown, and for the framebuffer as firmware left it or as it shows again
   # when an image goes away.
   #
   # `generation` changes whenever the screen changes between the framebuffer and a GPU image,
-  # between two GPU contexts' images, or to the framebuffer flushed through another connection than
+  # between two GPU contexts' images, or to the framebuffer flushed through another channel than
   # last flushed it. So a caller's own flushes, and one context's successive images, change nothing.
   # Replies at once when `since` differs from the current generation, and otherwise waits for a
   # change, as watch does.
-  showing @6 (since :UInt32) -> (generation :UInt32, framebuffer :Bool, flushedHere :Bool);
+  showing @5 (since :UInt32) -> (generation :UInt32, framebuffer :Bool, flushedHere :Bool);
 
   # The backlight's brightness, from 0, the dimmest the panel stays lit at, to 65535, its brightest.
   # Zero does not turn the backlight off; blank does. The steps are the device's own, not what the
   # eye sees as even: see the driver for how a level becomes light.
   #
-  # Like blanking, the brightness is the device's, and the last caller to set it wins. A display
-  # with no backlight it controls answers kNoCall to both.
-  brightness @7 () -> (level :UInt16);
+  # Like blanking, the brightness is the device's, and the last caller to set it wins. An output
+  # with no backlight its display controls answers kNoCall to both.
+  brightness @6 () -> (level :UInt16);
 
-  # Sets the brightness, shown at once unless the display is blanked, when it is shown on
+  # Sets the brightness, shown at once unless the output is blanked, when it is shown on
   # unblanking. The compositor owns the brightness and is what sets it; other programs go through
   # Compositor.setBrightness, so the setting and the panel agree. See services/windows.md.
-  setBrightness @8 (level :UInt16) -> ();
+  setBrightness @7 (level :UInt16) -> ();
 
   # The picture the display draws over everything as a cursor, where it can: `width` by `height`
   # premultiplied pixels in little-endian 0xAARRGGBB, rows packed, the hot spot in its own pixels.
   # Shown only once moveCursor says so, and replaced at a vertical update, so a change does not
   # tear.
   #
-  # kNoCall where the display draws no cursor, which leaves it to the caller, and kInvalid for a
+  # kNoCall where the output draws no cursor, which leaves it to the caller, and kInvalid for a
   # picture too large for the display, of another byte count, with an empty side or a hot spot
   # outside it. Like blanking, the state is the device's and the compositor is the only caller.
   # See services/windows.md, Input.
-  setCursor @9 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32, pixels :Data)
+  setCursor @8 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32, pixels :Data)
       -> ();
 
   # Where the cursor's hot spot is, in pixels, which may be off the screen, and whether it is shown.
   # kNoCall as for setCursor.
-  moveCursor @10 (x :Int32, y :Int32, visible :Bool) -> ();
+  moveCursor @9 (x :Int32, y :Int32, visible :Bool) -> ();
 }

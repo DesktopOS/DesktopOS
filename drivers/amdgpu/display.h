@@ -21,6 +21,7 @@
 #include <base/waiters.h>
 #include <cstdint>
 #include <display.rpc.h>
+#include <display/outputs.h>
 #include <display/showing.h>
 #include <functional>
 #include <gpu.rpc.h>
@@ -88,6 +89,9 @@ public:
 
   const Scanout &mode() const { return mode_; }
 
+  // How many times a second firmware's timing shows a frame, in thousandths of a hertz.
+  uint32_t refreshMillihertz() const { return refreshMillihertz_; }
+
   // Firmware's layout, which the CPU surface and linear buffers of its pitch are shown in.
   const SurfaceLayout &linear() const { return linear_; }
 
@@ -99,7 +103,7 @@ public:
   // While blanked, or on the way to it, presenting is refused.
   bool blanked() const { return blanked_; }
 
-  // Display.blank, once any flip in flight has completed, in amdgpu's order: blanking has the
+  // Output.blank, once any flip in flight has completed, in amdgpu's order: blanking has the
   // timing generator send black from the start of a frame, then stops the pipe fetching;
   // unblanking restarts the fetch behind the black, lets a whole frame through, and only then
   // lets the pipe's pixels out again. Returns once the panel shows the change. Always true.
@@ -120,7 +124,7 @@ public:
   // The flip interrupt arrived: the flip in flight, if any, has completed.
   void flipped();
 
-  // Before a suspend, once nothing is in flight: the pipe blanked as for Display.blank, then held
+  // Before a suspend, once nothing is in flight: the pipe blanked as for Output.blank, then held
   // until resume. Meanwhile a flip is taken as while blanked, and blank waits. Always true.
   base::Async<bool> suspend();
 
@@ -139,13 +143,13 @@ public:
   void giveCursorMemory(const CarveOutRange &memory) { cursorMemory_ = memory; }
   bool hasCursor() const { return cursorMemory_.cpu != nullptr; }
 
-  // Display.setCursor: shows `pixels`, `width` by `height` premultiplied little-endian 0xAARRGGBB,
+  // Output.setCursor: shows `pixels`, `width` by `height` premultiplied little-endian 0xAARRGGBB,
   // with its hot spot where the next move puts it, from the next vertical update. Waits while the
   // display is suspended. Always true.
   base::Async<bool> setCursor(const uint8_t *pixels, uint32_t width, uint32_t height,
                               uint32_t hotspotX, uint32_t hotspotY);
 
-  // Display.moveCursor: where the cursor's hot spot is, or hides it. Waits while the display is
+  // Output.moveCursor: where the cursor's hot spot is, or hides it. Waits while the display is
   // suspended. Always true.
   base::Async<bool> moveCursor(int32_t x, int32_t y, bool visible);
 
@@ -214,23 +218,22 @@ private:
   uint32_t cursorHotspotX_ = 0;
   uint32_t cursorHotspotY_ = 0;
   uint32_t pixelClockKhz_ = 0;
+  uint32_t refreshMillihertz_ = 0;
 };
 
-// Display for the panel firmware lit. CPU drawing goes to a RAM pageset and flush copies it into
+// The panel firmware lit, as an output. CPU drawing goes to a RAM pageset and flush copies it into
 // the scanout, as FirmwareFb does, flipping back to it if a client's buffer is shown; blank is the
-// Presenter's, with the backlight switched off behind it. The GPU is reached through accelerator,
-// which hands callers to `gpu`. Without a `backlight` the brightness calls answer kNoCall.
-class DisplayService final : public rpc::Display::Service {
+// Presenter's, with the backlight switched off behind it. Without a `backlight` the brightness
+// calls answer kNoCall.
+class PanelOutput final : public rpc::Output::Service {
 public:
   // `scanout` is the CPU's write-combining view of the surface `presenter` starts showing.
-  DisplayService(base::Executor &executor, Presenter &presenter, volatile uint8_t *scanout,
-                 rpc::Gpu::Service &gpu, Backlight *backlight);
+  PanelOutput(Presenter &presenter, volatile uint8_t *scanout, Backlight *backlight);
 
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
   base::rpc::Handled flush(FlushContext context) override;
   base::rpc::Handled watch(WatchContext context) override;
-  base::rpc::Handled accelerator(AcceleratorContext context) override;
   base::rpc::Handled blank(BlankContext context) override;
   base::rpc::Handled showing(ShowingContext context) override;
   base::rpc::Handled brightness(BrightnessContext context) override;
@@ -238,26 +241,37 @@ public:
   base::rpc::Handled setCursor(SetCursorContext context) override;
   base::rpc::Handled moveCursor(MoveCursorContext context) override;
 
-  // `caller`'s connection has ended: drops the calls it left waiting here, so its server can go
-  // idle and be reaped.
+  // `caller`'s channel has ended: drops the calls it left waiting here, so its server can go idle
+  // and be reaped.
   void forget(const base::rpc::Server &caller);
 
 private:
   template <typename Context> void answer(Context &context) const;
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 
-  base::Executor &executor_;
   Presenter &presenter_;
   Scanout mode_;
   volatile uint8_t *scanout_;
-  rpc::Gpu::Service &gpu_;
   Backlight *backlight_;
   base::Pageset frame_;
   base::Vmar frameMapping_;
   uint32_t *pixels_ = nullptr;
   size_t frameSize_ = 0;
   std::vector<WatchContext> watchers_;
-  std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
   display::Showing showing_;
+};
+
+// Display for the panel, the one output this driver drives, lit at firmware's mode; see
+// Limitations in the README. The GPU is reached through accelerator, which hands callers to `gpu`.
+class PanelDisplay final : public display::SingleOutput {
+public:
+  PanelDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
+               rpc::Gpu::Service &gpu);
+
+  base::rpc::Handled accelerator(AcceleratorContext context) override;
+
+private:
+  rpc::Gpu::Service &gpu_;
+  std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
 };
 } // namespace desktop::amdgpu

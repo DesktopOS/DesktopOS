@@ -15,15 +15,15 @@
 
 namespace desktop::display {
 
-// Display.showing for a driver: the generation, what it counts, and the calls waiting for it to
-// change. A driver reports each flush and each change of what its screen shows. See
-// drivers/display.capnp.
+// Output.showing for a driver: the generation, what it counts, and the calls waiting for it to
+// change, for one output. A driver reports each flush and each change of what the output shows.
+// See drivers/display.capnp.
 //
-// A connection is told apart by its server, which a context's reply target names. A waiting call
-// is kept like Display.watch's, and answered on the next change.
+// A channel is told apart by its server, which a context's reply target names. A waiting call is
+// kept like Output.watch's, and answered on the next change.
 class Showing {
 public:
-  using Context = rpc::Display::Service::ShowingContext;
+  using Context = rpc::Output::Service::ShowingContext;
 
   // A flush through `connection` showed the framebuffer, or kept it shown.
   void flushed(const base::rpc::Server *connection) {

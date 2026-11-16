@@ -32,6 +32,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/outputs.h>
 #include <display/showing.h>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
@@ -113,13 +114,9 @@ constexpr size_t kFlushPipeline = kUnfencedSlots - 1;
 
 static_assert(kFrameSize % kPageSize == 0);
 
-// The two resources used alternately. A resize creates the one the scanout does not show, shows it,
-// and only then destroys the old one, so the scanout is never unset. Resource zero is reserved by
-// the protocol to mean no resource, as on a device with no picture yet.
+// Resource zero is reserved by the protocol to mean no resource, as on a scanout with no picture.
+// Every other resource, a framebuffer's or a blob's, takes the next identifier.
 constexpr uint32_t kNoResource = 0;
-constexpr uint32_t kFirstResourceId = 1;
-constexpr uint32_t kSecondResourceId = 2;
-constexpr uint32_t kScanoutId = 0;
 
 // Where one command is built and answered, in device-reachable memory.
 //
@@ -149,6 +146,52 @@ struct SlotWaiter {
   bool fenced = false;
   Slot *granted = nullptr;
   std::coroutine_handle<> handle;
+};
+
+// One of the device's scanouts, which Display serves as an output. See drivers/display.capnp.
+struct Scanout {
+  uint32_t index = 0;
+
+  // What the host last reported: whether it shows the scanout, at what size, clamped to what this
+  // driver can show, and the EDID it describes the scanout with, where the device gives EDIDs.
+  bool connected = false;
+  uint32_t reportedWidth = 0;
+  uint32_t reportedHeight = 0;
+  std::vector<uint8_t> edid;
+
+  // The framebuffer, owned by this driver rather than carved from the pool, made the first time the
+  // output is lit or its frame is asked for, and kept from then on, since a pageset handed out
+  // cannot be revoked.
+  //
+  // Unlike the command pool it need not be contiguous, since attach-backing accepts a list of runs
+  // of device addresses, so it is allocated through the device in scattered pages. The runs are
+  // kept, since a resize attaches the same memory to a new resource.
+  desktop::base::Pageset frame;
+  desktop::base::Vmar frameMapping;
+  uint8_t *pixels = nullptr;
+  std::vector<desktop::virtiogpu::MemoryEntry> runs;
+
+  // Whether the output is lit, its mode, and a change count. Callers pass the generation they last
+  // saw to Output.watch, so no change can be missed. Unlit, the mode is zero and no resource is
+  // shown.
+  bool lit = false;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0;
+  uint32_t generation = 0;
+  uint32_t resourceId = kNoResource;
+
+  // Whether Output.blank turned the picture off. The scanout then names no resource, and flushes
+  // send nothing.
+  bool blanked = false;
+
+  // What the scanout shows, for Output.showing: the framebuffer, or a blob a context presented.
+  desktop::display::Showing showing;
+
+  // The blob on the scanout in place of the framebuffer, or kNoResource. A flush, a resize and
+  // unblanking show the framebuffer again, as does the blob's destruction, so the scanout never
+  // names a destroyed resource.
+  uint32_t shownBlob = kNoResource;
 };
 
 // One device this driver took.
@@ -196,42 +239,17 @@ struct BoundDevice {
   // below the number of small slots, so a flush always finds one. See kUnfencedSlots.
   size_t fencedHeld = 0;
 
-  // The framebuffer, owned by this driver rather than carved from the pool.
-  //
-  // Unlike the command pool it need not be contiguous, since attach-backing accepts a list of runs
-  // of device addresses, so it is allocated through the device in scattered pages. The runs are
-  // kept, since a resize attaches the same memory to a new resource.
-  desktop::base::Pageset frame;
-  desktop::base::Vmar frameMapping;
-  uint8_t *pixels = nullptr;
-  std::vector<desktop::virtiogpu::MemoryEntry> runs;
-
-  // The current mode and a change count. Callers pass the generation they last saw to watch(), so
-  // no change can be missed.
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint32_t stride = 0;
-  uint32_t generation = 0;
-  uint32_t resourceId = kNoResource;
-
-  // Whether Display.blank turned the picture off. The scanout then names no resource, and flushes
-  // send nothing.
-  bool blanked = false;
-
-  // What the scanout shows, for Display.showing: the framebuffer, or a blob a context presented.
-  desktop::display::Showing showing;
-
-  // The blob on the scanout in place of the framebuffer, or kNoResource. A flush, a resize and
-  // unblanking show the framebuffer again, as does the blob's destruction, so the scanout never
-  // names a destroyed resource.
-  uint32_t shownBlob = kNoResource;
+  // Every scanout the device has, in order, and a change count for Display.outputs. Blobs are
+  // presented on the first.
+  std::vector<std::unique_ptr<Scanout>> scanouts;
+  uint32_t outputsGeneration = 1;
 
   // Every GPU resource of every connection, which Gpu.adopt finds by a channel it is served on.
   std::vector<GpuResourceService *> resources;
 
   // Asks the display service to destroy the Gpu connections, contexts and resources that have
   // closed and that nothing is still answering, which closes their channels: their callers are
-  // gone, or the client let the context or resource go. See DisplayService::reapGpu.
+  // gone, or the client let the context or resource go. See VirtioDisplay::reapGpu.
   void (*reapGpu)(void *) = nullptr;
   void *reapGpuState = nullptr;
 
@@ -255,7 +273,7 @@ struct BoundDevice {
   uint32_t capsetVersion = 0;
   std::vector<uint8_t> venusCapset;
   uint32_t nextContextId = 1;
-  uint32_t nextResourceId = 3;
+  uint32_t nextResourceId = 1;
 
   struct ApertureRange {
     uint64_t offset;
@@ -681,66 +699,91 @@ desktop::MemoryCache cacheFor(uint32_t mapInfo) {
   }
 }
 
-// The device's reported mode.
-//
-// Zero for a device reporting its scanout disabled, which differs from a small one: a closed host
-// window should leave the mode unchanged rather than resize the screen to a guess. Reported sizes
-// are clamped at both ends: the ceiling is the available memory and the floor keeps the screen able
-// to hold characters.
-desktop::base::Async<bool> readDisplayInfo(Commands &commands, BoundDevice &device, uint32_t &width,
-                                           uint32_t &height) {
-  commands.bare(desktop::virtiogpu::kCmdGetDisplayInfo);
+// Clamps a size the host reports to what this driver shows: the ceiling is the framebuffer's
+// memory, and the floor keeps the screen able to hold characters.
+void clamp(uint32_t &width, uint32_t &height) {
+  width = (width > kMaxWidth) ? kMaxWidth : ((width < kMinWidth) ? kMinWidth : width);
+  height = (height > kMaxHeight) ? kMaxHeight : ((height < kMinHeight) ? kMinHeight : height);
+}
 
+// What the host reports of every scanout: whether it shows it, and at what size. A scanout reported
+// disabled, or with no size, is not connected. Where the device gives EDIDs, a connected scanout's
+// is asked for again whenever it connects or its size changes, since QEMU describes the size it
+// was given as the display's preferred mode; a scanout whose EDID cannot be read goes without.
+desktop::base::Async<bool> readDisplays(Commands &commands, BoundDevice &device) {
+  commands.bare(desktop::virtiogpu::kCmdGetDisplayInfo);
   if (!co_await commands.send(sizeof(desktop::virtiogpu::Header),
                               sizeof(desktop::virtiogpu::DisplayInfo))) {
     co_return false;
   }
+  // Copied, since asking for an EDID reuses the answer's buffer.
+  auto info = *reinterpret_cast<const desktop::virtiogpu::DisplayInfo *>(commands.answer());
 
-  const auto &info = *reinterpret_cast<const desktop::virtiogpu::DisplayInfo *>(commands.answer());
-  const auto &first = info.displays[kScanoutId];
+  auto edids = (device.negotiatedFeatures & (uint64_t{1} << desktop::virtiogpu::kFeatureEdid)) != 0;
+  for (auto &scanout : device.scanouts) {
+    const auto &reported = info.displays[scanout->index];
+    uint32_t width = reported.enabled ? reported.rect.width : 0;
+    uint32_t height = reported.enabled ? reported.rect.height : 0;
+    desktop::base::logDebug("%s scanout %u is %ux%u and is %s.", device.name.c_str(),
+                            scanout->index, reported.rect.width, reported.rect.height,
+                            reported.enabled ? "enabled" : "disabled");
+    if (width && height) {
+      clamp(width, height);
+    } else {
+      width = 0;
+      height = 0;
+    }
 
-  width = first.enabled ? first.rect.width : 0;
-  height = first.enabled ? first.rect.height : 0;
+    auto moved = (width != scanout->reportedWidth) || (height != scanout->reportedHeight);
+    scanout->connected = width && height;
+    scanout->reportedWidth = width;
+    scanout->reportedHeight = height;
+    if (!scanout->connected) {
+      scanout->edid.clear();
+      continue;
+    }
+    if (!edids || (!moved && !scanout->edid.empty())) {
+      continue;
+    }
 
-  desktop::base::logDebug("%s scanout %u is %ux%u and is %s.", device.name.c_str(), kScanoutId,
-                          first.rect.width, first.rect.height,
-                          first.enabled ? "enabled" : "disabled");
-
-  if (width && height) {
-    width = (width > kMaxWidth) ? kMaxWidth : ((width < kMinWidth) ? kMinWidth : width);
-    height = (height > kMaxHeight) ? kMaxHeight : ((height < kMinHeight) ? kMinHeight : height);
-  } else {
-    width = 0;
-    height = 0;
+    auto &asked = commands.as<desktop::virtiogpu::GetEdid>(desktop::virtiogpu::kCmdGetEdid);
+    asked.scanoutId = scanout->index;
+    if (co_await commands.send(sizeof(asked), sizeof(desktop::virtiogpu::Edid))) {
+      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Edid *>(commands.answer());
+      auto size = std::min(answer.size, desktop::virtiogpu::kMaxEdid);
+      scanout->edid.assign(answer.edid, answer.edid + size);
+    } else {
+      scanout->edid.clear();
+    }
   }
-
   co_return true;
 }
 
-// Describes the framebuffer to the device as its runs of physical pages.
+// Describes a scanout's framebuffer to the device as its runs of physical pages.
 //
 // Always the whole framebuffer, even for a resource covering only its start. A resource is tightly
 // packed and the device reads only width times height, so extra backing costs only a longer
 // command, and a resize attaches exactly what the first attach did.
-desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device,
+desktop::base::Async<bool> attachBacking(Commands &commands, const Scanout &scanout,
                                          uint32_t resourceId) {
   auto &attached = commands.as<desktop::virtiogpu::ResourceAttachBacking>(
       desktop::virtiogpu::kCmdResourceAttachBacking);
   attached.resourceId = resourceId;
-  attached.entryCount = static_cast<uint32_t>(device.runs.size());
+  attached.entryCount = static_cast<uint32_t>(scanout.runs.size());
 
   auto *entries = reinterpret_cast<desktop::virtiogpu::MemoryEntry *>(&attached + 1);
-  for (size_t index = 0; index < device.runs.size(); ++index) {
-    entries[index] = device.runs[index];
+  for (size_t index = 0; index < scanout.runs.size(); ++index) {
+    entries[index] = scanout.runs[index];
   }
 
   co_return co_await commands.send(sizeof(desktop::virtiogpu::ResourceAttachBacking) +
-                                       device.runs.size() * sizeof(desktop::virtiogpu::MemoryEntry),
+                                       scanout.runs.size() *
+                                           sizeof(desktop::virtiogpu::MemoryEntry),
                                    sizeof(desktop::virtiogpu::Header));
 }
 
-// Copies rectangles of the framebuffer to the device and shows them. The caller holds the display
-// lock and has clipped the rectangles to the mode.
+// Copies rectangles of a scanout's framebuffer to the device and shows them. The caller holds the
+// display lock and has clipped the rectangles to the mode.
 //
 // Two commands each: the pixels are in this process's memory while the device's copy of the
 // resource is elsewhere, so transfer copies a rectangle and flush displays it. Skipping the
@@ -751,7 +794,7 @@ desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device
 // in the order they were queued, so each is sent without waiting for the one before. Each holds a
 // slot until answered, so a pipeline must leave slots for other commands. One element sends a
 // command at a time. False if any command failed, though every one is still answered first.
-desktop::base::Async<bool> show(std::span<Commands> pipeline, BoundDevice &device,
+desktop::base::Async<bool> show(std::span<Commands> pipeline, const Scanout &scanout,
                                 std::span<const desktop::virtiogpu::Rect> rectangles) {
   auto okay = true;
   auto total = 2 * rectangles.size();
@@ -770,16 +813,16 @@ desktop::base::Async<bool> show(std::span<Commands> pipeline, BoundDevice &devic
       auto &transfer = commands.as<desktop::virtiogpu::TransferToHost2d>(
           desktop::virtiogpu::kCmdTransferToHost2d);
       transfer.rect = rectangle;
-      transfer.offset = static_cast<uint64_t>(rectangle.y) * device.stride +
+      transfer.offset = static_cast<uint64_t>(rectangle.y) * scanout.stride +
                         static_cast<uint64_t>(rectangle.x) * kBytesPerPixel;
-      transfer.resourceId = device.resourceId;
+      transfer.resourceId = scanout.resourceId;
       began = co_await commands.begin(sizeof(transfer), sizeof(desktop::virtiogpu::Header),
                                       sent > answered);
     } else {
       auto &shown =
           commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
       shown.rect = rectangle;
-      shown.resourceId = device.resourceId;
+      shown.resourceId = scanout.resourceId;
       began = co_await commands.begin(sizeof(shown), sizeof(desktop::virtiogpu::Header),
                                       sent > answered);
     }
@@ -797,47 +840,48 @@ desktop::base::Async<bool> show(std::span<Commands> pipeline, BoundDevice &devic
   co_return okay;
 }
 
-// The whole of the current mode, one command at a time.
-desktop::base::Async<bool> showAll(Commands &commands, BoundDevice &device) {
-  desktop::virtiogpu::Rect everything{0, 0, device.width, device.height};
-  co_return co_await show(std::span(&commands, 1), device, std::span(&everything, 1));
+// The whole of a scanout's mode, one command at a time.
+desktop::base::Async<bool> showAll(Commands &commands, const Scanout &scanout) {
+  desktop::virtiogpu::Rect everything{0, 0, scanout.width, scanout.height};
+  co_return co_await show(std::span(&commands, 1), scanout, std::span(&everything, 1));
 }
 
-// Points the scanout back at the framebuffer from a presented blob. The framebuffer resource holds
+// Points a scanout back at its framebuffer from a presented blob. The framebuffer resource holds
 // every transfer made meanwhile, so nothing is transferred: with `whole` all of it is flushed, and
-// without, the caller, a Display.flush, transfers and flushes what it changed. The caller holds
+// without, the caller, an Output.flush, transfers and flushes what it changed. The caller holds
 // `device.display`.
-desktop::base::Async<bool> leaveBlob(Commands &commands, BoundDevice &device, bool whole) {
-  if (device.shownBlob == kNoResource) {
+desktop::base::Async<bool> leaveBlob(Commands &commands, Scanout &scanout, bool whole) {
+  if (scanout.shownBlob == kNoResource) {
     co_return true;
   }
 
-  auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
-  scanout.rect = {0, 0, device.width, device.height};
-  scanout.scanoutId = kScanoutId;
-  scanout.resourceId = device.resourceId;
-  auto okay = co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header));
+  auto &set = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+  set.rect = {0, 0, scanout.width, scanout.height};
+  set.scanoutId = scanout.index;
+  set.resourceId = scanout.resourceId;
+  auto okay = co_await commands.send(sizeof(set), sizeof(desktop::virtiogpu::Header));
   if (okay && whole) {
     auto &flushed =
         commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
-    flushed.rect = {0, 0, device.width, device.height};
-    flushed.resourceId = device.resourceId;
+    flushed.rect = {0, 0, scanout.width, scanout.height};
+    flushed.resourceId = scanout.resourceId;
     okay = co_await commands.send(sizeof(flushed), sizeof(desktop::virtiogpu::Header));
   }
 
-  device.shownBlob = kNoResource;
-  device.showing.framebufferShown();
+  scanout.shownBlob = kNoResource;
+  scanout.showing.framebufferShown();
   co_return okay;
 }
 
-// Points the scanout at a new resource of the given size over the existing framebuffer.
+// Points a scanout at a new resource of the given size over its framebuffer, which lights it if it
+// was not.
 //
-// Uses the other resource ID: created, backed and shown before the old one is destroyed, so the
-// scanout never names a destroyed resource. A blanked display is left blank; unblanking shows the
-// new resource.
-desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint32_t width,
-                                   uint32_t height) {
-  auto wanted = (device.resourceId == kFirstResourceId) ? kSecondResourceId : kFirstResourceId;
+// The new resource is created, backed and shown before the old one is destroyed, so the scanout
+// never names a destroyed resource. A blanked output is left blank; unblanking shows the new
+// resource. The caller holds `device.display`.
+desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, Scanout &scanout,
+                                   uint32_t width, uint32_t height) {
+  auto wanted = device.nextResourceId++;
 
   auto &created =
       commands.as<desktop::virtiogpu::ResourceCreate2d>(desktop::virtiogpu::kCmdResourceCreate2d);
@@ -850,41 +894,123 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
     co_return false;
   }
 
-  if (!co_await attachBacking(commands, device, wanted)) {
+  if (!co_await attachBacking(commands, scanout, wanted)) {
     co_return false;
   }
 
-  if (!device.blanked) {
-    auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
-    scanout.rect = {0, 0, width, height};
-    scanout.scanoutId = kScanoutId;
-    scanout.resourceId = wanted;
+  if (!scanout.blanked) {
+    auto &set = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+    set.rect = {0, 0, width, height};
+    set.scanoutId = scanout.index;
+    set.resourceId = wanted;
 
-    if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
+    if (!co_await commands.send(sizeof(set), sizeof(desktop::virtiogpu::Header))) {
       co_return false;
     }
   }
 
-  if (!device.blanked && (device.shownBlob != kNoResource)) {
-    device.shownBlob = kNoResource;
-    device.showing.framebufferShown();
+  if (!scanout.blanked && (scanout.shownBlob != kNoResource)) {
+    scanout.shownBlob = kNoResource;
+    scanout.showing.framebufferShown();
   }
 
   // Reported by send() but not fatal here. The screen already shows the new resource, so a failure
   // to release the old one only leaks device memory.
-  if (device.resourceId != kNoResource) {
+  if (scanout.resourceId != kNoResource) {
     auto &dropped =
         commands.as<desktop::virtiogpu::ResourceUnref>(desktop::virtiogpu::kCmdResourceUnref);
-    dropped.resourceId = device.resourceId;
+    dropped.resourceId = scanout.resourceId;
     (void)co_await commands.send(sizeof(dropped), sizeof(desktop::virtiogpu::Header));
   }
 
-  device.resourceId = wanted;
-  device.width = width;
-  device.height = height;
-  device.stride = strideFor(width);
-  ++device.generation;
+  scanout.resourceId = wanted;
+  scanout.lit = true;
+  scanout.width = width;
+  scanout.height = height;
+  scanout.stride = strideFor(width);
+  ++scanout.generation;
   co_return true;
+}
+
+// Puts a scanout out: it shows no resource, and its resource goes. Its framebuffer stays, for the
+// callers that mapped it. The caller holds `device.display`.
+desktop::base::Async<bool> unlight(Commands &commands, Scanout &scanout) {
+  auto &set = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+  set.rect = {};
+  set.scanoutId = scanout.index;
+  set.resourceId = kNoResource;
+  auto okay = co_await commands.send(sizeof(set), sizeof(desktop::virtiogpu::Header));
+
+  if (scanout.shownBlob != kNoResource) {
+    scanout.shownBlob = kNoResource;
+    scanout.showing.framebufferShown();
+  }
+  if (scanout.resourceId != kNoResource) {
+    auto &dropped =
+        commands.as<desktop::virtiogpu::ResourceUnref>(desktop::virtiogpu::kCmdResourceUnref);
+    dropped.resourceId = scanout.resourceId;
+    (void)co_await commands.send(sizeof(dropped), sizeof(desktop::virtiogpu::Header));
+  }
+
+  scanout.resourceId = kNoResource;
+  scanout.lit = false;
+  scanout.width = 0;
+  scanout.height = 0;
+  scanout.stride = 0;
+  ++scanout.generation;
+  co_return okay;
+}
+
+// Makes a scanout's framebuffer, at the largest mode, if it has none: a virtually contiguous
+// mapping over individually allocated pages, and the protocol's scatter list for them. False if
+// the memory cannot be had.
+bool allocateFrame(BoundDevice &device, Scanout &scanout) {
+  if (scanout.pixels) {
+    return true;
+  }
+
+  // One device address per page in logical order, the order attach-backing describes to the
+  // device.
+  std::vector<uint64_t> addresses(kFramePages);
+  try {
+    scanout.frame = device.access.allocate(kFrameSize, 0, addresses.data());
+    scanout.frameMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFrameSize);
+    scanout.pixels = reinterpret_cast<uint8_t *>(scanout.frameMapping.map(
+        scanout.frame, kFrameSize, desktop::MemoryPermissions::kReadWrite,
+        desktop::MemoryCache::kWriteBack, 0, scanout.frameMapping.start()));
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("Could not make a framebuffer for %s's output %u: %s.",
+                            device.name.c_str(), scanout.index, thrown.what());
+    return false;
+  }
+
+  // Cleared to black rather than left with whatever the allocator provided, which could be
+  // another process's freed memory.
+  __builtin_memset(scanout.pixels, 0, kFrameSize);
+
+  // The kernel sorted the pages by address, so each contiguous run becomes one entry rather than
+  // one per page.
+  scanout.runs.reserve(addresses.size());
+  for (auto address : addresses) {
+    if (!scanout.runs.empty() &&
+        (scanout.runs.back().address + scanout.runs.back().length == address)) {
+      scanout.runs.back().length += kPageSize;
+      continue;
+    }
+
+    scanout.runs.push_back({static_cast<uint64_t>(address), static_cast<uint32_t>(kPageSize), 0});
+  }
+  return true;
+}
+
+// Lights a connected scanout at the size the host reports, making its framebuffer first if it has
+// none. The caller holds `device.display`.
+desktop::base::Async<bool> light(Commands &commands, BoundDevice &device, Scanout &scanout) {
+  if (!allocateFrame(device, scanout)) {
+    co_return false;
+  }
+  co_return co_await reshape(commands, device, scanout, scanout.reportedWidth,
+                             scanout.reportedHeight);
 }
 
 // The features the Venus transport needs, which only a PCI function with a host-visible aperture
@@ -916,8 +1042,10 @@ bool configure(BoundDevice &device) {
     }
   }
 
+  // EDIDs whether or not the device is accelerated: they describe the outputs.
   auto required = acceleratedFeatures(device);
-  auto wanted = required ? (required | (uint64_t{1} << kFeatureBlobAlignment)) : 0;
+  auto wanted = (required ? (required | (uint64_t{1} << kFeatureBlobAlignment)) : 0) |
+                (uint64_t{1} << desktop::virtiogpu::kFeatureEdid);
   uint64_t settled = 0;
   if (!device.transport->negotiate(wanted, settled)) {
     desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
@@ -944,41 +1072,47 @@ bool configure(BoundDevice &device) {
   return true;
 }
 
-// Gives a device reset by a suspend back what the screen showed: the displayed resource, backed
-// by the same framebuffer, on the scanout unless the display is blanked, and its whole contents.
+// Gives a device reset by a suspend back what its outputs showed: each lit scanout's resource,
+// backed by the same framebuffer, on the scanout unless the output is blanked, and its whole
+// contents.
 desktop::base::Async<bool> restore(BoundDevice &device) {
   Commands commands(device, kRequestExtent, true);
 
-  // The reset took any presented blob with the contexts.
-  if (device.shownBlob != kNoResource) {
-    device.shownBlob = kNoResource;
-    device.showing.framebufferShown();
-  }
+  for (auto &scanout : device.scanouts) {
+    // The reset took any presented blob with the contexts.
+    if (scanout->shownBlob != kNoResource) {
+      scanout->shownBlob = kNoResource;
+      scanout->showing.framebufferShown();
+    }
+    if (!scanout->lit) {
+      continue;
+    }
 
-  auto &created =
-      commands.as<desktop::virtiogpu::ResourceCreate2d>(desktop::virtiogpu::kCmdResourceCreate2d);
-  created.resourceId = device.resourceId;
-  created.format = desktop::virtiogpu::kFormatB8G8R8X8;
-  created.width = device.width;
-  created.height = device.height;
-  if (!co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header)) ||
-      !co_await attachBacking(commands, device, device.resourceId)) {
-    co_return false;
-  }
+    auto &created =
+        commands.as<desktop::virtiogpu::ResourceCreate2d>(desktop::virtiogpu::kCmdResourceCreate2d);
+    created.resourceId = scanout->resourceId;
+    created.format = desktop::virtiogpu::kFormatB8G8R8X8;
+    created.width = scanout->width;
+    created.height = scanout->height;
+    if (!co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header)) ||
+        !co_await attachBacking(commands, *scanout, scanout->resourceId)) {
+      co_return false;
+    }
 
-  if (device.blanked) {
-    co_return true;
-  }
+    if (scanout->blanked) {
+      continue;
+    }
 
-  auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
-  scanout.rect = {0, 0, device.width, device.height};
-  scanout.scanoutId = kScanoutId;
-  scanout.resourceId = device.resourceId;
-  if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
-    co_return false;
+    auto &set = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+    set.rect = {0, 0, scanout->width, scanout->height};
+    set.scanoutId = scanout->index;
+    set.resourceId = scanout->resourceId;
+    if (!co_await commands.send(sizeof(set), sizeof(desktop::virtiogpu::Header)) ||
+        !co_await showAll(commands, *scanout)) {
+      co_return false;
+    }
   }
-
-  co_return co_await showAll(commands, device);
+  co_return true;
 }
 
 desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, BoundDevice &device) {
@@ -1314,10 +1448,11 @@ public:
       co_return;
     }
 
-    // The scanout is the display's, which a flush, resize or blank also changes. A blanked display
-    // stays blank until Display.blank says otherwise.
+    // Blobs are shown on the first output, which a flush, resize or blank also changes. A blanked
+    // output stays blank until Output.blank says otherwise, and an unlit one dark until it is lit.
     auto shownLock = co_await device_.display.lock();
-    if (device_.blanked) {
+    auto &screen = *device_.scanouts.front();
+    if (screen.blanked || !screen.lit) {
       context_.finish(sequence);
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
@@ -1332,7 +1467,7 @@ public:
         commands.as<desktop::virtiogpu::SetScanoutBlob>(desktop::virtiogpu::kCmdSetScanoutBlob);
     command.header.contextId = context_.id;
     command.rect = {0, 0, width, height};
-    command.scanoutId = kScanoutId;
+    command.scanoutId = screen.index;
     command.resourceId = id_;
     command.width = width;
     command.height = height;
@@ -1341,8 +1476,8 @@ public:
     command.offsets[0] = offset;
     auto shown = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::Header));
     if (shown) {
-      device_.shownBlob = id_;
-      device_.showing.imageShown(&context_);
+      screen.shownBlob = id_;
+      screen.showing.imageShown(&context_);
       auto &flushed =
           commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
       flushed.rect = {0, 0, width, height};
@@ -1392,10 +1527,11 @@ public:
       Commands commands(device_);
 
       // Off the screen before the host lets it go.
-      if (device_.shownBlob == id_) {
+      auto &screen = *device_.scanouts.front();
+      if (screen.shownBlob == id_) {
         auto shownLock = co_await device_.display.lock();
-        if (device_.shownBlob == id_) {
-          okay = (co_await leaveBlob(commands, device_, true)) && okay;
+        if (screen.shownBlob == id_) {
+          okay = (co_await leaveBlob(commands, screen, true)) && okay;
         }
       }
 
@@ -1925,29 +2061,25 @@ private:
 };
 
 // The service a caller gets when it opens a display.
-class DisplayService : public desktop::rpc::Display::Service {
+// One scanout as an output: its framebuffer, transferred and flushed to the host a rectangle at a
+// time. See drivers/display.capnp.
+class OutputService : public desktop::rpc::Output::Service {
 public:
-  DisplayService(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {
+  OutputService(BoundDevice &device, Scanout &scanout)
+      : device_(device), scanout_(scanout),
+        channels_([this](const desktop::base::rpc::Server &caller) { forget(caller); }) {
     pipeline_.reserve(kFlushPipeline);
     for (size_t index = 0; index < kFlushPipeline; ++index) {
       pipeline_.emplace_back(device);
     }
-    device_.reapGpu = [](void *state) { static_cast<DisplayService *>(state)->scheduleReap(); };
-    device_.reapGpuState = this;
   }
 
-  ~DisplayService() override {
-    device_.reapGpu = nullptr;
-    device_.reapGpuState = nullptr;
+  void serve(desktop::base::Executor &executor, desktop::base::Channel channel) {
+    channels_.serve(executor, std::move(channel), *this);
   }
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
-    context.results().setWidth(device_.width);
-    context.results().setHeight(device_.height);
-    context.results().setStride(device_.stride);
-    context.results().setGeneration(device_.generation);
-    context.reply();
+    answer(context);
     co_return;
   }
 
@@ -1956,7 +2088,7 @@ public:
     // subscription, since one service instance serves every caller and has nowhere to record what
     // each was told; a call waiting forever for that reason would leave a terminal never learning
     // its current size.
-    if (context.params().getSince() != device_.generation) {
+    if (context.params().getSince() != scanout_.generation) {
       answer(context);
       co_return;
     }
@@ -1966,23 +2098,34 @@ public:
     co_return;
   }
 
-  // Called by the resize task once the device shows the new mode and the display is unlocked, so a
-  // caller drawing immediately does not wait for the resize.
+  // Called once the device shows a changed mode and the display is unlocked, so a caller drawing
+  // immediately does not wait for the change. Answers the calls waiting for another generation.
   void changed() {
     auto waiting = std::move(watchers_);
     watchers_.clear();
-
     for (auto &context : waiting) {
-      answer(context);
+      if (context.params().getSince() != scanout_.generation) {
+        answer(context);
+      } else {
+        watchers_.push_back(std::move(context));
+      }
     }
   }
 
   desktop::base::rpc::Handled frame(FrameContext context) override {
-    // A duplicate handle to the single framebuffer pageset, per caller. There is one framebuffer,
-    // owned by the device; two programs mapping it write to the same screen.
+    if (!scanout_.pixels) {
+      auto held = co_await device_.display.lock();
+      if (!allocateFrame(device_, scanout_)) {
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
+    }
+
+    // A duplicate handle to the output's one framebuffer pageset, per caller. Two programs mapping
+    // it write to the same screen.
     desktop::PagesetHandle copy;
     auto duplicated = desktop::base::handleDuplicate(
-        device_.frame.handle(),
+        scanout_.frame.handle(),
         desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
             desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve,
         &copy);
@@ -1999,8 +2142,8 @@ public:
 
   desktop::base::rpc::Handled flush(FlushContext context) override {
     // Waits for a resize or another flush rather than refusing. GPU commands do not take this lock,
-    // so the wait is at most a resize's few round trips. Taken before clipping,
-    // since the clip uses the mode, which a resize changes.
+    // so the wait is at most a resize's few round trips. Taken before clipping, since the clip uses
+    // the mode, which a resize changes.
     auto held = co_await device_.display.lock();
 
     // Clipped rather than rejected, so a caller that rounded outward need not be exact.
@@ -2008,71 +2151,234 @@ public:
     for (auto rectangle : context.params().getRectangles()) {
       auto x = rectangle.getX();
       auto y = rectangle.getY();
-      if ((x >= device_.width) || (y >= device_.height)) {
+      if ((x >= scanout_.width) || (y >= scanout_.height)) {
         continue;
       }
 
-      auto width = std::min(rectangle.getWidth(), device_.width - x);
-      auto height = std::min(rectangle.getHeight(), device_.height - y);
+      auto width = std::min(rectangle.getWidth(), scanout_.width - x);
+      auto height = std::min(rectangle.getHeight(), scanout_.height - y);
       if (width && height) {
         rectangles.push_back({x, y, width, height});
       }
     }
 
-    // Blanked, the scanout names no resource; unblanking transfers everything.
-    if (rectangles.empty() || device_.blanked) {
+    // Blanked, the scanout names no resource, and unlit there is none; unblanking and lighting
+    // transfer everything.
+    if (rectangles.empty() || scanout_.blanked || !scanout_.lit) {
       context.reply();
       co_return;
     }
 
     // A presented blob gives way to the framebuffer, as a flip back to it would on other displays.
-    if (!co_await leaveBlob(pipeline_.front(), device_, false) ||
-        !co_await show(pipeline_, device_, rectangles)) {
+    if (!co_await leaveBlob(pipeline_.front(), scanout_, false) ||
+        !co_await show(pipeline_, scanout_, rectangles)) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
-    device_.showing.flushed(context.replyTarget().server);
+    scanout_.showing.flushed(context.replyTarget().server);
 
     context.reply();
     co_return;
   }
 
   desktop::base::rpc::Handled showing(ShowingContext context) override {
-    device_.showing.watch(std::move(context));
+    scanout_.showing.watch(std::move(context));
     co_return;
   }
 
   // Blanking points the scanout at no resource, which the host shows as no signal. Unblanking
   // points it back at the framebuffer, even from a blob shown before, and transfers the whole of
-  // it, since flushes meanwhile sent nothing.
+  // it, since flushes meanwhile sent nothing. Unlit, only the state is kept, for when it is lit.
   desktop::base::rpc::Handled blank(BlankContext context) override {
     auto held = co_await device_.display.lock();
     auto blanked = context.params().getBlanked();
-    if (blanked == device_.blanked) {
+    if (blanked == scanout_.blanked) {
       context.reply();
       co_return;
     }
 
-    auto &scanout =
-        pipeline_.front().as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
-    scanout.rect = blanked ? desktop::virtiogpu::Rect{}
-                           : desktop::virtiogpu::Rect{0, 0, device_.width, device_.height};
-    scanout.scanoutId = kScanoutId;
-    scanout.resourceId = blanked ? kNoResource : device_.resourceId;
+    if (scanout_.lit) {
+      auto &set =
+          pipeline_.front().as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+      set.rect = blanked ? desktop::virtiogpu::Rect{}
+                         : desktop::virtiogpu::Rect{0, 0, scanout_.width, scanout_.height};
+      set.scanoutId = scanout_.index;
+      set.resourceId = blanked ? kNoResource : scanout_.resourceId;
 
-    if (!co_await pipeline_.front().send(sizeof(scanout), sizeof(desktop::virtiogpu::Header)) ||
-        (!blanked && !co_await showAll(pipeline_.front(), device_))) {
-      context.fail(desktop::SystemCallError::kUnexpected);
-      co_return;
+      if (!co_await pipeline_.front().send(sizeof(set), sizeof(desktop::virtiogpu::Header)) ||
+          (!blanked && !co_await showAll(pipeline_.front(), scanout_))) {
+        context.fail(desktop::SystemCallError::kUnexpected);
+        co_return;
+      }
     }
 
-    device_.blanked = blanked;
-    if (device_.shownBlob != kNoResource) {
-      device_.shownBlob = kNoResource;
-      device_.showing.framebufferShown();
+    scanout_.blanked = blanked;
+    if (scanout_.shownBlob != kNoResource) {
+      scanout_.shownBlob = kNoResource;
+      scanout_.showing.framebufferShown();
     }
     context.reply();
     co_return;
+  }
+
+  // virtio-gpu has no backlight.
+  desktop::base::rpc::Handled brightness(BrightnessContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setBrightness(SetBrightnessContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  // The compositor draws the cursor here, whichever way it composes.
+  desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled moveCursor(MoveCursorContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+private:
+  template <typename Context> void answer(Context &context) {
+    context.results().setWidth(scanout_.width);
+    context.results().setHeight(scanout_.height);
+    context.results().setStride(scanout_.stride);
+    context.results().setGeneration(scanout_.generation);
+    context.reply();
+  }
+
+  // `caller`'s channel has ended: drops the calls it left waiting.
+  void forget(const desktop::base::rpc::Server &caller) {
+    std::erase_if(watchers_, [&caller](const WatchContext &context) {
+      return context.replyTarget().server == &caller;
+    });
+    scanout_.showing.forget(&caller);
+  }
+
+  BoundDevice &device_;
+  Scanout &scanout_;
+
+  // Where a flush builds its commands, and blanking its own one at a time. Both hold the display
+  // lock, so they never use these at once.
+  std::vector<Commands> pipeline_;
+  std::vector<WatchContext> watchers_;
+  desktop::display::OutputChannels channels_;
+};
+
+// The device's scanouts as a display's outputs, and its GPU where it has one. Every output can be
+// lit at the size its host gives it, and any of them together.
+class VirtioDisplay : public desktop::rpc::Display::Service {
+public:
+  VirtioDisplay(desktop::base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {
+    for (auto &scanout : device.scanouts) {
+      outputs_.push_back(std::make_unique<OutputService>(device, *scanout));
+    }
+    device_.reapGpu = [](void *state) { static_cast<VirtioDisplay *>(state)->scheduleReap(); };
+    device_.reapGpuState = this;
+  }
+
+  ~VirtioDisplay() override {
+    device_.reapGpu = nullptr;
+    device_.reapGpuState = nullptr;
+  }
+
+  desktop::base::rpc::Handled outputs(OutputsContext context) override {
+    if (context.params().getSince() != device_.outputsGeneration) {
+      describe(context);
+    } else {
+      waiting_.push_back(std::move(context));
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled output(OutputContext context) override {
+    auto identifier = context.params().getIdentifier();
+    if (identifier >= outputs_.size()) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    auto pair = desktop::base::Channel::create();
+    outputs_[identifier]->serve(executor_, std::move(pair.first));
+    context.handles.output = std::move(pair.second);
+    context.reply();
+    co_return;
+  }
+
+  // Checked whole before anything changes. Outputs are put out before others are lit, so a
+  // framebuffer resource is never held for one going dark while another is made.
+  desktop::base::rpc::Handled configure(ConfigureContext context) override {
+    auto settings = context.params().getOutputs();
+    auto okay = true;
+    auto changed = false;
+    {
+      auto held = co_await device_.display.lock();
+      std::vector<bool> named(device_.scanouts.size());
+      for (auto setting : settings) {
+        auto identifier = setting.getIdentifier();
+        if ((identifier >= device_.scanouts.size()) || named[identifier]) {
+          context.fail(desktop::SystemCallError::kInvalid);
+          co_return;
+        }
+        named[identifier] = true;
+        const auto &scanout = *device_.scanouts[identifier];
+        auto mode = setting.getMode();
+        if (setting.getLit() &&
+            (!scanout.connected || (mode.getWidth() != scanout.reportedWidth) ||
+             (mode.getHeight() != scanout.reportedHeight) || mode.getRefreshMillihertz())) {
+          context.fail(desktop::SystemCallError::kInvalid);
+          co_return;
+        }
+      }
+
+      Commands commands(device_, kRequestExtent);
+      for (auto lighting : {false, true}) {
+        for (auto setting : settings) {
+          auto &scanout = *device_.scanouts[setting.getIdentifier()];
+          if (setting.getLit() != lighting) {
+            continue;
+          }
+          if (!lighting && scanout.lit) {
+            okay = co_await unlight(commands, scanout) && okay;
+            changed = true;
+          } else if (lighting && (!scanout.lit || (scanout.width != scanout.reportedWidth) ||
+                                  (scanout.height != scanout.reportedHeight))) {
+            okay = co_await light(commands, device_, scanout) && okay;
+            changed = true;
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      this->changed();
+    }
+    if (!okay) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  // What the outputs describe has changed, by the host or configure: a new generation, answered to
+  // every caller waiting on Display.outputs, and each output's waiting Output.watch calls answered
+  // if its mode moved.
+  void changed() {
+    ++device_.outputsGeneration;
+    auto waiting = std::move(waiting_);
+    waiting_.clear();
+    for (auto &context : waiting) {
+      describe(context);
+    }
+    for (auto &output : outputs_) {
+      output->changed();
+    }
   }
 
   desktop::base::rpc::Handled accelerator(AcceleratorContext context) override {
@@ -2103,44 +2409,34 @@ public:
     scheduleReap();
   }
 
-  // virtio-gpu has no backlight.
-  desktop::base::rpc::Handled brightness(BrightnessContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
-    co_return;
-  }
-
-  desktop::base::rpc::Handled setBrightness(SetBrightnessContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
-    co_return;
-  }
-
-  // The compositor draws the cursor here, whichever way it composes.
-  desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
-    co_return;
-  }
-
-  desktop::base::rpc::Handled moveCursor(MoveCursorContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
-    co_return;
-  }
-
 private:
-  void answer(WatchContext &context) {
-    context.results().setWidth(device_.width);
-    context.results().setHeight(device_.height);
-    context.results().setStride(device_.stride);
-    context.results().setGeneration(device_.generation);
+  template <typename Context> void describe(Context &context) {
+    context.results().setGeneration(device_.outputsGeneration);
+    auto described = context.results().initOutputs(static_cast<unsigned>(device_.scanouts.size()));
+    for (size_t index = 0; index < device_.scanouts.size(); ++index) {
+      const auto &scanout = *device_.scanouts[index];
+      auto output = described[static_cast<unsigned>(index)];
+      output.setIdentifier(scanout.index);
+      auto connector = "Virtual " + std::to_string(scanout.index + 1);
+      output.setConnector(connector.c_str());
+      output.setConnected(scanout.connected);
+      if (!scanout.edid.empty()) {
+        output.setEdid(capnp::Data::Reader(scanout.edid.data(), scanout.edid.size()));
+      }
+      if (scanout.connected) {
+        desktop::display::setMode(output.initModes(1)[0], scanout.reportedWidth,
+                                  scanout.reportedHeight, 0);
+      }
+      output.setLit(scanout.lit);
+      desktop::display::setMode(output.initMode(), scanout.width, scanout.height, 0);
+    }
     context.reply();
   }
 
   desktop::base::Executor &executor_;
   BoundDevice &device_;
-
-  // Where a flush builds its commands, and blanking its own one at a time. Both hold the display
-  // lock, so they never use these at once.
-  std::vector<Commands> pipeline_;
-  std::vector<WatchContext> watchers_;
+  std::vector<std::unique_ptr<OutputService>> outputs_;
+  std::vector<OutputsContext> waiting_;
 
   // Queued rather than run where it is asked for, which can be inside a server's loop or a call on
   // what it would destroy.
@@ -2174,13 +2470,33 @@ private:
 
 namespace {
 
-// Follows the device's size.
+// What Display.outputs says of a scanout, to tell whether a configuration change changed any of it.
+struct Described {
+  bool connected;
+  uint32_t reportedWidth;
+  uint32_t reportedHeight;
+  std::vector<uint8_t> edid;
+  bool lit;
+  uint32_t width;
+  uint32_t height;
+
+  explicit Described(const Scanout &scanout)
+      : connected(scanout.connected), reportedWidth(scanout.reportedWidth),
+        reportedHeight(scanout.reportedHeight), edid(scanout.edid), lit(scanout.lit),
+        width(scanout.width), height(scanout.height) {}
+
+  bool operator==(const Described &) const = default;
+};
+
+// Follows the host's outputs: a lit output whose host stops showing it is put out, and one shown at
+// another size is reshaped to it, as a monitor's preferred mode would be. Lighting an output the
+// host shows again is the caller's.
 //
-// A window being dragged produces a stream of changes, so the size is read after the wait rather
-// than carried by it: the event only says something changed, and the current size is whatever the
+// A window being dragged produces a stream of changes, so the sizes are read after the wait rather
+// than carried by it: the event only says something changed, and the current sizes are whatever the
 // device reports when asked.
 desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &device,
-                            DisplayService &service) {
+                            VirtioDisplay &service) {
   Commands commands(device, kRequestExtent);
 
   for (;;) {
@@ -2189,22 +2505,37 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
     }
 
     device.changed = false;
-
-    uint32_t width = 0;
-    uint32_t height = 0;
     auto moved = false;
 
     // Unlocked before notifying anyone, so a terminal repainting as soon as it hears does not wait.
     {
       auto held = co_await device.display.lock();
-      if (co_await readDisplayInfo(commands, device, width, height) && width &&
-          ((width != device.width) || (height != device.height))) {
-        moved = co_await reshape(commands, device, width, height);
+      std::vector<Described> before;
+      for (const auto &scanout : device.scanouts) {
+        before.emplace_back(*scanout);
+      }
+      if (co_await readDisplays(commands, device)) {
+        for (auto &scanout : device.scanouts) {
+          if (scanout->lit && !scanout->connected) {
+            (void)co_await unlight(commands, *scanout);
+            desktop::base::logInfo("%s's output %u is no longer shown.", device.name.c_str(),
+                                   scanout->index);
+          } else if (scanout->lit && ((scanout->width != scanout->reportedWidth) ||
+                                      (scanout->height != scanout->reportedHeight))) {
+            if (co_await reshape(commands, device, *scanout, scanout->reportedWidth,
+                                 scanout->reportedHeight)) {
+              desktop::base::logInfo("%s's output %u is now %ux%u.", device.name.c_str(),
+                                     scanout->index, scanout->width, scanout->height);
+            }
+          }
+        }
+      }
+      for (size_t index = 0; index < device.scanouts.size(); ++index) {
+        moved = moved || !(Described(*device.scanouts[index]) == before[index]);
       }
     }
 
     if (moved) {
-      desktop::base::logInfo("%s is now %ux%u.", device.name.c_str(), width, height);
       service.changed();
     }
   }
@@ -2216,7 +2547,7 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
 class DeviceServer : public desktop::rpc::DeviceProvider::Service {
 public:
   DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), display_(executor, device) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     if (std::string_view(context.params().getClass().cStr()) == "gpu") {
@@ -2224,13 +2555,13 @@ public:
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
-      service_.serveGpu(context.paramHandles.client.take(), false);
+      display_.serveGpu(context.paramHandles.client.take(), false);
       context.reply();
       co_return;
     }
 
     auto server = std::make_unique<desktop::rpc::Display::Server>(
-        executor_, context.paramHandles.client.take(), service_);
+        executor_, context.paramHandles.client.take(), display_);
     server->start();
     device_.callers.push_back(std::move(server));
 
@@ -2281,12 +2612,12 @@ public:
   }
 
   // The single service behind all of this device's callers, which the resize task notifies.
-  DisplayService &display() { return service_; }
+  VirtioDisplay &display() { return display_; }
 
 private:
   desktop::base::Executor &executor_;
   BoundDevice &device_;
-  DisplayService service_;
+  VirtioDisplay display_;
 };
 
 class VirtioGpu : public desktop::rpc::DriverProvider::Service {
@@ -2515,11 +2846,13 @@ public:
     // After the service exists, since a resize must be reported to it.
     executor_.spawn(resizer(executor_, running, servers_.back()->display()));
 
+    const auto &first = *running.scanouts.front();
     desktop::base::logInfo(
-        "Took %s: %ux%u in a %ux%u framebuffer of %llu bytes in %llu physical runs, interrupt %u.",
-        name.c_str(), running.width, running.height, kMaxWidth, kMaxHeight,
-        static_cast<unsigned long long>(kFrameSize),
-        static_cast<unsigned long long>(running.runs.size()), description.getInterruptNumber());
+        "Took %s: %zu output%s, the first %ux%u in a %ux%u framebuffer of %llu "
+        "bytes in %llu physical runs, interrupt %u.",
+        name.c_str(), running.scanouts.size(), running.scanouts.size() == 1 ? "" : "s", first.width,
+        first.height, kMaxWidth, kMaxHeight, static_cast<unsigned long long>(kFrameSize),
+        static_cast<unsigned long long>(first.runs.size()), description.getInterruptNumber());
 
     if (running.accelerated) {
       desktop::base::logInfo("%s offers Venus capset %u and %llu MB of host-visible blob memory.",
@@ -2582,65 +2915,38 @@ private:
     return true;
   }
 
-  // The display: a resource, its backing memory, and a scanout showing it.
+  // The display: a scanout for each the device has, and the first lit, with its resource, its
+  // backing memory, and the scanout showing it. The first is lit even if the host does not show it,
+  // at a size of the driver's own, since everything above lays out against the first output's mode.
   desktop::base::Async<bool> present(BoundDevice &device) {
     Commands commands(device, kRequestExtent);
 
-    auto scanouts = device.transport->readConfiguration(
+    auto count = device.transport->readConfiguration(
         offsetof(desktop::virtiogpu::Configuration, scanoutCount));
-    if (!scanouts) {
+    if (!count) {
       desktop::base::logError("%s has no scanout.", device.name.c_str());
       co_return false;
     }
+    count = std::min(count, desktop::virtiogpu::kMaxScanouts);
+    for (uint32_t index = 0; index < count; ++index) {
+      device.scanouts.push_back(std::make_unique<Scanout>());
+      device.scanouts.back()->index = index;
+    }
 
-    uint32_t width = 0;
-    uint32_t height = 0;
-    if (!co_await readDisplayInfo(commands, device, width, height)) {
+    if (!co_await readDisplays(commands, device)) {
       co_return false;
     }
 
-    if (!width || !height) {
+    auto &first = *device.scanouts.front();
+    if (!first.connected) {
       desktop::base::logWarning("%s reports no enabled scanout; using %ux%u.", device.name.c_str(),
                                 kFallbackWidth, kFallbackHeight);
-      width = kFallbackWidth;
-      height = kFallbackHeight;
+      first.connected = true;
+      first.reportedWidth = kFallbackWidth;
+      first.reportedHeight = kFallbackHeight;
     }
 
-    // A virtually contiguous framebuffer over individually allocated pages. The address array has
-    // one device address per page in logical order, the order attach-backing describes to the
-    // device.
-    std::vector<uint64_t> addresses(kFramePages);
-    try {
-      device.frame = device.access.allocate(kFrameSize, 0, addresses.data());
-      device.frameMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFrameSize);
-      device.pixels = reinterpret_cast<uint8_t *>(device.frameMapping.map(
-          device.frame, kFrameSize, desktop::MemoryPermissions::kReadWrite,
-          desktop::MemoryCache::kWriteBack, 0, device.frameMapping.start()));
-    } catch (const std::exception &thrown) {
-      desktop::base::logError("Could not make a framebuffer for %s: %s.", device.name.c_str(),
-                              thrown.what());
-      co_return false;
-    }
-
-    // Cleared to black rather than left with whatever the allocator provided, which could be
-    // another process's freed memory.
-    __builtin_memset(device.pixels, 0, kFrameSize);
-
-    // The protocol's scatter list, built once and reused for every resource this memory backs. The
-    // kernel sorted the pages by address, so each contiguous run becomes one entry rather than one
-    // per page.
-    device.runs.reserve(addresses.size());
-    for (auto address : addresses) {
-      if (!device.runs.empty() &&
-          (device.runs.back().address + device.runs.back().length == address)) {
-        device.runs.back().length += kPageSize;
-        continue;
-      }
-
-      device.runs.push_back({static_cast<uint64_t>(address), static_cast<uint32_t>(kPageSize), 0});
-    }
-
-    co_return co_await reshape(commands, device, width, height);
+    co_return co_await light(commands, device, first);
   }
 
   desktop::base::Executor &executor_;

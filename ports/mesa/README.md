@@ -151,8 +151,8 @@ knows and routes any other instance-level function as if it took a physical devi
 platforms, `VK_KHR_display` is the one where a program takes a display with no window
 system. Presenting through the standard API means Graphite and other Vulkan programs need
 no DesktopOS-specific code to present. It offers `display/0` when its
-GPU speaks the amdgpu native protocol: one display in its one mode (a refresh rate of
-60 Hz is assumed, since `Display.mode` reports none), one plane, `B8G8R8A8` formats and
+GPU speaks the amdgpu native protocol: one display, the first output's, in its one mode (a
+refresh rate of 60 Hz is assumed, since `desktop_gpu_display_mode` reports none), one plane, `B8G8R8A8` formats and
 FIFO presentation. Swapchain images are frame buffer memory made through Mesa's DRM image
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on

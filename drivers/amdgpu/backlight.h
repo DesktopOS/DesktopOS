@@ -16,7 +16,7 @@ namespace desktop::amdgpu {
 
 // The built-in panel's backlight, through the display engine's PWM, as amdgpu's
 // dce_panel_cntl_set_backlight sets it when no display microcontroller does. Brightness is
-// Display.setBrightness's level: 0 is the dimmest the panel stays lit at, 65535 the PWM's whole
+// Output.setBrightness's level: 0 is the dimmest the panel stays lit at, 65535 the PWM's whole
 // period. It can be switched off, as blanking does, without losing the level. See The backlight in
 // the README.
 class Backlight {
