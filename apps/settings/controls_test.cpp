@@ -2636,7 +2636,8 @@ void tableOutlines() {
     table.count = items.size();
     table.row = [&](size_t index) {
       const auto &item = items[index];
-      return ui::TableRow{ui::Icon::Folder, {item.name}, item.depth, item.disclosure};
+      return ui::TableRow{ui::Icon::Folder, {item.name}, item.depth,
+                          item.disclosure,  false,       item.name};
     };
     table.selected = selected.bind();
     table.sort = sort.bind();
@@ -2677,6 +2678,31 @@ void tableOutlines() {
   tree.update(view());
   check(!tree.key(ui::Key::Left) && !tree.key(ui::Key::Right) && asked.size() == 3,
         "Left and Right do nothing on a row with nothing beneath it at the top");
+
+  // Rows opened above the selected row push it down without scrolling to it, and a selection the
+  // application moves to another row still scrolls.
+  items.clear();
+  for (int i = 0; i < 30; ++i) {
+    items.push_back({"row" + std::to_string(i), 0, ui::Disclosure::Closed});
+  }
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  tree.key(ui::Key::End);
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  auto offset = ui::TableGeometry::of(*tree.find("outline")).offset;
+  items[0].disclosure = ui::Disclosure::Open;
+  items.insert(items.begin() + 1, 10, {"more", 1, ui::Disclosure::None});
+  selected.set(*selected.get() + 10);
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  check(ui::TableGeometry::of(*tree.find("outline")).offset == offset && offset > 0,
+        "a selected row that rows opened above push down leaves the rows where they are");
+  selected.set(5);
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  check(ui::TableGeometry::of(*tree.find("outline")).offset < offset,
+        "a selection the application moves to another row is scrolled into view");
 }
 
 // Drag and drop on a table: a press on a row that moves far enough asks to drag it, once, keeping

@@ -44,10 +44,12 @@ std::string lowered(std::string_view text) {
 struct TableState : ContextMenuState {
   float offset = 0; // how far the rows are scrolled
 
-  // The contents and selection the declaration last gave, so a change can scroll to the top or
-  // reveal the new selection once the table is laid out.
+  // The contents, selection, selected row's identity and sort the declaration last gave, so a
+  // change can scroll to the top or reveal the selection once the table is laid out.
   std::string contents;
   std::optional<size_t> selected;
+  std::string identity;
+  TableSort sort;
   bool reveal = true;
 
   // What a press on the scroll bar holds, how far along the thumb it took hold, and whether a held
@@ -113,11 +115,19 @@ public:
     auto state = std::make_unique<TableState>();
     state->contents = table_.contents;
     state->selected = table_.selected.get();
+    state->identity = identityOf(state->selected);
+    state->sort = table_.sort.get();
     return state;
   }
-  // New contents start at the top; a selection the application changed is shown once laid out.
+  // New contents start at the top. A selection the application changed is shown once laid out, as
+  // is the selection after the order changes; a selected row that only moved, because rows were
+  // shown or hidden above it, leaves the rows where they are.
   void updated(Tree &tree, Node &node, const Element &) const override {
     auto &state = *stateOf<TableState>(node);
+    if (auto sort = table_.sort.get(); sort != state.sort) {
+      state.sort = std::move(sort);
+      state.reveal = true;
+    }
     if (state.contents != table_.contents) {
       // A menu opened on the rows before is no longer about the rows shown.
       if (tree.overlay() == node.id) {
@@ -125,13 +135,17 @@ public:
       }
       state.contents = table_.contents;
       state.offset = 0;
+      state.reveal = false;
       state.typed.clear();
     }
     auto selected = table_.selected.get();
-    if (selected != state.selected) {
-      state.selected = selected;
+    auto identity = identityOf(selected);
+    bool same = selected && state.selected && !identity.empty() && identity == state.identity;
+    if (!same && (selected != state.selected || identity != state.identity)) {
       state.reveal = true;
     }
+    state.selected = selected;
+    state.identity = std::move(identity);
     if (state.header && *state.header >= table_.columns.size()) {
       state.header.reset();
     }
@@ -601,6 +615,10 @@ private:
 
   bool resizable() const { return table_.widths.valid(); }
 
+  std::string identityOf(std::optional<size_t> index) const {
+    return index && *index < table_.count ? table_.row(*index).identity : std::string();
+  }
+
   // Asks the application to show or hide the rows beneath a row.
   void disclose(size_t index, bool open) const {
     if (table_.disclose && table_.selected.valid()) {
@@ -747,6 +765,7 @@ private:
     }
     table_.selected.set(index);
     state.selected = index;
+    state.identity = identityOf(index);
     auto changed = table_.selectionChanged;
     changed.invoke();
     return true;

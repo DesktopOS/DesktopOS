@@ -159,7 +159,10 @@ does, and the wheel scrolls them.
 A press on a row selects it, a press below the last row selects nothing, and a second press on the
 selected row within the double-click time opens it, as Enter does while the table has focus. Up,
 Down, Page Up, Page Down, Home and End move the selection, starting at the first row when nothing is
-selected, and scroll it into view; so does a selection the application makes. Typing selects the
+selected, and scroll it into view; so does a selection the application makes, and a change of
+sort. A selected row that only moves because the application showed or hid rows above it, as
+opening a folder in an outline does, is not a new selection, and the rows stay where they are; the
+table knows it is the same row by its `TableRow::identity`. Typing selects the
 next row whose first cell begins with what was typed, ignoring case: letters typed within a second
 of each other add up to one name, the same letter again moves on to the next row beginning with it,
 and a navigation key starts again. A header raises under the pointer (through `Control::moved`,

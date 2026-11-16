@@ -735,7 +735,8 @@ Element Browser::table(std::string key, const Lifetime &owner) {
                      formatTime(item.modified, options_.locale)},
                     item.depth,
                     disclosure,
-                    dimmed_.contains(item.path)};
+                    dimmed_.contains(item.path),
+                    item.path};
   };
   table.selected = selected_.bind();
   table.sort = sort_.bind();

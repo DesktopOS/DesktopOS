@@ -446,7 +446,8 @@ private:
           {keyOf(row.path), std::string(automation::nameOf(node->role)), node->name, node->value},
           row.depth,
           row.disclosure,
-          !node->enabled};
+          !node->enabled,
+          row.path};
     };
     table.selected = controlSelected_.bind();
     table.outline = true;

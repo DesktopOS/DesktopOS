@@ -390,13 +390,16 @@ enum class Disclosure : uint8_t { None, Closed, Open };
 // A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
 // an outline (Table::outline), `depth` is how many rows it is beneath, which indents its first
 // cell, and `disclosure` its triangle. A dimmed row's picture is drawn half transparent, as a file
-// cut and not yet pasted is.
+// cut and not yet pasted is. `identity` names what the row is, such as a file's path, so the table
+// can tell a selected row that only moved, because rows came or went above it, from a new
+// selection; empty, every change of the selected index is a new selection.
 struct TableRow {
   Icon icon = Icon::None;
   std::vector<std::string> cells;
   unsigned depth = 0;
   Disclosure disclosure = Disclosure::None;
   bool dimmed = false;
+  std::string identity;
 };
 
 // Which column a table is sorted by, and which way. The table only shows it and changes it; the
