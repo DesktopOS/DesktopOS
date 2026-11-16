@@ -297,7 +297,12 @@ Element PreviewWindow::card() {
   auto line = [&lines](std::string key, std::string text) {
     lines.push_back(centered(key + "-row", label(key, std::move(text), LabelStyle::Secondary)));
   };
-  line("kind", item_->folder ? std::string("Folder") : formatSize(item_->size, locale_));
+  // What a file is, where the helper knew without having anything of it to show, as a document
+  // carrying no picture of itself.
+  auto known = !pending_ && preview_.status == Preview::Status::Unknown && !preview_.format.empty();
+  line("kind", item_->folder ? std::string("Folder")
+               : known       ? preview_.format + ", " + formatSize(item_->size, locale_)
+                             : formatSize(item_->size, locale_));
   if (item_->modified) {
     line("modified", "Modified " + formatTime(item_->modified, locale_));
   }
@@ -358,7 +363,12 @@ Element PreviewWindow::pictured(const Lifetime &owner) {
   room.height = fill();
   std::vector<Element> cells;
   std::string about;
-  if (preview_.kind == Preview::Kind::Font) {
+  if (preview_.kind == Preview::Kind::Carried) {
+    // A thumbnail's size says nothing of the document: its title and kind do.
+    about = (preview_.title.empty() ? std::string() : preview_.title + ", ") +
+            (preview_.format.empty() ? std::string("Document") : preview_.format) + ", " +
+            formatSize(item_->size, locale_);
+  } else if (preview_.kind == Preview::Kind::Font) {
     // A specimen's size in pixels says nothing of the font: its name does.
     about = (preview_.title.empty() ? std::string("Font") : preview_.title) +
             (preview_.format.empty() ? std::string() : ", " + preview_.format) + ", " +

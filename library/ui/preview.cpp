@@ -74,6 +74,8 @@ Preview::Kind kindOf(::PreviewKind kind) {
     return Preview::Kind::Sound;
   case ::PreviewKind::LISTING:
     return Preview::Kind::Listing;
+  case ::PreviewKind::CARRIED:
+    return Preview::Kind::Carried;
   case ::PreviewKind::PICTURE:
     break;
   }

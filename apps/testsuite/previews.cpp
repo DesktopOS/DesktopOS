@@ -496,6 +496,36 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                    preview.entries.size() == ui::files::kLargestListing && preview.partial,
                "a long archive lists its first entries, and says it holds more");
 
+  // A document kept as a Zip archive of its parts shows the picture it carries of itself, named by
+  // its title and kind, or says what it is when it carries none.
+  struct Carrying {
+    const char *name;
+    const char *format;
+    const char *title;
+    int width;
+    SkColor left;
+  };
+  for (auto carrying : {Carrying{"report.docx", "Word document", "Report", 64, SK_ColorRED},
+                        Carrying{"minutes.odt", "OpenDocument text", "Minutes", 64, SK_ColorRED},
+                        Carrying{"book.epub", "EPUB book", "A Book", 64, SK_ColorRED},
+                        Carrying{"comic.cbz", "comic book", "", 32, SK_ColorBLUE}}) {
+    preview = co_await previewer.decode(folder + "/" + carrying.name, 2048, 2048, 1);
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Carried &&
+                          preview.format == carrying.format && preview.title == carrying.title &&
+                          preview.image && preview.image->width() == carrying.width &&
+                          near(colorAt(preview, 0.1f, 0.5f), carrying.left),
+                      "a document shows the picture it carries, named by its title and kind")) {
+      base::logError("%s: status %d, kind %d, format '%s', title '%s', %dx%d.", carrying.name,
+                     static_cast<int>(preview.status), static_cast<int>(preview.kind),
+                     preview.format.c_str(), preview.title.c_str(),
+                     preview.image ? preview.image->width() : 0,
+                     preview.image ? preview.image->height() : 0);
+    }
+  }
+  preview = co_await previewer.decode(folder + "/sums.xlsx", 2048, 2048, 1);
+  checks.check(preview.status == Status::Unknown && preview.format == "Excel workbook",
+               "one carrying none says what it is");
+
   preview = co_await previewer.decode(text, 64, 64);
   checks.check(preview.status == Status::Decoded && preview.format == "Text" &&
                    preview.kind == Kind::Text && !preview.image &&
@@ -585,7 +615,39 @@ int usePreviews() {
       {"page.xml", "<?xml version=\"1.0\"?>\n<page><title>Not a picture</title></page>\n"},
   };
   namespace recordings = test_recordings;
+  std::string png(std::begin(test_pictures::kPng), std::end(test_pictures::kPng));
+  std::string jpeg(std::begin(test_pictures::kJpeg), std::end(test_pictures::kJpeg));
+  auto blueBmp = bitmap(32, 16, SK_ColorBLUE);
+  std::string bmp(blueBmp.begin(), blueBmp.end());
+  const std::string types = "<?xml version=\"1.0\"?><Types/>";
   std::vector<std::pair<std::string, std::vector<uint8_t>>> archives = {
+      {"report.docx",
+       recordings::zip({{"[Content_Types].xml", types},
+                        {"word/document.xml", "<document/>"},
+                        {"docProps/core.xml",
+                         "<cp:coreProperties xmlns:cp=\"c\" xmlns:dc=\"d\"><dc:title>Report"
+                         "</dc:title></cp:coreProperties>"},
+                        {"docProps/thumbnail.jpeg", jpeg}})},
+      {"sums.xlsx",
+       recordings::zip({{"[Content_Types].xml", types}, {"xl/workbook.xml", "<workbook/>"}})},
+      {"minutes.odt",
+       recordings::zip({{"mimetype", "application/vnd.oasis.opendocument.text"},
+                        {"meta.xml", "<office:document-meta xmlns:office=\"o\" xmlns:dc=\"d\">"
+                                     "<office:meta><dc:title>Minutes</dc:title></office:meta>"
+                                     "</office:document-meta>"},
+                        {"Thumbnails/thumbnail.png", png}})},
+      {"book.epub",
+       recordings::zip(
+           {{"mimetype", "application/epub+zip"},
+            {"META-INF/container.xml",
+             "<container><rootfiles><rootfile full-path=\"OEBPS/content.opf\"/></rootfiles>"
+             "</container>"},
+            {"OEBPS/content.opf",
+             "<package xmlns:dc=\"d\"><metadata><dc:title>A Book</dc:title></metadata><manifest>"
+             "<item id=\"cover\" href=\"images/cover.png\" properties=\"cover-image\"/>"
+             "</manifest></package>"},
+            {"OEBPS/images/cover.png", png}})},
+      {"comic.cbz", recordings::zip({{"02.png", png}, {"01.bmp", bmp}})},
       {"docs.zip", recordings::archive(ARCHIVE_FORMAT_ZIP, ARCHIVE_FILTER_NONE)},
       {"docs.7z", recordings::archive(ARCHIVE_FORMAT_7ZIP, ARCHIVE_FILTER_NONE)},
       {"docs.tar.gz", recordings::archive(ARCHIVE_FORMAT_TAR_PAX_RESTRICTED, ARCHIVE_FILTER_GZIP)},

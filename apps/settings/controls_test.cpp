@@ -3701,6 +3701,26 @@ void previewing() {
   browser.select("notes.txt");
   window.follow(browser.selection());
 
+  // A document shows the picture it carries under its title and kind, or, carrying none, its kind.
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
+                                        .format = "Word document",
+                                        .width = 80,
+                                        .height = 40,
+                                        .image = first.asImage(),
+                                        .kind = files::Preview::Kind::Carried,
+                                        .title = "Report"});
+  declared(tree);
+  check(text(tree, "about") == "Report, Word document, 1.5 KB",
+        "a document's picture is named by its title and kind");
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  window.decoded(asked.back().request,
+                 {.status = files::Preview::Status::Unknown, .format = "Excel workbook"});
+  declared(tree);
+  check(text(tree, "kind") == "Excel workbook, 4.4 KB", "one carrying none says what it is");
+
   auto count = asked.size();
   window.follow(browser.selection());
   check(asked.size() == count, "the same file, unchanged, is not asked for again");

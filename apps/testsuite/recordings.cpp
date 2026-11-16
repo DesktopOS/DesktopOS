@@ -391,4 +391,31 @@ std::vector<uint8_t> archive(int format, int filter, size_t files) {
   out.resize(used);
   return out;
 }
+std::vector<uint8_t> zip(const std::vector<std::pair<std::string, std::string>> &parts) {
+  std::vector<uint8_t> out(4u << 20);
+  size_t used = 0;
+  auto *writer = archive_write_new();
+  archive_write_set_format_zip(writer);
+  if (archive_write_open_memory(writer, out.data(), out.size(), &used) != ARCHIVE_OK) {
+    archive_write_free(writer);
+    return {};
+  }
+  for (const auto &[path, contents] : parts) {
+    auto *entry = archive_entry_new();
+    archive_entry_set_pathname(entry, path.c_str());
+    archive_entry_set_filetype(entry, AE_IFREG);
+    archive_entry_set_perm(entry, 0644);
+    archive_entry_set_size(entry, static_cast<la_int64_t>(contents.size()));
+    archive_write_header(writer, entry);
+    archive_write_data(writer, contents.data(), contents.size());
+    archive_entry_free(entry);
+  }
+  auto closed = archive_write_close(writer) == ARCHIVE_OK;
+  archive_write_free(writer);
+  if (!closed) {
+    return {};
+  }
+  out.resize(used);
+  return out;
+}
 } // namespace desktop::test_recordings

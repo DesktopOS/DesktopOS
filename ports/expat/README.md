@@ -2,7 +2,9 @@
 
 DesktopOS builds the unmodified [Expat source](../../external/expat), pinned to release 2.10.0
 (`a70841d9ffa64ddde29ab824ed6305035ebe4c47`), into `/Desktop/Libraries/libexpat.so` in test and
-production system images. [Skia](../skia/README.md#svg) reads SVG documents with it. It uses mlibc
+production system images. [Skia](../skia/README.md#svg) reads SVG documents with it, and
+[Previewer](../../library/ui/files.md#documents-that-carry-a-picture) the package files of
+documents kept as Zip archives. It uses mlibc
 in `libbase.so` and loads from the system volume.
 
 [The port build](meson.build) compiles the sources upstream's CMake build names for a system with

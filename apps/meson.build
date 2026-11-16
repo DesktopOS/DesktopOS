@@ -1218,14 +1218,26 @@ program_sources += {
     'previewer/sound.cpp',
     'previewer/svg.cpp',
     'previewer/archive.cpp',
+    'previewer/thumbnail.cpp',
   ),
 }
 program_schemas += {'Previewer': ['preview', 'playback']}
 program_libraries += {
-  'Previewer': ['skia', 'harfbuzz', 'pdfium', 'opusfile', 'opus', 'libvorbisfile', 'libvorbis', 'libogg', 'libarchive'],
+  'Previewer': [
+    'skia',
+    'harfbuzz',
+    'pdfium',
+    'opusfile',
+    'opus',
+    'libvorbisfile',
+    'libvorbis',
+    'libogg',
+    'libarchive',
+    'expat',
+  ],
 }
 program_extra_flags += {
-  'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + libarchive_include + [
+  'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + libarchive_include + expat_include + [
     '-I' + opus_root / 'include',
     '-I' + src_root / 'external' / 'dr_libs',
   ],

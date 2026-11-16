@@ -226,8 +226,9 @@ A file is shown as the picture it holds, a pixel of it to a device pixel (an
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
 it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
-card that plays it ([recordings](#recordings)), and an archive as a list of what it holds
-([archives](#archives)). A file holding text is shown as that text
+card that plays it ([recordings](#recordings)), an archive as a list of what it holds
+([archives](#archives)), and a document kept as a Zip archive as the picture it carries of itself
+([documents that carry a picture](#documents-that-carry-a-picture)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
@@ -404,10 +405,31 @@ over a status line giving the format, the length and the file's length: `MP3, 4:
 give way to "There is no sound output to play it on." until something plays. Showing another file
 ends the helper, and with it the sound.
 
+### Documents that carry a picture
+
+A Zip archive that is a document kept as its parts, or a comic book kept as its pages, is shown as
+the picture it carries of itself ([thumbnail.cpp](../../apps/previewer/thumbnail.cpp)), read out of
+the archive with libarchive and decoded as any picture is, rather than as a list of its parts:
+
+| What | How it is known | Its picture | Its title |
+|---|---|---|---|
+| Office Open XML: `Word document`, `Excel workbook`, `PowerPoint presentation`, `Visio drawing` | `[Content_Types].xml`, and its main part | `docProps/thumbnail.jpeg` or `.png`, which Office saves only when asked to | `dc:title` in `docProps/core.xml` |
+| OpenDocument text, spreadsheet, presentation or drawing | its `mimetype` part | `Thumbnails/thumbnail.png`, which LibreOffice always saves | `dc:title` in `meta.xml` |
+| `EPUB book` | its `mimetype` part | the cover its package file names: the item whose properties say `cover-image`, or the one its `cover` meta names | `dc:title` in its package file |
+| `iWork document` | its `Index/` parts | `preview.jpg`, or `QuickLook/Thumbnail.jpg` | |
+| `comic book` | pictures alone, with perhaps a `ComicInfo.xml` | the first picture by name | |
+
+The package files are read with [Expat](../../ports/expat/README.md). The window shows the picture
+as it shows any, with a status line giving the title, if there is one, the kind and the file's
+length: `Report, Word document, 48 KB`. A document carrying no picture, as most Word documents do,
+or one whose picture does not decode, is shown as a file whose card says its kind before its length.
+Office's own EMF and WMF thumbnails are not drawn.
+
 ### Archives
 
 A file [libarchive](../../ports/libarchive/README.md) recognizes as an archive
-([archive.cpp](../../apps/previewer/archive.cpp)), tried after everything above but text, is shown as
+([archive.cpp](../../apps/previewer/archive.cpp)), tried after everything above but text, and that
+is not a document carrying a picture ([above](#documents-that-carry-a-picture)), is shown as
 a list of what it holds, read from its entries' headers without extracting anything: each entry's
 path within it, whether it is a folder, and its size and modified time where the archive gives them,
 in the archive's order. The format is the archive's and the compression around it, if any: `ZIP
@@ -428,7 +450,8 @@ EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that r
 each frame's color and that they keep to their durations, and one that ends after its last frame,
 shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
 text in a font it does not embed and one locked by a password, draws an SVG with a size, one with only a view box and one with text, checks XML that is not
-SVG is text, lists a Zip, a 7-Zip and tar archives in gzip, bzip2, xz and Zstandard, written by libarchive, and
+SVG is text, shows the thumbnails a Word and an OpenDocument text carry, an EPUB's cover and a comic's first page,
+says what an Excel workbook without one is, lists a Zip, a 7-Zip and tar archives in gzip, bzip2, xz and Zstandard, written by libarchive, and
 one too long to list whole, opens a recording in each format it plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
 as frames of silence, Vorbis and Opus with the system's encoders), checking its tags, length and
 cover and that it seeks, and where the machine has a sound device plays each to its end, reads text with a byte order mark

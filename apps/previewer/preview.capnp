@@ -52,6 +52,11 @@ enum PreviewKind {
   # it was last modified in seconds since 1970, and its path, separated by tabs, either number empty
   # when the archive does not say.
   listing @6;
+
+  # The picture a document or a book carries of itself, a thumbnail or a cover, which stands for it:
+  # a word processor's, spreadsheet's or presentation program's document (Office Open XML,
+  # OpenDocument or iWork), an EPUB book, or a comic book's first page.
+  carried @7;
 }
 
 # The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each

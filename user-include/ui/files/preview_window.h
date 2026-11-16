@@ -37,6 +37,7 @@ struct Preview {
     Document, // Pages, each a picture; `image` is the one shown.
     Sound,    // A recording, which plays; `image` is the picture it carries, if any.
     Listing,  // An archive, shown as its `entries`.
+    Carried,  // The picture a document or book carries of itself: a thumbnail or a cover.
   };
 
   enum class Status : uint8_t {

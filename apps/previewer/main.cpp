@@ -210,6 +210,8 @@ public:
   }
 
 private:
+  ::PreviewStatus openPicture(const Asked &asked, ::Preview::OpenResults::Builder answer,
+                              Pages &pages);
   ::PreviewStatus decodePicture(::Preview::OpenResults::Builder answer, Pages &pages);
   bool decodeFrame(int index);
   bool giveComposed(Pages &pages);
@@ -246,8 +248,6 @@ private:
 
 ::PreviewStatus Shown::open(const char *path, const Asked &asked,
                             ::Preview::OpenResults::Builder answer, Pages &pages) {
-  auto width = asked.width;
-  auto height = asked.height;
   auto why = ::PreviewStatus::FAILED;
   uint64_t length = 0;
   encoded_ = readFile(path, why, length);
@@ -298,6 +298,18 @@ private:
       }
     }
     if (length <= kLargestFile) {
+      // A document kept as a Zip archive of its parts shows the picture it carries, or, carrying
+      // none, says only what it is, rather than listing its parts.
+      auto carried = showCarried(*encoded_, answer, [&](sk_sp<SkData> picture) {
+        encoded_ = std::move(picture);
+        codec_ = SkCodec::MakeFromData(encoded_);
+        return codec_ ? openPicture(asked, answer, pages) : ::PreviewStatus::UNKNOWN;
+      });
+      if (carried == ::PreviewStatus::DECODED || answer.getFormat().size() > 0) {
+        return carried;
+      }
+    }
+    if (length <= kLargestFile) {
       auto listed = showArchive(*encoded_, answer, pages);
       if (listed != ::PreviewStatus::UNKNOWN) {
         return listed;
@@ -313,7 +325,15 @@ private:
   if (length > kLargestFile) {
     return ::PreviewStatus::TOO_LARGE;
   }
+  return openPicture(asked, answer, pages);
+}
 
+// Decodes the picture codec_ reads, as open() answers it: its first frame for an animation, which
+// nextFrame() gives the rest of.
+::PreviewStatus Shown::openPicture(const Asked &asked, ::Preview::OpenResults::Builder answer,
+                                   Pages &pages) {
+  auto width = asked.width;
+  auto height = asked.height;
   origin_ = codec_->getOrigin();
   auto turned = SkEncodedOriginSwapsWidthHeight(origin_);
   auto size = codec_->dimensions();

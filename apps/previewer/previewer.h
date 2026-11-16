@@ -16,6 +16,7 @@
 #include <base/vmar.h>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <preview.capnp.h>
@@ -87,6 +88,13 @@ bool isFont(const SkData &contents);
 bool isSvg(const SkData &contents);
 ::PreviewStatus showSvg(sk_sp<SkData> contents, const Asked &asked,
                         ::Preview::OpenResults::Builder answer, Pages &pages);
+
+// For a document kept as a Zip archive of its parts (Office Open XML, OpenDocument, EPUB, iWork) or
+// a comic book kept as a Zip archive of its pages, says what it is in `answer` and gives the
+// picture it carries to `decode`, answering what that does; or UNKNOWN for one carrying none, with
+// its format said, and for anything else, with nothing said. See thumbnail.cpp.
+::PreviewStatus showCarried(const SkData &contents, ::Preview::OpenResults::Builder answer,
+                            const std::function<::PreviewStatus(sk_sp<SkData>)> &decode);
 
 // Lists the entries of the archive `contents` hold into pages, saying what it is in `answer`, or
 // answers UNKNOWN for anything that is not an archive; see archive.cpp.

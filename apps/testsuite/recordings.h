@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Recordings and archives the suite's checks open, made here so that no encoder is needed on the
@@ -36,4 +37,7 @@ std::vector<uint8_t> opus(const std::vector<int16_t> &samples, const std::string
 // over it, holding a folder "docs" with "docs/readme.txt" of 11 bytes in it, and "notes.txt" of 5,
 // both last modified at 1,700,000,000 seconds; or, given `files`, that many empty files instead.
 std::vector<uint8_t> archive(int format, int filter, size_t files = 0);
+
+// A Zip archive of `parts`, each a path and its contents, in that order.
+std::vector<uint8_t> zip(const std::vector<std::pair<std::string, std::string>> &parts);
 } // namespace desktop::test_recordings

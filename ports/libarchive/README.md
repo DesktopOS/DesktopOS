@@ -23,8 +23,9 @@ down in [config.h](config.h), started from upstream's `contrib/android/config/li
 With `__LIBARCHIVE_ENABLE_VISIBILITY` the library exports its API and hides the rest. It is not in
 [the SDK](../../library/sdk.md).
 
-[Previewer](../../library/ui/files.md#archives) lists archives with it, and the suite's
-`usePreviews` writes the archives it lists with it.
+[Previewer](../../library/ui/files.md#archives) lists archives with it, and takes the pictures
+documents kept as Zip archives carry out of them; the suite's `usePreviews` writes the archives and
+documents it opens with it.
 
 Upstream's [license](../../external/libarchive/COPYING) is installed as
 `/Desktop/Licenses/libarchive`.
