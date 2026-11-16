@@ -16032,8 +16032,45 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
     ++failures;
   }
 
-  // Another output with a display connected, as tools/run.py --outputs gives virtio-gpu, is lit at
-  // its preferred mode, drawn on, and put out again, which the outputs and its mode both report.
+  // Another output with a display connected, as tools/run.py --outputs gives virtio-gpu: the
+  // compositor lights it at its preferred mode, which is checked here, along with its framebuffer.
+  for (auto described : outputs) {
+    if ((described.getIdentifier() == first.getIdentifier()) || !described.getConnected() ||
+        !described.getModes().size() || !described.getLit()) {
+      continue;
+    }
+    auto opened = co_await [&] {
+      auto request = engine.outputRequest();
+      request.setIdentifier(described.getIdentifier());
+      return request.send();
+    }();
+    if (!opened.ok()) {
+      debugf("  opening output %u failed with %ld.\n", described.getIdentifier(),
+             static_cast<long>(opened.status()));
+      ++failures;
+      continue;
+    }
+    desktop::base::rpc::Client transport(executor, opened.handles.output.take(),
+                                         desktop::rpc::Output::kInterfaceId);
+    desktop::rpc::Output::Client other(transport);
+    transport.start();
+    auto mode = co_await other.modeRequest().send();
+    auto frame = co_await other.frameRequest().send();
+    auto preferred = described.getModes()[0];
+    if (!mode.ok() || !frame.ok() || (mode.results().getWidth() != preferred.getWidth()) ||
+        (mode.results().getHeight() != preferred.getHeight())) {
+      debugf("  output %u is not lit at its preferred mode, or gives no framebuffer.\n",
+             described.getIdentifier());
+      ++failures;
+    } else {
+      debugf("  output %u is lit at %ux%u, as the compositor lights it.\n",
+             described.getIdentifier(), preferred.getWidth(), preferred.getHeight());
+    }
+    transport.close();
+  }
+
+  // One with a display connected and not lit is lit here, drawn on and put out again, which the
+  // outputs and its mode both report. The compositor lights them all, so only where none runs.
   for (auto described : outputs) {
     if ((described.getIdentifier() == first.getIdentifier()) || !described.getConnected() ||
         described.getLit() || !described.getModes().size()) {

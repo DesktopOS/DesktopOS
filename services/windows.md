@@ -6,10 +6,13 @@ Every program with a window is a client, normally through the
 [window library](../user-include/window/window.h): the [shell](../apps/shell/README.md),
 Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) among them.
 
-It composes onto one output of `display/0` ([display.capnp](../drivers/display.capnp)): the first
-lit, or else the first with a display connected, which it lights at the display's preferred mode.
-A display taken away puts its output out; the screen then keeps its size, and the compositor lights
-the output again when a display is connected to it. Driving several outputs is
+It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.capnp)). Windows
+are shown on one of them, the first: the first lit when the compositor starts, or else the first
+with a display connected, which it lights at the display's preferred mode. Every other output with
+a display connected is lit at its preferred mode too, whenever one is plugged in, and shows the
+desktop, composed on the CPU. A display taken away puts its output out: the first output's screen
+keeps its size until a display is connected again, and another output is no longer composed onto
+until then. Placing windows on the other outputs, and the rest of what several displays need, is
 [proposed](displays-proposal.md).
 
 | Component | Responsibility |
@@ -40,7 +43,8 @@ At startup, `Screen::chooseBackend` opens a `GpuBackend`
 `drawing::VulkanDisplay` can take `display/0`, and the display is the screen's size. That
 is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on the boot
 command line, the compositor stays on the CPU. The log says which it chose, and why when it
-is the CPU.
+is the CPU. Only the first output, the one windows are shown on, composes on the GPU; the others
+compose on the CPU.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
@@ -1808,8 +1812,8 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-The compositor drives one output (see [Multiple displays](displays-proposal.md)) and has no
-subsurfaces. On the GPU path there are no overlay
+The compositor shows windows on one output and only the desktop on the others (see
+[Multiple displays](displays-proposal.md)), and has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 

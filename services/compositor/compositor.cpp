@@ -677,6 +677,10 @@ int32_t logicalPoint(int32_t pixels, uint32_t scale) {
 // framebuffer, the device, the GPU backend where there is one, and the windows as objects. It is
 // also what window buffers are made by, since which kind a window gets follows the backend.
 class Screen : public desktop::compositor::Buffers {
+  // One output composed onto, declared here so that the name means it, rather than the geometry in
+  // frame.h, throughout the class. See its definition below.
+  struct Output;
+
 public:
   // The client process a window's buffers are charged to; see Compositor.createWindow.
   using Payer = std::shared_ptr<const desktop::base::Process>;
@@ -687,8 +691,15 @@ public:
   Screen(desktop::base::Executor &executor, uint32_t scale, desktop::ui::Appearance appearance);
   ~Screen();
 
-  bool attach(desktop::rpc::Output::Client &display);
+  // The first output, `identifier` of the display, which windows are shown on: its mode and
+  // framebuffer read before anything else runs. False, with the reason logged, if it cannot be.
+  bool attach(desktop::rpc::Output::Client &display, uint32_t identifier);
   void serve(desktop::rpc::Output::Client &display) { out().display = &display; }
+
+  // Follows the display's outputs for as long as it runs: one whose display is connected is lit at
+  // its preferred mode, the first output again when its display comes back, and each other output
+  // composed onto once lit. `engine` must outlive this. See services/windows.md.
+  void followOutputs(desktop::rpc::Display::Client &engine);
 
   // Composes on the GPU from here on where it can, and says which it chose. Called once, after
   // attach() and before any window exists. On the GPU, the executor must then run with main()'s
@@ -1008,7 +1019,7 @@ public:
   // Marks every window's frame as changed, whether or not the layout changed.
   void redecorate();
 
-  // Handles a new display size: windows are laid out again and notified.
+  // Handles a new size of the first output: windows are laid out again and notified.
   bool resize(uint32_t width, uint32_t height, uint32_t stride);
 
   // Handles a new screen density, which works like a new mode: the logical screen size changes, and
@@ -1104,8 +1115,8 @@ public:
   // draws everything damaged during it.
   void wake();
 
-  // The output's Output.showing changed: what the screen shows, and whether the framebuffer was
-  // last flushed through the compositor's connection. Redraws everything when the screen is not
+  // The first output's Output.showing changed: what the screen shows, and whether the framebuffer
+  // was last flushed through the compositor's connection. Redraws everything when the screen is not
   // the compositor's picture.
   void showing(bool framebuffer, bool flushedHere);
 
@@ -1191,17 +1202,42 @@ private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
 
-  // Gives the scene the appearance's wallpaper composed for the current output, or none. Reading,
+  // Gives each output's scene the appearance's wallpaper composed for it, or none. Reading,
   // decoding and scaling the picture block this thread; that has not been measured.
   void rewallpaper();
+  void rewallpaper(Output &output);
 
-  // Composites and presents the result. On the CPU it answers the commits the pass carried once
-  // flushed. On the GPU, once the pass is queued, if nothing reads the buffers they replaced
-  // (composed()), and otherwise once shown() says the present reached the screen.
-  desktop::base::Task present();
+  // Requests a pass of one output, as wake() does of each.
+  void wake(Output &output);
+
+  // Composites one output and presents the result. On the CPU it answers the commits the pass
+  // carried once flushed. On the GPU, once the pass is queued, if nothing reads the buffers they
+  // replaced (composed()), and otherwise once shown() says the present reached the screen. Only
+  // the first output's passes carry windows' commits, since only it shows windows.
+  desktop::base::Task present(Output &output);
+
+  // One output's new mode. The first's lays every window out again, since they are all on it.
+  bool resize(Output &output, uint32_t width, uint32_t height, uint32_t stride);
+
+  // An output's framebuffer, mapped once. False, with the reason logged, if it cannot be.
+  bool map(Output &output, desktop::PagesetHandle pages);
+
+  // What one output shows changed; see showing().
+  void showing(Output &output, bool framebuffer, bool flushedHere);
+
+  // The caption text at the current scale and appearance, made again for a new scale or caption
+  // font, and every output's Scene attached again with it, since a Scene borrows it.
+  void retitle();
+
+  // followOutputs' task; opening an output besides the first once it is lit, and following its
+  // mode and what it shows, until its driver ends.
+  desktop::base::Task follow(desktop::rpc::Display::Client &engine);
+  desktop::base::Async<bool> open(Output &output, desktop::rpc::Display::Client &engine);
+  desktop::base::Task watchMode(Output &output);
+  desktop::base::Task watchShowing(Output &output);
 
   // Keeps a pass in the record Compositor.passes reads.
-  void record(const Pass &pass);
+  void record(Output &output, const Pass &pass);
 
   // Answers the commits and redraws carried by passes up to `pass`, which reached the display at
   // `presented`, or zero if they did not.
@@ -1402,12 +1438,14 @@ private:
 
   desktop::base::Executor &executor_;
 
-  // The output composed onto: what the display shows and how it is drawn. Declared before the
-  // windows, which hold its backend's images, so it is destroyed after them. See Output.
-  struct Output;
-  std::unique_ptr<Output> output_;
-  Output &out() { return *output_; }
-  const Output &out() const { return *output_; }
+  // The outputs composed onto, the first of them the one windows are shown on, which composes on
+  // the GPU where it can; the others show the desktop. Declared before the windows, which hold the
+  // first's backend's images, so they are destroyed after them. See Output.
+  std::vector<std::unique_ptr<Output>> outputs_;
+  Output &out() { return *outputs_.front(); }
+  const Output &out() const { return *outputs_.front(); }
+  bool primary(const Output &output) const { return &output == outputs_.front().get(); }
+  Output *outputFor(uint32_t identifier);
 
   // Window buffers in ordinary pages, drawn on the CPU.
   desktop::compositor::RasterBuffers rasterBuffers_;
@@ -1703,10 +1741,20 @@ private:
   desktop::compositor::Pointing drawn_;
 
   // An output the screen composes onto: its channel and framebuffer, the backend and Scene that
-  // draw it, its passes and their pacing, its cursor plane and whether it is blanked. One for now;
-  // see services/displays-proposal.md.
+  // draw it, its passes and their pacing, its cursor plane and whether it is blanked. Kept for as
+  // long as the compositor runs once its display has been seen, as the driver keeps its
+  // framebuffer, and dark while its display is away. See services/displays-proposal.md.
   struct Output {
+    // Which of the display's outputs it is, and the channel to it, which `display` points at. The
+    // first output's channel is main's.
+    uint32_t identifier = 0;
+    std::unique_ptr<desktop::base::rpc::Client> transport;
+    std::unique_ptr<desktop::rpc::Output::Client> client;
     desktop::rpc::Output::Client *display = nullptr;
+
+    // Whether it is lit and composed onto. The first output always is, keeping its size while its
+    // display is away.
+    bool active = false;
 
     // The display's framebuffer, sized for its largest mode rather than the current one. Mapped
     // once; a resize moves the mode within this memory.
@@ -1792,8 +1840,19 @@ private:
 
 Screen::Screen(desktop::base::Executor &executor, uint32_t scale,
                desktop::ui::Appearance appearance)
-    : executor_(executor), output_(std::make_unique<Output>()), scale_(scale),
-      appearance_(std::move(appearance)) {}
+    : executor_(executor), scale_(scale), appearance_(std::move(appearance)) {
+  outputs_.push_back(std::make_unique<Output>());
+  out().active = true;
+}
+
+Screen::Output *Screen::outputFor(uint32_t identifier) {
+  for (auto &output : outputs_) {
+    if (output->identifier == identifier) {
+      return output.get();
+    }
+  }
+  return nullptr;
+}
 
 void Screen::keepWorkspaces() {
   file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
@@ -4796,7 +4855,8 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
   executor.stop();
 }
 
-bool Screen::attach(desktop::rpc::Output::Client &display) {
+bool Screen::attach(desktop::rpc::Output::Client &display, uint32_t identifier) {
+  out().identifier = identifier;
   // Before the display, since a missing family only means captions without text, not a failure.
   // Chosen once here rather than per mode, since a resize only sizes the text again.
   titleFamily_ =
@@ -4826,100 +4886,134 @@ bool Screen::attach(desktop::rpc::Output::Client &display) {
     desktop::base::logError("The display returned no framebuffer.");
     return false;
   }
-
-  // The display's framebuffer, sized for its largest mode rather than the current one. Mapped once;
-  // a resize moves the mode within this memory, so the screen never moves.
-  try {
-    out().frame = desktop::base::Pageset(pages);
-    out().extent = out().frame.size();
-    out().mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, out().extent);
-    out().pixels = reinterpret_cast<uint32_t *>(
-        out().mapping.map(out().frame, out().extent, desktop::MemoryPermissions::kReadWrite,
-                          desktop::MemoryCache::kWriteBack, 0, out().mapping.start()));
-  } catch (const std::exception &thrown) {
-    desktop::base::logError("Could not map the framebuffer: %s.", thrown.what());
+  if (!map(out(), pages)) {
     return false;
   }
 
+  // Made once here, then again only for a new scale or caption font; see retitle().
+  title_ = openTitle(titleFamily_, appearance_.caption, scale_);
   return resize(width, height, stride);
 }
 
+// The display's framebuffer, sized for its largest mode rather than the current one. Mapped once; a
+// resize moves the mode within this memory, so the screen never moves.
+bool Screen::map(Output &output, desktop::PagesetHandle pages) {
+  try {
+    output.frame = desktop::base::Pageset(pages);
+    output.extent = output.frame.size();
+    output.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, output.extent);
+    output.pixels = reinterpret_cast<uint32_t *>(
+        output.mapping.map(output.frame, output.extent, desktop::MemoryPermissions::kReadWrite,
+                           desktop::MemoryCache::kWriteBack, 0, output.mapping.start()));
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("Could not map output %u's framebuffer: %s.", output.identifier,
+                            thrown.what());
+    return false;
+  }
+  return true;
+}
+
 bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
-  if (width == 0 || height == 0 || static_cast<size_t>(stride) * height > out().extent) {
-    desktop::base::logError("A %ux%u mode of stride %u does not fit the framebuffer.", width,
-                            height, stride);
+  return resize(out(), width, height, stride);
+}
+
+bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t stride) {
+  if (width == 0 || height == 0 || static_cast<size_t>(stride) * height > output.extent) {
+    desktop::base::logError("A %ux%u mode of stride %u does not fit output %u's framebuffer.",
+                            width, height, stride, output.identifier);
     return false;
   }
 
   // The swapchain is the size the display had when the backend opened.
-  if (onGpu() && (width != out().gpu->width() || height != out().gpu->height())) {
+  if (primary(output) && onGpu() &&
+      (width != output.gpu->width() || height != output.gpu->height())) {
     stopGpu("the display is now " + std::to_string(width) + "x" + std::to_string(height));
   }
 
-  // Recreated with each mode, since the scale belongs to the screen and caption size follows from
-  // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
-  title_ = openTitle(titleFamily_, appearance_.caption, scale_);
-
-  auto surface = desktop::drawing::wrapRaster({out().pixels, width, height, stride});
+  auto surface = desktop::drawing::wrapRaster({output.pixels, width, height, stride});
   if (!surface) {
     desktop::base::logError("A %ux%u mode of stride %u cannot be drawn into.", width, height,
                             stride);
     return false;
   }
-  out().surface = std::move(surface);
-  out().stride = stride;
+  output.surface = std::move(surface);
+  output.stride = stride;
 
-  out().scene.attach({width, height, scale_}, title_.get(), windowIcons_.get(), appearance_.colors);
-  rewallpaper();
-  seat_.attach(width, height, scale_);
-  arrange();
-
+  output.scene.attach({width, height, scale_}, title_.get(), windowIcons_.get(),
+                      appearance_.colors);
+  rewallpaper(output);
+  if (primary(output)) {
+    seat_.attach(width, height, scale_);
+    arrange();
+  } else {
+    wake(output);
+  }
   return true;
 }
 
+void Screen::retitle() {
+  title_ = openTitle(titleFamily_, appearance_.caption, scale_);
+  for (auto &output : outputs_) {
+    if (output->active && output->surface) {
+      const auto &area = output->scene.output();
+      resize(*output, area.width, area.height, output->stride);
+    }
+  }
+}
+
 void Screen::rewallpaper() {
+  for (auto &output : outputs_) {
+    if (output->active && output->surface) {
+      rewallpaper(*output);
+    }
+  }
+}
+
+void Screen::rewallpaper(Output &output) {
   const auto &wallpaper = appearance_.wallpaper;
   if (wallpaper.image.empty()) {
-    if (wallpaperFile_ || out().wallpaperFit) {
-      wallpaperPath_.clear();
-      wallpaperFile_.reset();
-      out().wallpaperFit.reset();
-      out().scene.setWallpaper(nullptr);
+    wallpaperPath_.clear();
+    wallpaperFile_.reset();
+    if (output.wallpaperFit) {
+      output.wallpaperFit.reset();
+      output.scene.setWallpaper(nullptr);
     }
     return;
   }
 
   if (wallpaper.image != wallpaperPath_ || !wallpaperFile_) {
     wallpaperPath_ = wallpaper.image;
-    out().wallpaperFit.reset();
+    for (auto &each : outputs_) {
+      each->wallpaperFit.reset();
+    }
     std::string why;
     wallpaperFile_ = desktop::compositor::readWallpaper(wallpaperPath_, why);
     if (!wallpaperFile_) {
       desktop::base::logError("Could not read the wallpaper %s (%s); showing the desktop color.",
                               wallpaperPath_.c_str(), why.c_str());
-      out().scene.setWallpaper(nullptr);
+      output.scene.setWallpaper(nullptr);
       return;
     }
   }
 
-  const auto &output = out().scene.output();
-  WallpaperFit fit{output.width, output.height, output.scale, wallpaper.placement,
+  const auto &area = output.scene.output();
+  WallpaperFit fit{area.width, area.height, area.scale, wallpaper.placement,
                    appearance_.colors.desktop};
-  if (out().wallpaperFit == fit) {
+  if (output.wallpaperFit == fit) {
     return;
   }
 
   // A picture that will not decode is not tried again until the path, placement, color or output
   // changes.
-  out().wallpaperFit = fit;
+  output.wallpaperFit = fit;
   std::string why;
-  auto composed = desktop::compositor::composeWallpaper(wallpaperFile_, output, wallpaper.placement,
+  auto composed = desktop::compositor::composeWallpaper(wallpaperFile_, area, wallpaper.placement,
                                                         appearance_.colors.desktop, why);
   if (!composed) {
     desktop::base::logError("Could not show the wallpaper %s: %s; showing the desktop color.",
                             wallpaperPath_.c_str(), why.c_str());
   }
-  out().scene.setWallpaper(std::move(composed));
+  output.scene.setWallpaper(std::move(composed));
 }
 
 bool Screen::rescale(uint32_t scale) {
@@ -4928,8 +5022,8 @@ bool Screen::rescale(uint32_t scale) {
   }
 
   scale_ = scale;
-  const auto &output = out().scene.output();
-  return resize(output.width, output.height, out().stride);
+  retitle();
+  return true;
 }
 
 bool Screen::restyle(const desktop::ui::Appearance &appearance) {
@@ -4950,8 +5044,8 @@ bool Screen::restyle(const desktop::ui::Appearance &appearance) {
     return true;
   }
 
-  const auto &output = out().scene.output();
-  return resize(output.width, output.height, out().stride);
+  retitle();
+  return true;
 }
 
 void Screen::chooseBackend() {
@@ -5127,7 +5221,7 @@ void Screen::stopGpu(const std::string &why) {
   for (auto &queued : out().presentsQueued) {
     if (queued.record) {
       queued.record->present = static_cast<uint32_t>(now - queued.composited);
-      record(*queued.record);
+      record(out(), *queued.record);
     }
   }
   out().presentsQueued.clear();
@@ -5212,41 +5306,49 @@ desktop::base::Task Screen::returnToGpu() {
 void Screen::wake() {
   // A title changing draws its frame again, which wakes this.
   noticeCurrent();
+  for (auto &output : outputs_) {
+    if (output->active) {
+      wake(*output);
+    }
+  }
+}
 
+void Screen::wake(Output &output) {
   // Set here rather than inside the pass, since a Task is queued and does not start before this
   // returns; otherwise two calls before it started would run two passes.
-  if (out().presenting || out().display == nullptr) {
+  if (output.presenting || output.display == nullptr) {
     return;
   }
 
   // Drawing on the GPU waits for the queued present to be shown, which wakes this again, and then
   // for the Pacing. A pass that draws nothing answers its commits, and one while the display is
-  // dark draws nothing, so neither waits.
-  if (onGpu() && !out().dark && (out().scene.dirty() || out().scene.animating())) {
-    if (out().paced || !out().presentsQueued.empty()) {
+  // dark draws nothing, so neither waits. Only the first output composes on the GPU.
+  if (primary(output) && onGpu() && !output.dark &&
+      (output.scene.dirty() || output.scene.animating())) {
+    if (output.paced || !output.presentsQueued.empty()) {
       return;
     }
     auto now = monotonicNow();
-    out().plan = out().pacing.plan(now);
-    if (out().plan.start > now) {
-      if (!out().paceTimer.valid()) {
+    output.plan = output.pacing.plan(now);
+    if (output.plan.start > now) {
+      if (!output.paceTimer.valid()) {
         try {
-          out().paceTimer = desktop::base::Timer::create();
+          output.paceTimer = desktop::base::Timer::create();
         } catch (const std::exception &thrown) {
           desktop::base::logWarning("Could not make the pacing timer (%s); passes start at once.",
                                     thrown.what());
         }
       }
-      if (out().paceTimer.valid()) {
-        out().paced = true;
-        executor_.spawn(paceTo(out().plan.start));
+      if (output.paceTimer.valid()) {
+        output.paced = true;
+        executor_.spawn(paceTo(output.plan.start));
         return;
       }
     }
   }
 
-  out().presenting = true;
-  executor_.spawn(present());
+  output.presenting = true;
+  executor_.spawn(present(output));
 }
 
 desktop::base::Task Screen::paceTo(uint64_t start) {
@@ -5261,7 +5363,7 @@ desktop::base::Task Screen::paceTo(uint64_t start) {
   // Not wake(), which at or after `start` would place the pass a refresh later.
   if (!out().presenting && out().display != nullptr) {
     out().presenting = true;
-    executor_.spawn(present());
+    executor_.spawn(present(out()));
   }
 }
 
@@ -5310,7 +5412,7 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   }
 }
 
-desktop::base::Task Screen::present() {
+desktop::base::Task Screen::present(Output &output) {
   // Repeat for anything committed while a flush was in flight, until a pass finds nothing marked.
   for (auto again = true; again;) {
     again = false;
@@ -5320,9 +5422,9 @@ desktop::base::Task Screen::present() {
     // next pass.
     auto began = monotonicNow();
     std::vector<Rectangle> rectangles;
-    auto gpu = onGpu();
-    if (gpu && !out().dark) {
-      out().scene.advance(began);
+    auto gpu = primary(output) && onGpu();
+    if (gpu && !output.dark) {
+      output.scene.advance(began);
     }
 
     // A buffer that alone makes up the screen, a fullscreen window's, is shown as it is, composing
@@ -5330,58 +5432,60 @@ desktop::base::Task Screen::present() {
     // the display goes on reading the buffer it replaces, which the commit's answer gives back.
     uint32_t scanned = 0;
     std::shared_ptr<desktop::compositor::Scanout> direct;
-    if (gpu && !out().dark) {
+    if (gpu && !output.dark) {
       direct = scanout(scanned);
-      if (direct && !out().scene.dirty() && (out().onScreen.lock() == direct)) {
+      if (direct && !output.scene.dirty() && (output.onScreen.lock() == direct)) {
         direct.reset();
       }
     }
     if (direct) {
-      out().scene.takeDamage();
-    } else if (gpu && !out().dark && out().scene.dirty()) {
+      output.scene.takeDamage();
+    } else if (gpu && !output.dark && output.scene.dirty()) {
       // Drawn only with something to draw and an image to draw it on, since every image acquired
       // must be presented, and never while the display is dark. With every image shown or queued,
       // the damage waits for a present to reach the screen, which wakes a pass.
       auto busy = false;
       refreshMirrors();
-      if (auto *canvas = out().gpu->begin(out().scene, busy)) {
-        rectangles = out().scene.composite(*canvas);
+      if (auto *canvas = output.gpu->begin(output.scene, busy)) {
+        rectangles = output.scene.composite(*canvas);
       } else if (busy) {
-        out().awaitingImage = true;
+        output.awaitingImage = true;
       } else {
         fallBack("no swapchain image could be acquired");
         gpu = false;
       }
     }
     // No surface means no mode has been set yet, and the damage waits for one.
-    if (!gpu && out().surface) {
-      rectangles = out().scene.composite(*out().surface->getCanvas());
+    if (!gpu && output.surface) {
+      rectangles = output.scene.composite(*output.surface->getCanvas());
     }
     auto composited = monotonicNow();
-    Pass pass{out().nextPass++, static_cast<uint32_t>(composited - began), 0,
+    Pass pass{output.nextPass++, static_cast<uint32_t>(composited - began), 0,
               static_cast<uint32_t>(rectangles.size()), 0};
     for (const auto &rectangle : rectangles) {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
     pass.scannedOut = direct != nullptr;
-    pass.margin = static_cast<uint32_t>(out().pacing.margin());
+    pass.margin = static_cast<uint32_t>(output.pacing.margin());
     auto drew = !rectangles.empty() || direct;
 
     // The trusted window takes input only once it has been on the screen a while, counted from the
-    // pass that first drew it.
-    if (auto *entry = entryFor(trusted_); entry && drew && entry->service->drawn()) {
+    // pass that first drew it. Windows are on the first output only.
+    auto showsWindows = primary(output);
+    if (auto *entry = entryFor(trusted_);
+        showsWindows && entry && drew && entry->service->drawn()) {
       entry->trustedInput.shown(composited);
     }
 
     // A pass carries the commits whose damage it took. One on the GPU that left damage for later
     // took none of it.
-    if (!gpu || drew || !out().scene.dirty()) {
+    if (showsWindows && (!gpu || drew || !output.scene.dirty())) {
       for (auto &entry : windows_) {
         if (carries(entry, composited)) {
           entry.service->carry(pass.sequence);
         }
       }
-      for (auto &redraw : out().redrawing) {
+      for (auto &redraw : output.redrawing) {
         if (!redraw.carried) {
           redraw.carried = pass.sequence;
         }
@@ -5398,18 +5502,18 @@ desktop::base::Task Screen::present() {
       // answered with the newest present, which may still sample a buffer its commits replaced, or
       // now if there is none. A failed present leaves nothing on the screen, and the CPU path draws
       // everything again.
-      auto early = out().presentsQueued.empty() && !out().onScreen.lock() && !out().snapshotPass;
-      auto refresh = std::exchange(out().plan, {}).refresh;
+      auto early = output.presentsQueued.empty() && !output.onScreen.lock() && !output.snapshotPass;
+      auto refresh = std::exchange(output.plan, {}).refresh;
       if (direct) {
-        out().presentsQueued.push_back(
-            {out().gpu->scan(direct), pass.sequence, composited, pass, refresh, 0});
-        out().onScreen = direct;
-        if (out().scanning != scanned) {
-          out().scanning = scanned;
+        output.presentsQueued.push_back(
+            {output.gpu->scan(direct), pass.sequence, composited, pass, refresh, 0});
+        output.onScreen = direct;
+        if (output.scanning != scanned) {
+          output.scanning = scanned;
           const auto *entry = entryFor(scanned);
           const char *program =
               entry && !entry->application.empty() ? entry->application.c_str() : "a program";
-          if (std::exchange(out().scanLogged, scanned) != scanned) {
+          if (std::exchange(output.scanLogged, scanned) != scanned) {
             desktop::base::logInfo("Showing %s's fullscreen window on the display as it is.",
                                    program);
           } else {
@@ -5417,21 +5521,22 @@ desktop::base::Task Screen::present() {
           }
         }
       } else if (drew) {
-        if (auto id = out().gpu->finish()) {
-          out().presentsQueued.push_back(
+        if (auto id = output.gpu->finish()) {
+          output.presentsQueued.push_back(
               {id, pass.sequence, composited, pass, refresh, monotonicNow() - began});
-          out().onScreen.reset();
-          if (std::exchange(out().scanning, 0)) {
+          output.onScreen.reset();
+          if (std::exchange(output.scanning, 0)) {
             desktop::base::logDebug("Composing the screen again.");
           }
         } else {
           early = false;
           fallBack("presenting failed");
         }
-      } else if (!out().presentsQueued.empty()) {
-        out().presentsQueued.push_back({out().presentsQueued.back().present, pass.sequence, 0, {}});
+      } else if (!output.presentsQueued.empty()) {
+        output.presentsQueued.push_back(
+            {output.presentsQueued.back().present, pass.sequence, 0, {}});
       } else {
-        answer(pass.sequence, out().dark ? 0 : monotonicNow());
+        answer(pass.sequence, output.dark ? 0 : monotonicNow());
       }
       if (early && (direct || drew)) {
         composed(pass.sequence);
@@ -5450,7 +5555,7 @@ desktop::base::Task Screen::present() {
 
     // One round trip for the pass, so the driver shows its rectangles together.
     if (!rectangles.empty()) {
-      auto request = out().display->flushRequest();
+      auto request = output.display->flushRequest();
       auto list = request.initRectangles(static_cast<unsigned>(rectangles.size()));
       for (size_t index = 0; index < rectangles.size(); ++index) {
         list[index].setX(rectangles[index].x);
@@ -5467,7 +5572,7 @@ desktop::base::Task Screen::present() {
         desktop::base::logWarning("Presenting %zu rectangles failed with %ld.", rectangles.size(),
                                   static_cast<long>(shown.status()));
         for (const auto &rectangle : rectangles) {
-          out().scene.damage(rectangle);
+          output.scene.damage(rectangle);
         }
       }
     }
@@ -5477,22 +5582,24 @@ desktop::base::Task Screen::present() {
     auto flushed = monotonicNow();
     if (pass.rectangles) {
       pass.present = static_cast<uint32_t>(flushed - composited);
-      record(pass);
+      record(output, pass);
     }
-    answer(pass.sequence, idle_.blank() ? 0 : flushed);
+    if (showsWindows) {
+      answer(pass.sequence, idle_.blank() ? 0 : flushed);
+    }
 
     again = drew;
   }
 
   reap();
-  out().presenting = false;
+  output.presenting = false;
 
   // Reaping reveals what a departed window was covering. On the GPU while the display is dark or
   // every image is in use, the damage waits for the unblank or a present instead, or this would
   // start pass after pass.
-  if ((out().scene.dirty() || out().scene.animating()) &&
-      !(onGpu() && (out().dark || out().awaitingImage))) {
-    wake();
+  if ((output.scene.dirty() || output.scene.animating()) &&
+      !(primary(output) && onGpu() && (output.dark || output.awaitingImage))) {
+    wake(output);
   }
 }
 
@@ -5548,11 +5655,11 @@ std::shared_ptr<desktop::compositor::Scanout> Screen::scanout(uint32_t &window) 
   return buffer->scanout;
 }
 
-void Screen::record(const Pass &pass) {
-  if (out().passes.size() == kPassesKept) {
-    out().passes.pop_front();
+void Screen::record(Output &output, const Pass &pass) {
+  if (output.passes.size() == kPassesKept) {
+    output.passes.pop_front();
   }
-  out().passes.push_back(pass);
+  output.passes.push_back(pass);
 }
 
 void Screen::answer(uint64_t pass, uint64_t presented) {
@@ -5623,7 +5730,7 @@ void Screen::shown(uint64_t present) {
         out().lastGpu = queued.record->gpu ? queued.record->gpu : out().lastGpu;
         out().pacing.drew(queued.cost + out().lastGpu);
       }
-      record(*queued.record);
+      record(out(), *queued.record);
     }
     upTo = queued.pass;
   }
@@ -5679,20 +5786,24 @@ desktop::base::Task Screen::watchPresents() {
 }
 
 void Screen::showing(bool framebuffer, bool flushedHere) {
+  showing(out(), framebuffer, flushedHere);
+}
+
+void Screen::showing(Output &output, bool framebuffer, bool flushedHere) {
   // On the GPU the compositor never flushes, so the framebuffer on the screen is another program's:
   // it flushed, or the image it showed went away. A whole redraw presents the compositor's picture
   // again. Another program's image showing is left alone until it goes, rather than fought over.
   //
   // On the CPU the framebuffer is the compositor's picture, in memory every Display client maps, so
   // a flush through another connection may have written over it.
-  auto ours = onGpu() ? !framebuffer : (!framebuffer || flushedHere);
+  auto ours = (primary(output) && onGpu()) ? !framebuffer : (!framebuffer || flushedHere);
   if (ours) {
     return;
   }
 
-  const auto &output = out().scene.output();
-  out().scene.damage(Rectangle{0, 0, output.width, output.height});
-  wake();
+  const auto &area = output.scene.output();
+  output.scene.damage(Rectangle{0, 0, area.width, area.height});
+  wake(output);
 }
 
 void Screen::touched() {
@@ -5841,6 +5952,22 @@ desktop::base::Task Screen::setBlank() {
       }
     }
     break;
+  }
+
+  // The other outputs follow the first, as best they can: one that refuses stays as it is.
+  for (size_t index = 1; index < outputs_.size(); ++index) {
+    auto &other = *outputs_[index];
+    if (!other.active || !other.display || (other.dark == idle_.blank())) {
+      continue;
+    }
+    auto request = other.display->blankRequest();
+    request.setBlanked(idle_.blank());
+    if ((co_await request.send()).ok()) {
+      other.dark = idle_.blank();
+      if (!other.dark) {
+        wake(other);
+      }
+    }
   }
   out().blanking = false;
 }
@@ -6949,9 +7076,16 @@ desktop::base::Task openOutput(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Lights the output composed onto again when a display is connected to it after one was taken
-// away, which put it out (see Display.outputs), at the display's preferred mode.
-desktop::base::Task keepLit(desktop::rpc::Display::Client &engine, uint32_t chosen) {
+} // namespace
+
+void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
+  executor_.spawn(follow(engine));
+}
+
+// A display that goes away puts its output out (see Display.outputs), so an output with a display
+// connected and not lit has just been plugged in, or the compositor has just started: it is lit at
+// the display's preferred mode, and the generation that follows reports it lit.
+desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
   uint32_t generation = 0;
   for (;;) {
     auto request = engine.outputsRequest();
@@ -6962,15 +7096,102 @@ desktop::base::Task keepLit(desktop::rpc::Display::Client &engine, uint32_t chos
       co_return;
     }
     generation = listed.results().getGeneration();
-    for (auto output : listed.results().getOutputs()) {
-      if ((output.getIdentifier() == chosen) && output.getConnected() && !output.getLit() &&
-          output.getModes().size()) {
-        (void)co_await lightOutput(engine, chosen, output.getModes()[0]);
+    for (auto described : listed.results().getOutputs()) {
+      auto identifier = described.getIdentifier();
+      if (!described.getConnected() || !described.getModes().size()) {
+        continue;
+      }
+      if (!described.getLit()) {
+        (void)co_await lightOutput(engine, identifier, described.getModes()[0]);
+        continue;
+      }
+      if (outputFor(identifier)) {
+        continue;
+      }
+      outputs_.push_back(std::make_unique<Output>());
+      auto &output = *outputs_.back();
+      output.identifier = identifier;
+      if (!co_await open(output, engine)) {
+        desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
+                                described.getConnector().cStr());
       }
     }
   }
 }
-} // namespace
+
+desktop::base::Async<bool> Screen::open(Output &output, desktop::rpc::Display::Client &engine) {
+  auto request = engine.outputRequest();
+  request.setIdentifier(output.identifier);
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    desktop::base::logError("Opening output %u failed with %ld.", output.identifier,
+                            static_cast<long>(opened.status()));
+    co_return false;
+  }
+  output.transport = std::make_unique<desktop::base::rpc::Client>(
+      executor_, opened.handles.output.take(), desktop::rpc::Output::kInterfaceId);
+  output.client = std::make_unique<desktop::rpc::Output::Client>(*output.transport);
+  output.transport->start();
+  output.display = output.client.get();
+
+  auto mode = co_await output.display->modeRequest().send();
+  auto frame = co_await output.display->frameRequest().send();
+  if (!mode.ok() || !frame.ok()) {
+    desktop::base::logError("Output %u gave no mode or framebuffer (%ld, %ld).", output.identifier,
+                            static_cast<long>(mode.status()), static_cast<long>(frame.status()));
+    co_return false;
+  }
+  if (!map(output, frame.handles.pages.release())) {
+    co_return false;
+  }
+  output.generation = mode.results().getGeneration();
+  executor_.spawn(watchMode(output));
+  executor_.spawn(watchShowing(output));
+  auto width = mode.results().getWidth();
+  auto height = mode.results().getHeight();
+  output.active = width && height && resize(output, width, height, mode.results().getStride());
+  if (output.active) {
+    desktop::base::logInfo("Composing output %u, %ux%u, showing the desktop.", output.identifier,
+                           width, height);
+  }
+  co_return true;
+}
+
+// An output besides the first going dark stops being composed onto, and is composed onto again at
+// its new mode once lit.
+desktop::base::Task Screen::watchMode(Output &output) {
+  for (;;) {
+    auto request = output.display->watchRequest();
+    request.setSince(output.generation);
+    auto changed = co_await request.send();
+    if (!changed.ok()) {
+      co_return;
+    }
+    output.generation = changed.results().getGeneration();
+    auto width = changed.results().getWidth();
+    auto height = changed.results().getHeight();
+    auto was = output.active;
+    output.active = width && height && resize(output, width, height, changed.results().getStride());
+    if (output.active != was) {
+      desktop::base::logInfo("Output %u is %s.", output.identifier,
+                             output.active ? "lit again" : "dark");
+    }
+  }
+}
+
+desktop::base::Task Screen::watchShowing(Output &output) {
+  uint32_t generation = 0;
+  for (;;) {
+    auto request = output.display->showingRequest();
+    request.setSince(generation);
+    auto changed = co_await request.send();
+    if (!changed.ok()) {
+      co_return;
+    }
+    generation = changed.results().getGeneration();
+    showing(output, changed.results().getFramebuffer(), changed.results().getFlushedHere());
+  }
+}
 
 int main(int, char *argv[], char *[]) {
   auto provider = desktop::base::providerChannel();
@@ -7048,7 +7269,7 @@ int main(int, char *argv[], char *[]) {
   DisplaySettings displaySettings;
   desktop::ui::AppearanceSettings appearanceSettings;
   Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
-  if (!screen.attach(display)) {
+  if (!screen.attach(display, outputIdentifier)) {
     return 1;
   }
   screen.serve(display);
@@ -7069,7 +7290,7 @@ int main(int, char *argv[], char *[]) {
 
   executor.spawn(watchDisplay(displayTransport, display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));
-  executor.spawn(keepLit(engine, outputIdentifier));
+  screen.followOutputs(engine);
 
   // Counted from startup, as if the boot were input. Plugged in until the firmware says otherwise,
   // which a machine without ACPI never does.
