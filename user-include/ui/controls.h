@@ -172,7 +172,9 @@ struct MenuMetrics {
   static constexpr float kSeparator = 8;
   static constexpr float kGutter = 22;
 };
-enum class LabelStyle { Normal, Heading, Secondary };
+// A label's text: regular, a same-sized bold heading, secondary, or regular with tabular figures
+// (Faces::tabular), for numbers that should line up or hold still, such as a clock.
+enum class LabelStyle { Normal, Heading, Secondary, Tabular };
 enum class Orientation { Horizontal, Vertical };
 
 // The picture an icon draws. One role with a glyph rather than a role per picture, since they
@@ -381,6 +383,9 @@ struct TableColumn {
   // Fixed, or a fill sharing by weight what the fixed columns leave.
   Length width = fill();
   bool alignEnd = false;
+  // Its cells in the tabular face, for numbers that line up from row to row, such as sizes and
+  // dates.
+  bool tabular = false;
 };
 
 // Whether a row of an outline shows a disclosure triangle, and which way it points: at its first
@@ -525,7 +530,7 @@ Export Element table(std::string key, Table table, Action opened = {});
 Export Element listBox(std::string key, std::vector<std::string> items,
                        Binding<std::optional<size_t>> selected, Action changed = {});
 
-// One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
+// One line of text in `style` (LabelStyle). It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
 // Text broken into lines to fit its width (wrapLines), 18 units tall for each line.

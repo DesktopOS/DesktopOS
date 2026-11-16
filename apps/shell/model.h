@@ -72,8 +72,10 @@ public:
   };
   std::vector<Pinned> quickLaunch;
 
-  // How wide text is, once the bar has been drawn with a font. Zero before then.
+  // How wide text is, once the bar has been drawn with a font: in the regular face, and in the
+  // tabular one the clock is drawn in. Zero before then.
   std::function<float(std::string_view)> measure;
+  std::function<float(std::string_view)> measureTabular;
 
   // The system.region settings' conventions, which the clock is written in, once the shell follows
   // them.
@@ -218,10 +220,11 @@ public:
            locale->time(now, locale::Length::kMedium) + " " + locale::Locale::zone(now);
   }
 
-  // As wide as the clock's widest reading, so it does not move as the time changes: the widest of
-  // the hours at :58, measured again when the settings change.
+  // As wide as the clock's widest reading, so the bar does not shift as the time changes: the
+  // widest of the hours at :58, measured again when the settings change. Its figures are
+  // tabular, so the reading itself holds still within that width.
   float clockWidth() {
-    if (!measure || !locale) {
+    if (!measureTabular || !locale) {
       return kClockWidth;
     }
     auto identifier = locale->preferences().identifier();
@@ -229,7 +232,7 @@ public:
       constexpr time_t kSample = 1767574680; // 2026-01-05 00:58 UTC
       float widest = 0;
       for (int hour = 0; hour < 24; ++hour) {
-        widest = std::max(widest, measure(locale->time(kSample + hour * 3600)));
+        widest = std::max(widest, measureTabular(locale->time(kSample + hour * 3600)));
       }
       clockWidth_ = std::ceil(widest);
       clockMeasuredFor_ = identifier;
@@ -240,7 +243,7 @@ public:
   // The bar: the workspaces, the launcher, Quick Launch and the current window at the left, and
   // `items`, the icons of the items services publish, then the clock at the right.
   ui::Element view(std::vector<ui::Element> items = {}) {
-    auto time = ui::label("clock", clockNow());
+    auto time = ui::label("clock", clockNow(), ui::LabelStyle::Tabular);
     time.tooltip = clockNow(true);
     time.width = clockWidth();
 

@@ -54,7 +54,8 @@ JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
 
 Section headings use the UI family and size in bold, with regular text as a fallback. Settings
 reserves a 26-unit heading row, adding space above and below the ink between groups. Supporting
-labels use `secondaryText`; status messages use normal text. Text baselines and horizontal
+labels use `secondaryText`; status messages use normal text. Numbers that line up in a column or
+change in place, such as file sizes and dates and the clock, use tabular figures. Text baselines and horizontal
 centering round once at the UI's device scale.
 
 ## Controls

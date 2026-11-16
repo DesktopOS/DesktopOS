@@ -718,8 +718,8 @@ Icon Browser::iconOf(const Item &item) const {
 Element Browser::table(std::string key, const Lifetime &owner) {
   Table table;
   table.columns = {{std::string(kName), "Name"},
-                   {std::string(kSize), "Size", fixed(80), true},
-                   {std::string(kModified), "Modified", fixed(150)}};
+                   {std::string(kSize), "Size", fixed(80), true, true},
+                   {std::string(kModified), "Modified", fixed(150), false, true}};
   table.count = shown_.size();
   table.row = [this](size_t index) {
     if (index >= shown_.size()) {

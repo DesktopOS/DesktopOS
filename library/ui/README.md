@@ -87,7 +87,8 @@ scroll instead. A fill gets its share and keeps to its limits; what a limit hold
 given to the others. A label clips its text, and a `ui::paragraph` breaks its text at spaces
 with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
 which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
-text, a same-sized bold heading, or secondary text in the `secondaryText` color. Headings fall back
+text, a same-sized bold heading, secondary text in the `secondaryText` color, or normal text with
+tabular figures, for numbers that hold still as they change, as the shell's clock does. Headings fall back
 to regular text when bold is unavailable.
 
 `ui::labelled` makes a row of a label and the controls it names. In a `ui::grid`, the first
@@ -152,7 +153,9 @@ context menu opened on the rows. The element's action opens the selected row.
 Inside a one-unit rule, the header is 20 units tall and the rows 18, with the first column's
 picture 16 units square, 4 in. A column is fixed or shares by weight what the fixed ones leave of
 the width, less the 15-unit scroll bar's room, which is always kept so columns do not move when the
-bar appears; a column whose cells line up at their end, as sizes do, has its title there too. The
+bar appears; a column whose cells line up at their end, as sizes do, has its title there too. A
+`tabular` column draws its cells with tabular figures, so numbers written alike line up from row
+to row, as the file browser's sizes and dates do. The
 rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
 does, and the wheel scrolls them.
 
@@ -749,8 +752,8 @@ it, so that press does not reopen it. Tooltips stay hidden while the window show
 
 ## Drawing and shutdown
 
-`ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws regular text, headings and
-figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
+`ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws regular and tabular text,
+headings and figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
 presentation API. The [window host](#window-host) separately wraps an acquired CPU frame, paints
 what changed, destroys the raster wrapper and commits the lease with those pixels as damage.
@@ -836,7 +839,8 @@ schema's defaults built in so a program that cannot read the settings draws the 
 keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved
 changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearance::ui` names and
 the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
-window scale with `at`: the UI font at its size for controls' text, the bold at a fixed size
+window scale with `at`: the UI font at its size for controls' text, the same with tabular figures
+([drawing](../drawing/README.md#text)) for numbers that line up, the bold at a fixed size
 for figures, the size the battery's picture is drawn to hold, and the fixed-width font
 (`Appearance::monospace`) an [editor](editor.md#laying-out-text) draws in. The window host gives the tree that
 font's cell (`Tree::cell`) as it gives it the measure. The program gives its `Fonts`,

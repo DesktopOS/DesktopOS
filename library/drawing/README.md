@@ -42,6 +42,13 @@ cell is. `inkTop` gives how far a character's ink rises above the baseline. `met
 ascent, descent and line height in whole pixels, and the advance of a zero, which is a cell's width
 in a monospaced font.
 
+A `Text` opened with `Figures::Tabular` shapes with OpenType's `tnum` feature, which selects
+figures of one width in a font that has them and is ignored by one that does not, and with kerning
+off over each run of the figures 0 to 9, so no pair with a figure in it is kerned. Of the bundled
+fonts, most draw their default figures at one width already, but Arimo and Tinos have no `tnum`
+and kern 1 against 1, and Caladea's and Gelasio's default figures are proportional; tabular text
+lines all of them up. Letters are kerned as usual.
+
 Fonts are chosen a grapheme cluster at a time, so a cluster is shaped whole in one font: a letter
 and its marks, or an emoji sequence joined by zero-width joiners, which the emoji font draws as one
 picture. A cluster the requested font cannot draw comes from the font manager's fallback, as does

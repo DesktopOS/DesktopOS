@@ -224,9 +224,32 @@ sk_sp<SkFontMgr> installedFonts() {
   return fonts;
 }
 
+// The features a tabular Text shapes `text` with: tnum throughout, which a font without it ignores,
+// and kerning off over each run of figures, so HarfBuzz kerns no pair with a figure in it. Kerning
+// is what misaligns some fonts whose figures already share one width, such as Arimo's 1 against 1.
+std::vector<SkShaper::Feature> tabularFeatures(std::string_view text) {
+  std::vector<SkShaper::Feature> features = {
+      {SkSetFourByteTag('t', 'n', 'u', 'm'), 1, 0, text.size()}};
+  auto figure = [&](size_t at) { return text[at] >= '0' && text[at] <= '9'; };
+  for (size_t start = 0; start < text.size();) {
+    if (!figure(start)) {
+      ++start;
+      continue;
+    }
+    auto end = start + 1;
+    while (end < text.size() && figure(end)) {
+      ++end;
+    }
+    features.push_back({SkSetFourByteTag('k', 'e', 'r', 'n'), 0, start, end});
+    start = end;
+  }
+  return features;
+}
+
 struct Text::State {
   SkFont font;
   Metrics metrics;
+  Figures figures = Figures::Default;
   std::unique_ptr<SkShaper> shaper;
 
   struct Shaped {
@@ -260,9 +283,11 @@ struct Text::State {
           SkShapers::unicode::BidiRunIterator(unicodeSupport(), text.data(), text.size(), 0);
       auto script = SkShapers::HB::ScriptRunIterator(text.data(), text.size());
       auto language = SkShaper::MakeStdLanguageRunIterator(text.data(), text.size());
+      auto features =
+          figures == Figures::Tabular ? tabularFeatures(text) : std::vector<SkShaper::Feature>();
       if (bidi && script && language) {
-        shaper->shape(text.data(), text.size(), fonts, *bidi, *script, *language, nullptr, 0, 1e9f,
-                      &builder);
+        shaper->shape(text.data(), text.size(), fonts, *bidi, *script, *language, features.data(),
+                      features.size(), 1e9f, &builder);
       }
     }
     Shaped made{builder.blob(), whole(builder.advance)};
@@ -292,17 +317,19 @@ struct Text::State {
 Text::Text(std::unique_ptr<State> state) : state_(std::move(state)) {}
 Text::~Text() = default;
 
-std::unique_ptr<Text> Text::open(std::string_view family, bool bold, uint32_t pixels) {
+std::unique_ptr<Text> Text::open(std::string_view family, bool bold, uint32_t pixels,
+                                 Figures figures) {
   auto typeface = installedFonts()->matchFamilyStyle(
       std::string(family).c_str(), bold ? SkFontStyle::Bold() : SkFontStyle::Normal());
-  return typeface ? open(std::move(typeface), pixels) : nullptr;
+  return typeface ? open(std::move(typeface), pixels, figures) : nullptr;
 }
 
-std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels) {
+std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels, Figures figures) {
   if (!typeface || !pixels) {
     return nullptr;
   }
   auto state = std::make_unique<State>();
+  state->figures = figures;
 
   // Skia's defaults: FreeType's normal hinting, whole-pixel glyph positions and hinted advances,
   // grayscale antialiasing.

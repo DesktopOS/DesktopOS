@@ -54,14 +54,22 @@ struct Metrics {
   uint32_t advance = 0;
 };
 
+// How a Text draws figures. Tabular asks the font for figures of one width (OpenType's tnum, where
+// the font has it) and does not kern between neighboring figures, so numbers written alike line up
+// in a column and a clock does not shift as it ticks. Only 0 to 9: the C library and the locale
+// library write numbers in them whatever the locale.
+enum class Figures : uint8_t { Default, Tabular };
+
 class Export Text {
 public:
   // `family` in bold or regular with an em of `pixels`, from installedFonts(). Null if the family
   // is not installed. A bold the family does not have is its nearest style.
-  static std::unique_ptr<Text> open(std::string_view family, bool bold, uint32_t pixels);
+  static std::unique_ptr<Text> open(std::string_view family, bool bold, uint32_t pixels,
+                                    Figures figures = Figures::Default);
 
   // The same over a typeface already found.
-  static std::unique_ptr<Text> open(sk_sp<SkTypeface> typeface, uint32_t pixels);
+  static std::unique_ptr<Text> open(sk_sp<SkTypeface> typeface, uint32_t pixels,
+                                    Figures figures = Figures::Default);
 
   ~Text();
   Text(const Text &) = delete;

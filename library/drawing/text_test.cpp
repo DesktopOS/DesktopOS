@@ -79,6 +79,28 @@ int main() {
   check("text inks pixels",
         inked([&](SkCanvas &canvas) { sans->draw(canvas, "Hello", 0, 30, SK_ColorBLACK); }) > 50);
 
+  // Tabular figures share one width: Caladea's own from its tnum feature, and Arimo's, which has no
+  // tnum, by its 1s not being kerned together. Letters are still kerned.
+  using desktop::drawing::Figures;
+  auto caladea = Text::open("Caladea", false, 20);
+  auto caladeaTabular = Text::open("Caladea", false, 20, Figures::Tabular);
+  auto arimo = Text::open("Arimo", false, 20);
+  auto arimoTabular = Text::open("Arimo", false, 20, Figures::Tabular);
+  auto sansTabular = Text::open("Noto Sans", false, 20, Figures::Tabular);
+  if (caladea && caladeaTabular && arimo && arimoTabular && sansTabular) {
+    check("Caladea's default figures differ in width",
+          caladea->measure("1") < caladea->measure("0"));
+    check("its tabular figures do not",
+          caladeaTabular->measure("11:11") == caladeaTabular->measure("00:00"));
+    check("Arimo kerns 1 against 1", arimo->measure("1111") < arimo->measure("0000"));
+    check("but not tabular",
+          arimoTabular->measure("1 111 KB") == arimoTabular->measure("0 000 KB"));
+    check("tabular text still kerns letters",
+          sansTabular->measure("AV") < sansTabular->measure("AH"));
+  } else {
+    check("Caladea and Arimo open", false);
+  }
+
   // A character Noto Sans lacks, shaped in a string and drawn alone, comes from another font.
   check("a missing character in a string falls back",
         inked([&](SkCanvas &canvas) { sans->draw(canvas, "\xee\x82\xb0", 0, 30, SK_ColorBLACK); }) >

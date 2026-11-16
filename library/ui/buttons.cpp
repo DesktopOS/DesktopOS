@@ -562,13 +562,15 @@ public:
 };
 
 const std::shared_ptr<const Control> &labelControl(LabelStyle style, bool wrap) {
-  static const std::shared_ptr<const Control> made[3][2] = {
+  static const std::shared_ptr<const Control> made[4][2] = {
       {std::make_shared<const LabelControl>(LabelStyle::Normal, false),
        std::make_shared<const LabelControl>(LabelStyle::Normal, true)},
       {std::make_shared<const LabelControl>(LabelStyle::Heading, false),
        std::make_shared<const LabelControl>(LabelStyle::Heading, true)},
       {std::make_shared<const LabelControl>(LabelStyle::Secondary, false),
-       std::make_shared<const LabelControl>(LabelStyle::Secondary, true)}};
+       std::make_shared<const LabelControl>(LabelStyle::Secondary, true)},
+      {std::make_shared<const LabelControl>(LabelStyle::Tabular, false),
+       std::make_shared<const LabelControl>(LabelStyle::Tabular, true)}};
   return made[static_cast<size_t>(style)][wrap ? 1 : 0];
 }
 Element text(std::string key, std::string text, LabelStyle style, bool wrap) {

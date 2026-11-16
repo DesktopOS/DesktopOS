@@ -149,19 +149,27 @@ struct Writer {
   }
 };
 
+drawing::Text &faceFor(Faces &faces, LabelStyle style) {
+  return style == LabelStyle::Heading   ? faces.heading()
+         : style == LabelStyle::Tabular ? faces.tabular()
+                                        : faces.text();
+}
 } // namespace
 
 Painter::Painter(SkCanvas &canvas, Faces &faces, const Pictures &pictures, const Colors &colors)
     : canvas(canvas), faces(faces), pictures(pictures), colors(colors),
       scale_(static_cast<float>(faces.scale()) / window::kUnitScale) {}
-float Painter::width(std::string_view value) const {
-  return Writer{canvas, faces.text(), faces, colors, scale_}.width(value);
+float Painter::width(std::string_view value, LabelStyle style) const {
+  return Writer{canvas, faceFor(faces, style), faces, colors, scale_}.width(value);
 }
-void Painter::text(std::string_view value, float x, float top, float height, uint32_t color) {
-  Writer{canvas, faces.text(), faces, colors, scale_}.draw(value, x, top, height, color);
+void Painter::text(std::string_view value, float x, float top, float height, uint32_t color,
+                   LabelStyle style) {
+  Writer{canvas, faceFor(faces, style), faces, colors, scale_}.draw(value, x, top, height, color);
 }
-void Painter::label(std::string_view value, float x, float top, float height, bool available) {
-  Writer{canvas, faces.text(), faces, colors, scale_}.write(value, x, top, height, available);
+void Painter::label(std::string_view value, float x, float top, float height, bool available,
+                    LabelStyle style) {
+  Writer{canvas, faceFor(faces, style), faces, colors, scale_}.write(value, x, top, height,
+                                                                     available);
 }
 void Painter::box(Rect r, uint32_t color) { ui::box(canvas, r, color); }
 void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, light, dark); }
@@ -170,8 +178,7 @@ void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
 void Painter::dotted(Rect r, uint32_t color) { ui::dotted(canvas, r, color); }
 void Painter::styled(std::string_view value, float x, float top, float height, uint32_t color,
                      LabelStyle style) {
-  auto &face = style == LabelStyle::Heading ? faces.heading() : faces.text();
-  Writer{canvas, face, faces, colors, scale_}.draw(value, x, top, height, color);
+  Writer{canvas, faceFor(faces, style), faces, colors, scale_}.draw(value, x, top, height, color);
 }
 drawing::Palette Painter::palette(uint32_t ink) const { return ui::palette(ink, colors); }
 void Painter::picture(const drawing::Icon &icon, Rect r, uint32_t ink) {

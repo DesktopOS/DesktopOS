@@ -9,8 +9,9 @@ std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint3
   std::unique_ptr<Faces> faces(new Faces());
   auto pixels = window::pixelsFor(size, scale);
   faces->text_ = drawing::Text::open(family, false, pixels);
+  faces->tabular_ = drawing::Text::open(family, false, pixels, drawing::Figures::Tabular);
   faces->heading_ = drawing::Text::open(family, true, pixels);
-  if (!faces->text_ || !faces->heading_) {
+  if (!faces->text_ || !faces->tabular_ || !faces->heading_) {
     return nullptr;
   }
   if (figures) {
@@ -38,5 +39,9 @@ Cell Faces::cell() const {
 
 float Faces::measure(std::string_view value) const {
   return scale_ ? static_cast<float>(text_->measure(value)) * 120.0f / scale_ : 0.0f;
+}
+
+float Faces::measureTabular(std::string_view value) const {
+  return scale_ ? static_cast<float>(tabular_->measure(value)) * 120.0f / scale_ : 0.0f;
 }
 } // namespace desktop::ui

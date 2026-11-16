@@ -908,19 +908,20 @@ private:
           x += kPicture + kInset;
         }
         const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
-        float width = p.width(text);
+        auto style = column.tabular ? LabelStyle::Tabular : LabelStyle::Normal;
+        float width = p.width(text, style);
         if (column.alignEnd) {
           x = cell.x + cell.width - kInset - width;
         }
         if (c == 0 && chosen) {
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
           p.box(label, focused ? colors.selection : colors.face);
-          p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text);
+          p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text, style);
           if (shown.focused && !target) {
             p.dotted(label, colors.selectionText);
           }
         } else {
-          p.label(text, x, cell.y, cell.height, shown.available);
+          p.label(text, x, cell.y, cell.height, shown.available, style);
         }
       }
     }

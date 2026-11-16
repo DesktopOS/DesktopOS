@@ -27,14 +27,17 @@ public:
   // Device pixels to a logical unit.
   float scale() const { return scale_; }
 
-  // The width of `value` in the regular face, in logical units.
-  float width(std::string_view value) const;
+  // The width of `value` in logical units, in the regular face or the one `style` draws with.
+  float width(std::string_view value, LabelStyle style = LabelStyle::Normal) const;
 
-  // One line of regular text in a row `height` tall at `top`, centred on the face's ink.
-  void text(std::string_view value, float x, float top, float height, uint32_t color);
+  // One line of regular text, or in `style`'s face, in a row `height` tall at `top`, centred on the
+  // face's ink.
+  void text(std::string_view value, float x, float top, float height, uint32_t color,
+            LabelStyle style = LabelStyle::Normal);
 
   // As text, in the text color, or greyed and embossed when not `available`.
-  void label(std::string_view value, float x, float top, float height, bool available);
+  void label(std::string_view value, float x, float top, float height, bool available,
+             LabelStyle style = LabelStyle::Normal);
 
   void box(Rect r, uint32_t color);
 
@@ -47,7 +50,7 @@ public:
   // A focus rectangle of dots.
   void dotted(Rect r, uint32_t color);
 
-  // One line of text in a label's style: regular, the same-sized bold heading, or secondary.
+  // One line of text in a label's style. Secondary is drawn in the regular face, in `color`.
   void styled(std::string_view value, float x, float top, float height, uint32_t color,
               LabelStyle style);
 

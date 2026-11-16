@@ -15,8 +15,9 @@ namespace desktop::ui {
 // that chooses one. Read from drawing::installedFonts() the first time they are asked for.
 Export std::vector<std::string> installedFamilies(bool fixedPitch);
 
-// The text ui::paint draws with at one scale: regular labels, same-sized bold headings, and smaller
-// bold figures for numbers inside pictures, such as the battery's percentage.
+// The text ui::paint draws with at one scale: regular labels, the same with tabular figures for
+// numbers that line up (drawing::Figures), same-sized bold headings, and smaller bold figures for
+// numbers inside pictures, such as the battery's percentage.
 class Export Faces {
 public:
   // The figures' size in logical units. Fixed rather than an appearance setting, because it is the
@@ -31,6 +32,7 @@ public:
                                      bool figures = true, const Font *monospace = nullptr);
 
   drawing::Text &text() { return *text_; }
+  drawing::Text &tabular() { return *tabular_; }
   drawing::Text &heading() { return *heading_; }
   drawing::Text *figures() { return figures_.get(); }
   drawing::Text *monospace() { return monospace_.get(); }
@@ -46,11 +48,14 @@ public:
 
   // The width of `value` in logical units, as Tree::measure takes it.
   float measure(std::string_view value) const;
+  // The same in the tabular face.
+  float measureTabular(std::string_view value) const;
 
 private:
   Faces() = default;
 
   std::unique_ptr<drawing::Text> text_;
+  std::unique_ptr<drawing::Text> tabular_;
   std::unique_ptr<drawing::Text> heading_;
   std::unique_ptr<drawing::Text> figures_;
   std::unique_ptr<drawing::Text> monospace_;

@@ -69,6 +69,10 @@ public:
       auto *current = fonts_.current();
       return current ? current->measure(value) : 0.0f;
     };
+    model_.measureTabular = [this](std::string_view value) {
+      auto *current = fonts_.current();
+      return current ? current->measureTabular(value) : 0.0f;
+    };
     model_.launcher = [this] { toggleLauncher(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
