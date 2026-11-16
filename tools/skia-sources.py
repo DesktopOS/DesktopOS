@@ -26,8 +26,15 @@ text_groups = {
     ],
     "modules/skparagraph/skparagraph.gni": ["skparagraph_core_sources"],
 }
-if len(sys.argv) > 2 and sys.argv[2] == "--text":
-    for filename, names in text_groups.items():
+# The SVG renderer, as `--svg` lists it: the SVG module, the XML parser over Expat it reads documents
+# with, and the resources module it asks for images and fonts through.
+svg_groups = {
+    "gn/xml.gni": ["skia_xml_sources"],
+    "modules/svg/svg.gni": ["skia_svg_renderer_sources"],
+    "modules/skresources/skresources.gni": ["skia_skresources_sources"],
+}
+if len(sys.argv) > 2 and sys.argv[2] in ("--text", "--svg"):
+    for filename, names in (text_groups if sys.argv[2] == "--text" else svg_groups).items():
         text = (root / filename).read_text()
         for name in names:
             match = re.search(r"^" + name + r"\s*=\s*\[([^\]]*)\]", text, re.M)

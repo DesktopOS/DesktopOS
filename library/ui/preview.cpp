@@ -30,11 +30,26 @@ namespace desktop::ui::files {
 namespace {
 
 // The format names the helper may answer with; anything else is shown as no format.
-constexpr std::string_view kFormats[] = {
-    "PNG", "JPEG", "WebP", "AVIF",          "BMP",           "WBMP",
-    "ICO", "GIF",  "Text", "TrueType font", "OpenType font", "font collection",
-    "PDF", "WAV",  "AIFF", "FLAC",          "MP3",           "Ogg Vorbis",
-    "Opus"};
+constexpr std::string_view kFormats[] = {"PNG",
+                                         "SVG",
+                                         "JPEG",
+                                         "WebP",
+                                         "AVIF",
+                                         "BMP",
+                                         "WBMP",
+                                         "ICO",
+                                         "GIF",
+                                         "Text",
+                                         "TrueType font",
+                                         "OpenType font",
+                                         "font collection",
+                                         "PDF",
+                                         "WAV",
+                                         "AIFF",
+                                         "FLAC",
+                                         "MP3",
+                                         "Ogg Vorbis",
+                                         "Opus"};
 
 // The most of a title shown, in bytes.
 constexpr size_t kLongestTitle = 200;

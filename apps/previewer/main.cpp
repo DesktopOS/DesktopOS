@@ -272,6 +272,12 @@ private:
       document_ = std::make_unique<Document>();
       return document_->open(encoded_, asked, answer, pages);
     }
+    if (length <= kLargestFile && isSvg(*encoded_)) {
+      auto shown = showSvg(encoded_, asked, answer, pages);
+      if (shown != ::PreviewStatus::UNKNOWN) {
+        return shown;
+      }
+    }
     if (length <= kLargestFile) {
       Tags tags;
       if (auto decoder = openSound(*encoded_, tags)) {

@@ -72,8 +72,8 @@ interface Preview {
     kind :PreviewKind,
 
     # The format, as a person names it: "PNG", "JPEG", "GIF", "WebP", "AVIF", "BMP", "WBMP" or
-    # "ICO", "Text", "TrueType font", "OpenType font" or "font collection", "PDF", or "WAV", "AIFF",
-    # "FLAC", "MP3", "Ogg Vorbis" or "Opus". Empty when it is not known.
+    # "ICO", "SVG", "Text", "TrueType font", "OpenType font" or "font collection", "PDF", or "WAV",
+    # "AIFF", "FLAC", "MP3", "Ogg Vorbis" or "Opus". Empty when it is not known.
     format :Text,
 
     # What the file calls what it holds: a font's family and style, or a document's or recording's

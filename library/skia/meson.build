@@ -31,7 +31,24 @@ skia_wuffs_library = static_library(
   c_args: user_flags + user_include + skia_wuffs_flags + ['-fvisibility=hidden'],
   pic: true,
 )
-skia_link_inputs = [skia_library, skia_text_library, skia_paragraph_library, skia_wuffs_library]
+skia_svg_library = static_library(
+  'skia-svg',
+  skia_svg_sources,
+  sources: [freetype_ftmodule_h],
+  cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_text_flags + expat_include + [
+    '-fvisibility=hidden',
+    '-DSKIA_DLL',
+    '-DSKIA_IMPLEMENTATION=1',
+  ],
+  pic: true,
+)
+skia_link_inputs = [
+  skia_library,
+  skia_text_library,
+  skia_paragraph_library,
+  skia_svg_library,
+  skia_wuffs_library,
+]
 if arch == 'x86_64'
   skia_ml3 = static_library(
     'skia-ml3',
@@ -51,14 +68,15 @@ skia_link_libraries = [
   libwebp_shared_libraries['webp'][0],
   libwebp_shared_libraries['webpdemux'][0],
   libavif_shared_library[0],
+  expat_shared_library[0],
   cxx_shared_library[0],
   base_shared_library[0],
 ]
-# The core, text and paragraph archives go in whole, since much of what they export nothing in the
-# library calls; the rest, Wuffs among them, are searched.
-skia_link_whole = ['@INPUT0@', '@INPUT1@', '@INPUT2@']
+# The core, text, paragraph and SVG archives go in whole, since much of what they export nothing in
+# the library calls; the rest, Wuffs among them, are searched.
+skia_link_whole = ['@INPUT0@', '@INPUT1@', '@INPUT2@', '@INPUT3@']
 skia_link_rest = []
-foreach index : range(3, skia_link_inputs.length() + skia_link_libraries.length())
+foreach index : range(4, skia_link_inputs.length() + skia_link_libraries.length())
   skia_link_rest += '@INPUT' + index.to_string() + '@'
 endforeach
 skia_shared_library = custom_target(
@@ -88,4 +106,4 @@ skia_shared_library = custom_target(
 )
 user_libraries += {'skia': skia_shared_library[0]}
 user_library_schemas += {'skia': []}
-user_library_requires += {'skia': ['libpng', 'libjpeg', 'harfbuzz', 'icuuc']}
+user_library_requires += {'skia': ['libpng', 'libjpeg', 'harfbuzz', 'icuuc', 'expat']}

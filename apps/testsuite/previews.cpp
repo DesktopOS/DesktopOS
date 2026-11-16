@@ -383,6 +383,23 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(preview.status == Status::Locked && preview.kind == Kind::Document,
                "one that needs a password says so");
 
+  // An SVG is drawn at its own size at the scale asked for, or its view box's without one.
+  preview = co_await previewer.decode(folder + "/halves.svg", 2048, 2048, 2);
+  checks.check(preview.status == Status::Decoded && preview.format == "SVG" &&
+                   preview.kind == Kind::Picture && preview.width == 60 && preview.height == 30 &&
+                   sized(preview, 120, 60) && near(colorAt(preview, 0.1f, 0.5f), SK_ColorRED) &&
+                   near(colorAt(preview, 0.9f, 0.5f), SK_ColorBLUE),
+               "an SVG is drawn at its own size, at the scale asked for");
+  preview = co_await previewer.decode(folder + "/boxed.svg", 2048, 2048, 1);
+  checks.check(preview.format == "SVG" && sized(preview, 40, 20) &&
+                   near(colorAt(preview, 0.5f, 0.5f), SK_ColorGREEN),
+               "one giving only a view box at the view box's");
+  preview = co_await previewer.decode(folder + "/words.svg", 2048, 2048, 1);
+  checks.check(preview.format == "SVG" && inked(preview) > 50, "and its text is drawn");
+  preview = co_await previewer.decode(folder + "/page.xml", 2048, 2048, 1);
+  checks.check(preview.status == Status::Decoded && preview.kind == Kind::Text,
+               "XML that is not SVG is text");
+
   // A recording is named by its tags, with the picture it carries, and plays when asked, on the
   // audio output the machine has, if it has one. The machine the suite runs on usually has none.
   struct Recorded {
@@ -513,6 +530,18 @@ int usePreviews() {
     wordsObjects.push_back(part);
   }
   auto wordsPdf = pdf(wordsObjects);
+  std::vector<std::pair<std::string, std::string>> markup = {
+      {"halves.svg", "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                     "width=\"60\" height=\"30\"><rect width=\"30\" height=\"30\" "
+                     "fill=\"red\"/><rect x=\"30\" width=\"30\" height=\"30\" "
+                     "fill=\"blue\"/></svg>\n"},
+      {"boxed.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\"><rect "
+                    "width=\"40\" height=\"20\" fill=\"#00ff00\"/></svg>"},
+      {"words.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"40\">"
+                    "<text x=\"4\" y=\"30\" font-family=\"Noto Sans\" font-size=\"28\">"
+                    "Hello, SVG</text></svg>"},
+      {"page.xml", "<?xml version=\"1.0\"?>\n<page><title>Not a picture</title></page>\n"},
+  };
   namespace recordings = test_recordings;
   auto tone = recordings::tone(44100, 22050);
   std::vector<uint8_t> cover(std::begin(test_pictures::kPng), std::end(test_pictures::kPng));
@@ -549,6 +578,12 @@ int usePreviews() {
                 wordsPdf.size()) &&
           write(folder + "/locked.pdf", reinterpret_cast<const uint8_t *>(lockedPdf.data()),
                 lockedPdf.size()) &&
+          std::all_of(markup.begin(), markup.end(),
+                      [&folder](const auto &file) {
+                        return write(folder + "/" + file.first,
+                                     reinterpret_cast<const uint8_t *>(file.second.data()),
+                                     file.second.size());
+                      }) &&
           std::all_of(sounds.begin(), sounds.end(),
                       [&folder](const auto &sound) {
                         return !sound.second.empty() &&
@@ -573,9 +608,10 @@ int usePreviews() {
   }
 
   for (const char *name :
-       {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "looping.gif", "once.gif",
-        "shapes.pdf", "words.pdf", "locked.pdf", "tone.wav", "tone.aiff", "tone.flac",
-        "silence.mp3", "tone.ogg", "tone.opus", "notes.txt", "binary.dat", "long.log"}) {
+       {"halves.png",  "halves.jpg", "turned.jpg", "green.bmp",  "looping.gif", "once.gif",
+        "shapes.pdf",  "words.pdf",  "locked.pdf", "tone.wav",   "tone.aiff",   "tone.flac",
+        "silence.mp3", "tone.ogg",   "tone.opus",  "halves.svg", "boxed.svg",   "words.svg",
+        "page.xml",    "notes.txt",  "binary.dat", "long.log"}) {
     unlink((folder + "/" + name).c_str());
   }
   rmdir(folder.c_str());

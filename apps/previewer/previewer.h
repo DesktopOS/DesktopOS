@@ -82,6 +82,12 @@ bool isFont(const SkData &contents);
 // saying what it is in `answer`; see font.cpp.
 ::PreviewStatus showFont(sk_sp<SkData> contents, const Asked &asked,
                          ::Preview::OpenResults::Builder answer, Pages &pages);
+// Whether `contents` begin as an SVG picture, and draws one into pages as a picture at its own size
+// at the scale asked for, or smaller to fit, saying what it is in `answer`; see svg.cpp.
+bool isSvg(const SkData &contents);
+::PreviewStatus showSvg(sk_sp<SkData> contents, const Asked &asked,
+                        ::Preview::OpenResults::Builder answer, Pages &pages);
+
 // Whether `contents` hold a PDF document.
 bool isDocument(const SkData &contents);
 

@@ -14,7 +14,7 @@ submodule. SkSL's checked-in generated module data is used without regeneration.
 The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V generation,
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
 decoding, the bundled skcms color management implementation and the text stack described below.
-Ganesh, PDF/SVG, encoders, other codecs and Perfetto are not enabled.
+Ganesh, the PDF and SVG writers, encoders, other codecs and Perfetto are not enabled.
 
 `libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md), JPEG through
 [libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps, WebP, still and animated,
@@ -58,6 +58,16 @@ Skia is the selected general drawing dependency for the DesktopOS-owned native
 UI framework; the framework's applications, the Terminal and the compositor draw with
 it. Applications built in this tree use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
+
+## SVG
+
+`libskia.so` holds Skia's SVG renderer, `SkSVGDOM`: the SVG module, the XML parser it reads
+documents with, over [Expat](../expat/README.md), which `libskia.so` links, and the resources module
+it asks for images and fonts through. `skia-sources.py --svg` reads their source lists from
+`gn/xml.gni` and the modules' `.gni` files. Like the decoders, they are compiled into the target
+library only. Text in an SVG is shaped by the shaper the document is given, Skia's primitive one by
+default, in the fonts of the font manager it is given. [Previewer](../../library/ui/files.md#svg)
+draws SVG files with it.
 
 ## Text
 

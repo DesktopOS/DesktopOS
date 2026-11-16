@@ -278,7 +278,8 @@ holds after the first answer: an animation's frames, a document's pages and a re
 playing. The program calls `open` with the path, the
 most pixels across and down it wants and the window's scale, and ends the helper, closing the
 channel, when the preview moves on or closes. The helper decodes with whichever of Skia's decoders
-the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO. A picture is turned upright as its
+the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO, and an SVG is drawn
+([below](#svg)). A picture is turned upright as its
 EXIF orientation says, and one larger than asked for is made smaller to fit, keeping its
 proportions: JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn
 smaller, smoothed through mipmaps. Its colors are converted to sRGB from the color profile the file
@@ -316,6 +317,18 @@ ended. Showing another file ends the helper of the one before, whose decode, if 
 answers `Stopped`, as `stop` does, so a selection moving quickly through a folder decodes only where
 it stops. A file the program does not see, or that is not there, is `Missing`, and one that is
 neither a picture nor text `Unknown`.
+
+### SVG
+
+A file beginning, after any XML declaration, doctype or comments, with markup that holds an `<svg>`
+element in its first four kilobytes is drawn by Skia's SVG renderer
+([svg.cpp](../../apps/previewer/svg.cpp), [the port](../../ports/skia/README.md#svg)) as a picture,
+format `SVG`: at the size its `width` and `height` give, a CSS pixel to a logical unit, at the scale
+`open` gives, or smaller to fit what was asked for. One sized in percentages, or not at all, is drawn
+at its view box's size, or at CSS's default of 300 by 150 without one. Its text is drawn in the
+system's fonts with Skia's primitive shaper, which shapes no complex scripts. Nothing it links to,
+an image or a font in another file, is loaded. Markup that does not parse as an SVG is shown as
+text, as other XML is.
 
 ### Fonts
 
@@ -394,8 +407,8 @@ The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG redu
 EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
 each frame's color and that they keep to their durations, and one that ends after its last frame,
 shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
-text in a font it does not embed and one locked by a password, opens a recording in each format it
-plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
+text in a font it does not embed and one locked by a password, draws an SVG with a size, one with only a view box and one with text, checks XML that is not
+SVG is text, opens a recording in each format it plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
 as frames of silence, Vorbis and Opus with the system's encoders), checking its tags, length and
 cover and that it seeks, and where the machine has a sound device plays each to its end, reads text with a byte order mark
 and each line ending and the start of a long one, and checks a file holding NUL, a missing file and

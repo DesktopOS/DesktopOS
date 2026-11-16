@@ -1209,7 +1209,13 @@ package_manifests += files('files/files.json')
 # it serves on its startup channel.
 capnp_schemas += {'preview': 'apps/previewer/preview.capnp'}
 program_sources += {
-  'Previewer': files('previewer/main.cpp', 'previewer/font.cpp', 'previewer/pdf.cpp', 'previewer/sound.cpp'),
+  'Previewer': files(
+    'previewer/main.cpp',
+    'previewer/font.cpp',
+    'previewer/pdf.cpp',
+    'previewer/sound.cpp',
+    'previewer/svg.cpp',
+  ),
 }
 program_schemas += {'Previewer': ['preview', 'playback']}
 program_libraries += {

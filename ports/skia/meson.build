@@ -112,6 +112,19 @@ foreach source : run_command(
 endforeach
 skia_text_sources += files('fonts.cpp')
 
+# The SVG renderer: Skia's SVG module, its XML parser over Expat and the resources module it asks
+# for images and fonts through, compiled into the target library only, as the decoders are. Previewer
+# draws SVG files with it. Text in an SVG is shaped by the text stack above.
+skia_svg_sources = files(
+  run_command(
+    find_program('python3'),
+    files('../../tools/skia-sources.py'),
+    skia_root,
+    '--svg',
+    check: true,
+  ).stdout().strip().split('\n'),
+)
+
 # FreeType's headers without FT2_BUILD_LIBRARY, which only its own sources take. ICU's renaming stays
 # on, unlike Skia's bundled build, since this ICU is built with it.
 skia_text_flags = harfbuzz_include + icu_public_flags + freetype_include + [

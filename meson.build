@@ -748,6 +748,7 @@ subdir('ports/icu')
 subdir('ports/skia')
 subdir('ports/vulkan-loader')
 subdir('ports/zlib')
+subdir('ports/expat')
 subdir('ports/zstd')
 subdir('ports/brotli')
 subdir('ports/libwebp')
@@ -1900,6 +1901,7 @@ system_libraries = {
   'libdav1d.so': dav1d_shared_library[0],
   'libavif.so': libavif_shared_library[0],
   'libopus.so': opus_shared_library[0],
+  'libexpat.so': expat_shared_library[0],
   'libogg.so': libogg_shared_library[0],
   'libvorbis.so': libvorbis_shared_library[0],
   'libvorbisfile.so': libvorbisfile_shared_library[0],
@@ -2295,6 +2297,7 @@ license_files = {
   'brotli': 'external/brotli/LICENSE',
   'capnproto': 'external/capnproto/LICENSE',
   'curl': 'external/curl/COPYING',
+  'expat': 'external/expat/expat/COPYING',
   'dav1d': 'external/dav1d/COPYING',
   'freetype/LICENSE.TXT': 'external/freetype/LICENSE.TXT',
   'freetype/FTL.TXT': 'external/freetype/docs/FTL.TXT',
