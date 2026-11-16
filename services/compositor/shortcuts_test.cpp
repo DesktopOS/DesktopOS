@@ -26,6 +26,7 @@ constexpr uint16_t kV = 22;
 constexpr uint16_t kShift = 52;
 constexpr uint16_t kRightShift = 53;
 constexpr uint16_t kControl = 55;
+constexpr uint16_t kAlt = 57;
 constexpr uint16_t kTwo = 29;
 constexpr uint16_t kLeft = 62;
 constexpr uint16_t kPageDown = 69;
@@ -60,7 +61,7 @@ void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t acti
 }
 
 Shortcuts make() {
-  Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift}, {kControl});
+  Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift}, {kControl}, {kAlt});
   shortcuts.bind(kEnter, Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(kC, Modifier::kNone, Command::kCopy);
   shortcuts.bind(kX, Modifier::kNone, Command::kCut);
@@ -70,6 +71,7 @@ Shortcuts make() {
   shortcuts.bind(kLeft, Modifier::kShift, Command::kMoveLeft);
   shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
   shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
+  shortcuts.bind(kLeft, Modifier::kAlt, Command::kWorkspaceToLeft);
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
@@ -163,6 +165,13 @@ int main() {
     shortcuts.take(kLeft, kRelease);
     shortcuts.take(kControl, kRelease);
     command("Shift alone gives Shift's", shortcuts, kLeft, kPress, Command::kMoveLeft);
+    shortcuts.take(kLeft, kRelease);
+    shortcuts.take(kShift, kRelease);
+    shortcuts.take(kAlt, kPress);
+    command("a key bound with Alt needs it", shortcuts, kLeft, kPress, Command::kWorkspaceToLeft);
+    shortcuts.take(kLeft, kRelease);
+    shortcuts.take(kShift, kPress);
+    command("and nothing more", shortcuts, kLeft, kPress, Command::kNone);
   }
   {
     auto shortcuts = make();

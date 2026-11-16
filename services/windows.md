@@ -659,8 +659,8 @@ It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). 
 | Keys | Action |
 |---|---|
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
-| Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
-| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
+| Super+Left, Right, Up or Down | Focus the stack across that side of the focused one, or past its output's edge, on the output beside |
+| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way, or past its output's edge, to the output beside |
 | Super+Enter | Toggle the focused window in or out of fullscreen |
 | Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
@@ -676,6 +676,13 @@ window moved while it shares its stack moves out into a new stack on that side; 
 alone in its stack moves into the stack across that side as its last tab, and its
 own stack's area returns to the stack it was split from. Moving it again carries it
 on.
+
+At an output's edge, where the tree has no stack across, the keys reach the output beside on
+that side, whose edge meets this one's over the most of it. Focusing goes to the stack along
+that output's facing edge level with the middle of the focused window, or else to what its
+workspace would focus, or to nothing on an empty workspace, and that output becomes current.
+Moving takes the window, with its dialogs, to the workspace shown there: a tiled one into the
+stack along the facing edge as its last tab, a floating one floating where it was, held inside.
 
 Fullscreen presents one tiled or floating window over the entire display, without
 its caption, borders or tab strip. The panel, other windows and independent overlays
@@ -725,7 +732,10 @@ below). Over the panel, it is the place the panel shows another workspace, which
 would be sent to (see [Workspaces](#workspaces)). On release it goes there, shown and focused,
 unless it went to another workspace. A drop over nothing, onto the
 caption of the stack it is already a tab of, or onto an edge of a stack it has alone
-leaves it where it was. `Layout::dropAt` decides, tested on the build machine.
+leaves it where it was. `Layout::dropAt` decides, tested on the build machine. Over another
+output, the stacks are those of the workspace shown there, and the window goes to that workspace
+on release, with its dialogs. A floating window being moved goes there as the pointer crosses,
+held inside that output's area, and a dialog stays on its parent's output.
 
 ### Floating windows
 
@@ -886,10 +896,15 @@ window is carried along (below).
 | Super+Ctrl+Shift+Left or Right | Take the focused window to that workspace, and show it |
 | Super+Ctrl+D | Make a workspace after the last, on the current output, and show it |
 | Super+Ctrl+Delete | Delete the workspace shown on the current output |
+| Super+Alt+Left, Right, Up or Down | Move the workspace the current output shows to the output beside on that side |
 
 The number after the last workspace's makes a new one, so Super+Shift with it sends a window
 to a fresh workspace; numbers past that do nothing. Previous and next stop at the current
-output's first and last.
+output's first and last. A workspace moved to another output keeps its number and its windows,
+laid out again for that output, and is shown there, which becomes current; its own output shows
+the workspace before it there, or after it, or, with no other, the one the other output showed,
+which the two exchange. A press on an output's desktop where no window is makes it current, as
+showing a workspace there does.
 Touchpads also switch with a [three-finger horizontal swipe](#input-devices): left shows the
 next workspace and right shows the previous one, stopping at the ends like the shortcuts.
 
@@ -1830,9 +1845,8 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-With several outputs the compositor has one panel, on the first, and one scale for every output.
-A window reaches another output only by being sent to a workspace there: arrow keys and dragging
-stop at its output's edges, and a workspace stays on its output while that is lit (see
+With several outputs the compositor has one panel, on the first, and one scale for every output,
+and places outputs side by side in the order they were lit (see
 [Multiple displays](displays-proposal.md)). It has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.

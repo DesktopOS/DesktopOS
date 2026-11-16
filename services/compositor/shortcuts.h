@@ -80,6 +80,12 @@ enum class Command {
   kNewWorkspace,
   kDeleteWorkspace,
 
+  // Move the workspace shown on the current output to the output beside it on a side.
+  kWorkspaceToLeft,
+  kWorkspaceToRight,
+  kWorkspaceToUp,
+  kWorkspaceToDown,
+
   // Tell the panel to label the focused window's controls, or take the labels away. See
   // apps/shell/README.md#keyboard-hints.
   kHints,
@@ -99,6 +105,7 @@ struct Modifier {
   static constexpr uint8_t kNone = 0;
   static constexpr uint8_t kShift = 1;
   static constexpr uint8_t kControl = 2;
+  static constexpr uint8_t kAlt = 4;
 };
 
 // Decides which keys are the compositor's, the Super keys and every key pressed while one is held,
@@ -106,13 +113,14 @@ struct Modifier {
 // instead, except a key bound to kReleaseCapture.
 //
 // Pure policy, like Idle: key codes are the Key ordinals from drivers/keyboard.capnp, and the
-// caller names which of them are Super, Shift and Control, so this is tested on the build machine
-// without the schema.
+// caller names which of them are Super, Shift, Control and Alt, so this is tested on the build
+// machine without the schema.
 class Shortcuts {
 public:
   Shortcuts(std::vector<uint16_t> super, std::vector<uint16_t> shift,
-            std::vector<uint16_t> control = {})
-      : super_(std::move(super)), shift_(std::move(shift)), control_(std::move(control)) {}
+            std::vector<uint16_t> control = {}, std::vector<uint16_t> alt = {})
+      : super_(std::move(super)), shift_(std::move(shift)), control_(std::move(control)),
+        alt_(std::move(alt)) {}
 
   // Makes Super with `code` and exactly `modifiers` give `command`, with `argument`.
   void bind(uint16_t code, uint8_t modifiers, Command command, uint32_t argument = 0) {
@@ -125,8 +133,8 @@ public:
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
   // command, except that the toggles, fullscreen, the launcher and the menu, and settings, which
-  // opens a window, answer only the press. Shift and Control count whether or not a window saw them
-  // go down.
+  // opens a window, answer only the press. Shift, Control and Alt count whether or not a window saw
+  // them go down.
   //
   // `captured` says the focused window has captured the keyboard. Then a Super press passes, and
   // so does a key pressed while a Super that passed is held, unless it is bound to
@@ -137,6 +145,7 @@ public:
     auto release = action == 0;
     track(shift_, shifts_, code, release);
     track(control_, controls_, code, release);
+    track(alt_, alts_, code, release);
 
     if (std::ranges::contains(super_, code)) {
       if (release) {
@@ -155,7 +164,7 @@ public:
       return {std::ranges::contains(passed_, code)};
     }
 
-    // Any other key pressed while Super is held, Shift and Control too, is not asking for the
+    // Any other key pressed while Super is held, Shift, Control and Alt too, is not asking for the
     // guide.
     if (action == 1 && !down_.empty()) {
       alone_ = false;
@@ -228,7 +237,8 @@ private:
   // A kept key's command, for the modifiers held now.
   Shortcut bound(uint16_t code) const {
     uint8_t modifiers = (shifts_.empty() ? Modifier::kNone : Modifier::kShift) |
-                        (controls_.empty() ? Modifier::kNone : Modifier::kControl);
+                        (controls_.empty() ? Modifier::kNone : Modifier::kControl) |
+                        (alts_.empty() ? Modifier::kNone : Modifier::kAlt);
     for (const auto &binding : bindings_) {
       if (binding.code == code && binding.modifiers == modifiers) {
         return {false, binding.command, binding.argument};
@@ -240,14 +250,16 @@ private:
   std::vector<uint16_t> super_;
   std::vector<uint16_t> shift_;
   std::vector<uint16_t> control_;
+  std::vector<uint16_t> alt_;
   std::vector<Binding> bindings_;
 
-  // The Super, Shift and Control keys held, and the keys pressed while Super was, until they are
-  // released. `passed_` is the Super keys held whose press reached a window.
+  // The Super, Shift, Control and Alt keys held, and the keys pressed while Super was, until they
+  // are released. `passed_` is the Super keys held whose press reached a window.
   std::vector<uint16_t> down_;
   std::vector<uint16_t> passed_;
   std::vector<uint16_t> shifts_;
   std::vector<uint16_t> controls_;
+  std::vector<uint16_t> alts_;
   std::vector<uint16_t> taken_;
 
   // Whether no key but Super has been pressed since a Super key went down with none held.

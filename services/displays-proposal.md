@@ -52,9 +52,11 @@ as it already survives a resize ([windows.md](windows.md#floating-windows)).
 
 Workspaces stay one ordered list with stable identifiers, each assigned to an output. Super+1 to
 Super+9 keep counting the whole list, so a workspace's number does not change when displays come
-and go. Each panel shows only its output's workspaces, with their numbers.
+and go. Each panel shows only its output's workspaces, with their numbers. The keys are built as
+below ([windows.md](windows.md#workspaces)); panels per output, and dropping a workspace's button
+on another, are step 6.
 
-| Keys | Proposed action |
+| Keys | Action |
 |---|---|
 | Super+N | Show workspace N on its output and focus it there |
 | Super+Shift+N | Send the focused window to workspace N, wherever it is |
@@ -62,7 +64,7 @@ and go. Each panel shows only its output's workspaces, with their numbers.
 | Super+Ctrl+D | A new workspace on the focused output |
 | Super+Left, Right, Up, Down | As now, and past the edge of an output, the stack across it on the neighboring output |
 | Super+Shift+arrow | As now, and past the edge, into the neighboring output's shown workspace |
-| Super+Alt+arrow | Move the shown workspace to the output that way (new; [shortcuts.h](compositor/shortcuts.h) gains Alt) |
+| Super+Alt+arrow | Move the shown workspace to the output that way |
 
 Moving a workspace to another output that would leave its own output with none swaps it with the
 workspace shown there. Dropping a workspace's panel button on another output's panel moves it too,
@@ -204,11 +206,11 @@ swapchain, `Scene`, `Pacing`, cursor plane, blanking and wallpaper image). Each 
 on its own: a window is in the scene of the output its workspace is on, and that output's passes
 carry its commits and answer them, so one output's refreshes do not pace another's windows.
 `Workspaces` gives each workspace an output and keeps one shown on each, with the rule for an
-output going away, tested on the build machine. Still to come:
+output going away, tested on the build machine. The arrow keys, Super+Alt and dragging cross
+output edges as [windows.md](windows.md#workspaces) describes. Still to come:
 
-- Finding neighbors across output edges for the arrow keys, and moving a workspace or a dragged
-  window to another output. The outputs' places are `Screen::arrangeOutputs`'s for now; a class
-  tested on the build machine would place them as a person arranges them.
+- Placing outputs as a person arranges them. `Screen::arrangeOutputs` puts them side by side in the
+  order they were lit; a class tested on the build machine would hold the arrangement.
 - The per-set records and the rule for a display arriving, in `Workspaces`.
 - `Compositor.outputs` (new) to tell the shell and Settings what is lit, its logical size, scale,
   name and identity; `Compositor.workspaces` gaining each workspace's output.
@@ -336,7 +338,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 2. The compositor split into a desktop and an `Output`, behavior unchanged (done 2026-11-16, with every lit output composed and the others showing the desktop) | QEMU | 1 |
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
-| 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (the pointer and cursor across outputs, and windows in a workspace per output, done 2026-11-16; keys and dragging across outputs remain) | QEMU, host tests | 2 |
+| 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings | QEMU | 3 |
 | 6. A panel per output, workspace buttons between panels, Settings' displays page | QEMU | 3 |

@@ -501,7 +501,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
 
   desktop::compositor::Shortcuts shortcuts({code(::Key::LEFT_SUPER), code(::Key::RIGHT_SUPER)},
                                            {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)},
-                                           {code(::Key::LEFT_CONTROL), code(::Key::RIGHT_CONTROL)});
+                                           {code(::Key::LEFT_CONTROL), code(::Key::RIGHT_CONTROL)},
+                                           {code(::Key::LEFT_ALT), code(::Key::RIGHT_ALT)});
   shortcuts.bind(code(::Key::C), Modifier::kNone, Command::kCopy);
   shortcuts.bind(code(::Key::X), Modifier::kNone, Command::kCut);
   shortcuts.bind(code(::Key::V), Modifier::kNone, Command::kPaste);
@@ -542,6 +543,10 @@ desktop::compositor::Shortcuts makeShortcuts() {
                  Command::kCarryToNextWorkspace);
   shortcuts.bind(code(::Key::D), Modifier::kControl, Command::kNewWorkspace);
   shortcuts.bind(code(::Key::DELETE), Modifier::kControl, Command::kDeleteWorkspace);
+  shortcuts.bind(code(::Key::LEFT), Modifier::kAlt, Command::kWorkspaceToLeft);
+  shortcuts.bind(code(::Key::RIGHT), Modifier::kAlt, Command::kWorkspaceToRight);
+  shortcuts.bind(code(::Key::UP), Modifier::kAlt, Command::kWorkspaceToUp);
+  shortcuts.bind(code(::Key::DOWN), Modifier::kAlt, Command::kWorkspaceToDown);
   return shortcuts;
 }
 
@@ -636,6 +641,7 @@ constexpr DesktopKeyTitle kDesktopKeys[] = {
     {desktop::compositor::Command::kCarryToNextWorkspace, "Carry the window", "Right, Left"},
     {desktop::compositor::Command::kNewWorkspace, "New workspace"},
     {desktop::compositor::Command::kDeleteWorkspace, "Delete the workspace"},
+    {desktop::compositor::Command::kWorkspaceToLeft, "Move the workspace to a display", "Arrows"},
     {desktop::compositor::Command::kReleaseCapture, "Release keyboard capture"},
 };
 
@@ -953,6 +959,32 @@ public:
   // Focuses `window`, which output `key` shows, or with none takes focus from a window on another
   // output.
   void focusOn(uint32_t key, uint32_t window);
+
+  // The output beside output `key` on a side, sharing that edge with it over the most of it, if
+  // any.
+  std::optional<uint32_t> outputBeside(uint32_t key, desktop::compositor::Side side) const;
+
+  // The window the stack along output `key`'s edge facing `side` shows, level with the middle of
+  // `window`'s content, which is on the output on that side of it; or zero.
+  uint32_t windowFacing(uint32_t key, desktop::compositor::Side side, uint32_t window);
+
+  // For an arrow key at the edge of an output: focuses what the output beside it on `side` shows
+  // across the edge from `window`, or what it would focus, making it current; or moves `window`
+  // there, into the stack across the edge, keeping its focus.
+  void focusAcross(uint32_t window, desktop::compositor::Side side);
+  void moveAcross(uint32_t window, desktop::compositor::Side side);
+
+  // Moves the workspace the current output shows to the output beside it on `side`.
+  void workspaceAcross(desktop::compositor::Side side);
+
+  // Sends the panel's dialogs to the workspace its output shows, keeping what that focuses, since
+  // they are modal to the panel.
+  void gatherPanelDialogs();
+
+  // Moves a window being dragged to another workspace, with the window it is a dialog of and every
+  // dialog of that, leaving focus and the arrangement to the caller. Nothing for the workspace it
+  // is in.
+  void carryTo(uint32_t window, desktop::compositor::Workspace &to);
 
   // Moves a window to the workspace at a position, with the window it is a dialog of and every
   // dialog of that, and shows that workspace if `follow`. False for the panel's dialogs, a window
@@ -3326,6 +3358,16 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     auto kept = menu && (focused == menu->service->identifier() ||
                          ownsPopup(menu->service->identifier(), focused));
     menuDismissed_ = menu && !kept ? menu->popupOwner : 0;
+
+    // A press on another output's desktop, where no window is, makes that output the one a person
+    // is working on, as showing a workspace there does.
+    if (!seat_.under()) {
+      auto key = outputUnder(seat_.x(), seat_.y());
+      if (key != workspaces_.current() && workspaces_.focus(key)) {
+        focusOn(key, 0);
+        answerWorkspaces();
+      }
+    }
   }
 
   // Update the frames first, so a press that also closes a window visibly lands on it.
@@ -3377,11 +3419,22 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // Over the panel, a workspace's target is where it would go instead, sent there on the release.
   auto *home = gesture.moving || gesture.dropped ? workspaces_.holding(gesture.window) : nullptr;
   if (home) {
-    auto key = home->output;
+    // Over another output, a floating window goes to the workspace shown there as the pointer
+    // crosses, and a tiled one lands in that workspace's tree. A dialog goes only with its parent.
+    auto key = outputUnder(gesture.x, gesture.y);
+    auto *over = workspaces_.shownOn(key);
+    if (over == nullptr || isDialog(gesture.window)) {
+      key = home->output;
+      over = home;
+    }
+    if (over != home && home->floating.holds(gesture.window) && gesture.moving) {
+      carryTo(gesture.window, *over);
+      home = over;
+    }
     auto reserved = static_cast<int32_t>(reservedOn(key));
     auto x = workspaceX(key, gesture.x);
     auto y = workspaceY(key, gesture.y);
-    auto drop = home->layout.dropAt(gesture.window, x, y);
+    auto drop = over->layout.dropAt(gesture.window, x, y);
     auto floating = home->floating.holds(gesture.window);
     Rectangle sending;
     const auto *target = key == 0 ? targetAt(gesture.window, x, y + reserved, sending) : nullptr;
@@ -3421,16 +3474,18 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       this->hint(key, {}, 0);
       auto confirmed = false;
       if (!floating && drop.floats) {
+        carryTo(gesture.window, *over);
         toFloating(gesture.window, hint);
         confirmed = true;
       } else if (drop.beside && (!floating || (drop.into && !isDialog(gesture.window)))) {
+        carryTo(gesture.window, *over);
         toTiled(gesture.window, drop);
         confirmed = true;
       }
       if (confirmed && onGpu()) {
         // The granted destination can differ from the preview when the tree is rearranged or a
         // floating rectangle is clamped. Confirm the actual placement, without keeping an image.
-        auto area = home->areaOf(gesture.window);
+        auto area = over->areaOf(gesture.window);
         outputAt(key).scene.confirmDrop(onScreen(key, area), monotonicNow());
       }
     }
@@ -3552,12 +3607,15 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     switch (command) {
     case Command::kMoveLeft:
     case Command::kFocusLeft:
+    case Command::kWorkspaceToLeft:
       return Side::kLeft;
     case Command::kMoveRight:
     case Command::kFocusRight:
+    case Command::kWorkspaceToRight:
       return Side::kRight;
     case Command::kMoveUp:
     case Command::kFocusUp:
+    case Command::kWorkspaceToUp:
       return Side::kTop;
     default:
       return Side::kBottom;
@@ -3618,10 +3676,13 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kMoveRight:
   case Command::kMoveUp:
   case Command::kMoveDown:
-    // The window keeps focus: it is shown wherever it went.
+    // The window keeps focus: it is shown wherever it went. Past its output's edge, it goes to the
+    // output beside.
     if (layout.move(focused, sideOf(command))) {
       home->fullScreen(0);
       arrange(focused, Motion::kEase);
+    } else {
+      moveAcross(focused, sideOf(command));
     }
     return;
 
@@ -3629,9 +3690,11 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kFocusRight:
   case Command::kFocusUp:
   case Command::kFocusDown: {
-    // The stack across may be hidden by fullscreen; focus() restores the workspace first.
+    // The stack across may be hidden by fullscreen; focus() restores the workspace first. Past the
+    // output's edge, it is the output beside's.
     auto across = layout.adjacent(focused, sideOf(command));
     if (across == 0) {
+      focusAcross(focused, sideOf(command));
       return;
     }
 
@@ -3751,7 +3814,167 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kDeleteWorkspace:
     deleteWorkspace(workspaces_.position());
     return;
+
+  case Command::kWorkspaceToLeft:
+  case Command::kWorkspaceToRight:
+  case Command::kWorkspaceToUp:
+  case Command::kWorkspaceToDown:
+    workspaceAcross(sideOf(command));
+    return;
   }
+}
+
+std::optional<uint32_t> Screen::outputBeside(uint32_t key, desktop::compositor::Side side) const {
+  using desktop::compositor::Side;
+  const auto &from = outputAt(key);
+  auto fromRight = int64_t{from.x} + from.scene.output().width;
+  auto fromBottom = int64_t{from.y} + from.scene.output().height;
+  std::optional<uint32_t> found;
+  int64_t most = 0;
+  for (auto other : workspaces_.outputs()) {
+    const auto &to = outputAt(other);
+    if (other == key) {
+      continue;
+    }
+    auto toRight = int64_t{to.x} + to.scene.output().width;
+    auto toBottom = int64_t{to.y} + to.scene.output().height;
+    auto horizontal = side == Side::kLeft || side == Side::kRight;
+    auto touches = side == Side::kLeft    ? toRight == from.x
+                   : side == Side::kRight ? to.x == fromRight
+                   : side == Side::kTop   ? toBottom == from.y
+                                          : to.y == fromBottom;
+    auto shared = horizontal ? std::min(fromBottom, toBottom) - std::max<int64_t>(from.y, to.y)
+                             : std::min(fromRight, toRight) - std::max<int64_t>(from.x, to.x);
+    if (touches && shared > most) {
+      most = shared;
+      found = other;
+    }
+  }
+  return found;
+}
+
+uint32_t Screen::windowFacing(uint32_t key, desktop::compositor::Side side, uint32_t window) {
+  using desktop::compositor::Side;
+  const auto *entry = entryFor(window);
+  if (entry == nullptr || entry->content.empty()) {
+    return 0;
+  }
+  const auto &output = outputAt(key);
+  auto right = static_cast<int32_t>(output.x + output.scene.output().width) - 1;
+  auto bottom = static_cast<int32_t>(output.y + output.scene.output().height) - 1;
+  auto middleX = static_cast<int32_t>(entry->content.x + entry->content.width / 2);
+  auto middleY = static_cast<int32_t>(entry->content.y + entry->content.height / 2);
+  auto x = side == Side::kRight  ? static_cast<int32_t>(output.x)
+           : side == Side::kLeft ? right
+                                 : std::clamp(middleX, static_cast<int32_t>(output.x), right);
+  auto y = side == Side::kBottom ? static_cast<int32_t>(output.y)
+           : side == Side::kTop  ? bottom
+                                 : std::clamp(middleY, static_cast<int32_t>(output.y), bottom);
+  return workspaces_.shownOn(key)->layout.at(workspaceX(key, x), workspaceY(key, y));
+}
+
+void Screen::focusAcross(uint32_t window, desktop::compositor::Side side) {
+  const auto *home = workspaces_.holding(window);
+  auto to = outputBeside(home ? home->output : workspaces_.current(), side);
+  if (!to) {
+    return;
+  }
+  auto &there = *workspaces_.shownOn(*to);
+  auto next = there.fullScreen();
+  if (!next) {
+    next = windowFacing(*to, side, window);
+  }
+  if (!next) {
+    next = focusIn(there);
+  }
+  if (workspaces_.focus(*to)) {
+    answerWorkspaces();
+  }
+  focusOn(*to, next);
+  wake();
+}
+
+void Screen::moveAcross(uint32_t window, desktop::compositor::Side side) {
+  auto root = rootOf(window);
+  const auto *home = workspaces_.holding(root);
+  if (home == nullptr || root == panel_) {
+    return;
+  }
+  auto to = outputBeside(home->output, side);
+  if (!to) {
+    return;
+  }
+  // Into the stack across the edge, as a window moves into the stack across from it on one output:
+  // a tiled window joins the stack a workspace focuses.
+  auto &there = *workspaces_.shownOn(*to);
+  if (auto facing = windowFacing(*to, side, root)) {
+    there.focus = facing;
+  }
+  sendWindow(root, workspaces_.find(there.identifier), true);
+}
+
+void Screen::workspaceAcross(desktop::compositor::Side side) {
+  auto from = workspaces_.current();
+  auto to = outputBeside(from, side);
+  if (!to) {
+    return;
+  }
+  auto position = workspaces_.position();
+  auto &moving = workspaces_.at(position);
+  auto focused = seat_.focus();
+  if (moving.holds(focused)) {
+    moving.focus = focused;
+  }
+  for (auto key : {from, *to}) {
+    outputAt(key).scene.settleEffects();
+  }
+  hint(0, {}, 0);
+  workspaces_.move(position, *to);
+  if (from == 0 || *to == 0) {
+    gatherPanelDialogs();
+  }
+  auto next = focusIn(workspaces_.at(position));
+  arrange(next);
+  focusOn(*to, next);
+  answerWorkspaces();
+  wake();
+}
+
+void Screen::carryTo(uint32_t window, desktop::compositor::Workspace &to) {
+  auto root = rootOf(window);
+  const auto *from = workspaces_.holding(root);
+  if (from == nullptr || from == &to || root == panel_) {
+    return;
+  }
+  auto position = workspaces_.find(to.identifier);
+  uint32_t successor = 0;
+  workspaces_.send(root, position, successor);
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (identifier != root && rootOf(identifier) == root) {
+      workspaces_.send(identifier, position, successor);
+    }
+  }
+  if (workspaces_.focus(to.output)) {
+    answerWorkspaces();
+  }
+}
+
+void Screen::gatherPanelDialogs() {
+  if (!panel_) {
+    return;
+  }
+  auto &shown = *workspaces_.shownOn(0);
+  auto position = workspaces_.find(shown.identifier);
+  auto remembered = shown.focus;
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (entry.parent && rootOf(identifier) == panel_ && !shown.holds(identifier)) {
+      uint32_t successor = 0;
+      workspaces_.send(identifier, position, successor);
+    }
+  }
+  shown.focus = remembered;
 }
 
 uint32_t Screen::rootOf(uint32_t window) {
@@ -3795,7 +4018,9 @@ bool Screen::showWorkspace(size_t position) {
   auto &leaving = *workspaces_.shownOn(key);
   if (&leaving == &workspaces_.at(position)) {
     workspaces_.show(position);
-    focusOn(key, focusIn(leaving));
+    auto next = focusIn(leaving);
+    arrange(next);
+    focusOn(key, next);
     answerWorkspaces();
     wake();
     return true;
@@ -3829,16 +4054,9 @@ bool Screen::showWorkspace(size_t position) {
   auto &shown = workspaces_.shown();
 
   // The panel's dialogs follow on the panel's output, without taking the focus the workspace had.
-  auto remembered = shown.focus;
-  for (const auto &entry : windows_) {
-    auto identifier = entry.service->identifier();
-    if (key == 0 && entry.parent && panel_ && rootOf(identifier) == panel_ &&
-        !shown.holds(identifier)) {
-      uint32_t successor = 0;
-      workspaces_.send(identifier, position, successor);
-    }
+  if (key == 0) {
+    gatherPanelDialogs();
   }
-  shown.focus = remembered;
 
   // A drag in progress ends, since its window is no longer on screen; see Seat::place.
   hint(key, {}, 0);
