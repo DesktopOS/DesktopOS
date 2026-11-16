@@ -332,7 +332,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | Step | Where it is tested | Needs |
 |---|---|---|
 | 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs (done 2026-11-16; the panel's output seen working on the laptop) | QEMU, laptop for the panel | |
-| 2. The compositor split into a desktop and an `Output`, behavior unchanged | QEMU | 1 |
+| 2. The compositor split into a desktop and an `Output`, behavior unchanged (done 2026-11-16, with every lit output composed and the others showing the desktop) | QEMU | 1 |
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs | QEMU, host tests | 2 |

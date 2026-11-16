@@ -7023,6 +7023,11 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
   wanted.setHeight(mode.getHeight());
   wanted.setRefreshMillihertz(mode.getRefreshMillihertz());
   auto configured = co_await request.send();
+  if (configured.status() == desktop::SystemCallError::kNoCall) {
+    // A driver that can light only some of its outputs, as the AMD driver lights only the panel.
+    desktop::base::logInfo("Output %u's driver cannot light it.", identifier);
+    co_return false;
+  }
   if (!configured.ok()) {
     desktop::base::logError("Lighting output %u at %ux%u failed with %ld.", identifier,
                             mode.getWidth(), mode.getHeight(),
