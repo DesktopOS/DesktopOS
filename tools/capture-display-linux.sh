@@ -124,10 +124,15 @@ snapshot() {
  dpms $(cat "$connector/dpms"), ddc $(basename "$(readlink -f "$connector/ddc" 2>/dev/null)")"
       sed "s/^/  /" "$connector/modes"
     done'
+  # sysfs reports the EDID's size as zero, so it is read to find out whether there is one.
   for connector in /sys/class/drm/card*-*; do
-    [ -s "$connector/edid" ] || continue
+    [ -e "$connector/edid" ] || continue
     name=$(basename "$connector")
-    cp "$connector/edid" "$stage/edid-$name.bin"
+    cat "$connector/edid" > "$stage/edid-$name.bin"
+    if [ ! -s "$stage/edid-$name.bin" ]; then
+      rm "$stage/edid-$name.bin"
+      continue
+    fi
     if command -v edid-decode > /dev/null; then
       capture "$stage/edid-$name.txt" edid-decode "$connector/edid"
     fi
