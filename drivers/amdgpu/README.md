@@ -1363,6 +1363,41 @@ display (`SetDisplayCount` 1), a fabric clock of at least 400 MHz, a display con
 clock of at least 300 MHz and a deep sleep clock of 9 MHz, the lowest levels it listed,
 then asked for a 141 MHz display clock through the second mailbox (message 4).
 
+### The HDMI port
+
+On 2026-11-16 Linux 7.2.5 was booted on the same laptop with a Dell U2515H on the HDMI port and
+captured twice with [capture-display-linux.sh](../../tools/capture-display-linux.sh): from the
+console, with the driver bound under tracing as before, and under Hyprland. Neither trace dropped
+events. Firmware showed nothing on the monitor before Linux started. What the captures show:
+
+- **The path.** The port is the display object table's second path, DisplayPort on UNIPHY B with
+  DDC line 2 and hot plug pin 2, which Linux names `DP-1`. In front of it is a Parade PS8209: on
+  DDC line 2 at I2C address 0x40 it answers as a type 2 DP++ adaptor (`DP-HDMI ADAPTOR`, adaptor ID
+  `a0`, OUI `001cf8`, device `PS8209`) passing a TMDS clock of up to 600 MHz (`MAX_TMDS_CLOCK`
+  `f0`). amdgpu read those 32 bytes, then the EDID's two blocks at 0x50, through the display
+  engine's I2C engine (`DC_I2C_*` and `DC_I2C_DDC2_*`), not the AUX channel, and drove the port as
+  HDMI (`SIGNAL_TYPE_HDMI_TYPE_A`).
+- **Hot plug.** Pin 2 interrupts through the IH as client 4 (DCE), source 9
+  (`DCN_1_0__SRCID__DC_HPD2_INT`), with 1 in the entry's first data word, which names the pin
+  counting from 0. Each unplug and replug, at the console and under Hyprland, raised one.
+- **The mode.** The EDID's preferred timing: 241.5 MHz, 2560x1440 of 2720x1481, horizontal sync
+  2608-2640 and positive, vertical sync 1443-1448 and negative; the screen is 553x311 mm.
+- **The pipes.** The monitor got the second of everything, with no pipe split: OTG 1, HUBP 1,
+  DPP 1, MPCC 1 into OPP 1, and DIG 1 as its stream encoder, fed from OTG 1 (`DIG_FE_CNTL` source
+  1) in HDMI mode (`DIG_BE_CNTL` `10030000`), on UNIPHY B. The panel stayed on pipe 0, DIG 0 and the
+  DP DTO. UNIPHY B's PLL was set through its undocumented `DCIO_UNIPHY1_UNIPHY_MACRO_CNTL_RESERVED*`
+  registers, presumably by the video BIOS's pixel clock table, from 242.2993 s in the console
+  trace; the stream, DIG and PHY came on between 242.2996 and 242.3020 s.
+- **Clocks and deadlines.** With both displays lit, the display and DPP clocks were 245.134 MHz,
+  the pixel clock with 0.5% spread and 1% margin, and DCFCLK (300 MHz, 16.6 MHz in deep sleep) and
+  the data fabric (400 MHz) stayed at their lowest levels. Every watermark was 2.813 us higher
+  under Hyprland, whose surfaces were `64K_S_X` with DCC, than with the console's linear ones
+  (urgent 9.750 against 6.937 us). The captures' DTN logs (`amdgpu_dm_dtn_log`) hold each pipe's
+  request, delivery deadline and TTU settings for both layouts.
+- **Audio.** amdgpu set up DIG 1's HDMI audio packets (clock regeneration for 32, 44.1 and 48 kHz)
+  and Azalia endpoint 1 even for the console. The monitor's ELD offers two-channel LPCM.
+- Hyprland placed the monitor right of the panel with their top edges level.
+
 ## Limitations
 
 - **A reset loses every context with work in flight.** A hang that killing waves does not end

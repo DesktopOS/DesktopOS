@@ -273,13 +273,11 @@ A fifth path holds the USB-C connector's lookup records. The integrated system i
 table's external display list repeats paths 1 to 3, with an unidentified capability bit (`0100`)
 on 2 and 3.
 
-No path is an HDMI connector, so the HDMI port is one of the DisplayPort paths behind a converter.
-For HDMI 1.4b that is most likely a passive level shifter (DP++): the GPU sends TMDS, HDMI's own
-signaling, from that UNIPHY and reads the EDID over I2C on the DDC line rather than over AUX, and
-amdgpu's display core would handle it as a DisplayPort connector with a dual-mode adaptor
-attached. If it is an active converter instead, the GPU sends DisplayPort and the link training the
-driver already does for the panel applies. Under Linux the port would show as a `DP-n` connector
-either way. Which path, and which signal, is what the first capture below settles.
+The HDMI port is path 1, behind a Parade PS8209 level shifter that identifies itself as a type 2
+DP++ adaptor passing up to 600 MHz. The GPU sends it TMDS, HDMI's own signaling, from UNIPHY B and
+reads the monitor's EDID over I2C on DDC line 2 rather than over AUX, so the panel's link training
+does not apply. [The HDMI port](../drivers/amdgpu/README.md#the-hdmi-port) has what Linux did with
+it, from the L0 capture.
 
 The display engine has four pipes, of which the driver uses the first, in firmware's mode
 ([Limitations](../drivers/amdgpu/README.md#limitations)).
@@ -292,9 +290,8 @@ the video BIOS's tables for the PHY, encoder and pixel clock through the interpr
 clock through the SMU, the pipe's front end, and the stream. What is new:
 
 - hot plug detect for the other pins, polled and then by interrupt;
-- I2C on a DDC line, through the display engine's I2C engine or its GPIO pins, for the EDID and the
-  dual-mode adaptor's identification, which says whether more than 165 MHz of TMDS clock is
-  allowed;
+- I2C on a DDC line, through the display engine's I2C engine as amdgpu does, for the EDID and the
+  dual-mode adaptor's identification, which says how fast a TMDS clock it passes;
 - the mode itself, from the EDID's timings, on a second timing generator and pipe, rather than a
   recorded configuration;
 - TMDS rather than DisplayPort through the encoder and transmitter tables, an AVI infoframe, and a
@@ -306,22 +303,20 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 
 ### Laptop phases
 
-- **L0, a Linux capture (no code).** [capture-display-linux.sh](../tools/capture-display-linux.sh)
-  collects the connectors and EDIDs, the dual-mode adaptor's identification, amdgpu's report of its
-  pipes and clocks, `dmesg` with DRM's debugging on, and register traces of amdgpu lighting the
-  monitor at probe and of an unplug and replug, once from the console and once under a compositor.
-  It says which path and signal the port uses and gives the known-good sequence, deadlines and
-  clocks for that monitor's mode.
+- **L0, a Linux capture.** Taken on 2026-11-16 with
+  [capture-display-linux.sh](../tools/capture-display-linux.sh), from the console and under
+  Hyprland, with the Dell U2515H the laptop will drive first. Its traces are the known-good
+  sequence for detecting, lighting, unplugging and replugging the monitor, and its DTN logs the
+  deadlines, watermarks and clocks for the panel and the monitor together; see
+  [The HDMI port](../drivers/amdgpu/README.md#the-hdmi-port).
 - **L1, detection.** The driver lists every path, reads each hot plug pin, reads a connected
   display's EDID and adaptor identification, logs them, and logs whether firmware lit any other
   pipe at boot. It reports the monitor as a connected, unlit output. Nothing the panel shows is
   touched.
-- **L2, first light.** The first monitor is 2560x1440 at 60 Hz, a 241.5 MHz pixel clock with the
-  reduced blanking most such monitors' EDIDs give. That is above the 165 MHz a type 1 dual-mode
-  adaptor passes and within HDMI 1.4b's 340 MHz, so L1's adaptor identification has to allow it.
-  It is lit at that mode on the second pipe, through the CPU framebuffer and `Output.flush`, with
-  the deadlines and clocks the capture recorded, and a suite test shows a pattern on it.
-  1920x1080 at 60 Hz (148.5 MHz) is the fallback if the faster clock fails.
+- **L2, first light.** The Dell at its 2560x1440, 241.5 MHz mode, which the PS8209 passes, on the
+  second pipe as amdgpu used it, through the CPU framebuffer and `Output.flush`, with the deadlines,
+  watermarks and clocks the capture recorded for the two displays together, and a suite test that
+  shows a pattern on it.
 - **L3, the calculation.** The bandwidth calculation and deadlines ported, checked on the build
   machine against the trace's values for both the panel's mode and the monitor's, so other monitors
   and modes work.
@@ -340,7 +335,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 |---|---|---|
 | 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs; the SDK and ports rebuilt | QEMU, laptop for the panel | |
 | 2. The compositor split into a desktop and an `Output`, behavior unchanged | QEMU | 1 |
-| L0. The Linux capture | Laptop, by hand | |
+| L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid | QEMU, host tests | 3 |
