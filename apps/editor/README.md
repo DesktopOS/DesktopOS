@@ -39,6 +39,8 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Save As… | `save-as` | Control+Shift+S | |
 | Revert | `revert` | | Read the file again; disabled for a document never saved |
 | Close | `close` | Control+W | |
+| 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
+| Clear Recent Documents | `clear-recent` | | Shown while there are any |
 | Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use checked |
 | Wrap Long Lines | `wrap` | | Checked while on |
 | Line Numbers | `numbers` | | Checked while on |
@@ -47,6 +49,18 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 The keys of the file commands are the standard keys': with vi or Emacs keys they have none, since
 those keys have their own ways to save and open (`:w`, `C-x C-s`), which reach the same requests
 ([editor.md](../../library/ui/editor.md#requests)).
+
+## Recent documents
+
+The menu lists the nine documents the Editor was given most recently, numbered as a File menu lists
+them, below Close, and the launcher finds each by its name or path. They are the
+[recent documents](../../services/open.md#recent-documents) the Open service keeps for the Editor:
+what it was opened with, chose in a dialog or had dropped on it, in any of its windows. The window
+asks for them as it starts and after each Open or Save As in the dialog, through
+`open::recentDocuments` ([recent.h](../../user-include/open/recent.h)), and the service gives it
+each of them again as it answers, so choosing one opens it as Open would, asking first about
+changes not saved. Choosing one does not move it to the top, since the Editor reads it itself rather
+than being given it. Clear Recent Documents forgets them all, as the Privacy page's Forget All does.
 
 ## Settings
 

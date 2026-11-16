@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <open/intent.h>
+#include <open/recent.h>
 #include <optional>
 #include <settings/registry.h>
 #include <settings/watcher.h>
@@ -287,6 +288,7 @@ public:
       ui::editor::Editor::say(host.tree(), "text", std::exchange(loaded_, {}));
     }
     title_ = title();
+    readRecent();
   }
 
   void stop() {
@@ -395,6 +397,21 @@ private:
                         .run = request(Kind::Revert)});
     commands.push_back(
         {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = request(Kind::Close)});
+    // The recent documents, numbered as a File menu lists them, which the Open service gives this
+    // program as it lists them. See apps/editor/README.md#recent-documents.
+    for (size_t index = 0; index < std::min(recent_.size(), kRecentShown); ++index) {
+      const auto &path = recent_[index].path;
+      commands.push_back({.id = "recent-" + std::to_string(index + 1),
+                          .title = std::to_string(index + 1) + " " + ui::files::leaf(path),
+                          .keywords = {"recent", "open recent", path},
+                          .run = [this, path] { requested({.kind = Kind::Open, .path = path}); }});
+    }
+    if (!recent_.empty()) {
+      commands.push_back({.id = "clear-recent",
+                          .title = "Clear Recent Documents",
+                          .keywords = {"recent", "forget"},
+                          .run = [this] { clearRecent(); }});
+    }
     auto keys = [&](ui::editor::Keys keys, const char *value, std::string title) {
       commands.push_back(
           {.id = std::string("keys-") + value,
@@ -423,6 +440,39 @@ private:
                         .chord = ui::Chord::request(','),
                         .run = [this] { showSettings(); }});
     return commands;
+  }
+
+  // How many recent documents the commands list.
+  static constexpr size_t kRecentShown = 9;
+
+  // Reads the recent documents again, as Open Recent lists them, once one may have joined them.
+  void readRecent() {
+    if (running_) {
+      executor_.spawn(recentRead());
+    }
+  }
+  base::Task recentRead() {
+    Work held(*this);
+    auto found = co_await desktop::open::recentDocuments(executor_);
+    if (!running_ || (found == recent_)) {
+      co_return;
+    }
+    recent_ = std::move(found);
+    commands_.refresh();
+    host.invalidate();
+  }
+  void clearRecent() { executor_.spawn(recentCleared()); }
+  base::Task recentCleared() {
+    Work held(*this);
+    if (!co_await desktop::open::forgetRecent(executor_, {})) {
+      say("The recent documents could not be cleared.");
+      co_return;
+    }
+    if (running_) {
+      recent_.clear();
+      commands_.refresh();
+      say("Recent documents cleared.");
+    }
   }
 
   // Keeps a setting for every Editor window, which the watcher then brings to this one.
@@ -588,6 +638,7 @@ private:
       load({chosen.path});
       say(std::exchange(loaded_, {}));
       titled();
+      readRecent();
       host.invalidate();
     };
     dialog_.show(std::move(request));
@@ -643,6 +694,7 @@ private:
     request.name = start.empty() ? "Untitled.txt" : ui::files::leaf(start);
     request.chosen = [this, closing](ui::files::SystemFileDialog::Chosen chosen) {
       save(chosen.path, closing, true);
+      readRecent();
       host.invalidate();
     };
     request.canceled = [this] { after_ = nullptr; };
@@ -712,6 +764,8 @@ public:
 private:
   ui::files::SystemFileDialog dialog_;
   ui::launcher::ApplicationMenu menu_;
+  // This application's recent documents, most recent first, as the Open service last listed them.
+  std::vector<desktop::open::RecentFile> recent_;
 };
 
 // Editor --settings [--smoke]: the editor's settings window, a form over its own domain.

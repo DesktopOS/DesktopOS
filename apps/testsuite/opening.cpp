@@ -4,6 +4,7 @@
  *   SPDX-License-Identifier: MIT
  **********************************************************/
 #include <base/channel.h>
+#include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -18,6 +19,7 @@
 #include <loader.rpc.h>
 #include <open.rpc.h>
 #include <open/intent.h>
+#include <open/recent.h>
 #include <policy.rpc.h>
 #include <settings/opening.h>
 #include <spawn.h>
@@ -307,6 +309,27 @@ void recentDocuments(Checks &checks, const std::string &program, const std::stri
                 "forgetting an application's recent documents");
   checks.expect(application(program, "Recent", kNoTerminal), kMissing,
                 "a recent document once forgotten");
+
+  // The library's calls, as an application's Open Recent menu makes them: the suite's own list,
+  // then none once forgotten.
+  checks.expect(write(kRecent, R"({"recent": [{"application": "TestSuite", "path": ")" + file +
+                                   R"(", "write": true, "used": 1}]})"),
+                true, "giving the suite a file");
+  base::Executor executor;
+  std::vector<open::RecentFile> listed{{"unchanged"}};
+  auto forgotten = false, again = true;
+  auto calls = [&]() -> base::Task {
+    listed = co_await open::recentDocuments(executor);
+    forgotten = co_await open::forgetRecent(executor, {});
+    again = co_await open::forgetRecent(executor, {});
+    executor.stop();
+  };
+  executor.spawn(calls());
+  executor.run();
+  checks.expect(listed == std::vector<open::RecentFile>{{file, true}}, true,
+                "an application's recent documents, as its library lists them");
+  checks.expect(forgotten && !again, true,
+                "an application's recent documents forgotten once through its library");
   if (kept.empty()) {
     (void)unlink(kRecent.c_str());
   } else {
