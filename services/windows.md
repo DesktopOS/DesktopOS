@@ -10,10 +10,14 @@ It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.
 are shown on one of them, the first: the first lit when the compositor starts, or else the first
 with a display connected, which it lights at the display's preferred mode. Every other output with
 a display connected is lit at its preferred mode too, whenever one is plugged in, and shows the
-desktop, composed on the CPU. A display taken away puts its output out: the first output's screen
-keeps its size until a display is connected again, and another output is no longer composed onto
-until then. Placing windows on the other outputs, and the rest of what several displays need, is
-[proposed](displays-proposal.md).
+desktop, composed on the CPU. The outputs sit side by side in one space of pixels, the first at the
+left and each other to the right of the last, top edges level. A mouse or touchpad moves the
+pointer across them where two meet, and elsewhere it stops at the edge; an absolute pointing
+device, as QEMU's tablet is, reaches only the first (`Seat::extend`, tested on the build machine).
+The cursor is drawn on the output it is over, by the display engine only on the first. A display
+taken away puts its output out: the first output's screen keeps its size until a display is
+connected again, and another output is no longer composed onto until then. Placing windows on the
+other outputs, and the rest of what several displays need, is [proposed](displays-proposal.md).
 
 | Component | Responsibility |
 |---|---|

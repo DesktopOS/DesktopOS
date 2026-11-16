@@ -1074,6 +1074,20 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
+def use_relative_pointer(command: list[str]) -> None:
+    """Replaces the machine's tablet with a mouse, which reports motion rather than positions."""
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device":
+            device, separator, properties = command[index].partition(",")
+            replacement = {
+                "virtio-tablet-pci": "virtio-mouse-pci",
+                "virtio-tablet-device": "virtio-mouse-device",
+                "usb-tablet": "usb-mouse",
+            }.get(device)
+            if replacement:
+                command[index] = replacement + separator + properties
+
+
 # The virtio GPU's device ID when a machine has more than one output, which QMP's screendump and a VNC server's
 # display= name it by to reach one output.
 GPU_ID = "video0"
@@ -1863,16 +1877,7 @@ def main() -> int:
         else:
             command += ["-device", device + ",audiodev=audio0,streams=1"]
     if arguments.relative_pointer:
-        for index in range(1, len(command)):
-            if command[index - 1] == "-device":
-                device, separator, properties = command[index].partition(",")
-                replacement = {
-                    "virtio-tablet-pci": "virtio-mouse-pci",
-                    "virtio-tablet-device": "virtio-mouse-device",
-                    "usb-tablet": "usb-mouse",
-                }.get(device)
-                if replacement:
-                    command[index] = replacement + separator + properties
+        use_relative_pointer(command)
     if arguments.install:
         global install_fixture
         install_fixture = os.path.join(directory, "Netboot")

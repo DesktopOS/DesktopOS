@@ -1229,6 +1229,16 @@ private:
   // font, and every output's Scene attached again with it, since a Scene borrows it.
   void retitle();
 
+  // Places the active outputs side by side in one space of pixels, the first at the origin and
+  // each other to the right of the last, top edges level, and has the seat keep the cursor within
+  // them. Called whenever an output is lit, goes dark or changes size.
+  void arrangeOutputs();
+
+  // Shows the cursor on the output it is over, where the seat put it, and nowhere else; and gives
+  // an output's Scene the cursor's picture.
+  void placeCursor();
+  void showCursorPicture(Output &output);
+
   // followOutputs' task; opening an output besides the first once it is lit, and following its
   // mode and what it shows, until its driver ends.
   desktop::base::Task follow(desktop::rpc::Display::Client &engine);
@@ -1755,6 +1765,11 @@ private:
     // Whether it is lit and composed onto. The first output always is, keeping its size while its
     // display is away.
     bool active = false;
+
+    // Where its top left corner is in the pixels of the space every output shares, which the seat
+    // keeps the cursor within: the first's at the origin. See arrangeOutputs().
+    uint32_t x = 0;
+    uint32_t y = 0;
 
     // The display's framebuffer, sized for its largest mode rather than the current one. Mapped
     // once; a resize moves the mode within this memory.
@@ -2954,7 +2969,9 @@ void Screen::recursor() {
     }
     shownPicture_ = picture;
     shown_.clear();
-    out().scene.setCursor(*picture);
+    for (auto &output : outputs_) {
+      showCursorPicture(*output);
+    }
     cursorChanged(true);
     return;
   }
@@ -2964,8 +2981,9 @@ void Screen::recursor() {
 
   shownPicture_.reset();
   shown_ = name;
-  auto found = cursors_.find(name);
-  out().scene.setCursor(found != cursors_.end() ? std::optional(found->second) : std::nullopt);
+  for (auto &output : outputs_) {
+    showCursorPicture(*output);
+  }
   cursorChanged(true);
 }
 
@@ -3302,7 +3320,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 
   recursor();
   if (seat_.placed() && !seat_.relativeOwner()) {
-    out().scene.placeCursor(seat_.x(), seat_.y());
+    placeCursor();
     cursorChanged(false);
   }
 }
@@ -4942,13 +4960,62 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   output.scene.attach({width, height, scale_}, title_.get(), windowIcons_.get(),
                       appearance_.colors);
   rewallpaper(output);
+  showCursorPicture(output);
   if (primary(output)) {
     seat_.attach(width, height, scale_);
     arrange();
   } else {
     wake(output);
   }
+  arrangeOutputs();
   return true;
+}
+
+void Screen::arrangeOutputs() {
+  std::vector<Rectangle> areas;
+  uint32_t right = 0;
+  for (auto &output : outputs_) {
+    if (!output->active || !output->surface) {
+      continue;
+    }
+    const auto &size = output->scene.output();
+    output->x = primary(*output) ? 0 : right;
+    output->y = 0;
+    right = std::max(right, output->x + size.width);
+    areas.push_back({output->x, output->y, size.width, size.height});
+  }
+  seat_.extend(std::move(areas));
+  if (seat_.placed() && !seat_.relativeOwner()) {
+    placeCursor();
+  }
+}
+
+void Screen::placeCursor() {
+  auto x = static_cast<uint32_t>(std::max(seat_.x(), 0));
+  auto y = static_cast<uint32_t>(std::max(seat_.y(), 0));
+  for (auto &output : outputs_) {
+    if (!output->active || !output->surface) {
+      continue;
+    }
+    const auto &size = output->scene.output();
+    if ((x >= output->x) && (x < output->x + size.width) && (y >= output->y) &&
+        (y < output->y + size.height)) {
+      output->scene.placeCursor(static_cast<int32_t>(x - output->x),
+                                static_cast<int32_t>(y - output->y));
+    } else {
+      output->scene.hideCursor();
+    }
+  }
+}
+
+void Screen::showCursorPicture(Output &output) {
+  if (shownPicture_) {
+    output.scene.setCursor(*shownPicture_);
+  } else if (auto found = cursors_.find(shown_); found != cursors_.end()) {
+    output.scene.setCursor(found->second);
+  } else {
+    output.scene.setCursor(std::optional<Scene::Cursor>());
+  }
 }
 
 void Screen::retitle() {
@@ -7154,7 +7221,9 @@ desktop::base::Async<bool> Screen::open(Output &output, desktop::rpc::Display::C
   executor_.spawn(watchShowing(output));
   auto width = mode.results().getWidth();
   auto height = mode.results().getHeight();
-  output.active = width && height && resize(output, width, height, mode.results().getStride());
+  // Active before it is resized, which arranges the active outputs.
+  output.active = width && height;
+  output.active = output.active && resize(output, width, height, mode.results().getStride());
   if (output.active) {
     desktop::base::logInfo("Composing output %u, %ux%u, showing the desktop.", output.identifier,
                            width, height);
@@ -7176,10 +7245,12 @@ desktop::base::Task Screen::watchMode(Output &output) {
     auto width = changed.results().getWidth();
     auto height = changed.results().getHeight();
     auto was = output.active;
-    output.active = width && height && resize(output, width, height, changed.results().getStride());
+    output.active = width && height;
+    output.active = output.active && resize(output, width, height, changed.results().getStride());
     if (output.active != was) {
       desktop::base::logInfo("Output %u is %s.", output.identifier,
                              output.active ? "lit again" : "dark");
+      arrangeOutputs();
     }
   }
 }

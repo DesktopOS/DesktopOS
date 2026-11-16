@@ -409,6 +409,37 @@ int main() {
     checkValue("in both axes", seat.y(), 99);
   }
 
+  // With a second output, shorter, beside the first: the cursor crosses where they meet and stops
+  // at the edges they do not share.
+  {
+    Seat seat;
+    seat.attach(100, 100, 120);
+    seat.axes(false, 0, 0);
+    seat.extend({{0, 0, 100, 100}, {100, 0, 50, 40}});
+    std::vector<Delivery> out;
+
+    seat.pointer(kRelative, 90, 20, 0, 0, 0, 0, out);
+    seat.pointer(kRelative, 30, 0, 0, 0, 0, 0, out);
+    checkValue("the cursor crosses to the second output", seat.x(), 120);
+    checkValue("at the same height", seat.y(), 20);
+
+    seat.pointer(kRelative, 1000, 0, 0, 0, 0, 0, out);
+    checkValue("and stops at its far edge", seat.x(), 149);
+
+    seat.pointer(kRelative, -60, 50, 0, 0, 0, 0, out);
+    checkValue("below the second output, it goes back to the first", seat.x(), 89);
+    checkValue("at the height it moved to", seat.y(), 70);
+
+    seat.pointer(kRelative, 30, 0, 0, 0, 0, 0, out);
+    checkValue("and stops at the first's edge where the second does not reach", seat.x(), 99);
+    checkValue("keeping its height", seat.y(), 70);
+
+    seat.extend({{0, 0, 100, 100}});
+    seat.pointer(kRelative, 0, -60, 0, 0, 0, 0, out);
+    seat.pointer(kRelative, 30, 0, 0, 0, 0, 0, out);
+    checkValue("with the second output gone, the cursor stops at the first's edge", seat.x(), 99);
+  }
+
   // Keyboard focus is requested and then stays put.
   {
     Seat seat;

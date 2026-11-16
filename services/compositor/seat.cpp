@@ -9,6 +9,7 @@
 #include "seat.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <icons/cursors.h>
 #include <window/drag.h>
 
@@ -51,8 +52,40 @@ void Seat::attach(uint32_t width, uint32_t height, uint32_t scale) {
   height_ = height;
   chrome_ = Frame(scale);
   threshold_ = pixelsFor(kDragThreshold, scale ? scale : kUnitScale);
-  x_ = clamp(x_, static_cast<int32_t>(width_));
-  y_ = clamp(y_, static_cast<int32_t>(height_));
+  confine(x_, y_);
+}
+
+void Seat::extend(std::vector<Rectangle> areas) {
+  areas_ = std::move(areas);
+  confine(x_, y_);
+}
+
+void Seat::confine(int64_t x, int64_t y) {
+  auto areas = areas_;
+  if (areas.empty()) {
+    areas.push_back({0, 0, width_, height_});
+  }
+  auto found = false;
+  int64_t best = 0;
+  for (const auto &area : areas) {
+    if (area.empty()) {
+      continue;
+    }
+    auto nearX = std::clamp<int64_t>(x, area.x, int64_t{area.right()} - 1);
+    auto nearY = std::clamp<int64_t>(y, area.y, int64_t{area.bottom()} - 1);
+    auto distance = (nearX - x) * (nearX - x) + (nearY - y) * (nearY - y);
+    if (!found || (distance < best)) {
+      found = true;
+      best = distance;
+      x_ = static_cast<int32_t>(nearX);
+      y_ = static_cast<int32_t>(nearY);
+    }
+  }
+  // Before any screen, the cursor is wherever it was put.
+  if (!found) {
+    x_ = static_cast<int32_t>(std::clamp<int64_t>(x, INT32_MIN, INT32_MAX));
+    y_ = static_cast<int32_t>(std::clamp<int64_t>(y, INT32_MIN, INT32_MAX));
+  }
 }
 
 void Seat::axes(bool absolute, uint32_t width, uint32_t height) {
@@ -435,8 +468,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
                static_cast<int32_t>(height_));
     placed_ = true;
   } else if (motion == kMotionRelative) {
-    x_ = clamp(x_ + x, static_cast<int32_t>(width_));
-    y_ = clamp(y_ + y, static_cast<int32_t>(height_));
+    confine(int64_t{x_} + x, int64_t{y_} + y);
     placed_ = true;
   } else if (motion != kMotionNone) {
     return gesture;

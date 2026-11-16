@@ -265,6 +265,12 @@ public:
   // scale determines border widths for hit-testing.
   void attach(uint32_t width, uint32_t height, uint32_t scale);
 
+  // Every output's area in pixels of one space, the first the screen attach() sized, at the origin,
+  // and the others beside it. The cursor is kept within them: moved past where two meet, it
+  // crosses, and elsewhere it stops at the edge, going to the nearest point of any. An absolute
+  // device still maps onto the first. With none, the first alone.
+  void extend(std::vector<Rectangle> areas);
+
   // The pointer device's coordinate system. An absolute device's range is scaled to the screen; a
   // relative device moves the cursor by its reported deltas and has no range.
   void axes(bool absolute, uint32_t width, uint32_t height);
@@ -420,6 +426,10 @@ private:
 
   int32_t x_ = 0;
   int32_t y_ = 0;
+  std::vector<Rectangle> areas_;
+
+  // Moves the cursor to the point of the outputs nearest `x`, `y`.
+  void confine(int64_t x, int64_t y);
   bool placed_ = false;
 
   std::vector<Placement> windows_;

@@ -28,6 +28,9 @@ A step file is a JSON list of steps, each an object with one action:
     {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right or middle, and
                                                          count 2 for a double click
     {"move": [x, y]}                                     move the pointer there
+    {"nudge": [dx, dy]}                                  move the pointer by this much, for a machine started
+                                                         with --relative-pointer, whose mouse reports
+                                                         motion; the compositor may accelerate it
     {"drag": [[x, y], [x, y]], "button": "left"}         press at the first pixel and release at the second
     {"press": [x, y], "button": "left"}                  move to a pixel and press, holding the button
     {"release": [x, y], "button": "left"}                move there in steps from where the pointer last went, as
@@ -177,6 +180,7 @@ ACTIONS = {
     "key": {"hold"},
     "click": {"button", "count"},
     "move": set(),
+    "nudge": set(),
     "drag": {"button"},
     "press": {"button"},
     "release": {"button"},
@@ -408,6 +412,8 @@ class Machine:
         self.outputs = arguments.outputs
         if self.outputs != 1:
             run.set_outputs(command, self.outputs)
+        if arguments.relative_pointer:
+            run.use_relative_pointer(command)
         if arguments.memory:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
@@ -618,6 +624,13 @@ class Machine:
         for _ in range(int(step.get("count", 1))):
             self.button(name, True)
             self.button(name, False)
+        return ""
+
+    def do_nudge(self, value, step) -> str:
+        if not (isinstance(value, list) and len(value) == 2 and all(isinstance(each, int) for each in value)):
+            raise StepError("nudge takes [dx, dy]")
+        events = [{"type": "rel", "data": {"axis": axis, "value": delta}} for axis, delta in zip(("x", "y"), value)]
+        self.command("input-send-event", {"events": events})
         return ""
 
     def do_move(self, value, step) -> str:
@@ -948,6 +961,8 @@ def start(arguments) -> int:
         command += ["--size", arguments.size]
     if arguments.outputs != 1:
         command += ["--outputs", str(arguments.outputs)]
+    if arguments.relative_pointer:
+        command += ["--relative-pointer"]
     if arguments.memory:
         command += ["--memory", arguments.memory]
     for port in arguments.forward:
@@ -1005,6 +1020,11 @@ def main() -> int:
             default=1,
             metavar="N",
             help="give the virtio GPU N outputs, each with a VNC server; QEMU shows the others once resized",
+        )
+        command.add_argument(
+            "--relative-pointer",
+            action="store_true",
+            help="a mouse in place of the tablet, which nudge steps move and click steps cannot place",
         )
         command.add_argument("--memory", metavar="SIZE", help="RAM in QEMU's notation, in place of the build's")
         command.add_argument(
