@@ -2296,6 +2296,29 @@ public:
       }
       options.grants.insert(options.grants.end(), kept.begin(), kept.end());
 
+      // Files beside the intent's that the program reads with them, to read, where the program
+      // that asked sees them whole. See services/open.md#related-files.
+      std::vector<desktop::filesystem::FileGrant> related;
+      for (auto grant : context.params().getRelated()) {
+        related.push_back({grant.getPath().cStr(), false});
+      }
+      if (!desktop::filesystem::view::checkGrants(related, error)) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      if (const auto *grantor = related.empty() ? nullptr
+                                                : grantorFor(context.params().getGrantor(),
+                                                             context.params().getAsker())) {
+        for (auto &grant : related) {
+          if (desktop::filesystem::view::covered(grantor->permissions.files, grant.path) &&
+              std::ranges::none_of(options.grants, [&](const auto &held) {
+                return desktop::filesystem::view::same(held.path, grant.path);
+              })) {
+            options.grants.push_back(std::move(grant));
+          }
+        }
+      }
+
       options.opened = true;
       options.ownView = true;
       options.ceiling.reset();
@@ -2312,7 +2335,7 @@ public:
         options.approval = std::move(approved);
       }
     } else if (!options.grants.empty() || context.params().getApproval().getGiven() ||
-               context.params().hasKept()) {
+               context.params().hasKept() || context.params().hasRelated()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     } else if (auto granting = context.params().getGrantor()) {
@@ -2443,6 +2466,12 @@ public:
 
     if (auto granting = context.params().getGrantor()) {
       const auto *grantor = sessionById(granting);
+      // Optional grants the grantor does not see whole are left out.
+      if (grantor && context.params().getOptional()) {
+        std::erase_if(grants, [&](const desktop::filesystem::FileGrant &grant) {
+          return !desktop::filesystem::view::covered(grantor->permissions.files, grant.path);
+        });
+      }
       if (!grantor || grantor->ended ||
           !desktop::filesystem::view::seenBy(grantor->permissions.files, grants)) {
         desktop::base::logWarning("%s was not given files %s does not see.",
@@ -2523,6 +2552,9 @@ public:
   widenSandbox(Session &target, std::vector<desktop::filesystem::FileGrant> grants,
                std::string giver) {
     namespace view = desktop::filesystem::view;
+    if (grants.empty()) {
+      co_return SystemCallError::kSuccess;
+    }
     // Copied, since the session may be collected while the namespace is being told.
     auto application = target.application;
     std::vector<uint64_t> widened;

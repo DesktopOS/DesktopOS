@@ -143,6 +143,8 @@ struct Opens {
   // Bounds on what a manifest may declare, since a bundle's is read from the user volume.
   static constexpr size_t kMaximumTypes = 64;
   static constexpr size_t kMaximumSchemes = 16;
+  static constexpr size_t kMaximumRelated = 16;
+  static constexpr size_t kMaximumExtension = 16;
 
   // Media types, each a type of the registry or a family of them: the program opens files of these
   // and of every type that conforms to one.
@@ -150,6 +152,11 @@ struct Opens {
 
   // URL schemes, in lower case and without the colon.
   std::vector<std::string> schemes;
+
+  // Extensions, in lower case and without the dot, of the files beside one it is given that it is
+  // given to read too: `srt` gives a video player movie.srt and movie.en.srt with movie.mkv. See
+  // services/open.md#related-files.
+  std::vector<std::string> related;
 
   bool operator==(const Opens &) const = default;
 };

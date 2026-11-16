@@ -80,9 +80,11 @@ struct Handler {
   std::string path;
   std::string bundle;
 
-  // The media types and URL schemes it opens, as declared.
+  // The media types and URL schemes it opens, as declared, and the extensions of files related to
+  // the files it opens, which it is given beside them (services/open.md#related-files).
   std::vector<std::string> types;
   std::vector<std::string> schemes;
+  std::vector<std::string> related;
 
   // What the person's choices name it by, its identity (security.md#identity): its name for a
   // system program, the path of its program for a bundle.

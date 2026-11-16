@@ -1002,7 +1002,18 @@ bool isIconName(std::string_view name) {
   });
 }
 
-// The types and schemes a handler opens, each named once.
+// Whether `extension` is written as `related` names one: lower-case letters and digits, without
+// the dot, at most Opens::kMaximumExtension of them.
+bool isExtension(std::string_view extension) {
+  return !extension.empty() && (extension.size() <= Opens::kMaximumExtension) &&
+         std::ranges::all_of(extension, [](char character) {
+           return ((character >= 'a') && (character <= 'z')) ||
+                  ((character >= '0') && (character <= '9'));
+         });
+}
+
+// The types and schemes a handler opens and the extensions of files related to them, each named
+// once.
 bool parseOpens(const boost::json::value &value, Opens &opens, std::string &error) {
   auto object = value.if_object();
   if (!object || object->empty()) {
@@ -1010,7 +1021,7 @@ bool parseOpens(const boost::json::value &value, Opens &opens, std::string &erro
     return false;
   }
   for (const auto &member : *object) {
-    if ((member.key() != "types") && (member.key() != "schemes")) {
+    if ((member.key() != "types") && (member.key() != "schemes") && (member.key() != "related")) {
       error = "unknown opens key \"" + std::string(member.key()) + "\"";
       return false;
     }
@@ -1045,7 +1056,8 @@ bool parseOpens(const boost::json::value &value, Opens &opens, std::string &erro
   return list("types", Opens::kMaximumTypes, applications::isTypeName, "a media type",
               opens.types) &&
          list("schemes", Opens::kMaximumSchemes, applications::isScheme, "a URL scheme",
-              opens.schemes);
+              opens.schemes) &&
+         list("related", Opens::kMaximumRelated, isExtension, "an extension", opens.related);
 }
 
 bool parseLaunchEntry(const boost::json::value &value, LaunchEntry &entry, std::string &error) {

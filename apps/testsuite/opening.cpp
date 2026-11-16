@@ -680,6 +680,8 @@ void handled(Checks &checks, const std::string &root) {
   const auto sound = root + "/opening-sound";
   const auto misnamed = root + "/opening-misnamed.flac";
   const auto text = root + "/opening-text.txt";
+  const auto subtitles = root + "/opening-sound.srt";
+  const auto notes = root + "/opening-sound.txt";
   const std::string choices = "/User/Settings/System/Opening.json";
   auto madeApps = !mkdir("/User/Apps", 0755);
   auto kept = read(kApprovals);
@@ -688,7 +690,7 @@ void handled(Checks &checks, const std::string &root) {
   auto hadSettings = access("/User/Settings", F_OK) == 0;
   auto hadSystem = access("/User/Settings/System", F_OK) == 0;
   auto remove = [&] {
-    for (const auto &path : {manifest, program, record, sound, misnamed, text}) {
+    for (const auto &path : {manifest, program, record, sound, misnamed, text, subtitles, notes}) {
       (void)unlink(path.c_str());
     }
     (void)rmdir(bundle.c_str());
@@ -700,7 +702,8 @@ void handled(Checks &checks, const std::string &root) {
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) ||
       !write(manifest, R"({"program": "TypeProbe", "application": {"opens":
-                            {"types": ["audio/flac", "text/plain"], "schemes": ["probe"]}}})") ||
+                            {"types": ["audio/flac", "text/plain"], "schemes": ["probe"],
+                             "related": ["srt"]}}})") ||
       !write(kApprovals,
              R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})") ||
       !write(sound, std::string("fLaC\0\0\0\x22", 8)) || !write(misnamed, "plain words") ||
@@ -738,6 +741,15 @@ void handled(Checks &checks, const std::string &root) {
                 "the intent an application is opened for a file with");
   checks.expect(files({sound}, "Terminal"), -static_cast<int>(SystemCallError::kNotFound),
                 "opening a file with an application that does not open it");
+
+  // The files beside it named for it with an extension it declares related are given too, to
+  // read, and no others. See services/open.md#related-files.
+  checks.expect(write(subtitles, "1") && write(notes, "notes"), true, "writing related files");
+  checks.expect(files({sound}), kAllowed, "opening a file with related files beside it");
+  checks.expect(read(record) == "\naudio/flac\n" + sound + " 0:0\nbeside " + subtitles + "\n", true,
+                "the files related to a file opened, given beside it");
+  (void)unlink(subtitles.c_str());
+  (void)unlink(notes.c_str());
 
   // The person's choice comes first, even over the system's own handler.
   std::string error;

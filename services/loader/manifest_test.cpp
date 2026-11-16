@@ -1143,6 +1143,21 @@ int run() {
     expectApplicationRefused(R"({"application":{"opens":{"schemes":["https:"]}}})", "not written");
     expectApplicationRefused(R"({"application":{"opens":{"types":["text/plain","text/plain"]}}})",
                              "repeated");
+
+    // The extensions of related files, lower-case letters and digits without the dot.
+    if (!loader::parseApplication(
+            R"({"application":{"opens":{"types":["video/*"],"related":["srt","ass","vtt"]}}})",
+            application, applicationError) ||
+        (application.opens.related != std::vector<std::string>{"srt", "ass", "vtt"})) {
+      std::fprintf(stderr, "The related files a program opens were read wrongly: %s.\n",
+                   applicationError.c_str());
+      ++failures;
+    }
+    expectApplicationRefused(R"({"application":{"opens":{"related":[".srt"]}}})", "not written");
+    expectApplicationRefused(R"({"application":{"opens":{"related":["SRT"]}}})", "not written");
+    expectApplicationRefused(R"({"application":{"opens":{"related":["srt","srt"]}}})", "repeated");
+    expectApplicationRefused(R"({"application":{"opens":{"related":["abcdefghijklmnopq"]}}})",
+                             "not written");
   }
 
   std::vector<loader::Declaration> declarations;

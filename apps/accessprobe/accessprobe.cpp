@@ -465,6 +465,18 @@ int probeOpened(const char *name) {
     if (auto read = probeFile("read", file.path.c_str())) {
       return read;
     }
+    // Which files beside it named for it it was given too, as one declaring `related` extensions
+    // is (services/open.md#related-files): of its stem with .srt and with .txt.
+    auto slash = file.path.rfind('/');
+    auto dot = file.path.rfind('.');
+    auto stem =
+        ((dot != std::string::npos) && (dot > slash + 1)) ? file.path.substr(0, dot) : file.path;
+    for (const char *extension : {".srt", ".txt"}) {
+      auto beside = stem + extension;
+      if ((beside != file.path) && (probeFile("read", beside.c_str()) == kAllowed)) {
+        record += "beside " + beside + "\n";
+      }
+    }
   }
   std::string program(name);
   auto path = "/User/State/" + program.substr(program.rfind('/') + 1) + "/opened";

@@ -275,6 +275,10 @@ same dialog for a program that never shows it ([chosen folders](services/open.md
 The dialog says the application will see everything in the folder, what is added later included,
 and refuses one that holds applications' data.
 
+**Built** for related files: an application that declares the extensions of files it reads beside
+the ones it opens, as a video player its subtitles, is given those beside each file it is given, to
+read ([related files](services/open.md#related-files)).
+
 **Built** for recent documents: a file or folder given by a dialog, a drop or an opening goes on
 the application's list, which the Policy service keeps, 32 for each application, and `Open.recent`
 answers and gives again, so an Open Recent menu needs nothing of the application's own; being on

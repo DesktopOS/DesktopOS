@@ -24,7 +24,9 @@
 #include <base/timer.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <cctype>
 #include <chrono>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
@@ -145,6 +147,55 @@ std::string nameOf(const std::string &application) {
   return slash == std::string::npos ? application : application.substr(slash + 1);
 }
 
+// The most files related to one given file, and to all given at once, that are given beside them.
+constexpr size_t kMostRelatedEach = 16;
+constexpr size_t kMostRelated = 64;
+
+// The files beside `path` that an application naming `related` extensions reads with it: those in
+// its folder named its stem, a dot, anything, and one of the extensions, ignoring case, such as
+// movie.srt and movie.en.srt beside movie.mkv, at most kMostRelatedEach. Names only: nothing is
+// read. See services/open.md#related-files.
+std::vector<std::string> relatedTo(const std::string &path,
+                                   const std::vector<std::string> &related) {
+  std::vector<std::string> found;
+  auto slash = path.rfind('/');
+  if (related.empty() || (slash == std::string::npos) || (slash + 1 >= path.size())) {
+    return found;
+  }
+  auto folder = (slash == 0) ? std::string("/") : path.substr(0, slash);
+  auto name = path.substr(slash + 1);
+  auto dot = name.rfind('.');
+  auto stem = (dot == std::string::npos || dot == 0) ? name : name.substr(0, dot);
+  auto lower = [](std::string text) {
+    for (auto &character : text) {
+      character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    }
+    return text;
+  };
+  auto prefix = lower(stem + ".");
+
+  auto *directory = ::opendir(folder.c_str());
+  if (!directory) {
+    return found;
+  }
+  while (const auto *entry = ::readdir(directory)) {
+    std::string candidate = entry->d_name;
+    auto folded = lower(candidate);
+    auto last = folded.rfind('.');
+    if ((folded == lower(name)) || !folded.starts_with(prefix) || (last == std::string::npos) ||
+        (last + 1 < prefix.size()) || !std::ranges::contains(related, folded.substr(last + 1))) {
+      continue;
+    }
+    found.push_back(filesystem::view::normal(folder + "/" + candidate));
+    if (found.size() >= kMostRelatedEach) {
+      break;
+    }
+  }
+  ::closedir(directory);
+  std::ranges::sort(found);
+  return found;
+}
+
 // What a Choose Folder dialog tells the person choosing for `application`.
 std::string folderNote(const std::string &application, bool write) {
   auto note = nameOf(application) + (write ? " will see and change" : " will see") +
@@ -195,7 +246,8 @@ public:
   base::Async<SystemCallError> widen(uint64_t session,
                                      std::vector<std::pair<std::string, bool>> files, bool chosen,
                                      uint64_t grantor, std::string *application = nullptr,
-                                     std::vector<std::pair<std::string, bool>> *given = nullptr) {
+                                     std::vector<std::pair<std::string, bool>> *given = nullptr,
+                                     bool optional = false) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       co_return opened.status();
@@ -213,6 +265,7 @@ public:
     }
     request.setChosen(chosen);
     request.setGrantor(grantor);
+    request.setOptional(optional);
     auto widened = co_await request.send();
     transport.stop();
     if (widened.ok() && application) {
@@ -623,6 +676,55 @@ public:
     return ranked;
   }
 
+  // The files beside `paths` that `application` declares it reads with them
+  // (services/open.md#related-files), leaving out those among `paths`, each once, at most
+  // kMostRelated.
+  std::vector<std::string> related(const std::string &application,
+                                   const std::vector<std::string> &paths) {
+    std::vector<std::string> extensions;
+    catalog_.read();
+    for (const auto &handler : catalog_.handlers()) {
+      if (handler.application() == application) {
+        extensions = handler.related;
+        break;
+      }
+    }
+    std::vector<std::string> found;
+    for (const auto &path : paths) {
+      for (auto &sibling : relatedTo(path, extensions)) {
+        auto known = [&](const std::string &other) {
+          return filesystem::view::same(other, sibling);
+        };
+        if ((found.size() < kMostRelated) && std::ranges::none_of(paths, known) &&
+            std::ranges::none_of(found, known)) {
+          found.push_back(std::move(sibling));
+        }
+      }
+    }
+    return found;
+  }
+
+  // Gives the running program `session`, the application `application`, to read, the files beside
+  // `paths` it declares it reads with them, as `grantor` sees them when it is not zero, leaving out
+  // what that program does not see. False if they could not be given.
+  base::Async<bool> giveRelated(uint64_t session, const std::string &application,
+                                const std::vector<std::string> &paths, uint64_t grantor) {
+    auto siblings = related(application, paths);
+    if (siblings.empty()) {
+      co_return true;
+    }
+    std::vector<std::pair<std::string, bool>> files;
+    for (auto &sibling : siblings) {
+      files.emplace_back(std::move(sibling), false);
+    }
+    auto status = co_await widen(session, std::move(files), false, grantor, nullptr, nullptr, true);
+    if (status != SystemCallError::kSuccess) {
+      base::logWarning("The files related to what %s was given were not given: %ld.",
+                       application.c_str(), static_cast<long>(status));
+    }
+    co_return status == SystemCallError::kSuccess;
+  }
+
   // The installed application `path` names, with the entry `entry` names, or null. The catalog is
   // read again each time, so a bundle installed since is found; the system's manifests are read
   // once, since the system volume is sealed.
@@ -693,6 +795,17 @@ public:
       }
       request.setGrantor(opening.grantor);
       request.setAsker(opening.asker);
+
+      // And the files beside them it reads with them, where the grantor sees them.
+      std::vector<std::string> paths;
+      for (const auto &file : opening.intent.files) {
+        paths.push_back(file.path);
+      }
+      auto siblings = related(identityOf(opening.name), paths);
+      auto relatedGrants = request.initRelated(static_cast<unsigned>(siblings.size()));
+      for (unsigned index = 0; index < relatedGrants.size(); ++index) {
+        relatedGrants[index].setPath(siblings[index].c_str());
+      }
 
       auto intent = sendIntent(opening.intent);
       if (!intent.valid()) {
@@ -1291,6 +1404,7 @@ public:
     if (!(save && protectedFile(*chosen))) {
       (void)co_await broker_.remember(application_, {{*chosen, save}});
     }
+    (void)co_await broker_.giveRelated(session_, application_, {*chosen}, 0);
     context.results().setPath(chosen->c_str());
     context.reply();
     co_return;
@@ -1326,6 +1440,11 @@ public:
         context.fail(widened);
         co_return;
       }
+      std::vector<std::string> paths;
+      for (const auto &file : files) {
+        paths.push_back(file.first);
+      }
+      (void)co_await broker_.giveRelated(session_, application_, paths, 0);
     }
     auto listed = context.results().initFiles(static_cast<unsigned>(files.size()));
     for (unsigned index = 0; index < listed.size(); ++index) {
@@ -1434,6 +1553,14 @@ public:
       }
     }
     (void)co_await broker_.remember(target, kept);
+
+    // And the files beside them it reads with them, as far as the grantor sees them.
+    std::vector<std::string> paths;
+    for (const auto &file : files) {
+      paths.push_back(file.first);
+    }
+    (void)co_await broker_.giveRelated(context.params().getSession(), target, paths,
+                                       context.params().getGrantor());
     context.reply();
     co_return;
   }

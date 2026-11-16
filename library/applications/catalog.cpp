@@ -117,6 +117,7 @@ void addHandler(const loader::Application &application, const std::string &progr
       .bundle = bundle,
       .types = application.opens.types,
       .schemes = application.opens.schemes,
+      .related = application.opens.related,
   });
 }
 

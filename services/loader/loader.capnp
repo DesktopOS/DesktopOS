@@ -83,6 +83,11 @@ interface Loader {
   # grantor to be within, since no program passes them on. kInvalid without `open` or for a
   # malformed grant. See services/open.md#chosen-folders.
   #
+  # `related`, when given with `open`, are files beside `grants` that the program declares it reads
+  # with them, such as a film's subtitles, added to read only where `grantor` sees them wholly and
+  # left out otherwise, rather than refusing the launch. kInvalid without `open` or for a malformed
+  # grant. See services/open.md#related-files.
+  #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
   # it. The C library asks for its own process's level when that is below normal. Starting a
@@ -115,7 +120,8 @@ interface Loader {
              priority    :LaunchPriority,
              approval    :Approval,
              asker       :UInt64,
-             kept        :List(FileGrant))
+             kept        :List(FileGrant),
+             related     :List(FileGrant))
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);
@@ -180,7 +186,8 @@ interface Loader {
   # files the namespace protects (services/files.md#file-views); a saved grant given again is not
   # chosen. `grantor`, when not zero, is the running program whose files they are, as a drag's
   # source is the program whose files are dropped: each must be wholly within what it sees, and is
-  # given only as it sees it, read only where it may only read. Answers with the program's
+  # given only as it sees it, read only where it may only read. With `optional`, one the grantor
+  # does not wholly see is left out rather than refusing the call, as related files are. Answers with the program's
   # `application`, as the Loader names it to its services (Provider.connect), which the Open
   # service keeps recent documents under, and the grants `given` as they were added, which with a
   # grantor may be narrower than asked.
@@ -188,7 +195,8 @@ interface Loader {
   # kAccessDenied unless the caller was given `loader:open`, or for a file the grantor does not
   # see; kNotFound for a session that has ended and kInvalid for a malformed grant. See
   # library/loader.md#opened-programs.
-  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64)
+  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64,
+            optional :Bool)
       -> (application :Text, given :List(FileGrant));
 
   # Gives the running program `session`, which the caller launched, the files and folders at

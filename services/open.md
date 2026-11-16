@@ -98,7 +98,8 @@ An application declares what it opens in its manifest's `application` section, b
 ```
 
 `types` are media types, each a type of the registry or a family such as `image/*`, and the
-application opens files of those types and of every type that conforms to one: the Terminal, which
+application opens files of those types and of every type that conforms to one, with the files
+beside them `related` names ([related files](#related-files)): the Terminal, which
 declares text, opens HTML and C++ source too. `schemes` names URL schemes, in lower case and without
 the colon, which [plumbing](#plumbing) opens URLs by: Settings declares `settings`. The [application catalog](../apps/shell/launcher.md#application-catalog) lists every
 installed program that declares either as a handler (`Catalog::handlers`), a bundle's replacing a
@@ -296,6 +297,24 @@ happens only in a file dialog, where choosing is the consent.
 `useOpening` checks that an installed bundle sees a folder kept for it, that the Privacy page lists
 it, and that it does not see it once revoked, by writing what a choice keeps; choosing needs a
 person, so the dialog was checked by hand on aarch64 on 2026-11-16 with `tools/drive.py`.
+
+## Related files
+
+An application can declare the extensions of files it reads with the ones it opens, in its
+manifest's `opens`: `"related": ["srt", "ass", "vtt"]` for a video player, at most 16, each in lower
+case without the dot. Whenever the service gives it files, by opening it with them, a drop, a file
+dialog or `Open.recent`, it gives too, to read, the files beside each whose names are its stem, a
+dot, anything, and one of those extensions, ignoring case: `movie.srt` and `movie.en.srt` beside
+`movie.mkv`, at most 16 for each file and 64 in all. The service lists the folder for their names
+and reads nothing in them. Files another program passes on, an intent's caller or a drag's source,
+are given only where that program sees them whole (`Loader.launch`'s `related`, `Loader.widen`'s
+`optional`), and left out otherwise rather than refusing what was asked; those of a file chosen in a
+dialog or given again by `Open.recent`, which no program passes on, are given as the file was.
+Nothing is created, and the related files are not kept among the
+[recent documents](#recent-documents) themselves, but given again with what is.
+
+`useOpening` checks that an application declaring `srt` opened with a file is given the `.srt` file
+beside it and not a `.txt` file.
 
 ## Dropped files
 
