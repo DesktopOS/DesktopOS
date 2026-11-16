@@ -68,8 +68,8 @@ Moving a workspace to another output that would leave its own output with none s
 workspace shown there. Dropping a workspace's panel button on another output's panel moves it too,
 as dropping a window on a workspace button sends the window.
 
-Super+N for a workspace shown on another output focuses that output; the open question is whether
-the pointer follows (see [Questions](#questions-for-review)).
+Super+N for a workspace shown on another output focuses its window there, and the pointer stays
+where it is.
 
 ### Focus and the pointer
 
@@ -104,9 +104,8 @@ drawn unscaled until the client commits one for the new scale, as after any reco
 ### Panels
 
 The shell opens a panel on every output (`createWindow(role=panel)` naming the output). Each shows
-its output's workspace buttons, which are its own drop targets, and its output's current window,
-and the same status area and bar items as the others. Whether secondary panels should carry the
-status area is a question below.
+its output's workspace buttons, which are its own drop targets, and its output's current window.
+Every panel carries the clock, the status area and the bar items.
 
 ### Displays coming and going
 
@@ -136,8 +135,10 @@ connected, so it is always the last arrangement, as a workspace is ([windows.md]
 Nothing prompts, and a few sets are kept (proposed: 16, forgetting the least recently connected).
 
 Closing the lid with another display lit is the panel leaving; opening it is the panel arriving,
-with the set's record putting its workspaces back. Without another display, closing the lid does
-what it does now.
+with the set's record putting its workspaces back. The machine goes on running as it does with the
+lid open, on battery or AC: Power's [`lidClose`](power.md#the-lid) applies only while no other
+display is lit, and [sleeping when idle](power.md#sleeping-when-idle) applies as always. Without
+another display, closing the lid does what it does now.
 
 ### What applications remember
 
@@ -146,10 +147,17 @@ workspace carries them to whichever output it is on.
 
 ### Settings and state
 
-- `system.display.scale` stays the scale for any display without its own.
 - `system.display.monitors` (new) holds per-display preferences by identity: scale, and later the
-  mode and refresh rate. A display without one could take its default scale from its EDID's
-  physical size; see the questions.
+  mode and refresh rate.
+- A display without a scale of its own takes one from its EDID's physical size where the EDID gives
+  one: its pixels per inch over about 110, the density of a desktop monitor at 100%, rounded to the
+  nearest of the scales Settings offers and never below 100%. A 27-inch 2560x1440 monitor
+  (109 per inch) comes out at 100%, a 27-inch 3840x2160 one (163) at 150%. Otherwise it takes
+  `system.display.scale`, which also stays the built-in panel's scale, since that is what a person
+  has set for it.
+- QEMU's virtual displays report a size too, about 100 pixels per inch when no host window gives
+  one, so a headless run's displays come up at 100% where they are 200% now. Step 5 settles what
+  the headless runs and the goldens use.
 - The per-set records are state, not preferences, and go beside the workspaces in
   `/User/State/Compositor/Workspaces.json`, written by `WorkspaceFile` as it writes them now.
   Settings' displays page moves displays through a new `Compositor` call rather than the settings
@@ -298,18 +306,22 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 
 ### Laptop phases
 
-- **L0, a Linux capture (no code).** With the HDMI monitor attached at boot, and plugged in while
-  running: the connector list and EDIDs from `/sys/class/drm`, `dmesg` with `drm.debug=0x1e`, and
-  a register trace of amdgpu lighting it, as `trace/amdgpu-init-trace.txt.gz` was taken. It says
-  which path and signal the port uses and gives the known-good sequence, deadlines and clocks for
-  that monitor's mode.
+- **L0, a Linux capture (no code).** [capture-display-linux.sh](../tools/capture-display-linux.sh)
+  collects the connectors and EDIDs, the dual-mode adaptor's identification, amdgpu's report of its
+  pipes and clocks, `dmesg` with DRM's debugging on, and register traces of amdgpu lighting the
+  monitor at probe and of an unplug and replug, once from the console and once under a compositor.
+  It says which path and signal the port uses and gives the known-good sequence, deadlines and
+  clocks for that monitor's mode.
 - **L1, detection.** The driver lists every path, reads each hot plug pin, reads a connected
   display's EDID and adaptor identification, logs them, and logs whether firmware lit any other
   pipe at boot. It reports the monitor as a connected, unlit output. Nothing the panel shows is
   touched.
-- **L2, first light.** The monitor at its preferred mode, within 165 MHz to start, on the second
-  pipe, through the CPU framebuffer and `Output.flush`, with the deadlines and clocks the capture
-  recorded for that mode, and a suite test that shows a pattern on it.
+- **L2, first light.** The first monitor is 2560x1440 at 60 Hz, a 241.5 MHz pixel clock with the
+  reduced blanking most such monitors' EDIDs give. That is above the 165 MHz a type 1 dual-mode
+  adaptor passes and within HDMI 1.4b's 340 MHz, so L1's adaptor identification has to allow it.
+  It is lit at that mode on the second pipe, through the CPU framebuffer and `Output.flush`, with
+  the deadlines and clocks the capture recorded, and a suite test shows a pattern on it.
+  1920x1080 at 60 Hz (148.5 MHz) is the fallback if the faster clock fails.
 - **L3, the calculation.** The bandwidth calculation and deadlines ported, checked on the build
   machine against the trace's values for both the panel's mode and the monitor's, so other monitors
   and modes work.
@@ -319,9 +331,8 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
   on the GPU with two outputs; direct scanout on either.
 - **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the stored
   configuration, and the lid closed with the monitor lit.
-- **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), modes above
-  165 MHz, and DisplayPort over USB-C, which reuses the panel's link training but needs the port's
-  alternate mode entered.
+- **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
+  over USB-C, which reuses the panel's link training but needs the port's alternate mode entered.
 
 ## Order
 
@@ -338,15 +349,15 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | L2-L4. Lighting, the calculation, unplugging | Laptop | L0, L1, 4 |
 | L5-L6. The GPU path and sleeping | Laptop | L4 |
 
-## Questions for review
+## Decisions
 
-1. Workspaces per output with global numbering, as recommended?
-2. When Super+N shows a workspace on another output, should the pointer move to that output, or
-   stay where it is?
-3. With the lid closed and a monitor lit, should the machine keep running whatever `lidClose` says,
-   or only on AC power?
-4. Should every panel carry the status area, or only the primary output's?
-5. Should a display with no setting of its own take its scale from its EDID's physical size, or
-   use `system.display.scale`?
-6. Is mirroring for a projector needed early, or can it wait?
-7. Which monitor will be on the HDMI port, at what resolution and refresh rate?
+Made on 2026-11-16, and written into the sections above:
+
+- Workspaces per output, with global numbering.
+- Super+N for a workspace on another output does not move the pointer.
+- With the lid closed and another display lit, the machine runs as with the lid open, on battery
+  or AC; sleeping when idle still applies.
+- Every panel carries the clock and the status area.
+- A display's default scale comes from its EDID's physical size where it gives one.
+- Mirroring waits.
+- The first monitor on the HDMI port is 2560x1440 at 60 Hz.
