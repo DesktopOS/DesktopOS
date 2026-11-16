@@ -372,8 +372,21 @@ public:
   uint32_t generation() const { return generation_; }
 
   // Handles a new size, density or fullscreen state. Does nothing if none changed.
+  // The most content a floating window may have, and whether a person has resized this one by its
+  // frame, as Window.configure reports them.
+  struct Bounds {
+    uint32_t largestWidth = 0, largestHeight = 0;
+    bool resized = false;
+    bool operator==(const Bounds &) const = default;
+  };
+
   void reconfigure(uint32_t width, uint32_t height, uint32_t scale, bool fullscreen = false) {
-    if (width == width_ && height == height_ && scale == scale_ && fullscreen == fullscreen_) {
+    reconfigure(width, height, scale, fullscreen, Bounds());
+  }
+  void reconfigure(uint32_t width, uint32_t height, uint32_t scale, bool fullscreen,
+                   Bounds bounds) {
+    if (width == width_ && height == height_ && scale == scale_ && fullscreen == fullscreen_ &&
+        bounds == bounds_) {
       return;
     }
 
@@ -381,6 +394,7 @@ public:
     height_ = height;
     scale_ = scale;
     fullscreen_ = fullscreen;
+    bounds_ = bounds;
     ++generation_;
 
     auto waiting = std::move(configuring_);
@@ -1541,6 +1555,9 @@ private:
     context.results().setScale(scale_);
     context.results().setGeneration(generation_);
     context.results().setFullscreen(fullscreen_);
+    context.results().setLargestWidth(bounds_.largestWidth);
+    context.results().setLargestHeight(bounds_.largestHeight);
+    context.results().setResized(bounds_.resized);
     context.reply();
   }
 
@@ -1582,6 +1599,7 @@ private:
   uint32_t height_ = 0;
   uint32_t scale_ = kUnitScale;
   bool fullscreen_ = false;
+  Bounds bounds_;
   uint32_t generation_ = 0;
 
   std::vector<Storage> storage_;

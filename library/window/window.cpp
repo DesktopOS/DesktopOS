@@ -317,9 +317,11 @@ base::Async<bool> Window::configure(uint32_t since) {
   // A concurrent watch or refresh may already have delivered a newer configuration.
   if (configuration_.generation == 0 ||
       static_cast<int32_t>(generation - configuration_.generation) > 0) {
-    configuration_ = {answered.results().getWidth(), answered.results().getHeight(),
-                      answered.results().getScale(), generation,
-                      answered.results().getFullscreen()};
+    auto results = answered.results();
+    configuration_ = {results.getWidth(),         results.getHeight(),
+                      results.getScale(),         generation,
+                      results.getFullscreen(),    results.getLargestWidth(),
+                      results.getLargestHeight(), results.getResized()};
   }
   co_return true;
 }

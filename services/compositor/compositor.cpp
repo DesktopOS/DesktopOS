@@ -1320,10 +1320,14 @@ private:
     bool returned = false;
 
     // The window this is a dialog of, or zero, and whether the dialog is modeless: neither modal
-    // to it nor ever focused, and placed beside it by the first size its client asks for.
+    // to it nor ever focused, and placed beside it by each size its client asks for until a person
+    // moves or resizes it.
     uint32_t parent = 0;
     bool modeless = false;
     bool beside = false;
+
+    // A person has resized it by its frame since it opened, which its configuration reports.
+    bool resized = false;
     // Popup ownership is distinct from dialog modality; withdrawn popups have no scene/seat area.
     // `popupRoot` is the window a chain of popups belongs to, which is not itself a popup.
     uint32_t popupOwner = 0;
@@ -3100,6 +3104,10 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     auto y = logicalPoint(gesture.y, scale_) - (panel_ ? static_cast<int32_t>(kPanelHeight) : 0);
     if (floating().holds(gesture.window)) {
       floating().stretch(gesture.window, gesture.grip, x, y);
+      if (auto *entry = entryFor(gesture.window)) {
+        entry->resized = true;
+        entry->beside = false;
+      }
     } else {
       layout().divide(gesture.window, gesture.grip, x, y);
     }
@@ -3134,6 +3142,10 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       if (gesture.moving) {
         this->floating().move(gesture.window, logicalPoint(gesture.left, scale_),
                               logicalPoint(gesture.top, scale_) - reserved);
+        // A modeless dialog a person has moved stays where they put it.
+        if (auto *entry = entryFor(gesture.window)) {
+          entry->beside = false;
+        }
         arrange();
       }
       if (drop.into && !isDialog(gesture.window)) {
@@ -4311,14 +4323,14 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   // In whichever workspace holds it, shown or not. A window that went back to where its
   // application's last one floated keeps that area the first time, and is told the size it has.
   auto returned = std::exchange(entry->returned, false);
-  auto beside = std::exchange(entry->beside, false);
   if (workspace && workspace->floating.holds(window) && returned) {
     auto area = workspace->floating.areaOf(window);
     frameWidth = area.width;
     frameHeight = area.height;
-  } else if (workspace && workspace->floating.holds(window) && beside &&
+  } else if (workspace && workspace->floating.holds(window) && entry->beside &&
              workspace->holds(entry->parent)) {
-    // A modeless dialog shows what its parent chooses, so it covers as little of it as it can.
+    // A modeless dialog shows what its parent chooses, so it covers as little of it as it can,
+    // wherever the parent is now, until a person moves it or resizes it.
     auto &floating = workspace->floating;
     floating.reshape(window, desktop::compositor::besideArea(
                                  workspace->areaOf(entry->parent), frameWidth, frameHeight,
@@ -4479,6 +4491,12 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
   auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
   workspaces_.resize(width, height - reserved);
+  // The most content a floating window may have, as resizeFloating holds a size asked for.
+  using desktop::compositor::Frame;
+  constexpr auto kBorder = Frame::kRing * Frame::kRings;
+  auto largestWidth = std::max(width, Frame::kMinimumWidth) - 2 * kBorder;
+  auto largestHeight =
+      std::max(height - reserved, Frame::kMinimumHeight) - 2 * kBorder - Frame::kCaptionHeight;
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
   // display.
@@ -4580,7 +4598,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     // is configured as the one shown is, so showing it is immediate.
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_,
-                               fullscreen);
+                               fullscreen, {largestWidth, largestHeight, entry.resized});
 
     // Its client hears when it comes on screen or goes off, so it can stop drawing what no one
     // sees. A popup's owner hiding withdraws it, so it hears neither.

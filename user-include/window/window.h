@@ -198,12 +198,20 @@ struct DragIcon {
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a
 // window's size and its pixel count are different things. `fullscreen` says the window covers the
 // display without its frame, which a person or Window::setFullscreen decides.
+//
+// `largestWidth` and `largestHeight` are the most content a floating window may have on the
+// screen, which setSize holds a size within, and `resized` says a person has resized this window by
+// its frame since it opened, for a client that sizes it to what it shows to stop at. See
+// Window.configure in services/compositor/window.capnp.
 struct Configuration {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t scale = kUnitScale;
   uint32_t generation = 0;
   bool fullscreen = false;
+  uint32_t largestWidth = 0;
+  uint32_t largestHeight = 0;
+  bool resized = false;
 
   uint32_t pixelWidth() const { return pixelsFor(width, scale); }
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }

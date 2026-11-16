@@ -358,6 +358,14 @@ windows.
 the current one; otherwise it waits for a change. A resize or layout change updates
 the content dimensions and generation.
 
+A configuration also gives the most content a floating window may have on the screen
+(`largestWidth` and `largestHeight`): the area below the panel less a frame, which
+`Window.setSize` holds a size within, so a client sizing a window to what it shows can
+fit it there itself, keeping its proportions. It changes with the screen or the panel.
+`resized` says a person has resized the window by its frame since it opened, for such a
+client to stop sizing it, as a [preview](../library/ui/files.md#previews) keeps the size
+a person gave it.
+
 `acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
 pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premultiplied
 `argb8888` for a [translucent window](#translucent-windows). The pages cover at least `stride * height` bytes, which is what
@@ -808,10 +816,12 @@ as an ordinary floating window, though it still cannot be tiled or fullscreen.
 
 A dialog opened `modeless` is neither modal nor ever focused, for a window that shows what its
 parent chooses, as a file's preview follows the selection while the person types at the parent.
-The first size its client asks for places it beside its parent rather than over it: right of it
+Each size its client asks for places it beside its parent rather than over it: right of it
 where there is room, or else left of it, or else as far toward the side with more room as the area
 below the panel allows, with its middle level with the parent's (`besideArea` in
-[floating.h](compositor/floating.h), tested on the build machine). It opens without taking focus,
+[floating.h](compositor/floating.h), tested on the build machine), wherever the parent is by then.
+Once a person moves or resizes it, it stays where they put it, and a size asked for later is taken
+about its middle as for any floating window. It opens without taking focus,
 and a press on it, its frame included, reaches it, or grabs the frame, without focusing it, but
 raises it; focus passing on from a window that went never lands on
 it, and focusing it focuses its parent instead. Its parent is pressed and typed at as though it were

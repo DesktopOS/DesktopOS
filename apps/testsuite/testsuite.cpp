@@ -17081,6 +17081,20 @@ static int useDialogs() {
       fail("the dialog was not configured at the size it was granted.");
     }
 
+    // The configuration says the most a floating window may have, which a larger size asked for
+    // is held to, and that no person has resized the dialog.
+    auto bounds = dialog.configuration();
+    if (bounds.largestWidth < 300 || bounds.largestHeight < 150 || bounds.resized) {
+      fail("the dialog's configuration did not give the largest size, or said it was resized.");
+    } else if (!co_await dialog.setSize(bounds.largestWidth + 500, bounds.largestHeight + 500,
+                                        &width, &height) ||
+               width != bounds.largestWidth || height != bounds.largestHeight) {
+      fail("a size larger than the screen was not held to the largest the configuration gives.");
+    }
+    if (!co_await dialog.setSize(300, 150, &width, &height) || width != 300 || height != 150) {
+      fail("the dialog did not take a smaller size again.");
+    }
+
     // Focus went to the dialog, from the parent it opened over.
     std::vector<desktop::window::Event> events;
     auto has = [&events](desktop::window::Input kind) {
@@ -17112,6 +17126,13 @@ static int useDialogs() {
         }
         if (shown->owner != owner->identifier) {
           fail("a modeless dialog did not belong to its window.");
+        }
+      }
+      // It takes each size it asks for, placed beside its parent again.
+      for (auto [across, down] : {std::pair{200u, 120u}, std::pair{260u, 180u}}) {
+        if (!co_await viewer.setSize(across, down, &width, &height) || width != across ||
+            height != down) {
+          fail("a modeless dialog was not granted a later size it asked for.");
         }
       }
     }

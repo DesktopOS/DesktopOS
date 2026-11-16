@@ -601,10 +601,17 @@ interface Compositor {
 interface Window {
   # Returns logical size and scale in 120ths (120 = 1.0, 180 = 1.5), and whether the window is
   # fullscreen, which a person or setFullscreen decides.
+  #
+  # `largestWidth` and `largestHeight` are the most content a floating window may have on the
+  # screen, in logical units: the area below the panel less a frame, which setSize holds a size
+  # within. `resized` says a person has resized this window by its frame since it opened, for a
+  # client that sizes it to what it shows to stop at, as a file's preview does.
+  #
   # Answers immediately if `since` differs from the current generation; otherwise
   # waits for a change. Pass the last received generation to avoid missed updates.
   configure @0 (since :UInt32)
-      -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool);
+      -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool,
+          largestWidth :UInt32, largestHeight :UInt32, resized :Bool);
 
   # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
@@ -707,8 +714,9 @@ interface Window {
 
   # The content size this window would like while it floats, in logical units, and the size
   # granted: held inside the screen, and no smaller than a frame can be. A floating window or dialog
-  # takes it at once about its middle, which a configure reports; a tiled window keeps it for when
-  # it is floated.
+  # takes it at once about its middle, which a configure reports, but a modeless dialog is placed
+  # beside its parent again, until a person moves or resizes it; a tiled window keeps it for when it
+  # is floated.
   #
   # A HUD surface or a menu takes the size at once instead, placed again where Window.hud's
   # placement or Window.menu's rule puts it, which a configure reports, and a trusted window takes
