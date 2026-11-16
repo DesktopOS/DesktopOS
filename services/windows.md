@@ -172,7 +172,7 @@ content, shadow and emphasis are drawn into one independently owned transparent 
 and its snapshot blends at the window's opacity over the content beneath it. The surface
 covers the damaged part of the window and its shadow; a canvas unable to allocate it uses
 a saved opacity layer. Snapshot ownership keeps the intermediate image valid through GPU
-completion. Text stays at the granted geometry, neither moved nor scaled.
+completion. A fading window's text stays at the granted geometry, neither moved nor scaled.
 Configuration, focus and input routing take effect immediately.
 The panel appears and departs immediately. Selecting an already displayed tab does not
 replay its entrance. [Workspace slides](#workspace-transitions) move the workspace as a unit
@@ -216,6 +216,24 @@ CPU switching and switching while the GPU display is dark are immediate. Failure
 a snapshot also skips the optional slide; recording or submission failure invokes the normal
 CPU fallback. Hardware visual timing and snapshot costs have not been measured.
 
+#### Layout motion
+
+When a tiled window opens, closes, moves to another tile or workspace, or floats or joins a
+stack, the tiles that stay on screen move their frames to the new arrangement over 120 ms
+with cubic ease-out, starting from where each is drawn, so a change during a move retargets
+it. Only the frame moves: chrome is drawn at the moving frame with its usual thickness, and
+the client's buffer is drawn at its own size from the content's top-left corner, cropped,
+with the window face filling the rest, as an outdated buffer is between a resize and the
+client's next commit. Text is never stretched, and a buffer committed for the new size during
+the move is drawn at once. A closing window fades in place while its neighbors grow over it.
+
+Only `Screen::arrange` callers that change which tiles a workspace holds ask for motion (see
+`Motion` in [compositor.cpp](compositor/compositor.cpp)); dragging a divider, floating window
+movement, fullscreen, workspace switches and output or scale changes place windows at once.
+Configuration and input routing use the new geometry immediately, so a press during the move
+reaches the window that will be there. Floating windows, dialogs, overlays and the panel
+never move this way.
+
 #### Other desktop effects
 
 The placement hint fades in at its first target and eases between subsequent targets over
@@ -245,13 +263,13 @@ samples hint motion when its target changes.
 Active transitions request subsequent passes through the presentation queue and
 pacing timer; there is no effects timer or continuous redraw after they settle. Drawing
 stops while the display is dark, and an elapsed transition finishes on the next lit pass.
-Reattaching the Scene for mode, scale or appearance changes finishes transitions at their
-target geometry and focus colors, and clears drop confirmations and attention pulses.
+Reattaching the Scene for mode, scale or appearance changes, or switching fullscreen, finishes
+transitions at their target geometry and focus colors, and clears drop confirmations and attention pulses.
 Effects do not redraw client buffers.
 
-CPU composition disables these effects: no shadow filters, window fades, hint or focus
-transitions, parent shading, attention pulses or drop confirmations. Windows, menus,
-hints and focus colors appear immediately, and closing windows depart immediately. Falling
+CPU composition disables these effects: no shadow filters, window fades, layout motion, hint or
+focus transitions, parent shading, attention pulses or drop confirmations. Windows, menus,
+tiles, hints and focus colors appear immediately, and closing windows depart immediately. Falling
 back from the GPU cancels the transitions, removes the effects and redraws with the CPU
 backend. This also applies to `composition=cpu` and the CPU compositor in QEMU, even when Vulkan is available offscreen.
 
@@ -1763,8 +1781,9 @@ damage against full redraws at scales 120, 180 and 240: screen-edge shadows, win
 closure during an entrance, interrupted hint and focus motion, pending and visible nested
 dialogs, attention pulses, drop confirmations, CPU fallback, workspace slides (fixed global
 surfaces and cursor, live destination commits, independent outgoing images, retargeting both
-ways, cleanup) and closing fades (retained buffer lifetime, identifier reuse, order around
-surviving windows). These draw on raster canvases. The suite's
+ways, cleanup), closing fades (retained buffer lifetime, identifier reuse, order around
+surviving windows) and layout motion (unstretched buffers, retargeting, landing without ease
+or effects, decorated tiles). These draw on raster canvases. The suite's
 [Graphite test](../apps/testsuite/graphite.cpp) compares the shadow filters, blended caption
 backgrounds, workspace snapshots and interrupted slides on Vulkan with CPU drawing wherever a
 Vulkan device is available, including image lifetime after the Scene, the caption cache and

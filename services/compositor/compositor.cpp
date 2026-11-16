@@ -1005,7 +1005,13 @@ public:
 
   // Computes every window's position, notifies those that changed, and marks what moved. A focused
   // window no longer shown passes focus to `successor`; see Seat::place.
-  void arrange(uint32_t successor = 0);
+  //
+  // kEase is for a change to which tiles a workspace holds or where they are, such as an opening,
+  // closing or moved window: with effects, tiles that stay on screen move to their new frames over
+  // a moment rather than at once (see Scene::place). Anything that follows the pointer, a
+  // fullscreen switch and a new output or scale snap.
+  enum class Motion { kSnap, kEase };
+  void arrange(uint32_t successor = 0, Motion motion = Motion::kSnap);
 
   // Carries out a window management shortcut, with the argument it was bound with.
   void command(desktop::compositor::Command command, uint32_t argument = 0);
@@ -2084,7 +2090,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (file_) {
     file_->resume();
   }
-  arrange(identifier);
+  arrange(identifier, Motion::kEase);
 
   // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
   // typing without being clicked, except a notification, which appears unasked and so takes focus
@@ -2425,6 +2431,7 @@ desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::Syste
 
 void Screen::reap() {
   uint32_t successor = 0;
+  auto motion = Motion::kSnap;
   for (auto entry = windows_.begin(); entry != windows_.end();) {
     if (!entry->server->finished()) {
       // A closed connection's buffers go once nothing shows them; its server goes once no call on
@@ -2484,9 +2491,10 @@ void Screen::reap() {
     }
     scene_.forget(identifier, onGpu() ? monotonicNow() : 0);
     entry = windows_.erase(entry);
+    motion = Motion::kEase;
   }
 
-  arrange(successor);
+  arrange(successor, motion);
 }
 
 uint32_t Screen::closeAllWindows() {
@@ -3246,7 +3254,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     // The window keeps focus: it is shown wherever it went.
     if (layout().move(focused, sideOf(command))) {
       workspaces_.shown().fullScreen(0);
-      arrange(focused);
+      arrange(focused, Motion::kEase);
     }
     return;
 
@@ -3487,7 +3495,7 @@ bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
   if (!successor || !visible(successor)) {
     successor = focusIn(workspaces_.shown());
   }
-  arrange(successor);
+  arrange(successor, Motion::kEase);
   if (successor) {
     focus(successor);
   }
@@ -4312,7 +4320,7 @@ void Screen::toFloating(uint32_t window, const Rectangle &area) {
   layout().remove(window);
   floating().add(window, area);
   workspaces_.floated(window, true);
-  arrange(window);
+  arrange(window, Motion::kEase);
   focus(window);
 }
 
@@ -4323,16 +4331,17 @@ void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
     layout().add(window, drop.beside);
   }
   workspaces_.floated(window, false);
-  arrange(window);
+  arrange(window, Motion::kEase);
   focus(window);
 }
 
-void Screen::arrange(uint32_t successor) {
+void Screen::arrange(uint32_t successor, Motion motion) {
   // Anything that moves a window, splits a stack or moves a divider arranges, so this is where a
   // change to the arrangement is noticed. The file compares before writing.
   arranged();
 
   std::vector<Placement> placements;
+  auto ease = motion == Motion::kEase && onGpu() ? std::optional(monotonicNow()) : std::nullopt;
   auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
   auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
@@ -4472,7 +4481,7 @@ void Screen::arrange(uint32_t successor) {
                                                             : Scene::Surface::kFlat;
     scene_.place(identifier, frame, content, surface,
                  surface == Scene::Surface::kDialog ? entry.parent : 0,
-                 entry.parent && panel_ && rootOf(identifier) == panel_);
+                 entry.parent && panel_ && rootOf(identifier) == panel_, ease);
     auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();

@@ -699,6 +699,118 @@ void windowFades() {
   }
 }
 
+// A tile placed with ease moves its frame from where it is drawn to where it was placed, drawing
+// its buffer at its own size meanwhile, while other placements land at once.
+void layoutMoves() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr uint32_t kFace = desktop::ui::Colors{}.face;
+  Picture incremental(160, 60, kNothing), reference(160, 60, kNothing);
+  Picture left(80, 60, kRed), right(80, 60, kGreen), whole(160, 60, kRed);
+  TestScene partial, complete;
+  partial.attach(incremental.asOutput(kUnitScale));
+  complete.attach(reference.asOutput(kUnitScale));
+  auto both = [&](auto action) {
+    action(partial);
+    action(complete);
+  };
+  auto compare = [&] {
+    complete.damage({0, 0, 160, 60});
+    (void)partial.composite();
+    (void)complete.composite();
+    check("layout move damage matches full composition", incremental.pixels == reference.pixels);
+  };
+  both([&](TestScene &scene) {
+    scene.setEffects(true);
+    // The left tile above the right one, so it covers the right one's closing image as it grows.
+    scene.place(2, {80, 0, 80, 60}, {80, 0, 80, 60});
+    scene.place(1, {0, 0, 80, 60}, {0, 0, 80, 60});
+    scene.show(1, left.asBuffer(kUnitScale));
+    scene.show(2, right.asBuffer(kUnitScale));
+    scene.advance(1'000'000);
+    scene.advance(1'200'000);
+  });
+  compare();
+
+  // The right tile closes and the left one takes its place.
+  both([&](TestScene &scene) {
+    scene.forget(2, 2'000'000);
+    scene.place(1, {0, 0, 160, 60}, {0, 0, 160, 60}, Surface::kFlat, 0, false, 2'000'000);
+  });
+  compare();
+  check("an eased tile starts where it was drawn", incremental.at(120, 30) == kGreen);
+  check("an eased tile animates", partial.animating());
+  check("nothing is shown alone while a tile moves", partial.sole() == nullptr);
+  both([](TestScene &scene) { scene.advance(2'060'000); });
+  compare();
+  // Halfway through the time an ease-out cubic has covered seven eighths of the way: 150 pixels.
+  check("the buffer keeps its size as the frame grows", incremental.at(79, 30) == kRed);
+  check("the face fills the frame beyond the buffer", incremental.at(149, 30) == kFace);
+  check("the frame has not yet reached its place", incremental.at(150, 30) != kFace);
+  both([&](TestScene &scene) {
+    scene.show(1, whole.asBuffer(kUnitScale));
+    scene.advance(2'090'000);
+  });
+  compare();
+  check("a buffer for the new size is drawn as the frame moves", incremental.at(140, 30) == kRed);
+  both([](TestScene &scene) { scene.advance(2'120'000); });
+  compare();
+  check("the tile lands where it was placed", count(incremental, kRed) == 160u * 60);
+  check("a finished move stops animating", !partial.animating());
+
+  // Retargeting starts from where it is drawn; a placement without ease lands at once.
+  both([&](TestScene &scene) {
+    scene.place(1, {0, 0, 80, 60}, {0, 0, 80, 60}, Surface::kFlat, 0, false, 3'000'000);
+    scene.advance(3'060'000);
+    scene.place(1, {0, 0, 40, 60}, {0, 0, 40, 60}, Surface::kFlat, 0, false, 3'060'000);
+  });
+  compare();
+  check("a retargeted move continues from where it was drawn", incremental.at(80, 30) == kRed);
+  both([](TestScene &scene) { scene.place(1, {0, 0, 120, 60}, {0, 0, 120, 60}); });
+  compare();
+  check("a placement without ease lands at once", incremental.at(100, 30) == kRed &&
+                                                      incremental.at(130, 30) == kBackground &&
+                                                      !partial.animating());
+
+  // A floating window, and any window without effects, moves at once.
+  both([&](TestScene &scene) {
+    scene.place(1, {0, 0, 80, 60}, {0, 0, 80, 60}, Surface::kFloating, 0, false, 4'000'000);
+  });
+  check("a floating window does not ease", !partial.animating());
+  both([&](TestScene &scene) {
+    scene.place(1, {0, 0, 160, 60}, {0, 0, 160, 60}, Surface::kFlat, 0, false, 4'000'000);
+  });
+  check("a tile that was floating does not ease", !partial.animating());
+  both([&](TestScene &scene) {
+    scene.place(1, {0, 0, 80, 60}, {0, 0, 80, 60}, Surface::kFlat, 0, false, 5'000'000);
+    scene.setEffects(false);
+  });
+  compare();
+  check("turning effects off lands a moving tile",
+        !partial.animating() && incremental.at(120, 30) == kBackground);
+  both([&](TestScene &scene) {
+    scene.place(1, {0, 0, 160, 60}, {0, 0, 160, 60}, Surface::kFlat, 0, false, 6'000'000);
+  });
+  compare();
+  check("without effects a tile moves at once", incremental.at(120, 30) == kRed);
+
+  // Chrome keeps its thickness around a moving decorated tile; compare() checks its damage.
+  both([&](TestScene &scene) {
+    scene.setEffects(true);
+    Rectangle frame{0, 0, 80, 60};
+    scene.place(1, frame, scene.frame().content(frame));
+    scene.decorate(1, desktop::compositor::Chrome{.active = true});
+    scene.show(1, left.asBuffer(kUnitScale));
+    Rectangle wider{0, 0, 160, 60};
+    scene.place(1, wider, scene.frame().content(wider), Surface::kFlat, 0, false, 7'000'000);
+    scene.advance(7'030'000);
+  });
+  compare();
+  both([](TestScene &scene) { scene.advance(7'120'000); });
+  compare();
+}
+
 // Workspace motion preserves each surface's pixels, paints stationary UI separately, and retains
 // an independent outgoing image. Compare incremental damage with full redraws through retargets.
 void workspaceSlides() {
@@ -1017,6 +1129,7 @@ int main() {
   effectsDamage();
   focusAndModalEffects();
   windowFades();
+  layoutMoves();
   workspaceSlides();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;

@@ -18,6 +18,7 @@ namespace desktop::compositor {
 namespace {
 constexpr uint64_t kWorkspaceDuration = 180'000;
 constexpr uint64_t kFadeDuration = 120'000;
+constexpr uint64_t kLayoutDuration = 120'000;
 constexpr uint64_t kHintDuration = 120'000;
 constexpr uint64_t kFocusDuration = 120'000;
 constexpr uint64_t kDimDuration = 160'000;
@@ -80,6 +81,23 @@ void Scene::Transition::sample(uint64_t now) {
   }
 }
 
+void Scene::Window::land() {
+  frame = placedFrame;
+  where = placed;
+  motion.set(1);
+}
+
+void Scene::Window::follow() {
+  // The frame moves and the content keeps the placed insets, so the chrome around it is drawn at
+  // its usual thickness throughout.
+  frame = Bounds(interpolate(movedFrame, placedFrame, motion.value), placedFrame.shared);
+  auto left = placed.x - placedFrame.x, top = placed.y - placedFrame.y;
+  auto across = placedFrame.width - placed.width, down = placedFrame.height - placed.height;
+  where = frame.width > across && frame.height > down
+              ? Rectangle{frame.x + left, frame.y + top, frame.width - across, frame.height - down}
+              : Rectangle{};
+}
+
 void Scene::settleEffects() {
   finishTransitions();
   damage({0, 0, output_.width, output_.height});
@@ -89,6 +107,11 @@ void Scene::finishTransitions() {
   settleWorkspace();
   std::erase_if(windows_, [](const Window &window) { return window.closing; });
   for (auto &window : windows_) {
+    if (window.motion.start) {
+      damage(footprint(window));
+      window.land();
+      damage(footprint(window));
+    }
     window.opacity.set(1);
     window.focus.set(window.chrome.active ? 1 : 0);
     window.dim.set(effects_ && dimmed(window) ? 1 : 0);
@@ -113,13 +136,14 @@ void Scene::setEffects(bool enabled) {
 }
 
 bool Scene::animating() const {
-  return effects_ && (workspaceImage_ || hintMoving_ || dropFade_.start ||
-                      std::ranges::any_of(windows_, [](const Window &window) {
-                        return window.shown() &&
-                               (window.opacity.value != window.opacity.target ||
-                                (!window.closing && (window.focus.start || window.dim.start ||
-                                                     window.attention.start)));
-                      }));
+  return effects_ &&
+         (workspaceImage_ || hintMoving_ || dropFade_.start ||
+          std::ranges::any_of(windows_, [](const Window &window) {
+            return window.shown() &&
+                   (window.opacity.value != window.opacity.target || window.motion.start ||
+                    (!window.closing &&
+                     (window.focus.start || window.dim.start || window.attention.start)));
+          }));
 }
 
 void Scene::advance(uint64_t now) {
@@ -139,6 +163,13 @@ void Scene::advance(uint64_t now) {
     }
     if (window.opacity.value != window.opacity.target) {
       window.opacity.sample(now);
+      damage(footprint(window));
+    }
+    // A window closing while it moves goes on moving as it fades.
+    if (window.motion.start) {
+      damage(footprint(window));
+      window.motion.sample(now);
+      window.follow();
       damage(footprint(window));
     }
     if (window.closing) {
@@ -279,12 +310,14 @@ Scene::Window *Scene::find(uint32_t window) {
 }
 
 void Scene::place(uint32_t window, const Bounds &frame, const Rectangle &content, Surface surface,
-                  uint32_t parent, bool stationary) {
+                  uint32_t parent, bool stationary, std::optional<uint64_t> ease) {
   stationary |= surface == Surface::kPanel || surface == Surface::kPopup ||
                 surface == Surface::kTrusted || surface == Surface::kIcon;
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
+    windows_.back().placedFrame = frame;
+    windows_.back().placed = content;
     windows_.back().surface = surface;
     windows_.back().parent = parent;
     windows_.back().stationary = stationary;
@@ -292,16 +325,33 @@ void Scene::place(uint32_t window, const Bounds &frame, const Rectangle &content
     return;
   }
 
-  if (existing->frame == frame && existing->frame.shared == frame.shared &&
-      existing->where == content && existing->surface == surface && existing->parent == parent &&
+  if (existing->placedFrame == frame && existing->placedFrame.shared == frame.shared &&
+      existing->placed == content && existing->surface == surface && existing->parent == parent &&
       existing->stationary == stationary) {
     return;
   }
 
+  // A tile moves from where it is drawn now, which a move already under way has reached by then.
+  auto tile = [](Surface kind, bool fixed) { return kind == Surface::kFlat && !fixed; };
+  auto moves = ease && effects_ && existing->shown() && !frame.empty() && !content.empty() &&
+               tile(existing->surface, existing->stationary) && tile(surface, stationary);
+  if (moves && existing->motion.start) {
+    existing->motion.sample(*ease);
+    existing->follow();
+  }
+
   // Both, since the pixels it vacated changed as much as those it now covers.
   damage(footprint(*existing));
-  existing->frame = frame;
-  existing->where = content;
+  existing->placedFrame = frame;
+  existing->placed = content;
+  if (moves && existing->frame != frame) {
+    existing->movedFrame = existing->frame;
+    existing->motion.set(0);
+    existing->motion.to(1, *ease, kLayoutDuration);
+    existing->follow();
+  } else {
+    existing->land();
+  }
   existing->surface = surface;
   existing->parent = parent;
   existing->stationary = stationary;
@@ -422,8 +472,8 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   auto drawn = existing->shown();
   auto outdated = existing->outdated();
   existing->buffer = buffer;
-  existing->fittedWidth = existing->where.width;
-  existing->fittedHeight = existing->where.height;
+  existing->fittedWidth = existing->placed.width;
+  existing->fittedHeight = existing->placed.height;
   appear(*existing);
 
   // Whatever an outdated buffer left uncovered or cropped must now be drawn by the client, and a
@@ -492,14 +542,17 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     return;
   }
 
-  const auto &where = existing->where;
+  // Drawn from the content's top-left corner at the placed size, which equals the drawn one except
+  // during a move. See draw().
+  const auto &placed = existing->placed;
+  const auto &origin = existing->where;
   const auto &buffer = existing->buffer;
 
   // An unscaled buffer maps rectangles directly. For a resampled one, the affected screen pixels
   // are found as draw() finds them, by mapping the edges and rounding outward, so no screen pixel
   // is left stale.
   if (buffer.image == nullptr || !existing->resampled()) {
-    damage(Rectangle{where.x + what.x, where.y + what.y, what.width, what.height});
+    damage(Rectangle{origin.x + what.x, origin.y + what.y, what.width, what.height});
     return;
   }
 
@@ -524,16 +577,16 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     return static_cast<uint32_t>(scaled > to ? to : scaled);
   };
 
-  auto left = scaleUp(changed.x, buffer.width(), where.width, false);
-  auto top = scaleUp(changed.y, buffer.height(), where.height, false);
-  auto right = scaleUp(changed.x + changed.width, buffer.width(), where.width, true);
-  auto foot = scaleUp(changed.y + changed.height, buffer.height(), where.height, true);
+  auto left = scaleUp(changed.x, buffer.width(), placed.width, false);
+  auto top = scaleUp(changed.y, buffer.height(), placed.height, false);
+  auto right = scaleUp(changed.x + changed.width, buffer.width(), placed.width, true);
+  auto foot = scaleUp(changed.y + changed.height, buffer.height(), placed.height, true);
 
   if (left >= right || top >= foot) {
     return;
   }
 
-  damage(Rectangle{where.x + left, where.y + top, right - left, foot - top});
+  damage(Rectangle{origin.x + left, origin.y + top, right - left, foot - top}.meet(origin));
 }
 
 void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
@@ -586,12 +639,14 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
     return;
   }
 
-  // An outdated buffer is copied unscaled into its top-left corner, and the uncovered area is
-  // filled with the face color.
+  // A resampled buffer fills the placed size, and any other is copied unscaled, both from the
+  // top-left corner of where the content is drawn. Only a move draws that at another size than
+  // placed, cropping the buffer or filling the uncovered area with the face color, as an outdated
+  // buffer is drawn.
   auto target = where;
-  if (!window.resampled()) {
-    target.width = buffer.width();
-    target.height = buffer.height();
+  target.width = window.resampled() ? window.placed.width : buffer.width();
+  target.height = window.resampled() ? window.placed.height : buffer.height();
+  if (target != where) {
     if (!target.holds(part)) {
       fill(canvas, part, face_);
     }

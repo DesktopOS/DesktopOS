@@ -59,10 +59,11 @@ struct Buffer {
 class Scene {
 public:
   // Only surfaces above the tiled desktop cast shadows. All windows except the panel and a drag's
-  // icon fade in with their first visible buffer and out when forgotten. Geometry and input stay
-  // immediate. A trusted window shades the whole output beneath it, with or without effects, since
-  // that shade is what no client's window can draw; see services/windows.md, The trusted path. A
-  // drag's icon follows the pointer, with no shadow; see services/windows.md, Drag and drop.
+  // icon fade in with their first visible buffer and out when forgotten. Input geometry is always
+  // immediate, and drawn geometry is too except for a tile place() eases. A trusted window shades
+  // the whole output beneath it, with or without effects, since that shade is what no client's
+  // window can draw; see services/windows.md, The trusted path. A drag's icon follows the pointer,
+  // with no shadow; see services/windows.md, Drag and drop.
   enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel, kTrusted, kIcon };
 
   // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
@@ -107,8 +108,17 @@ public:
   // `parent` is a dialog's direct parent, or zero. A shown child dims that parent's frame with
   // effects; each parent is shaded once even when several children are shown. stationary keeps
   // a surface fixed during workspace slides; panels and popups are always stationary.
+  //
+  // `ease` is the monotonic time in microseconds of a layout change that moves tiles, such as a
+  // split or a close. With effects, a shown tile, flat and not stationary before and after, then
+  // moves its frame from where it is drawn to the new one over 120 ms. Only the frame moves: the
+  // buffer is drawn at its own size from the content's top-left corner, cropped, with the face
+  // color filling any gap, as an outdated buffer is, so its text is never stretched. A later
+  // placement elsewhere without `ease` lands at once; one that changes nothing leaves the move
+  // running.
   void place(uint32_t window, const Bounds &frame, const Rectangle &content,
-             Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false);
+             Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false,
+             std::optional<uint64_t> ease = std::nullopt);
 
   // Paints the workspace without the panel, popups or other stationary surfaces, including
   // any slide already in progress. Does not consume damage. Used to capture an independent
@@ -123,8 +133,9 @@ public:
   void slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward, uint64_t now);
   void settleWorkspace();
 
-  // Finishes all transient desktop imagery, including closing windows, slides and drop effects,
-  // and damages the whole output. Used when entering or leaving fullscreen presentation.
+  // Finishes all transient desktop imagery, including closing windows, slides, eased tiles and
+  // drop effects, and damages the whole output. Used when entering or leaving fullscreen
+  // presentation.
   void settleEffects();
 
   // Removes the live window immediately. With effects, its last buffer and backing resources
@@ -288,14 +299,22 @@ private:
   struct Window {
     uint32_t identifier = 0;
 
-    // The whole window and the client's part of it. Two rectangles rather than one plus an inset,
-    // since the inset is Frame's calculation and should not be stored twice. Equal means no chrome.
+    // The whole window and the client's part of it, as drawn. Two rectangles rather than one plus
+    // an inset, since the inset is Frame's calculation and should not be stored twice. Equal means
+    // no chrome.
     Bounds frame;
     Rectangle where;
     Buffer buffer;
     Chrome chrome;
 
-    // The size of `where` when the buffer was shown. See show().
+    // Where place() put it. The drawn rectangles equal these except while an eased move carries
+    // them from `movedFrame` toward these. See place().
+    Bounds placedFrame;
+    Rectangle placed;
+    Bounds movedFrame;
+    Transition motion{.value = 1, .from = 1, .target = 1};
+
+    // The size of `placed` when the buffer was shown. See show().
     uint32_t fittedWidth = 0;
     uint32_t fittedHeight = 0;
 
@@ -319,16 +338,24 @@ private:
              surface == Surface::kDialog || surface == Surface::kTrusted;
     }
     bool decorated() const { return frame != where; }
-    bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }
+    bool outdated() const { return fittedWidth != placed.width || fittedHeight != placed.height; }
 
-    // Whether the buffer is stretched over `where` rather than copied pixel for pixel.
+    // Whether the buffer is stretched to the size of `placed` rather than copied pixel for pixel.
     bool resampled() const {
-      return !outdated() && (buffer.width() != where.width || buffer.height() != where.height);
+      return !outdated() && (buffer.width() != placed.width || buffer.height() != placed.height);
     }
+
+    // Draws it where it was placed, ending any move.
+    void land();
+
+    // Sets the drawn rectangles from the move's progress.
+    void follow();
 
     // A window with no buffer yet is not drawn and does not hide what is below, and its chrome
     // follows the same rule: no empty frame appears while waiting for the first commit.
-    bool shown() const { return buffer.image != nullptr && !where.empty() && !frame.empty(); }
+    bool shown() const {
+      return buffer.image != nullptr && !placed.empty() && !placedFrame.empty();
+    }
   };
 
   Window *find(uint32_t window);
