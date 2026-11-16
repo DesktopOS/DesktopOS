@@ -214,38 +214,56 @@ menu offers, and which a file dialog answers too. Space typed while the table is
 (typing selects the next row whose name begins with what was typed) stays part of the name.
 
 The window is a [modeless dialog](../../services/windows.md#dialogs) of the browser's window,
-560 by 420 units, which opens beside it where there is room and covers as little of it as it can
-otherwise. It never takes the keyboard, so the browser keeps it, and presses on the browser reach
-the browser: moving the selection, with the arrows or the pointer, shows the newly selected entry,
-and the window is titled with its name. Its owner answers its keys through its own window
+which opens beside it where there is room and covers as little of it as it can otherwise. It never
+takes the keyboard, so the browser keeps it, and presses on the browser reach the browser: moving
+the selection, with the arrows or the pointer, shows the newly selected entry, and the window is
+titled with its name. Its owner answers its keys through its own window
 (`PreviewWindow::accept`), Escape included. Listing the folder again shows the selection again only
 if it changed, by its size or its modified time.
 
-A file is shown as the picture it holds, as large as the window allows, centered, but never more
-than a pixel of it to a logical unit (an [image](README.md#images)), over a status line giving its
-size in pixels, its format and its length: `3,840 × 2,160 JPEG, 215 KB`. Anything else, a folder,
-or a file that is not a picture, shows a large page or folder, its name, its size or "Folder", and
-its modified time, and a picture that could not be shown says why: too large, unreadable, or no
-longer there. With nothing selected it says so. A file whose name ends in a picture's extension
-shows nothing until it has decoded, rather than its page for a moment first; every file but a
-folder is decoded, though, and its contents, not its name, decide.
+A file is shown as the picture it holds, a pixel of it to a device pixel (an
+[image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
+its format and its length: `3,840 × 2,160 JPEG, 215 KB`. A file holding text is shown as that text
+in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
+scroll bar where it is longer than the window, over a status line giving its lines and length:
+`Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
+Anything else, a folder, or a file that is neither, shows a large page or folder, its name, its
+size or "Folder", and its modified time, and a picture that could not be shown says why: too large,
+unreadable, or no longer there. With nothing selected it says so. Each file but a folder is decoded,
+and its contents, not its name, decide what it is; until its answer comes, the window shows nothing,
+at the size it had.
+
+The window sizes itself to what it shows (`PreviewWindow::size`, a [fitted dialog](README.md#declared-popups)):
+a picture at its size in device pixels, and text wide enough for its longest line and tall enough
+for all of it, each with the status line below, or a card 360 by 280 units for anything else. It
+first opens once the first file's answer has come (`ready`), at that size, and takes each new size
+as the selection moves, placed beside the browser again. Where what it shows would not fit the
+screen, as the compositor's [configuration](../../services/windows.md#window-and-buffer-lifetime)
+says it would not, the window is as large as the screen allows: a picture smaller, keeping its
+proportions, and text wrapped at the width there is room for, scrolling. The compositor makes it
+no smaller than a frame can be, so a tiny picture or a line of text is centered or leaves room
+below it. Once a
+person resizes it by its frame, it keeps the size they gave it, the picture made smaller to fit and
+text wrapping and scrolling within it, until it is closed; opened again, it sizes itself to what it
+shows once more. A person moving it leaves it where they put it.
 
 The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
-most 2048 pixels across and down, which keeps a picture sharp in a window made larger, and the owner
-gives the answer back (`decoded`), so the window runs in the `declarative controls` host test. An
-answer for a file no longer shown is dropped, and a folder, or the window closing, stops the decode
-under way (`Options::stop`). The Files application and the Open service's file dialogs decode with
-`ui::files::decode`, which runs `Previewer` as the window host's work.
+most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives
+the answer back (`decoded`), so the window runs in the `declarative controls` host test, which
+checks its sizes too. An answer for a file no longer shown is dropped, and a folder, or the window
+closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
+file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
 
-### Decoding pictures
+### Decoding pictures and reading text
 
-A preview decodes the picture a file holds in Previewer ([main.cpp](../../apps/previewer/main.cpp)),
+A preview decodes the picture a file holds, or reads its text, in Previewer
+([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each picture through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
 file, to read: it cannot open the log, start a program or see any other file. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
-service from reading a file's contents to learn its type. One helper decodes one picture, so what a
+service from reading a file's contents to learn its type. One helper decodes one file, so what a
 file does to the decoder reaches no other.
 
 The program gives the helper the path and the most pixels across and down it wants, in one message
@@ -258,17 +276,27 @@ through mipmaps. A damaged file shows what decoded of it. A file larger than 128
 of more than 64 Mi pixels as decoded, is too large. Its colors are taken as the display's, as the
 wallpaper's are, with no color profile applied.
 
+A file no decoder takes is text if it holds no NUL byte and no more than one byte in a hundred is
+not UTF-8 or is a control character other than white space, backspace and escape, so a text in
+another encoding or a log with a few terminal sequences still shows, those bytes as the replacement
+character. The helper gives at most the first MiB of it (`kLargestPreviewText`, cut where a
+character begins), saying when there was more, without a UTF-8 byte order mark and with each
+`\r\n` or lone `\r` made a newline. Of a file larger than 128 MiB only that first MiB is read, for
+its text; a picture that large is too large. An empty file is neither. Text in UTF-16 is not recognized.
+
 The helper answers with the format, the picture's own size and the pixels, upright and 32-bit
-premultiplied in the system's order (Skia's N32), in pages it hands over to be read. The answer is
-checked as anything from outside the program is: the pages hold only pixels, and the answer's
-layout must fit their size and the size asked for. The program maps them read only as an
+premultiplied in the system's order (Skia's N32), in pages it hands over to be read, or with the
+format `Text` and the text's length in the same way. The answer is checked as anything from outside
+the program is: the pages hold only pixels, or the text, and the answer's layout must fit their
+size and the size asked for, as the text's length must fit them and the most a preview reads. The program maps them read only as an
 `SkImage`, which unmaps them as it goes. A helper that has not answered in ten seconds is ended. A
 new decode ends the one under way, which answers `Stopped`, as `stop` does, so a selection moving
 quickly through a folder decodes only where it stops. A file the program does not see, or that is
-not there, is `Missing`, and one that is no picture `Unknown`.
+not there, is `Missing`, and one that is neither a picture nor text `Unknown`.
 
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
-EXIF orientation turns, a BMP and an AVIF, and checks text, a missing file and a decode another
+EXIF orientation turns, a BMP and an AVIF, reads text with a byte order mark and each line ending
+and the start of a long one, and checks a file holding NUL, a missing file and a decode another
 overtakes.
 
 ## Limitations
@@ -278,5 +306,5 @@ overtakes.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.
-- A preview shows pictures, the first frame of one that moves; anything else shows its page, name,
-  size and time, with nothing of what a text or a document holds. There are no thumbnails.
+- A preview shows pictures, the first frame of one that moves, and text; anything else shows its
+  page, name, size and time, with nothing of what a document holds. There are no thumbnails.

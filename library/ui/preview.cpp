@@ -21,14 +21,14 @@
 #include <vector>
 #include <window/window.h>
 
-// Decoding a picture in Previewer (apps/previewer/main.cpp) and showing what it answers. See
-// library/ui/files.md#previews.
+// Decoding a picture, or reading text, in Previewer (apps/previewer/main.cpp) and showing what it
+// answers. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 namespace {
 
 // The format names the helper may answer with; anything else is shown as no format.
-constexpr std::string_view kFormats[] = {"PNG", "JPEG", "WebP", "AVIF",
-                                         "BMP", "WBMP", "ICO",  "GIF"};
+constexpr std::string_view kFormats[] = {"PNG",  "JPEG", "WebP", "AVIF", "BMP",
+                                         "WBMP", "ICO",  "GIF",  "Text"};
 
 Preview::Status statusOf(::PreviewStatus status) {
   switch (status) {
@@ -82,6 +82,26 @@ sk_sp<SkImage> mapped(base::PagesetRef pages, uint32_t width, uint32_t height, u
     delete held;
   }
   return image;
+}
+
+// The `length` bytes of text at the start of `pages`, or empty when the pages do not hold that
+// many, or it is more than a preview is given.
+std::string textOf(base::PagesetRef pages, uint32_t length) {
+  ObjectInfo about{};
+  if (base::objectInfo(pages.handle(), &about) != SystemCallError::kSuccess ||
+      about.type != ObjectType::kPageset || length == 0 || length > kLargestPreviewText ||
+      length > about.pageset.size) {
+    return {};
+  }
+  auto size = static_cast<size_t>(about.pageset.size);
+  try {
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+    auto address = mapping.map(pages, size, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0,
+                               mapping.start());
+    return std::string(reinterpret_cast<const char *>(address), length);
+  } catch (const std::exception &) {
+    return {};
+  }
 }
 } // namespace
 
@@ -237,11 +257,16 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     preview.status = statusOf(answer.getStatus());
     if (preview.status == Preview::Status::Decoded) {
       if (count == 1 && handles[0].type == ObjectType::kPageset) {
-        preview.image = mapped(
-            base::PagesetRef(PagesetHandle(static_cast<uint64_t>(carried.handle()))),
-            answer.getPixelWidth(), answer.getPixelHeight(), answer.getRowBytes(), width, height);
+        base::PagesetRef pages(PagesetHandle(static_cast<uint64_t>(carried.handle())));
+        if (preview.format == "Text") {
+          preview.text = textOf(pages, answer.getText());
+          preview.partial = answer.getPartial();
+        } else {
+          preview.image = mapped(pages, answer.getPixelWidth(), answer.getPixelHeight(),
+                                 answer.getRowBytes(), width, height);
+        }
       }
-      if (!preview.image) {
+      if (!preview.image && preview.text.empty()) {
         preview.status = Preview::Status::Failed;
       }
     }

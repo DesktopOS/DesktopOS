@@ -1,6 +1,6 @@
 #include <algorithm>
-#include <cctype>
-#include <string_view>
+#include <cmath>
+#include <ui/editor/editor.h>
 #include <ui/files/preview_window.h>
 #include <ui/image.h>
 
@@ -10,20 +10,15 @@
 namespace desktop::ui::files {
 namespace {
 
-// Names whose extension says they are pictures, which show nothing but the picture to come while it
-// decodes, rather than a large page for a moment first. Only what is shown waits on this: every
-// file is decoded, and its contents decide.
-bool namesPicture(std::string_view name) {
-  auto dot = name.rfind('.');
-  if (dot == std::string_view::npos || dot == 0) {
-    return false;
-  }
-  std::string extension(name.substr(dot + 1));
-  std::transform(extension.begin(), extension.end(), extension.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  constexpr std::string_view kPictures[] = {"png",  "jpg", "jpeg", "jpe",  "jfif", "webp",
-                                            "avif", "bmp", "dib",  "wbmp", "ico",  "cur"};
-  return std::find(std::begin(kPictures), std::end(kPictures), extension) != std::end(kPictures);
+// How text is shown: as an editor that changes nothing and shows no caret's line or status of its
+// own, its long lines wrapped.
+editor::Options textOptions() {
+  editor::Options options;
+  options.wrap = true;
+  options.highlightLine = false;
+  options.statusLine = false;
+  options.readOnly = true;
+  return options;
 }
 
 // `element` in the middle of a row, between two spacers that share what it leaves: as wide as its
@@ -55,6 +50,7 @@ void PreviewWindow::show(const Item *item) {
     item_ = *item;
   }
   preview_ = Preview();
+  document_.reset();
   decode();
 }
 
@@ -76,8 +72,11 @@ void PreviewWindow::close() {
     return;
   }
   shown_ = false;
+  opened_ = false;
   item_.reset();
   preview_ = Preview();
+  document_.reset();
+  sized_.reset();
   if (pending_ && options_.stop) {
     options_.stop();
   }
@@ -110,6 +109,53 @@ void PreviewWindow::decoded(uint64_t request, Preview preview) {
   }
   pending_ = 0;
   preview_ = std::move(preview);
+  if (preview_.status == Preview::Status::Decoded && !preview_.image && !preview_.text.empty()) {
+    document_ = std::make_shared<editor::Document>(preview_.text);
+    widths_ = editor::widths(*document_, textOptions().tabWidth);
+    widest_ = widths_.empty() ? 0 : *std::max_element(widths_.begin(), widths_.end());
+    wrappedColumns_ = 0;
+  }
+}
+
+Size PreviewWindow::size(const Room &room) {
+  // In whole units, held to the room.
+  auto held = [&room](float width, float height) {
+    return Size{std::ceil(std::min(width, room.width)), std::ceil(std::min(height, room.height))};
+  };
+  Size size;
+  if (pending_ && sized_) {
+    return *sized_;
+  } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
+    // A pixel to a device pixel, made smaller to fit, keeping its proportions.
+    auto scale = room.scale > 0 ? room.scale : 1.0f;
+    auto width = static_cast<float>(preview_.image->width()) / scale;
+    auto height = static_cast<float>(preview_.image->height()) / scale;
+    auto shrink = std::min(
+        {1.0f, room.width / width, std::max(0.0f, room.height - kStatusBarHeight) / height});
+    size = held(width * shrink, height * shrink + kStatusBarHeight);
+  } else if (item_ && document_) {
+    // Every line whole, or wrapped at the widest the room allows, and as many rows as that makes.
+    auto options = textOptions();
+    auto lines = document_->lines();
+    auto cell = room.cell;
+    auto frame = editor::room(0, 1, lines, options, cell).width;
+    // A unit spare, so the columns the editor counts in the width given are never one short.
+    auto width = std::min(editor::room(widest_, 1, lines, options, cell).width + 1, room.width);
+    auto columns = static_cast<size_t>(std::max(1.0f, std::floor((width - frame) / cell.width)));
+    if (columns != wrappedColumns_) {
+      wrappedColumns_ = columns;
+      wrappedRows_ = 0;
+      for (auto across : widths_) {
+        wrappedRows_ += std::max<size_t>(1, (across + columns - 1) / columns);
+      }
+    }
+    auto height = editor::room(columns, wrappedRows_, lines, options, cell).height;
+    size = held(width, height + kStatusBarHeight);
+  } else {
+    size = held(kCardWidth, kCardHeight);
+  }
+  sized_ = size;
+  return size;
 }
 
 std::string PreviewWindow::title() const {
@@ -167,12 +213,33 @@ Element PreviewWindow::card() {
   return column("card", std::move(lines), {.gap = 6});
 }
 
+// The text a file holds, scrolled and wrapped, over its length.
+Element PreviewWindow::text() {
+  auto shown = editor::view("text", document_, textOptions());
+  shown.width = fill();
+  shown.height = fill();
+  auto lines = document_->lines();
+  // A final newline ends the last line rather than starting another.
+  if (lines > 1 && preview_.text.ends_with('\n')) {
+    --lines;
+  }
+  auto counted = locale_.integer(lines) + (lines == 1 ? " line" : " lines");
+  std::string about = preview_.partial
+                          ? "Text, the first " + counted + " of " + formatSize(item_->size, locale_)
+                          : "Text, " + counted + ", " + formatSize(item_->size, locale_);
+  return column("preview", {std::move(shown), statusBar("status", {label("about", about)})},
+                {.gap = 0});
+}
+
 Element PreviewWindow::view() {
+  if (item_ && preview_.status == Preview::Status::Decoded && document_) {
+    return text();
+  }
   if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
-    auto picture = image("picture", preview_.image, title());
+    auto picture = image("picture", preview_.image, title(), ImageSize::Pixel);
     picture.width = fill();
     picture.height = fill();
-    auto room = column("room", {std::move(picture)}, {.inset = 8});
+    auto room = column("room", {std::move(picture)});
     room.height = fill();
     std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
                         (preview_.format.empty() ? std::string() : " " + preview_.format) + ", " +
@@ -180,8 +247,9 @@ Element PreviewWindow::view() {
     return column("preview", {std::move(room), statusBar("status", {label("about", about)})},
                   {.gap = 0});
   }
-  // A picture to come shows nothing until it has decoded, which is soon.
-  if (item_ && pending_ && namesPicture(item_->name)) {
+  // What is to come shows nothing until it has decoded, which is soon, rather than a card for a
+  // moment first.
+  if (item_ && pending_) {
     return column("preview", {filler("waiting")});
   }
   auto shown = card();
@@ -190,10 +258,12 @@ Element PreviewWindow::view() {
 }
 
 Popup PreviewWindow::popup(const Lifetime &owner) {
-  auto result =
-      dialog(kPopup, title(), view(), kWidth, kHeight, {owner.token(), [this] { close(); }});
+  opened_ = true;
+  auto result = dialog(kPopup, title(), view(), kCardWidth, kCardHeight,
+                       {owner.token(), [this] { close(); }});
   result.modeless = true;
   result.padding = 0;
+  result.fit = [this](const Room &room) { return size(room); };
   return result;
 }
 

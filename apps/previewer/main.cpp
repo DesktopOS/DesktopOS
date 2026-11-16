@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Decoding pictures for a preview
+ *   Decoding pictures and reading text for a preview
  *   Desktop Applications
  **********************************************************/
 #include "include/codec/SkCodec.h"
@@ -25,18 +25,21 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fcntl.h>
 #include <preview.capnp.h>
+#include <string_view>
 #include <sys/stat.h>
+#include <text/utf8.h>
 #include <ui/files/preview.h>
 #include <unistd.h>
 #include <vector>
 
-// Decodes one picture for a program showing a preview of it, so that the program, which may see
-// every file a person has, parses none of a file's contents itself. The program starts it
-// restricted to reading that one file, with no other service, and ends it if it does not answer.
-// See library/ui/files.md#previews.
+// Decodes one picture, or reads the text a file holds, for a program showing a preview of it, so
+// that the program, which may see every file a person has, parses none of a file's contents itself.
+// The program starts it restricted to reading that one file, with no other service, and ends it if
+// it does not answer. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 namespace {
 
@@ -71,8 +74,9 @@ const char *nameOf(SkEncodedImageFormat format) {
   }
 }
 
-// The file's contents, or null with why not.
-sk_sp<SkData> readFile(const char *path, ::PreviewStatus &why) {
+// The file's contents, or null with why not, and its size: all of it, or for a file larger than
+// kLargestFile, which is no picture to decode, the start of it, which may be text to show.
+sk_sp<SkData> readFile(const char *path, ::PreviewStatus &why, uint64_t &length) {
   const int descriptor = ::open(path, O_RDONLY);
   if (descriptor < 0) {
     why = ::PreviewStatus::MISSING;
@@ -82,10 +86,10 @@ sk_sp<SkData> readFile(const char *path, ::PreviewStatus &why) {
   struct stat information{};
   if (::fstat(descriptor, &information) != 0 || !S_ISREG(information.st_mode)) {
     why = ::PreviewStatus::MISSING;
-  } else if (static_cast<uint64_t>(information.st_size) > kLargestFile) {
-    why = ::PreviewStatus::TOO_LARGE;
   } else {
-    auto size = static_cast<size_t>(information.st_size);
+    length = static_cast<uint64_t>(information.st_size);
+    auto size = static_cast<size_t>(std::min<uint64_t>(
+        length, length > kLargestFile ? static_cast<uint64_t>(kLargestPreviewText) : kLargestFile));
     auto data = SkData::MakeUninitialized(size);
     auto *into = static_cast<uint8_t *>(data->writable_data());
     size_t done = 0;
@@ -128,21 +132,97 @@ struct Pages {
   }
 };
 
-// Decodes the picture at `path` into pages no larger than `width` by `height`, saying what it is in
-// `answer`, and how it went.
+// `bytes` without a UTF-8 sequence that the end of what was read cut off.
+std::string_view uncut(std::string_view bytes) {
+  for (size_t back = 1; back <= std::min<size_t>(3, bytes.size()); ++back) {
+    auto lead = static_cast<uint8_t>(bytes[bytes.size() - back]);
+    if ((lead & 0xc0) == 0x80) {
+      continue;
+    }
+    size_t length = (lead & 0xe0) == 0xc0   ? 2
+                    : (lead & 0xf0) == 0xe0 ? 3
+                    : (lead & 0xf8) == 0xf0 ? 4
+                                            : 1;
+    return length > back ? bytes.substr(0, bytes.size() - back) : bytes;
+  }
+  return bytes;
+}
+
+// Whether `bytes` are text: there are some, none is NUL, and no more than one in a hundred is a
+// byte that is not UTF-8 or a control character other than white space, backspace and escape, as a
+// text in another encoding or a terminal's log may have a few.
+bool isText(std::string_view bytes) {
+  if (bytes.empty()) {
+    return false;
+  }
+  size_t odd = 0;
+  for (size_t offset = 0; offset < bytes.size();) {
+    char32_t malformed = 0;
+    auto character = text::next(bytes, offset, &malformed);
+    if (malformed) {
+      ++odd;
+    } else if (character == 0) {
+      return false;
+    } else if ((character < 0x20 &&
+                !std::strchr("\t\n\r\f\v\b\x1b", static_cast<int>(character))) ||
+               character == 0x7f) {
+      ++odd;
+    }
+  }
+  return odd * 100 <= bytes.size();
+}
+
+// Gives the start of `contents`, a file `length` bytes long, as text when it is text, in pages,
+// saying so in `answer`: without a byte order mark, and with each line ending a newline.
+bool giveText(const SkData &contents, uint64_t length, ::PreviewAnswer::Builder answer,
+              Pages &pages) {
+  std::string_view bytes(static_cast<const char *>(contents.data()), contents.size());
+  auto cut = bytes.size() > kLargestPreviewText || bytes.size() < length;
+  bytes = bytes.substr(0, kLargestPreviewText);
+  if (cut) {
+    bytes = uncut(bytes);
+  }
+  if (bytes.starts_with("\xef\xbb\xbf")) {
+    bytes.remove_prefix(3);
+  }
+  if (!isText(bytes) || !pages.make(bytes.size())) {
+    return false;
+  }
+  auto *into = reinterpret_cast<char *>(pages.address);
+  size_t given = 0;
+  for (size_t at = 0; at < bytes.size(); ++at) {
+    if (bytes[at] != '\r') {
+      into[given++] = bytes[at];
+    } else if (at + 1 == bytes.size() || bytes[at + 1] != '\n') {
+      into[given++] = '\n';
+    }
+  }
+  answer.setFormat("Text");
+  answer.setText(static_cast<uint32_t>(given));
+  answer.setPartial(cut);
+  return true;
+}
+
+// Decodes the picture at `path` into pages no larger than `width` by `height`, or gives the text it
+// holds, saying what it is in `answer`, and how it went.
 ::PreviewStatus decode(const char *path, uint32_t width, uint32_t height,
                        ::PreviewAnswer::Builder answer, Pages &pages) {
   auto why = ::PreviewStatus::FAILED;
-  auto encoded = readFile(path, why);
+  uint64_t length = 0;
+  auto encoded = readFile(path, why, length);
   if (!encoded) {
     return why;
   }
   // Any decoder Skia was built with, rather than a list naming them.
-  auto codec = SkCodec::MakeFromData(std::move(encoded));
+  auto codec = SkCodec::MakeFromData(encoded);
   if (!codec) {
-    return ::PreviewStatus::UNKNOWN;
+    return giveText(*encoded, length, answer, pages) ? ::PreviewStatus::DECODED
+                                                     : ::PreviewStatus::UNKNOWN;
   }
   answer.setFormat(nameOf(codec->getEncodedFormat()));
+  if (length > kLargestFile) {
+    return ::PreviewStatus::TOO_LARGE;
+  }
 
   auto origin = codec->getOrigin();
   auto turned = SkEncodedOriginSwapsWidthHeight(origin);

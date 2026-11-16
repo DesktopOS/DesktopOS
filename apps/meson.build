@@ -1085,11 +1085,18 @@ package_manifests += files('settings/settings.json')
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
 # The settings sources are needed because the Settings form is generated from a schema, so the test
-# checking which controls a schema produces needs a registry to build one.
+# checking which controls a schema produces needs a registry to build one. The editor's are for a
+# preview showing text.
 ui_test = executable(
   'ui-test',
   files(
     'settings/controls_test.cpp',
+    '../library/ui/editor/control.cpp',
+    '../library/ui/editor/document.cpp',
+    '../library/ui/editor/emacs.cpp',
+    '../library/ui/editor/session.cpp',
+    '../library/ui/editor/standard.cpp',
+    '../library/ui/editor/vi.cpp',
     '../library/ui/appearance.cpp',
     '../library/ui/buttons.cpp',
     '../library/ui/color.cpp',

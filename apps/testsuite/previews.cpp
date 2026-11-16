@@ -24,8 +24,9 @@
 #include "pictures.h"
 
 // Previews decoding pictures in Previewer, started restricted to the one file: each format the
-// system decodes reaching the program at the size asked for, upright, and what is not a picture or
-// not there said so. See library/ui/files.md#previews.
+// system decodes reaching the program at the size asked for, upright, text read with its line
+// endings made newlines and a long one cut short, and what is neither, or not there, said so. See
+// library/ui/files.md#previews.
 namespace desktop::preview_test {
 namespace {
 using ui::files::Preview;
@@ -145,6 +146,8 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   auto turned = folder + "/turned.jpg";
   auto bmp = folder + "/green.bmp";
   auto text = folder + "/notes.txt";
+  auto binary = folder + "/binary.dat";
+  auto log = folder + "/long.log";
   constexpr auto kAvif = "/User/Apps/ImageFixture/colors-animated-8bpc.avif";
 
   auto preview = co_await previewer.decode(png, 256, 256);
@@ -189,7 +192,18 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                "an AVIF decodes, its first frame made smaller");
 
   preview = co_await previewer.decode(text, 64, 64);
-  checks.check(preview.status == Status::Unknown && !preview.image, "text is no picture");
+  checks.check(preview.status == Status::Decoded && preview.format == "Text" && !preview.image &&
+                   preview.text == "First line\nSecond\nThird \xc3\xa9\n" && !preview.partial,
+               "text is read, without its byte order mark and with its line endings newlines");
+
+  preview = co_await previewer.decode(binary, 64, 64);
+  checks.check(preview.status == Status::Unknown && preview.text.empty(),
+               "a file holding NUL is neither a picture nor text");
+
+  preview = co_await previewer.decode(log, 64, 64);
+  checks.check(preview.status == Status::Decoded && preview.format == "Text" && preview.partial &&
+                   preview.text.size() == ui::files::kLargestPreviewText,
+               "of a long text, only the start is read");
 
   preview = co_await previewer.decode(folder + "/not-there.png", 64, 64);
   checks.check(preview.status == Status::Missing, "a file not there is said to be missing");
@@ -232,13 +246,21 @@ int usePreviews() {
   }
   auto turned = turnedJpeg();
   auto green = bitmap(40, 20, SK_ColorGREEN);
-  const char text[] = "Not a picture.\n";
+  const char text[] = "\xef\xbb\xbf"
+                      "First line\r\nSecond\rThird \xc3\xa9\n";
+  const uint8_t binary[] = {'b', 'i', 'n', 0, 1, 2, 3, '\n'};
+  std::string log;
+  while (log.size() <= ui::files::kLargestPreviewText) {
+    log += "A line of the log, which goes on for a while.\n";
+  }
   checks.check(
       write(folder + "/halves.png", test_pictures::kPng, sizeof(test_pictures::kPng)) &&
           write(folder + "/halves.jpg", test_pictures::kJpeg, sizeof(test_pictures::kJpeg)) &&
           !turned.empty() && write(folder + "/turned.jpg", turned.data(), turned.size()) &&
           write(folder + "/green.bmp", green.data(), green.size()) &&
-          write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1),
+          write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1) &&
+          write(folder + "/binary.dat", binary, sizeof(binary)) &&
+          write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
       "the pictures are written");
 
   {
@@ -253,7 +275,8 @@ int usePreviews() {
     executor.drain();
   }
 
-  for (const char *name : {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "notes.txt"}) {
+  for (const char *name : {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "notes.txt",
+                           "binary.dat", "long.log"}) {
     unlink((folder + "/" + name).c_str());
   }
   rmdir(folder.c_str());

@@ -2,6 +2,7 @@
 #include "include/core/SkBitmap.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
+#include <cmath>
 #include <cstdio>
 #include <drawing/raster.h>
 #include <fcntl.h>
@@ -11,6 +12,7 @@
 #include <iterator>
 #include <sys/stat.h>
 #include <ui/appearance.h>
+#include <ui/editor/editor.h>
 #include <ui/files/dialog.h>
 #include <ui/files/preview_window.h>
 #include <ui/fonts.h>
@@ -3427,9 +3429,11 @@ void browsing() {
 
 // The window previewing a browser's selection: Preview opening and closing it while the table has
 // focus, each file asked to be decoded at the window's pixels and the answer shown, a picture with
-// its size and format and anything else as a page with its name and size, a folder or nothing
-// selected likewise, the selection followed while it is open, superseded answers ignored and
-// decoding stopped when it is not wanted. Decoding itself is the suite's usePreviews.
+// its size and format, text with its lines, and anything else as a page with its name and size, a
+// folder or nothing selected likewise, the selection followed while it is open, superseded answers
+// ignored and decoding stopped when it is not wanted; and the window sized to what it shows, a
+// picture a pixel to a device pixel and text whole, held to the screen. Decoding itself is the
+// suite's usePreviews.
 void previewing() {
   namespace files = ui::files;
   struct Asked {
@@ -3456,12 +3460,24 @@ void previewing() {
                                           {"Album", true, 0, 0}}});
 
   ui::Lifetime owner;
-  // What the window declares, laid out as its host would.
+  // A screen with room for a window 1600 by 1000, at the unit scale.
+  ui::Room room{1600, 1000, 1, {8, 16}};
+  // What the window declares, laid out as its host would, at the size it asks for.
   auto declared = [&](ui::Tree &tree) {
     auto popup = window.popup(owner);
+    auto size = popup.fit(room);
     tree.update(std::move(popup.content));
-    tree.layout(files::PreviewWindow::kWidth, files::PreviewWindow::kHeight, 0);
+    tree.scale(room.scale);
+    tree.layout(size.width, size.height, 0);
     return popup;
+  };
+  auto sized = [&](float width, float height) {
+    auto size = window.size(room);
+    if (size.width != width || size.height != height) {
+      std::fprintf(stderr, "  sized %g by %g, not %g by %g\n", size.width, size.height, width,
+                   height);
+    }
+    return size.width == width && size.height == height;
   };
   auto text = [](const ui::Tree &tree, std::string_view key) {
     const auto *node = tree.find(key);
@@ -3481,25 +3497,33 @@ void previewing() {
             asked[0].height == files::PreviewWindow::kPixels,
         "it opens and asks for the selected file at the window's pixels");
 
-  ui::Tree tree;
-  auto popup = declared(tree);
-  check(popup.kind == ui::PopupKind::Dialog && popup.modeless && popup.title == "photo.png",
-        "it is a modeless dialog named for the file");
-  check(!tree.find("picture") && !tree.find("name"),
-        "a picture to come shows nothing until it has decoded");
+  check(!window.ready(), "its window waits to open until it has something to show");
 
   SkBitmap pixels;
-  pixels.allocN32Pixels(64, 32);
+  pixels.allocN32Pixels(800, 400);
   pixels.eraseColor(SK_ColorRED);
   pixels.setImmutable();
   window.decoded(asked[0].request,
-                 {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
-  declared(tree);
+                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  check(window.ready(), "and then opens");
+  ui::Tree tree;
+  auto popup = declared(tree);
+  check(popup.kind == ui::PopupKind::Dialog && popup.modeless && popup.title == "photo.png" &&
+            popup.fit,
+        "it is a modeless dialog named for the file, sized to what it shows");
   const auto *picture = tree.find("picture");
-  check(picture && picture->bounds.width > 400 && picture->bounds.height > 300,
-        "the picture fills the window");
-  check(text(tree, "about") == "640 × 320 PNG, 1.5 KB",
+  check(picture && picture->bounds.width == 800 && picture->bounds.height == 400 &&
+            sized(800, 400 + ui::kStatusBarHeight),
+        "the picture is shown a pixel to a device pixel, the window as large as it");
+  check(text(tree, "about") == "1,600 × 800 PNG, 1.5 KB",
         "and the status line gives its size, format and length");
+  room.scale = 2;
+  check(sized(400, 200 + ui::kStatusBarHeight), "on a display at twice the scale, half as large");
+  room = {500, 300, 1, {8, 16}};
+  check(sized(500, 250 + ui::kStatusBarHeight),
+        "and on a smaller screen made smaller to fit, keeping its proportions");
+  room = {1600, 1000, 1, {8, 16}};
+  declared(tree);
 
   browser.select("notes.txt");
   window.follow(browser.selection());
@@ -3509,16 +3533,65 @@ void previewing() {
   window.decoded(asked[0].request,
                  {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
   declared(tree);
-  check(!tree.find("picture") && text(tree, "name") == "notes.txt" &&
-            text(tree, "kind") == "12 bytes",
-        "an earlier answer is ignored, and a file not named a picture shows its page meanwhile");
+  check(window.ready() && !tree.find("picture") && !tree.find("name") &&
+            sized(800, 400 + ui::kStatusBarHeight),
+        "an earlier answer is ignored, and the window shows nothing at its size meanwhile");
   window.decoded(asked[1].request, {files::Preview::Status::Unknown});
   declared(tree);
-  check(text(tree, "name") == "notes.txt" && !tree.find("why"),
-        "and still once it is known to be no picture");
+  check(text(tree, "name") == "notes.txt" && text(tree, "kind") == "12 bytes" &&
+            !tree.find("why") &&
+            sized(files::PreviewWindow::kCardWidth, files::PreviewWindow::kCardHeight),
+        "a file that is no picture and no text shows its page");
 
+  ui::editor::Options plain;
+  plain.statusLine = false;
+  // Text is shown whole where it fits: two lines, the longer 23 columns, and the empty one after
+  // the final newline, in an editor's frame.
+  browser.go("/Pictures");
+  browser.listed(listing.back().second, {files::Listing::Status::Listed,
+                                         {{"photo.png", false, 1536, 1760000000},
+                                          {"notes.txt", false, 40, 1},
+                                          {"Album", true, 0, 0}}});
+  browser.select("notes.txt");
   window.follow(browser.selection());
-  check(asked.size() == 2, "the same file, unchanged, is not asked for again");
+  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
+                                        .format = "Text",
+                                        .text = "First line\nsecond, which is longer\n"});
+  declared(tree);
+  const auto *shown = tree.find("text");
+  check(shown && ui::editor::Editor::options(*shown).readOnly &&
+            text(tree, "about") == "Text, 2 lines, 40 bytes" &&
+            sized(std::ceil(ui::editor::room(23, 3, 3, plain, room.cell).width + 1),
+                  ui::editor::room(23, 3, 3, plain, room.cell).height + ui::kStatusBarHeight),
+        "text is shown to read, with its lines and length");
+  std::string wide;
+  for (int line = 0; line < 30; ++line) {
+    wide += std::string(150, 'x') + "\n";
+  }
+  auto across = ui::editor::room(150, 1, 31, plain, room.cell).width;
+  auto down = ui::editor::room(150, 31, 31, plain, room.cell).height;
+  browser.go("/Pictures");
+  browser.listed(listing.back().second, {files::Listing::Status::Listed,
+                                         {{"photo.png", false, 1536, 1760000000},
+                                          {"notes.txt", false, 4530, 2},
+                                          {"Album", true, 0, 0}}});
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  window.decoded(
+      asked.back().request,
+      {.status = files::Preview::Status::Decoded, .format = "Text", .text = wide, .partial = true});
+  declared(tree);
+  check(text(tree, "about") == "Text, the first 30 lines of 4.4 KB" &&
+            sized(std::ceil(across + 1), down + ui::kStatusBarHeight),
+        "longer text is shown whole where the screen has room, and says when it is only the start");
+  room.width = 600;
+  room.height = 300;
+  check(sized(600, 300), "and is held to the screen, to scroll and wrap, where it has none");
+  room = {1600, 1000, 1, {8, 16}};
+
+  auto count = asked.size();
+  window.follow(browser.selection());
+  check(asked.size() == count, "the same file, unchanged, is not asked for again");
 
   browser.select("photo.png");
   window.follow(browser.selection());

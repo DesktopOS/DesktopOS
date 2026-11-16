@@ -1047,7 +1047,7 @@ Element FileDialog::view() {
     confirm.escape = true;
     result.popups.push_back(std::move(confirm));
   }
-  if (preview_.shown()) {
+  if (preview_.ready()) {
     result.popups.push_back(preview_.popup(lifetime_));
   }
   return result;

@@ -9,33 +9,37 @@
 #include <string>
 #include <ui/commands.h>
 #include <ui/controls.h>
+#include <ui/editor/document.h>
 #include <ui/files/browser.h>
+#include <vector>
 
 namespace desktop::window {
 struct Event;
 }
 
 // A window showing the file selected in a browser, which Space opens and closes, and which follows
-// the selection while it is open: the picture a file holds, or a large picture of the file or
-// folder with its name, size and time. It is a modeless dialog of the browser's window, so the
-// browser keeps the keyboard and the pointer. It decodes nothing itself: it asks its owner to (see
-// ui/files/preview.h), and the owner gives the answer back, so it runs in the build machine's
-// tests. See library/ui/files.md#previews.
+// the selection while it is open: the picture a file holds, a pixel to a device pixel, or the text
+// it holds, or a large picture of the file or folder with its name, size and time. It sizes itself
+// to what it shows, within the screen, until a person resizes it. It is a modeless dialog of the
+// browser's window, so the browser keeps the keyboard and the pointer. It decodes nothing itself:
+// it asks its owner to (see ui/files/preview.h), and the owner gives the answer back, so it runs in
+// the build machine's tests. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 
-// A picture decoded for a preview, or why there is none.
+// A picture decoded for a preview, or the text a file holds, or why there is neither.
 struct Preview {
   enum class Status : uint8_t {
     Decoded,
     Missing,  // The file is not there, or is not a plain file.
-    Unknown,  // It is not a picture in a format the system decodes.
+    Unknown,  // It is neither a picture in a format the system decodes nor text.
     TooLarge, // It is a picture too large to decode whole.
     Failed,   // It would not decode, or the helper failed or took too long.
     Stopped,  // Another decode, or stopping, ended this one first.
   };
   Status status = Status::Failed;
 
-  // The format, as a person names it, such as "PNG" or "JPEG", or empty when it is not known.
+  // The format, as a person names it, such as "PNG" or "JPEG", or "Text", or empty when it is not
+  // known.
   std::string format;
 
   // The picture's own size, upright, in pixels, which `image` may be smaller than.
@@ -43,14 +47,19 @@ struct Preview {
 
   // The pixels, upright and no larger than asked for, while Decoded.
   sk_sp<SkImage> image;
+
+  // Or the text, while Decoded: UTF-8, as far as it is, with a newline ending each line, and
+  // whether it is only the start of the file, which held more than kLargestPreviewText bytes.
+  std::string text;
+  bool partial = false;
 };
 
 class Export PreviewWindow {
 public:
   struct Options {
-    // Decodes the picture at `path` to no more than `width` by `height` pixels and calls decoded()
-    // with the same `request`, now or later. Without it, nothing is previewed and the window never
-    // opens. An owner that has stopped need not answer.
+    // Decodes the picture at `path` to no more than `width` by `height` pixels, or reads the text
+    // it holds, and calls decoded() with the same `request`, now or later. Without it, nothing is
+    // previewed and the window never opens. An owner that has stopped need not answer.
     std::function<void(std::string path, uint32_t width, uint32_t height, uint64_t request)> decode;
 
     // Ends the decode under way, as the window closing or showing another file makes it unwanted.
@@ -58,9 +67,9 @@ public:
     std::function<void()> stop;
   };
 
-  // The size it opens at, in logical units, and the most pixels across and down a picture is
-  // decoded at, which leaves it sharp in a window made larger.
-  static constexpr float kWidth = 560, kHeight = 420;
+  // The size it shows a file's card at, in logical units, and the most pixels across and down a
+  // picture is decoded at.
+  static constexpr float kCardWidth = 360, kCardHeight = 280;
   static constexpr uint32_t kPixels = 2048;
   static constexpr const char *kPopup = "preview";
 
@@ -78,6 +87,10 @@ public:
   bool shown() const { return shown_; }
   void toggle(const Item *item);
 
+  // Whether its window is to be declared: once it has something to show after opening, so it
+  // opens at the size of what it shows, until it closes.
+  bool ready() const { return shown_ && (opened_ || !pending_); }
+
   // The browser's selection changed, or was listed again: shows `item` instead while it is open,
   // unless it is the same file, unchanged.
   void follow(const Item *item);
@@ -88,11 +101,17 @@ public:
   // How sizes and times are written: en-US by default. See Browser::conventions.
   void conventions(locale::Locale locale) { locale_ = std::move(locale); }
 
-  // The window, a modeless dialog to attach to an element of the owner's declaration while shown().
+  // The window, a modeless dialog to attach to an element of the owner's declaration while ready().
   // `owner` guards its actions. Its caption is the name of what it shows.
   Popup popup(const Lifetime &owner);
   Element view();
   std::string title() const;
+
+  // The size its window is given within `room`, for what it shows: a picture a pixel to a device
+  // pixel, or text whole without wrapping, with the status line below either, as large as the
+  // room allows, keeping a picture's proportions; or a card. What it showed before, while what it
+  // is to show next decodes. The compositor makes a window no smaller than its frame can be.
+  Size size(const Room &room);
 
   // Preview, on Space, for the owner's commands: opens the window showing the browser's selection,
   // while `focused`, the browser's table having focus, and closes it again. Space typed into the
@@ -111,12 +130,23 @@ public:
 private:
   void decode();
   Element card();
+  Element text();
 
   Options options_;
   locale::Locale locale_;
-  bool shown_ = false;
+  bool shown_ = false, opened_ = false;
   std::optional<Item> item_;
   Preview preview_;
   uint64_t requests_ = 0, pending_ = 0;
+
+  // The text shown, the columns each of its lines takes, and how many rows they wrap into at the
+  // columns the window last had room for.
+  std::shared_ptr<editor::Document> document_;
+  std::vector<uint32_t> widths_;
+  uint32_t widest_ = 0;
+  size_t wrappedColumns_ = 0, wrappedRows_ = 0;
+
+  // The size last given, kept while the next decodes.
+  std::optional<Size> sized_;
 };
 } // namespace desktop::ui::files

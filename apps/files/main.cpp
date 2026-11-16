@@ -294,7 +294,7 @@ private:
   // of an application to open a file with.
   ui::Element view() {
     auto root = browser_.view("browser", lifetime_);
-    if (preview_.shown()) {
+    if (preview_.ready()) {
       root.popups.push_back(preview_.popup(lifetime_));
     }
     if (choosing_) {
