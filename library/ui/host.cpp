@@ -60,9 +60,9 @@ struct WindowHost::Session {
   // are copied in rather than replacing the object.
   Colors colors;
 
-  // The size a HUD surface was last given and whether a resize is being sent, the caption a dialog
-  // was last given and whether a new one is being sent, and the release waiting for both to finish
-  // before the session goes.
+  // The size a HUD surface or a fitted dialog was last given and whether a resize is being sent,
+  // the caption a dialog was last given and whether a new one is being sent, and the release
+  // waiting for both to finish before the session goes.
   float width = 0, height = 0;
   bool resizing = false;
   std::string title;
@@ -323,7 +323,27 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
   }
   std::erase_if(dismissed_, [&](const Id &id) { return !named(id); });
 
+  // What a dialog sized to what it shows may take: the screen this window is on, as its own
+  // configuration gives it, and the cell its tree lays fixed-width text out in.
+  Room room;
+  {
+    const auto &configuration = window_.configuration();
+    if (configuration.largestWidth && configuration.largestHeight) {
+      room.width = static_cast<float>(configuration.largestWidth);
+      room.height = static_cast<float>(configuration.largestHeight);
+    }
+    room.scale =
+        static_cast<float>(configuration.scale ? configuration.scale : window::kUnitScale) /
+        static_cast<float>(window::kUnitScale);
+    room.cell = tree_.cell();
+  }
+
   for (auto &entry : declared) {
+    if (entry.popup.kind == PopupKind::Dialog && entry.popup.fit) {
+      auto size = entry.popup.fit(room);
+      entry.popup.width = size.width;
+      entry.popup.height = size.height;
+    }
     auto content = std::move(entry.popup.content);
     auto shown = std::find_if(sessions_.begin(), sessions_.end(), [&](const auto &session) {
       return !session->closing && !session->overlay && session->popup.id == entry.popup.id;
@@ -337,7 +357,7 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         session.host->invalidate();
       }
       session.host->offer(std::move(content));
-      if (session.popup.kind == PopupKind::Hud && !session.opening && !session.resizing &&
+      if (resizes(session) && !session.opening && !session.resizing &&
           (session.popup.width != session.width || session.popup.height != session.height)) {
         session.resizing = true;
         ++work_;
@@ -443,6 +463,8 @@ base::Task WindowHost::openPopup(Session &session) {
     auto height = static_cast<uint32_t>(std::ceil(popup.height));
     if (popup.kind == PopupKind::Dialog) {
       session.title = popup.title;
+      session.width = popup.width;
+      session.height = popup.height;
       opened = co_await window_.openDialog(shown.window(), popup.title.c_str(), popup.modeless);
       if (opened && !session.closing) {
         opened = co_await shown.window().setSize(width, height);
@@ -497,6 +519,13 @@ base::Task WindowHost::openPopup(Session &session) {
     }
     co_return;
   }
+  // A declaration while it opened may have changed the size it is to have.
+  if (resizes(session) && !session.resizing &&
+      (session.popup.width != session.width || session.popup.height != session.height)) {
+    session.resizing = true;
+    ++work_;
+    executor_.spawn(resizePopup(session));
+  }
   if (shown.start()) {
     if (const auto *target = popup.focusOn.empty() ? nullptr : shown.tree().find(popup.focusOn)) {
       shown.tree().focusOn(target->id);
@@ -507,11 +536,19 @@ base::Task WindowHost::openPopup(Session &session) {
   }
 }
 
-// Gives a HUD surface the size its latest declaration has, until the two agree. The compositor
-// places it again, and the new size arrives through its configuration.
+// Whether a popup takes a later declaration's size: a HUD surface, and a dialog sized to what it
+// shows until a person resizes it.
+bool WindowHost::resizes(Session &session) {
+  return session.popup.kind == PopupKind::Hud ||
+         (session.popup.kind == PopupKind::Dialog && session.popup.fit &&
+          !session.host->window().configuration().resized);
+}
+
+// Gives a popup the size its latest declaration has, until the two agree. The compositor places it
+// again, and the new size arrives through its configuration.
 base::Task WindowHost::resizePopup(Session &session) {
   Work held(*this);
-  while (!session.closing && running_ &&
+  while (!session.closing && running_ && resizes(session) &&
          (session.popup.width != session.width || session.popup.height != session.height)) {
     session.width = session.popup.width;
     session.height = session.popup.height;
@@ -945,6 +982,7 @@ base::Task WindowHost::render() {
       });
       tree_.cell(faces->cell());
     }
+    tree_.scale(static_cast<float>(configuration.scale) / static_cast<float>(window::kUnitScale));
     {
       base::TraceScope span(TraceCategory::kUi, "ui layout");
       tree_.layout(configuration.width,

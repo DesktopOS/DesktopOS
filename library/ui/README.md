@@ -558,9 +558,12 @@ an [accessibility provider](#accessibility).
 an `SkImage`, as a decoded file is, rather than one of the framework's icons. It is drawn as large
 as the room it is given allows, keeping its proportions, centered in it, and on whole device
 pixels, but never at more than one of its pixels to a logical unit, so a small picture keeps its
-size rather than blurring. Drawn a pixel to a device pixel, it is copied unfiltered; otherwise it
-is smoothed, through mipmaps where it is drawn much smaller. Its content length is its own size, so
-it fills only when declared to, and a column gives it the height its width leaves room for. It
+size rather than blurring, or with `ImageSize::Pixel` to a device pixel, so it shows exactly the
+pixels it has, as a [preview](files.md#previews) does; the tree's scale (`Tree::scale`) says how
+many device pixels a unit is. Drawn a pixel to a device pixel, it is copied unfiltered; otherwise it
+is smoothed, through mipmaps where it is drawn much smaller. Its content length is that largest
+size, so it fills only when declared to, and a column gives it the height its width leaves room
+for. It
 takes no input, and an accessibility provider sees it as an icon that does nothing, named by its
 `name`. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
 does not.
@@ -751,12 +754,20 @@ which leaves the window its presses and its keyboard, so its owner answers keys 
 [preview of a file](files.md#previews) answers Escape. A dialog's caption follows its declaration's
 `title`.
 
+A dialog with `fit` is sized to what it shows: each declaration asks it for a size within the room
+it may take (`Room`), the most content a floating window may have on the screen, as the window's
+own [configuration](../../services/windows.md#window-and-buffer-lifetime) gives it, with the
+screen's scale and the fixed-width cell, and the dialog is given each new size at once. Once a
+person resizes it by its frame, it keeps their size until it closes, so it is sized to what it shows
+again only when it is next opened. A preview sizes itself so.
+
 The host opens a popup when a declaration first includes it, once its window has presented a
 frame to place it by, and gives it a window host of its own that draws with the same fonts and
 pictures, and the same colors unless `Popup::colors` gives its own, as a HUD surface's
 `hudColors` do. A popup's `intercept` sees its input before its host does. Each later
 declaration updates the popup's tree and colors; a size change waits until it is opened again,
-except a HUD surface's, which is sent at once and placed again by the compositor. Input that changes a popup's tree, or any other rebuild of it, runs the
+except a HUD surface's, which is sent at once and placed again by the compositor, and a fitted
+dialog's (above). Input that changes a popup's tree, or any other rebuild of it, runs the
 top-level view again, so the whole family of windows is declared from one place. When a
 declaration leaves a popup out, the host stops its host and releases its window once the work
 drains. A popup that has opened is reachable through `WindowHost::popup`.

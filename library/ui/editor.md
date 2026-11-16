@@ -52,6 +52,10 @@ reaches the next tab stop, a control character shows as `^X` in two cells, and a
 UTF-8 as the replacement character. Lines are laid out once and kept by their text, so a line drawn
 again, or equal to another, costs a lookup.
 
+A window sized to show text whole, as a [preview](files.md#previews) is, measures it with
+`widths`, the columns each line takes laid out so, and `room`, what an editor with given options
+needs around a number of rows and columns: its rule, gutter, scroll bar's room and status line.
+
 Wrapping breaks a row after white space where the row has room, and in text beyond ASCII where
 Unicode's line breaking (UAX #14) allows, as between ideographs; a word longer than a row breaks
 where the row ends. Rows are counted only for the lines in view and those a motion crosses, so a

@@ -805,7 +805,9 @@ class StatusBarControl : public BoxControl {
 public:
   StatusBarControl() : BoxControl({kBetween, false, 0}) {}
   Role role() const override { return Role::StatusBar; }
-  Size measure(const Tree &, const Node &, Constraints) const override { return {0, kHeight}; }
+  Size measure(const Tree &, const Node &, Constraints) const override {
+    return {0, kStatusBarHeight};
+  }
   void arrange(Tree &tree, Node &node) const override {
     const auto inner = cells(node);
     auto given = widths(tree, node, kBetween, inner.width);
@@ -829,7 +831,7 @@ public:
 
 private:
   // The ends' margin is also what each side of a divider keeps clear.
-  static constexpr float kHeight = 22, kBetween = 10, kEnds = 4;
+  static constexpr float kBetween = 10, kEnds = 4;
   // Where its cells go: below its etched line, 4 in from either end.
   static Rect cells(const Node &node) {
     const auto b = node.bounds;
@@ -955,7 +957,7 @@ Element etchedLine(std::string key) {
 Element statusBar(std::string key, std::vector<Element> cells) {
   static const auto made = std::make_shared<const StatusBarControl>();
   auto result = container(std::move(key), std::move(cells), made);
-  result.height = fixed(22);
+  result.height = fixed(kStatusBarHeight);
   return result;
 }
 } // namespace desktop::ui

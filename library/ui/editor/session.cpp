@@ -1221,4 +1221,36 @@ std::pair<size_t, size_t> Session::place() {
   auto laid = line(index);
   return {index + 1, laid->index(caret - lineStart(index)) + 1};
 }
+
+std::vector<uint32_t> widths(const Document &document, unsigned tabWidth) {
+  std::vector<uint32_t> widths;
+  widths.reserve(document.lines());
+  auto text = document.view();
+  Layout layout;
+  for (size_t line = 0; line < document.lines(); ++line) {
+    auto shown =
+        text.substr(document.lineStart(line), document.lineEnd(line) - document.lineStart(line));
+    // Printable ASCII takes a column a byte, which most lines are; anything else is laid out.
+    auto plain = std::ranges::all_of(shown, [](char c) { return c >= 0x20 && c < 0x7f; });
+    widths.push_back(plain ? static_cast<uint32_t>(shown.size())
+                           : layout.line(shown, tabWidth)->width());
+  }
+  return widths;
+}
+
+Size room(size_t columns, size_t rows, size_t lines, const Options &options, Cell cell) {
+  // As arrange() divides it: the rule, the gutter, the text's three units in, the scroll bar's
+  // room, and the status line.
+  float gutter = 0;
+  if (options.numbers) {
+    size_t digits = 1;
+    for (auto count = lines; count >= 10; count /= 10) {
+      ++digits;
+    }
+    gutter = static_cast<float>(std::max<size_t>(digits, 3) + 1) * cell.width + 4;
+  }
+  float status = options.statusLine ? cell.height + 4 : 0;
+  return {2 + gutter + 3 + static_cast<float>(columns) * cell.width + ScrollBar::kWidth,
+          2 + status + static_cast<float>(std::max<size_t>(rows, 1)) * cell.height};
+}
 } // namespace desktop::ui::editor

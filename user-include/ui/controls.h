@@ -70,6 +70,15 @@ struct Cell {
   bool operator==(const Cell &) const = default;
 };
 
+// What a dialog sized to what it shows may take (Popup::fit): the most content a floating window
+// may have on the screen, in logical units, unbounded until the compositor has said; device pixels
+// to a logical unit; and the fixed-width face's cell.
+struct Room {
+  float width = kUnbounded, height = kUnbounded;
+  float scale = 1;
+  Cell cell;
+};
+
 // The room a container offers a child: a range for each axis.
 struct Constraints {
   float minWidth = 0, maxWidth = kUnbounded;
@@ -306,8 +315,14 @@ struct Popup {
   std::string title; // A dialog's caption, which a later declaration changes; also names the
                      // popup in logged failures.
 
-  // The size it opens at, in logical units. Later declarations do not resize it.
+  // The size it opens at, in logical units. Later declarations do not resize it, unless `fit`
+  // says so.
   float width = 0, height = 0;
+
+  // A dialog sized to what it shows: the size it is to have within the room it may take, asked
+  // for each declaration in place of `width` and `height`, and given it as each declaration
+  // changes it, until a person resizes it, after which it keeps their size until it closes.
+  std::function<Size(const Room &)> fit;
 
   PopupAlign align = PopupAlign::Start;
 
@@ -662,6 +677,7 @@ Export Element etchedLine(std::string key);
 // at the end of a root column with no inset, in a window host with no padding; the column before
 // it keeps the margin (Arrangement::inset).
 Export Element statusBar(std::string key, std::vector<Element> cells);
+inline constexpr float kStatusBarHeight = 22;
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and where Unicode's
 // line breaking (UAX #14) allows, such as after a space or a hyphen, where a line would grow wider.
@@ -1018,6 +1034,11 @@ public:
   // layout().
   void cell(Cell cell) { cell_ = cell; }
   const Cell &cell() const { return cell_; }
+  // Device pixels to a logical unit where the tree is drawn, which a picture drawn a pixel to a
+  // device pixel measures with (ui/image.h): one until its owner gives it one. Laid out again on
+  // the next layout().
+  void scale(float scale) { scale_ = scale > 0 ? scale : 1; }
+  float scale() const { return scale_; }
   // The window, in logical units, and where the pointer last pressed or moved in it.
   Rect area() const { return {0, 0, width_, height_}; }
   float pointerX() const { return pointerX_; }
@@ -1142,6 +1163,7 @@ private:
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   Cell cell_;
+  float scale_ = 1;
   float width_ = 0, height_ = 0, padding_ = 8;
   // While a layout runs, what each node's preferred size was at each width asked.
   bool laying_ = false;

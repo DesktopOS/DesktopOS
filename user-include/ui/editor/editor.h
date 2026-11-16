@@ -7,6 +7,7 @@
 #include <string_view>
 #include <ui/controls.h>
 #include <ui/editor/document.h>
+#include <vector>
 
 // A multi-line text editor control with standard, vi and Emacs keys. See library/ui/editor.md.
 namespace desktop::ui::editor {
@@ -78,6 +79,15 @@ struct Options {
 // An editor showing `document`, which it reads and changes through the weak reference: an expired
 // one disables it. It fills what it is offered.
 Export Element view(std::string key, std::weak_ptr<Document> document, Options options = {});
+
+// The columns each line of `document` takes, tabs reaching a stop every `tabWidth` columns, as an
+// editor lays it out without wrapping: for sizing a window to what it shows, as a preview does.
+Export std::vector<uint32_t> widths(const Document &document, unsigned tabWidth);
+
+// The room an editor with `options` needs to show `rows` rows of `columns` columns without
+// scrolling, with its rule, the room it keeps for its scroll bar, its status line, and its gutter
+// numbering `lines` lines, in `cell`s of its face.
+Export Size room(size_t columns, size_t rows, size_t lines, const Options &options, Cell cell);
 
 // What an editor's node shows, for tests and an application's own status or title.
 struct Export Editor {

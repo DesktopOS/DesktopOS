@@ -8,8 +8,8 @@
 namespace desktop::ui {
 namespace {
 
-// Where a picture of `width` by `height` pixels goes in `room`: as large as fits, at most a pixel
-// to a unit, centered, and on whole device pixels so one drawn at its own size stays sharp.
+// Where a picture `width` by `height` units at its largest goes in `room`: as large as fits, at
+// most that, centered, and on whole device pixels so one drawn at its own size stays sharp.
 SkRect fitted(float width, float height, Rect room, float scale) {
   auto shrink = std::min({1.0f, room.width / width, room.height / height});
   auto across = std::round(width * shrink * scale) / scale;
@@ -21,17 +21,17 @@ SkRect fitted(float width, float height, Rect room, float scale) {
 
 class ImageControl : public Control {
 public:
-  explicit ImageControl(sk_sp<SkImage> picture) : picture_(std::move(picture)) {}
+  ImageControl(sk_sp<SkImage> picture, ImageSize size)
+      : picture_(std::move(picture)), size_(size) {}
   Role role() const override { return Role::Icon; }
   bool focusable() const override { return false; }
 
-  // Its own size, or as much of its height as the width offered leaves room for.
-  Size measure(const Tree &, const Node &, Constraints constraints) const override {
+  // Its largest size, or as much of its height as the width offered leaves room for.
+  Size measure(const Tree &tree, const Node &, Constraints constraints) const override {
     if (!picture_) {
       return {0, 0};
     }
-    auto width = static_cast<float>(picture_->width());
-    auto height = static_cast<float>(picture_->height());
+    auto [width, height] = largest(tree.scale());
     auto across = std::min(width, constraints.maxWidth);
     return {width, across < width ? height * across / width : height};
   }
@@ -41,8 +41,8 @@ public:
       return;
     }
     auto scale = p.scale();
-    auto area = fitted(static_cast<float>(picture_->width()),
-                       static_cast<float>(picture_->height()), node.bounds, scale);
+    auto [width, height] = largest(scale);
+    auto area = fitted(width, height, node.bounds, scale);
     // A pixel to a device pixel needs no filtering; anything else is smoothed, with mipmaps for a
     // picture drawn much smaller than it is.
     auto exact = std::lround(area.width() * scale) == picture_->width() &&
@@ -53,15 +53,26 @@ public:
   }
 
 private:
+  // The most it is drawn at, in logical units, at `scale` device pixels to a unit.
+  Size largest(float scale) const {
+    auto width = static_cast<float>(picture_->width());
+    auto height = static_cast<float>(picture_->height());
+    if (size_ == ImageSize::Pixel && scale > 0) {
+      return {width / scale, height / scale};
+    }
+    return {width, height};
+  }
+
   sk_sp<SkImage> picture_;
+  ImageSize size_;
 };
 } // namespace
 
-Element image(std::string key, sk_sp<SkImage> picture, std::string name) {
+Element image(std::string key, sk_sp<SkImage> picture, std::string name, ImageSize size) {
   Element element;
   element.key = std::move(key);
   element.label = std::move(name);
-  element.control = std::make_shared<ImageControl>(std::move(picture));
+  element.control = std::make_shared<ImageControl>(std::move(picture), size);
   return element;
 }
 } // namespace desktop::ui
