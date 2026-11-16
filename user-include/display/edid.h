@@ -1,0 +1,243 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   What a display says of itself
+ *   Desktop Display Drivers
+ **********************************************************/
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace desktop::display {
+
+// A detailed timing descriptor: a mode and the blanking around it, in pixels and lines.
+struct Timing {
+  uint32_t pixelClockKhz = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  // Active plus blanking.
+  uint32_t horizontalTotal = 0;
+  uint32_t verticalTotal = 0;
+  // Where sync starts, counted from the end of the active pixels or lines, and how long it lasts.
+  uint32_t horizontalSyncOffset = 0;
+  uint32_t horizontalSyncWidth = 0;
+  uint32_t verticalSyncOffset = 0;
+  uint32_t verticalSyncWidth = 0;
+  // Digital separate sync's polarities. Other sync types say nothing of these and read as negative.
+  bool horizontalSyncPositive = false;
+  bool verticalSyncPositive = false;
+  bool interlaced = false;
+  // The picture's size as the descriptor gives it, zero where it gives none.
+  uint32_t widthMillimeters = 0;
+  uint32_t heightMillimeters = 0;
+
+  // Frames a second, in thousandths, rounded down.
+  uint32_t refreshMillihertz() const {
+    auto pixels = uint64_t{horizontalTotal} * verticalTotal;
+    return pixels ? static_cast<uint32_t>(uint64_t{pixelClockKhz} * 1'000'000 / pixels) : 0;
+  }
+
+  bool operator==(const Timing &) const = default;
+};
+
+// The parts of an EDID that the system uses: who made the display, which one it is, how large its
+// picture is, and the timings it describes in full. See parseEdid.
+struct Edid {
+  // The three-letter PNP manufacturer code, such as "DEL".
+  std::string manufacturer;
+  uint16_t product = 0;
+  // The base block's serial number, zero where it gives none, and the serial number descriptor's
+  // text, empty where it has none.
+  uint32_t serialNumber = 0;
+  std::string serialText;
+  // The display name descriptor's text, such as "DELL U2515H", empty where it has none.
+  std::string name;
+  // The picture's size, zero where it is unknown, as for a projector.
+  uint32_t widthMillimeters = 0;
+  uint32_t heightMillimeters = 0;
+  // Every detailed timing, the base block's first, then each CTA-861 extension's in order. The
+  // first is the display's preferred mode, which EDID 1.4 requires and earlier versions flag.
+  std::vector<Timing> timings;
+
+  bool hasSerial() const { return serialNumber || !serialText.empty(); }
+
+  // Names the display: the manufacturer and product, then the serial number where there is one,
+  // as "DEL-D070-TESTSERIAL01". Two displays of the same model without serial numbers share one,
+  // so a caller tells them apart by where they are connected.
+  std::string identity() const {
+    char product[8];
+    snprintf(product, sizeof(product), "%04X", this->product);
+    auto text = manufacturer + "-" + product;
+    if (!serialText.empty()) {
+      text += "-" + serialText;
+    } else if (serialNumber) {
+      char serial[12];
+      snprintf(serial, sizeof(serial), "%08X", serialNumber);
+      text += std::string("-") + serial;
+    }
+    return text;
+  }
+};
+
+namespace edid {
+constexpr size_t kBlock = 128;
+constexpr uint8_t kHeader[8] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00};
+constexpr uint8_t kCtaExtension = 0x02;
+
+inline bool summed(std::span<const uint8_t> block) {
+  uint8_t sum = 0;
+  for (auto byte : block) {
+    sum += byte;
+  }
+  return sum == 0;
+}
+
+// A descriptor's text: up to 13 bytes, ended by a newline and padded with spaces.
+inline std::string text(std::span<const uint8_t> descriptor) {
+  std::string out;
+  for (size_t index = 5; index < 18; ++index) {
+    auto byte = descriptor[index];
+    if (byte == '\n') {
+      break;
+    }
+    out += ((byte >= 0x20) && (byte < 0x7f)) ? static_cast<char>(byte) : '?';
+  }
+  while (!out.empty() && (out.back() == ' ')) {
+    out.pop_back();
+  }
+  return out;
+}
+
+// An 18-byte detailed timing descriptor, or nothing for a display descriptor (clock zero).
+inline std::optional<Timing> timing(std::span<const uint8_t> descriptor) {
+  auto clock = descriptor[0] | (descriptor[1] << 8);
+  if (!clock) {
+    return std::nullopt;
+  }
+  Timing timing;
+  timing.pixelClockKhz = clock * 10u;
+  timing.width = descriptor[2] | ((descriptor[4] & 0xf0) << 4);
+  timing.horizontalTotal = timing.width + (descriptor[3] | ((descriptor[4] & 0x0f) << 8));
+  timing.height = descriptor[5] | ((descriptor[7] & 0xf0) << 4);
+  timing.verticalTotal = timing.height + (descriptor[6] | ((descriptor[7] & 0x0f) << 8));
+  timing.horizontalSyncOffset = descriptor[8] | ((descriptor[11] & 0xc0) << 2);
+  timing.horizontalSyncWidth = descriptor[9] | ((descriptor[11] & 0x30) << 4);
+  timing.verticalSyncOffset = (descriptor[10] >> 4) | ((descriptor[11] & 0x0c) << 2);
+  timing.verticalSyncWidth = (descriptor[10] & 0x0f) | ((descriptor[11] & 0x03) << 4);
+  timing.widthMillimeters = descriptor[12] | ((descriptor[14] & 0xf0) << 4);
+  timing.heightMillimeters = descriptor[13] | ((descriptor[14] & 0x0f) << 8);
+  auto flags = descriptor[17];
+  timing.interlaced = flags & 0x80;
+  // Digital separate sync (bits 4 and 3 set) carries both polarities; anything else reads as
+  // negative, which is what a display taking composite sync expects.
+  if ((flags & 0x18) == 0x18) {
+    timing.verticalSyncPositive = flags & 0x04;
+    timing.horizontalSyncPositive = flags & 0x02;
+  }
+  if (!timing.width || !timing.height || (timing.horizontalTotal <= timing.width) ||
+      (timing.verticalTotal <= timing.height)) {
+    return std::nullopt;
+  }
+  return timing;
+}
+
+// The 18-byte descriptors a CTA-861 extension block holds after its data blocks.
+inline void ctaTimings(std::span<const uint8_t> block, std::vector<Timing> &timings) {
+  if ((block[0] != kCtaExtension) || (block[1] < 3)) {
+    return;
+  }
+  size_t start = block[2];
+  if ((start < 4) || (start > kBlock - 1)) {
+    return;
+  }
+  for (size_t at = start; at + 18 <= kBlock - 1; at += 18) {
+    if (auto found = timing(block.subspan(at, 18))) {
+      timings.push_back(*found);
+    } else {
+      break;
+    }
+  }
+}
+} // namespace edid
+
+// Reads an EDID: its base block and any extension blocks after it. Nothing for bytes that are not
+// one, or a base block whose checksum fails. An extension whose checksum fails, or that is missing
+// from the bytes, is passed over, since the base block alone describes the display.
+inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
+  using namespace edid;
+  if (bytes.size() < kBlock) {
+    return std::nullopt;
+  }
+  auto base = bytes.first(kBlock);
+  for (size_t index = 0; index < sizeof(kHeader); ++index) {
+    if (base[index] != kHeader[index]) {
+      return std::nullopt;
+    }
+  }
+  if (!summed(base)) {
+    return std::nullopt;
+  }
+
+  Edid result;
+  auto code = static_cast<uint16_t>((base[8] << 8) | base[9]);
+  for (auto shift : {10, 5, 0}) {
+    auto letter = (code >> shift) & 0x1f;
+    result.manufacturer +=
+        ((letter >= 1) && (letter <= 26)) ? static_cast<char>('A' + letter - 1) : '?';
+  }
+  result.product = static_cast<uint16_t>(base[10] | (base[11] << 8));
+  result.serialNumber =
+      base[12] | (base[13] << 8) | (base[14] << 16) | (static_cast<uint32_t>(base[15]) << 24);
+
+  for (size_t at = 54; at < 126; at += 18) {
+    auto descriptor = base.subspan(at, 18);
+    if (auto found = timing(descriptor)) {
+      result.timings.push_back(*found);
+    } else if ((descriptor[0] == 0) && (descriptor[1] == 0) && (descriptor[2] == 0)) {
+      if (descriptor[3] == 0xff) {
+        result.serialText = text(descriptor);
+      } else if (descriptor[3] == 0xfc) {
+        result.name = text(descriptor);
+      }
+    }
+  }
+
+  auto extensions = base[126];
+  for (size_t index = 1; index <= extensions; ++index) {
+    if (bytes.size() < (index + 1) * kBlock) {
+      break;
+    }
+    auto block = bytes.subspan(index * kBlock, kBlock);
+    if (summed(block)) {
+      ctaTimings(block, result.timings);
+    }
+  }
+
+  // The base block gives centimeters, or an aspect ratio with one of them zero. The preferred
+  // timing's millimeters are taken where they agree with those to within a centimeter, since
+  // some displays put centimeters or nothing there.
+  uint32_t width = base[21] * 10u;
+  uint32_t height = base[22] * 10u;
+  if (width && height) {
+    result.widthMillimeters = width;
+    result.heightMillimeters = height;
+    if (!result.timings.empty()) {
+      const auto &preferred = result.timings.front();
+      auto near = [](uint32_t measured, uint32_t rounded) {
+        return (measured + 10 > rounded) && (measured < rounded + 10);
+      };
+      if (near(preferred.widthMillimeters, width) && near(preferred.heightMillimeters, height)) {
+        result.widthMillimeters = preferred.widthMillimeters;
+        result.heightMillimeters = preferred.heightMillimeters;
+      }
+    }
+  }
+  return result;
+}
+} // namespace desktop::display

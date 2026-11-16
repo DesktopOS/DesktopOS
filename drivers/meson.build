@@ -302,6 +302,18 @@ amdgpu_cursor_test = executable(
 )
 test('AMD GPU hardware cursor', amdgpu_cursor_test)
 
+# EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
+edid_test = executable(
+  'edid-test',
+  files('edid_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('EDID', edid_test)
+
 # Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
 hda_ring_test = executable(
   'hda-ring-test',
