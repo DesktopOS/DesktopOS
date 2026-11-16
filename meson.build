@@ -2314,6 +2314,7 @@ license_files = {
   'sqlite': 'external/sqlite/LICENSE.md',
   'vulkan-loader': 'external/vulkan-loader/LICENSE.txt',
   'vulkanmemoryallocator': 'external/vulkanmemoryallocator/LICENSE.txt',
+  'wuffs': 'external/wuffs/LICENSE',
   'zstd': 'external/zstd/LICENSE',
   'zsh': 'external/zsh/LICENCE',
   'ca-certificates': 'ports/openssl/cacert.pem.license',

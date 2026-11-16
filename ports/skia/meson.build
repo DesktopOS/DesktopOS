@@ -37,9 +37,9 @@ skia_public_flags = [
   '-I' + skia_root,
   '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
-# The PNG (with ICO), JPEG, WebP and AVIF decoders, over the ports of libpng, libjpeg-turbo, libwebp
-# and libavif. Upstream's png_decode_libpng, jpeg_decode, webp_decode and avif targets in BUILD.gn
-# name these files, without JPEG gain maps. Only the target library has them: the host build has
+# The PNG (with ICO), JPEG, WebP, AVIF and GIF decoders, over the ports of libpng, libjpeg-turbo,
+# libwebp and libavif, and Wuffs. Upstream's png_decode_libpng, jpeg_decode, webp_decode, avif and
+# wuffs targets in BUILD.gn name these files, without JPEG gain maps. Only the target library has them: the host build has
 # none of those libraries.
 skia_codec_sources = files(
   '../../external/skia/src/codec/SkIcoCodec.cpp',
@@ -53,6 +53,7 @@ skia_codec_sources = files(
   '../../external/skia/src/codec/SkPngCompositeChunkReader.cpp',
   '../../external/skia/src/codec/SkWebpCodec.cpp',
   '../../external/skia/src/codec/SkAvifCodec.cpp',
+  '../../external/skia/src/codec/SkWuffsCodec.cpp',
 )
 skia_codec_flags = [
   '-DSK_CODEC_DECODES_ICO',
@@ -61,6 +62,20 @@ skia_codec_flags = [
   '-DSK_CODEC_DECODES_PNG_WITH_LIBPNG',
   '-DSK_CODEC_DECODES_WEBP',
   '-DSK_CODEC_DECODES_AVIF',
+  '-DSK_CODEC_DECODES_GIF',
+  '-DSK_HAS_WUFFS_LIBRARY',
+  '-I' + src_root / 'external' / 'wuffs' / 'release' / 'c',
+]
+# GIF is decoded by Wuffs, which ships as one file of C holding every codec it has; these defines
+# compile the GIF decoder and what it needs, as upstream's third_party/wuffs/BUILD.gn does. It is
+# compiled into libskia.so, which is its only user.
+skia_wuffs_sources = files('../../external/wuffs/release/c/wuffs-v0.3.c')
+skia_wuffs_flags = [
+  '-DWUFFS_IMPLEMENTATION',
+  '-DWUFFS_CONFIG__MODULES',
+  '-DWUFFS_CONFIG__MODULE__BASE',
+  '-DWUFFS_CONFIG__MODULE__GIF',
+  '-DWUFFS_CONFIG__MODULE__LZW',
 ]
 # The text stack: FreeType typefaces, a font manager over the installed fonts (fonts.cpp), SkShaper
 # over HarfBuzz, SkUnicode over ICU and SkParagraph. See library/text.md. The public defines are what

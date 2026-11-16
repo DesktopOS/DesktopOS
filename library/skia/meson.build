@@ -25,7 +25,13 @@ skia_paragraph_library = static_library(
   cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_text_flags + ['-DSKIA_DLL'],
   pic: true,
 )
-skia_link_inputs = [skia_library, skia_text_library, skia_paragraph_library]
+skia_wuffs_library = static_library(
+  'skia-wuffs',
+  skia_wuffs_sources,
+  c_args: user_flags + user_include + skia_wuffs_flags + ['-fvisibility=hidden'],
+  pic: true,
+)
+skia_link_inputs = [skia_library, skia_text_library, skia_paragraph_library, skia_wuffs_library]
 if arch == 'x86_64'
   skia_ml3 = static_library(
     'skia-ml3',
@@ -49,7 +55,7 @@ skia_link_libraries = [
   base_shared_library[0],
 ]
 # The core, text and paragraph archives go in whole, since much of what they export nothing in the
-# library calls; the rest are searched.
+# library calls; the rest, Wuffs among them, are searched.
 skia_link_whole = ['@INPUT0@', '@INPUT1@', '@INPUT2@']
 skia_link_rest = []
 foreach index : range(3, skia_link_inputs.length() + skia_link_libraries.length())

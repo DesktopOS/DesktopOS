@@ -1,6 +1,8 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
+#include <algorithm>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -8,27 +10,32 @@
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <base/vmar.h>
-#include <capnp/message.h>
-#include <capnp/serialize.h>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
+#include <optional>
 #include <preview.capnp.h>
+#include <preview.rpc.h>
 #include <string_view>
 #include <ui/files/preview.h>
 #include <ui/host.h>
 #include <vector>
 #include <window/window.h>
 
-// Decoding a picture, or reading text, in Previewer (apps/previewer/main.cpp) and showing what it
+// Showing a file through Previewer (apps/previewer/main.cpp), which decodes it, and showing what it
 // answers. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 namespace {
 
 // The format names the helper may answer with; anything else is shown as no format.
-constexpr std::string_view kFormats[] = {"PNG",  "JPEG", "WebP", "AVIF", "BMP",
-                                         "WBMP", "ICO",  "GIF",  "Text"};
+constexpr std::string_view kFormats[] = {
+    "PNG", "JPEG", "WebP", "AVIF",          "BMP",           "WBMP",
+    "ICO", "GIF",  "Text", "TrueType font", "OpenType font", "font collection"};
+
+// The most of a title shown, in bytes.
+constexpr size_t kLongestTitle = 200;
 
 Preview::Status statusOf(::PreviewStatus status) {
   switch (status) {
@@ -44,6 +51,20 @@ Preview::Status statusOf(::PreviewStatus status) {
     break;
   }
   return Preview::Status::Failed;
+}
+
+Preview::Kind kindOf(::PreviewKind kind) {
+  switch (kind) {
+  case ::PreviewKind::ANIMATION:
+    return Preview::Kind::Animation;
+  case ::PreviewKind::TEXT:
+    return Preview::Kind::Text;
+  case ::PreviewKind::FONT:
+    return Preview::Kind::Font;
+  case ::PreviewKind::PICTURE:
+    break;
+  }
+  return Preview::Kind::Picture;
 }
 
 // The pixels the helper left in `pages`, mapped to be read, as an image that unmaps them when it
@@ -105,16 +126,44 @@ std::string textOf(base::PagesetRef pages, uint32_t length) {
 }
 } // namespace
 
-// A helper started for a decode: ended if it has not answered by the deadline, or when another
-// decode or stop() ends it.
+// The helper showing a file: ended if a call to it has not been answered by its deadline, or when
+// another file or stop() ends it; for an animation, the frame asked for ahead and when the next
+// frame is due.
 struct Previewer::Running {
   base::Process process;
-  base::Timer timer = base::Timer::create();
-  bool answered = false;
+  std::unique_ptr<base::rpc::Client> transport;
+  base::Timer watchdog = base::Timer::create();
+  base::Timer pace = base::Timer::create();
+  bool calling = false;
   bool ended = false;
 
+  // The size pixels were asked for at, which no frame may exceed.
+  uint32_t width = 0, height = 0;
+
+  // The next frame, asked for when the one before it was given, and when it was asked for; and when
+  // it is due.
+  std::optional<rpc::Preview::NextFrameSend> coming;
+  base::Deadline asked{};
+  base::Deadline due{};
+
+  ~Running() {
+    if (transport) {
+      transport->stop();
+    }
+  }
+
+  // A call answered within kTimeout of `since`, or the helper is ended; and one answered.
+  void call(base::Deadline since) {
+    calling = true;
+    watchdog.set(since + std::chrono::microseconds(kTimeout));
+  }
+  void settled() {
+    calling = false;
+    watchdog.set(base::deadlineAfter(std::chrono::hours(24)));
+  }
+
   void end() {
-    if (ended || answered) {
+    if (ended) {
       return;
     }
     ended = true;
@@ -124,6 +173,9 @@ struct Previewer::Running {
       }
     } catch (const std::exception &) {
     }
+    // Ends the watchdog's wait, and a frame's, at once.
+    watchdog.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+    pace.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
   }
 };
 
@@ -134,26 +186,37 @@ void Previewer::stop() {
   ++generation_;
   if (auto running = std::exchange(running_, nullptr)) {
     running->end();
-    // Ends its watchdog's wait at once.
-    running->timer.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
   }
 }
 
-base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_t height) {
+namespace {
+// Ends the helper if a call to it is not answered in time, until it ends.
+base::Task watch(base::Executor &executor, std::shared_ptr<void> held, base::TimerRef watchdog,
+                 const bool *calling, const bool *ended, std::function<void()> end) {
+  while (!*ended) {
+    (void)co_await base::Awaitable(executor, watchdog.handle());
+    if (*ended) {
+      break;
+    }
+    if (*calling) {
+      base::logWarning("Previewer did not answer in time, and was ended.");
+      end();
+      break;
+    }
+    watchdog.set(base::deadlineAfter(std::chrono::hours(24)));
+  }
+}
+} // namespace
+
+base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_t height,
+                                       float scale) {
   stop();
   auto generation = generation_;
   Preview preview;
 
-  capnp::MallocMessageBuilder builder;
-  auto request = builder.initRoot<::PreviewRequest>();
-  request.setPath(path.c_str());
-  request.setWidth(width);
-  request.setHeight(height);
   base::ChannelPair pair;
   try {
     pair = base::Channel::create();
-    auto flat = capnp::messageToFlatArray(builder);
-    pair.first.write(flat.begin(), flat.size() * sizeof(capnp::word));
   } catch (const std::exception &) {
     co_return preview;
   }
@@ -170,9 +233,10 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
                      static_cast<long>(opened.status()));
     co_return preview;
   }
-  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Loader::kInterfaceId);
-  rpc::Loader::Client loader(transport);
-  transport.start();
+  base::rpc::Client loaderTransport(executor_, opened.handles.service.take(),
+                                    rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(loaderTransport);
+  loaderTransport.start();
   auto launch = loader.launchRequest();
   launch.setName(kPreviewerProgram);
   launch.initArguments(1).set(0, "Previewer");
@@ -187,7 +251,7 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   launch.handles.handles.emplace_back(
       base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
   auto launched = co_await launch.send();
-  transport.stop();
+  loaderTransport.stop();
   // A file outside what this program sees is not there to it.
   if (launched.status() == SystemCallError::kNotFound ||
       launched.status() == SystemCallError::kAccessDenied) {
@@ -201,6 +265,8 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
 
   auto running = std::make_shared<Running>();
   running->process = launched.handles.process.take();
+  running->width = width;
+  running->height = height;
   // Another decode, or stop(), came while this one started it.
   if (generation != generation_) {
     running->end();
@@ -208,67 +274,71 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     co_return preview;
   }
   running_ = running;
+  running->transport = std::make_unique<base::rpc::Client>(executor_, std::move(pair.first),
+                                                           rpc::Preview::kInterfaceId);
+  running->transport->start();
+  executor_.spawn(watch(executor_, running, running->watchdog, &running->calling, &running->ended,
+                        [running] { running->end(); }));
 
-  running->timer.set(base::deadlineAfter(std::chrono::microseconds(kTimeout)));
-  executor_.spawn([](base::Executor &executor, std::shared_ptr<Running> running) -> base::Task {
-    (void)co_await base::Awaitable(executor, running->timer.handle());
-    if (!running->answered && !running->ended) {
-      base::logWarning("Previewer did not answer in time, and was ended.");
-      running->end();
-    }
-  }(executor_, running));
-
-  auto waited = co_await base::Awaitable(executor_, pair.first.handle());
-  std::vector<capnp::word> words(65536 / sizeof(capnp::word));
-  auto size = words.size() * sizeof(capnp::word);
-  HandleInfo handles[1]{};
-  size_t count = 1;
-  bool read = false;
-  try {
-    read = (waited == SystemCallError::kSuccess) &&
-           pair.first.tryRead(words.data(), &size, handles, &count);
-  } catch (const std::exception &) {
-  }
-  auto stopped = running->ended && generation != generation_;
-  running->answered = true;
-  running->timer.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
-  if (running_ == running) {
-    running_.reset();
-  }
-  // Whatever it carried is closed with these, whether it is used or not.
-  base::OwnedHandle carried(read && count ? handles[0].handle : Handle());
-  if (!read) {
-    preview.status = stopped ? Preview::Status::Stopped : Preview::Status::Failed;
+  rpc::Preview::Client helper(*running->transport);
+  auto open = helper.openRequest();
+  open.setPath(path.c_str());
+  open.setWidth(width);
+  open.setHeight(height);
+  open.setScale(scale > 0 ? scale : 1);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto answered = co_await open.send();
+  running->settled();
+  if (!answered.ok()) {
+    preview.status = running->ended && generation != generation_ ? Preview::Status::Stopped
+                                                                 : Preview::Status::Failed;
     co_return preview;
   }
 
   // What the helper says is checked as anything from outside the program is.
   try {
-    capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), size / sizeof(capnp::word)));
-    auto answer = reader.getRoot<::PreviewAnswer>();
+    auto answer = answered.results();
     std::string_view format(answer.getFormat().cStr());
     for (auto known : kFormats) {
       if (format == known) {
         preview.format = format;
       }
     }
+    preview.title = answer.getTitle().cStr();
+    if (preview.title.size() > kLongestTitle) {
+      // Cut where a character begins.
+      auto cut = kLongestTitle;
+      while (cut > 0 && (static_cast<uint8_t>(preview.title[cut]) & 0xc0) == 0x80) {
+        --cut;
+      }
+      preview.title.resize(cut);
+    }
     preview.width = answer.getWidth();
     preview.height = answer.getHeight();
     preview.status = statusOf(answer.getStatus());
+    preview.kind = kindOf(answer.getKind());
     if (preview.status == Preview::Status::Decoded) {
-      if (count == 1 && handles[0].type == ObjectType::kPageset) {
-        base::PagesetRef pages(PagesetHandle(static_cast<uint64_t>(carried.handle())));
-        if (preview.format == "Text") {
+      auto carried = answered.handles.contents.take();
+      if (carried.valid()) {
+        base::PagesetRef pages(carried.handle());
+        if (preview.kind == Preview::Kind::Text) {
           preview.text = textOf(pages, answer.getText());
           preview.partial = answer.getPartial();
         } else {
-          preview.image = mapped(pages, answer.getPixelWidth(), answer.getPixelHeight(),
-                                 answer.getRowBytes(), width, height);
+          auto pixels = answer.getPixels();
+          preview.image = mapped(pages, pixels.getWidth(), pixels.getHeight(), pixels.getRowBytes(),
+                                 width, height);
         }
       }
       if (!preview.image && preview.text.empty()) {
         preview.status = Preview::Status::Failed;
       }
+    }
+    // The second frame is asked for now, to be decoded while the first shows.
+    if (preview.status == Preview::Status::Decoded && preview.kind == Preview::Kind::Animation) {
+      running->due = base::deadlineAfter(std::chrono::milliseconds(answer.getDuration()));
+      running->asked = base::deadlineAfter(std::chrono::nanoseconds(0));
+      running->coming.emplace(helper.nextFrameRequest().send());
     }
   } catch (const std::exception &) {
     preview = Preview();
@@ -276,12 +346,78 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   co_return preview;
 }
 
+base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
+  auto running = running_;
+  if (!running || !running->coming) {
+    co_return nullptr;
+  }
+  auto generation = generation_;
+  auto coming = std::move(*running->coming);
+  running->coming.reset();
+  running->call(running->asked);
+  auto answered = co_await coming;
+  running->settled();
+  if (generation != generation_ || !answered.ok()) {
+    co_return nullptr;
+  }
+  sk_sp<SkImage> image;
+  try {
+    auto answer = answered.results();
+    auto carried = answered.handles.contents.take();
+    if (statusOf(answer.getStatus()) != Preview::Status::Decoded || !carried.valid()) {
+      co_return nullptr;
+    }
+    auto pixels = answer.getPixels();
+    image = mapped(base::PagesetRef(carried.handle()), pixels.getWidth(), pixels.getHeight(),
+                   pixels.getRowBytes(), running->width, running->height);
+    if (!image) {
+      co_return nullptr;
+    }
+    // The one after it is asked for now, while this one waits to be shown and then shows.
+    auto due = running->due;
+    if (!answer.getLast()) {
+      rpc::Preview::Client helper(*running->transport);
+      running->asked = base::deadlineAfter(std::chrono::nanoseconds(0));
+      running->coming.emplace(helper.nextFrameRequest().send());
+    }
+    // A frame that could not be decoded in time is shown at once, and the rest are timed from it.
+    running->due = std::max(due, running->asked) + std::chrono::milliseconds(answer.getDuration());
+    running->pace.set(due);
+  } catch (const std::exception &) {
+    co_return nullptr;
+  }
+  (void)co_await base::Awaitable(executor_, running->pace.handle());
+  if (generation != generation_) {
+    co_return nullptr;
+  }
+  co_return image;
+}
+
 namespace {
-base::Async<bool> decodeInto(Previewer &previewer, PreviewWindow *window, std::weak_ptr<bool> token,
-                             std::string path, uint32_t width, uint32_t height, uint64_t request) {
-  auto preview = co_await previewer.decode(std::move(path), width, height);
-  if (auto alive = token.lock(); alive && *alive) {
-    window->decoded(request, std::move(preview));
+base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWindow *window,
+                             std::weak_ptr<bool> token, std::string path, uint32_t width,
+                             uint32_t height, float scale, uint64_t request) {
+  auto alive = [&token] {
+    auto held = token.lock();
+    return held && *held;
+  };
+  auto preview = co_await previewer.decode(std::move(path), width, height, scale);
+  if (!alive()) {
+    co_return true;
+  }
+  auto animated =
+      preview.status == Preview::Status::Decoded && preview.kind == Preview::Kind::Animation;
+  window->decoded(request, std::move(preview));
+  if (!animated) {
+    co_return true;
+  }
+  host->invalidate();
+  while (auto frame = co_await previewer.nextFrame()) {
+    if (!alive()) {
+      break;
+    }
+    window->frame(request, std::move(frame));
+    host->invalidate();
   }
   co_return true;
 }
@@ -289,9 +425,13 @@ base::Async<bool> decodeInto(Previewer &previewer, PreviewWindow *window, std::w
 
 void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
             std::string path, uint32_t width, uint32_t height, uint64_t request) {
-  host.perform(
-      [&previewer, window = &window, token = owner.token(), path = std::move(path), width, height,
-       request] { return decodeInto(previewer, window, token, path, width, height, request); });
+  auto configured = host.window().configuration().scale;
+  auto scale = static_cast<float>(configured ? configured : window::kUnitScale) /
+               static_cast<float>(window::kUnitScale);
+  host.perform([&previewer, host = &host, window = &window, token = owner.token(),
+                path = std::move(path), width, height, scale, request] {
+    return decodeInto(previewer, host, window, token, path, width, height, scale, request);
+  });
 }
 
 // Escape closes the window, which never has the keyboard, so its owner hears the key for it.

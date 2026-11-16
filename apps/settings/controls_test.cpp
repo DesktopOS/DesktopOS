@@ -3589,6 +3589,34 @@ void previewing() {
   check(sized(600, 300), "and is held to the screen, to scroll and wrap, where it has none");
   room = {1600, 1000, 1, {8, 16}};
 
+  // An animation's frames are shown in its first's place as they come, until another file is.
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  auto animation = asked.back().request;
+  SkBitmap first, second;
+  first.allocN32Pixels(80, 40);
+  first.eraseColor(SK_ColorRED);
+  first.setImmutable();
+  second.allocN32Pixels(80, 40);
+  second.eraseColor(SK_ColorBLUE);
+  second.setImmutable();
+  window.decoded(animation, {.status = files::Preview::Status::Decoded,
+                             .format = "GIF",
+                             .width = 80,
+                             .height = 40,
+                             .image = first.asImage(),
+                             .kind = files::Preview::Kind::Animation});
+  declared(tree);
+  check(text(tree, "about") == "80 × 40 GIF, animated, 1.5 KB", "an animation says it is one");
+  auto secondFrame = second.asImage();
+  window.frame(animation, secondFrame);
+  check(window.preview().image == secondFrame && sized(80, 40 + ui::kStatusBarHeight),
+        "and shows each frame in place of the last, at the same size");
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  window.frame(animation, first.asImage());
+  check(!window.preview().image, "a frame of a file no longer shown is ignored");
+
   auto count = asked.size();
   window.follow(browser.selection());
   check(asked.size() == count, "the same file, unchanged, is not asked for again");

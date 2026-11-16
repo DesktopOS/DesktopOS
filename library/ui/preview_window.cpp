@@ -50,6 +50,7 @@ void PreviewWindow::show(const Item *item) {
     item_ = *item;
   }
   preview_ = Preview();
+  answered_ = 0;
   document_.reset();
   decode();
 }
@@ -75,6 +76,7 @@ void PreviewWindow::close() {
   opened_ = false;
   item_.reset();
   preview_ = Preview();
+  answered_ = 0;
   document_.reset();
   sized_.reset();
   if (pending_ && options_.stop) {
@@ -108,6 +110,7 @@ void PreviewWindow::decoded(uint64_t request, Preview preview) {
     return;
   }
   pending_ = 0;
+  answered_ = request;
   preview_ = std::move(preview);
   if (preview_.status == Preview::Status::Decoded && !preview_.image && !preview_.text.empty()) {
     document_ = std::make_shared<editor::Document>(preview_.text);
@@ -115,6 +118,14 @@ void PreviewWindow::decoded(uint64_t request, Preview preview) {
     widest_ = widths_.empty() ? 0 : *std::max_element(widths_.begin(), widths_.end());
     wrappedColumns_ = 0;
   }
+}
+
+void PreviewWindow::frame(uint64_t request, sk_sp<SkImage> image) {
+  if (request == 0 || request != answered_ || !image ||
+      preview_.status != Preview::Status::Decoded || preview_.kind != Preview::Kind::Animation) {
+    return;
+  }
+  preview_.image = std::move(image);
 }
 
 Size PreviewWindow::size(const Room &room) {
@@ -241,9 +252,18 @@ Element PreviewWindow::view() {
     picture.height = fill();
     auto room = column("room", {std::move(picture)});
     room.height = fill();
-    std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
-                        (preview_.format.empty() ? std::string() : " " + preview_.format) + ", " +
-                        formatSize(item_->size, locale_);
+    std::string about;
+    if (preview_.kind == Preview::Kind::Font) {
+      // A specimen's size in pixels says nothing of the font: its name does.
+      about = (preview_.title.empty() ? std::string("Font") : preview_.title) +
+              (preview_.format.empty() ? std::string() : ", " + preview_.format) + ", " +
+              formatSize(item_->size, locale_);
+    } else {
+      about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
+              (preview_.format.empty() ? std::string() : " " + preview_.format) +
+              (preview_.kind == Preview::Kind::Animation ? ", animated, " : ", ") +
+              formatSize(item_->size, locale_);
+    }
     return column("preview", {std::move(room), statusBar("status", {label("about", about)})},
                   {.gap = 0});
   }

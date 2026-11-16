@@ -1009,7 +1009,7 @@ default the picture is the boot splash's scene, filling the screen, so the first
 the splash; see [the default wallpaper](../artwork/README.md#the-default-wallpaper).
 
 The Compositor reads the file when the setting names another path, or again after a read that
-failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG, WebP, AVIF and BMP decoders
+failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG, GIF, WebP, AVIF and BMP decoders
 ([the port](../ports/skia/README.md)), the first frame of an animated one, turns the picture upright by its EXIF orientation, and
 composes it over the color into one opaque image the output's size
 ([wallpaper.h](compositor/wallpaper.h)). That happens again only when the output's size or scale,

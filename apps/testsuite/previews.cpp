@@ -24,13 +24,14 @@
 #include "pictures.h"
 
 // Previews decoding pictures in Previewer, started restricted to the one file: each format the
-// system decodes reaching the program at the size asked for, upright, text read with its line
-// endings made newlines and a long one cut short, and what is neither, or not there, said so. See
-// library/ui/files.md#previews.
+// system decodes reaching the program at the size asked for, upright, an animation's frames in turn
+// as each is due, text read with its line endings made newlines and a long one cut short, and what
+// is neither, or not there, said so. See library/ui/files.md#previews.
 namespace desktop::preview_test {
 namespace {
 using ui::files::Preview;
 using Status = ui::files::Preview::Status;
+using Kind = ui::files::Preview::Kind;
 
 struct Checks {
   int failures = 0;
@@ -102,6 +103,56 @@ std::vector<uint8_t> turnedJpeg() {
   return bytes;
 }
 
+// A GIF `side` pixels square showing each of `colors` in turn, at most four, each for 50 ms, and
+// repeating for ever when `loops` says so. Its LZW data clears the table before each pixel, so
+// every code is three bits and no encoder is needed.
+std::vector<uint8_t> gif(uint8_t side, const std::vector<SkColor> &colors, bool loops) {
+  std::vector<uint8_t> bytes = {'G', 'I', 'F', '8', '9', 'a', side, 0, side, 0, 0xf1, 0, 0};
+  for (size_t index = 0; index < 4; ++index) {
+    auto color = index < colors.size() ? colors[index] : SK_ColorBLACK;
+    bytes.insert(bytes.end(), {static_cast<uint8_t>(SkColorGetR(color)),
+                               static_cast<uint8_t>(SkColorGetG(color)),
+                               static_cast<uint8_t>(SkColorGetB(color))});
+  }
+  if (loops) {
+    const uint8_t netscape[] = {0x21, 0xff, 0x0b, 'N', 'E', 'T', 'S', 'C', 'A', 'P',
+                                'E',  '2',  '.',  '0', 3,   1,   0,   0,   0};
+    bytes.insert(bytes.end(), std::begin(netscape), std::end(netscape));
+  }
+  for (size_t index = 0; index < colors.size(); ++index) {
+    bytes.insert(bytes.end(), {0x21, 0xf9, 4, 0, 5, 0, 0, 0});
+    bytes.insert(bytes.end(), {0x2c, 0, 0, 0, 0, side, 0, side, 0, 0, 2});
+    std::vector<uint8_t> packed;
+    uint32_t bits = 0, count = 0;
+    auto emit = [&](uint32_t code) {
+      bits |= code << count;
+      count += 3;
+      while (count >= 8) {
+        packed.push_back(static_cast<uint8_t>(bits));
+        bits >>= 8;
+        count -= 8;
+      }
+    };
+    for (int pixel = 0; pixel < side * side; ++pixel) {
+      emit(4);
+      emit(static_cast<uint32_t>(index));
+    }
+    emit(5);
+    if (count) {
+      packed.push_back(static_cast<uint8_t>(bits));
+    }
+    for (size_t at = 0; at < packed.size(); at += 255) {
+      auto length = std::min<size_t>(255, packed.size() - at);
+      bytes.push_back(static_cast<uint8_t>(length));
+      bytes.insert(bytes.end(), packed.begin() + static_cast<ptrdiff_t>(at),
+                   packed.begin() + static_cast<ptrdiff_t>(at + length));
+    }
+    bytes.push_back(0);
+  }
+  bytes.push_back(0x3b);
+  return bytes;
+}
+
 bool near(SkColor got, SkColor wanted) {
   return std::abs(int(SkColorGetR(got)) - int(SkColorGetR(wanted))) <= 32 &&
          std::abs(int(SkColorGetG(got)) - int(SkColorGetG(wanted))) <= 32 &&
@@ -116,6 +167,23 @@ SkColor colorAt(const Preview &preview, float across, float down) {
   }
   return pixels.getColor(static_cast<int>(across * static_cast<float>(pixels.width() - 1)),
                          static_cast<int>(down * static_cast<float>(pixels.height() - 1)));
+}
+
+// How many of the preview's pixels are drawn on rather than left as the white page: a channel of
+// them darker than half.
+int inked(const Preview &preview) {
+  SkPixmap pixels;
+  if (!preview.image || !preview.image->peekPixels(&pixels)) {
+    return 0;
+  }
+  int count = 0;
+  for (int y = 0; y < pixels.height(); ++y) {
+    for (int x = 0; x < pixels.width(); ++x) {
+      auto color = pixels.getColor(x, y);
+      count += SkColorGetR(color) < 128 || SkColorGetG(color) < 128 || SkColorGetB(color) < 128;
+    }
+  }
+  return count;
 }
 
 bool sized(const Preview &preview, int width, int height) {
@@ -148,6 +216,8 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   auto text = folder + "/notes.txt";
   auto binary = folder + "/binary.dat";
   auto log = folder + "/long.log";
+  auto looping = folder + "/looping.gif";
+  auto once = folder + "/once.gif";
   constexpr auto kAvif = "/User/Apps/ImageFixture/colors-animated-8bpc.avif";
 
   auto preview = co_await previewer.decode(png, 256, 256);
@@ -188,11 +258,65 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
 
   preview = co_await previewer.decode(kAvif, 64, 64);
   checks.check(preview.status == Status::Decoded && preview.format == "AVIF" &&
-                   preview.width == 150 && preview.height == 150 && sized(preview, 64, 64),
+                   preview.kind == Kind::Animation && preview.width == 150 &&
+                   preview.height == 150 && sized(preview, 64, 64),
                "an AVIF decodes, its first frame made smaller");
 
+  // An animation gives its first frame, then the rest as each is due, from the first again while it
+  // repeats.
+  preview = co_await previewer.decode(looping, 256, 256);
+  checks.check(preview.status == Status::Decoded && preview.format == "GIF" &&
+                   preview.kind == Kind::Animation && sized(preview, 8, 8) &&
+                   near(colorAt(preview, 0.5f, 0.5f), SK_ColorRED),
+               "an animated GIF gives its first frame");
+  auto began = std::chrono::steady_clock::now();
+  std::vector<SkColor> shown;
+  for (int frames = 0; frames < 3; ++frames) {
+    auto frame = co_await previewer.nextFrame();
+    Preview holding;
+    holding.image = frame;
+    shown.push_back(frame ? colorAt(holding, 0.5f, 0.5f) : SK_ColorTRANSPARENT);
+  }
+  auto took = std::chrono::steady_clock::now() - began;
+  checks.check(shown.size() == 3 && near(shown[0], SK_ColorBLUE) && near(shown[1], SK_ColorRED) &&
+                   near(shown[2], SK_ColorBLUE),
+               "and its next frames in turn, from the first again after the last");
+  checks.check(took >= std::chrono::milliseconds(120),
+               "each when the one before it has shown for its duration");
+
+  preview = co_await previewer.decode(once, 16, 16);
+  auto second = co_await previewer.nextFrame();
+  auto third = co_await previewer.nextFrame();
+  Preview secondShown;
+  secondShown.image = second;
+  checks.check(preview.kind == Kind::Animation && sized(preview, 8, 8) && second &&
+                   second->width() == 8 && near(colorAt(secondShown, 0.5f, 0.5f), SK_ColorBLUE) &&
+                   !third,
+               "an animation that does not repeat ends after its last frame");
+
+  preview = co_await previewer.decode(png, 64, 64);
+  checks.check(preview.kind == Kind::Picture && !(co_await previewer.nextFrame()),
+               "a picture has no frames after the first");
+
+  // A font is shown as a specimen, drawn at the scale asked for, and named by its family and style.
+  preview = co_await previewer.decode("/Desktop/Fonts/Cousine-Regular.ttf", 2048, 2048, 2);
+  checks.check(preview.status == Status::Decoded && preview.kind == Kind::Font &&
+                   preview.format == "TrueType font" && preview.title == "Cousine Regular",
+               "a font is named by its family and style");
+  checks.check(preview.image && preview.image->width() == 1280 &&
+                   near(colorAt(preview, 0, 0), SK_ColorWHITE) && inked(preview) > 1000,
+               "and shows a specimen of it, at the scale asked for");
+  preview = co_await previewer.decode("/Desktop/Fonts/NotoSansArabic.ttf", 2048, 2048, 1);
+  checks.check(preview.kind == Kind::Font && preview.image && preview.image->width() == 640 &&
+                   inked(preview) > 500,
+               "a font without Latin letters shows a script it has");
+  preview = co_await previewer.decode("/Desktop/Fonts/Noto-COLRv1.ttf", 2048, 2048, 1);
+  checks.check(preview.kind == Kind::Font && preview.image && inked(preview) > 0,
+               "and one with neither, the first of its characters");
+
   preview = co_await previewer.decode(text, 64, 64);
-  checks.check(preview.status == Status::Decoded && preview.format == "Text" && !preview.image &&
+  checks.check(preview.status == Status::Decoded && preview.format == "Text" &&
+                   preview.kind == Kind::Text && !preview.image &&
                    preview.text == "First line\nSecond\nThird \xc3\xa9\n" && !preview.partial,
                "text is read, without its byte order mark and with its line endings newlines");
 
@@ -245,6 +369,8 @@ int usePreviews() {
     return checks.failures;
   }
   auto turned = turnedJpeg();
+  auto looping = gif(8, {SK_ColorRED, SK_ColorBLUE}, true);
+  auto once = gif(8, {SK_ColorRED, SK_ColorBLUE}, false);
   auto green = bitmap(40, 20, SK_ColorGREEN);
   const char text[] = "\xef\xbb\xbf"
                       "First line\r\nSecond\rThird \xc3\xa9\n";
@@ -258,6 +384,8 @@ int usePreviews() {
           write(folder + "/halves.jpg", test_pictures::kJpeg, sizeof(test_pictures::kJpeg)) &&
           !turned.empty() && write(folder + "/turned.jpg", turned.data(), turned.size()) &&
           write(folder + "/green.bmp", green.data(), green.size()) &&
+          write(folder + "/looping.gif", looping.data(), looping.size()) &&
+          write(folder + "/once.gif", once.data(), once.size()) &&
           write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1) &&
           write(folder + "/binary.dat", binary, sizeof(binary)) &&
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
@@ -275,8 +403,8 @@ int usePreviews() {
     executor.drain();
   }
 
-  for (const char *name : {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "notes.txt",
-                           "binary.dat", "long.log"}) {
+  for (const char *name : {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "looping.gif",
+                           "once.gif", "notes.txt", "binary.dat", "long.log"}) {
     unlink((folder + "/" + name).c_str());
   }
   rmdir(folder.c_str());

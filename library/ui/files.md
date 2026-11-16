@@ -223,7 +223,9 @@ if it changed, by its size or its modified time.
 
 A file is shown as the picture it holds, a pixel of it to a device pixel (an
 [image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
-its format and its length: `3,840 × 2,160 JPEG, 215 KB`. A file holding text is shown as that text
+its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
+([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
+it ([fonts](#fonts)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
@@ -249,8 +251,8 @@ shows once more. A person moving it leaves it where they put it.
 
 The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
 most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives
-the answer back (`decoded`), so the window runs in the `declarative controls` host test, which
-checks its sizes too. An answer for a file no longer shown is dropped, and a folder, or the window
+the answer back (`decoded`), and an animation's later frames one at a time (`frame`), so the window
+runs in the `declarative controls` host test, which checks its sizes too. An answer for a file no longer shown is dropped, and a folder, or the window
 closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
 file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
 
@@ -258,23 +260,37 @@ file dialogs decode with `ui::files::decode`, which runs `Previewer` as the wind
 
 A preview decodes the picture a file holds, or reads its text, in Previewer
 ([main.cpp](../../apps/previewer/main.cpp)),
-a helper without a manifest that `Previewer` starts for each picture through a
+a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
 file, to read: it cannot open the log, start a program or see any other file. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
-service from reading a file's contents to learn its type. One helper decodes one file, so what a
+service from reading a file's contents to learn its type. One helper shows one file, so what a
 file does to the decoder reaches no other.
 
-The program gives the helper the path and the most pixels across and down it wants, in one message
-([preview.capnp](../../apps/previewer/preview.capnp)) on its startup channel. The helper decodes
-with whichever of Skia's decoders the system has: PNG, JPEG, WebP, AVIF, BMP, WBMP and ICO, the
-first frame of an animated one; there is no GIF decoder. A picture is turned upright as its EXIF
-orientation says, and one larger than asked for is made smaller to fit, keeping its proportions:
-JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn smaller, smoothed
-through mipmaps. A damaged file shows what decoded of it. A file larger than 128 MiB, or a picture
-of more than 64 Mi pixels as decoded, is too large. Its colors are taken as the display's, as the
-wallpaper's are, with no color profile applied.
+The helper serves the `Preview` interface ([preview.capnp](../../apps/previewer/preview.capnp)) on
+its startup channel for as long as the preview shows its file, so it can go on giving what the file
+holds after the first answer: an animation's frames. The program calls `open` with the path, the
+most pixels across and down it wants and the window's scale, and ends the helper, closing the
+channel, when the preview moves on or closes. The helper decodes with whichever of Skia's decoders
+the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO. A picture is turned upright as its
+EXIF orientation says, and one larger than asked for is made smaller to fit, keeping its
+proportions: JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn
+smaller, smoothed through mipmaps. Its colors are converted to sRGB from the color profile the file
+carries, if it carries one, and taken as sRGB otherwise. A damaged file shows what decoded of it. A
+file larger than 128 MiB, or a picture of more than 64 Mi pixels as decoded, is too large.
+
+A GIF, WebP or AVIF with more than one frame is an animation. `open` answers its first frame and how
+long it shows, and `nextFrame` each frame after it, decoded over what the frames before it left as
+the file says, then made smaller and turned as a picture is. After the last frame come the first
+again, as many times as the file says it repeats, which for most is for ever. A frame shows for the
+time the file gives it, except that one of 10 ms or less shows for 100 ms, as browsers show them,
+since many GIFs give 0. `Previewer::nextFrame` asks the helper for each frame as the one before it
+is given, so it decodes while that one shows, and answers it once it is due; a frame that took
+longer to decode than the one before it showed is given at once, and those after it are timed from
+it. Each frame comes in pages of its own, which the program maps as it does a picture's.
+`ui::files::decode` gives the window each frame, which shows it in the last one's place, until the
+preview moves on. The status line says the picture is animated.
 
 A file no decoder takes is text if it holds no NUL byte and no more than one byte in a hundred is
 not UTF-8 or is a control character other than white space, backspace and escape, so a text in
@@ -284,20 +300,42 @@ character begins), saying when there was more, without a UTF-8 byte order mark a
 `\r\n` or lone `\r` made a newline. Of a file larger than 128 MiB only that first MiB is read, for
 its text; a picture that large is too large. An empty file is neither. Text in UTF-16 is not recognized.
 
-The helper answers with the format, the picture's own size and the pixels, upright and 32-bit
-premultiplied in the system's order (Skia's N32), in pages it hands over to be read, or with the
-format `Text` and the text's length in the same way. The answer is checked as anything from outside
-the program is: the pages hold only pixels, or the text, and the answer's layout must fit their
-size and the size asked for, as the text's length must fit them and the most a preview reads. The program maps them read only as an
-`SkImage`, which unmaps them as it goes. A helper that has not answered in ten seconds is ended. A
-new decode ends the one under way, which answers `Stopped`, as `stop` does, so a selection moving
-quickly through a folder decodes only where it stops. A file the program does not see, or that is
-not there, is `Missing`, and one that is neither a picture nor text `Unknown`.
+The helper answers with what the file is shown as (a picture, an animation or text), the format, the
+picture's own size and the pixels, upright and 32-bit premultiplied in the system's order (Skia's
+N32), in pages it hands over to be read, or with the format `Text` and the text's length in the same
+way. The answer is checked as anything from outside the program is: the pages hold only pixels, or
+the text, and the answer's layout must fit their size and the size asked for, as the text's length
+must fit them and the most a preview reads. The program maps them read only as an `SkImage`, which
+unmaps them as it goes. A helper that has not answered a call within ten seconds of being asked is
+ended. Showing another file ends the helper of the one before, whose decode, if it is under way,
+answers `Stopped`, as `stop` does, so a selection moving quickly through a folder decodes only where
+it stops. A file the program does not see, or that is not there, is `Missing`, and one that is
+neither a picture nor text `Unknown`.
+
+### Fonts
+
+A file no picture decoder takes that begins as a TrueType or OpenType font, or a collection of
+them, is shown as a specimen of the font ([font.cpp](../../apps/previewer/font.cpp)), its first face
+for a collection, drawn by the helper as a picture on white: 640 logical units across at the scale
+`open` gives, or smaller to fit what was asked for. A font with Latin letters shows its alphabet,
+capitals and small letters, its digits and some punctuation, where it has them all, and then "The
+quick brown fox jumps over the lazy dog" at 12, 18, 24, 36, 48 and 72 units, each cut off at the
+right margin. A font without them shows, at those sizes, the first sentence of a list in Greek,
+Cyrillic, Hebrew, Arabic, Devanagari, Thai, Japanese kana, Chinese and Korean that it has every
+character of, and a font with none of those, such as one of symbols or emoji, the first 64
+characters it has, eight to a row. Text is shaped with HarfBuzz, which takes the script and its
+direction from the text, and drawn with Skia's FreeType typeface, color glyphs in color. The window
+shows it a pixel to a device pixel, as a picture, and its status line names the font's family and
+its style, as its weight and slant say, then the kind of font and the file's length:
+`Cousine Regular, TrueType font, 523 KB`. A font FreeType does not read, such as WOFF, which the
+system's FreeType is built without, is shown as a file.
 
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
-EXIF orientation turns, a BMP and an AVIF, reads text with a byte order mark and each line ending
-and the start of a long one, and checks a file holding NUL, a missing file and a decode another
-overtakes.
+EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
+each frame's color and that they keep to their durations, and one that ends after its last frame,
+shows specimens of a Latin font, an Arabic one and an emoji one, reads text with a byte order mark
+and each line ending and the start of a long one, and checks a file holding NUL, a missing file and
+a decode another overtakes.
 
 ## Limitations
 

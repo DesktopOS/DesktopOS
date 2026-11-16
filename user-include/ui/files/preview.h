@@ -26,10 +26,11 @@ inline constexpr uint32_t kPreviewStartupHandle = 1;
 // The most text a preview shows: the start of a file holding more.
 inline constexpr size_t kLargestPreviewText = 1u << 20;
 
-// Decodes pictures and reads text, one file at a time, each in Previewer started restricted to
-// reading that one file, with no other service, so that what a file does to the decoder reaches
-// nothing else. A helper that has not answered within kTimeout is ended. Belongs to the executor's
-// thread; stop it before the executor drains.
+// Shows files, one at a time, each in Previewer started restricted to reading that one file, with
+// no other service, so that what a file does to the decoder reaches nothing else. The helper stays
+// while the file is shown, to give an animation's frames, and ends when the next file is shown or
+// stop() is called. A helper that has not answered within kTimeout of being asked is ended.
+// Belongs to the executor's thread; stop it before the executor drains.
 class Export Previewer {
 public:
   static constexpr uint64_t kTimeout = 10000000; // microseconds
@@ -40,11 +41,17 @@ public:
   Previewer &operator=(const Previewer &) = delete;
 
   // Decodes the picture at `path`, an absolute path, to no more than `width` by `height` pixels,
-  // keeping its proportions, or reads the text it holds. Ends the decode under way, if there is
-  // one, which answers Stopped.
-  base::Async<Preview> decode(std::string path, uint32_t width, uint32_t height);
+  // keeping its proportions, or reads the text it holds, drawing what has no size in pixels of its
+  // own at `scale` pixels to a logical unit. Ends the file shown before, if there is one, whose
+  // decode, if it is under way, answers Stopped.
+  base::Async<Preview> decode(std::string path, uint32_t width, uint32_t height, float scale = 1);
 
-  // Ends the decode under way, which answers Stopped promptly.
+  // The next frame of the animation the last decode answered, once it is due to be shown, the
+  // first frame having been due when that decode answered; or null once the animation has ended,
+  // another file is shown, or the helper failed.
+  base::Async<sk_sp<SkImage>> nextFrame();
+
+  // Ends the file shown: its helper, and any decode or frame under way, which answers promptly.
   void stop();
 
 private:
@@ -54,9 +61,11 @@ private:
   uint64_t generation_ = 0;
 };
 
-// Decodes `path` with `previewer` as a host's asynchronous work, so the host draws the picture when
-// it arrives, and gives it to the window's decoded() unless `owner` has been canceled. For
-// PreviewWindow::Options::decode, with the previewer's stop() for its stop.
+// Decodes `path` with `previewer` as a host's asynchronous work, at the scale of the host's window,
+// and gives what it answers to the window's decoded() unless `owner` has been canceled, drawing it
+// when it arrives; then gives an animation's frames to the window's frame() as each is due, until
+// the previewer moves on. For PreviewWindow::Options::decode, with the previewer's stop() for its
+// stop.
 Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
                    const Lifetime &owner, std::string path, uint32_t width, uint32_t height,
                    uint64_t request);

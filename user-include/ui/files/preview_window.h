@@ -28,6 +28,14 @@ namespace desktop::ui::files {
 
 // A picture decoded for a preview, or the text a file holds, or why there is neither.
 struct Preview {
+  // What it is shown as.
+  enum class Kind : uint8_t {
+    Picture,
+    Animation, // Pictures shown one after another; `image` is the first.
+    Text,
+    Font, // A picture of a specimen of the font.
+  };
+
   enum class Status : uint8_t {
     Decoded,
     Missing,  // The file is not there, or is not a plain file.
@@ -52,6 +60,11 @@ struct Preview {
   // whether it is only the start of the file, which held more than kLargestPreviewText bytes.
   std::string text;
   bool partial = false;
+
+  Kind kind = Kind::Picture;
+
+  // What the file calls what it holds: a font's family and style. Empty when it says nothing.
+  std::string title;
 };
 
 class Export PreviewWindow {
@@ -98,6 +111,10 @@ public:
   // A decode decode() was asked for. One for a request since superseded is ignored.
   void decoded(uint64_t request, Preview preview);
 
+  // An animation's next frame, for the decode `request` answered, shown in place of the last. One
+  // for a request no longer shown is ignored.
+  void frame(uint64_t request, sk_sp<SkImage> image);
+
   // How sizes and times are written: en-US by default. See Browser::conventions.
   void conventions(locale::Locale locale) { locale_ = std::move(locale); }
 
@@ -137,7 +154,8 @@ private:
   bool shown_ = false, opened_ = false;
   std::optional<Item> item_;
   Preview preview_;
-  uint64_t requests_ = 0, pending_ = 0;
+  // The last request made, the one not yet answered, if any, and the one whose answer is shown.
+  uint64_t requests_ = 0, pending_ = 0, answered_ = 0;
 
   // The text shown, the columns each of its lines takes, and how many rows they wrap into at the
   // columns the window last had room for.

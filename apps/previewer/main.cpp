@@ -7,49 +7,46 @@
  *   Desktop Applications
  **********************************************************/
 #include "include/codec/SkCodec.h"
+#include "include/codec/SkCodecAnimation.h"
 #include "include/codec/SkEncodedImageFormat.h"
 #include "include/codec/SkEncodedOrigin.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkSurface.h"
 #include <algorithm>
 #include <base/channel.h>
+#include <base/executor.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/vmar.h>
-#include <capnp/message.h>
-#include <capnp/serialize.h>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <fcntl.h>
+#include <memory>
 #include <preview.capnp.h>
+#include <preview.rpc.h>
 #include <string_view>
 #include <sys/stat.h>
 #include <text/utf8.h>
 #include <ui/files/preview.h>
 #include <unistd.h>
-#include <vector>
 
-// Decodes one picture, or reads the text a file holds, for a program showing a preview of it, so
-// that the program, which may see every file a person has, parses none of a file's contents itself.
-// The program starts it restricted to reading that one file, with no other service, and ends it if
-// it does not answer. See library/ui/files.md#previews.
-namespace desktop::ui::files {
+#include "previewer.h"
+
+// Shows what one file holds, for a program showing a preview of it: its picture, an animation's
+// frames one after another, or its text, so that the program, which may see every file a person
+// has, parses none of a file's contents itself. The program starts it restricted to reading that
+// one file, with no other service, and ends it when the preview moves on, or if it does not answer.
+// See library/ui/files.md#previews.
+namespace desktop::ui::files::previewer {
 namespace {
-
-// A file larger than this is not read, and a picture with more pixels than this is not decoded:
-// 256 MiB of them at four bytes each.
-constexpr uint64_t kLargestFile = 128ull << 20;
-constexpr uint64_t kLargestPixels = 64ull << 20;
-
-// The largest size a program may ask for, across or down.
-constexpr uint32_t kLargestSide = 16384;
 
 const char *nameOf(SkEncodedImageFormat format) {
   switch (format) {
@@ -110,28 +107,6 @@ sk_sp<SkData> readFile(const char *path, ::PreviewStatus &why, uint64_t &length)
   return contents;
 }
 
-// Pages to hold the pixels given, mapped into this process to be written.
-struct Pages {
-  base::Pageset pageset;
-  base::Vmar reservation;
-  uintptr_t address = 0;
-
-  bool make(size_t bytes) {
-    auto page = static_cast<size_t>(::sysconf(_SC_PAGESIZE));
-    auto size = (bytes + page - 1) / page * page;
-    try {
-      pageset = base::PagesetRef::create(size);
-      pageset.alloc(0, size);
-      reservation = base::Vmar::reserve(kCurrentAddressSpace, size);
-      address = reservation.map(pageset, size, MemoryPermissions::kReadWrite,
-                                MemoryCache::kWriteBack, 0, reservation.start());
-    } catch (const std::exception &) {
-      return false;
-    }
-    return true;
-  }
-};
-
 // `bytes` without a UTF-8 sequence that the end of what was read cut off.
 std::string_view uncut(std::string_view bytes) {
   for (size_t back = 1; back <= std::min<size_t>(3, bytes.size()); ++back) {
@@ -174,7 +149,7 @@ bool isText(std::string_view bytes) {
 
 // Gives the start of `contents`, a file `length` bytes long, as text when it is text, in pages,
 // saying so in `answer`: without a byte order mark, and with each line ending a newline.
-bool giveText(const SkData &contents, uint64_t length, ::PreviewAnswer::Builder answer,
+bool giveText(const SkData &contents, uint64_t length, ::Preview::OpenResults::Builder answer,
               Pages &pages) {
   std::string_view bytes(static_cast<const char *>(contents.data()), contents.size());
   auto cut = bytes.size() > kLargestPreviewText || bytes.size() < length;
@@ -203,30 +178,88 @@ bool giveText(const SkData &contents, uint64_t length, ::PreviewAnswer::Builder 
   return true;
 }
 
-// Decodes the picture at `path` into pages no larger than `width` by `height`, or gives the text it
-// holds, saying what it is in `answer`, and how it went.
-::PreviewStatus decode(const char *path, uint32_t width, uint32_t height,
-                       ::PreviewAnswer::Builder answer, Pages &pages) {
+// How long a frame shows, in milliseconds: as long as it says, except that one saying 10 or less
+// shows for a tenth of a second, as browsers show them, since many GIFs say 0 and mean "soon".
+uint32_t durationOf(const SkCodec::FrameInfo &frame) {
+  return frame.fDuration <= 10 ? 100u : static_cast<uint32_t>(frame.fDuration);
+}
+
+// A truncated or damaged file has decoded what it could, and the rest is left clear.
+bool decodedWell(SkCodec::Result result) {
+  return result == SkCodec::kSuccess || result == SkCodec::kIncompleteInput ||
+         result == SkCodec::kErrorInInput;
+}
+
+// The file this helper shows, which it keeps open between calls: what open() found, and for an
+// animation, the frame it decoded last.
+class Shown {
+public:
+  // Reads the file at `path` and gives the first of what it holds, no larger than `width` by
+  // `height` pixels, in pages, saying what it is in `answer`, and how it went.
+  ::PreviewStatus open(const char *path, const Asked &asked, ::Preview::OpenResults::Builder answer,
+                       Pages &pages);
+
+  // The animation's next frame, in pages.
+  ::PreviewStatus nextFrame(::Preview::NextFrameResults::Builder answer, Pages &pages);
+
+private:
+  ::PreviewStatus decodePicture(::Preview::OpenResults::Builder answer, Pages &pages);
+  bool decodeFrame(int index);
+  bool giveComposed(Pages &pages);
+
+  sk_sp<SkData> encoded_;
+  std::unique_ptr<SkCodec> codec_;
+  SkEncodedOrigin origin_ = kTopLeft_SkEncodedOrigin;
+
+  // How the picture is given: its pixels' size and layout, and the size they are drawn at before
+  // being turned upright.
+  SkImageInfo given_;
+  SkISize stored_;
+
+  // An animation's frames, each drawn over what the frames before it left, at the codec's own size;
+  // the frame they show, or -1; the frame to give next; how many times the frames have been shown
+  // in full, and how many more times they repeat, or -1 for ever.
+  int frames_ = 0;
+  SkBitmap composed_;
+  int composedFrame_ = -1;
+  int next_ = 0;
+  int played_ = 0;
+  int repetitions_ = 0;
+};
+
+::PreviewStatus Shown::open(const char *path, const Asked &asked,
+                            ::Preview::OpenResults::Builder answer, Pages &pages) {
+  auto width = asked.width;
+  auto height = asked.height;
   auto why = ::PreviewStatus::FAILED;
   uint64_t length = 0;
-  auto encoded = readFile(path, why, length);
-  if (!encoded) {
+  encoded_ = readFile(path, why, length);
+  if (!encoded_) {
     return why;
   }
   // Any decoder Skia was built with, rather than a list naming them.
-  auto codec = SkCodec::MakeFromData(encoded);
-  if (!codec) {
-    return giveText(*encoded, length, answer, pages) ? ::PreviewStatus::DECODED
-                                                     : ::PreviewStatus::UNKNOWN;
+  codec_ = SkCodec::MakeFromData(encoded_);
+  if (!codec_) {
+    if (length <= kLargestFile && isFont(*encoded_)) {
+      auto shown = showFont(encoded_, asked, answer, pages);
+      if (shown != ::PreviewStatus::UNKNOWN) {
+        return shown;
+      }
+    }
+    if (!giveText(*encoded_, length, answer, pages)) {
+      return ::PreviewStatus::UNKNOWN;
+    }
+    answer.setKind(::PreviewKind::TEXT);
+    return ::PreviewStatus::DECODED;
   }
-  answer.setFormat(nameOf(codec->getEncodedFormat()));
+  answer.setFormat(nameOf(codec_->getEncodedFormat()));
   if (length > kLargestFile) {
     return ::PreviewStatus::TOO_LARGE;
   }
 
-  auto origin = codec->getOrigin();
-  auto turned = SkEncodedOriginSwapsWidthHeight(origin);
-  auto size = codec->dimensions();
+  origin_ = codec_->getOrigin();
+  auto turned = SkEncodedOriginSwapsWidthHeight(origin_);
+  auto size = codec_->dimensions();
   auto upright = turned ? SkISize{size.height(), size.width()} : size;
   if (upright.isEmpty()) {
     return ::PreviewStatus::FAILED;
@@ -234,72 +267,209 @@ bool giveText(const SkData &contents, uint64_t length, ::PreviewAnswer::Builder 
   answer.setWidth(static_cast<uint32_t>(upright.width()));
   answer.setHeight(static_cast<uint32_t>(upright.height()));
 
-  // As large as fits what was asked for, upright, and the same as it is turned in the file.
+  // As large as fits what was asked for, upright, and the same as it is turned in the file. Pixels
+  // are given in sRGB, converted from the color space the file names, if it names one.
   auto shrink = std::min({1.0, static_cast<double>(width) / upright.width(),
                           static_cast<double>(height) / upright.height()});
   auto across = std::clamp(static_cast<int>(std::lround(upright.width() * shrink)), 1,
                            static_cast<int>(width));
   auto down = std::clamp(static_cast<int>(std::lround(upright.height() * shrink)), 1,
                          static_cast<int>(height));
-  auto given = SkImageInfo::MakeN32Premul(across, down);
-  auto stored = turned ? SkISize{down, across} : SkISize{across, down};
+  given_ = SkImageInfo::MakeN32Premul(across, down, SkColorSpace::MakeSRGB());
+  stored_ = turned ? SkISize{down, across} : SkISize{across, down};
 
+  frames_ = codec_->getFrameCount();
+  if (frames_ <= 1) {
+    answer.setKind(::PreviewKind::PICTURE);
+    return decodePicture(answer, pages);
+  }
+
+  // An animation, decoded whole a frame at a time and then made smaller, since the codecs that
+  // animate decode nothing smaller.
+  answer.setKind(::PreviewKind::ANIMATION);
+  if (static_cast<uint64_t>(size.width()) * static_cast<uint64_t>(size.height()) > kLargestPixels) {
+    return ::PreviewStatus::TOO_LARGE;
+  }
+  if (!composed_.tryAllocPixels(
+          SkImageInfo::MakeN32Premul(size.width(), size.height(), SkColorSpace::MakeSRGB()))) {
+    return ::PreviewStatus::TOO_LARGE;
+  }
+  repetitions_ = codec_->getRepetitionCount();
+  SkCodec::FrameInfo first;
+  if (!codec_->getFrameInfo(0, &first) || !decodeFrame(0)) {
+    return ::PreviewStatus::FAILED;
+  }
+  if (!giveComposed(pages)) {
+    return ::PreviewStatus::TOO_LARGE;
+  }
+  setPixels(answer.initPixels(), given_);
+  answer.setDuration(durationOf(first));
+  next_ = 1;
+  return ::PreviewStatus::DECODED;
+}
+
+// Decodes a still picture straight into pages at the size given, or decoded whole and then made
+// smaller.
+::PreviewStatus Shown::decodePicture(::Preview::OpenResults::Builder answer, Pages &pages) {
   // libjpeg-turbo decodes smaller by eighths, and Skia picks the nearest, which may be up to a
   // sixteenth below what was asked; asking that much more never leaves the picture to be enlarged
   // again. Other formats decode whole.
+  auto size = codec_->dimensions();
+  auto shrink = static_cast<double>(stored_.width()) / size.width();
   auto decoded = size;
   if (shrink < 1) {
-    decoded = codec->getScaledDimensions(static_cast<float>(std::min(shrink + 0.0625, 1.0)));
+    decoded = codec_->getScaledDimensions(static_cast<float>(std::min(shrink + 0.0625, 1.0)));
   }
   if (static_cast<uint64_t>(decoded.width()) * static_cast<uint64_t>(decoded.height()) >
       kLargestPixels) {
     return ::PreviewStatus::TOO_LARGE;
   }
 
-  if (!pages.make(given.computeMinByteSize())) {
+  if (!pages.make(given_.computeMinByteSize())) {
     return ::PreviewStatus::TOO_LARGE;
   }
-  auto *pixels = reinterpret_cast<void *>(pages.address);
-  answer.setPixelWidth(static_cast<uint32_t>(across));
-  answer.setPixelHeight(static_cast<uint32_t>(down));
-  answer.setRowBytes(static_cast<uint32_t>(given.minRowBytes()));
-
-  // A truncated or damaged file has decoded what it could, and the rest is left clear.
-  auto decodedWell = [](SkCodec::Result result) {
-    return result == SkCodec::kSuccess || result == SkCodec::kIncompleteInput ||
-           result == SkCodec::kErrorInInput;
-  };
+  setPixels(answer.initPixels(), given_);
 
   // Decoded as it is to be given, straight into the pages.
-  if (decoded == given.dimensions() && origin == kTopLeft_SkEncodedOrigin) {
-    return decodedWell(codec->getPixels(given, pixels, given.minRowBytes()))
+  if (decoded == given_.dimensions() && origin_ == kTopLeft_SkEncodedOrigin) {
+    return decodedWell(codec_->getPixels(given_, reinterpret_cast<void *>(pages.address),
+                                         given_.minRowBytes()))
                ? ::PreviewStatus::DECODED
                : ::PreviewStatus::FAILED;
   }
 
-  // Otherwise decoded whole, or as near as the decoder comes, and then drawn into the pages turned
-  // upright and made smaller, smoothed through mipmaps where it shrinks much.
-  SkBitmap whole;
-  if (!whole.tryAllocPixels(SkImageInfo::MakeN32Premul(decoded.width(), decoded.height()))) {
+  // Otherwise decoded whole, or as near as the decoder comes, and then drawn into the pages.
+  if (!composed_.tryAllocPixels(SkImageInfo::MakeN32Premul(decoded.width(), decoded.height(),
+                                                           SkColorSpace::MakeSRGB()))) {
     return ::PreviewStatus::TOO_LARGE;
   }
-  if (!decodedWell(codec->getPixels(whole.pixmap()))) {
+  if (!decodedWell(codec_->getPixels(composed_.pixmap()))) {
     return ::PreviewStatus::FAILED;
   }
-  whole.setImmutable();
-  auto surface = SkSurfaces::WrapPixels(given, pixels, given.minRowBytes());
+  return giveComposed(pages) ? ::PreviewStatus::DECODED : ::PreviewStatus::FAILED;
+}
+
+// Decodes frame `index` over what the frames before it left, as the codec says it depends on them:
+// over the frame decoded last when that is one it may be drawn over, and otherwise over the frames
+// it needs, which the codec decodes first.
+bool Shown::decodeFrame(int index) {
+  SkCodec::FrameInfo frame;
+  if (!codec_->getFrameInfo(index, &frame)) {
+    return false;
+  }
+  SkCodec::Options options;
+  options.fFrameIndex = index;
+  options.fPriorFrame = SkCodec::kNoFrame;
+  if (frame.fRequiredFrame != SkCodec::kNoFrame && composedFrame_ >= frame.fRequiredFrame &&
+      composedFrame_ < index) {
+    SkCodec::FrameInfo shown;
+    if (codec_->getFrameInfo(composedFrame_, &shown) &&
+        shown.fDisposalMethod != SkCodecAnimation::DisposalMethod::kRestorePrevious) {
+      options.fPriorFrame = composedFrame_;
+    }
+  }
+  if (frame.fRequiredFrame == SkCodec::kNoFrame) {
+    composed_.eraseColor(SK_ColorTRANSPARENT);
+  }
+  composedFrame_ = -1;
+  if (!decodedWell(codec_->getPixels(composed_.pixmap(), &options))) {
+    return false;
+  }
+  composedFrame_ = index;
+  return true;
+}
+
+// Draws what was decoded into new pages, turned upright and made smaller, smoothed through mipmaps
+// where it shrinks much.
+bool Shown::giveComposed(Pages &pages) {
+  if (!pages.make(given_.computeMinByteSize())) {
+    return false;
+  }
+  auto surface =
+      SkSurfaces::WrapPixels(given_, reinterpret_cast<void *>(pages.address), given_.minRowBytes());
   if (!surface) {
-    return ::PreviewStatus::FAILED;
+    return false;
   }
   auto *canvas = surface->getCanvas();
   canvas->clear(SK_ColorTRANSPARENT);
-  canvas->concat(SkEncodedOriginToMatrix(origin, across, down));
+  canvas->concat(SkEncodedOriginToMatrix(origin_, given_.width(), given_.height()));
   SkPaint copy;
   copy.setBlendMode(SkBlendMode::kSrc);
-  canvas->drawImageRect(whole.asImage(), SkRect::Make(stored),
+  // Drawn from a copy the drawing may keep, since the next frame decodes over these pixels.
+  auto image = SkImages::RasterFromBitmap(composed_);
+  canvas->drawImageRect(image, SkRect::Make(stored_),
                         SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear), &copy);
+  return true;
+}
+
+::PreviewStatus Shown::nextFrame(::Preview::NextFrameResults::Builder answer, Pages &pages) {
+  if (frames_ <= 1 || next_ < 0) {
+    return ::PreviewStatus::FAILED;
+  }
+  SkCodec::FrameInfo frame;
+  if (!codec_->getFrameInfo(next_, &frame) || !decodeFrame(next_) || !giveComposed(pages)) {
+    return ::PreviewStatus::FAILED;
+  }
+  setPixels(answer.initPixels(), given_);
+  answer.setDuration(durationOf(frame));
+  if (++next_ == frames_) {
+    // The frames have all been shown once more; they start again while the animation repeats.
+    ++played_;
+    next_ = (repetitions_ < 0 || played_ <= repetitions_) ? 0 : -1;
+  }
+  answer.setLast(next_ < 0);
   return ::PreviewStatus::DECODED;
 }
+
+// Gives what `pages` holds to the program, to read only.
+void give(base::rpc::Carried<base::Pageset> &contents, Pages &pages) {
+  contents = pages.pageset.duplicate(PagesetRights::kTransfer | PagesetRights::kObserve |
+                                     PagesetRights::kRead);
+}
+
+class Service : public rpc::Preview::Service {
+public:
+  base::rpc::Handled open(OpenContext context) override {
+    auto request = context.params();
+    auto width = std::min(request.getWidth(), kLargestSide);
+    auto height = std::min(request.getHeight(), kLargestSide);
+    auto answer = context.results();
+    Pages pages;
+    auto status = ::PreviewStatus::FAILED;
+    if (opened_) {
+      context.fail(SystemCallError::kAlready);
+      co_return;
+    }
+    opened_ = true;
+    if (width != 0 && height != 0) {
+      auto scale = request.getScale();
+      Asked asked{width, height, std::isfinite(scale) ? std::clamp(scale, 0.25f, 8.0f) : 1.0f};
+      status = shown_.open(request.getPath().cStr(), asked, answer, pages);
+    }
+    answer.setStatus(status);
+    if (status == ::PreviewStatus::DECODED) {
+      give(context.handles.contents, pages);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled nextFrame(NextFrameContext context) override {
+    auto answer = context.results();
+    Pages pages;
+    auto status = shown_.nextFrame(answer, pages);
+    answer.setStatus(status);
+    if (status == ::PreviewStatus::DECODED) {
+      give(context.handles.contents, pages);
+    }
+    context.reply();
+    co_return;
+  }
+
+private:
+  Shown shown_;
+  bool opened_ = false;
+};
 
 int run() {
   base::Channel channel(
@@ -308,45 +478,26 @@ int run() {
     std::fprintf(stderr, "Previewer is started by a program showing a preview.\n");
     return 2;
   }
-
-  std::vector<capnp::word> words(65536 / sizeof(capnp::word));
-  auto size = words.size() * sizeof(capnp::word);
-  size_t handles = 0;
-  if (!channel.tryRead(words.data(), &size, nullptr, &handles)) {
+  base::Executor executor;
+  if (!executor.valid()) {
     return 1;
   }
-  capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), size / sizeof(capnp::word)));
-  auto request = reader.getRoot<::PreviewRequest>();
-  auto width = std::min(request.getWidth(), kLargestSide);
-  auto height = std::min(request.getHeight(), kLargestSide);
-
-  capnp::MallocMessageBuilder builder;
-  auto answer = builder.initRoot<::PreviewAnswer>();
-  Pages pages;
-  auto status = (width == 0 || height == 0)
-                    ? ::PreviewStatus::FAILED
-                    : decode(request.getPath().cStr(), width, height, answer, pages);
-  answer.setStatus(status);
-
-  auto flat = capnp::messageToFlatArray(builder);
-  auto bytes = flat.size() * sizeof(capnp::word);
-  if (status != ::PreviewStatus::DECODED) {
-    channel.write(flat.begin(), bytes);
-    return 0;
-  }
-  // Given to be read only, though this ends once it has answered.
-  auto shared = pages.pageset.duplicate(PagesetRights::kTransfer | PagesetRights::kObserve |
-                                        PagesetRights::kRead);
-  Handle handle(static_cast<uint64_t>(shared.release()));
-  channel.write(flat.begin(), bytes, &handle, 1);
+  Service service;
+  rpc::Preview::Server server(executor, std::move(channel), service);
+  // The program closing its end, as it does when the preview moves on, ends this.
+  server.onEnded([](void *executor) { static_cast<base::Executor *>(executor)->stop(); },
+                 &executor);
+  server.start();
+  executor.run();
+  executor.drain();
   return 0;
 }
 } // namespace
-} // namespace desktop::ui::files
+} // namespace desktop::ui::files::previewer
 
 int main(int, char *[], char *[]) {
   try {
-    return desktop::ui::files::run();
+    return desktop::ui::files::previewer::run();
   } catch (const std::exception &) {
     return 1;
   }

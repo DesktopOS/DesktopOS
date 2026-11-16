@@ -56,6 +56,7 @@ foreach build, options : library_builds
       capnp_generated['loader'][0],
       capnp_rpc_generated['loader'],
       capnp_generated['preview'][0],
+      capnp_rpc_generated['preview'],
     ],
     cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags + options['flags'],
     pic: true,

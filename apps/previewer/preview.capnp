@@ -1,60 +1,98 @@
 @0xf8b955aef6fcea60;
 
-# What a program asks Previewer, the helper that decodes a picture, or reads the text a file holds,
-# so that the program parses none of it, as one message on the helper's startup channel. See
-# library/ui/files.md#previews.
-struct PreviewRequest {
-  # The file, an absolute path the helper sees.
-  path @0 :Text;
+using Rpc = import "/base/rpc/desktop.capnp";
 
-  # The most pixels across and down the picture may be given in. One larger is made smaller to
-  # fit, keeping its proportions; a smaller one keeps its size.
-  width @1 :UInt32;
-  height @2 :UInt32;
-}
-
-# How the decoding went.
+# How showing a file went.
 enum PreviewStatus {
-  # The pixels, or the text, are in the pageset the answer carries.
+  # What the file holds is in the pageset the answer carries.
   decoded @0;
 
   # The file is not there, or not a plain file it can read.
   missing @1;
 
-  # It is neither a picture in any format the helper decodes nor text.
+  # It holds nothing the helper shows: no picture in a format it decodes, and no text.
   unknown @2;
 
-  # It is a picture too large to decode whole: more pixels than the helper holds at once, or a
-  # file larger than it reads.
+  # It is too large to show: more pixels than the helper holds at once, or a file larger than it
+  # reads.
   tooLarge @3;
 
-  # It is a picture that would not decode.
+  # It would not decode.
   failed @4;
 }
 
-# What Previewer answers on the same channel, carrying the pixels' or the text's pageset as its one
-# handle when `status` is `decoded`.
-struct PreviewAnswer {
-  status @0 :PreviewStatus;
+# What a file is shown as.
+enum PreviewKind {
+  # One picture.
+  picture @0;
 
-  # The format, as a person names it: "PNG", "JPEG", "WebP", "AVIF", "BMP", "WBMP" or "ICO", or
-  # "Text" for text. Empty when it is not known.
-  format @1 :Text;
+  # Pictures shown one after another, each for its duration: an animated GIF, WebP or AVIF. The
+  # answer to `open` carries the first, and `nextFrame` gives the rest.
+  animation @1;
 
-  # The picture's own size, upright, in pixels.
-  width @2 :UInt32;
-  height @3 :UInt32;
+  # Text, as UTF-8.
+  text @2;
 
-  # The pixels: `pixelWidth` by `pixelHeight` of them, upright, each 32 bits premultiplied in the
-  # system's order (Skia's N32), with `rowBytes` from one row to the next. No more than the width
-  # and height asked for.
-  pixelWidth @4 :UInt32;
-  pixelHeight @5 :UInt32;
-  rowBytes @6 :UInt32;
+  # A font, shown as a picture of a specimen of it.
+  font @3;
+}
 
-  # For text, the number of bytes at the start of the pages: UTF-8, its line endings made newlines,
-  # with no byte order mark. Zero for a picture. `partial` says the file holds more than this, of
-  # which this is the start.
-  text @7 :UInt32;
-  partial @8 :Bool;
+# The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each
+# 32 bits premultiplied in the system's order (Skia's N32) and in sRGB, with `rowBytes` from one row
+# to the next.
+struct PreviewPixels {
+  width @0 :UInt32;
+  height @1 :UInt32;
+  rowBytes @2 :UInt32;
+}
+
+# What Previewer, the helper that shows what a file holds, serves on its startup channel for as long
+# as a preview shows the one file it was started to read, so that the program showing the preview
+# parses none of it. The program ends the helper when the preview moves on. See
+# library/ui/files.md#previews.
+interface Preview {
+  # Reads the file at `path`, an absolute path the helper sees, and answers what it holds, with the
+  # first of it in `contents`: a picture's pixels, an animation's first frame, or the start of the
+  # text. Pixels are no more than `width` by `height`, a larger picture made smaller to fit, keeping
+  # its proportions. `scale` is how many pixels the preview shows to a logical unit, which says how
+  # finely to draw what has no size in pixels of its own. Called once, first.
+  open @0 (path :Text, width :UInt32, height :UInt32, scale :Float32) -> (
+    status :PreviewStatus,
+    kind :PreviewKind,
+
+    # The format, as a person names it: "PNG", "JPEG", "GIF", "WebP", "AVIF", "BMP", "WBMP" or
+    # "ICO", "Text", or "TrueType font", "OpenType font" or "font collection". Empty when it is not
+    # known.
+    format :Text,
+
+    # What the file calls what it holds: a font's family and style.
+    title :Text,
+
+    # The picture's own size, upright, in pixels.
+    width :UInt32,
+    height :UInt32,
+
+    # A picture's pixels, or an animation's first frame's.
+    pixels :PreviewPixels,
+
+    # How long an animation's first frame shows, in milliseconds.
+    duration :UInt32,
+
+    # For text, the number of bytes at the start of the pages: UTF-8, its line endings made
+    # newlines, with no byte order mark. `partial` says the file holds more than this, of which this
+    # is the start.
+    text :UInt32,
+    partial :Bool,
+
+    contents :UInt32 $Rpc.handle(pageset));
+
+  # The animation's next frame, after the one last given, in new pages, at the size `open` gave the
+  # first at; after the last frame, the first again, for as many times as the animation repeats.
+  # `last` says no frame follows this one. Answers `failed` for a file that is not an animation.
+  nextFrame @1 () -> (
+    status :PreviewStatus,
+    pixels :PreviewPixels,
+    duration :UInt32,
+    last :Bool,
+    contents :UInt32 $Rpc.handle(pageset));
 }

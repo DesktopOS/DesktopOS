@@ -1198,13 +1198,13 @@ package_manifests += files('files/files.json')
 
 # The helper previews decode pictures in, so that Files and the Open service's file dialogs parse
 # no file's contents themselves; see library/ui/files.md#previews. It has no manifest: whoever
-# starts it names exactly what it may do, which is to read the one file. Its schema is the request
-# and the answer on its startup channel.
+# starts it names exactly what it may do, which is to read the one file. Its schema is the interface
+# it serves on its startup channel.
 capnp_schemas += {'preview': 'apps/previewer/preview.capnp'}
-program_sources += {'Previewer': files('previewer/main.cpp')}
+program_sources += {'Previewer': files('previewer/main.cpp', 'previewer/font.cpp')}
 program_schemas += {'Previewer': ['preview']}
-program_libraries += {'Previewer': ['skia']}
-program_extra_flags += {'Previewer': skia_public_flags}
+program_libraries += {'Previewer': ['skia', 'harfbuzz']}
+program_extra_flags += {'Previewer': skia_public_flags + harfbuzz_include}
 app_programs += ['Previewer']
 
 # The items services publish on the bar, whose interface services implement and libbar.so carries;
