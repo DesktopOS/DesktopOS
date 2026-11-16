@@ -323,6 +323,7 @@ program_sources += {
     'testsuite/gpu.cpp',
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
+    'testsuite/previews.cpp',
     'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
@@ -1186,6 +1187,17 @@ program_schemas += {
 program_extra_flags += {'Files': skia_public_flags}
 app_programs += ['Files']
 package_manifests += files('files/files.json')
+
+# The helper previews decode pictures in, so that Files and the Open service's file dialogs parse
+# no file's contents themselves; see library/ui/files.md#previews. It has no manifest: whoever
+# starts it names exactly what it may do, which is to read the one file. Its schema is the request
+# and the answer on its startup channel.
+capnp_schemas += {'preview': 'apps/previewer/preview.capnp'}
+program_sources += {'Previewer': files('previewer/main.cpp')}
+program_schemas += {'Previewer': ['preview']}
+program_libraries += {'Previewer': ['skia']}
+program_extra_flags += {'Previewer': skia_public_flags}
+app_programs += ['Previewer']
 
 # The items services publish on the bar, whose interface services implement and libbar.so carries;
 # see library/bar/README.md. Registered here since library/ is read after the schemas are generated.

@@ -2,7 +2,7 @@
 # (popup.cpp) and the window host built on both (host.cpp), which use libwindow.so. Key and button
 # enums are all the adapter takes from the keyboard and pointer schemas, so it needs their headers
 # and none of their code. Folder listing (listing.cpp) calls the filesystem schema, whose code
-# libbase-cpp.so carries.
+# libbase-cpp.so carries, and previews (preview.cpp) start Previewer through the Loader.
 ui_shared_libraries = {}
 foreach build, options : library_builds
   ui_library = static_library(
@@ -38,6 +38,7 @@ foreach build, options : library_builds
       'paint.cpp',
       'pictures.cpp',
       'popup.cpp',
+      'preview.cpp',
       'slider.cpp',
       'table.cpp',
       'text.cpp',
@@ -51,6 +52,9 @@ foreach build, options : library_builds
       capnp_rpc_generated['open'],
       capnp_generated['automation'][0],
       capnp_rpc_generated['automation'],
+      capnp_generated['loader'][0],
+      capnp_rpc_generated['loader'],
+      capnp_generated['preview'][0],
     ],
     cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags + options['flags'],
     pic: true,

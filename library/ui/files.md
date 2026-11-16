@@ -10,6 +10,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
+| Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a picture for a preview in a helper restricted to reading that one file. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
@@ -190,6 +191,40 @@ Save does not add an extension.
 
 A program that saves by writing a temporary file beside the one chosen and renaming it over it
 cannot do so where it was given only that file; it writes the file itself.
+
+## Previews
+
+A preview decodes the picture a file holds in Previewer ([main.cpp](../../apps/previewer/main.cpp)),
+a helper without a manifest that `Previewer` starts for each picture through a
+[restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
+file, to read: it cannot open the log, start a program or see any other file. The Files application
+sees every file a person has, and the Open service draws the system's file dialogs, so neither
+parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
+service from reading a file's contents to learn its type. One helper decodes one picture, so what a
+file does to the decoder reaches no other.
+
+The program gives the helper the path and the most pixels across and down it wants, in one message
+([preview.capnp](../../apps/previewer/preview.capnp)) on its startup channel. The helper decodes
+with whichever of Skia's decoders the system has: PNG, JPEG, WebP, AVIF, BMP, WBMP and ICO, the
+first frame of an animated one; there is no GIF decoder. A picture is turned upright as its EXIF
+orientation says, and one larger than asked for is made smaller to fit, keeping its proportions:
+JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn smaller, smoothed
+through mipmaps. A damaged file shows what decoded of it. A file larger than 128 MiB, or a picture
+of more than 64 Mi pixels as decoded, is too large. Its colors are taken as the display's, as the
+wallpaper's are, with no color profile applied.
+
+The helper answers with the format, the picture's own size and the pixels, upright and 32-bit
+premultiplied in the system's order (Skia's N32), in pages it hands over to be read. The answer is
+checked as anything from outside the program is: the pages hold only pixels, and the answer's
+layout must fit their size and the size asked for. The program maps them read only as an
+`SkImage`, which unmaps them as it goes. A helper that has not answered in ten seconds is ended. A
+new decode ends the one under way, which answers `Stopped`, as `stop` does, so a selection moving
+quickly through a folder decodes only where it stops. A file the program does not see, or that is
+not there, is `Missing`, and one that is no picture `Unknown`.
+
+The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
+EXIF orientation turns, a BMP and an AVIF, and checks text, a missing file and a decode another
+overtakes.
 
 ## Limitations
 
