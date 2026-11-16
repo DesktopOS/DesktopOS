@@ -28,6 +28,7 @@ foreach build, options : library_builds
       'files.cpp',
       'fonts.cpp',
       'host.cpp',
+      'image.cpp',
       'input.cpp',
       'launcher.cpp',
       'layout.cpp',

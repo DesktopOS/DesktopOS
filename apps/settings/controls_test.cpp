@@ -1,4 +1,5 @@
 #include "../shell/model.h"
+#include "include/core/SkBitmap.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <ui/appearance.h>
 #include <ui/files/dialog.h>
 #include <ui/fonts.h>
+#include <ui/image.h>
 #include <ui/paint.h>
 #include <ui/settings/form.h>
 #include <unistd.h>
@@ -1421,6 +1423,83 @@ void icons() {
   check(plug > empty, "mains power draws a plug");
   check(bolt != percent && plug != percent && bolt != plug,
         "the bolt and the plug take the percentage's place");
+}
+
+// A picture drawn to fit: shrunk into less room, keeping its proportions, never enlarged past a
+// pixel to a unit, centered, and nothing at all for none; and an icon given room enough drawn at a
+// whole multiple of its size.
+void images() {
+  constexpr uint32_t kExtent = 64;
+  constexpr uint32_t kRed = 0xffff0000;
+  auto faces = ui::Faces::open(kFamily, 14, 120);
+  check(faces != nullptr, "fonts loaded for the images");
+  if (!faces) {
+    return;
+  }
+
+  auto picture = [](int width, int height) {
+    SkBitmap bitmap;
+    bitmap.allocN32Pixels(width, height);
+    bitmap.eraseColor(kRed);
+    bitmap.setImmutable();
+    return bitmap.asImage();
+  };
+
+  // The box covered by pixels of `color`, or with `except` of anything but it.
+  struct Covered {
+    uint32_t left = kExtent, top = kExtent, right = 0, bottom = 0;
+    size_t pixels = 0;
+  };
+  auto drawn = [&](ui::Element element, uint32_t color, bool except = false) {
+    std::vector<uint32_t> pixels(size_t(kExtent) * kExtent, 0);
+    Covered covered;
+    auto target = drawing::wrapRaster({pixels.data(), kExtent, kExtent, kExtent * 4});
+    if (!target) {
+      check(false, "image raster created");
+      return covered;
+    }
+    element.width = ui::fill();
+    element.height = ui::fill();
+    ui::Tree tree;
+    tree.update(ui::column("room", {std::move(element)}));
+    tree.layout(kExtent, kExtent, 0);
+    check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
+          "image painted");
+    for (uint32_t y = 0; y < kExtent; ++y) {
+      for (uint32_t x = 0; x < kExtent; ++x) {
+        if ((pixels[y * kExtent + x] == color) != except) {
+          covered.left = std::min(covered.left, x);
+          covered.top = std::min(covered.top, y);
+          covered.right = std::max(covered.right, x + 1);
+          covered.bottom = std::max(covered.bottom, y + 1);
+          ++covered.pixels;
+        }
+      }
+    }
+    return covered;
+  };
+
+  auto wide = drawn(ui::image("wide", picture(128, 32), "Wide"), kRed);
+  check(wide.left == 0 && wide.right == 64 && wide.top == 24 && wide.bottom == 40 &&
+            wide.pixels == 64 * 16,
+        "a picture too large shrinks to fit, keeping its proportions, centered");
+  auto small = drawn(ui::image("small", picture(16, 8), "Small"), kRed);
+  check(small.left == 24 && small.right == 40 && small.top == 28 && small.bottom == 36,
+        "a small one is drawn at its own size in the middle, not enlarged");
+  check(drawn(ui::image("none", nullptr, "None"), kRed).pixels == 0, "none draws nothing");
+
+  ui::Tree measured;
+  measured.update(ui::column("room", {ui::image("tall", picture(40, 80), "Tall")}));
+  measured.layout(20, 200, 0);
+  const auto *tall = measured.find("tall");
+  check(tall && tall->bounds.width == 20 && tall->bounds.height == 40,
+        "its content height follows the width it is given");
+
+  // Anything but the window's color, since a picture draws in several.
+  auto large =
+      drawn(ui::icon("large", ui::Icon::File, "Page"), drawing::opaque(ui::Colors{}.window), true);
+  check(large.pixels > 0 && large.right - large.left > 32 && large.bottom - large.top > 32,
+        "an icon with room for four times its size is drawn at four times it");
 }
 
 // The installed system.appearance schema and ui::Appearance's built-in defaults describe the same
@@ -4339,6 +4418,7 @@ int tests(const char *output) {
   appearance();
   check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");
   icons();
+  images();
   outlines();
   hudOutline();
   choicePainting();

@@ -522,7 +522,9 @@ its padding.
 fixed cell that is hit-tested and behaves as a toolbar button. The folder and file pictures are
 for a [table](#tables)'s rows, and the back, forward and up arrows for a file browser's toolbar;
 `Pictures::of` finds the picture for a glyph. The cell is 22 units
-square, except the battery's, which is 30 wide because the battery lies on its side. Available
+square, except the battery's, which is 30 wide because the battery lies on its side; one declared
+larger, with room for twice its picture or more, draws the picture at the largest whole multiple of
+its size that fits, as a file's preview shows a page or a folder. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
 The battery's middle shows what the icon's `Supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a mains-power plug. The caller
@@ -548,6 +550,19 @@ two-headed arrow over a table's column divider and while one is dragged, and the
 
 `Element::label` on an icon or a slider describes it rather than being drawn, and is its name to
 an [accessibility provider](#accessibility).
+
+### Images
+
+`ui::image` ([image.h](../../user-include/ui/image.h)) draws a picture the application has in hand,
+an `SkImage`, as a decoded file is, rather than one of the framework's icons. It is drawn as large
+as the room it is given allows, keeping its proportions, centered in it, and on whole device
+pixels, but never at more than one of its pixels to a logical unit, so a small picture keeps its
+size rather than blurring. Drawn a pixel to a device pixel, it is copied unfiltered; otherwise it
+is smoothed, through mipmaps where it is drawn much smaller. Its content length is its own size, so
+it fills only when declared to, and a column gives it the height its width leaves room for. It
+takes no input, and an accessibility provider sees it as an icon that does nothing, named by its
+`name`. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
+does not.
 
 A row shares its remaining width among zero-width children, so `spacer` (an empty
 label) provides right alignment without an alignment property. The desktop bar uses

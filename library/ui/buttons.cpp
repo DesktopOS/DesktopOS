@@ -270,7 +270,19 @@ public:
           p.picture(*picture, b, colors.grayText);
         }
       } else if (const auto *picture = pictures.of(glyph_)) {
-        p.picture(*picture, b, tint);
+        // Given room for twice its size or more, as a file's picture in its preview is, it is drawn
+        // at the largest whole multiple of its size that fits.
+        auto size = picture->size();
+        auto multiple =
+            std::max(1.0f, std::floor(std::min(b.width / size.width(), b.height / size.height())));
+        if (multiple > 1) {
+          p.canvas.translate(b.x + b.width / 2, b.y + b.height / 2);
+          p.canvas.scale(multiple, multiple);
+          p.picture(*picture, {-size.width() / 2, -size.height() / 2, size.width(), size.height()},
+                    tint);
+        } else {
+          p.picture(*picture, b, tint);
+        }
       }
     }
     if (shown.focused) {
