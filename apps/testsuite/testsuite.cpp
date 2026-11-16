@@ -11684,10 +11684,31 @@ static int useBundles() {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   };
+  // Waits up to ten seconds for the BundleFixture that last ran from the library to be gone: the
+  // Loader lets go of a process's memory a moment after it ends, and until then opening the
+  // library for writing fails with ETXTBSY. See library/loader.md#code-files.
   auto write = [](const char *path, const std::string &bytes) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return bool(out.flush());
+    int descriptor = -1;
+    for (int waited = 0; waited < 1000; ++waited) {
+      descriptor = ::open(path, O_WRONLY | O_TRUNC);
+      if ((descriptor >= 0) || (errno != ETXTBSY)) {
+        break;
+      }
+      ::usleep(10'000);
+    }
+    if (descriptor < 0) {
+      desktop::base::logError("  opening %s for writing said errno %d.", path, errno);
+      return false;
+    }
+    size_t written = 0;
+    while (written < bytes.size()) {
+      const auto count = ::write(descriptor, bytes.data() + written, bytes.size() - written);
+      if (count <= 0) {
+        break;
+      }
+      written += static_cast<size_t>(count);
+    }
+    return (::close(descriptor) == 0) && (written == bytes.size());
   };
 
   const auto bundled = read(kBundled);
