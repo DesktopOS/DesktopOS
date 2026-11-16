@@ -42,6 +42,10 @@ enum PreviewKind {
   # A document of pages, each drawn as a picture: a PDF. The answer to `open` carries the first, and
   # `page` draws any of them.
   document @4;
+
+  # A recording, which the helper plays itself: `play`, `pause`, `seek` and `playback`. The answer to
+  # `open` carries the picture it holds, if it holds one.
+  sound @5;
 }
 
 # The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each
@@ -68,18 +72,27 @@ interface Preview {
     kind :PreviewKind,
 
     # The format, as a person names it: "PNG", "JPEG", "GIF", "WebP", "AVIF", "BMP", "WBMP" or
-    # "ICO", "Text", "TrueType font", "OpenType font" or "font collection", or "PDF". Empty when it
-    # is not known.
+    # "ICO", "Text", "TrueType font", "OpenType font" or "font collection", "PDF", or "WAV", "AIFF",
+    # "FLAC", "MP3", "Ogg Vorbis" or "Opus". Empty when it is not known.
     format :Text,
 
-    # What the file calls what it holds: a font's family and style, or a document's title.
+    # What the file calls what it holds: a font's family and style, or a document's or recording's
+    # title.
     title :Text,
+
+    # A recording's artist and album, as its tags give them.
+    artist :Text,
+    album :Text,
+
+    # How long a recording plays, in milliseconds, or 0 when it does not say.
+    length :UInt64,
 
     # The picture's own size, upright, in pixels, or a document's first page's, in points.
     width :UInt32,
     height :UInt32,
 
-    # A picture's pixels, an animation's first frame's, or a document's first page's.
+    # A picture's pixels, an animation's first frame's, a document's first page's, or a recording's
+    # cover's, when the answer carries pages.
     pixels :PreviewPixels,
 
     # How many pages a document has.
@@ -113,4 +126,21 @@ interface Preview {
     status :PreviewStatus,
     pixels :PreviewPixels,
     contents :UInt32 $Rpc.handle(pageset));
+
+  # Plays the recording from where it is, or from the start once it has played to the end, through
+  # the audio service. `played` is false when it cannot: there is no audio output, or the file is no
+  # recording.
+  play @3 () -> (played :Bool);
+
+  # Stops playing, where it is. What the audio service already holds, a few hundredths of a second,
+  # still plays.
+  pause @4 () -> ();
+
+  # Goes to `position` milliseconds from the start, playing on from there if it was playing.
+  seek @5 (position :UInt64) -> ();
+
+  # Where playing has got to: answered once something has changed since `since`, the generation an
+  # earlier answer gave, or at once for 0. As it plays, a change is a quarter of a second more played;
+  # playing, pausing, seeking and reaching the end are changes too.
+  playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool);
 }

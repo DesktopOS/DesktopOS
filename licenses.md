@@ -24,5 +24,6 @@ components need none:
 | Boost | BSL-1.0 requires its notice only in source copies, not in machine-executable object code. |
 | zlib, libpng | Their licenses require the notice only in source distributions. |
 | toybox | 0BSD. |
+| dr_libs | Public domain under the Unlicense, or MIT No Attribution, at the user's choice; Previewer compiles in its WAV, FLAC and MP3 decoders, the last derived from minimp3, which is CC0. |
 | tz | Public domain. Its BSD-licensed `date.c` and `strftime.c` are not built, and its code runs only on the build machine. |
 | freestnd-cxx-hdrs | GCC's freestanding headers, whose GCC Runtime Library Exception lets the code compiled from them be distributed on any terms. |

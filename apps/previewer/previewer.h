@@ -10,12 +10,23 @@
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkRefCnt.h"
+#include <base/async.h>
+#include <base/executor.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <cstdint>
 #include <exception>
+#include <memory>
+#include <optional>
 #include <preview.capnp.h>
+#include <preview.rpc.h>
+#include <string>
 #include <unistd.h>
+#include <vector>
+
+namespace desktop::base::rpc {
+class Client;
+}
 
 // Previewer shows what one file holds for a preview; see main.cpp and library/ui/files.md#previews.
 namespace desktop::ui::files::previewer {
@@ -99,5 +110,85 @@ private:
   int pages_ = 0;
   Asked asked_;
   SkImageInfo given_;
+};
+// What a recording's tags say of it, and the picture it carries, encoded as the file holds it.
+struct Tags {
+  std::string title, artist, album;
+  std::vector<uint8_t> picture;
+};
+
+// A recording's samples, decoded from the file's contents, which it reads from while it lasts:
+// interleaved 16-bit samples, one or two channels, the first two of a recording with more.
+class Decoder {
+public:
+  virtual ~Decoder() = default;
+
+  // Up to `count` frames into `into`, which has room for that many; 0 at the end.
+  virtual size_t read(int16_t *into, size_t count) = 0;
+  virtual bool seek(uint64_t frame) = 0;
+
+  uint32_t rate = 0, channels = 0;
+  uint64_t frames = 0; // How many it has, or 0 when it does not say.
+  const char *format = "";
+};
+
+// A decoder for the recording `contents` hold, reading its tags into `tags`, or null for one in no
+// format the helper plays: WAV or AIFF, FLAC, MP3, Ogg Vorbis or Ogg Opus. See sound.cpp.
+std::unique_ptr<Decoder> openSound(const SkData &contents, Tags &tags);
+
+// The picture a recording carries, drawn upright into pages at most 200 logical units on its longer
+// side at the scale asked for, or false when it does not decode.
+bool drawCover(const std::vector<uint8_t> &picture, const Asked &asked, SkImageInfo &given,
+               Pages &pages);
+
+// Plays a recording through the audio service, which it connects to when first asked to play, and
+// says where it has got to. Belongs to the executor's thread.
+class Player {
+public:
+  Player(base::Executor &executor, std::unique_ptr<Decoder> decoder);
+  ~Player();
+  Player(const Player &) = delete;
+  Player &operator=(const Player &) = delete;
+
+  // Plays from where it is, or from the start once it has ended; false when there is no audio
+  // output to play on.
+  base::Async<bool> play();
+  void pause();
+  void seek(uint64_t milliseconds);
+
+  // Stops playing for good, as the helper ends: the pump ends once its calls to the audio service,
+  // which this fails, have returned.
+  void stop();
+
+  // Answers `context` with where playing has got to once that has changed since `since`, the
+  // generation of an earlier answer.
+  void wait(rpc::Preview::PlaybackContext context, uint64_t since);
+
+  uint64_t milliseconds(uint64_t frames) const;
+  const Decoder &decoder() const { return *decoder_; }
+
+private:
+  base::Async<bool> connect();
+  base::Task pump();
+  void changed();
+  void answer(rpc::Preview::PlaybackContext &context);
+
+  base::Executor &executor_;
+  std::unique_ptr<Decoder> decoder_;
+  std::unique_ptr<base::rpc::Client> transport_;
+  base::Pageset pool_;
+  base::Vmar mapping_;
+  uint8_t *poolBytes_ = nullptr;
+  size_t poolSize_ = 0;
+  uint32_t maxFrames_ = 0, depth_ = 0;
+
+  bool playing_ = false, ended_ = false, pumping_ = false, stopping_ = false;
+  // Frames the audio service has taken, and as of the last report; and a seek the pump is to make
+  // once what it queued has played.
+  uint64_t played_ = 0, shown_ = 0;
+  std::optional<uint64_t> seeking_;
+
+  uint64_t generation_ = 1;
+  std::vector<rpc::Preview::PlaybackContext> waiting_;
 };
 } // namespace desktop::ui::files::previewer

@@ -225,7 +225,8 @@ A file is shown as the picture it holds, a pixel of it to a device pixel (an
 [image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
-it ([fonts](#fonts)), and a PDF a page at a time ([documents](#documents)). A file holding text is shown as that text
+it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
+card that plays it ([recordings](#recordings)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
@@ -251,9 +252,10 @@ shows once more. A person moving it leaves it where they put it.
 
 The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
 most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives
-the answer back (`decoded`), an animation's later frames one at a time (`frame`), and the pages a
-person turns to, which it asks for through `Options::ask` (`paged`), so the window runs in the
-`declarative controls` host test, which checks its sizes and pages too. An answer for a file no longer shown is dropped, and a folder, or the window
+the answer back (`decoded`), an animation's later frames one at a time (`frame`), the pages a
+person turns to, which it asks for through `Options::ask` (`paged`), and where a recording has got
+to (`played`), so the window runs in the `declarative controls` host test, which checks its sizes,
+pages and recordings too. An answer for a file no longer shown is dropped, and a folder, or the window
 closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
 file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
 
@@ -263,8 +265,8 @@ A preview decodes the picture a file holds, or reads its text, in Previewer
 ([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
-file and the system's fonts, to read: it cannot open the log, start a program or see any other
-file. The Files application
+file and the system's fonts, to read, with the audio service: it cannot open the log, start a
+program or see any other file. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a
@@ -272,7 +274,8 @@ file does to the decoder reaches no other.
 
 The helper serves the `Preview` interface ([preview.capnp](../../apps/previewer/preview.capnp)) on
 its startup channel for as long as the preview shows its file, so it can go on giving what the file
-holds after the first answer: an animation's frames and a document's pages. The program calls `open` with the path, the
+holds after the first answer: an animation's frames, a document's pages and a recording's
+playing. The program calls `open` with the path, the
 most pixels across and down it wants and the window's scale, and ends the helper, closing the
 channel, when the preview moves on or closes. The helper decodes with whichever of Skia's decoders
 the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO. A picture is turned upright as its
@@ -353,11 +356,48 @@ well as the file, and otherwise drawn with PDFium's own; a person's fonts are no
 document that cannot be opened without a password is `Locked`, which the window says, and one that
 does not open is `Failed`.
 
+### Recordings
+
+A file holding a recording, as its contents rather than its name say, is shown as what its tags
+call it and played by the helper itself ([sound.cpp](../../apps/previewer/sound.cpp)): WAV and
+AIFF, FLAC and MP3 through [dr_libs](../../external/dr_libs), compiled into Previewer, and Ogg
+Vorbis and Ogg Opus through [libvorbisfile](../../ports/libvorbis/README.md) and
+[opusfile](../../ports/opusfile/README.md). An MP3 must begin with its ID3v2 tag or a frame header.
+`open` answers the format, the title, artist and album its tags give (ID3v2.3 and 2.4 frames, an
+AIFF or WAV file's INFO list, or the Vorbis comments FLAC, Vorbis and Opus carry), how long it plays,
+and the picture it carries, its front cover where it says which that is, drawn at most 200 logical
+units on its longer side. A recording with more than two channels plays its first two, which are the
+front left and right in the usual layouts. AAC, in MP4 or ADTS files, is not played: the system has
+no AAC decoder.
+
+The helper plays it through the [audio service](../../services/audio.md), which the restricted
+launch lets it open, so the samples never reach the program showing the preview; the Files
+application and the Open service declare `audio` so they can let it. `play` connects when first
+asked, configures a stream at the recording's own rate, and keeps up to four buffers of up to 1,024
+frames queued while it plays; `pause` stops queuing, so what is queued, a few hundredths of a
+second, still plays; `seek` takes effect once what was queued before it has played. `playback`
+answers where it has got to, counted as frames the service has taken, whenever something changes:
+a quarter of a second more played, playing, pausing, seeking or reaching the end. A recording that
+reached its end plays from the start again when asked to.
+
+The window shows a recording as a card 400 units wide: the cover, or a page without one, the title
+in the heading face (the file's name when its tags give none), the artist and album, and a button
+playing and pausing it beside a slider going through it and the time played and how long it is,
+over a status line giving the format, the length and the file's length: `MP3, 4:05, 4.2 MB`.
+`ui::files::decode` starts it playing as soon as it is shown, as Quick Look does, and follows
+`playback`, giving each answer to the window's `played`. The button and the slider ask through
+`Options::ask`. Where there is no audio output, as on a machine with no sound device, the controls
+give way to "There is no sound output to play it on." until something plays. Showing another file
+ends the helper, and with it the sound.
+
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
 EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
 each frame's color and that they keep to their durations, and one that ends after its last frame,
 shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
-text in a font it does not embed and one locked by a password, reads text with a byte order mark
+text in a font it does not embed and one locked by a password, opens a recording in each format it
+plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
+as frames of silence, Vorbis and Opus with the system's encoders), checking its tags, length and
+cover and that it seeks, and where the machine has a sound device plays each to its end, reads text with a byte order mark
 and each line ending and the start of a long one, and checks a file holding NUL, a missing file and
 a decode another overtakes.
 

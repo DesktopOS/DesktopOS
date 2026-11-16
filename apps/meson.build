@@ -324,6 +324,7 @@ program_sources += {
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
     'testsuite/previews.cpp',
+    'testsuite/recordings.cpp',
     'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
@@ -358,6 +359,11 @@ program_libraries += {
     'icui18n',
     'locale',
     'sqlite3',
+    # Encoders for the recordings usePreviews plays.
+    'opus',
+    'libogg',
+    'libvorbis',
+    'libvorbisenc',
   ],
 }
 
@@ -1067,7 +1073,8 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include + [
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include + libogg_include + libvorbis_include + [
+    '-I' + opus_root / 'include',
     # What `ssh -V` reports, which the suite compares.
     '-DOPENSSH_RELEASE="' + openssh_version + '"',
   ],
@@ -1201,10 +1208,19 @@ package_manifests += files('files/files.json')
 # starts it names exactly what it may do, which is to read the one file. Its schema is the interface
 # it serves on its startup channel.
 capnp_schemas += {'preview': 'apps/previewer/preview.capnp'}
-program_sources += {'Previewer': files('previewer/main.cpp', 'previewer/font.cpp', 'previewer/pdf.cpp')}
-program_schemas += {'Previewer': ['preview']}
-program_libraries += {'Previewer': ['skia', 'harfbuzz', 'pdfium']}
-program_extra_flags += {'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include}
+program_sources += {
+  'Previewer': files('previewer/main.cpp', 'previewer/font.cpp', 'previewer/pdf.cpp', 'previewer/sound.cpp'),
+}
+program_schemas += {'Previewer': ['preview', 'playback']}
+program_libraries += {
+  'Previewer': ['skia', 'harfbuzz', 'pdfium', 'opusfile', 'opus', 'libvorbisfile', 'libvorbis', 'libogg'],
+}
+program_extra_flags += {
+  'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + [
+    '-I' + opus_root / 'include',
+    '-I' + src_root / 'external' / 'dr_libs',
+  ],
+}
 app_programs += ['Previewer']
 
 # The items services publish on the bar, whose interface services implement and libbar.so carries;

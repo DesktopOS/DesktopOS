@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "pictures.h"
+#include "recordings.h"
 
 // Previews decoding pictures in Previewer, started restricted to the one file: each format the
 // system decodes reaching the program at the size asked for, upright, an animation's frames in turn
@@ -32,6 +33,7 @@ namespace {
 using ui::files::Preview;
 using Status = ui::files::Preview::Status;
 using Kind = ui::files::Preview::Kind;
+using ui::files::Previewer;
 
 struct Checks {
   int failures = 0;
@@ -381,6 +383,60 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(preview.status == Status::Locked && preview.kind == Kind::Document,
                "one that needs a password says so");
 
+  // A recording is named by its tags, with the picture it carries, and plays when asked, on the
+  // audio output the machine has, if it has one. The machine the suite runs on usually has none.
+  struct Recorded {
+    const char *name;
+    const char *format;
+    const char *title;
+    uint64_t length;
+    bool cover;
+  };
+  for (auto recorded : {Recorded{"tone.wav", "WAV", "A tone", 500, false},
+                        Recorded{"tone.aiff", "AIFF", "", 500, false},
+                        Recorded{"tone.flac", "FLAC", "Flac tone", 500, true},
+                        Recorded{"silence.mp3", "MP3", "Silence", 522, true},
+                        Recorded{"tone.ogg", "Ogg Vorbis", "Vorbis tone", 500, false},
+                        Recorded{"tone.opus", "Opus", "Opus tone", 500, false}}) {
+    preview = co_await previewer.decode(folder + "/" + recorded.name, 2048, 2048, 1);
+    auto lengthOkay =
+        preview.length + 30 >= recorded.length && preview.length <= recorded.length + 30;
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Sound &&
+                          preview.format == recorded.format && preview.title == recorded.title &&
+                          lengthOkay && bool(preview.image) == recorded.cover &&
+                          (!recorded.cover || sized(preview, 64, 32)),
+                      "a recording is named, with its format, length and cover")) {
+      base::logError(
+          "%s: status %d, kind %d, format '%s', title '%s', %llu ms, cover %dx%d.", recorded.name,
+          static_cast<int>(preview.status), static_cast<int>(preview.kind), preview.format.c_str(),
+          preview.title.c_str(), static_cast<unsigned long long>(preview.length),
+          preview.image ? preview.image->width() : 0, preview.image ? preview.image->height() : 0);
+    }
+    auto before = co_await previewer.playback(0);
+    checks.check(before && before->playback.position == 0 && !before->playback.playing,
+                 "a recording shown waits at its start");
+    if (co_await previewer.play()) {
+      // Played on an output: it moves on, and stops at its end.
+      auto since = before->generation;
+      auto reached = Previewer::Played();
+      for (int changes = 0; changes < 20 && !reached.playback.ended; ++changes) {
+        auto played = co_await previewer.playback(since);
+        if (!played) {
+          break;
+        }
+        since = played->generation;
+        reached = *played;
+      }
+      checks.check(reached.playback.ended && !reached.playback.playing &&
+                       reached.playback.position + 30 >= recorded.length,
+                   "a recording plays to its end");
+    }
+    (void)co_await previewer.seek(250);
+    auto sought = co_await previewer.playback(before->generation);
+    checks.check(sought && sought->playback.position >= 240 && sought->playback.position <= 260,
+                 "and goes where it is asked to");
+  }
+
   preview = co_await previewer.decode(text, 64, 64);
   checks.check(preview.status == Status::Decoded && preview.format == "Text" &&
                    preview.kind == Kind::Text && !preview.image &&
@@ -457,6 +513,17 @@ int usePreviews() {
     wordsObjects.push_back(part);
   }
   auto wordsPdf = pdf(wordsObjects);
+  namespace recordings = test_recordings;
+  auto tone = recordings::tone(44100, 22050);
+  std::vector<uint8_t> cover(std::begin(test_pictures::kPng), std::end(test_pictures::kPng));
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> sounds = {
+      {"tone.wav", recordings::wav(44100, tone, "A tone")},
+      {"tone.aiff", recordings::aiff(44100, tone)},
+      {"tone.flac", recordings::flac(44100, tone, "Flac tone", cover)},
+      {"silence.mp3", recordings::mp3(20, "Silence", cover)},
+      {"tone.ogg", recordings::vorbis(44100, tone, "Vorbis tone")},
+      {"tone.opus", recordings::opus(recordings::tone(48000, 24000), "Opus tone")},
+  };
   auto lockedPdf =
       pdf(shapesObjects, {},
           " /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <" + std::string(64, 'a') + "> /U <" +
@@ -482,6 +549,12 @@ int usePreviews() {
                 wordsPdf.size()) &&
           write(folder + "/locked.pdf", reinterpret_cast<const uint8_t *>(lockedPdf.data()),
                 lockedPdf.size()) &&
+          std::all_of(sounds.begin(), sounds.end(),
+                      [&folder](const auto &sound) {
+                        return !sound.second.empty() &&
+                               write(folder + "/" + sound.first, sound.second.data(),
+                                     sound.second.size());
+                      }) &&
           write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1) &&
           write(folder + "/binary.dat", binary, sizeof(binary)) &&
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
@@ -501,7 +574,8 @@ int usePreviews() {
 
   for (const char *name :
        {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "looping.gif", "once.gif",
-        "shapes.pdf", "words.pdf", "locked.pdf", "notes.txt", "binary.dat", "long.log"}) {
+        "shapes.pdf", "words.pdf", "locked.pdf", "tone.wav", "tone.aiff", "tone.flac",
+        "silence.mp3", "tone.ogg", "tone.opus", "notes.txt", "binary.dat", "long.log"}) {
     unlink((folder + "/" + name).c_str());
   }
   rmdir(folder.c_str());

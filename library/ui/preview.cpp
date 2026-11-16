@@ -33,7 +33,8 @@ namespace {
 constexpr std::string_view kFormats[] = {
     "PNG", "JPEG", "WebP", "AVIF",          "BMP",           "WBMP",
     "ICO", "GIF",  "Text", "TrueType font", "OpenType font", "font collection",
-    "PDF"};
+    "PDF", "WAV",  "AIFF", "FLAC",          "MP3",           "Ogg Vorbis",
+    "Opus"};
 
 // The most of a title shown, in bytes.
 constexpr size_t kLongestTitle = 200;
@@ -66,6 +67,8 @@ Preview::Kind kindOf(::PreviewKind kind) {
     return Preview::Kind::Font;
   case ::PreviewKind::DOCUMENT:
     return Preview::Kind::Document;
+  case ::PreviewKind::SOUND:
+    return Preview::Kind::Sound;
   case ::PreviewKind::PICTURE:
     break;
   }
@@ -146,8 +149,9 @@ struct Previewer::Running {
   // The size pixels were asked for at, which no frame or page may exceed.
   uint32_t width = 0, height = 0;
 
-  // A document's page count, as the helper answered it.
+  // A document's page count, as the helper answered it, and whether it answered a recording.
   uint32_t pages = 0;
+  bool sound = false;
 
   // The next frame, asked for when the one before it was given, and when it was asked for; and when
   // it is due.
@@ -251,9 +255,12 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   launch.setName(kPreviewerProgram);
   launch.initArguments(1).set(0, "Previewer");
   // Nothing but the one file, and the system's fonts for a document naming fonts it does not
-  // embed, to read; not even the log.
+  // embed, to read, and the audio service; not even the log.
   auto restriction = launch.initRestriction();
-  restriction.initUses(1).set(0, "vfs");
+  auto uses = restriction.initUses(2);
+  uses.set(0, "vfs");
+  // A recording plays from the helper, which alone has its samples.
+  uses.set(1, "audio");
   restriction.setView(true);
   auto view = restriction.initFiles(2);
   view[0].setPath(path.c_str());
@@ -334,6 +341,21 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
       preview.pages = answer.getPages();
       running->pages = preview.pages;
     }
+    if (preview.kind == Preview::Kind::Sound) {
+      preview.artist = answer.getArtist().cStr();
+      preview.album = answer.getAlbum().cStr();
+      preview.length = answer.getLength();
+      for (auto *text : {&preview.artist, &preview.album}) {
+        if (text->size() > kLongestTitle) {
+          auto cut = kLongestTitle;
+          while (cut > 0 && (static_cast<uint8_t>((*text)[cut]) & 0xc0) == 0x80) {
+            --cut;
+          }
+          text->resize(cut);
+        }
+      }
+      running->sound = true;
+    }
     if (preview.status == Preview::Status::Decoded) {
       auto carried = answered.handles.contents.take();
       if (carried.valid()) {
@@ -347,7 +369,8 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
                                  width, height);
         }
       }
-      if (!preview.image && preview.text.empty()) {
+      // A recording need carry no picture; anything else shows what it carries.
+      if (!preview.image && preview.text.empty() && preview.kind != Preview::Kind::Sound) {
         preview.status = Preview::Status::Failed;
       }
     }
@@ -390,6 +413,76 @@ base::Async<sk_sp<SkImage>> Previewer::page(uint32_t index) {
   } catch (const std::exception &) {
     co_return nullptr;
   }
+}
+
+namespace {
+// A call to a recording's helper that answers promptly, under the watchdog.
+template <typename Send> base::Async<bool> answered(Send send) {
+  auto response = co_await send;
+  co_return response.ok();
+}
+} // namespace
+
+base::Async<bool> Previewer::play() {
+  auto running = running_;
+  if (!running || !running->transport || !running->sound) {
+    co_return false;
+  }
+  auto generation = generation_;
+  rpc::Preview::Client helper(*running->transport);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto response = co_await helper.playRequest().send();
+  running->settled();
+  co_return generation == generation_ &&response.ok() && response.results().getPlayed();
+}
+
+base::Async<bool> Previewer::pause() {
+  auto running = running_;
+  if (!running || !running->transport || !running->sound) {
+    co_return false;
+  }
+  rpc::Preview::Client helper(*running->transport);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto ok = co_await answered(helper.pauseRequest().send());
+  running->settled();
+  co_return ok;
+}
+
+base::Async<bool> Previewer::seek(uint64_t milliseconds) {
+  auto running = running_;
+  if (!running || !running->transport || !running->sound) {
+    co_return false;
+  }
+  rpc::Preview::Client helper(*running->transport);
+  auto request = helper.seekRequest();
+  request.setPosition(milliseconds);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto ok = co_await answered(request.send());
+  running->settled();
+  co_return ok;
+}
+
+base::Async<std::optional<Previewer::Played>> Previewer::playback(uint64_t since) {
+  auto running = running_;
+  if (!running || !running->transport || !running->sound) {
+    co_return std::nullopt;
+  }
+  auto generation = generation_;
+  rpc::Preview::Client helper(*running->transport);
+  auto request = helper.playbackRequest();
+  request.setSince(since);
+  // Not under the watchdog: it answers when something changes, which may be never.
+  auto response = co_await request.send();
+  if (generation != generation_ || !response.ok()) {
+    co_return std::nullopt;
+  }
+  auto results = response.results();
+  Played played;
+  played.generation = results.getGeneration();
+  played.playback.position = results.getPosition();
+  played.playback.playing = results.getPlaying();
+  played.playback.ended = results.getEnded();
+  co_return played;
 }
 
 base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
@@ -451,9 +544,28 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
   if (!alive()) {
     co_return true;
   }
-  auto animated =
-      preview.status == Preview::Status::Decoded && preview.kind == Preview::Kind::Animation;
+  auto decoded = preview.status == Preview::Status::Decoded;
+  auto animated = decoded && preview.kind == Preview::Kind::Animation;
+  auto sound = decoded && preview.kind == Preview::Kind::Sound;
   window->decoded(request, std::move(preview));
+  if (sound) {
+    // A recording plays as it is shown, and the window follows it.
+    host->invalidate();
+    if (!co_await previewer.play() && alive()) {
+      window->played(request, {.unavailable = true});
+      host->invalidate();
+    }
+    uint64_t since = 0;
+    while (auto played = co_await previewer.playback(since)) {
+      if (!alive()) {
+        break;
+      }
+      since = played->generation;
+      window->played(request, played->playback);
+      host->invalidate();
+    }
+    co_return true;
+  }
   if (!animated) {
     co_return true;
   }
@@ -472,9 +584,29 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
 namespace {
 base::Async<bool> askInto(Previewer &previewer, PreviewWindow *window, std::weak_ptr<bool> token,
                           uint64_t request, Asking asking) {
-  auto image = co_await previewer.page(asking.page);
-  if (auto held = token.lock(); held && *held) {
-    window->paged(request, asking.page, std::move(image));
+  auto alive = [&token] {
+    auto held = token.lock();
+    return held && *held;
+  };
+  switch (asking.kind) {
+  case Asking::Kind::Page: {
+    auto image = co_await previewer.page(asking.page);
+    if (alive()) {
+      window->paged(request, asking.page, std::move(image));
+    }
+    break;
+  }
+  case Asking::Kind::Play:
+    if (!co_await previewer.play() && alive()) {
+      window->played(request, {.unavailable = true});
+    }
+    break;
+  case Asking::Kind::Pause:
+    (void)co_await previewer.pause();
+    break;
+  case Asking::Kind::Seek:
+    (void)co_await previewer.seek(asking.position);
+    break;
   }
   co_return true;
 }

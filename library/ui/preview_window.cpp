@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ui/editor/editor.h>
 #include <ui/files/preview_window.h>
 #include <ui/image.h>
@@ -30,6 +31,30 @@ Element centered(std::string key, Element element) {
   return row(std::move(key), {spacer("before"), std::move(element), spacer("after")});
 }
 
+// A recording's card: its width, margin and the room between its parts, the most its picture takes
+// up and down, which the helper draws it within, and the side of the page shown without one.
+constexpr float kSoundWidth = 400;
+constexpr float kSoundInset = 12;
+constexpr float kSoundGap = 6;
+constexpr float kCoverSide = 200;
+constexpr float kIconSide = 64;
+
+// A time as minutes and seconds, or hours too for a long one: 4:05, 1:02:03.
+std::string clock(uint64_t milliseconds) {
+  auto seconds = milliseconds / 1000;
+  char text[32];
+  if (seconds >= 3600) {
+    std::snprintf(text, sizeof(text), "%llu:%02llu:%02llu",
+                  static_cast<unsigned long long>(seconds / 3600),
+                  static_cast<unsigned long long>(seconds / 60 % 60),
+                  static_cast<unsigned long long>(seconds % 60));
+  } else {
+    std::snprintf(text, sizeof(text), "%llu:%02llu", static_cast<unsigned long long>(seconds / 60),
+                  static_cast<unsigned long long>(seconds % 60));
+  }
+  return text;
+}
+
 // Room taking a share of a column's height, to center what is between two of them.
 Element filler(std::string key) {
   auto room = column(std::move(key), {});
@@ -52,6 +77,8 @@ void PreviewWindow::show(const Item *item) {
   preview_ = Preview();
   answered_ = 0;
   turning_.reset();
+  playback_ = Playback();
+  seconds_.set(0);
   document_.reset();
   decode();
 }
@@ -79,6 +106,8 @@ void PreviewWindow::close() {
   preview_ = Preview();
   answered_ = 0;
   turning_.reset();
+  playback_ = Playback();
+  seconds_.set(0);
   document_.reset();
   sized_.reset();
   if (pending_ && options_.stop) {
@@ -156,6 +185,28 @@ void PreviewWindow::turn(int pages) {
   options_.ask(answered_, {.kind = Asking::Kind::Page, .page = *turning_});
 }
 
+void PreviewWindow::played(uint64_t request, Playback playback) {
+  if (request == 0 || request != answered_ || preview_.kind != Preview::Kind::Sound) {
+    return;
+  }
+  // A recording that could not play stays so until it does, whatever the helper says of where it
+  // waits.
+  auto unavailable = playback.unavailable || (playback_.unavailable && !playback.playing);
+  playback_ = playback;
+  playback_.unavailable = unavailable;
+  seconds_.set(static_cast<float>(playback.position) / 1000.0f);
+}
+
+void PreviewWindow::playOrPause() {
+  if (!options_.ask || !answered_ || preview_.kind != Preview::Kind::Sound ||
+      preview_.status != Preview::Status::Decoded) {
+    return;
+  }
+  // Shown at once, before the helper says so.
+  playback_.playing = !playback_.playing;
+  options_.ask(answered_, {.kind = playback_.playing ? Asking::Kind::Play : Asking::Kind::Pause});
+}
+
 Size PreviewWindow::size(const Room &room) {
   // In whole units, held to the room.
   auto held = [&room](float width, float height) {
@@ -164,6 +215,17 @@ Size PreviewWindow::size(const Room &room) {
   Size size;
   if (pending_ && sized_) {
     return *sized_;
+  } else if (item_ && preview_.status == Preview::Status::Decoded &&
+             preview_.kind == Preview::Kind::Sound) {
+    // The card's parts, stacked: its margins, the cover or the page, the title, the artist and
+    // album, the controls, and the status line.
+    auto scale = room.scale > 0 ? room.scale : 1.0f;
+    auto picture = preview_.image
+                       ? std::min(kCoverSide, static_cast<float>(preview_.image->height()) / scale)
+                       : kIconSide;
+    auto height = 2 * kSoundInset + picture + kSoundGap + 20 + kSoundGap + 18 + kSoundGap + 24 +
+                  kStatusBarHeight;
+    size = held(kSoundWidth, height);
   } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
     // A pixel to a device pixel, made smaller to fit, keeping its proportions.
     auto scale = room.scale > 0 ? room.scale : 1.0f;
@@ -319,7 +381,64 @@ Element PreviewWindow::pictured(const Lifetime &owner) {
   return column("preview", {std::move(room), statusBar("status", std::move(cells))}, {.gap = 0});
 }
 
+// A recording: the picture it carries or a page, what its tags call it, and a button playing and
+// pausing it beside a slider going through it, over a status line giving its format and length.
+Element PreviewWindow::sound(const Lifetime &owner) {
+  std::vector<Element> parts;
+  if (preview_.image) {
+    // A pixel to a device pixel, as the helper drew it no larger than kCoverSide units.
+    parts.push_back(
+        centered("cover-row", image("cover", preview_.image, "Cover", ImageSize::Pixel)));
+  } else {
+    auto page = icon("icon", Icon::File, title());
+    page.width = kIconSide;
+    page.height = kIconSide;
+    parts.push_back(centered("icon-row", std::move(page)));
+  }
+  parts.push_back(
+      centered("name-row", label("name", preview_.title.empty() ? title() : preview_.title,
+                                 LabelStyle::Heading)));
+  std::string by = preview_.artist;
+  if (!preview_.album.empty()) {
+    by += (by.empty() ? "" : " — ") + preview_.album;
+  }
+  parts.push_back(centered("by-row", label("by", by, LabelStyle::Secondary)));
+  if (playback_.unavailable) {
+    parts.push_back(centered(
+        "why-row", label("why", "There is no sound output to play it on.", LabelStyle::Secondary)));
+  } else {
+    auto length = static_cast<float>(preview_.length) / 1000.0f;
+    auto play = button("play", playback_.playing ? "Pause" : "Play",
+                       {owner.token(), [this] { playOrPause(); }}, bool(options_.ask));
+    play.width = 64;
+    auto position =
+        slider("position", "Position", seconds_.bind(), 0, std::max(length, 1.0f), 1, 10,
+               {owner.token(), [this] {
+                  if (options_.ask && answered_) {
+                    options_.ask(answered_, {.kind = Asking::Kind::Seek,
+                                             .position = static_cast<uint64_t>(
+                                                 std::max(0.0f, seconds_.get()) * 1000.0f)});
+                  }
+                }});
+    position.width = fill();
+    position.enabled = options_.ask && preview_.length > 0;
+    auto time = label("time", clock(playback_.position) + " / " + clock(preview_.length));
+    time.width = content();
+    parts.push_back(row("controls", {std::move(play), std::move(position), std::move(time)}));
+  }
+  auto card = column("sound", std::move(parts), {.gap = kSoundGap, .inset = kSoundInset});
+  card.height = fill();
+  std::string about = preview_.format + (preview_.length ? ", " + clock(preview_.length) : "") +
+                      ", " + formatSize(item_->size, locale_);
+  return column("preview", {std::move(card), statusBar("status", {label("about", about)})},
+                {.gap = 0});
+}
+
 Element PreviewWindow::view(const Lifetime &owner) {
+  if (item_ && preview_.status == Preview::Status::Decoded &&
+      preview_.kind == Preview::Kind::Sound) {
+    return sound(owner);
+  }
   if (item_ && preview_.status == Preview::Status::Decoded && document_) {
     return text();
   }

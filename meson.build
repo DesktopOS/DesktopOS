@@ -754,6 +754,9 @@ subdir('ports/libwebp')
 subdir('ports/dav1d')
 subdir('ports/libavif')
 subdir('ports/opus')
+subdir('ports/libogg')
+subdir('ports/libvorbis')
+subdir('ports/opusfile')
 subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
@@ -1897,6 +1900,11 @@ system_libraries = {
   'libdav1d.so': dav1d_shared_library[0],
   'libavif.so': libavif_shared_library[0],
   'libopus.so': opus_shared_library[0],
+  'libogg.so': libogg_shared_library[0],
+  'libvorbis.so': libvorbis_shared_library[0],
+  'libvorbisfile.so': libvorbisfile_shared_library[0],
+  'libvorbisenc.so': libvorbisenc_shared_library[0],
+  'libopusfile.so': opusfile_shared_library[0],
   'libva.so': libva_shared_library[0],
   'libva-desktop.so': libva_desktop_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
@@ -2310,6 +2318,9 @@ license_files = {
   'mlibc': 'external/mlibc/LICENSE',
   'openssh': 'external/openssh/LICENCE',
   'opus': 'external/opus/COPYING',
+  'opusfile': 'external/opusfile/COPYING',
+  'libogg': 'external/libogg/COPYING',
+  'libvorbis': 'external/libvorbis/COPYING',
   'pdfium/LICENSE': 'external/pdfium/LICENSE',
   'pdfium/abseil-cpp': 'external/abseil-cpp/LICENSE',
   'pdfium/agg23': 'external/pdfium/third_party/agg23/copying',

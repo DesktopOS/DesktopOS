@@ -148,3 +148,15 @@
 [submodule "external/highway"]
 	path = external/highway
 	url = https://github.com/google/highway.git
+[submodule "external/libogg"]
+	path = external/libogg
+	url = https://github.com/xiph/ogg.git
+[submodule "external/libvorbis"]
+	path = external/libvorbis
+	url = https://github.com/xiph/vorbis.git
+[submodule "external/opusfile"]
+	path = external/opusfile
+	url = https://github.com/xiph/opusfile.git
+[submodule "external/dr_libs"]
+	path = external/dr_libs
+	url = https://github.com/mackron/dr_libs.git

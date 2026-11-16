@@ -194,6 +194,8 @@ bool decodedWell(SkCodec::Result result) {
 // animation, the frame it decoded last.
 class Shown {
 public:
+  explicit Shown(base::Executor &executor) : executor_(executor) {}
+
   // Reads the file at `path` and gives the first of what it holds, no larger than `width` by
   // `height` pixels, in pages, saying what it is in `answer`, and how it went.
   ::PreviewStatus open(const char *path, const Asked &asked, ::Preview::OpenResults::Builder answer,
@@ -233,6 +235,13 @@ private:
 
   // A document, which stays open to draw its pages.
   std::unique_ptr<Document> document_;
+
+public:
+  // A recording, which plays when asked.
+  std::unique_ptr<Player> player_;
+
+private:
+  base::Executor &executor_;
 };
 
 ::PreviewStatus Shown::open(const char *path, const Asked &asked,
@@ -262,6 +271,25 @@ private:
       }
       document_ = std::make_unique<Document>();
       return document_->open(encoded_, asked, answer, pages);
+    }
+    if (length <= kLargestFile) {
+      Tags tags;
+      if (auto decoder = openSound(*encoded_, tags)) {
+        answer.setKind(::PreviewKind::SOUND);
+        answer.setFormat(decoder->format);
+        answer.setTitle(tags.title.substr(0, 200));
+        answer.setArtist(tags.artist.substr(0, 200));
+        answer.setAlbum(tags.album.substr(0, 200));
+        player_ = std::make_unique<Player>(executor_, std::move(decoder));
+        answer.setLength(player_->milliseconds(player_->decoder().frames));
+        SkImageInfo given;
+        if (!tags.picture.empty() && drawCover(tags.picture, asked, given, pages)) {
+          setPixels(answer.initPixels(), given);
+        } else {
+          pages = Pages();
+        }
+        return ::PreviewStatus::DECODED;
+      }
     }
     if (!giveText(*encoded_, length, answer, pages)) {
       return ::PreviewStatus::UNKNOWN;
@@ -464,7 +492,7 @@ public:
       status = shown_.open(request.getPath().cStr(), asked, answer, pages);
     }
     answer.setStatus(status);
-    if (status == ::PreviewStatus::DECODED) {
+    if (status == ::PreviewStatus::DECODED && pages.pageset.valid()) {
       give(context.handles.contents, pages);
     }
     context.reply();
@@ -495,6 +523,48 @@ public:
     co_return;
   }
 
+  base::rpc::Handled play(PlayContext context) override {
+    auto *player = shown_.player_.get();
+    auto played = player && co_await player->play();
+    context.results().setPlayed(played);
+    context.reply();
+  }
+
+  base::rpc::Handled pause(PauseContext context) override {
+    if (shown_.player_) {
+      shown_.player_->pause();
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled seek(SeekContext context) override {
+    if (shown_.player_) {
+      shown_.player_->seek(context.params().getPosition());
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled playback(PlaybackContext context) override {
+    if (!shown_.player_) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto since = context.params().getSince();
+    shown_.player_->wait(std::move(context), since);
+    co_return;
+  }
+
+  explicit Service(base::Executor &executor) : shown_(executor) {}
+
+  // Stops what plays, as the helper ends.
+  void stop() {
+    if (shown_.player_) {
+      shown_.player_->stop();
+    }
+  }
+
 private:
   Shown shown_;
   bool opened_ = false;
@@ -511,11 +581,20 @@ int run() {
   if (!executor.valid()) {
     return 1;
   }
-  Service service;
+  Service service(executor);
   rpc::Preview::Server server(executor, std::move(channel), service);
-  // The program closing its end, as it does when the preview moves on, ends this.
-  server.onEnded([](void *executor) { static_cast<base::Executor *>(executor)->stop(); },
-                 &executor);
+  // The program closing its end, as it does when the preview moves on, ends this, and what plays.
+  struct Ending {
+    base::Executor &executor;
+    Service &service;
+  } ending{executor, service};
+  server.onEnded(
+      [](void *state) {
+        auto *ending = static_cast<Ending *>(state);
+        ending->service.stop();
+        ending->executor.stop();
+      },
+      &ending);
   server.start();
   executor.run();
   executor.drain();

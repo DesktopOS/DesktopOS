@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <memory>
+#include <optional>
 #include <string>
 #include <ui/files/preview_window.h>
 
@@ -59,6 +60,21 @@ public:
   // was; or null when it could not be drawn, another file is shown, or the helper failed.
   base::Async<sk_sp<SkImage>> page(uint32_t index);
 
+  // Plays the recording the last decode answered, from where it is; false when it cannot. Pauses
+  // it, and goes to `milliseconds` into it.
+  base::Async<bool> play();
+  base::Async<bool> pause();
+  base::Async<bool> seek(uint64_t milliseconds);
+
+  // Where playing the recording has got to, once that has changed since `since`, the generation
+  // an earlier answer gave, or at once for 0; or nothing once another file is shown or the helper
+  // failed. Waits as long as nothing changes, so no deadline applies.
+  struct Played {
+    uint64_t generation = 0;
+    Playback playback;
+  };
+  base::Async<std::optional<Played>> playback(uint64_t since);
+
   // Ends the file shown: its helper, and any decode or frame under way, which answers promptly.
   void stop();
 
@@ -71,8 +87,9 @@ private:
 
 // Decodes `path` with `previewer` as a host's asynchronous work, at the scale of the host's window,
 // and gives what it answers to the window's decoded() unless `owner` has been canceled, drawing it
-// when it arrives; then gives an animation's frames to the window's frame() as each is due, until
-// the previewer moves on. For PreviewWindow::Options::decode, with the previewer's stop() for its
+// when it arrives; then gives an animation's frames to the window's frame() as each is due, or
+// plays a recording and gives where it has got to to the window's played(), until the previewer
+// moves on. For PreviewWindow::Options::decode, with the previewer's stop() for its
 // stop.
 Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
                    const Lifetime &owner, std::string path, uint32_t width, uint32_t height,
@@ -80,7 +97,8 @@ Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window
 
 // Does what a person asked of what the decode `request` answered with `previewer`, as a host's
 // asynchronous work, and gives the answer to the window unless `owner` has been canceled: a page to
-// paged(). For PreviewWindow::Options::ask.
+// paged(), or a recording that cannot play to played(). Where a recording has got to reaches the
+// window through decode(), which follows it. For PreviewWindow::Options::ask.
 Export void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window,
                 const Lifetime &owner, uint64_t request, Asking asking);
 } // namespace desktop::ui::files

@@ -35,6 +35,7 @@ struct Preview {
     Text,
     Font,     // A picture of a specimen of the font.
     Document, // Pages, each a picture; `image` is the one shown.
+    Sound,    // A recording, which plays; `image` is the picture it carries, if any.
   };
 
   enum class Status : uint8_t {
@@ -71,15 +72,32 @@ struct Preview {
 
   // How many pages a document has, and which of them `image` shows, counting from zero.
   uint32_t pages = 0, page = 0;
+
+  // A recording's artist and album, and how long it plays, in milliseconds, or 0 when it does not
+  // say.
+  std::string artist, album;
+  uint64_t length = 0;
+};
+
+// Where playing a recording has got to.
+struct Playback {
+  uint64_t position = 0; // Milliseconds from the start.
+  bool playing = false;
+  bool ended = false;
+  bool unavailable = false; // It could not play: there is no audio output.
 };
 
 // What a person asks of what a preview shows, which the owner passes on to what shows it.
 struct Asking {
   enum class Kind : uint8_t {
-    Page, // Show a document's page `page`.
+    Page,  // Show a document's page `page`.
+    Play,  // Play a recording.
+    Pause, // Stop playing it, where it is.
+    Seek,  // Go to `position` milliseconds into it.
   };
   Kind kind = Kind::Page;
   uint32_t page = 0;
+  uint64_t position = 0;
 };
 
 class Export PreviewWindow {
@@ -143,6 +161,14 @@ public:
   // Shows a document's previous or next page, as its window's buttons do.
   void turn(int pages);
 
+  // Where playing the recording the decode `request` answered has got to. One for a request no
+  // longer shown is ignored.
+  void played(uint64_t request, Playback playback);
+  const Playback &playback() const { return playback_; }
+
+  // Plays the recording shown, or pauses it, as its window's button does.
+  void playOrPause();
+
   // How sizes and times are written: en-US by default. See Browser::conventions.
   void conventions(locale::Locale locale) { locale_ = std::move(locale); }
 
@@ -177,6 +203,7 @@ private:
   Element card();
   Element text();
   Element pictured(const Lifetime &owner);
+  Element sound(const Lifetime &owner);
 
   Options options_;
   locale::Locale locale_;
@@ -188,6 +215,10 @@ private:
 
   // The page asked for and not yet given, while one is.
   std::optional<uint32_t> turning_;
+
+  // A recording's playing, and its position in seconds, which its slider is bound to.
+  Playback playback_;
+  State<float> seconds_{0};
 
   // The text shown, the columns each of its lines takes, and how many rows they wrap into at the
   // columns the window last had room for.

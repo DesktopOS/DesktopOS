@@ -3653,6 +3653,38 @@ void previewing() {
   browser.select("notes.txt");
   window.follow(browser.selection());
 
+  // A recording shows what its tags say, a button playing and pausing it, and where it has got to.
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  auto recording = asked.back().request;
+  window.decoded(recording, {.status = files::Preview::Status::Decoded,
+                             .format = "MP3",
+                             .kind = files::Preview::Kind::Sound,
+                             .title = "A Song",
+                             .artist = "Someone",
+                             .album = "Somewhere",
+                             .length = 245000});
+  window.played(recording, {.position = 65000, .playing = true});
+  declared(tree);
+  check(text(tree, "name") == "A Song" && text(tree, "by") == "Someone — Somewhere" &&
+            text(tree, "about") == "MP3, 4:05, 1.5 KB" && text(tree, "time") == "1:05 / 4:05" &&
+            text(tree, "play") == "Pause" && tree.find("position"),
+        "a recording shows its tags, its length, where it has got to and a button pausing it");
+  auto asks = askings.size();
+  window.playOrPause();
+  declared(tree);
+  check(askings.size() == asks + 1 && askings.back().second.kind == files::Asking::Kind::Pause &&
+            text(tree, "play") == "Play",
+        "which asks for it to pause, and then offers to play it");
+  window.played(recording, {.unavailable = true});
+  declared(tree);
+  window.played(recording, {.position = 0});
+  declared(tree);
+  check(text(tree, "why") == "There is no sound output to play it on." && !tree.find("play"),
+        "one that cannot play says why, until it plays");
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+
   auto count = asked.size();
   window.follow(browser.selection());
   check(asked.size() == count, "the same file, unchanged, is not asked for again");
