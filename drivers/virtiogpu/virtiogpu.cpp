@@ -749,8 +749,14 @@ desktop::base::Async<bool> readDisplays(Commands &commands, BoundDevice &device)
     auto &asked = commands.as<desktop::virtiogpu::GetEdid>(desktop::virtiogpu::kCmdGetEdid);
     asked.scanoutId = scanout->index;
     if (co_await commands.send(sizeof(asked), sizeof(desktop::virtiogpu::Edid))) {
+      // QEMU gives the whole kilobyte whatever the EDID's length, so a base block's count of
+      // extensions says how much of it there is.
       const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Edid *>(commands.answer());
       auto size = std::min(answer.size, desktop::virtiogpu::kMaxEdid);
+      constexpr uint32_t kBlock = 128;
+      if (size >= kBlock) {
+        size = std::min(size, kBlock * (1 + answer.edid[126]));
+      }
       scanout->edid.assign(answer.edid, answer.edid + size);
     } else {
       scanout->edid.clear();

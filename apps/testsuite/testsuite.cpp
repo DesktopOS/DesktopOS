@@ -16032,6 +16032,79 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
     ++failures;
   }
 
+  // Another output with a display connected, as tools/run.py --outputs gives virtio-gpu, is lit at
+  // its preferred mode, drawn on, and put out again, which the outputs and its mode both report.
+  for (auto described : outputs) {
+    if ((described.getIdentifier() == first.getIdentifier()) || !described.getConnected() ||
+        described.getLit() || !described.getModes().size()) {
+      continue;
+    }
+    auto identifier = described.getIdentifier();
+    auto preferred = described.getModes()[0];
+    auto lit =
+        co_await configure({{identifier, true, preferred.getWidth(), preferred.getHeight()}});
+    auto opened = co_await [&] {
+      auto request = engine.outputRequest();
+      request.setIdentifier(identifier);
+      return request.send();
+    }();
+    if (!lit.ok() || !opened.ok()) {
+      debugf("  lighting output %u said %ld, and opening it %ld.\n", identifier,
+             static_cast<long>(lit.status()), static_cast<long>(opened.status()));
+      ++failures;
+      break;
+    }
+    desktop::base::rpc::Client transport(executor, opened.handles.output.take(),
+                                         desktop::rpc::Output::kInterfaceId);
+    desktop::rpc::Output::Client other(transport);
+    transport.start();
+    auto mode = co_await other.modeRequest().send();
+    auto frame = co_await other.frameRequest().send();
+    if (!mode.ok() || !frame.ok() || (mode.results().getWidth() != preferred.getWidth()) ||
+        (mode.results().getHeight() != preferred.getHeight())) {
+      debugf("  output %u is not at the mode it was lit at.\n", identifier);
+      ++failures;
+    } else {
+      desktop::base::Pageset pages(frame.handles.pages.release());
+      auto stride = mode.results().getStride();
+      auto extent = static_cast<size_t>(stride) * mode.results().getHeight();
+      auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+      auto *base = reinterpret_cast<uint8_t *>(
+          reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
+                          desktop::MemoryCache::kWriteBack, 0, reservation.start()));
+      memset(base, 0x40, extent);
+      auto request = other.flushRequest();
+      auto rectangle = request.initRectangles(1)[0];
+      rectangle.setWidth(mode.results().getWidth());
+      rectangle.setHeight(mode.results().getHeight());
+      auto flushed = co_await request.send();
+      if (!flushed.ok()) {
+        debugf("  flushing output %u failed with %ld.\n", identifier,
+               static_cast<long>(flushed.status()));
+        ++failures;
+      }
+    }
+    auto out = co_await configure({{identifier, false, 0, 0}});
+    auto dark = co_await other.modeRequest().send();
+    auto relisted = co_await [&] {
+      auto request = engine.outputsRequest();
+      request.setSince(generation);
+      return request.send();
+    }();
+    if (!out.ok() || !dark.ok() || dark.results().getWidth() || !relisted.ok() ||
+        (relisted.results().getGeneration() == generation)) {
+      debugf("  putting output %u out said %ld, left it %ux%u, or changed no generation.\n",
+             identifier, static_cast<long>(out.status()), dark.ok() ? dark.results().getWidth() : 0,
+             dark.ok() ? dark.results().getHeight() : 0);
+      ++failures;
+    } else {
+      generation = relisted.results().getGeneration();
+      debugf("  lit output %u at %ux%u, drew on it and put it out again.\n", identifier,
+             preferred.getWidth(), preferred.getHeight());
+    }
+    transport.close();
+  }
+
   // Nothing changed, so asking from the current generation stays pending.
   auto current = [&] {
     auto request = engine.outputsRequest();

@@ -146,6 +146,15 @@ class StepsTest(unittest.TestCase):
         self.assertEqual(drive.set_size(command, "1280x800"), (1280, 800))
         self.assertEqual(command[2], "virtio-gpu-device,xres=1280,yres=800")
 
+    def test_outputs_name_the_gpu_once(self) -> None:
+        command = ["qemu", "-device", "virtio-gpu-pci,xres=1280,yres=800", "-m", "2048"]
+        drive.run.set_outputs(command, 2)
+        self.assertEqual(command[2], "virtio-gpu-pci,xres=1280,yres=800,id=video0,max_outputs=2")
+        drive.run.set_outputs(command, 3)
+        self.assertEqual(command[2], "virtio-gpu-pci,xres=1280,yres=800,id=video0,max_outputs=3")
+        with self.assertRaises(SystemExit):
+            drive.run.set_outputs(command, 17)
+
 
 if __name__ == "__main__":
     unittest.main()

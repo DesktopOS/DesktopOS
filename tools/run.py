@@ -1074,6 +1074,95 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
+# The virtio GPU's device ID when a machine has more than one output, which QMP's screendump and a VNC server's
+# display= name it by to reach one output.
+GPU_ID = "video0"
+
+
+def set_outputs(command: list[str], count: int) -> None:
+    """Gives the virtio GPU `count` outputs, for this run only. QEMU shows only the first until something asks for a
+    size for another: tools/drive.py's resize step does, through that output's VNC server. See
+    services/displays-proposal.md."""
+    if not 1 <= count <= 16:
+        raise SystemExit("A virtio GPU has 1 to 16 outputs.")
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device" and command[index].startswith("virtio-gpu"):
+            device = re.sub(r",(id|max_outputs)=[^,]*", "", command[index])
+            command[index] = device + f",id={GPU_ID},max_outputs={count}"
+            return
+    raise SystemExit("The build's machine has no virtio GPU to give outputs to.")
+
+
+def request_size(path: str, width: int, height: int) -> None:
+    """Asks QEMU's VNC server for a screen of this size, which it passes to the guest as a monitor's preferred mode,
+    and a size of nothing as the output's display going away. No QMP command reaches that path.
+
+    RFB 3.8 with no security, a shared session, and SetEncodings naming ExtendedDesktopSize, without which QEMU ignores
+    SetDesktopSize."""
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(10.0)
+    connection.connect(path)
+    try:
+
+        def receive(count: int) -> bytes:
+            data = b""
+            while len(data) < count:
+                more = connection.recv(count - len(data))
+                if not more:
+                    raise ConnectionError("QEMU's VNC server closed the connection")
+                data += more
+            return data
+
+        receive(12)
+        connection.sendall(b"RFB 003.008\n")
+        (count,) = receive(1)
+        if 1 not in receive(count):
+            raise ConnectionError("QEMU's VNC server wants a password")
+        connection.sendall(b"\x01")
+        if receive(4) != b"\x00\x00\x00\x00":
+            raise ConnectionError("QEMU's VNC server refused the connection")
+        connection.sendall(b"\x01")
+        # ServerInit: size, pixel format and the name's length, then the name.
+        (name_length,) = struct.unpack(">I", receive(24)[20:24])
+        receive(name_length)
+        connection.sendall(struct.pack(">BBHi", 2, 0, 1, -308))
+        connection.sendall(
+            struct.pack(">BBHHBB", 251, 0, width, height, 1, 0) + struct.pack(">IHHHHI", 0, 0, 0, width, height, 0)
+        )
+        # Closing at once can drop the request before QEMU reads it.
+        time.sleep(0.5)
+    finally:
+        connection.close()
+
+
+def configured_display_size(command: list[str]) -> tuple[int, int]:
+    """The virtio GPU's first output's size as the build configured it, or QEMU's own default."""
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device" and command[index].startswith("virtio-gpu"):
+            width = re.search(r"\bxres=(\d+)", command[index])
+            height = re.search(r"\byres=(\d+)", command[index])
+            return (int(width[1]) if width else 1280, int(height[1]) if height else 800)
+    return (1280, 800)
+
+
+def plug_outputs(paths: list[str], width: int, height: int) -> None:
+    """Asks each output's VNC server for a picture `width` by `height` once QEMU has made the server, so a machine with
+    --outputs starts with every output's display connected. In a thread of its own, since QEMU makes the servers after
+    it starts."""
+
+    def plug() -> None:
+        for path in paths:
+            deadline = time.monotonic() + 30.0
+            while not os.path.exists(path) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            try:
+                request_size(path, width, height)
+            except OSError as error:
+                print(f"Could not plug in the output behind {path}: {error}", file=sys.stderr)
+
+    threading.Thread(target=plug, daemon=True).start()
+
+
 def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
     """The machine the build describes, staged in the mode's directory with the media its arguments name relative to
     it, since QEMU runs there."""
@@ -1541,6 +1630,14 @@ def main() -> int:
         help="replace the emulated tablet with a relative mouse, for games that capture the pointer",
     )
     parser.add_argument(
+        "--outputs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="give the virtio GPU N outputs, each with a display plugged in at the first's size; a headless test run"
+        " only. See services/displays-proposal.md",
+    )
+    parser.add_argument(
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
@@ -1697,6 +1794,14 @@ def main() -> int:
             " message interrupts for the virtio devices --iommu moves to PCI."
         )
 
+    if arguments.outputs != 1 and (
+        arguments.mode != "test" or not arguments.headless or arguments.graphics == "vulkan" or arguments.hardware
+    ):
+        raise SystemExit(
+            "--outputs is a headless test run's: it plugs the other outputs in through VNC servers QEMU makes for them,"
+            " which needs ordinary QEMU and its virtio GPU."
+        )
+
     if arguments.usb and arguments.headless:
         raise SystemExit(
             "--usb is for plugging a device in by hand, and --headless stops the machine as soon as it"
@@ -1820,6 +1925,8 @@ def main() -> int:
 
     if arguments.memory:
         set_memory(command, arguments.memory)
+    if arguments.outputs != 1:
+        set_outputs(command, arguments.outputs)
     if arguments.headless:
         command += ["-display", "none"]
     if arguments.debug:
@@ -2202,6 +2309,11 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None, ag
                 ]
 
             command += ["-qmp", "unix:" + qmp_path + ",server=on,wait=off"]
+            if arguments.outputs != 1:
+                heads = [os.path.join(private, f"vnc-{head}.sock") for head in range(1, arguments.outputs)]
+                for head, path in enumerate(heads, start=1):
+                    command += ["-vnc", f"unix:{path},id=head{head},display={GPU_ID},head={head}"]
+                plug_outputs(heads, *configured_display_size(command))
             return watch(
                 command,
                 directory,

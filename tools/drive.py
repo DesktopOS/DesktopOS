@@ -33,12 +33,19 @@ A step file is a JSON list of steps, each an object with one action:
     {"release": [x, y], "button": "left"}                move there in steps from where the pointer last went, as
                                                          drag does, and let go: with press, a drag the steps
                                                          between can move and photograph while it is held
-    {"resize": [width, height]}                          ask the display for this size, through QEMU's VNC server,
-                                                         and wait until the guest has taken it
-    {"screenshot": "shot.png"}                           write the screen as a PNG; a relative path is from the
-                                                         directory tools/drive.py was run in
-    {"golden": "desktop", "ignore": [[x, y, w, h]],      compare the screen with tools/drive/golden/<name>.png outside
-     "timeout": 10}                                      the ignored rectangles, until it matches or timeout seconds
+    {"resize": [width, height], "head": 0}               ask an output for this size, through its VNC server, and
+                                                         wait until the guest has taken it. head is the output,
+                                                         counted from 0 (default 0)
+    {"plug": [width, height], "head": 1}                 plug a display of this size into an output, without
+                                                         waiting: the guest decides whether to light it. QEMU
+                                                         shows an output --outputs added only once one is
+    {"unplug": 1}                                        take an output's display away, as unplugging a monitor
+                                                         does; plug or resize puts one back
+    {"screenshot": "shot.png", "head": 0}                write an output's picture as a PNG; a relative path is
+                                                         from the directory tools/drive.py was run in
+    {"golden": "desktop", "ignore": [[x, y, w, h]],      compare an output (head, default 0) with
+     "timeout": 10, "head": 0}                           tools/drive/golden/<name>.png outside
+                                                         the ignored rectangles, until it matches or timeout seconds
                                                          pass (default 10). A channel may differ by one level.
                                                          --update writes the screen as it is instead. See
                                                          tools/drive/README.md
@@ -48,6 +55,8 @@ A step file is a JSON list of steps, each an object with one action:
 
 Pixels are the display's, with the origin at the top left, so a screenshot shows where to click. The machine boots at
 the size the build gives the display unless --size gives another; 1280x800 makes screenshots a quarter of the size.
+--outputs N gives the virtio GPU N outputs, each with a VNC server of its own; the pointer's positions are the first
+output's.
 Keys and clicks go to whatever has them when they arrive, so wait for what is meant to receive them: a key typed before
 a program's window is ready reaches another.
 
@@ -171,9 +180,11 @@ ACTIONS = {
     "drag": {"button"},
     "press": {"button"},
     "release": {"button"},
-    "resize": set(),
-    "screenshot": set(),
-    "golden": {"ignore", "timeout"},
+    "resize": {"head"},
+    "plug": {"head"},
+    "unplug": set(),
+    "screenshot": {"head"},
+    "golden": {"ignore", "timeout", "head"},
     "sleep": set(),
     "link": set(),
 }
@@ -394,6 +405,9 @@ class Machine:
         self.size = configured_size(command)
         if arguments.size:
             self.size = set_size(command, arguments.size)
+        self.outputs = arguments.outputs
+        if self.outputs != 1:
+            run.set_outputs(command, self.outputs)
         if arguments.memory:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
@@ -404,6 +418,8 @@ class Machine:
         command += ["-display", "none", "-qmp", "unix:" + self.qmp_path + ",server=on,wait=off"]
         if not self.gpu:
             command += ["-vnc", "unix:" + self.vnc_path]
+            for head in range(1, self.outputs):
+                command += ["-vnc", f"unix:{self.vnc_for(head)},id=head{head},display={run.GPU_ID},head={head}"]
         run.set_command_line(self.directory, self.architecture, command, arguments.command_line)
         environment = None
         if self.gpu:
@@ -646,20 +662,33 @@ class Machine:
         self.command("set_link", {"name": "net0", "up": value})
         return ""
 
-    def screen(self) -> tuple[int, int, bytes]:
+    def vnc_for(self, head: int) -> str:
+        return self.vnc_path if head == 0 else os.path.join(self.private, f"vnc-{head}.sock")
+
+    def head_of(self, step: dict) -> int:
+        head = step.get("head", 0)
+        if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head < self.outputs:
+            raise StepError(f"head is an output from 0 to {self.outputs - 1}; --outputs adds more")
+        return head
+
+    def screen(self, head: int = 0) -> tuple[int, int, bytes]:
         if self.gpu:
             raise StepError("the UTM machine's display gives QMP no picture")
         path = os.path.join(self.private, "screen.ppm")
-        self.command("screendump", {"filename": path})
+        arguments = {"filename": path}
+        if self.outputs != 1:
+            arguments |= {"device": run.GPU_ID, "head": head}
+        self.command("screendump", arguments)
         width, height, rgb = read_ppm(path)
         os.remove(path)
-        self.size = (width, height)
+        if head == 0:
+            self.size = (width, height)
         return width, height, rgb
 
     def do_screenshot(self, path, step) -> str:
         if not isinstance(path, str) or not path.endswith(".png"):
             raise StepError("screenshot takes a path ending in .png")
-        width, height, rgb = self.screen()
+        width, height, rgb = self.screen(self.head_of(step))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         write_png(path, width, height, rgb)
         return f"{width}x{height}"
@@ -670,12 +699,35 @@ class Machine:
             raise StepError("too small a screen")
         if self.gpu:
             raise StepError("the UTM machine has no VNC server to ask for a size")
-        request_size(self.vnc_path, width, height)
+        head = self.head_of(step)
+        run.request_size(self.vnc_for(head), width, height)
         deadline = time.monotonic() + RESIZE_SECONDS
-        while self.screen()[:2] != (width, height):
+        while (shown_size := self.screen(head)[:2]) != (width, height):
             if time.monotonic() >= deadline:
-                raise StepError(f"the screen is still {self.size[0]}x{self.size[1]}")
+                raise StepError(f"the screen is still {shown_size[0]}x{shown_size[1]}")
             time.sleep(0.25)
+        return ""
+
+    def do_plug(self, value, step) -> str:
+        width, height = point(value)
+        if width < 64 or height < 64:
+            raise StepError("too small a screen")
+        if self.gpu:
+            raise StepError("the UTM machine has no VNC server to plug an output in through")
+        run.request_size(self.vnc_for(self.head_of(step)), width, height)
+        return ""
+
+    def do_unplug(self, value, step) -> str:
+        """A size of nothing, which QEMU passes to the guest as the output's display going away.
+
+        QEMU passes a size on only when it differs from the last one asked for, and the first output starts with none
+        asked for, which is a size of nothing already; so that output is first asked for the size it has."""
+        if self.gpu:
+            raise StepError("the UTM machine has no VNC server to unplug an output through")
+        head = self.head_of({"head": value})
+        if head == 0:
+            run.request_size(self.vnc_for(head), *self.screen(0)[:2])
+        run.request_size(self.vnc_for(head), 0, 0)
         return ""
 
     def do_golden(self, name, step) -> str:
@@ -685,7 +737,7 @@ class Machine:
         path = os.path.join(GOLDEN, name + ".png")
         deadline = time.monotonic() + float(step.get("timeout", GOLDEN_SECONDS))
         if self.update:
-            width, height, actual = self.screen()
+            width, height, actual = self.screen(self.head_of(step))
             os.makedirs(GOLDEN, exist_ok=True)
             write_png(path, width, height, actual)
             return "wrote " + shown(path)
@@ -695,7 +747,7 @@ class Machine:
 
         # Compared until it matches, so a step need not guess how long the screen takes to settle.
         while True:
-            width, height, actual = self.screen()
+            width, height, actual = self.screen(self.head_of(step))
             found = None
             if (width, height) == (golden_width, golden_height):
                 found = differences(width, height, expected, actual, ignore)
@@ -764,48 +816,6 @@ def set_size(command: list[str], size: str) -> tuple[int, int]:
     device = re.sub(r",[xy]res=\d+", "", command[index])
     command[index] = device + f",xres={found[1]},yres={found[2]}"
     return int(found[1]), int(found[2])
-
-
-def request_size(path: str, width: int, height: int) -> None:
-    """Asks QEMU's VNC server for a screen of this size, which it passes to the guest as a monitor's preferred mode.
-    No QMP command reaches that path.
-
-    RFB 3.8 with no security, a shared session, and SetEncodings naming ExtendedDesktopSize, without which QEMU ignores
-    SetDesktopSize."""
-    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.settimeout(10.0)
-    connection.connect(path)
-    try:
-
-        def receive(count: int) -> bytes:
-            data = b""
-            while len(data) < count:
-                more = connection.recv(count - len(data))
-                if not more:
-                    raise ConnectionError("QEMU's VNC server closed the connection")
-                data += more
-            return data
-
-        receive(12)
-        connection.sendall(b"RFB 003.008\n")
-        (count,) = receive(1)
-        if 1 not in receive(count):
-            raise ConnectionError("QEMU's VNC server wants a password")
-        connection.sendall(b"\x01")
-        if receive(4) != b"\x00\x00\x00\x00":
-            raise ConnectionError("QEMU's VNC server refused the connection")
-        connection.sendall(b"\x01")
-        # ServerInit: size, pixel format and the name's length, then the name.
-        (name_length,) = struct.unpack(">I", receive(24)[20:24])
-        receive(name_length)
-        connection.sendall(struct.pack(">BBHi", 2, 0, 1, -308))
-        connection.sendall(
-            struct.pack(">BBHHBB", 251, 0, width, height, 1, 0) + struct.pack(">IHHHHI", 0, 0, 0, width, height, 0)
-        )
-        # Closing at once can drop the request before QEMU reads it.
-        time.sleep(0.5)
-    finally:
-        connection.close()
 
 
 # The background machine.
@@ -936,6 +946,8 @@ def start(arguments) -> int:
     ]
     if arguments.size:
         command += ["--size", arguments.size]
+    if arguments.outputs != 1:
+        command += ["--outputs", str(arguments.outputs)]
     if arguments.memory:
         command += ["--memory", arguments.memory]
     for port in arguments.forward:
@@ -987,6 +999,13 @@ def main() -> int:
     def machine_options(command) -> None:
         command.add_argument("architecture", choices=ARCHITECTURES)
         command.add_argument("--size", metavar="WxH", help="the display's size at boot, such as 1280x800")
+        command.add_argument(
+            "--outputs",
+            type=int,
+            default=1,
+            metavar="N",
+            help="give the virtio GPU N outputs, each with a VNC server; QEMU shows the others once resized",
+        )
         command.add_argument("--memory", metavar="SIZE", help="RAM in QEMU's notation, in place of the build's")
         command.add_argument(
             "--command-line", default="", metavar="WORDS", help="more boot arguments; see library/commandline.md"

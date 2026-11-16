@@ -174,37 +174,27 @@ workspace carries them to whichever output it is on.
 
 ## The display protocol
 
-`Display` is one screen now. The proposal splits it in two:
+Built in step 1: [display.capnp](../drivers/display.capnp) is the contract. `Display` is the
+display engine, one per `display/N`: `outputs` describes each output (its connector, whether a
+display is connected, its EDID, the modes it offers and the mode it is lit at), `configure` lights,
+changes and puts out outputs all or none, `output` gives a channel speaking `Output`, which carries
+the per-screen calls, and `accelerator` gives the GPU. A display taken away puts its output out,
+and lighting it again is the caller's. [display/edid.h](../user-include/display/edid.h) reads
+EDIDs, and its `identity()` names a display by maker, model and serial number. Each output keeps
+its framebuffer for the driver's life, since a pageset cannot be revoked.
 
-- **`Display`**, the controller, one per display engine (`display/0`): its outputs and their
-  state, with a generation to follow changes; `configure` to light, change or turn off outputs
-  together, refused as a whole when the engine cannot drive the combination (pipes, clocks or
-  memory bandwidth); and `accelerator`, as now.
-- **`Output`**, reached through `Display.output(id)`: today's per-screen calls, `mode`, `frame`,
-  `flush`, `watch`, `blank`, `showing`, the cursor calls, and `brightness` where the output has a
-  backlight.
+FirmwareFb and the AMD driver each serve one output, lit at firmware's mode. VirtioGpu serves every
+scanout its device has, with QEMU's EDIDs.
 
-An output's description gives a stable identifier for its connector, whether it is built in,
-whether a display is connected, the display's EDID bytes, the modes it offers, and the mode it is
-lit at, if any. Which outputs are lit and at what mode is the compositor's decision, from the
-settings, the lid and the per-set records; the driver lights nothing itself beyond what firmware
-left lit.
+Still ahead here:
 
-Identity comes from the EDID: the manufacturer and product codes and the serial number, or the
-serial string, with the connector added when a display has neither, so two identical monitors
-without serials are told apart by where they are plugged in. A shared EDID parser, tested on the
-build machine, serves the drivers and the compositor: identity, name, physical size, detailed
-timings and standard modes.
-
-An output's framebuffer is a pageset, which cannot be revoked
-([the display resize's constraint](../drivers/display.capnp)), so each is allocated once for the
-connector's life at the largest mode the driver supports there, and reused when a display is
-plugged in again. A disconnected output's calls answer an error rather than write anywhere.
-
-This is a breaking change to the SDK: `libgpu`'s `desktop_gpu_open_display` and
-`desktop_gpu_display_mode`, `GpuResource.present` (which then names an output), and the Mesa
-display WSI ([wsi_display_desktop.c](../ports/mesa/wsi_display_desktop.c)), which lists one
-`VkDisplayKHR` per lit output.
+- The AMD driver's other outputs, from L1 on.
+- `GpuResource.present` shows a blob on output 0 only. Naming the output, with libgpu's
+  `desktop_gpu_open_display` and `desktop_gpu_display_mode` and the Mesa display WSI
+  ([wsi_display_desktop.c](../ports/mesa/wsi_display_desktop.c)) listing one `VkDisplayKHR` per
+  lit output, waits for the laptop's GPU path (L5), and is the SDK change the step brings.
+- The compositor's identity for a display without a serial number adds the connector, as
+  `identity()` leaves to its caller.
 
 ## The compositor
 
@@ -229,25 +219,32 @@ the CPU while more than one output is lit, through the fallback it already has.
 ## Testing under QEMU
 
 QEMU's virtio-gpu takes `max_outputs`, reports each output's size and whether it is enabled, gives
-an EDID for each, and raises the configuration change [the driver](../drivers/virtiogpu/virtiogpu.cpp)
-already handles for resizing. The driver asks for no EDID yet and shows only the first output. That covers the protocol, the compositor and the
-whole model above. What needs confirming first, with QEMU itself:
+an EDID for each, and raises a configuration change when any of that changes. `tools/run.py
+--outputs N`, for a headless test run, gives the GPU N outputs and plugs a display into each, so
+the suite's `useDisplay` lights the others, draws on them and puts them out. `tools/drive.py
+--outputs N` gives each output a VNC server, its steps name an output with `head`, and its `plug`,
+`unplug` and `resize` steps act on one. On 2026-11-16, under aarch64 and QEMU 11.1.3, unplugging
+the first output put it out, and the compositor kept the screen's size and lit the output again
+when a display was plugged back in.
 
-- a VNC server per output (`-vnc unix:<path>,display=<device>,head=<n>`), so `tools/drive.py` can
-  resize each output with SetDesktopSize as it resizes the one now;
-- that asking a head for 0x0 disables its output, which is how a test unplugs a display, and any
-  size enables it again;
-- `screendump`'s `head` argument, for a picture of each output;
-- how absolute pointing should map with several outputs. A tablet not bound to a head gives
-  positions the guest cannot place on an output, and QEMU can bind a tablet to each head. One
-  absolute device spanning every output is the simplest rule for the product, with `drive.py`
-  working out positions from the arrangement.
+What QEMU does, as those runs found:
 
-Then:
+- A VNC server per output (`-vnc unix:<path>,id=<name>,display=<device>,head=<n>`) resizes that
+  output with SetDesktopSize, as the one server did.
+- A size of 0x0 disables the output, and any other size enables it. QEMU passes a size on only
+  when it differs from the last one asked for, and the first output starts with none asked for,
+  which already reads as 0x0, so `unplug` asks for the present size first.
+- An output QEMU shows but the guest has not lit is QEMU's 640x480 "Display output is not active"
+  picture, which `screendump`'s `head` argument photographs like any other.
+- QEMU passes every EDID as a kilobyte; the driver keeps the blocks the base block counts.
 
-- `tools/run.py` and `tools/drive.py` take `--outputs N`, and drive steps name a head.
-- The test suite checks that the display lists its outputs with EDIDs, lights and turns off a
-  second, and flushes to each.
+Still to settle: how absolute pointing maps with several outputs. A tablet not bound to a head gives
+positions the guest cannot place on an output, and QEMU can bind a tablet to each head. One
+absolute device spanning every output is the simplest rule for the product, with `drive.py`
+working out positions from the arrangement.
+
+Then, with step 3 and after:
+
 - A suite test asks the host to unplug and replug the second output, as headless runs already plug
   in USB devices over QMP, and checks that its workspace moves to the first output and comes back.
 - The arrangement, assignment and per-set rules are host tests; one or two golden images of a
@@ -333,7 +330,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 
 | Step | Where it is tested | Needs |
 |---|---|---|
-| 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs; the SDK and ports rebuilt | QEMU, laptop for the panel | |
+| 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs (done 2026-11-16 under QEMU; the panel's output not yet run on the laptop) | QEMU, laptop for the panel | |
 | 2. The compositor split into a desktop and an `Output`, behavior unchanged | QEMU | 1 |
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
