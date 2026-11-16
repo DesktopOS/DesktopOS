@@ -312,10 +312,9 @@ public:
       }
     }
 
-    // The lid as the suspend leaves it, recorded before the stage returns to idle so that a closed
-    // lid is not taken for a transition: a machine woken with its lid shut stays up. The firmware's
-    // `resumed` event has the watch loop read it too, but that reading may come before or after
-    // this one.
+    // The lid as the suspend leaves it. The firmware's `resumed` event has the watch loop read it
+    // too, but that reading may come before or after this one, and the event may be replaced by a
+    // later one before the loop asks.
     if (firmwareClient_) {
       (void)co_await followLid(*firmwareClient_);
     }
@@ -329,6 +328,13 @@ public:
 
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
+
+    // A lid closed while this ran, such as while the devices resumed, is acted on now that another
+    // suspend can start.
+    if (std::exchange(lidClosedWhileBusy_, false) && lidOpen_ && !*lidOpen_ &&
+        (lidClose() == "sleep")) {
+      executor_.spawn(suspendForLid());
+    }
     co_return slept;
   }
 
@@ -390,20 +396,34 @@ private:
     }
   }
 
-  // Suspends on a transition to closed, if `system.power.lidClose` says to. Only a transition seen
-  // while no suspend is under way: the first reading, and every reading during a suspend, including
-  // the one suspendMachine takes as the machine wakes, only record the state, so a machine started
-  // or woken with its lid shut stays up.
+  // Suspends on a transition to closed, if `system.power.lidClose` says to. Only a transition: the
+  // first reading, and the first after each wake, only record the state, so a machine started or
+  // woken with its lid shut stays up. A close seen while a suspend or a stop is under way is held
+  // until it ends; see suspendMachine.
   base::Async<bool> followLid(rpc::Acpi::Client &firmware) {
     auto read = co_await firmware.lidRequest().send();
     if (!read.ok() || !read.results().getPresent()) {
       co_return false;
     }
 
+    // Counted by the firmware service, so a reading requested before the machine slept and
+    // answered after it woke counts as after.
     auto open = read.results().getOpen();
-    auto closed = lidOpen_ && *lidOpen_ && !open && (StageNow == ::Power::Stage::IDLE);
+    auto wakes = read.results().getWakes();
+    auto woke = lidWakes_ != wakes;
+    auto closed = lidOpen_ && *lidOpen_ && !open && !woke;
     lidOpen_ = open;
+    lidWakes_ = wakes;
+    if (open || woke) {
+      // A close held from before the sleep, or one the lid has since undone.
+      lidClosedWhileBusy_ = false;
+    }
     if (!closed || (lidClose() != "sleep")) {
+      co_return true;
+    }
+
+    if (StageNow != ::Power::Stage::IDLE) {
+      lidClosedWhileBusy_ = true;
       co_return true;
     }
 
@@ -933,8 +953,13 @@ private:
   bool watching_ = false;
   desktop::SystemPowerAction action_ = desktop::SystemPowerAction::kOff;
 
-  // The lid as last read, or nothing before the first reading.
+  // The lid as last read, or nothing before the first reading, and the firmware's count of wakes
+  // with it.
   std::optional<bool> lidOpen_;
+  uint64_t lidWakes_ = 0;
+  // A transition to closed seen while a suspend or a stop was under way, for suspendMachine to act
+  // on once it ends.
+  bool lidClosedWhileBusy_ = false;
   bool settingsOpened_ = false;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> settingsWatcher_;

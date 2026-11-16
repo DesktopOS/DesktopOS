@@ -79,7 +79,11 @@ interface Acpi {
   # or an unreadable state; then `open` means nothing and callers retain their previous state.
   # Read at startup and after every watch reply, since events coalesce and a lidChanged can be
   # replaced by a different event before the caller asks again.
-  lid @8 () -> (present :Bool, open :Bool);
+  #
+  # `wakes` counts the suspends the machine has woken from since the service started, as of the
+  # reading, so a caller can tell a reading taken after a wake from one taken before the sleep even
+  # when its request was sent before the machine slept.
+  lid @8 () -> (present :Bool, open :Bool, wakes :UInt64);
 
   # Whether there is a wireless button, and how many presses it has reported since the service
   # started. A caller acts on the change in `presses` after each watch reply, since watch reports

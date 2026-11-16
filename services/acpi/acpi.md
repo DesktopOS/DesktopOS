@@ -343,7 +343,8 @@ installs a device-notify handler. Notification `0x80` reports `lidChanged` throu
 `watch`; it does not evaluate AML on the notification worker. The `lid` call reads
 `_LID` on the command thread: zero is closed, any nonzero integer is open. With
 no lid or a failed evaluation, `present` is false and the caller retains its
-previous state. Multiple lids and display-specific lid routing are not supported.
+previous state. Each answer also carries how many times the machine has woken from
+a suspend, counted on the command thread as `suspend` returns. Multiple lids and display-specific lid routing are not supported.
 
 The Compositor consumes the state for [display blanking](../windows.md#display-blanking),
 and the Power service for [suspending on lid close](../power.md#the-lid). Neither QEMU

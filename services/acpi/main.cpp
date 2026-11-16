@@ -133,6 +133,10 @@ bool failed(const char *what, ACPI_STATUS status) {
 std::atomic<uint64_t> EventCount;
 std::atomic<::Event> LastEvent{::Event::NONE};
 
+// How many times the machine has woken from a suspend. Only the ACPI thread uses it: counted there
+// as the suspend returns, and read there by `lid`, so a reading taken after the wake carries it.
+uint64_t Wakes = 0;
+
 // How to wake each coroutine waiting in watch().
 std::vector<desktop::base::Delivery<bool>::Sender> Watchers;
 pthread_mutex_t WatcherLock = PTHREAD_MUTEX_INITIALIZER;
@@ -324,6 +328,7 @@ public:
 
     context.results().setPresent(work.present);
     context.results().setOpen(work.open);
+    context.results().setWakes(work.wakes);
     context.reply();
     co_return;
   }
@@ -525,6 +530,7 @@ private:
   struct Lid {
     bool present = false;
     bool open = false;
+    uint64_t wakes = 0;
   };
 
   struct WirelessButton {
@@ -599,7 +605,11 @@ private:
   }
 
   static void runSuspend(void *state) {
-    static_cast<Suspend *>(state)->error = desktop::acpi::suspend();
+    auto &work = *static_cast<Suspend *>(state);
+    work.error = desktop::acpi::suspend();
+    if (work.error == desktop::SystemCallError::kSuccess) {
+      ++Wakes;
+    }
   }
 
   static void runReset(void *state) {
@@ -619,6 +629,7 @@ private:
   static void runLid(void *state) {
     auto &work = *static_cast<Lid *>(state);
     work.present = desktop::acpi::readLid(work.open);
+    work.wakes = Wakes;
   }
 
   static void runWirelessButton(void *state) {
