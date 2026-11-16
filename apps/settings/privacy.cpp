@@ -89,14 +89,13 @@ ui::Element PrivacyPage::view() {
     for (size_t item = 0; item < application.approved.size(); ++item) {
       const auto &approved = application.approved[item];
       auto id = key + "-approved" + std::to_string(item);
-      parts.push_back(
-          row(id, {label(id + "-text", "Allowed: " + approved.text), spacer(id + "-gap"),
-                   button(id + "-revoke", "Revoke",
-                          {lifetime_.token(),
-                           [this, program = application.program, approved] {
-                             perform({Change::kRevoke, program, approved, {}});
-                           }},
-                          enabled)}));
+      parts.push_back(row(id, {label(id + "-text", "Allowed: " + approved.text),
+                               button(id + "-revoke", "Revoke",
+                                      {lifetime_.token(),
+                                       [this, program = application.program, approved] {
+                                         perform({Change::kRevoke, program, approved, {}});
+                                       }},
+                                      enabled)}));
     }
     for (size_t item = 0; item < application.declined.size(); ++item) {
       auto id = key + "-declined" + std::to_string(item);
@@ -194,7 +193,6 @@ ui::Element PrivacyPage::view() {
       auto id = key + "-" + std::to_string(index);
       parts.push_back(row(
           id, {label(id + "-text", (answer.allowed ? "May use " : "Not allowed: ") + answer.text),
-               spacer(id + "-gap"),
                button(id + "-ask", "Ask Again",
                       {lifetime_.token(),
                        [this, sandbox = answer.sandbox, identifier = answer.key] {
