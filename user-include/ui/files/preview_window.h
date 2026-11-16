@@ -1,0 +1,122 @@
+#pragma once
+#include "include/core/SkImage.h"
+#include "include/core/SkRefCnt.h"
+#include <cstdint>
+#include <desktop/export.h>
+#include <functional>
+#include <locale/locale.h>
+#include <optional>
+#include <string>
+#include <ui/commands.h>
+#include <ui/controls.h>
+#include <ui/files/browser.h>
+
+namespace desktop::window {
+struct Event;
+}
+
+// A window showing the file selected in a browser, which Space opens and closes, and which follows
+// the selection while it is open: the picture a file holds, or a large picture of the file or
+// folder with its name, size and time. It is a modeless dialog of the browser's window, so the
+// browser keeps the keyboard and the pointer. It decodes nothing itself: it asks its owner to (see
+// ui/files/preview.h), and the owner gives the answer back, so it runs in the build machine's
+// tests. See library/ui/files.md#previews.
+namespace desktop::ui::files {
+
+// A picture decoded for a preview, or why there is none.
+struct Preview {
+  enum class Status : uint8_t {
+    Decoded,
+    Missing,  // The file is not there, or is not a plain file.
+    Unknown,  // It is not a picture in a format the system decodes.
+    TooLarge, // It is a picture too large to decode whole.
+    Failed,   // It would not decode, or the helper failed or took too long.
+    Stopped,  // Another decode, or stopping, ended this one first.
+  };
+  Status status = Status::Failed;
+
+  // The format, as a person names it, such as "PNG" or "JPEG", or empty when it is not known.
+  std::string format;
+
+  // The picture's own size, upright, in pixels, which `image` may be smaller than.
+  uint32_t width = 0, height = 0;
+
+  // The pixels, upright and no larger than asked for, while Decoded.
+  sk_sp<SkImage> image;
+};
+
+class Export PreviewWindow {
+public:
+  struct Options {
+    // Decodes the picture at `path` to no more than `width` by `height` pixels and calls decoded()
+    // with the same `request`, now or later. Without it, nothing is previewed and the window never
+    // opens. An owner that has stopped need not answer.
+    std::function<void(std::string path, uint32_t width, uint32_t height, uint64_t request)> decode;
+
+    // Ends the decode under way, as the window closing or showing another file makes it unwanted.
+    // Optional.
+    std::function<void()> stop;
+  };
+
+  // The size it opens at, in logical units, and the most pixels across and down a picture is
+  // decoded at, which leaves it sharp in a window made larger.
+  static constexpr float kWidth = 560, kHeight = 420;
+  static constexpr uint32_t kPixels = 2048;
+  static constexpr const char *kPopup = "preview";
+
+  explicit PreviewWindow(Options options);
+  PreviewWindow(const PreviewWindow &) = delete;
+  PreviewWindow &operator=(const PreviewWindow &) = delete;
+
+  // Whether it can open at all: the owner decodes.
+  bool available() const { return bool(options_.decode); }
+
+  // Opens it showing `item`, or that nothing is selected, and closes it. The owner rebuilds its
+  // declaration.
+  void show(const Item *item);
+  void close();
+  bool shown() const { return shown_; }
+  void toggle(const Item *item);
+
+  // The browser's selection changed, or was listed again: shows `item` instead while it is open,
+  // unless it is the same file, unchanged.
+  void follow(const Item *item);
+
+  // A decode decode() was asked for. One for a request since superseded is ignored.
+  void decoded(uint64_t request, Preview preview);
+
+  // How sizes and times are written: en-US by default. See Browser::conventions.
+  void conventions(locale::Locale locale) { locale_ = std::move(locale); }
+
+  // The window, a modeless dialog to attach to an element of the owner's declaration while shown().
+  // `owner` guards its actions. Its caption is the name of what it shows.
+  Popup popup(const Lifetime &owner);
+  Element view();
+  std::string title() const;
+
+  // Preview, on Space, for the owner's commands: opens the window showing the browser's selection,
+  // while `focused`, the browser's table having focus, and closes it again. Space typed into the
+  // table as part of a name it is looking for stays typing. See library/ui/commands.md.
+  Command command(Browser &browser, bool focused);
+
+  // The keys it answers through its owner, which has the keyboard: Escape closes it while it is
+  // open. For the owner's intercept, before the owner's own handling; true when it took the event.
+  bool accept(const window::Event &event);
+
+  // What it shows: the item, if any, and the picture decoded for it, if any.
+  const std::optional<Item> &item() const { return item_; }
+  const Preview &preview() const { return preview_; }
+  bool decoding() const { return pending_ != 0; }
+
+private:
+  void decode();
+  Element card();
+
+  Options options_;
+  locale::Locale locale_;
+  bool shown_ = false;
+  std::optional<Item> item_;
+  Preview preview_;
+  uint64_t requests_ = 0, pending_ = 0;
+};
+} // namespace desktop::ui::files

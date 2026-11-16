@@ -10,6 +10,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
+| PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a picture for a preview in a helper restricted to reading that one file. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
@@ -194,6 +195,38 @@ cannot do so where it was given only that file; it writes the file itself.
 
 ## Previews
 
+Space, while a browser's table has focus and something is selected, opens a `PreviewWindow` showing
+it, and Space again closes it, as does Escape or the window's close button. It is the `preview`
+[command](commands.md), Preview, which the Files application's menu lists and its table's context
+menu offers, and which a file dialog answers too. Space typed while the table is finding a name
+(typing selects the next row whose name begins with what was typed) stays part of the name.
+
+The window is a [modeless dialog](../../services/windows.md#dialogs) of the browser's window,
+560 by 420 units, which opens beside it where there is room and covers as little of it as it can
+otherwise. It never takes the keyboard, so the browser keeps it, and presses on the browser reach
+the browser: moving the selection, with the arrows or the pointer, shows the newly selected entry,
+and the window is titled with its name. Its owner answers its keys through its own window
+(`PreviewWindow::accept`), Escape included. Listing the folder again shows the selection again only
+if it changed, by its size or its modified time.
+
+A file is shown as the picture it holds, as large as the window allows, centered, but never more
+than a pixel of it to a logical unit (an [image](README.md#images)), over a status line giving its
+size in pixels, its format and its length: `3,840 × 2,160 JPEG, 215 KB`. Anything else, a folder,
+or a file that is not a picture, shows a large page or folder, its name, its size or "Folder", and
+its modified time, and a picture that could not be shown says why: too large, unreadable, or no
+longer there. With nothing selected it says so. A file whose name ends in a picture's extension
+shows nothing until it has decoded, rather than its page for a moment first; every file but a
+folder is decoded, though, and its contents, not its name, decide.
+
+The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
+most 2048 pixels across and down, which keeps a picture sharp in a window made larger, and the owner
+gives the answer back (`decoded`), so the window runs in the `declarative controls` host test. An
+answer for a file no longer shown is dropped, and a folder, or the window closing, stops the decode
+under way (`Options::stop`). The Files application and the Open service's file dialogs decode with
+`ui::files::decode`, which runs `Previewer` as the window host's work.
+
+### Decoding pictures
+
 A preview decodes the picture a file holds in Previewer ([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each picture through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
@@ -233,3 +266,5 @@ overtakes.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.
+- A preview shows pictures, the first frame of one that moves; anything else shows its page, name,
+  size and time, with nothing of what a text or a document holds. There are no thumbnails.

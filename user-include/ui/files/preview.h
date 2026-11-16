@@ -7,38 +7,21 @@
 #include <desktop/export.h>
 #include <memory>
 #include <string>
+#include <ui/files/preview_window.h>
 
 // Decoding pictures for a preview in a helper rather than in the program showing it, which may see
 // every file a person has: the Files application and the Open service, whose file dialogs show
 // previews too. See library/ui/files.md#previews.
+namespace desktop::ui {
+class WindowHost;
+}
+
 namespace desktop::ui::files {
 
 // Where the helper is installed, and the startup handle it is given its request on, one message
 // written before it starts, and answers on.
 inline constexpr const char *kPreviewerProgram = "/Desktop/Apps/Previewer";
 inline constexpr uint32_t kPreviewStartupHandle = 1;
-
-// A picture decoded for a preview, or why there is none.
-struct Preview {
-  enum class Status : uint8_t {
-    Decoded,
-    Missing,  // The file is not there, or is not a plain file.
-    Unknown,  // It is not a picture in a format the system decodes.
-    TooLarge, // It is a picture too large to decode whole.
-    Failed,   // It would not decode, or the helper failed or took too long.
-    Stopped,  // Another decode, or stopping, ended this one first.
-  };
-  Status status = Status::Failed;
-
-  // The format, as a person names it, such as "PNG" or "JPEG", or empty when it is not known.
-  std::string format;
-
-  // The picture's own size, upright, in pixels, which `image` may be smaller than.
-  uint32_t width = 0, height = 0;
-
-  // The pixels, upright and no larger than asked for, while Decoded.
-  sk_sp<SkImage> image;
-};
 
 // Decodes pictures, one at a time, each in Previewer started restricted to reading that one file,
 // with no other service, so that what a file does to the decoder reaches nothing else. A helper
@@ -66,4 +49,11 @@ private:
   std::shared_ptr<Running> running_;
   uint64_t generation_ = 0;
 };
+
+// Decodes `path` with `previewer` as a host's asynchronous work, so the host draws the picture when
+// it arrives, and gives it to the window's decoded() unless `owner` has been canceled. For
+// PreviewWindow::Options::decode, with the previewer's stop() for its stop.
+Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
+                   const Lifetime &owner, std::string path, uint32_t width, uint32_t height,
+                   uint64_t request);
 } // namespace desktop::ui::files

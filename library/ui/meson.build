@@ -39,6 +39,7 @@ foreach build, options : library_builds
       'pictures.cpp',
       'popup.cpp',
       'preview.cpp',
+      'preview_window.cpp',
       'slider.cpp',
       'table.cpp',
       'text.cpp',

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/files/dialog.h>
+#include <ui/files/preview_window.h>
 #include <ui/fonts.h>
 #include <ui/image.h>
 #include <ui/paint.h>
@@ -3388,11 +3389,142 @@ void browsing() {
   check(canceled == 1 && !dialog.shown(), "Cancel closes without a choice");
 }
 
+// The window previewing a browser's selection: Preview opening and closing it while the table has
+// focus, each file asked to be decoded at the window's pixels and the answer shown, a picture with
+// its size and format and anything else as a page with its name and size, a folder or nothing
+// selected likewise, the selection followed while it is open, superseded answers ignored and
+// decoding stopped when it is not wanted. Decoding itself is the suite's usePreviews.
+void previewing() {
+  namespace files = ui::files;
+  struct Asked {
+    std::string path;
+    uint32_t width = 0, height = 0;
+    uint64_t request = 0;
+  };
+  std::vector<Asked> asked;
+  int stopped = 0;
+  files::PreviewWindow window(
+      {.decode =
+           [&](std::string path, uint32_t width, uint32_t height, uint64_t request) {
+             asked.push_back({std::move(path), width, height, request});
+           },
+       .stop = [&] { ++stopped; }});
+
+  std::vector<std::pair<std::string, uint64_t>> listing;
+  files::Browser browser(
+      {.load = [&](std::string path, uint64_t request) { listing.emplace_back(path, request); }});
+  browser.go("/Pictures");
+  browser.listed(listing.back().second, {files::Listing::Status::Listed,
+                                         {{"photo.png", false, 1536, 1760000000},
+                                          {"notes.txt", false, 12, 0},
+                                          {"Album", true, 0, 0}}});
+
+  ui::Lifetime owner;
+  // What the window declares, laid out as its host would.
+  auto declared = [&](ui::Tree &tree) {
+    auto popup = window.popup(owner);
+    tree.update(std::move(popup.content));
+    tree.layout(files::PreviewWindow::kWidth, files::PreviewWindow::kHeight, 0);
+    return popup;
+  };
+  auto text = [](const ui::Tree &tree, std::string_view key) {
+    const auto *node = tree.find(key);
+    return node ? node->element.label : std::string("(none)");
+  };
+
+  auto command = window.command(browser, true);
+  check(command.chord.text() == "Space" && !command.enabled && command.checked == false,
+        "Preview is on Space, and waits for a selection");
+  browser.select("photo.png");
+  command = window.command(browser, true);
+  check(command.enabled && !window.command(browser, false).enabled,
+        "with one, it is there while the table has focus");
+  command.run();
+  check(window.shown() && asked.size() == 1 && asked[0].path == "/Pictures/photo.png" &&
+            asked[0].width == files::PreviewWindow::kPixels &&
+            asked[0].height == files::PreviewWindow::kPixels,
+        "it opens and asks for the selected file at the window's pixels");
+
+  ui::Tree tree;
+  auto popup = declared(tree);
+  check(popup.kind == ui::PopupKind::Dialog && popup.modeless && popup.title == "photo.png",
+        "it is a modeless dialog named for the file");
+  check(!tree.find("picture") && !tree.find("name"),
+        "a picture to come shows nothing until it has decoded");
+
+  SkBitmap pixels;
+  pixels.allocN32Pixels(64, 32);
+  pixels.eraseColor(SK_ColorRED);
+  pixels.setImmutable();
+  window.decoded(asked[0].request,
+                 {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
+  declared(tree);
+  const auto *picture = tree.find("picture");
+  check(picture && picture->bounds.width > 400 && picture->bounds.height > 300,
+        "the picture fills the window");
+  check(text(tree, "about") == "640 × 320 PNG, 1.5 KB",
+        "and the status line gives its size, format and length");
+
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  check(asked.size() == 2 && asked[1].path == "/Pictures/notes.txt" &&
+            window.title() == "notes.txt",
+        "it follows the selection");
+  window.decoded(asked[0].request,
+                 {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
+  declared(tree);
+  check(!tree.find("picture") && text(tree, "name") == "notes.txt" &&
+            text(tree, "kind") == "12 bytes",
+        "an earlier answer is ignored, and a file not named a picture shows its page meanwhile");
+  window.decoded(asked[1].request, {files::Preview::Status::Unknown});
+  declared(tree);
+  check(text(tree, "name") == "notes.txt" && !tree.find("why"),
+        "and still once it is known to be no picture");
+
+  window.follow(browser.selection());
+  check(asked.size() == 2, "the same file, unchanged, is not asked for again");
+
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  window.decoded(asked.back().request, {files::Preview::Status::TooLarge, "PNG", 90000, 90000});
+  declared(tree);
+  check(text(tree, "why") == "This picture is too large to preview.",
+        "a picture that could not be decoded says why");
+
+  browser.select("Album");
+  window.follow(browser.selection());
+  window.follow(nullptr);
+  auto before = stopped;
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  browser.select("Album");
+  window.follow(browser.selection());
+  declared(tree);
+  check(stopped == before + 1 && asked.back().path == "/Pictures/notes.txt" &&
+            text(tree, "kind") == "Folder",
+        "a folder is shown without decoding, stopping the decode it replaces");
+  window.follow(nullptr);
+  declared(tree);
+  check(window.title() == "Preview" && text(tree, "nothing") == "Nothing is selected.",
+        "and nothing selected says so");
+
+  command = window.command(browser, false);
+  check(command.enabled && command.checked == true, "while it is open, Preview closes it");
+  command.run();
+  check(!window.shown() && !window.item(), "and closes it");
+
+  files::PreviewWindow without({});
+  without.show(browser.selection());
+  check(!without.available() && !without.shown() && !without.command(browser, true).enabled,
+        "a window no one decodes for never opens");
+}
+
 int tests(const char *output) {
   tables();
   tableOutlines();
   tableDrags();
   browsing();
+  previewing();
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;

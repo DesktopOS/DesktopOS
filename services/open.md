@@ -231,6 +231,11 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   reads it as it starts and asks the person to agree, whether or not it exists. It refuses a Save
   into the system's own policy, the settings, `/User/Apps` and `/User/State/Policy`, which no
   grant reaches, and says so in its status line.
+- **Previews.** Space in the dialog's table opens a
+  [preview](../library/ui/files.md#previews) of the selection in a modeless dialog of the file
+  dialog, which the service draws too. The service decodes no picture itself: each is decoded in
+  Previewer, started restricted to reading that one file, as Sniffer reads files for their types.
+  Escape closes the preview before it cancels the dialog.
 - **Ending.** Cancel, Escape and the dialog's close button fail the call with `kCanceled`. A program
   that closes its connection while the dialog is shown, as `SystemFileDialog::cancel` does, closes
   the dialog.

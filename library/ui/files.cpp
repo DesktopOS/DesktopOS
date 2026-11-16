@@ -793,7 +793,7 @@ Element Browser::view(std::string key, const Lifetime &owner) {
 }
 
 FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> load,
-                       std::string home)
+                       std::string home, PreviewWindow::Options preview)
     : browser_({.load = std::move(load),
                 .opened =
                     [this](const Entry &entry) {
@@ -803,10 +803,11 @@ FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> l
                 .selected =
                     [this] {
                       // A file selected names what the dialog would choose, as in Windows.
-                      if (const auto *selected = browser_.selection();
-                          selected && !selected->folder) {
+                      const auto *selected = browser_.selection();
+                      if (selected && !selected->folder) {
                         name_.set(selected->name);
                       }
+                      preview_.follow(selected);
                     },
                 .shown =
                     [this](const std::string &folder) {
@@ -814,7 +815,7 @@ FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> l
                         folderShown(folder);
                       }
                     }}),
-      home_(std::move(home)) {}
+      preview_(std::move(preview)), home_(std::move(home)) {}
 
 void FileDialog::show(Request request) {
   request_ = std::move(request);
@@ -839,6 +840,7 @@ void FileDialog::cancel() {
     return;
   }
   confirming_.clear();
+  preview_.close();
   if (closed) {
     closed();
   }
@@ -851,6 +853,7 @@ void FileDialog::cancel() {
 void FileDialog::finish(std::string path) {
   shown_ = false;
   confirming_.clear();
+  preview_.close();
   if (closed) {
     closed();
   }
@@ -979,6 +982,9 @@ Element FileDialog::view() {
     confirm.focus = true;
     confirm.escape = true;
     result.popups.push_back(std::move(confirm));
+  }
+  if (preview_.shown()) {
+    result.popups.push_back(preview_.popup(lifetime_));
   }
   return result;
 }

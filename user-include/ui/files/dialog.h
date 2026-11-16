@@ -4,6 +4,7 @@
 #include <string>
 #include <ui/controls.h>
 #include <ui/files/browser.h>
+#include <ui/files/preview_window.h>
 #include <vector>
 
 // The system's open and save dialogs: a Browser with a file name, a choice of file types, and the
@@ -50,9 +51,10 @@ public:
   };
 
   // `load` lists folders, as Browser::Options::load does, through the owner's window host. `home`
-  // is where a dialog starts without a usable path.
+  // is where a dialog starts without a usable path. `preview` decodes the pictures its preview
+  // window shows (PreviewWindow::Options); without, it has none.
   FileDialog(std::function<void(std::string path, uint64_t request)> load,
-             std::string home = "/Home");
+             std::string home = "/Home", PreviewWindow::Options preview = {});
   FileDialog(const FileDialog &) = delete;
   FileDialog &operator=(const FileDialog &) = delete;
 
@@ -78,6 +80,11 @@ public:
   static constexpr float kWidth = 600, kHeight = 420;
 
   Browser &browser() { return browser_; }
+
+  // The window showing the selected file, which Space opens and closes while the table has focus
+  // (PreviewWindow::command, for the owner's commands), declared with the dialog while it is shown,
+  // and closed with it. Escape closes it first (PreviewWindow::accept, for the owner's intercept).
+  PreviewWindow &preview() { return preview_; }
   // The name typed or selected, and what the status line says.
   const std::string &name() const { return name_.get(); }
   void name(std::string value) { name_.set(std::move(value)); }
@@ -110,6 +117,7 @@ private:
 
   Lifetime lifetime_;
   Browser browser_;
+  PreviewWindow preview_;
   Request request_;
   bool shown_ = false;
   State<std::string> name_{std::string()};

@@ -10,8 +10,8 @@ The window is a [Browser](../../library/ui/files.md): Back, Forward and Up besid
 showing the folder's path, the folder's contents in a table with Name, Size and Modified columns,
 and a status line counting them. Each folder in the table has a triangle that shows its contents
 beneath it. Its behavior, the sorting rules and the keys it answers are described there; this
-program adds the window, its menus, the settings, and cutting, copying, pasting and deleting
-files, which [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete)
+program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
+the selected entry, and cutting, copying, pasting and deleting files, which [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete)
 describes, and dragging files to move them, or with Control held to copy them, into a folder in
 the same window or another, which
 [Dragging and dropping](../../library/ui/files.md#dragging-and-dropping) describes.
@@ -28,14 +28,16 @@ Super+M, lists and its keys run:
 |---|---|---|---|
 | Back, Forward, Up | `back`, `forward`, `up` | Alt+Left, Alt+Right, Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
+| Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste |
 | Delete | `delete` | Delete | Ask to delete the selected entry, while the table has focus |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
 | Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 
-In the address bar, Super+X, C and V and Delete edit its text instead, and the table's context menu
-offers the same as Cut, Copy, Paste and Delete with their keys. The Settings window shows the
+In the address bar, Super+X, C and V, Delete and Space edit its text instead, and the table's context
+menu offers the same as Preview, Cut, Copy, Paste and Delete with their keys. Escape closes the
+preview window, which never has the keyboard itself. The Settings window shows the
 hidden files setting under Files.
 
 The application's own domain, `apps.files` ([settings.json](settings.json)), holds only

@@ -19,6 +19,7 @@
 #include <ui/files/browser.h>
 #include <ui/files/listing.h>
 #include <ui/files/operations.h>
+#include <ui/files/preview.h>
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
 #include <unistd.h>
@@ -46,7 +47,11 @@ public:
                                         request);
                       },
                   .opened = [this](const ui::files::Item &item) { openFile(item.path); },
-                  .selected = [this] { titled(); },
+                  .selected =
+                      [this] {
+                        titled();
+                        preview_.follow(browser_.selection());
+                      },
                   .shown =
                       [this](const std::string &folder) {
                         folders_.follow(browser_, folder);
@@ -111,10 +116,12 @@ public:
     region_ = std::make_unique<locale::Follower>(executor_, [this] {
       if (running_) {
         browser_.conventions(region_->locale());
+        preview_.conventions(region_->locale());
         host.invalidate();
       }
     });
     browser_.conventions(region_->locale());
+    preview_.conventions(region_->locale());
     loadWidths();
     if (!host.start()) {
       co_return;
@@ -130,6 +137,7 @@ public:
     running_ = false;
     lifetime_.cancel();
     operations_.stop();
+    previewer_.stop();
     folders_.stop();
     menu_.stop();
     // Following the settings keeps a directory watch waiting.
@@ -147,9 +155,14 @@ private:
     options.name = "Files";
     options.padding = 4;
     options.tooltips = true;
-    // The window's menu, and the key the browser answers that is no command's.
+    // The window's menu, Escape for the preview window, which never has the keyboard, and the key
+    // the browser answers that is no command's.
     options.intercept = [this](const window::Event &event) {
       if (menu_.accept(event)) {
+        return true;
+      }
+      if (preview_.accept(event)) {
+        host.invalidate();
         return true;
       }
       if (shortcuts_.accept(browser_, host.tree(), event)) {
@@ -191,13 +204,14 @@ private:
     return options;
   }
 
-  // The window's commands: the browser's going back, forward and up and listing again; cutting,
-  // copying, pasting and deleting the selected entry while the table has focus, as its context menu
-  // does; and whether hidden files show. See apps/files/README.md#commands.
+  // The window's commands: the browser's going back, forward and up and listing again; previewing
+  // the selected entry, and cutting, copying, pasting and deleting it while the table has focus, as
+  // its context menu does; and whether hidden files show. See apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
     bool files = ui::names(host.tree().focus(), "files") && deleting_.empty() && !choosing_;
     bool selected = files && browser_.selection();
+    commands.push_back(preview_.command(browser_, files));
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     commands.push_back({.id = "cut",
                         .title = "Cut",
@@ -276,9 +290,13 @@ private:
     return command ? commands_.chord(*command).text() : std::string();
   }
 
-  // The browser, the question deleting asks, and the choice of an application to open a file with.
+  // The browser, the window previewing its selection, the question deleting asks, and the choice
+  // of an application to open a file with.
   ui::Element view() {
     auto root = browser_.view("browser", lifetime_);
+    if (preview_.shown()) {
+      root.popups.push_back(preview_.popup(lifetime_));
+    }
     if (choosing_) {
       root.popups.push_back(openWithDialog());
     }
@@ -307,8 +325,8 @@ private:
   }
 
   // The table's context menu: opening the selected entry, with the application chosen for it or
-  // another, cutting, copying and deleting it, and pasting beside it, or into it when it is a
-  // folder.
+  // another, previewing it, cutting, copying and deleting it, and pasting beside it, or into it
+  // when it is a folder.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
     auto act = [this](std::function<void()> run) {
@@ -333,6 +351,9 @@ private:
         items.push_back(ui::menuItem("open-with", "Open With\u2026",
                                      act([this, path = item->path] { chooseApplication(path); })));
       }
+      items.push_back(ui::menuItem("preview", "Preview",
+                                   act([this] { preview_.show(browser_.selection()); }), true,
+                                   ui::MenuMark::None, keys("preview")));
       items.push_back(ui::separator("opening"));
     }
     items.push_back(ui::menuItem("cut", "Cut", act([this] { cut(true); }), item != nullptr,
@@ -704,6 +725,8 @@ private:
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};
   ui::files::Operations operations_{executor_};
+  // Decodes the pictures the preview window shows, in a helper rather than here.
+  ui::files::Previewer previewer_{executor_};
   // Whether the clipboard holds files to paste, and the entry Delete asks about.
   bool canPaste_ = false;
   std::string deleting_;
@@ -723,6 +746,13 @@ private:
   };
   std::unique_ptr<Choosing> choosing_;
   ui::files::Browser browser_;
+  ui::files::PreviewWindow preview_{
+      {.decode =
+           [this](std::string path, uint32_t width, uint32_t height, uint64_t request) {
+             ui::files::decode(previewer_, host, preview_, lifetime_, std::move(path), width,
+                               height, request);
+           },
+       .stop = [this] { previewer_.stop(); }}};
   ui::Commands commands_;
 
 public:

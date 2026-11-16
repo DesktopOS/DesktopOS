@@ -12,11 +12,14 @@
 #include <capnp/serialize.h>
 #include <chrono>
 #include <exception>
+#include <keyboard.capnp.h>
 #include <loader.rpc.h>
 #include <preview.capnp.h>
 #include <string_view>
 #include <ui/files/preview.h>
+#include <ui/host.h>
 #include <vector>
+#include <window/window.h>
 
 // Decoding a picture in Previewer (apps/previewer/main.cpp) and showing what it answers. See
 // library/ui/files.md#previews.
@@ -136,6 +139,12 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   }
 
   auto opened = co_await base::openService(executor_, "loader");
+  // Overtaken already, as a selection moving quickly overtakes each decode but the last: nothing is
+  // started for it.
+  if (generation != generation_) {
+    preview.status = Preview::Status::Stopped;
+    co_return preview;
+  }
   if (!opened.ok()) {
     base::logWarning("A preview was not decoded, as the Loader is unavailable (%ld).",
                      static_cast<long>(opened.status()));
@@ -240,5 +249,34 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     preview = Preview();
   }
   co_return preview;
+}
+
+namespace {
+base::Async<bool> decodeInto(Previewer &previewer, PreviewWindow *window, std::weak_ptr<bool> token,
+                             std::string path, uint32_t width, uint32_t height, uint64_t request) {
+  auto preview = co_await previewer.decode(std::move(path), width, height);
+  if (auto alive = token.lock(); alive && *alive) {
+    window->decoded(request, std::move(preview));
+  }
+  co_return true;
+}
+} // namespace
+
+void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
+            std::string path, uint32_t width, uint32_t height, uint64_t request) {
+  host.perform(
+      [&previewer, window = &window, token = owner.token(), path = std::move(path), width, height,
+       request] { return decodeInto(previewer, window, token, path, width, height, request); });
+}
+
+// Escape closes the window, which never has the keyboard, so its owner hears the key for it.
+bool PreviewWindow::accept(const window::Event &event) {
+  if (!shown_ || event.kind != window::Input::kKey ||
+      event.key != static_cast<uint16_t>(::Key::ESCAPE) ||
+      event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
+    return false;
+  }
+  close();
+  return true;
 }
 } // namespace desktop::ui::files

@@ -17,6 +17,7 @@
 #include <ui/commands.h>
 #include <ui/files/dialog.h>
 #include <ui/files/listing.h>
+#include <ui/files/preview.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/paint.h>
@@ -58,8 +59,10 @@ private:
   ui::files::FileSettings settings_;
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_;
+  // Decodes the pictures the dialog's preview window shows, in a helper, never in this service.
+  ui::files::Previewer previewer_;
   ui::files::FileDialog dialog_;
-  // The browser's commands, which have no menu here, only their keys.
+  // The browser's commands and the preview's, which have no menu here, only their keys.
   ui::Commands commands_;
   base::Waiters waiters_;
   bool done_ = false;

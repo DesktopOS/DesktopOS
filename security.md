@@ -391,7 +391,9 @@ message, and checks against it. Known cases:
   reach all of the user's files, so its thumbnails and previews run in
   [restricted](library/loader.md#restricted-launch) helpers. **Built** for file types: the Open
   service reads files' contents only in [Sniffer](services/open.md#the-sniffer), which sees only
-  the files it is asked about and only if the caller does. Files has no thumbnails or previews.
+  the files it is asked about and only if the caller does. **Built** for previews: Files and the
+  file dialogs decode pictures only in [Previewer](library/ui/files.md#previews), which sees only
+  the file it decodes. Files has no thumbnails.
 
 Every interface a bundle can reach also needs Cap'n Proto traversal limits, checks on the kind and
 rights of carried handles, and fuzzing. Shared memory another process can change while one reads it
