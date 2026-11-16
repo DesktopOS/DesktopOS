@@ -28,7 +28,11 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
                  ui::files::decode(previewer_, host, dialog_.preview(), lifetime_, std::move(path),
                                    width, height, asked);
                },
-           .stop = [this] { previewer_.stop(); }}),
+           .stop = [this] { previewer_.stop(); },
+           .ask =
+               [this](uint64_t request, ui::files::Asking asking) {
+                 ui::files::ask(previewer_, host, dialog_.preview(), lifetime_, request, asking);
+               }}),
       waiters_(executor), host(
                               executor, [this] { return dialog_.view(); }, look.fonts,
                               look.pictures, look.appearance.current().colors, hostOptions()) {

@@ -33,7 +33,8 @@ struct Preview {
     Picture,
     Animation, // Pictures shown one after another; `image` is the first.
     Text,
-    Font, // A picture of a specimen of the font.
+    Font,     // A picture of a specimen of the font.
+    Document, // Pages, each a picture; `image` is the one shown.
   };
 
   enum class Status : uint8_t {
@@ -43,6 +44,7 @@ struct Preview {
     TooLarge, // It is a picture too large to decode whole.
     Failed,   // It would not decode, or the helper failed or took too long.
     Stopped,  // Another decode, or stopping, ended this one first.
+    Locked,   // It is a document that cannot be read without a password.
   };
   Status status = Status::Failed;
 
@@ -63,8 +65,21 @@ struct Preview {
 
   Kind kind = Kind::Picture;
 
-  // What the file calls what it holds: a font's family and style. Empty when it says nothing.
+  // What the file calls what it holds: a font's family and style, or a document's title. Empty
+  // when it says nothing.
   std::string title;
+
+  // How many pages a document has, and which of them `image` shows, counting from zero.
+  uint32_t pages = 0, page = 0;
+};
+
+// What a person asks of what a preview shows, which the owner passes on to what shows it.
+struct Asking {
+  enum class Kind : uint8_t {
+    Page, // Show a document's page `page`.
+  };
+  Kind kind = Kind::Page;
+  uint32_t page = 0;
 };
 
 class Export PreviewWindow {
@@ -78,6 +93,11 @@ public:
     // Ends the decode under way, as the window closing or showing another file makes it unwanted.
     // Optional.
     std::function<void()> stop;
+
+    // Does what a person asks of what the decode `request` answered, such as showing another page,
+    // and calls the window's answer for it (paged()) with the same `request`, now or later.
+    // Optional: without it the window offers nothing to ask.
+    std::function<void(uint64_t request, Asking asking)> ask;
   };
 
   // The size it shows a file's card at, in logical units, and the most pixels across and down a
@@ -115,13 +135,21 @@ public:
   // for a request no longer shown is ignored.
   void frame(uint64_t request, sk_sp<SkImage> image);
 
+  // A document's page `page`, asked for with Asking::Kind::Page, shown in place of the one before;
+  // null when it could not be drawn, which leaves that one. One for a request no longer shown is
+  // ignored.
+  void paged(uint64_t request, uint32_t page, sk_sp<SkImage> image);
+
+  // Shows a document's previous or next page, as its window's buttons do.
+  void turn(int pages);
+
   // How sizes and times are written: en-US by default. See Browser::conventions.
   void conventions(locale::Locale locale) { locale_ = std::move(locale); }
 
   // The window, a modeless dialog to attach to an element of the owner's declaration while ready().
   // `owner` guards its actions. Its caption is the name of what it shows.
   Popup popup(const Lifetime &owner);
-  Element view();
+  Element view(const Lifetime &owner);
   std::string title() const;
 
   // The size its window is given within `room`, for what it shows: a picture a pixel to a device
@@ -148,6 +176,7 @@ private:
   void decode();
   Element card();
   Element text();
+  Element pictured(const Lifetime &owner);
 
   Options options_;
   locale::Locale locale_;
@@ -156,6 +185,9 @@ private:
   Preview preview_;
   // The last request made, the one not yet answered, if any, and the one whose answer is shown.
   uint64_t requests_ = 0, pending_ = 0, answered_ = 0;
+
+  // The page asked for and not yet given, while one is.
+  std::optional<uint32_t> turning_;
 
   // The text shown, the columns each of its lines takes, and how many rows they wrap into at the
   // columns the window last had room for.

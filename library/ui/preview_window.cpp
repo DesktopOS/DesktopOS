@@ -51,6 +51,7 @@ void PreviewWindow::show(const Item *item) {
   }
   preview_ = Preview();
   answered_ = 0;
+  turning_.reset();
   document_.reset();
   decode();
 }
@@ -77,6 +78,7 @@ void PreviewWindow::close() {
   item_.reset();
   preview_ = Preview();
   answered_ = 0;
+  turning_.reset();
   document_.reset();
   sized_.reset();
   if (pending_ && options_.stop) {
@@ -126,6 +128,32 @@ void PreviewWindow::frame(uint64_t request, sk_sp<SkImage> image) {
     return;
   }
   preview_.image = std::move(image);
+}
+
+void PreviewWindow::paged(uint64_t request, uint32_t page, sk_sp<SkImage> image) {
+  if (request == 0 || request != answered_ || preview_.kind != Preview::Kind::Document ||
+      turning_ != page) {
+    return;
+  }
+  turning_.reset();
+  if (image) {
+    preview_.image = std::move(image);
+    preview_.page = page;
+  }
+}
+
+void PreviewWindow::turn(int pages) {
+  if (!options_.ask || !answered_ || preview_.kind != Preview::Kind::Document ||
+      preview_.status != Preview::Status::Decoded) {
+    return;
+  }
+  auto from = static_cast<int64_t>(turning_.value_or(preview_.page));
+  auto to = std::clamp<int64_t>(from + pages, 0, static_cast<int64_t>(preview_.pages) - 1);
+  if (to == from) {
+    return;
+  }
+  turning_ = static_cast<uint32_t>(to);
+  options_.ask(answered_, {.kind = Asking::Kind::Page, .page = *turning_});
 }
 
 Size PreviewWindow::size(const Room &room) {
@@ -202,14 +230,20 @@ Element PreviewWindow::card() {
     line("modified", "Modified " + formatTime(item_->modified, locale_));
   }
   if (!pending_) {
+    auto document = preview_.kind == Preview::Kind::Document;
     switch (preview_.status) {
     case Preview::Status::TooLarge:
-      line("why", "This picture is too large to preview.");
+      line("why", document ? "This document is too large to preview."
+                           : "This picture is too large to preview.");
       break;
     case Preview::Status::Failed:
       if (!preview_.format.empty()) {
-        line("why", "This picture could not be read.");
+        line("why",
+             document ? "This document could not be read." : "This picture could not be read.");
       }
+      break;
+    case Preview::Status::Locked:
+      line("why", "This document is protected by a password.");
       break;
     case Preview::Status::Missing:
       if (!item_->folder) {
@@ -242,30 +276,55 @@ Element PreviewWindow::text() {
                 {.gap = 0});
 }
 
-Element PreviewWindow::view() {
+// A picture, a pixel to a device pixel, over a status line saying what it is: its size and format,
+// a font's name, or which of a document's pages it is, with buttons going to the others.
+Element PreviewWindow::pictured(const Lifetime &owner) {
+  auto picture = image("picture", preview_.image, title(), ImageSize::Pixel);
+  picture.width = fill();
+  picture.height = fill();
+  auto room = column("room", {std::move(picture)});
+  room.height = fill();
+  std::vector<Element> cells;
+  std::string about;
+  if (preview_.kind == Preview::Kind::Font) {
+    // A specimen's size in pixels says nothing of the font: its name does.
+    about = (preview_.title.empty() ? std::string("Font") : preview_.title) +
+            (preview_.format.empty() ? std::string() : ", " + preview_.format) + ", " +
+            formatSize(item_->size, locale_);
+  } else if (preview_.kind == Preview::Kind::Document) {
+    auto shown = turning_.value_or(preview_.page);
+    about = "Page " + locale_.integer(shown + 1) + " of " + locale_.integer(preview_.pages) +
+            (preview_.format.empty() ? std::string() : ", " + preview_.format) + ", " +
+            formatSize(item_->size, locale_);
+    if (options_.ask && preview_.pages > 1) {
+      auto previous =
+          icon("previous", Icon::Back, "Previous page", {owner.token(), [this] { turn(-1); }});
+      previous.enabled = shown > 0;
+      previous.tooltip = "Previous page";
+      auto next = icon("next", Icon::Forward, "Next page", {owner.token(), [this] { turn(1); }});
+      next.enabled = shown + 1 < preview_.pages;
+      next.tooltip = "Next page";
+      // In one cell, with no divider between them.
+      auto turning = row("pages", {std::move(previous), std::move(next)}, {.gap = 0});
+      turning.width = content();
+      cells.push_back(std::move(turning));
+    }
+  } else {
+    about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
+            (preview_.format.empty() ? std::string() : " " + preview_.format) +
+            (preview_.kind == Preview::Kind::Animation ? ", animated, " : ", ") +
+            formatSize(item_->size, locale_);
+  }
+  cells.push_back(label("about", about));
+  return column("preview", {std::move(room), statusBar("status", std::move(cells))}, {.gap = 0});
+}
+
+Element PreviewWindow::view(const Lifetime &owner) {
   if (item_ && preview_.status == Preview::Status::Decoded && document_) {
     return text();
   }
   if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
-    auto picture = image("picture", preview_.image, title(), ImageSize::Pixel);
-    picture.width = fill();
-    picture.height = fill();
-    auto room = column("room", {std::move(picture)});
-    room.height = fill();
-    std::string about;
-    if (preview_.kind == Preview::Kind::Font) {
-      // A specimen's size in pixels says nothing of the font: its name does.
-      about = (preview_.title.empty() ? std::string("Font") : preview_.title) +
-              (preview_.format.empty() ? std::string() : ", " + preview_.format) + ", " +
-              formatSize(item_->size, locale_);
-    } else {
-      about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
-              (preview_.format.empty() ? std::string() : " " + preview_.format) +
-              (preview_.kind == Preview::Kind::Animation ? ", animated, " : ", ") +
-              formatSize(item_->size, locale_);
-    }
-    return column("preview", {std::move(room), statusBar("status", {label("about", about)})},
-                  {.gap = 0});
+    return pictured(owner);
   }
   // What is to come shows nothing until it has decoded, which is soon, rather than a card for a
   // moment first.
@@ -279,7 +338,7 @@ Element PreviewWindow::view() {
 
 Popup PreviewWindow::popup(const Lifetime &owner) {
   opened_ = true;
-  auto result = dialog(kPopup, title(), view(), kCardWidth, kCardHeight,
+  auto result = dialog(kPopup, title(), view(owner), kCardWidth, kCardHeight,
                        {owner.token(), [this] { close(); }});
   result.modeless = true;
   result.padding = 0;

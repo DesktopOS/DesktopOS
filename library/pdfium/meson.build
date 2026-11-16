@@ -1,0 +1,62 @@
+# libpdfium.so from the archives ports/pdfium compiled, with FreeType linked in rather than shared:
+# libskia.so keeps its own copy, and --exclude-libs keeps the two from answering each other's
+# calls. Upstream marks its API FPDF_EXPORT, which keeps default visibility in a component build;
+# everything else is hidden. See ports/pdfium/README.md.
+pdfium_shared_library = custom_target(
+  'libpdfium.so',
+  output: ['libpdfium.so', 'libpdfium.so.dbg'],
+  input: [
+    pdfium_library,
+    pdfium_third_party_library,
+    freetype_library,
+    libjpeg_shared_library[0],
+    libpng_shared_library[0],
+    zlib_shared_library[0],
+    icuuc_shared_library[0],
+    harfbuzz_subset_shared_library[0],
+    harfbuzz_shared_library[0],
+    cxx_shared_library[0],
+    base_shared_library[0],
+    compiler_rt_library,
+  ],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libpdfium.so',
+    '--no-undefined',
+    '--exclude-libs=libfreetype.a',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '@INPUT3@',
+    '@INPUT4@',
+    '@INPUT5@',
+    '@INPUT6@',
+    '@INPUT7@',
+    '@INPUT8@',
+    '@INPUT9@',
+    '@INPUT10@',
+    '@INPUT11@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+user_libraries += {'pdfium': pdfium_shared_library[0]}
+user_library_schemas += {'pdfium': []}

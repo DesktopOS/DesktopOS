@@ -1201,10 +1201,10 @@ package_manifests += files('files/files.json')
 # starts it names exactly what it may do, which is to read the one file. Its schema is the interface
 # it serves on its startup channel.
 capnp_schemas += {'preview': 'apps/previewer/preview.capnp'}
-program_sources += {'Previewer': files('previewer/main.cpp', 'previewer/font.cpp')}
+program_sources += {'Previewer': files('previewer/main.cpp', 'previewer/font.cpp', 'previewer/pdf.cpp')}
 program_schemas += {'Previewer': ['preview']}
-program_libraries += {'Previewer': ['skia', 'harfbuzz']}
-program_extra_flags += {'Previewer': skia_public_flags + harfbuzz_include}
+program_libraries += {'Previewer': ['skia', 'harfbuzz', 'pdfium']}
+program_extra_flags += {'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include}
 app_programs += ['Previewer']
 
 # The items services publish on the bar, whose interface services implement and libbar.so carries;

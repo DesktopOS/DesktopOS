@@ -3443,12 +3443,15 @@ void previewing() {
   };
   std::vector<Asked> asked;
   int stopped = 0;
+  std::vector<std::pair<uint64_t, files::Asking>> askings;
   files::PreviewWindow window(
       {.decode =
            [&](std::string path, uint32_t width, uint32_t height, uint64_t request) {
              asked.push_back({std::move(path), width, height, request});
            },
-       .stop = [&] { ++stopped; }});
+       .stop = [&] { ++stopped; },
+       .ask = [&](uint64_t request,
+                  files::Asking asking) { askings.emplace_back(request, asking); }});
 
   std::vector<std::pair<std::string, uint64_t>> listing;
   files::Browser browser(
@@ -3616,6 +3619,39 @@ void previewing() {
   window.follow(browser.selection());
   window.frame(animation, first.asImage());
   check(!window.preview().image, "a frame of a file no longer shown is ignored");
+
+  // A document shows a page at a time, with buttons asking for the one before it and after it.
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  auto document = asked.back().request;
+  window.decoded(document, {.status = files::Preview::Status::Decoded,
+                            .format = "PDF",
+                            .width = 612,
+                            .height = 792,
+                            .image = first.asImage(),
+                            .kind = files::Preview::Kind::Document,
+                            .pages = 3});
+  declared(tree);
+  check(text(tree, "about") == "Page 1 of 3, PDF, 1.5 KB" && tree.find("next") &&
+            !tree.find("previous")->element.enabled && tree.find("next")->element.enabled,
+        "a document says which of its pages it shows, and can go only forward from the first");
+  window.turn(1);
+  window.turn(1);
+  declared(tree);
+  check(askings.size() == 2 && askings[1].first == document &&
+            askings[1].second.kind == files::Asking::Kind::Page && askings[1].second.page == 2 &&
+            text(tree, "about") == "Page 3 of 3, PDF, 1.5 KB" &&
+            !tree.find("next")->element.enabled,
+        "the next page is asked for, from the one asked for last");
+  window.paged(document, 1, second.asImage());
+  check(window.preview().page == 0, "a page asked for before the last is not shown");
+  auto third = second.asImage();
+  window.paged(document, 2, third);
+  check(window.preview().page == 2 && window.preview().image == third, "the last one asked for is");
+  window.turn(1);
+  check(askings.size() == 2, "and there is none after the last");
+  browser.select("notes.txt");
+  window.follow(browser.selection());
 
   auto count = asked.size();
   window.follow(browser.selection());

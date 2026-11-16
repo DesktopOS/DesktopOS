@@ -752,7 +752,11 @@ private:
              ui::files::decode(previewer_, host, preview_, lifetime_, std::move(path), width,
                                height, request);
            },
-       .stop = [this] { previewer_.stop(); }}};
+       .stop = [this] { previewer_.stop(); },
+       .ask =
+           [this](uint64_t request, ui::files::Asking asking) {
+             ui::files::ask(previewer_, host, preview_, lifetime_, request, asking);
+           }}};
   ui::Commands commands_;
 
 public:

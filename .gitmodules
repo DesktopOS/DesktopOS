@@ -133,3 +133,18 @@
 [submodule "external/wuffs"]
 	path = external/wuffs
 	url = https://github.com/google/wuffs-mirror-release-c.git
+[submodule "external/pdfium"]
+	path = external/pdfium
+	url = https://pdfium.googlesource.com/pdfium
+[submodule "external/abseil-cpp"]
+	path = external/abseil-cpp
+	url = https://github.com/abseil/abseil-cpp.git
+[submodule "external/dragonbox"]
+	path = external/dragonbox
+	url = https://github.com/jk-jeon/dragonbox.git
+[submodule "external/fast_float"]
+	path = external/fast_float
+	url = https://github.com/fastfloat/fast_float.git
+[submodule "external/highway"]
+	path = external/highway
+	url = https://github.com/google/highway.git

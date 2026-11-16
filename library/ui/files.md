@@ -225,7 +225,7 @@ A file is shown as the picture it holds, a pixel of it to a device pixel (an
 [image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
-it ([fonts](#fonts)). A file holding text is shown as that text
+it ([fonts](#fonts)), and a PDF a page at a time ([documents](#documents)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
@@ -251,8 +251,9 @@ shows once more. A person moving it leaves it where they put it.
 
 The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
 most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives
-the answer back (`decoded`), and an animation's later frames one at a time (`frame`), so the window
-runs in the `declarative controls` host test, which checks its sizes too. An answer for a file no longer shown is dropped, and a folder, or the window
+the answer back (`decoded`), an animation's later frames one at a time (`frame`), and the pages a
+person turns to, which it asks for through `Options::ask` (`paged`), so the window runs in the
+`declarative controls` host test, which checks its sizes and pages too. An answer for a file no longer shown is dropped, and a folder, or the window
 closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
 file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
 
@@ -262,7 +263,8 @@ A preview decodes the picture a file holds, or reads its text, in Previewer
 ([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
-file, to read: it cannot open the log, start a program or see any other file. The Files application
+file and the system's fonts, to read: it cannot open the log, start a program or see any other
+file. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a
@@ -270,7 +272,7 @@ file does to the decoder reaches no other.
 
 The helper serves the `Preview` interface ([preview.capnp](../../apps/previewer/preview.capnp)) on
 its startup channel for as long as the preview shows its file, so it can go on giving what the file
-holds after the first answer: an animation's frames. The program calls `open` with the path, the
+holds after the first answer: an animation's frames and a document's pages. The program calls `open` with the path, the
 most pixels across and down it wants and the window's scale, and ends the helper, closing the
 channel, when the preview moves on or closes. The helper decodes with whichever of Skia's decoders
 the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO. A picture is turned upright as its
@@ -330,10 +332,32 @@ its style, as its weight and slant say, then the kind of font and the file's len
 `Cousine Regular, TrueType font, 523 KB`. A font FreeType does not read, such as WOFF, which the
 system's FreeType is built without, is shown as a file.
 
+### Documents
+
+A file holding a PDF (`%PDF-` within its first kilobyte) is shown a page at a time, each drawn by
+[PDFium](../../ports/pdfium/README.md) in the helper ([pdf.cpp](../../apps/previewer/pdf.cpp)), on
+white, a point to 4/3 of a logical unit at the scale `open` gives, as a page shows on the web at
+100%, or smaller to fit what was asked for. `open` answers the first page, the number of pages and
+the title the document's information gives, and `page` draws any other, which
+`Previewer::page` asks for. The window shows the page as it shows a picture, with its status line
+saying which page it is, `Page 2 of 12, PDF, 1.2 MB`, after buttons going to the page before and
+the page after (`PreviewWindow::turn`), each enabled while there is one. They ask the owner through
+`Options::ask`, which `ui::files::ask` answers with the page, given to `paged`; a person pressing
+again before a page arrives asks for the one after that, and only the page asked for last is shown.
+A page that could not be drawn leaves the one before.
+
+Annotations are drawn as their stored appearances, form fields among them. PDFium is built without
+a JavaScript engine, so a form's scripts do not run. A font the document names without embedding it
+is looked for in the system's fonts, `/Desktop/Fonts`, which `Previewer` lets the helper read as
+well as the file, and otherwise drawn with PDFium's own; a person's fonts are not offered to it. A
+document that cannot be opened without a password is `Locked`, which the window says, and one that
+does not open is `Failed`.
+
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
 EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
 each frame's color and that they keep to their durations, and one that ends after its last frame,
-shows specimens of a Latin font, an Arabic one and an emoji one, reads text with a byte order mark
+shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
+text in a font it does not embed and one locked by a password, reads text with a byte order mark
 and each line ending and the start of a long one, and checks a file holding NUL, a missing file and
 a decode another overtakes.
 

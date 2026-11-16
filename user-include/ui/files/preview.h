@@ -23,14 +23,18 @@ namespace desktop::ui::files {
 inline constexpr const char *kPreviewerProgram = "/Desktop/Apps/Previewer";
 inline constexpr uint32_t kPreviewStartupHandle = 1;
 
+// The system's fonts, which the helper may read as well as the file, for a document naming fonts it
+// does not embed.
+inline constexpr const char *kSystemFonts = "/Desktop/Fonts";
+
 // The most text a preview shows: the start of a file holding more.
 inline constexpr size_t kLargestPreviewText = 1u << 20;
 
-// Shows files, one at a time, each in Previewer started restricted to reading that one file, with
-// no other service, so that what a file does to the decoder reaches nothing else. The helper stays
-// while the file is shown, to give an animation's frames, and ends when the next file is shown or
-// stop() is called. A helper that has not answered within kTimeout of being asked is ended.
-// Belongs to the executor's thread; stop it before the executor drains.
+// Shows files, one at a time, each in Previewer started restricted to reading that one file and the
+// system's fonts, with no other service, so that what a file does to the decoder reaches nothing
+// else. The helper stays while the file is shown, to give an animation's frames, and ends when the
+// next file is shown or stop() is called. A helper that has not answered within kTimeout of being
+// asked is ended. Belongs to the executor's thread; stop it before the executor drains.
 class Export Previewer {
 public:
   static constexpr uint64_t kTimeout = 10000000; // microseconds
@@ -51,6 +55,10 @@ public:
   // another file is shown, or the helper failed.
   base::Async<sk_sp<SkImage>> nextFrame();
 
+  // Page `index` of the document the last decode answered, counting from zero, drawn as the first
+  // was; or null when it could not be drawn, another file is shown, or the helper failed.
+  base::Async<sk_sp<SkImage>> page(uint32_t index);
+
   // Ends the file shown: its helper, and any decode or frame under way, which answers promptly.
   void stop();
 
@@ -69,4 +77,10 @@ private:
 Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
                    const Lifetime &owner, std::string path, uint32_t width, uint32_t height,
                    uint64_t request);
+
+// Does what a person asked of what the decode `request` answered with `previewer`, as a host's
+// asynchronous work, and gives the answer to the window unless `owner` has been canceled: a page to
+// paged(). For PreviewWindow::Options::ask.
+Export void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window,
+                const Lifetime &owner, uint64_t request, Asking asking);
 } // namespace desktop::ui::files

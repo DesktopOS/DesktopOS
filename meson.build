@@ -757,6 +757,7 @@ subdir('ports/opus')
 subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
+subdir('ports/pdfium')
 subdir('ports/openssl')
 subdir('ports/curl')
 subdir('ports/sqlite')
@@ -1914,8 +1915,10 @@ system_libraries = {
   'libvulkan_virtio.so': mesa_icds[0],
   'vulkan/icd.d/virtio_icd.json': mesa_icds[1],
   'libharfbuzz.so': harfbuzz_shared_library[0],
+  'libharfbuzz-subset.so': harfbuzz_subset_shared_library[0],
   'libicuuc.so': icuuc_shared_library[0],
   'libicui18n.so': icui18n_shared_library[0],
+  'libpdfium.so': pdfium_shared_library[0],
   'liblocale.so': locale_shared_library[0],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
@@ -2307,6 +2310,14 @@ license_files = {
   'mlibc': 'external/mlibc/LICENSE',
   'openssh': 'external/openssh/LICENCE',
   'opus': 'external/opus/COPYING',
+  'pdfium/LICENSE': 'external/pdfium/LICENSE',
+  'pdfium/abseil-cpp': 'external/abseil-cpp/LICENSE',
+  'pdfium/agg23': 'external/pdfium/third_party/agg23/copying',
+  'pdfium/dragonbox': 'external/dragonbox/LICENSE-Boost',
+  'pdfium/fast_float': 'external/fast_float/LICENSE-MIT',
+  'pdfium/highway': 'external/highway/LICENSE',
+  'pdfium/lcms': 'external/pdfium/third_party/lcms/src/LICENSE',
+  'pdfium/libopenjpeg': 'external/pdfium/third_party/libopenjpeg/src/LICENSE',
   'openssl': 'external/openssl/LICENSE.txt',
   'python/LICENSE': 'external/cpython/LICENSE',
   'python/license.rst': 'external/cpython/Doc/license.rst',

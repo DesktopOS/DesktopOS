@@ -71,4 +71,33 @@ bool isFont(const SkData &contents);
 // saying what it is in `answer`; see font.cpp.
 ::PreviewStatus showFont(sk_sp<SkData> contents, const Asked &asked,
                          ::Preview::OpenResults::Builder answer, Pages &pages);
+// Whether `contents` hold a PDF document.
+bool isDocument(const SkData &contents);
+
+// A PDF document, which PDFium draws a page at a time; see pdf.cpp.
+class Document {
+public:
+  Document() = default;
+  ~Document();
+  Document(const Document &) = delete;
+  Document &operator=(const Document &) = delete;
+
+  // Opens the document `contents` hold and draws its first page into pages, saying what it is in
+  // `answer`.
+  ::PreviewStatus open(sk_sp<SkData> contents, const Asked &asked,
+                       ::Preview::OpenResults::Builder answer, Pages &pages);
+
+  // Draws page `index`, as open() drew the first.
+  ::PreviewStatus page(uint32_t index, ::Preview::PageResults::Builder answer, Pages &pages);
+
+private:
+  ::PreviewStatus draw(int index, Pages &pages);
+
+  // The file's contents, which PDFium reads from for as long as the document is open.
+  sk_sp<SkData> contents_;
+  void *document_ = nullptr;
+  int pages_ = 0;
+  Asked asked_;
+  SkImageInfo given_;
+};
 } // namespace desktop::ui::files::previewer

@@ -153,6 +153,42 @@ std::vector<uint8_t> gif(uint8_t side, const std::vector<SkColor> &colors, bool 
   return bytes;
 }
 
+// A PDF of the objects given, numbered from 1 in order, the first the catalog, with an information
+// dictionary giving `title`, if it is not empty, and `trailer` added to its trailer.
+std::string pdf(const std::vector<std::string> &objects, const std::string &title = {},
+                const std::string &trailer = {}) {
+  std::string out = "%PDF-1.4\n";
+  std::vector<size_t> offsets;
+  auto all = objects;
+  if (!title.empty()) {
+    all.push_back("<< /Title (" + title + ") >>");
+  }
+  for (size_t index = 0; index < all.size(); ++index) {
+    offsets.push_back(out.size());
+    out += std::to_string(index + 1) + " 0 obj\n" + all[index] + "\nendobj\n";
+  }
+  auto xref = out.size();
+  out += "xref\n0 " + std::to_string(all.size() + 1) + "\n0000000000 65535 f \n";
+  for (auto offset : offsets) {
+    char line[32];
+    std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
+    out += line;
+  }
+  out += "trailer\n<< /Size " + std::to_string(all.size() + 1) + " /Root 1 0 R" +
+         (title.empty() ? std::string() : " /Info " + std::to_string(all.size()) + " 0 R") +
+         trailer + " >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+  return out;
+}
+
+// A page 200 points by 100 drawing `content`, and its content stream, as objects `at` and `at + 1`.
+std::vector<std::string> page(int at, const std::string &content,
+                              const std::string &resources = {}) {
+  return {"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents " +
+              std::to_string(at + 1) + " 0 R" + resources + " >>",
+          "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
+              "\nendstream"};
+}
+
 bool near(SkColor got, SkColor wanted) {
   return std::abs(int(SkColorGetR(got)) - int(SkColorGetR(wanted))) <= 32 &&
          std::abs(int(SkColorGetG(got)) - int(SkColorGetG(wanted))) <= 32 &&
@@ -218,6 +254,9 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   auto log = folder + "/long.log";
   auto looping = folder + "/looping.gif";
   auto once = folder + "/once.gif";
+  auto shapes = folder + "/shapes.pdf";
+  auto words = folder + "/words.pdf";
+  auto locked = folder + "/locked.pdf";
   constexpr auto kAvif = "/User/Apps/ImageFixture/colors-animated-8bpc.avif";
 
   auto preview = co_await previewer.decode(png, 256, 256);
@@ -314,6 +353,34 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(preview.kind == Kind::Font && preview.image && inked(preview) > 0,
                "and one with neither, the first of its characters");
 
+  // A PDF shows its first page, a point to 4/3 of a unit, and draws any other asked for.
+  preview = co_await previewer.decode(shapes, 2048, 2048, 1);
+  if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Document &&
+                        preview.format == "PDF" && preview.pages == 2 && preview.title == "Shapes",
+                    "a PDF is a document of its pages, with its title")) {
+    base::logError("PDF: status %d, kind %d, format '%s', %u pages, title '%s', %dx%d.",
+                   static_cast<int>(preview.status), static_cast<int>(preview.kind),
+                   preview.format.c_str(), preview.pages, preview.title.c_str(),
+                   preview.image ? preview.image->width() : 0,
+                   preview.image ? preview.image->height() : 0);
+  }
+  checks.check(sized(preview, 267, 133) && near(colorAt(preview, 0.5f, 0.5f), SK_ColorRED) &&
+                   near(colorAt(preview, 0.02f, 0.02f), SK_ColorWHITE),
+               "its first page is drawn on white, a point to 4/3 of a unit");
+  auto pageTwo = co_await previewer.page(1);
+  Preview secondPage;
+  secondPage.image = pageTwo;
+  checks.check(pageTwo && near(colorAt(secondPage, 0.5f, 0.5f), SK_ColorBLUE),
+               "and another page when asked for it");
+  checks.check(!(co_await previewer.page(2)), "but not a page it does not have");
+  preview = co_await previewer.decode(words, 2048, 2048, 2);
+  checks.check(preview.status == Status::Decoded && sized(preview, 533, 267) &&
+                   inked(preview) > 100,
+               "text in a font it does not embed is drawn, at the scale asked for");
+  preview = co_await previewer.decode(locked, 2048, 2048, 1);
+  checks.check(preview.status == Status::Locked && preview.kind == Kind::Document,
+               "one that needs a password says so");
+
   preview = co_await previewer.decode(text, 64, 64);
   checks.check(preview.status == Status::Decoded && preview.format == "Text" &&
                    preview.kind == Kind::Text && !preview.image &&
@@ -371,6 +438,29 @@ int usePreviews() {
   auto turned = turnedJpeg();
   auto looping = gif(8, {SK_ColorRED, SK_ColorBLUE}, true);
   auto once = gif(8, {SK_ColorRED, SK_ColorBLUE}, false);
+  // Two pages, each a red or blue rectangle inside a margin; a page of Helvetica, which it names
+  // without embedding; and one whose encryption no empty password opens.
+  std::vector<std::string> shapesObjects = {"<< /Type /Catalog /Pages 2 0 R >>",
+                                            "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>"};
+  for (const auto &part : page(3, "1 0 0 rg 20 10 160 80 re f")) {
+    shapesObjects.push_back(part);
+  }
+  for (const auto &part : page(5, "0 0 1 rg 20 10 160 80 re f")) {
+    shapesObjects.push_back(part);
+  }
+  auto shapesPdf = pdf(shapesObjects, "Shapes");
+  std::vector<std::string> wordsObjects = {"<< /Type /Catalog /Pages 2 0 R >>",
+                                           "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"};
+  for (const auto &part : page(3, "BT /F1 36 Tf 10 40 Td (Hello, PDF) Tj ET",
+                               " /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 "
+                               "/BaseFont /Helvetica >> >> >>")) {
+    wordsObjects.push_back(part);
+  }
+  auto wordsPdf = pdf(wordsObjects);
+  auto lockedPdf =
+      pdf(shapesObjects, {},
+          " /Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <" + std::string(64, 'a') + "> /U <" +
+              std::string(64, 'b') + "> >> /ID [<00> <00>]");
   auto green = bitmap(40, 20, SK_ColorGREEN);
   const char text[] = "\xef\xbb\xbf"
                       "First line\r\nSecond\rThird \xc3\xa9\n";
@@ -386,6 +476,12 @@ int usePreviews() {
           write(folder + "/green.bmp", green.data(), green.size()) &&
           write(folder + "/looping.gif", looping.data(), looping.size()) &&
           write(folder + "/once.gif", once.data(), once.size()) &&
+          write(folder + "/shapes.pdf", reinterpret_cast<const uint8_t *>(shapesPdf.data()),
+                shapesPdf.size()) &&
+          write(folder + "/words.pdf", reinterpret_cast<const uint8_t *>(wordsPdf.data()),
+                wordsPdf.size()) &&
+          write(folder + "/locked.pdf", reinterpret_cast<const uint8_t *>(lockedPdf.data()),
+                lockedPdf.size()) &&
           write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1) &&
           write(folder + "/binary.dat", binary, sizeof(binary)) &&
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
@@ -403,8 +499,9 @@ int usePreviews() {
     executor.drain();
   }
 
-  for (const char *name : {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "looping.gif",
-                           "once.gif", "notes.txt", "binary.dat", "long.log"}) {
+  for (const char *name :
+       {"halves.png", "halves.jpg", "turned.jpg", "green.bmp", "looping.gif", "once.gif",
+        "shapes.pdf", "words.pdf", "locked.pdf", "notes.txt", "binary.dat", "long.log"}) {
     unlink((folder + "/" + name).c_str());
   }
   rmdir(folder.c_str());

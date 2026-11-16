@@ -38,6 +38,20 @@ harfbuzz_library = static_library(
   pic: true,
 )
 
+# The subsetter, upstream's second amalgamation (src/harfbuzz-subset.cc), built as upstream builds it,
+# into a library of its own over libharfbuzz.so. PDFium (ports/pdfium) cuts the fonts it embeds in a
+# document it writes down to the glyphs used with it; nothing else here calls it.
+harfbuzz_subset_library = static_library(
+  'harfbuzz-subset',
+  files('../../external/harfbuzz/src/harfbuzz-subset.cc'),
+  cpp_args: user_flags + user_include + ['-std=gnu++23', '-O2'] + harfbuzz_flags + [
+    '-fvisibility=hidden',
+    '-fvisibility-inlines-hidden',
+    '-DHB_EXTERN=__attribute__((visibility("default"))) extern',
+  ],
+  pic: true,
+)
+
 # The same for the build machine's tests, against its own C++ library.
 harfbuzz_native_library = static_library(
   'harfbuzz-native',

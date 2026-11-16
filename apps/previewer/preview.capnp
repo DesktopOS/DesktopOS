@@ -19,6 +19,9 @@ enum PreviewStatus {
 
   # It would not decode.
   failed @4;
+
+  # It is a document that cannot be read without a password.
+  locked @5;
 }
 
 # What a file is shown as.
@@ -35,6 +38,10 @@ enum PreviewKind {
 
   # A font, shown as a picture of a specimen of it.
   font @3;
+
+  # A document of pages, each drawn as a picture: a PDF. The answer to `open` carries the first, and
+  # `page` draws any of them.
+  document @4;
 }
 
 # The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each
@@ -61,19 +68,22 @@ interface Preview {
     kind :PreviewKind,
 
     # The format, as a person names it: "PNG", "JPEG", "GIF", "WebP", "AVIF", "BMP", "WBMP" or
-    # "ICO", "Text", or "TrueType font", "OpenType font" or "font collection". Empty when it is not
-    # known.
+    # "ICO", "Text", "TrueType font", "OpenType font" or "font collection", or "PDF". Empty when it
+    # is not known.
     format :Text,
 
-    # What the file calls what it holds: a font's family and style.
+    # What the file calls what it holds: a font's family and style, or a document's title.
     title :Text,
 
-    # The picture's own size, upright, in pixels.
+    # The picture's own size, upright, in pixels, or a document's first page's, in points.
     width :UInt32,
     height :UInt32,
 
-    # A picture's pixels, or an animation's first frame's.
+    # A picture's pixels, an animation's first frame's, or a document's first page's.
     pixels :PreviewPixels,
+
+    # How many pages a document has.
+    pages :UInt32,
 
     # How long an animation's first frame shows, in milliseconds.
     duration :UInt32,
@@ -94,5 +104,13 @@ interface Preview {
     pixels :PreviewPixels,
     duration :UInt32,
     last :Bool,
+    contents :UInt32 $Rpc.handle(pageset));
+
+  # The document's page `index`, counting from zero, drawn as `open` drew the first: on white, at
+  # the scale it gave, no larger than the size it gave. Answers `failed` for a page the document does
+  # not have, or a file that is not a document.
+  page @2 (index :UInt32) -> (
+    status :PreviewStatus,
+    pixels :PreviewPixels,
     contents :UInt32 $Rpc.handle(pageset));
 }

@@ -32,7 +32,8 @@ namespace {
 // The format names the helper may answer with; anything else is shown as no format.
 constexpr std::string_view kFormats[] = {
     "PNG", "JPEG", "WebP", "AVIF",          "BMP",           "WBMP",
-    "ICO", "GIF",  "Text", "TrueType font", "OpenType font", "font collection"};
+    "ICO", "GIF",  "Text", "TrueType font", "OpenType font", "font collection",
+    "PDF"};
 
 // The most of a title shown, in bytes.
 constexpr size_t kLongestTitle = 200;
@@ -47,6 +48,8 @@ Preview::Status statusOf(::PreviewStatus status) {
     return Preview::Status::Unknown;
   case ::PreviewStatus::TOO_LARGE:
     return Preview::Status::TooLarge;
+  case ::PreviewStatus::LOCKED:
+    return Preview::Status::Locked;
   case ::PreviewStatus::FAILED:
     break;
   }
@@ -61,6 +64,8 @@ Preview::Kind kindOf(::PreviewKind kind) {
     return Preview::Kind::Text;
   case ::PreviewKind::FONT:
     return Preview::Kind::Font;
+  case ::PreviewKind::DOCUMENT:
+    return Preview::Kind::Document;
   case ::PreviewKind::PICTURE:
     break;
   }
@@ -134,11 +139,15 @@ struct Previewer::Running {
   std::unique_ptr<base::rpc::Client> transport;
   base::Timer watchdog = base::Timer::create();
   base::Timer pace = base::Timer::create();
-  bool calling = false;
+  // Calls made and not yet answered.
+  int calling = 0;
   bool ended = false;
 
-  // The size pixels were asked for at, which no frame may exceed.
+  // The size pixels were asked for at, which no frame or page may exceed.
   uint32_t width = 0, height = 0;
+
+  // A document's page count, as the helper answered it.
+  uint32_t pages = 0;
 
   // The next frame, asked for when the one before it was given, and when it was asked for; and when
   // it is due.
@@ -154,12 +163,13 @@ struct Previewer::Running {
 
   // A call answered within kTimeout of `since`, or the helper is ended; and one answered.
   void call(base::Deadline since) {
-    calling = true;
+    ++calling;
     watchdog.set(since + std::chrono::microseconds(kTimeout));
   }
   void settled() {
-    calling = false;
-    watchdog.set(base::deadlineAfter(std::chrono::hours(24)));
+    if (--calling == 0) {
+      watchdog.set(base::deadlineAfter(std::chrono::hours(24)));
+    }
   }
 
   void end() {
@@ -192,7 +202,7 @@ void Previewer::stop() {
 namespace {
 // Ends the helper if a call to it is not answered in time, until it ends.
 base::Task watch(base::Executor &executor, std::shared_ptr<void> held, base::TimerRef watchdog,
-                 const bool *calling, const bool *ended, std::function<void()> end) {
+                 const int *calling, const bool *ended, std::function<void()> end) {
   while (!*ended) {
     (void)co_await base::Awaitable(executor, watchdog.handle());
     if (*ended) {
@@ -240,13 +250,16 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   auto launch = loader.launchRequest();
   launch.setName(kPreviewerProgram);
   launch.initArguments(1).set(0, "Previewer");
-  // Nothing but the one file, to read; not even the log.
+  // Nothing but the one file, and the system's fonts for a document naming fonts it does not
+  // embed, to read; not even the log.
   auto restriction = launch.initRestriction();
   restriction.initUses(1).set(0, "vfs");
   restriction.setView(true);
-  auto view = restriction.initFiles(1);
+  auto view = restriction.initFiles(2);
   view[0].setPath(path.c_str());
   view[0].setWrite(false);
+  view[1].setPath(kSystemFonts);
+  view[1].setWrite(false);
   launch.initHandleIds(1).set(0, kPreviewStartupHandle);
   launch.handles.handles.emplace_back(
       base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
@@ -317,6 +330,10 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     preview.height = answer.getHeight();
     preview.status = statusOf(answer.getStatus());
     preview.kind = kindOf(answer.getKind());
+    if (preview.kind == Preview::Kind::Document) {
+      preview.pages = answer.getPages();
+      running->pages = preview.pages;
+    }
     if (preview.status == Preview::Status::Decoded) {
       auto carried = answered.handles.contents.take();
       if (carried.valid()) {
@@ -344,6 +361,35 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     preview = Preview();
   }
   co_return preview;
+}
+
+base::Async<sk_sp<SkImage>> Previewer::page(uint32_t index) {
+  auto running = running_;
+  if (!running || !running->transport || index >= running->pages) {
+    co_return nullptr;
+  }
+  auto generation = generation_;
+  rpc::Preview::Client helper(*running->transport);
+  auto request = helper.pageRequest();
+  request.setIndex(index);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto answered = co_await request.send();
+  running->settled();
+  if (generation != generation_ || !answered.ok()) {
+    co_return nullptr;
+  }
+  try {
+    auto answer = answered.results();
+    auto carried = answered.handles.contents.take();
+    if (statusOf(answer.getStatus()) != Preview::Status::Decoded || !carried.valid()) {
+      co_return nullptr;
+    }
+    auto pixels = answer.getPixels();
+    co_return mapped(base::PagesetRef(carried.handle()), pixels.getWidth(), pixels.getHeight(),
+                     pixels.getRowBytes(), running->width, running->height);
+  } catch (const std::exception &) {
+    co_return nullptr;
+  }
 }
 
 base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
@@ -422,6 +468,24 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
   co_return true;
 }
 } // namespace
+
+namespace {
+base::Async<bool> askInto(Previewer &previewer, PreviewWindow *window, std::weak_ptr<bool> token,
+                          uint64_t request, Asking asking) {
+  auto image = co_await previewer.page(asking.page);
+  if (auto held = token.lock(); held && *held) {
+    window->paged(request, asking.page, std::move(image));
+  }
+  co_return true;
+}
+} // namespace
+
+void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
+         uint64_t request, Asking asking) {
+  host.perform([&previewer, window = &window, token = owner.token(), request, asking] {
+    return askInto(previewer, window, token, request, asking);
+  });
+}
 
 void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
             std::string path, uint32_t width, uint32_t height, uint64_t request) {

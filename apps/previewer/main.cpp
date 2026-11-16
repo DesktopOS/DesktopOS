@@ -202,6 +202,11 @@ public:
   // The animation's next frame, in pages.
   ::PreviewStatus nextFrame(::Preview::NextFrameResults::Builder answer, Pages &pages);
 
+  // A document's page, in pages.
+  ::PreviewStatus page(uint32_t index, ::Preview::PageResults::Builder answer, Pages &pages) {
+    return document_ ? document_->page(index, answer, pages) : ::PreviewStatus::FAILED;
+  }
+
 private:
   ::PreviewStatus decodePicture(::Preview::OpenResults::Builder answer, Pages &pages);
   bool decodeFrame(int index);
@@ -225,6 +230,9 @@ private:
   int next_ = 0;
   int played_ = 0;
   int repetitions_ = 0;
+
+  // A document, which stays open to draw its pages.
+  std::unique_ptr<Document> document_;
 };
 
 ::PreviewStatus Shown::open(const char *path, const Asked &asked,
@@ -245,6 +253,15 @@ private:
       if (shown != ::PreviewStatus::UNKNOWN) {
         return shown;
       }
+    }
+    if (isDocument(*encoded_)) {
+      if (length > kLargestFile) {
+        answer.setKind(::PreviewKind::DOCUMENT);
+        answer.setFormat("PDF");
+        return ::PreviewStatus::TOO_LARGE;
+      }
+      document_ = std::make_unique<Document>();
+      return document_->open(encoded_, asked, answer, pages);
     }
     if (!giveText(*encoded_, length, answer, pages)) {
       return ::PreviewStatus::UNKNOWN;
@@ -458,6 +475,18 @@ public:
     auto answer = context.results();
     Pages pages;
     auto status = shown_.nextFrame(answer, pages);
+    answer.setStatus(status);
+    if (status == ::PreviewStatus::DECODED) {
+      give(context.handles.contents, pages);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled page(PageContext context) override {
+    auto answer = context.results();
+    Pages pages;
+    auto status = shown_.page(context.params().getIndex(), answer, pages);
     answer.setStatus(status);
     if (status == ::PreviewStatus::DECODED) {
       give(context.handles.contents, pages);
