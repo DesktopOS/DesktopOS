@@ -1381,7 +1381,8 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
   in firmware's mode, with firmware's delivery deadlines. Mode changes, EDID, hotplug,
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
-  library.
+  library. Lighting the HDMI port's display is planned in
+  [displays-proposal.md](../../services/displays-proposal.md#the-laptop).
 - **Suspend for one panel.** Waking lights only a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a
   machine without one refuses to suspend. On the laptop a suspend to RAM (production build,

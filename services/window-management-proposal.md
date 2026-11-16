@@ -23,7 +23,7 @@ to where it was, and floating is an explicit exception rather than the default.
   refines placement within the application the Loader named.
 - **Multiple displays get a saved layout per set of connected displays**, rather than reflowing one
   layout across them: deterministic, and what docking needs. This waits on the compositor driving
-  more than one output.
+  more than one output; [displays-proposal.md](displays-proposal.md) is the plan.
 
 ## Proposed
 
@@ -39,7 +39,6 @@ to where it was, and floating is an explicit exception rather than the default.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.
 - Launching a workspace's applications when it is first activated, then full session restore
   through a protocol applications opt into.
-- A saved layout per set of displays, once there is more than one output.
 - An optional focus-follows-pointer setting; click-to-focus with click-through stays the default.
 - A standard way for background programs to report state to the panel, rather than each drawing
   its own icon.
