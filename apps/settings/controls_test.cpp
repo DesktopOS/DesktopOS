@@ -3387,6 +3387,42 @@ void browsing() {
                .canceled = [&] { ++canceled; }});
   dialog.cancel();
   check(canceled == 1 && !dialog.shown(), "Cancel closes without a choice");
+
+  // Choose Folder: only folders shown; the folder shown chosen with no name, one named in it
+  // otherwise, and going into a folder forgets the name; the request's check refuses.
+  auto showFolders = [&] {
+    dialog.show({.mode = files::FileDialog::Mode::Folder,
+                 .path = "/Home",
+                 .note = "Player will see everything in the folder you choose.",
+                 .chosen = [&](std::string path) { chosen.push_back(path); },
+                 .check =
+                     [](const std::string &path) {
+                       return files::FileDialog::Check{path == "/Home/zed" ? "Not that one." : ""};
+                     }});
+    reply(files::Listing::Status::Listed, entries);
+  };
+  showFolders();
+  check(!files::Filter{"Folders", {}, true}.matches("x") && dialog.browser().shown().size() == 2 &&
+            dialog.title() == "Choose Folder",
+        "a Choose Folder dialog shows files, or is not named so");
+  check(dialogTree.update(dialog.popup().content), "a Choose Folder dialog declares");
+  dialog.accept();
+  check(chosen.back() == "/Home" && !dialog.shown(), "Choose without a name chose another folder");
+  showFolders();
+  dialog.name("beta.txt");
+  dialog.accept();
+  check(dialog.shown() && !dialog.message().empty(), "a file's name was chosen as a folder");
+  dialog.name("zed");
+  dialog.accept();
+  check(dialog.shown() && dialog.message() == "Not that one.", "a refused folder was chosen");
+  dialog.name("Alpha");
+  dialog.browser().select("Alpha");
+  dialog.browser().open();
+  reply(files::Listing::Status::Listed, {});
+  check(asked.back().first == "/Home/Alpha" && dialog.name().empty(),
+        "going into a folder kept the name chosen before");
+  dialog.accept();
+  check(chosen.back() == "/Home/Alpha" && !dialog.shown(), "the folder gone into was not chosen");
 }
 
 // The window previewing a browser's selection: Preview opening and closing it while the table has

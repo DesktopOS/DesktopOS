@@ -7,18 +7,20 @@
 #include <ui/files/preview_window.h>
 #include <vector>
 
-// The system's open and save dialogs: a Browser with a file name, a choice of file types, and the
-// button that chooses. The Open service shows one in a dialog of an application's window, so the
-// application sees only what is chosen; an application asks for one with SystemFileDialog
-// (listing.h). It can also be shown as a declared dialog, attaching popup() to an element while
-// shown() is true. See library/ui/files.md#dialogs.
+// The system's open, save and Choose Folder dialogs: a Browser with a file name, a choice of file
+// types, and the button that chooses. The Open service shows one in a dialog of an application's
+// window, so the application sees only what is chosen; an application asks for one with
+// SystemFileDialog (listing.h). It can also be shown as a declared dialog, attaching popup() to an
+// element while shown() is true. See library/ui/files.md#dialogs.
 namespace desktop::ui::files {
 
 class Export FileDialog {
 public:
-  enum class Mode : uint8_t { Open, Save };
+  // Open chooses a file there is, Save a name to write, and Folder a folder there is: the one
+  // shown, or one named in it.
+  enum class Mode : uint8_t { Open, Save, Folder };
 
-  // What a Save of a path needs before the path is chosen, beyond agreeing to replace a file there.
+  // What a Save or a Folder needs before a path is chosen, beyond agreeing to replace a file there.
   struct Check {
     std::string refused; // Why it may not be chosen, for the status line; empty if it may.
     std::string caution; // A sentence the person must agree to first; empty for none.
@@ -26,7 +28,7 @@ public:
 
   struct Request {
     Mode mode = Mode::Open;
-    std::string title; // Its caption; "Open" or "Save As" when empty.
+    std::string title; // Its caption; "Open", "Save As" or "Choose Folder" when empty.
 
     // Where it starts: a folder, or a file, whose folder it shows with the file selected. Empty,
     // or one that cannot be listed, starts in `home`.
@@ -36,14 +38,19 @@ public:
     std::string name;
 
     // The kinds of file it offers, the first chosen at the start. "All files" is added after them.
+    // A Folder shows only folders, and offers no kinds.
     std::vector<Filter> filters;
 
-    // Hears the path chosen: an existing file for Open, and for Save a name in an existing folder,
-    // which the person has agreed to replace when it exists.
+    // A sentence shown above the buttons, such as what choosing gives a program. Optional.
+    std::string note;
+
+    // Hears the path chosen: an existing file for Open, for Save a name in an existing folder,
+    // which the person has agreed to replace when it exists, and for Folder an existing folder.
     std::function<void(std::string path)> chosen;
 
-    // Checks a path a Save would choose, before it asks whether to replace it. Optional: the Open
-    // service has a person agree before a program saves a startup file the namespace protects.
+    // Checks a path a Save or a Folder would choose, before it asks whether to replace it.
+    // Optional: the Open service has a person agree before a program saves a startup file the
+    // namespace protects, and refuses a folder that holds applications' data.
     std::function<Check(const std::string &path)> check;
 
     // Hears the dialog closed without a choice. Optional.
@@ -90,11 +97,12 @@ public:
   void name(std::string value) { name_.set(std::move(value)); }
   const std::string &message() const { return message_; }
 
-  // What the Open or Save button does: opens a folder the name names, goes to a path typed with a
-  // slash, chooses a file, or asks before replacing one or saving where the request's check
-  // cautions.
+  // What the Open, Save or Choose button does: opens a folder the name names, goes to a path typed
+  // with a slash, chooses a file, or asks before replacing one or saving where the request's check
+  // cautions. For a Folder, it chooses the folder the name names, or with no name the one shown.
   void accept();
-  // Whether a Save waits for the person to agree to replace a file, or to the check's caution.
+  // Whether a Save or a Folder waits for the person to agree to replace a file, or to the check's
+  // caution.
   bool confirming() const { return !confirming_.empty(); }
   void replace();
 
@@ -112,6 +120,10 @@ public:
   std::function<void(const std::string &folder)> folderShown;
 
 private:
+  void acceptFolder(const std::string &typed);
+  // Chooses `path` once the request's check allows it, asking first where it cautions or, with
+  // `replacing`, a file is there.
+  void confirm(const std::string &path, bool replacing);
   void finish(std::string path);
   void filterChanged();
 
@@ -124,7 +136,7 @@ private:
   State<std::string> type_{std::string()};
   std::vector<Filter> filters_;
   std::string message_;
-  std::string confirming_; // the path a Save waits for the person to agree to
+  std::string confirming_; // the path a Save or a Folder waits for the person to agree to
   bool replacing_ = false; // whether a file is there
   std::string caution_;    // what the person agrees to beyond replacing it
   std::string home_;

@@ -252,7 +252,8 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
 - **Given files.** The launch's `grants`, the files of an [intent](../services/open.md#intents),
   are added to that view, each replacing a grant of the same path. Each must be within what the
   session `grantor`, the program that asked for the opening, sees; otherwise the launch fails with
-  `kAccessDenied`.
+  `kAccessDenied`. Its `kept`, the folders a person chose for the application
+  ([chosen folders](../services/open.md#chosen-folders)), are added the same way, with no grantor.
 - **Widening.** `Loader.widen` adds files to a running program's view, as the Open service does
   once a person has chosen a file for it or dropped one on its window. They reach the program, the
   running programs it launched, directly or through others, that see what it sees, having been given

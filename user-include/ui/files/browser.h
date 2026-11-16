@@ -112,6 +112,8 @@ Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::strin
 struct Filter {
   std::string name;
   std::vector<std::string> extensions; // without the dot, lower case
+  // Whether it matches no file at all, so that only folders are shown, as a Choose Folder dialog's.
+  bool foldersOnly = false;
 
   // Whether a file name ends in one of the extensions, ignoring case.
   Export bool matches(std::string_view file) const;

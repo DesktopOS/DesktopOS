@@ -158,7 +158,8 @@ capability per session. This is built, private `/tmp` included:
 
 An application opened from the desktop sees its data directory and its powerbox grants. One that
 needs a whole library, such as a music player, a photo manager, an IDE or a backup tool, declares a
-folder (`Music`, or all of `Home`), which appears on its review sheet. **Built**: an opened program
+folder (`Music`, or all of `Home`), which appears on its review sheet, or has a person choose one in
+a Choose Folder dialog, which it then sees every time it starts. **Built**: an opened program
 also sees the system volume and settings to read, and a manifest declares folders in `files`.
 
 ### Network
@@ -266,8 +267,15 @@ and a Terminal passes them on to the sandbox its shell runs in
 ([dropping files](services/terminal.md#dropping-files)). Pasting files gives nothing, since any
 window with focus can read the clipboard whenever it likes, which is no one's choice.
 
-**Proposed: how long a grant lasts, folders, and recent documents.** A person picking a file needs
-no later review; what keeps reaching past the application, the network, folders and keys, does. So:
+**Built** for folders: a folder a person chooses in a dialog's Choose Folder mode is the
+application's every time it starts, as a folder its manifest declares and its review sheet approved
+is, until it is revoked on the Privacy page, which lists chosen folders and can add one through the
+same dialog for a program that never shows it ([chosen folders](services/open.md#chosen-folders)).
+The dialog says the application will see everything in the folder, what is added later included,
+and refuses one that holds applications' data.
+
+**Proposed: how long a file grant lasts, and recent documents.** A person picking a file needs no
+later review; what keeps reaching past the application, the network, folders and keys, does. So:
 
 - **A file** given by a dialog, a drop or "open with" lasts while the program runs, and goes on the
   application's list of **recent documents**, which the Policy service keeps, a few dozen for each
@@ -275,14 +283,7 @@ no later review; what keeps reaching past the application, the network, folders 
   and gives the files on it again in a later run, so an Open Recent menu needs nothing of its own,
   and being on the list is what gives the file again: clearing it takes that away. The Privacy page
   shows the list as one line, with what is on it shown on request.
-- **A folder** a person chooses in a dialog's Choose Folder mode is standing: the application sees
-  it every time it starts, as it sees a folder its manifest declares and its review sheet approved.
-  The dialog says that the application will see everything in it, what is added later included. The
-  Privacy page lists chosen folders beside declared ones, each with Revoke, and Add Folder, which
-  opens the same dialog, so a ported program that never shows the system's dialog can be given one.
-  A folder dropped lasts while the program runs and goes on the recent list as a file does.
-- **Never chosen:** `/`, `/User`, and `/User/State` or anything in it, which holds every
-  application's data, as well as what no grant reaches today.
+- **A folder dropped** lasts while the program runs and goes on the recent list as a file does.
 
 ### Revocation
 
@@ -291,9 +292,10 @@ each of which can be revoked. A revocation applies from the application's next s
 capabilities already open needs revocable Vfs channels, and can follow.
 
 **Built**: the [Privacy page](apps/settings/README.md#privacy) lists what the
-[Policy service](services/policy.md#the-privacy-page) keeps, and revokes an approval, forgets a
-file, or forgets an application's answers so that its review sheet asks again. It only takes away,
-so it needs no trusted path; anything given is given on a review sheet or in a file dialog.
+[Policy service](services/policy.md#the-privacy-page) keeps, and revokes an approval or a chosen
+folder, forgets a file, or forgets an application's answers so that its review sheet asks again. It
+only takes away, so it needs no trusted path; anything given is given on a review sheet or in a
+file dialog, its own Add Folder included, which shows the Open service's Choose Folder dialog.
 
 ## Terminal profiles
 

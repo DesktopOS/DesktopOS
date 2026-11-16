@@ -200,6 +200,7 @@ int run(int argc, char **argv) {
   privacy.attach(application.host);
   executor.spawn(application.start());
   executor.run();
+  privacy.stop();
   application.stop();
   executor.drain();
   application.close();

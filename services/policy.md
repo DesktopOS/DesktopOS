@@ -7,7 +7,8 @@ its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a 
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
 the [Open service](open.md) declares, lets it ask what an application may have and keep, give again
 and forget the files a person chose for one in a file dialog, as
-[saved grants](open.md#saved-grants) describes; `policy:keys`, which only the
+[saved grants](open.md#saved-grants) describes, and keep and read the folders chosen for one
+([chosen folders](#chosen-folders)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
 keys ([Keys](#keys)); `policy:manage`, which only Settings declares, lets it list and take back what
 is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is not attack
@@ -75,6 +76,17 @@ namespace is followed; the test suite answers sheets this way in `useOpening`
 whether a bundle is opened by entry, bare name or path, and that what is not asked about is given
 whatever was declined. The sheet itself needs a person, so it is checked by hand.
 
+## Chosen folders
+
+A folder a person chose for an application in a Choose Folder dialog
+([chosen folders](open.md#chosen-folders)) is kept by `keepFolder`, with whether it may be changed,
+for an application only, as files are; the same folder chosen again is kept once, writable if
+either choice said so, and an application keeps at most `Folders::kPerApplication` (64). The Open
+service reads an application's with `folders` each time it opens it. They are in
+`/User/State/Policy/Folders.json`, which no file view lets be written, and are read for every
+use, so the test suite chooses one by writing it. [folders.h](policy/folders.h) holds the rules,
+which the `policy folders` host test checks.
+
 ## Keys
 
 The key agent asks `Policy.useKey` before a confined program, one in a sandbox with a private `/tmp`
@@ -108,8 +120,8 @@ ahead, a second use asked nothing, and the Privacy page listed the answer.
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
 answers: each application the service keeps anything for, by name, with what it was approved and
 declined, each in the review sheet's words, and the files given to it; and each answer about a key,
-by the sandbox or application it was given for. What an application has without being asked is not
-kept, so it is not listed. Four calls change it, and each only takes away, so
+by the sandbox or application it was given for, and the folders chosen for each application. What
+an application has without being asked is not kept, so it is not listed. Four calls change it, and each only takes away, so
 none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
@@ -117,6 +129,10 @@ none needs the trusted path:
 - `forgetAnswers` forgets every answer an application was given, so its review sheet asks again the
   next time it is opened.
 - `forgetKey` forgets the answer about one key for one sandbox, so its next use asks again.
+- `forgetFolder` forgets a folder chosen for an application, so it does not see it again.
+
+A folder is added only in a Choose Folder dialog, which the page shows through the Open service
+([chosen folders](open.md#chosen-folders)), never by a call here.
 
 What is taken away applies from the application's next start, since a running program keeps the
 permissions and view it started with. The test suite checks the calls in `useOpening`.

@@ -269,6 +269,34 @@ A protected startup file saved is kept for no program, and `choose` answers it w
 the person agreed to it for this run, and a later run asks again. A grant redeemed is never chosen,
 so one kept for such a file before it was protected gives it only to read.
 
+## Chosen folders
+
+`Open.choose` with the Folder mode shows a Choose Folder dialog
+([dialogs](../library/ui/files.md#dialogs)), whose note says that the program will see everything in
+the folder chosen, including what is added to it later, every time it starts, until the person
+revokes it in Settings > Privacy. The program is given the folder whole, to read, or with `write` to
+change as well, and the [Policy service](policy.md#chosen-folders) keeps it for the program, if it
+is an application, with no token: from then on every opening of the application asks the service
+for its folders and passes them to the Loader (`Loader.launch`'s `kept`), which adds them to its
+[opened view](../library/loader.md#opened-programs) as an intent's files are, with no grantor, since
+no program passes them on. They are not chosen, so a startup file the namespace protects inside one
+stays read only.
+
+The dialog refuses a folder that holds `/User/State`, where every application's data is, `/`,
+`/User` and `/Volumes` among them, or that is within it, and says so in its status line. The
+system's own policy within a folder chosen stays read only as it is in every view.
+
+The Privacy page's Add Folder chooses a folder for an application rather than for itself: Settings
+names the application in `choose`'s `application`, which needs `open:folders`, which only Settings
+declares and no bundle may. The dialog is drawn in a dialog of Settings' window as any is, and the
+folder is kept for the application named, which sees it from its next start; Settings sees nothing.
+So a ported program that never shows the system's dialog can be given a folder, and that still
+happens only in a file dialog, where choosing is the consent.
+
+`useOpening` checks that an installed bundle sees a folder kept for it, that the Privacy page lists
+it, and that it does not see it once revoked, by writing what a choice keeps; choosing needs a
+person, so the dialog was checked by hand on aarch64 on 2026-11-16 with `tools/drive.py`.
+
 ## Dropped files
 
 A drag can carry files and folders the dragging program sees
@@ -307,7 +335,8 @@ hand.
 - **Plumbing takes a selection.** Nothing finds the word under the pointer or the caret, as Plan 9's
   plumber does, so the Terminal needs text selected first.
 - **Identity is a path.** An installed bundle is identified by where it is, so moving or
-  reinstalling it elsewhere leaves its grants behind. A program that is not opened, such as a
+  reinstalling it elsewhere leaves its grants behind. A chosen folder is kept by its path too, so a
+  folder on a removable volume is seen on whatever volume is later mounted under that name. A program that is not opened, such as a
   script's interpreter, keeps its grants under the interpreter's name.
 - **Programs launched with a view of their own** before a file is chosen or dropped, such as a
   browser's restricted renderers, do not see it; what sees what the program sees does, and so does

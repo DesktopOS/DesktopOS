@@ -275,9 +275,10 @@ void SystemFileDialog::cancel() {
 
 base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
   const auto &request = asking->request;
-  auto title = !request.title.empty()                     ? request.title
-               : (request.mode == FileDialog::Mode::Save) ? std::string("Save As")
-                                                          : std::string("Open");
+  auto title = !request.title.empty()                       ? request.title
+               : (request.mode == FileDialog::Mode::Save)   ? std::string("Save As")
+               : (request.mode == FileDialog::Mode::Folder) ? std::string("Choose Folder")
+                                                            : std::string("Open");
 
   // A dialog of the owner's window, which the Open service draws.
   auto dialog = co_await host_.window().makeDialog(title.c_str());
@@ -303,7 +304,11 @@ base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
     asking->transport->start();
     auto call = broker.chooseRequest();
     call.handles.dialog = std::move(dialog);
-    call.setMode(request.mode == FileDialog::Mode::Save ? ::DialogMode::SAVE : ::DialogMode::OPEN);
+    call.setMode(request.mode == FileDialog::Mode::Save     ? ::DialogMode::SAVE
+                 : request.mode == FileDialog::Mode::Folder ? ::DialogMode::FOLDER
+                                                            : ::DialogMode::OPEN);
+    call.setWrite(request.write);
+    call.setApplication(request.application.c_str());
     call.setTitle(title.c_str());
     call.setPath(request.path.c_str());
     call.setName(request.name.c_str());

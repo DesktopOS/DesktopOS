@@ -157,6 +157,7 @@ std::string read(const std::string &path) {
 // as only a program seeing the whole namespace may, so opening an installed bundle asks no one: the
 // review sheet itself needs a person. See services/policy.md.
 const std::string kApprovals = "/User/State/Policy/Approvals.json";
+const std::string kFolders = "/User/State/Policy/Folders.json";
 
 // Answers OpenProbe's review sheet: its use of the local network, and its folder `declared`, each
 // approved or declined. Its use of `open` is not asked about.
@@ -228,6 +229,54 @@ void privacy(Checks &checks, const std::string &program, const std::string &decl
   checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
 }
 
+// A folder chosen for `program` in a Choose Folder dialog, which the Policy service reads for each
+// opening: it sees the folder whenever it is opened, the Privacy page lists it, and once revoked
+// there it does not. The suite writes what a person's choice would keep. See
+// services/open.md#chosen-folders.
+void chosenFolder(Checks &checks, const std::string &program, const std::string &folder) {
+  auto kept = read(kFolders);
+  checks.expect(write(kFolders, R"({"folders": [{"application": ")" + program + R"(", "path": ")" +
+                                    folder + R"(", "write": false}]})"),
+                true, "choosing a folder for OpenProbe");
+  checks.expect(application(program, "Folder", kNoTerminal), kAllowed,
+                "a file in a folder chosen for an opened bundle");
+
+  auto opened = base::openService("policy");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Policy service");
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+  auto listed = false;
+  auto list = policy.listRequest().send().wait();
+  if (list.ok()) {
+    for (auto entry : list.results().getApplications()) {
+      for (auto chosen : entry.getFolders()) {
+        listed = listed || ((std::string(entry.getApplication().cStr()) == program) &&
+                            (std::string(chosen.getPath().cStr()) == folder) && !chosen.getWrite());
+      }
+    }
+  }
+  checks.expect(listed, true, "a chosen folder the Privacy page lists");
+  auto forget = [&] {
+    auto request = policy.forgetFolderRequest();
+    request.setApplication(program.c_str());
+    request.setPath(folder.c_str());
+    return static_cast<int>(request.send().wait().status());
+  };
+  checks.expect(forget(), 0, "revoking a chosen folder");
+  checks.expect(application(program, "Folder", kNoTerminal), kMissing,
+                "a file in a folder revoked on the Privacy page");
+  checks.expect(forget(), static_cast<int>(SystemCallError::kNotFound),
+                "revoking a folder no longer chosen");
+  if (kept.empty()) {
+    (void)unlink(kFolders.c_str());
+  } else {
+    (void)write(kFolders, kept);
+  }
+}
+
 // AccessProbe run as a command line, which the suite's open:command allows.
 void commands(Checks &checks, const std::string &outside) {
   checks.expect(command({"AccessProbe", "read", kProbe}), kAllowed, "the system volume");
@@ -270,6 +319,7 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   const auto manifest = bundle + "/Manifest.json";
   const auto declared = root + "/opening-declared";
   const auto given = root + "/opening-given";
+  const auto chosen = root + "/opening-chosen";
   auto madeApps = !mkdir(apps.c_str(), 0755);
   auto kept = read(kApprovals);
   auto remove = [&] {
@@ -279,6 +329,8 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
     (void)unlink((declared + "/file").c_str());
     (void)rmdir(declared.c_str());
     (void)unlink(given.c_str());
+    (void)unlink((chosen + "/file").c_str());
+    (void)rmdir(chosen.c_str());
   };
   remove();
 
@@ -292,15 +344,17 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                       {"name": "Outside", "arguments": ["read", "%s"]},
                       {"name": "Declared", "arguments": ["write", "%s/file"]},
                       {"name": "Bundle", "arguments": ["read", "%s"]},
+                      {"name": "Folder", "arguments": ["read", "%s/file"]},
                       {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]},
                       {"name": "Open", "arguments": ["service", "open"]},
                       {"name": "Network", "arguments": ["service", "network"]}
                     ]}})",
                 declared.c_str(), given.c_str(), outside.c_str(), declared.c_str(),
-                manifest.c_str(), kProbe);
+                manifest.c_str(), chosen.c_str(), kProbe);
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) || !write(manifest, text) || mkdir(declared.c_str(), 0755) ||
-      !write(given, "given") || !answer(program, declared, true, true)) {
+      !write(given, "given") || mkdir(chosen.c_str(), 0755) || !write(chosen + "/file", "chosen") ||
+      !answer(program, declared, true, true)) {
     desktop::base::logError("Opening: the bundle could not be written (errno %d).", errno);
     ++checks.failures;
     remove();
@@ -343,6 +397,9 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                 "a service no sheet asks about, with everything asked declined");
   checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
   privacy(checks, program, declared);
+  checks.expect(application(program, "Folder", kNoTerminal), kMissing,
+                "a file in a folder no one chose for an opened bundle");
+  chosenFolder(checks, program, chosen);
 
   // The same bundle anywhere but /User/Apps runs as a command line does: its manifest still bounds
   // what it uses, but it sees what a terminal would and is given no data directory.

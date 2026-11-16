@@ -3,8 +3,10 @@
 #include <base/executor.h>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <ui/controls.h>
+#include <ui/files/listing.h>
 #include <ui/settings/form.h>
 #include <vector>
 
@@ -13,8 +15,9 @@ class WindowHost;
 } // namespace desktop::ui
 
 // The Settings window's Privacy page: what each application was approved on its review sheet, the
-// files chosen for it, and whether each sandbox may use the person's keys, each of which can be
-// taken away, as the Policy service keeps them. See README.md#privacy.
+// files and folders chosen for it, and whether each sandbox may use the person's keys, each of
+// which can be taken away, as the Policy service keeps them, and a folder can be chosen for an
+// application in the system's Choose Folder dialog. See README.md#privacy.
 namespace desktop::settings {
 
 class PrivacyPage {
@@ -24,7 +27,9 @@ public:
   // The page, for FormWindow's options. It acts through `host`, which attach gives it once the
   // window is made.
   Form::Page page();
-  void attach(ui::WindowHost &host) { host_ = &host; }
+  void attach(ui::WindowHost &host);
+  // Closes a Choose Folder dialog it shows, before the host stops.
+  void stop();
 
 private:
   // One thing approved or declined, as the Policy service spells it.
@@ -39,10 +44,15 @@ private:
     bool write = false;
     std::string token;
   };
+  struct Folder {
+    std::string path;
+    bool write = false;
+  };
   struct Application {
     std::string program;
     std::vector<Item> approved, declined;
     std::vector<File> files;
+    std::vector<Folder> folders;
   };
   // An answer about a key, for the sandbox it was given for.
   struct KeyAnswer {
@@ -55,7 +65,8 @@ private:
 
   // What the page asks of the Policy service: a change, then the list again. A key's answer is
   // forgotten by its sandbox, in `program`, and its key, in `token`.
-  enum class Change { kNone, kRevoke, kForgetFile, kForgetAnswers, kForgetKey };
+  // A folder is forgotten by its application, in `program`, and its path, in `token`.
+  enum class Change { kNone, kRevoke, kForgetFile, kForgetAnswers, kForgetKey, kForgetFolder };
   struct Request {
     Change change = Change::kNone;
     std::string program;
@@ -66,9 +77,13 @@ private:
   ui::Element view();
   void perform(Request request);
   base::Async<bool> run(Request request);
+  // Shows the Choose Folder dialog for `program`, to see the folder chosen, and to change it with
+  // `write`.
+  void addFolder(const std::string &program, bool write);
 
   base::Executor &executor_;
   ui::WindowHost *host_ = nullptr;
+  std::unique_ptr<ui::files::SystemFileDialog> dialog_;
   std::string status_;
   ui::Lifetime lifetime_;
   std::vector<Application> applications_;

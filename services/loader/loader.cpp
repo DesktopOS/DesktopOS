@@ -2285,6 +2285,17 @@ public:
           co_return;
         }
       }
+      // Folders a person chose for the application, which no program passes on.
+      std::vector<desktop::filesystem::FileGrant> kept;
+      for (auto grant : context.params().getKept()) {
+        kept.push_back({grant.getPath().cStr(), grant.getWrite()});
+      }
+      if (!desktop::filesystem::view::checkGrants(kept, error)) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      options.grants.insert(options.grants.end(), kept.begin(), kept.end());
+
       options.opened = true;
       options.ownView = true;
       options.ceiling.reset();
@@ -2300,7 +2311,8 @@ public:
         }
         options.approval = std::move(approved);
       }
-    } else if (!options.grants.empty() || context.params().getApproval().getGiven()) {
+    } else if (!options.grants.empty() || context.params().getApproval().getGiven() ||
+               context.params().hasKept()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     } else if (auto granting = context.params().getGrantor()) {

@@ -78,6 +78,11 @@ interface Loader {
   # the program has only those it names, as the Open service opens an installed bundle. kInvalid
   # without `open`. See security.md#the-review-sheet.
   #
+  # `kept`, when given with `open`, are the folders a person chose for the application in a Choose
+  # Folder dialog, which it sees whenever it is opened, as `grants` add to its view but with no
+  # grantor to be within, since no program passes them on. kInvalid without `open` or for a
+  # malformed grant. See services/open.md#chosen-folders.
+  #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
   # it. The C library asks for its own process's level when that is below normal. Starting a
@@ -109,7 +114,8 @@ interface Loader {
              grantor     :UInt64,
              priority    :LaunchPriority,
              approval    :Approval,
-             asker       :UInt64)
+             asker       :UInt64,
+             kept        :List(FileGrant))
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);

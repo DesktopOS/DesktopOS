@@ -104,10 +104,11 @@ private:
   std::map<std::string, std::unique_ptr<vfs::PathWatch>> opened_;
 };
 
-// An open or save dialog the system shows over the owner's window: the Open service draws a
-// FileDialog in a dialog of that window, in its own process, and the owner hears the path chosen
-// once this program can reach it, with a token that gives it the same file in a later run
-// (Open.redeem). The program sees nothing of the folders browsed. Waiting is the host's work, so
+// An open, save or Choose Folder dialog the system shows over the owner's window: the Open service
+// draws a FileDialog in a dialog of that window, in its own process, and the owner hears the path
+// chosen once this program can reach it, with a token that gives it the same file in a later run
+// (Open.redeem). A folder chosen it sees whenever it starts, with no token. The program sees
+// nothing of the folders browsed. Waiting is the host's work, so
 // the host is not idle while a dialog is shown; the owner cancels it when stopping, before draining
 // the host. See library/ui/files.md#dialogs and services/open.md#the-powerbox.
 class Export SystemFileDialog {
@@ -119,15 +120,22 @@ public:
 
   struct Request {
     FileDialog::Mode mode = FileDialog::Mode::Open;
-    std::string title; // Its caption; "Open" or "Save As" when empty.
+    std::string title; // Its caption; "Open", "Save As" or "Choose Folder" when empty.
 
     // Where it starts, as FileDialog::Request's does, and the name a Save starts with.
     std::string path;
     std::string name;
     std::vector<Filter> filters;
 
-    // Hears the file chosen, which the program can now reach: to read for Open, and for Save to
-    // write or make, where the person agreed to replace one that exists.
+    // For a Folder, whether the program may change what is in it as well as read it.
+    bool write = false;
+
+    // For a Folder, the application it is chosen for, as Open.choose's `application` names one,
+    // rather than this program: only the Settings window's Privacy page may ask.
+    std::string application;
+
+    // Hears the file chosen, which the program can now reach: to read for Open, for Save to write
+    // or make, where the person agreed to replace one that exists, and for Folder as `write` asks.
     std::function<void(Chosen)> chosen;
 
     // Hears the dialog closed without a choice, or failing to show. Optional.

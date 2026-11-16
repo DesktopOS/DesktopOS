@@ -157,8 +157,8 @@ doing and why it stopped short. File dialogs neither drag nor take drops.
 
 ## Dialogs
 
-A program shows an open or save dialog by keeping a `SystemFileDialog` and calling `show` with a
-request:
+A program shows an open, save or Choose Folder dialog by keeping a `SystemFileDialog` and calling
+`show` with a request:
 
 ```cpp
 ui::files::SystemFileDialog dialog(executor, host);
@@ -191,6 +191,15 @@ Open service checks for the files the namespace protects
 ([the powerbox](../../services/open.md#the-powerbox)). Double-clicking a file does what Open or
 Save would with its name. Cancel, Escape and the dialog's close button close it without a choice.
 Save does not add an extension.
+
+A Choose Folder dialog (`FileDialog::Mode::Folder`) lists only folders, with a Folder field in
+place of the file name and type, a request's `note` above the buttons, and Choose. Choose with no
+name chooses the folder shown, and with a folder's name, which selecting one puts there, that
+folder; a name with a slash goes to that folder, and going into a folder empties the field. Its
+`check` sees each folder before it is chosen, as a Save's does; the Open service refuses folders
+holding applications' data. A `SystemFileDialog` request's `write` asks for the folder to change as
+well as read, and the program then sees it every time it starts, with no token
+([chosen folders](../../services/open.md#chosen-folders)).
 
 A program that saves by writing a temporary file beside the one chosen and renaming it over it
 cannot do so where it was given only that file; it writes the file itself.

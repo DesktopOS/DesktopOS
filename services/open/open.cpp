@@ -11,6 +11,7 @@
 #include <algorithm>
 
 #include <applications/catalog.h>
+#include <applications/identity.h>
 #include <applications/types.h>
 #include <base/channel.h>
 #include <base/error.h>
@@ -54,6 +55,13 @@ constexpr const char *kCommandScope = "command";
 // The scope of `open` that lets a caller give one program files another sees, as the compositor
 // gives what was dropped on a window. See services/open.md#dropped-files.
 constexpr const char *kGiveScope = "give";
+
+// The scope of `open` that lets a caller have a person choose a folder for another application, as
+// the Privacy page's Add Folder does. See services/open.md#chosen-folders.
+constexpr const char *kFoldersScope = "folders";
+
+// Where the system's applications are, each named by its catalog name.
+constexpr std::string_view kSystemApplications = "/Desktop/Apps/";
 
 // Where bundles are installed, each an application of its own. See
 // library/loader.md#installed-bundles.
@@ -115,6 +123,34 @@ ui::files::FileDialog::Check checkSaving(const std::string &path) {
     }
   }
   return check;
+}
+
+// Why a folder at `path` may not be chosen for a program to see whole: it holds /User/State, where
+// every application's data is, or is within it. See services/open.md#chosen-folders.
+ui::files::FileDialog::Check checkChoosingFolder(const std::string &path) {
+  ui::files::FileDialog::Check check;
+  auto state = followingRootLinks("/User") + "/State";
+  auto resolved = followingRootLinks(path);
+  if (filesystem::view::holds(resolved, state) || filesystem::view::holds(state, resolved)) {
+    check.refused = "No program may be given " + path + ": it holds applications' data.";
+  }
+  return check;
+}
+
+// An application's name as a person knows it: a system program's own, or the last part of an
+// installed bundle's program's path.
+std::string nameOf(const std::string &application) {
+  auto slash = application.rfind('/');
+  return slash == std::string::npos ? application : application.substr(slash + 1);
+}
+
+// What a Choose Folder dialog tells the person choosing for `application`.
+std::string folderNote(const std::string &application, bool write) {
+  auto note = nameOf(application) + (write ? " will see and change" : " will see") +
+              " everything in the folder you choose, including what is added to it later";
+  return note + (applications::keptFor(application)
+                     ? ", every time it starts, until you revoke it in Settings > Privacy."
+                     : ", while it runs.");
 }
 
 // What a launch through the Loader asks for, beyond the program and its arguments.
@@ -574,8 +610,19 @@ public:
     rpc::Loader::Client loader(transport);
     transport.start();
 
+    // What it sees whenever it is opened, as the person chose it.
+    auto asked = SystemCallError::kSuccess;
+    auto kept = co_await chosenFolders(identityOf(opening.name), asked);
+
     auto request = loader.launchRequest();
     request.setName(opening.name.c_str());
+    if (!kept.empty()) {
+      auto folders = request.initKept(static_cast<unsigned>(kept.size()));
+      for (unsigned index = 0; index < folders.size(); ++index) {
+        folders[index].setPath(kept[index].first.c_str());
+        folders[index].setWrite(kept[index].second);
+      }
+    }
     auto arguments = request.initArguments(static_cast<unsigned>(opening.arguments.size()));
     for (unsigned index = 0; index < arguments.size(); ++index) {
       arguments.set(index, opening.arguments[index].c_str());
@@ -633,6 +680,48 @@ public:
     }
     status = SystemCallError::kSuccess;
     co_return launched.handles.process.take();
+  }
+
+  // The application `name` opens, as the Loader names it to its services: an installed bundle's
+  // program by its path, a system program by its name. Empty for anything else.
+  std::string identityOf(const std::string &name) {
+    if (auto bundle = installedProgram(name); !bundle.empty()) {
+      return bundle;
+    }
+    if (!name.starts_with('/')) {
+      return name;
+    }
+    if (name.starts_with(kSystemApplications) &&
+        (name.find('/', kSystemApplications.size()) == std::string::npos)) {
+      return name.substr(kSystemApplications.size());
+    }
+    return {};
+  }
+
+  // The folders a person chose for `application`, each a path and whether it may be changed, as
+  // the Policy service keeps them; none, with `status` set, if it could not be asked.
+  base::Async<std::vector<std::pair<std::string, bool>>>
+  chosenFolders(const std::string &application, SystemCallError &status) {
+    std::vector<std::pair<std::string, bool>> found;
+    if (!applications::keptFor(application)) {
+      co_return found;
+    }
+    auto connection = co_await policy(status);
+    if (!connection) {
+      base::logWarning("The folders chosen for %s could not be read: %ld.", application.c_str(),
+                       static_cast<long>(status));
+      co_return found;
+    }
+    auto request = connection->policy.foldersRequest();
+    request.setApplication(application.c_str());
+    auto answer = co_await request.send();
+    status = answer.status();
+    if (answer.ok()) {
+      for (auto folder : answer.results().getFolders()) {
+        found.emplace_back(folder.getPath().cStr(), folder.getWrite());
+      }
+    }
+    co_return found;
   }
 
 private:
@@ -697,9 +786,9 @@ bool checkIntent(const Intent &intent) {
 class Connection final : public rpc::Open::Service {
 public:
   Connection(Broker &broker, uint64_t session, std::string application, bool mayCommand,
-             bool mayGive)
+             bool mayGive, bool mayFolders)
       : broker_(broker), session_(session), application_(std::move(application)),
-        mayCommand_(mayCommand), mayGive_(mayGive) {}
+        mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -1082,12 +1171,37 @@ public:
 
     ui::files::FileDialog::Request request;
     auto save = context.params().getMode() == ::DialogMode::SAVE;
-    request.mode = save ? ui::files::FileDialog::Mode::Save : ui::files::FileDialog::Mode::Open;
+    auto folder = context.params().getMode() == ::DialogMode::FOLDER;
+    auto write = folder && context.params().getWrite();
+
+    // A folder chosen for another application, as the Privacy page asks, is kept for it alone.
+    std::string other = context.params().getApplication().cStr();
+    if (!other.empty()) {
+      if (!mayFolders_) {
+        base::logWarning("%s asked to choose a folder for %s without open:folders.",
+                         application_.c_str(), other.c_str());
+        context.fail(SystemCallError::kAccessDenied);
+        co_return;
+      }
+      if (!folder || !applications::keptFor(other)) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+    }
+    const auto &owner = other.empty() ? application_ : other;
+
+    request.mode = save     ? ui::files::FileDialog::Mode::Save
+                   : folder ? ui::files::FileDialog::Mode::Folder
+                            : ui::files::FileDialog::Mode::Open;
     request.title = context.params().getTitle().cStr();
     request.path = context.params().getPath().cStr();
     request.name = context.params().getName().cStr();
     if (save) {
       request.check = checkSaving;
+    }
+    if (folder) {
+      request.check = checkChoosingFolder;
+      request.note = folderNote(owner, write);
     }
     for (auto filter : context.params().getFilters()) {
       auto &kept = request.filters.emplace_back();
@@ -1109,6 +1223,11 @@ public:
     chooser.reset();
     if (!chosen) {
       context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    if (folder) {
+      co_await chooseFolder(context, *chosen, write, other);
       co_return;
     }
 
@@ -1197,6 +1316,43 @@ public:
     }
     context.reply();
     co_return;
+  }
+
+  // Gives the caller a folder a person chose for it, or `other` when it names another application,
+  // and keeps it for that application to see whenever it is opened. See
+  // services/open.md#chosen-folders.
+  base::Async<bool> chooseFolder(ChooseContext &context, const std::string &path, bool write,
+                                 const std::string &other) {
+    if (other.empty()) {
+      if (auto status = co_await broker_.widen(session_, path, write, false);
+          status != SystemCallError::kSuccess) {
+        base::logWarning("%s could not be given %s: %ld.", application_.c_str(), path.c_str(),
+                         static_cast<long>(status));
+        context.fail(status);
+        co_return false;
+      }
+    }
+    const auto &application = other.empty() ? application_ : other;
+    if (applications::keptFor(application)) {
+      auto status = SystemCallError::kSuccess;
+      auto connection = co_await broker_.policy(status);
+      if (!connection) {
+        context.fail(status);
+        co_return false;
+      }
+      auto keep = connection->policy.keepFolderRequest();
+      keep.setApplication(application.c_str());
+      keep.setPath(path.c_str());
+      keep.setWrite(write);
+      auto kept = co_await keep.send();
+      if (!kept.ok()) {
+        context.fail(kept.status());
+        co_return false;
+      }
+    }
+    context.results().setPath(path.c_str());
+    context.reply();
+    co_return true;
   }
 
   // Files dropped on a program's window, which the compositor hands over. See
@@ -1304,6 +1460,7 @@ private:
   const std::string application_;
   const bool mayCommand_;
   const bool mayGive_;
+  const bool mayFolders_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -1318,16 +1475,17 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayCommand = false, mayGive = false;
+    auto mayCommand = false, mayGive = false, mayFolders = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
       mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
+      mayFolders = mayFolders || (std::string_view(scope.cStr()) == kFoldersScope);
     }
 
     Caller caller;
-    caller.connection =
-        std::make_unique<Connection>(broker_, context.params().getSession(),
-                                     context.params().getApplication().cStr(), mayCommand, mayGive);
+    caller.connection = std::make_unique<Connection>(broker_, context.params().getSession(),
+                                                     context.params().getApplication().cStr(),
+                                                     mayCommand, mayGive, mayFolders);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

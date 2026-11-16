@@ -244,6 +244,9 @@ std::vector<std::string> landed(const std::vector<std::string> &paths, std::stri
 } // namespace
 
 bool Filter::matches(std::string_view file) const {
+  if (foldersOnly) {
+    return false;
+  }
   if (extensions.empty()) {
     return true;
   }
@@ -805,15 +808,20 @@ FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> l
                     },
                 .selected =
                     [this] {
-                      // A file selected names what the dialog would choose, as in Windows.
+                      // A file selected names what the dialog would choose, as in Windows, and in
+                      // a Choose Folder dialog a folder does.
                       const auto *selected = browser_.selection();
-                      if (selected && !selected->folder) {
+                      if (selected && (selected->folder == (request_.mode == Mode::Folder))) {
                         name_.set(selected->name);
                       }
                       preview_.follow(selected);
                     },
                 .shown =
                     [this](const std::string &folder) {
+                      // A Choose Folder dialog chooses the folder shown until one in it is named.
+                      if (request_.mode == Mode::Folder) {
+                        name_.set({});
+                      }
                       if (folderShown) {
                         folderShown(folder);
                       }
@@ -826,7 +834,11 @@ void FileDialog::show(Request request) {
   message_.clear();
   confirming_.clear();
   filters_ = request_.filters;
-  filters_.push_back({"All files", {}});
+  if (request_.mode == Mode::Folder) {
+    filters_ = {{"Folders", {}, true}};
+  } else {
+    filters_.push_back({"All files", {}});
+  }
   type_.set(filters_.front().label());
   browser_.filter(filters_.front());
   name_.set(request_.mode == Mode::Save ? request_.name : std::string());
@@ -878,6 +890,10 @@ void FileDialog::accept() {
   message_.clear();
   auto typed = trimmed(name_.get());
   const auto &folder = browser_.folder();
+  if (request_.mode == Mode::Folder) {
+    acceptFolder(typed);
+    return;
+  }
   if (typed.empty()) {
     // With no name, Open opens a selected folder.
     if (const auto *selected = browser_.selection(); selected && selected->folder) {
@@ -918,14 +934,42 @@ void FileDialog::accept() {
     finish(path);
     return;
   }
+  confirm(path, entry != nullptr);
+}
+
+void FileDialog::acceptFolder(const std::string &typed) {
+  const auto &folder = browser_.folder();
+  if (folder.empty()) {
+    message_ = "No folder is shown.";
+    return;
+  }
+  // A path goes to that folder, to be chosen there.
+  if (typed.find('/') != std::string::npos) {
+    name_.set({});
+    browser_.go(normalize(typed, folder));
+    return;
+  }
+  if (typed.empty()) {
+    confirm(folder, false);
+    return;
+  }
+  const auto *entry = browser_.find(typed);
+  if (!entry || !entry->folder) {
+    message_ = typed + " is not a folder here.";
+    return;
+  }
+  confirm(join(folder, typed), false);
+}
+
+void FileDialog::confirm(const std::string &path, bool replacing) {
   auto check = request_.check ? request_.check(path) : Check{};
   if (!check.refused.empty()) {
     message_ = std::move(check.refused);
     return;
   }
-  if (entry || !check.caution.empty()) {
+  if (replacing || !check.caution.empty()) {
     confirming_ = path;
-    replacing_ = entry != nullptr;
+    replacing_ = replacing;
     caution_ = std::move(check.caution);
     return;
   }
@@ -942,11 +986,14 @@ std::string FileDialog::title() const {
   if (!request_.title.empty()) {
     return request_.title;
   }
-  return request_.mode == Mode::Save ? "Save As" : "Open";
+  return request_.mode == Mode::Save     ? "Save As"
+         : request_.mode == Mode::Folder ? "Choose Folder"
+                                         : "Open";
 }
 
 Element FileDialog::view() {
   bool save = request_.mode == Mode::Save;
+  bool folders = request_.mode == Mode::Folder;
   std::vector<std::string> types;
   for (const auto &filter : filters_) {
     types.push_back(filter.label());
@@ -955,33 +1002,47 @@ Element FileDialog::view() {
   auto status =
       label("message", message_.empty() ? browser_.status() : message_, LabelStyle::Secondary);
   status.width = fill();
-  auto result = column(
-      "dialog",
-      {browser_.toolbar("toolbar", lifetime_), browser_.table("files", lifetime_),
-       grid("names", {labelled("name-row", label("name-label", "File name:"), {std::move(name)}),
-                      labelled("type-row", label("type-label", "Files of type:"),
-                               {comboBox("type", std::move(types), type_.bind(),
-                                         {lifetime_.token(), [this] { filterChanged(); }})})}),
-       row("buttons",
-           {std::move(status),
-            defaultButton("accept", save ? "Save" : "Open",
-                          {lifetime_.token(), [this] { accept(); }}, !browser_.folder().empty()),
-            button("cancel", "Cancel", {lifetime_.token(), [this] { cancel(); }})})});
+  std::vector<Element> names{labelled(
+      "name-row", label("name-label", folders ? "Folder:" : "File name:"), {std::move(name)})};
+  if (!folders) {
+    names.push_back(labelled("type-row", label("type-label", "Files of type:"),
+                             {comboBox("type", std::move(types), type_.bind(),
+                                       {lifetime_.token(), [this] { filterChanged(); }})}));
+  }
+  std::vector<Element> parts{browser_.toolbar("toolbar", lifetime_),
+                             browser_.table("files", lifetime_), grid("names", std::move(names))};
+  if (!request_.note.empty()) {
+    parts.push_back(paragraph("note", request_.note));
+  }
+  parts.push_back(
+      row("buttons",
+          {std::move(status),
+           defaultButton("accept",
+                         save      ? "Save"
+                         : folders ? "Choose"
+                                   : "Open",
+                         {lifetime_.token(), [this] { accept(); }}, !browser_.folder().empty()),
+           button("cancel", "Cancel", {lifetime_.token(), [this] { cancel(); }})}));
+  auto result = column("dialog", std::move(parts));
   if (!confirming_.empty()) {
     std::string asked = replacing_ ? leaf(confirming_) + " already exists. " : std::string();
     if (!caution_.empty()) {
       asked += caution_ + " ";
     }
-    asked += replacing_ ? "Replace it?" : "Save it?";
+    asked += replacing_ ? "Replace it?" : folders ? "Choose it?" : "Save it?";
     auto question = paragraph("question", std::move(asked));
     auto buttons = row(
         "answer", {spacer("gap"),
-                   defaultButton("replace", replacing_ ? "Replace" : "Save",
+                   defaultButton("replace",
+                                 replacing_ ? "Replace"
+                                 : folders  ? "Choose"
+                                            : "Save",
                                  {lifetime_.token(), [this] { replace(); }}),
                    button("keep", "Cancel", {lifetime_.token(), [this] { confirming_.clear(); }})});
-    auto confirm = dialog(
-        "replace", "Confirm Save As", column("confirm", {std::move(question), std::move(buttons)}),
-        360, caution_.empty() ? 96 : 116, {lifetime_.token(), [this] { confirming_.clear(); }});
+    auto confirm =
+        dialog("replace", folders ? "Confirm Choose Folder" : "Confirm Save As",
+               column("confirm", {std::move(question), std::move(buttons)}), 360,
+               caution_.empty() ? 96 : 116, {lifetime_.token(), [this] { confirming_.clear(); }});
     confirm.focus = true;
     confirm.escape = true;
     result.popups.push_back(std::move(confirm));

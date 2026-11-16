@@ -41,10 +41,11 @@ interface Policy {
 
   # The calls below are the Privacy page's in Settings, the one holder of `policy:manage`, and fail
   # with kAccessDenied without it. They only take away: anything given is given on a review sheet
-  # or in a file dialog. What they take away applies from the application's next start.
+  # or in a file dialog, forgetFolder too. What they take away applies from the application's next
+  # start.
 
-  # Every application anything is kept for: its answers and the files given to it, ordered by
-  # name; and every answer about the person's keys, by sandbox.
+  # Every application anything is kept for: its answers, the files given to it and the folders
+  # chosen for it, ordered by name; and every answer about the person's keys, by sandbox.
   list @4 () -> (applications :List(Kept), keys :List(KeyAnswer));
 
   # Declines what was approved for `program`, so its next start does without it. kNotFound if it
@@ -71,6 +72,31 @@ interface Policy {
   # Forgets the answer about `key` for `sandbox`, so that the next use asks again, as the Privacy
   # page's Ask Again does. kAccessDenied without `policy:manage`; kNotFound if none is kept.
   forgetKey @8 (sandbox :Text, key :Text) -> ();
+
+  # Keeps a folder the person chose for `application` in a Choose Folder dialog, named as the
+  # Loader names it to its services, which it then sees whenever it is opened
+  # (services/open.md#chosen-folders): to read, and to change where `write` says. A folder already
+  # kept for it is kept once, writable if either says so. `kept` is false for a program nothing is
+  # kept for, one outside the system and the installed bundles.
+  #
+  # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold; kOutOfBounds
+  # when the application keeps as many folders as it may already (policy::Folders::kPerApplication).
+  keepFolder @9 (application :Text, path :Text, write :Bool) -> (kept :Bool);
+
+  # The folders kept for `application`, which the Open service gives it as it opens it.
+  # kAccessDenied without `policy:open`.
+  folders @10 (application :Text) -> (folders :List(KeptFolder));
+
+  # Forgets a folder kept for `application`, as the Privacy page's Revoke does, so it is not seen
+  # from the application's next start. kAccessDenied without `policy:manage`; kNotFound if it is not
+  # kept.
+  forgetFolder @11 (application :Text, path :Text) -> ();
+}
+
+# A folder a person chose for an application, which it sees whenever it is opened.
+struct KeptFolder {
+  path @0 :Text;
+  write @1 :Bool;
 }
 
 # An answer about one of the person's keys for one sandbox, as useKey kept it.
@@ -115,6 +141,7 @@ struct Kept {
   approved @1 :List(Item);
   declined @2 :List(Item);
   files @3 :List(KeptFile);
+  folders @4 :List(KeptFolder);
 }
 
 # A file given to an application in a file dialog, under the token it redeems it with.

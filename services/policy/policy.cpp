@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 #include "approvals.h"
+#include "folders.h"
 #include "grants.h"
 #include "keyanswers.h"
 #include "keysheet.h"
@@ -55,6 +56,7 @@ constexpr const char *kManageScope = "manage";
 constexpr const char *kProgram = "Policy";
 constexpr const char *kApprovalsFile = "Approvals.json";
 constexpr const char *kGrantsFile = "Grants.json";
+constexpr const char *kFoldersFile = "Folders.json";
 constexpr const char *kKeysFile = "Keys.json";
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
@@ -254,14 +256,40 @@ public:
     return true;
   }
 
-  // Everything kept, by application, ordered by name: answers from `approvals`, which this reads,
-  // and the files given.
+  // Keeps `path` for `application` to see whenever it is opened, setting `kept` unless it is a
+  // program nothing is kept for.
+  SystemCallError keepFolder(const std::string &application, const std::string &path, bool write,
+                             bool &kept) {
+    kept = false;
+    if (!filesystem::view::checkPath(path)) {
+      return SystemCallError::kInvalid;
+    }
+    if (!applications::keptFor(application)) {
+      return SystemCallError::kSuccess;
+    }
+    auto folders = loadFolders();
+    if (!folders.add(application, path, write)) {
+      return SystemCallError::kOutOfBounds;
+    }
+    kept = keepFolders(folders);
+    return kept ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+  }
+
+  bool forgetFolder(const std::string &application, const std::string &path) {
+    auto folders = loadFolders();
+    return folders.forget(application, path) && keepFolders(folders);
+  }
+
+  // Everything kept, by application, ordered by name: answers from `approvals` and folders from
+  // `folders`, which this reads, and the files given.
   struct Kept {
     const Review *review = nullptr;
     std::vector<const Grant *> files;
+    std::vector<const Folder *> folders;
   };
-  std::map<std::string, Kept> list(Approvals &approvals) {
+  std::map<std::string, Kept> list(Approvals &approvals, Folders &folders) {
     approvals = load();
+    folders = loadFolders();
     std::map<std::string, Kept> kept;
     for (const auto &[application, review] : approvals.all()) {
       kept[application].review = &review;
@@ -269,7 +297,28 @@ public:
     for (const auto &grant : grants().all()) {
       kept[grant.application].files.push_back(&grant);
     }
+    for (const auto &folder : folders.all()) {
+      kept[folder.application].folders.push_back(&folder);
+    }
     return kept;
+  }
+
+  // The folders chosen for applications, read for each use, so that a change another program with
+  // the whole namespace wrote, as the test suite does, is followed.
+  Folders loadFolders() {
+    Folders folders;
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(settings::state::file(kProgram, kFoldersFile), value, missing,
+                              error) &&
+        !folders.load(value)) {
+      base::logWarning("The folders chosen for applications could not be read, so none are kept.");
+    } else if (!missing && !error.message.empty()) {
+      base::logWarning("The folders chosen for applications could not be read: %s.",
+                       error.format().c_str());
+    }
+    return folders;
   }
 
   // Declines what was approved for `program`; false if it was not.
@@ -505,6 +554,17 @@ private:
     return grants_;
   }
 
+  bool keepFolders(const Folders &folders) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kFoldersFile), folders.save(),
+                                error)) {
+      base::logWarning("The folders chosen for applications could not be kept: %s.",
+                       error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
   // Keeps what grants() holds, which a later run of each program redeems.
   void keepGrants() {
     settings::Diagnostic error;
@@ -596,7 +656,8 @@ public:
       co_return;
     }
     Approvals approvals;
-    auto kept = keeper_.list(approvals);
+    Folders folders;
+    auto kept = keeper_.list(approvals, folders);
     auto applications = context.results().initApplications(static_cast<unsigned>(kept.size()));
     unsigned index = 0;
     for (const auto &[application, held] : kept) {
@@ -614,6 +675,11 @@ public:
         files[file].setWrite(held.files[file]->write);
         files[file].setToken(held.files[file]->token.c_str());
         files[file].setUsed(held.files[file]->used);
+      }
+      auto chosen = entry.initFolders(static_cast<unsigned>(held.folders.size()));
+      for (unsigned folder = 0; folder < chosen.size(); ++folder) {
+        chosen[folder].setPath(held.folders[folder]->path.c_str());
+        chosen[folder].setWrite(held.folders[folder]->write);
       }
     }
     auto answers = keeper_.keyAnswers();
@@ -691,6 +757,50 @@ public:
     }
     if (!keeper_.forgetKey(context.params().getSandbox().cStr(),
                            context.params().getKey().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keepFolder(KeepFolderContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    auto kept = false;
+    auto status = keeper_.keepFolder(params.getApplication().cStr(), params.getPath().cStr(),
+                                     params.getWrite(), kept);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setKept(kept);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled folders(FoldersContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto kept = keeper_.loadFolders().of(context.params().getApplication().cStr());
+    auto folders = context.results().initFolders(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < folders.size(); ++index) {
+      folders[index].setPath(kept[index].path.c_str());
+      folders[index].setWrite(kept[index].write);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetFolder(ForgetFolderContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    if (!keeper_.forgetFolder(context.params().getApplication().cStr(),
+                              context.params().getPath().cStr())) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }

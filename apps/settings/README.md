@@ -166,17 +166,24 @@ installed bundle:
 - "Allowed:" and what it was approved on its review sheet, each with Revoke, which declines it;
 - "Not allowed:" and what it was not;
 - the files chosen for it in a file dialog, each to read or to read and change, with Forget;
+- the folders chosen for it, each seen or seen and changed, with Revoke;
+- Add Folder and Add Folder to Change, which show the system's Choose Folder dialog for it
+  ([chosen folders](../../services/open.md#chosen-folders)), so that it sees the folder chosen
+  every time it starts;
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
   time it is opened.
 
-Then each sandbox and application allowed or refused one of the person's keys on the
+Each installed bundle nothing is kept for is listed too, with only Add Folder, so that a folder can
+be chosen for a program that never shows a file dialog itself. Then each sandbox and application
+allowed or refused one of the person's keys on the
 [key sheet](../../services/policy.md#keys), with Ask Again beside each key, which forgets the answer
 so that the key's next use there asks again.
 
 Each acts at once, rather than on Apply, which the page does not show, and the status bar says what
 was done. What is taken away applies from the application's next start. The page reads the list
 again each time it is chosen and after each change, so what changed while another page was shown
-appears then. Settings holds `policy:manage` for it, which no bundle may declare.
+appears then. Settings holds `policy:manage` and `open:folders` for it, which no bundle may
+declare.
 
 ## Application settings windows
 

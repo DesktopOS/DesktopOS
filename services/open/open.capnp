@@ -46,11 +46,21 @@ interface Open {
   # is kept (services/open.md#saved-grants). A dialog the person closes fails with kCanceled; one
   # whose caller closes its connection first is closed too.
   #
-  # `title` is its caption, "Open" or "Save As" when empty. It starts in the folder `path` names,
-  # or the folder of the file it names with that file selected; `name` is the name a Save starts
-  # with, and `filters` the kinds of file it offers, the first chosen at the start.
+  # With Folder, the person chooses a folder, which the caller sees whole, to read, or with `write`
+  # to change as well, and which an application sees every time it is opened from then on, until
+  # the person revokes it on the Privacy page (services/open.md#chosen-folders); `token` is empty.
+  # The dialog refuses a folder that holds applications' data. `application`, which only a caller
+  # given `open:folders` may name, as the Privacy page's Add Folder does, chooses the folder for
+  # that application rather than the caller, kept for its next opening; the caller sees nothing.
+  #
+  # `title` is its caption, "Open", "Save As" or "Choose Folder" when empty. It starts in the folder
+  # `path` names, or the folder of the file it names with that file selected; `name` is the name a
+  # Save starts with, and `filters` the kinds of file it offers, the first chosen at the start.
+  #
+  # kAccessDenied for `application` without `open:folders`; kInvalid for no dialog, or for
+  # `application` with another mode or naming no application.
   choose @2 (dialog :UInt32 $Rpc.handle(channel), mode :DialogMode, title :Text, path :Text,
-             name :Text, filters :List(DialogFilter))
+             name :Text, filters :List(DialogFilter), write :Bool, application :Text)
       -> (path :Text, token :Text);
 
   # Gives this program a file chosen for it in an earlier run again, as choose gave it. kNotFound
@@ -177,6 +187,7 @@ struct IntentFile {
 enum DialogMode {
   open @0;
   save @1;
+  folder @2;
 }
 
 # A kind of file a dialog offers: a name to show and the extensions it matches, without dots.

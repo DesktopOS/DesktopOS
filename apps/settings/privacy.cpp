@@ -1,5 +1,7 @@
 #include "privacy.h"
 
+#include <algorithm>
+#include <applications/catalog.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <cctype>
@@ -24,6 +26,32 @@ std::string describe(SystemCallError status) {
 }
 } // namespace
 
+void PrivacyPage::attach(ui::WindowHost &host) {
+  host_ = &host;
+  dialog_ = std::make_unique<ui::files::SystemFileDialog>(executor_, host);
+}
+
+void PrivacyPage::stop() {
+  if (dialog_) {
+    dialog_->cancel();
+  }
+}
+
+void PrivacyPage::addFolder(const std::string &program, bool write) {
+  if (!dialog_ || busy_) {
+    return;
+  }
+  dialog_->show({.mode = ui::files::FileDialog::Mode::Folder,
+                 .title = "Choose a Folder for " + nameOf(program) + (write ? " to Change" : ""),
+                 .write = write,
+                 .application = program,
+                 .chosen = [this, program](ui::files::SystemFileDialog::Chosen chosen) {
+                   status_ =
+                       nameOf(program) + " sees " + chosen.path + " from the next time it starts.";
+                   perform({});
+                 }});
+}
+
 Form::Page PrivacyPage::page() {
   return {.name = "privacy",
           .heading = "Privacy",
@@ -37,11 +65,12 @@ ui::Element PrivacyPage::view() {
   std::vector<Element> rows;
   rows.push_back(paragraph(
       "privacy-introduction",
-      "What you allowed each application when it was first opened, the files you chose for it in "
-      "a file dialog, and the keys you let sandboxes and applications use. Applications also do "
-      "what needs no permission, such as showing windows and playing sound, which is not listed. "
+      "What you allowed each application when it was first opened, the files and folders you chose "
+      "for it, and the keys you let sandboxes and applications use. Applications also do what "
+      "needs no permission, such as showing windows and playing sound, which is not listed. "
       "Whatever you take away, an application does without from the next time it starts. Ask "
-      "Again forgets your answers, so that you are asked again at the next opening or use."));
+      "Again forgets your answers, so that you are asked again at the next opening or use. A "
+      "folder you add, an application sees every time it starts, with what is added to it later."));
   if (loaded_ && applications_.empty() && keys_.empty()) {
     rows.push_back(label("privacy-none", "You have not allowed any application anything yet.",
                          LabelStyle::Secondary));
@@ -87,6 +116,31 @@ ui::Element PrivacyPage::view() {
                                        }},
                                       enabled)}));
     }
+    for (size_t folder = 0; folder < application.folders.size(); ++folder) {
+      const auto &chosen = application.folders[folder];
+      auto id = key + "-folder" + std::to_string(folder);
+      parts.push_back(row(id, {label(id + "-path", (chosen.write ? "Sees and changes the folder "
+                                                                 : "Sees the folder ") +
+                                                       chosen.path),
+                               spacer(id + "-gap"),
+                               button(id + "-revoke", "Revoke",
+                                      {lifetime_.token(),
+                                       [this, program = application.program, path = chosen.path] {
+                                         perform({Change::kForgetFolder, program, {}, path});
+                                       }},
+                                      enabled)}));
+    }
+    parts.push_back(
+        row(key + "-add",
+            {spacer(key + "-add-gap"),
+             button(key + "-add-read", "Add Folder...",
+                    {lifetime_.token(),
+                     [this, program = application.program] { addFolder(program, false); }},
+                    enabled),
+             button(key + "-add-write", "Add Folder to Change...",
+                    {lifetime_.token(),
+                     [this, program = application.program] { addFolder(program, true); }},
+                    enabled)}));
     if (!application.approved.empty() || !application.declined.empty()) {
       parts.push_back(
           row(key + "-answers", {spacer(key + "-answers-gap"),
@@ -180,6 +234,14 @@ base::Async<bool> PrivacyPage::run(Request request) {
     done = name + " asks again the next time it is opened.";
     break;
   }
+  case Change::kForgetFolder: {
+    auto forget = policy.forgetFolderRequest();
+    forget.setApplication(request.program.c_str());
+    forget.setPath(request.token.c_str());
+    status = (co_await forget.send()).status();
+    done = "Taken away. " + name + " does not see the folder from the next time it starts.";
+    break;
+  }
   case Change::kForgetKey: {
     auto forget = policy.forgetKeyRequest();
     forget.setSandbox(request.program.c_str());
@@ -211,6 +273,20 @@ base::Async<bool> PrivacyPage::run(Request request) {
     items(kept.getDeclined(), application.declined);
     for (auto file : kept.getFiles()) {
       application.files.push_back({file.getPath().cStr(), file.getWrite(), file.getToken().cStr()});
+    }
+    for (auto folder : kept.getFolders()) {
+      application.folders.push_back({folder.getPath().cStr(), folder.getWrite()});
+    }
+  }
+
+  // Each installed bundle nothing is kept for yet, so that a folder can be added for it.
+  applications::Catalog catalog;
+  catalog.read();
+  for (const auto &bundle : catalog.bundles()) {
+    auto program = bundle + "/" + nameOf(bundle);
+    if (std::ranges::none_of(
+            applications_, [&](const Application &listed) { return listed.program == program; })) {
+      applications_.push_back({program, {}, {}, {}, {}});
     }
   }
   keys_.clear();

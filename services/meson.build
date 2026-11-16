@@ -333,6 +333,7 @@ program_sources += {
     'policy/policy.cpp',
     'policy/approvals.cpp',
     'policy/grants.cpp',
+    'policy/folders.cpp',
     'policy/keyanswers.cpp',
     'policy/keysheet.cpp',
     'policy/sheet.cpp',
@@ -563,6 +564,25 @@ grants_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy grants', grants_test)
+
+# The folders the Policy service keeps for applications, tested the same way.
+folders_test = executable(
+  'folders-test',
+  files(
+    'policy/folders_test.cpp',
+    'policy/folders.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy folders', folders_test)
 
 # What a person approved for applications, kept by the Policy service, tested the same way, with
 # the Loader's manifest rules, which say what a person is asked about. The settings library's
