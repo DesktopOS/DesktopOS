@@ -309,7 +309,8 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 - **L1, detection.** The driver lists every path, reads each hot plug pin, reads a connected
   display's EDID and adaptor identification, logs them, and logs whether firmware lit any other
   pipe at boot. It reports the monitor as a connected, unlit output. Nothing the panel shows is
-  touched.
+  touched. Written on 2026-11-16 ([The other connectors](../drivers/amdgpu/README.md#the-other-connectors));
+  not yet run on the laptop, where the `displays` command lists what it finds.
 - **L2, first light.** The Dell at its 2560x1440, 241.5 MHz mode, which the PS8209 passes, on the
   second pipe as amdgpu used it, through the CPU framebuffer and `Output.flush`, with the deadlines,
   watermarks and clocks the capture recorded for the two displays together, and a suite test that
@@ -330,7 +331,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 
 | Step | Where it is tested | Needs |
 |---|---|---|
-| 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs (done 2026-11-16 under QEMU; the panel's output not yet run on the laptop) | QEMU, laptop for the panel | |
+| 1. `Display` and `Output`; FirmwareFb, AmdGpu (the panel), VirtioGpu with several outputs and EDIDs (done 2026-11-16; the panel's output seen working on the laptop) | QEMU, laptop for the panel | |
 | 2. The compositor split into a desktop and an `Output`, behavior unchanged | QEMU | 1 |
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
