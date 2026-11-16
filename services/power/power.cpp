@@ -312,8 +312,14 @@ public:
       }
     }
 
+    // The lid as the suspend leaves it, recorded before the stage returns to idle so that a closed
+    // lid is not taken for a transition: a machine woken with its lid shut stays up. The firmware's
+    // `resumed` event has the watch loop read it too, but that reading may come before or after
+    // this one.
+    if (firmwareClient_) {
+      (void)co_await followLid(*firmwareClient_);
+    }
     StageNow = ::Power::Stage::IDLE;
-    lidOpen_.reset();
 
     // The idle countdown starts again from here whether or not the machine slept: the monotonic
     // clock did not count the sleep, so the compositor's idle time still includes everything before
@@ -384,9 +390,10 @@ private:
     }
   }
 
-  // Suspends on a transition to closed, if `system.power.lidClose` says to. Only a transition:
-  // the first reading, and the first after waking, only record the state, so a machine started or
-  // woken with its lid shut stays up.
+  // Suspends on a transition to closed, if `system.power.lidClose` says to. Only a transition seen
+  // while no suspend is under way: the first reading, and every reading during a suspend, including
+  // the one suspendMachine takes as the machine wakes, only record the state, so a machine started
+  // or woken with its lid shut stays up.
   base::Async<bool> followLid(rpc::Acpi::Client &firmware) {
     auto read = co_await firmware.lidRequest().send();
     if (!read.ok() || !read.results().getPresent()) {
@@ -394,7 +401,7 @@ private:
     }
 
     auto open = read.results().getOpen();
-    auto closed = lidOpen_ && *lidOpen_ && !open;
+    auto closed = lidOpen_ && *lidOpen_ && !open && (StageNow == ::Power::Stage::IDLE);
     lidOpen_ = open;
     if (!closed || (lidClose() != "sleep")) {
       co_return true;
@@ -926,7 +933,7 @@ private:
   bool watching_ = false;
   desktop::SystemPowerAction action_ = desktop::SystemPowerAction::kOff;
 
-  // The lid as last read, or nothing before the first reading and after waking.
+  // The lid as last read, or nothing before the first reading.
   std::optional<bool> lidOpen_;
   bool settingsOpened_ = false;
   std::unique_ptr<settings::Store> settings_;

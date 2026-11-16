@@ -187,8 +187,10 @@ Power follows the firmware's lid, as the compositor does for blanking
 leaves the machine running with the screen off, which the compositor does in
 either case. A machine that cannot suspend logs that the screen is off instead.
 
-Only a transition suspends: the first reading, and the first after waking, only
-record the state, so a machine started or woken with its lid shut stays up. The
+Only a transition seen while no suspend is under way suspends. The first reading,
+and every reading during a suspend, only record the state; as a suspend ends,
+Power reads the lid once more before it is idle again. A machine started or woken
+with its lid shut therefore stays up, and the first close after waking sleeps. The
 `system.power` settings are read once the firmware is reached and followed after
 that.
 
