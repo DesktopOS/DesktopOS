@@ -178,6 +178,7 @@ private:
   void overlayInput(bool changed);
   base::Task openOverlay(Session &session);
   base::Task resizePopup(Session &session);
+  base::Task retitlePopup(Session &session);
   base::Task forward();
   base::Task clipboard();
   base::Task plumb(std::string text);

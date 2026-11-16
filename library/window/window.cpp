@@ -324,13 +324,14 @@ base::Async<bool> Window::configure(uint32_t since) {
   co_return true;
 }
 
-base::Async<bool> Window::openDialog(Window &dialog, const char *title) {
+base::Async<bool> Window::openDialog(Window &dialog, const char *title, bool modeless) {
   if (!state_ || dialog.state_ || dialog.acquiring_) {
     co_return false;
   }
 
   auto request = state_->window.dialogRequest();
   request.setTitle(title);
+  request.setModeless(modeless);
   auto made = co_await request.send();
   if (!made.ok()) {
     base::logWarning("The compositor refused a dialog with %ld.", static_cast<long>(made.status()));

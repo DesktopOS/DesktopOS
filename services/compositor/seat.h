@@ -165,6 +165,10 @@ struct Gesture {
   // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
   uint32_t selected = 0;
 
+  // A press on a window that takes no keyboard focus (Placement::keyless), which raises it as
+  // focusing it would raise another.
+  uint32_t pressed = 0;
+
   // A press on a caption icon: ask `window` for its menu. `dismissedPopup` says the press took
   // focus from that window's popup, which closed it.
   bool menu = false;
@@ -225,6 +229,10 @@ std::string_view cursorFor(Part part);
 // it. Motion and scrolling still do.
 //
 // `dialog` says the window is itself a dialog, whose frame has only a close button.
+//
+// `keyless` says it never takes keyboard focus, as a modeless dialog does not: a press on it
+// reaches it, or grabs its frame, without focusing it, and focus passing on from a window that went
+// never lands on it.
 struct Placement {
   uint32_t window = 0;
   Bounds frame;
@@ -236,6 +244,7 @@ struct Placement {
   // chain stays active while this window receives the keyboard.
   uint32_t popupOwner = 0;
   bool dialog = false;
+  bool keyless = false;
 };
 
 // One pointer, one keyboard, one focus.

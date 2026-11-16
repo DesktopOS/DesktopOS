@@ -139,9 +139,10 @@ public:
   // Reposition, since the cursors and pointer belong to the Screen.
   using Recursor = std::function<bool(std::string_view)>;
 
-  // Opens a dialog of this window and returns the client's end of its channel, or an invalid
-  // handle with the error to report.
-  using Dialog = std::function<desktop::ChannelHandle(std::string, desktop::SystemCallError &)>;
+  // Opens a dialog of this window, modeless or not, and returns the client's end of its channel,
+  // or an invalid handle with the error to report.
+  using Dialog =
+      std::function<desktop::ChannelHandle(std::string, bool, desktop::SystemCallError &)>;
 
   // Opens an owner-anchored popup, returning its granted owner-relative rectangle.
   using Popup = std::function<desktop::ChannelHandle(int32_t &, int32_t &, uint32_t, uint32_t,
@@ -1057,7 +1058,8 @@ public:
       co_return;
     }
     auto error = desktop::SystemCallError::kNoMemory;
-    auto channel = dialog_(std::string(title.cStr(), title.size()), error);
+    auto channel =
+        dialog_(std::string(title.cStr(), title.size()), context.params().getModeless(), error);
     if (!channel.isValid()) {
       context.fail(error);
       co_return;

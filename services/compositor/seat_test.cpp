@@ -1019,6 +1019,67 @@ int main() {
     check("its Close remains", seat.pointing().hovered == Part::kClose);
   }
 
+  // A modeless dialog never takes the keyboard: presses reach it, and grab its frame, without
+  // focusing it, its parent is pressed as usual, and focus passing on never lands on it.
+  {
+    using desktop::compositor::Frame;
+    using desktop::compositor::Part;
+
+    Frame chrome(120);
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle parent{0, 0, 600, 600};
+    Rectangle dialog{650, 200, 300, 200};
+    Placement owner{1, parent, chrome.content(parent), 120};
+    Placement preview{2, dialog, chrome.content(dialog), 120};
+    preview.dialog = true;
+    preview.keyless = true;
+    seat.place({owner, preview}, out);
+    seat.focusOn(1, out);
+    seat.focusOn(2, out);
+    checkValue("it cannot be focused", seat.focus(), 1);
+
+    out.clear();
+    auto inside = chrome.content(dialog);
+    auto pressed = seat.pointer(kAbsolute, static_cast<int32_t>(inside.x + 20),
+                                static_cast<int32_t>(inside.y + 20), kLeft, kPress, 0, 0, out);
+    auto heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.window == 2 && delivery.event.kind == Input::kButton;
+    }
+    check("a press on it reaches its client", heard);
+    checkValue("without focusing it", seat.focus(), 1);
+    checkValue("and raises it", pressed.pressed, 2);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    seat.pointer(kAbsolute, static_cast<int32_t>(inside.x + 20),
+                 static_cast<int32_t>(inside.y + 20), 3, kPress, 0, 0, out);
+    checkValue("nor does a secondary press", seat.focus(), 1);
+    seat.pointer(kNone, 0, 0, 3, kRelease, 0, 0, out);
+
+    auto caption = chrome.captionOf(dialog);
+    seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + caption.width / 2),
+                 static_cast<int32_t>(caption.y + 4), kLeft, kPress, 0, 0, out);
+    checkValue("a press on its caption grabs it", static_cast<long>(seat.part()),
+               static_cast<long>(Part::kCaption));
+    checkValue("still without focusing it", seat.focus(), 1);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    out.clear();
+    seat.pointer(kAbsolute, 100, 300, kLeft, kPress, 0, 0, out);
+    heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.window == 1 && delivery.event.kind == Input::kButton;
+    }
+    check("its parent is pressed as usual", heard);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    seat.place({preview}, out, 2);
+    checkValue("focus leaving its parent does not land on it", seat.focus(), 0);
+  }
+
   // A press inside a window keeps the pointer there until release, so a drag leaving the window
   // remains that window's drag.
   {

@@ -368,7 +368,11 @@ public:
   // Opens `dialog` as a dialog of this window: framed, floating centered over this one, and modal
   // to it until it closes. `dialog` must not be open. Size it with setSize. False if this window
   // is not open, is an overlay, or the compositor refused.
-  base::Async<bool> openDialog(Window &dialog, const char *title);
+  //
+  // A `modeless` one is not modal and never takes the keyboard: this window keeps its presses and
+  // its focus, while the dialog shows what they choose, as a file's preview does. See
+  // services/windows.md#dialogs.
+  base::Async<bool> openDialog(Window &dialog, const char *title, bool modeless = false);
 
   // Opens a dialog of this window as openDialog does, but returns its channel rather than drawing
   // it, for another process to draw: the Open service draws file dialogs this way. The dialog is

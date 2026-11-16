@@ -708,8 +708,9 @@ public:
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
   // only in the window's frame. `application` is the Loader's name for the program the window is
   // for, which decides where it opens; see Workspaces::open. A `parent` makes the window a dialog
-  // of it: floating, centered over it, and modal to it. `popupOwner` instead links an undecorated
-  // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
+  // of it: floating, centered over it, and modal to it, or with `modeless` neither modal nor ever
+  // focused. `popupOwner` instead links an undecorated overlay to its anchor owner, without making
+  // it modal. See Window.dialog and Window.popup.
   //
   // `payer` is the client process its buffers are charged to, which its dialogs and popups share.
   // `presentation` is how a tiled window asks to open, which Workspaces::open decides.
@@ -732,7 +733,7 @@ public:
                                       Rectangle popup = {}, bool tooltip = false,
                                       ::Presentation presentation = ::Presentation::NORMAL,
                                       const Hud *hud = nullptr, bool menu = false,
-                                      bool dragIcon = false);
+                                      bool dragIcon = false, bool modeless = false);
 
   // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
   // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
@@ -833,7 +834,7 @@ public:
   }
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
-  // over that, or zero if it has none.
+  // over that, or zero if it has none. A modeless dialog takes neither.
   uint32_t dialogOf(uint32_t window);
   bool isDialog(uint32_t window) {
     const auto *entry = entryFor(window);
@@ -841,7 +842,12 @@ public:
   }
 
   // Focuses a window, or the dialog open over it, raises it if it floats, and redraws the frames.
+  // A modeless dialog is never focused: its parent is instead.
   void focus(uint32_t window);
+
+  // Raises a floating window, then its modeless dialogs, which stay above the window whose things
+  // they show. Whether anything moved.
+  bool raise(desktop::compositor::Floating &floating, uint32_t window);
 
   // Whether a window belongs to an owner through dialog or popup ancestry. Fullscreen retains
   // only the target and these owned surfaces, hiding independent overlays such as shell menus.
@@ -1302,8 +1308,10 @@ private:
     // for is kept for later rather than undoing that.
     bool returned = false;
 
-    // The window this is a dialog of, or zero.
+    // The window this is a dialog of, or zero, and whether the dialog is modeless: neither modal
+    // to it nor ever focused.
     uint32_t parent = 0;
+    bool modeless = false;
     // Popup ownership is distinct from dialog modality; withdrawn popups have no scene/seat area.
     // `popupRoot` is the window a chain of popups belongs to, which is not itself a popup.
     uint32_t popupOwner = 0;
@@ -1837,7 +1845,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                             std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip,
                                             ::Presentation presentation, const Hud *hud, bool menu,
-                                            bool dragIcon) {
+                                            bool dragIcon, bool modeless) {
   auto panel = role == ::WindowRole::PANEL;
   auto trusted = role == ::WindowRole::TRUSTED;
   // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
@@ -1892,11 +1900,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     };
   }
   if (!overlay) {
-    dialog = [this, identifier, application, payer](std::string title,
+    dialog = [this, identifier, application, payer](std::string title, bool modeless,
                                                     desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
-      return createWindow(std::move(title), ::WindowRole::TILED, application, payer, identifier);
+      return createWindow(std::move(title), ::WindowRole::TILED, application, payer, identifier, 0,
+                          {}, false, ::Presentation::NORMAL, nullptr, false, false, modeless);
     };
   }
   if (hud) {
@@ -2042,6 +2051,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // client has measured its content. A dialog of the panel is centered over the screen.
     // It joins its parent's workspace, shown or not; the panel's joins the one shown.
     windows_.back().parent = parent;
+    windows_.back().modeless = modeless;
     Rectangle over{0, 0, layout().width(), layout().height()};
     auto *home = &workspaces_.shown();
     if (auto *holding = workspaces_.holding(parent)) {
@@ -2094,8 +2104,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
   // typing without being clicked, except a notification, which appears unasked and so takes focus
-  // only when pressed.
-  if (!tooltip && !(hud && hud->place == desktop::compositor::HudPlace::kNotification)) {
+  // only when pressed, and a modeless dialog, which never takes it.
+  if (!tooltip && !modeless &&
+      !(hud && hud->place == desktop::compositor::HudPlace::kNotification)) {
     focus(identifier);
   }
 
@@ -3006,8 +3017,13 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     arrange();
   }
 
-  // Pressing a floating window brings it to the top.
-  if (floating().raise(seat_.focus())) {
+  // Pressing a floating window brings it to the top, and so does pressing a modeless dialog, which
+  // the press does not focus.
+  auto raised = raise(floating(), seat_.focus());
+  if (gesture.pressed) {
+    raised |= floating().raise(gesture.pressed);
+  }
+  if (raised) {
     arrange();
   }
 
@@ -3999,7 +4015,7 @@ uint32_t Screen::dialogOf(uint32_t window) {
   for (auto over = window; over;) {
     uint32_t next = 0;
     for (const auto &entry : windows_) {
-      if (entry.parent == over && !entry.server->finished()) {
+      if (entry.parent == over && !entry.modeless && !entry.server->finished()) {
         next = entry.service->identifier();
       }
     }
@@ -4142,6 +4158,12 @@ bool Screen::visible(uint32_t window) {
 }
 
 void Screen::focus(uint32_t window) {
+  if (const auto *entry = entryFor(window); entry && entry->modeless) {
+    if (!entryFor(entry->parent)) {
+      return;
+    }
+    window = entry->parent;
+  }
   if (auto fullscreen = workspaces_.shown().fullScreen();
       fullscreen && !belongsTo(window, fullscreen) && !isHud(window) && !trusted_) {
     workspaces_.shown().fullScreen(0);
@@ -4152,7 +4174,7 @@ void Screen::focus(uint32_t window) {
     window = dialog;
   }
   if (auto *workspace = workspaces_.holding(window);
-      workspace && workspace->floating.raise(window)) {
+      workspace && raise(workspace->floating, window)) {
     arrange();
   }
 
@@ -4161,6 +4183,16 @@ void Screen::focus(uint32_t window) {
   deliver(deliveries);
   recursor();
   redecorate();
+}
+
+bool Screen::raise(desktop::compositor::Floating &floating, uint32_t window) {
+  auto moved = floating.raise(window);
+  for (const auto &entry : windows_) {
+    if (entry.modeless && entry.parent == window) {
+      moved |= floating.raise(entry.service->identifier());
+    }
+  }
+  return moved;
 }
 
 bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) {
@@ -4479,8 +4511,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
                    : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
                    : !tiled                                 ? Scene::Surface::kFloating
                                                             : Scene::Surface::kFlat;
+    // A modeless dialog shades nothing, since its parent is not blocked.
     scene_.place(identifier, frame, content, surface,
-                 surface == Scene::Surface::kDialog ? entry.parent : 0,
+                 surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
                  entry.parent && panel_ && rootOf(identifier) == panel_, ease);
     auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
@@ -4503,7 +4536,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     if (!entry.tooltip) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
                             dialogOf(identifier), entry.hud ? panel_ : entry.popupOwner,
-                            isDialog(identifier)});
+                            isDialog(identifier), entry.modeless});
     }
   }
 
@@ -4571,7 +4604,9 @@ void Screen::redecorate() {
     Chrome chrome;
     chrome.title = entry.service->title();
     chrome.icon = entry.icon;
-    chrome.active = identifier == active;
+    // A modeless dialog is never focused, so its caption is active with its parent's.
+    chrome.active =
+        identifier == active || (entry.modeless && entry.parent && entry.parent == active);
     chrome.hovered = identifier == drawn_.window ? drawn_.hovered : Part::kNone;
     chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
     chrome.tab = identifier == drawn_.window ? drawn_.tab : 0;

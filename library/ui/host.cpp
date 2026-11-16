@@ -60,10 +60,13 @@ struct WindowHost::Session {
   // are copied in rather than replacing the object.
   Colors colors;
 
-  // The size a HUD surface was last given, whether a resize is being sent, and the release waiting
-  // for it to finish before the session goes.
+  // The size a HUD surface was last given and whether a resize is being sent, the caption a dialog
+  // was last given and whether a new one is being sent, and the release waiting for both to finish
+  // before the session goes.
   float width = 0, height = 0;
   bool resizing = false;
+  std::string title;
+  bool retitling = false;
   std::coroutine_handle<> resized;
 };
 struct WindowHost::Declared {
@@ -313,7 +316,8 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
       continue;
     }
     auto *entry = named(session->popup.id);
-    if (!entry || entry->popup.kind != session->popup.kind) {
+    if (!entry || entry->popup.kind != session->popup.kind ||
+        entry->popup.modeless != session->popup.modeless) {
       closePopup(*session);
     }
   }
@@ -338,6 +342,12 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         session.resizing = true;
         ++work_;
         executor_.spawn(resizePopup(session));
+      }
+      if (session.popup.kind == PopupKind::Dialog && !session.opening && !session.retitling &&
+          session.popup.title != session.title) {
+        session.retitling = true;
+        ++work_;
+        executor_.spawn(retitlePopup(session));
       }
       continue;
     }
@@ -432,7 +442,8 @@ base::Task WindowHost::openPopup(Session &session) {
     auto width = static_cast<uint32_t>(std::ceil(popup.width));
     auto height = static_cast<uint32_t>(std::ceil(popup.height));
     if (popup.kind == PopupKind::Dialog) {
-      opened = co_await window_.openDialog(shown.window(), popup.title.c_str());
+      session.title = popup.title;
+      opened = co_await window_.openDialog(shown.window(), popup.title.c_str(), popup.modeless);
       if (opened && !session.closing) {
         opened = co_await shown.window().setSize(width, height);
       }
@@ -511,7 +522,22 @@ base::Task WindowHost::resizePopup(Session &session) {
     }
   }
   session.resizing = false;
-  if (session.resized) {
+  if (session.resized && !session.retitling) {
+    executor_.ready(std::exchange(session.resized, {}));
+  }
+}
+
+// Gives a dialog the caption its latest declaration has, until the two agree.
+base::Task WindowHost::retitlePopup(Session &session) {
+  Work held(*this);
+  while (!session.closing && running_ && session.popup.title != session.title) {
+    session.title = session.popup.title;
+    if (!co_await session.host->window().setTitle(session.title)) {
+      break;
+    }
+  }
+  session.retitling = false;
+  if (session.resized && !session.resizing) {
     executor_.ready(std::exchange(session.resized, {}));
   }
 }
@@ -521,7 +547,7 @@ base::Task WindowHost::releasePopup(Session &session) {
   co_await session.host->drain();
   struct Resized {
     Session &session;
-    bool await_ready() const { return !session.resizing; }
+    bool await_ready() const { return !session.resizing && !session.retitling; }
     void await_suspend(std::coroutine_handle<> next) { session.resized = next; }
     void await_resume() const {}
   };

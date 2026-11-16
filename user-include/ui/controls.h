@@ -303,7 +303,8 @@ enum class PopupAlign : uint8_t { Start, Center, End };
 struct Popup {
   Id id; // Unique among the popups a tree declares.
   PopupKind kind = PopupKind::Anchored;
-  std::string title; // A dialog's caption; also names the popup in logged failures.
+  std::string title; // A dialog's caption, which a later declaration changes; also names the
+                     // popup in logged failures.
 
   // The size it opens at, in logical units. Later declarations do not resize it.
   float width = 0, height = 0;
@@ -318,6 +319,12 @@ struct Popup {
   bool focus = false;  // Focuses its first control when it opens, so keys reach it at once.
   Id focusOn;          // Or focuses this control, by its path or the end of one.
   bool escape = false; // Escape dismisses it.
+
+  // A dialog that is neither modal nor ever takes the keyboard: its anchor's window keeps its
+  // presses and its focus, and the dialog shows what they choose, as a file's preview does. Its
+  // owner handles any keys for it, which reach the owner's window. See
+  // services/windows.md#dialogs.
+  bool modeless = false;
 
   // A HUD surface's placement, and whether it takes keyboard focus, which losing dismisses it as it
   // does an anchored popup. A passive one takes no input. Unlike the other kinds, a HUD surface

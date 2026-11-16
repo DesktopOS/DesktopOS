@@ -804,8 +804,19 @@ takes them in turn, the newest over each. Motion and scrolling still reach the p
 A dialog always floats: Super+F leaves it be, and dropping it on a stack's
 caption only moves it. Nor can it be fullscreen, so its caption has only Close. An overlay
 has no dialogs. A dialog outlives a parent that closes first, and is then drawn and focused
-as an ordinary floating window, though it still cannot be tiled or fullscreen. The suite's `useDialogs`
-checks the sizes, the focus and the refusals.
+as an ordinary floating window, though it still cannot be tiled or fullscreen.
+
+A dialog opened `modeless` is neither modal nor ever focused, for a window that shows what its
+parent chooses, as a file's preview follows the selection while the person types at the parent.
+It opens without taking focus, and a press on it, its frame included, reaches it, or grabs the
+frame, without focusing it, but raises it; focus passing on from a window that went never lands on
+it, and focusing it focuses its parent instead. Its parent is pressed and typed at as though it were
+not there, and is not shaded. It stays above its parent in the floating layer, raised whenever the
+parent is, and its caption is active while its parent's is. Since it never has the keyboard, its
+client takes any keys it answers, such as Escape to close it, through its parent. A window can have
+a modal and a modeless dialog at once, the modal one taking the parent's presses as usual. The
+suite's `useDialogs` checks the sizes, the focus and the refusals, and that a modeless dialog
+leaves the focus where it was; the seat's handling of one is tested on the build machine.
 
 ### Workspaces
 

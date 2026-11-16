@@ -689,8 +689,12 @@ interface Window {
   # keeps presses and focus from this window until it closes. Its own channel, as createWindow's
   # is. A dialog of the panel is centered over the screen. Size it with setSize.
   #
+  # A modeless one does neither: it never takes the keyboard, and this window keeps its presses and
+  # its focus, so typing here can change what the dialog shows, as a file's preview follows the
+  # selection. See services/windows.md, Dialogs.
+  #
   # kNoCall for an overlay, and kNoMemory if the compositor could not make it.
-  dialog @7 (title :Text) -> (window :UInt32 $Rpc.handle(channel));
+  dialog @7 (title :Text, modeless :Bool) -> (window :UInt32 $Rpc.handle(channel));
 
   # The content size this window would like while it floats, in logical units, and the size
   # granted: held inside the screen, and no smaller than a frame can be. A floating window or dialog

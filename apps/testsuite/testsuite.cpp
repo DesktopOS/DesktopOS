@@ -17012,7 +17012,8 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
 }
 
 // A dialog: opened from a window, sized as it asks, focused in place of its parent, and refused to
-// an overlay. A tiled window's size is kept for when it floats. See services/windows.md.
+// an overlay; and a modeless one, which leaves the focus where it was. A tiled window's size is
+// kept for when it floats. See services/windows.md.
 static int useDialogs() {
   debugf("Opening a dialog:\n");
   desktop::base::Executor executor;
@@ -17025,10 +17026,13 @@ static int useDialogs() {
   desktop::window::Window dialog(executor);
   desktop::window::Window menu(executor);
   desktop::window::Window refused(executor);
+  desktop::window::Window viewer(executor);
+  desktop::automation::Desktop listing(executor);
 
   executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &parent,
                     desktop::window::Window &dialog, desktop::window::Window &menu,
-                    desktop::window::Window &refused, int &failures) -> desktop::base::Task {
+                    desktop::window::Window &refused, desktop::window::Window &viewer,
+                    desktop::automation::Desktop &listing, int &failures) -> desktop::base::Task {
     auto fail = [&failures](const char *what) {
       debugf("  %s\n", what);
       ++failures;
@@ -17078,6 +17082,28 @@ static int useDialogs() {
       fail("the parent kept focus beside its dialog.");
     }
 
+    // A modeless dialog of the dialog leaves it the focus, and belongs to it.
+    if (!co_await dialog.openDialog(viewer, "Modeless viewer", true)) {
+      fail("the modeless dialog did not open.");
+    } else if (!co_await listing.open()) {
+      fail("the compositor's windows could not be listed.");
+    } else {
+      std::vector<desktop::automation::Window> windows;
+      auto status = co_await listing.windows(windows);
+      const auto *owner = desktop::automation::findWindow(windows, "Dialog");
+      const auto *shown = desktop::automation::findWindow(windows, "Modeless viewer");
+      if (status != desktop::SystemCallError::kSuccess || !owner || !shown) {
+        fail("the dialogs were not listed.");
+      } else {
+        if (shown->focused || !owner->focused) {
+          fail("a modeless dialog took the focus.");
+        }
+        if (shown->owner != owner->identifier) {
+          fail("a modeless dialog did not belong to its window.");
+        }
+      }
+    }
+
     // Overlays have no dialogs, and no floating size.
     if (!co_await menu.open("Not a parent", desktop::window::Role::kOverlay)) {
       fail("the overlay did not open.");
@@ -17090,14 +17116,15 @@ static int useDialogs() {
       }
     }
     executor.stop();
-  }(executor, parent, dialog, menu, refused, failures));
+  }(executor, parent, dialog, menu, refused, viewer, listing, failures));
   executor.run();
 
-  for (auto *window : {&refused, &menu, &dialog, &parent}) {
+  for (auto *window : {&viewer, &refused, &menu, &dialog, &parent}) {
     window->stop();
   }
+  listing.stop();
   executor.drain();
-  for (auto *window : {&refused, &menu, &dialog, &parent}) {
+  for (auto *window : {&viewer, &refused, &menu, &dialog, &parent}) {
     window->close();
   }
   return failures;

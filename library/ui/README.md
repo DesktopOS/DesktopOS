@@ -730,6 +730,10 @@ declaration, which may declare popups of its own. Popup IDs are unique within a 
 popup with `focus` takes keyboard focus on its first control when it opens, and one with `focusOn`
 on the control that path names, as a file dialog focuses its table or its name field.
 
+A dialog declared `modeless` opens a [modeless dialog](../../services/windows.md#dialogs),
+which leaves the window its presses and its keyboard, so its owner answers keys for it, such as
+Escape to close it. A dialog's caption follows its declaration's `title`.
+
 The host opens a popup when a declaration first includes it, once its window has presented a
 frame to place it by, and gives it a window host of its own that draws with the same fonts and
 pictures, and the same colors unless `Popup::colors` gives its own, as a HUD surface's

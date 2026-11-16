@@ -8,6 +8,7 @@
  **********************************************************/
 #include "seat.h"
 
+#include <algorithm>
 #include <icons/cursors.h>
 #include <window/drag.h>
 
@@ -272,8 +273,10 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   // to the successor the caller named, or the newest remaining window, since windows on screen
   // with none focused would swallow every key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
-    if (successor == 0 || placementOf(successor) == nullptr) {
-      successor = windows_.empty() ? 0 : windows_.back().window;
+    if (const auto *named = placementOf(successor); !named || named->keyless) {
+      auto newest = std::find_if(windows_.rbegin(), windows_.rend(),
+                                 [](const Placement &placement) { return !placement.keyless; });
+      successor = newest == windows_.rend() ? 0 : newest->window;
     }
     refocus(successor, into);
   }
@@ -577,8 +580,13 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     }
 
     // Any button's press focuses the window, so a secondary press can open a context menu in one
-    // that did not have focus. Only the left button acts on the frame.
-    if (button && button != kLeftButton && action == kPress && pointing_.window) {
+    // that did not have focus, unless it takes no keyboard, which the press raises instead. Only
+    // the left button acts on the frame.
+    auto keyless = pressed && pressed->keyless;
+    if (button && action == kPress && keyless) {
+      gesture.pressed = pointing_.window;
+    }
+    if (button && button != kLeftButton && action == kPress && pointing_.window && !keyless) {
       refocus(pointing_.window, into);
     }
 
@@ -603,7 +611,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       // submenu stays open while its menu is pressed, for the client to close.
       dismissedPopup = (part == Part::kContent || part == Part::kMenu) && !placement->popupOwner &&
                        ownsPopup(chosen, focus_);
-      refocus(chosen, into);
+      if (!placement->keyless) {
+        refocus(chosen, into);
+      }
 
       // The grab and the frame state follow the window that will be shown, since the one pressed
       // is about to be hidden and a grab on an unplaced window ends.
@@ -824,7 +834,8 @@ void Seat::endDrag(uint8_t action, std::vector<Delivery> &into) {
 }
 
 void Seat::focusOn(uint32_t window, std::vector<Delivery> &into) {
-  if (window != 0 && placementOf(window) == nullptr) {
+  if (const auto *placement = placementOf(window);
+      window != 0 && (placement == nullptr || placement->keyless)) {
     return;
   }
 
