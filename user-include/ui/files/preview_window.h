@@ -36,6 +36,7 @@ struct Preview {
     Font,     // A picture of a specimen of the font.
     Document, // Pages, each a picture; `image` is the one shown.
     Sound,    // A recording, which plays; `image` is the picture it carries, if any.
+    Listing,  // An archive, shown as its `entries`.
   };
 
   enum class Status : uint8_t {
@@ -77,6 +78,17 @@ struct Preview {
   // say.
   std::string artist, album;
   uint64_t length = 0;
+
+  // What an archive holds, as far as it was listed, which `partial` says is not all of it: each
+  // entry's path within it, whether it is a folder, and its size and the time it was last modified,
+  // in seconds since 1970, when the archive says.
+  struct Entry {
+    std::string path;
+    bool folder = false;
+    std::optional<uint64_t> size;
+    std::optional<int64_t> modified;
+  };
+  std::vector<Entry> entries;
 };
 
 // Where playing a recording has got to.
@@ -204,6 +216,7 @@ private:
   Element text();
   Element pictured(const Lifetime &owner);
   Element sound(const Lifetime &owner);
+  Element listing();
 
   Options options_;
   locale::Locale locale_;

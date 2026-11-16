@@ -226,7 +226,8 @@ A file is shown as the picture it holds, a pixel of it to a device pixel (an
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
 it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
-card that plays it ([recordings](#recordings)). A file holding text is shown as that text
+card that plays it ([recordings](#recordings)), and an archive as a list of what it holds
+([archives](#archives)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
 scroll bar where it is longer than the window, over a status line giving its lines and length:
 `Text, 120 lines, 4.2 KB`, or `Text, the first 21,845 lines of 310 MB` when it is only the start.
@@ -403,12 +404,32 @@ over a status line giving the format, the length and the file's length: `MP3, 4:
 give way to "There is no sound output to play it on." until something plays. Showing another file
 ends the helper, and with it the sound.
 
+### Archives
+
+A file [libarchive](../../ports/libarchive/README.md) recognizes as an archive
+([archive.cpp](../../apps/previewer/archive.cpp)), tried after everything above but text, is shown as
+a list of what it holds, read from its entries' headers without extracting anything: each entry's
+path within it, whether it is a folder, and its size and modified time where the archive gives them,
+in the archive's order. The format is the archive's and the compression around it, if any: `ZIP
+archive`, `7-Zip archive`, `tar archive, xz`. At most the first 5,000 entries are listed
+(`kLargestListing`), or as many as fit in a MiB of listing, and a damaged archive lists those before
+the damage; either says it holds more. Listing a compressed tar decompresses as far as its last
+header, so a large one takes as long as that does, within the ten seconds a helper is given.
+
+The helper gives the listing as text, a line for each entry with its type, size, time and path
+separated by tabs, from whose path it takes any control character; the program reads it back into
+`Preview::entries`, leaving out a line it cannot read. The window shows the entries in a table of
+their names, sizes and times, 560 units wide and as tall as the entries, within the screen, over a
+status line giving the format, how many entries there are and the file's length:
+`tar archive, gzip, 3 items, 4.2 KB`, or `the first 5,000 items`.
+
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
 EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
 each frame's color and that they keep to their durations, and one that ends after its last frame,
 shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
 text in a font it does not embed and one locked by a password, draws an SVG with a size, one with only a view box and one with text, checks XML that is not
-SVG is text, opens a recording in each format it plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
+SVG is text, lists a Zip, a 7-Zip and tar archives in gzip, bzip2, xz and Zstandard, written by libarchive, and
+one too long to list whole, opens a recording in each format it plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
 as frames of silence, Vorbis and Opus with the system's encoders), checking its tags, length and
 cover and that it seeks, and where the machine has a sound device plays each to its end, reads text with a byte order mark
 and each line ending and the start of a long one, and checks a file holding NUL, a missing file and

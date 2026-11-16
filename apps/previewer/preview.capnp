@@ -46,6 +46,12 @@ enum PreviewKind {
   # A recording, which the helper plays itself: `play`, `pause`, `seek` and `playback`. The answer to
   # `open` carries the picture it holds, if it holds one.
   sound @5;
+
+  # An archive, shown as what it holds. The answer to `open` carries a line for each entry, as UTF-8
+  # text: its type ("d" for a folder, "l" for a link, "f" for anything else), its size in bytes, when
+  # it was last modified in seconds since 1970, and its path, separated by tabs, either number empty
+  # when the archive does not say.
+  listing @6;
 }
 
 # The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each
@@ -73,7 +79,8 @@ interface Preview {
 
     # The format, as a person names it: "PNG", "JPEG", "GIF", "WebP", "AVIF", "BMP", "WBMP" or
     # "ICO", "SVG", "Text", "TrueType font", "OpenType font" or "font collection", "PDF", or "WAV",
-    # "AIFF", "FLAC", "MP3", "Ogg Vorbis" or "Opus". Empty when it is not known.
+    # "AIFF", "FLAC", "MP3", "Ogg Vorbis" or "Opus", or an archive's, such as "ZIP archive" or
+    # "tar archive, gzip". Empty when it is not known.
     format :Text,
 
     # What the file calls what it holds: a font's family and style, or a document's or recording's
@@ -98,12 +105,15 @@ interface Preview {
     # How many pages a document has.
     pages :UInt32,
 
+    # How many entries a listing gives.
+    entries :UInt32,
+
     # How long an animation's first frame shows, in milliseconds.
     duration :UInt32,
 
     # For text, the number of bytes at the start of the pages: UTF-8, its line endings made
-    # newlines, with no byte order mark. `partial` says the file holds more than this, of which this
-    # is the start.
+    # newlines, with no byte order mark, or a listing's lines. `partial` says the file holds more
+    # than this, of which this is the start.
     text :UInt32,
     partial :Bool,
 

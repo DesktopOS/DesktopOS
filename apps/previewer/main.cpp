@@ -297,6 +297,12 @@ private:
         return ::PreviewStatus::DECODED;
       }
     }
+    if (length <= kLargestFile) {
+      auto listed = showArchive(*encoded_, answer, pages);
+      if (listed != ::PreviewStatus::UNKNOWN) {
+        return listed;
+      }
+    }
     if (!giveText(*encoded_, length, answer, pages)) {
       return ::PreviewStatus::UNKNOWN;
     }

@@ -88,6 +88,11 @@ bool isSvg(const SkData &contents);
 ::PreviewStatus showSvg(sk_sp<SkData> contents, const Asked &asked,
                         ::Preview::OpenResults::Builder answer, Pages &pages);
 
+// Lists the entries of the archive `contents` hold into pages, saying what it is in `answer`, or
+// answers UNKNOWN for anything that is not an archive; see archive.cpp.
+::PreviewStatus showArchive(const SkData &contents, ::Preview::OpenResults::Builder answer,
+                            Pages &pages);
+
 // Whether `contents` hold a PDF document.
 bool isDocument(const SkData &contents);
 

@@ -5,6 +5,8 @@
  **********************************************************/
 #include "recordings.h"
 
+#include <archive.h>
+#include <archive_entry.h>
 #include <cmath>
 #include <cstring>
 #include <ogg/ogg.h>
@@ -345,6 +347,48 @@ std::vector<uint8_t> opus(const std::vector<int16_t> &samples, const std::string
   }
   ogg_stream_clear(&stream);
   opus_encoder_destroy(encoder);
+  return out;
+}
+std::vector<uint8_t> archive(int format, int filter, size_t files) {
+  std::vector<uint8_t> out(4u << 20);
+  size_t used = 0;
+  auto *writer = archive_write_new();
+  archive_write_set_format(writer, format);
+  if (filter != ARCHIVE_FILTER_NONE) {
+    archive_write_add_filter(writer, filter);
+  }
+  if (archive_write_open_memory(writer, out.data(), out.size(), &used) != ARCHIVE_OK) {
+    archive_write_free(writer);
+    return {};
+  }
+  auto add = [writer](const char *path, bool folder, std::string_view contents) {
+    auto *entry = archive_entry_new();
+    archive_entry_set_pathname(entry, path);
+    archive_entry_set_filetype(entry, folder ? AE_IFDIR : AE_IFREG);
+    archive_entry_set_perm(entry, folder ? 0755 : 0644);
+    archive_entry_set_size(entry, static_cast<la_int64_t>(contents.size()));
+    archive_entry_set_mtime(entry, 1700000000, 0);
+    archive_write_header(writer, entry);
+    if (!contents.empty()) {
+      archive_write_data(writer, contents.data(), contents.size());
+    }
+    archive_entry_free(entry);
+  };
+  if (files) {
+    for (size_t index = 0; index < files; ++index) {
+      add(("file" + std::to_string(index)).c_str(), false, {});
+    }
+  } else {
+    add("docs/", true, {});
+    add("docs/readme.txt", false, "Read me, ok");
+    add("notes.txt", false, "Notes");
+  }
+  auto closed = archive_write_close(writer) == ARCHIVE_OK;
+  archive_write_free(writer);
+  if (!closed) {
+    return {};
+  }
+  out.resize(used);
   return out;
 }
 } // namespace desktop::test_recordings

@@ -10,6 +10,7 @@
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <charconv>
 #include <chrono>
 #include <exception>
 #include <functional>
@@ -29,27 +30,14 @@
 namespace desktop::ui::files {
 namespace {
 
-// The format names the helper may answer with; anything else is shown as no format.
-constexpr std::string_view kFormats[] = {"PNG",
-                                         "SVG",
-                                         "JPEG",
-                                         "WebP",
-                                         "AVIF",
-                                         "BMP",
-                                         "WBMP",
-                                         "ICO",
-                                         "GIF",
-                                         "Text",
-                                         "TrueType font",
-                                         "OpenType font",
-                                         "font collection",
-                                         "PDF",
-                                         "WAV",
-                                         "AIFF",
-                                         "FLAC",
-                                         "MP3",
-                                         "Ogg Vorbis",
-                                         "Opus"};
+// The longest format name the helper may answer with, which must be printable ASCII, such as "PNG"
+// or "tar archive, gzip"; anything else is shown as no format.
+constexpr size_t kLongestFormat = 40;
+
+bool printable(std::string_view text) {
+  return std::all_of(text.begin(), text.end(),
+                     [](char character) { return character >= 0x20 && character < 0x7f; });
+}
 
 // The most of a title shown, in bytes.
 constexpr size_t kLongestTitle = 200;
@@ -84,6 +72,8 @@ Preview::Kind kindOf(::PreviewKind kind) {
     return Preview::Kind::Document;
   case ::PreviewKind::SOUND:
     return Preview::Kind::Sound;
+  case ::PreviewKind::LISTING:
+    return Preview::Kind::Listing;
   case ::PreviewKind::PICTURE:
     break;
   }
@@ -148,6 +138,48 @@ std::string textOf(base::PagesetRef pages, uint32_t length) {
   }
 }
 } // namespace
+
+// An archive's entries from the lines the helper gave: a type, a size, a time and a path, separated
+// by tabs. A line that is not so is left out, and at most kLargestListing are taken.
+std::vector<Preview::Entry> entriesOf(std::string_view text) {
+  std::vector<Preview::Entry> entries;
+  while (!text.empty() && entries.size() < kLargestListing) {
+    auto end = text.find('\n');
+    auto line = text.substr(0, end);
+    text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+    std::string_view fields[4];
+    size_t count = 0;
+    while (count < 3) {
+      auto tab = line.find('\t');
+      if (tab == std::string_view::npos) {
+        break;
+      }
+      fields[count++] = line.substr(0, tab);
+      line.remove_prefix(tab + 1);
+    }
+    if (count != 3 || fields[0].size() != 1 || line.empty()) {
+      continue;
+    }
+    fields[3] = line;
+    Preview::Entry entry;
+    entry.folder = fields[0] == "d";
+    entry.path = std::string(fields[3]);
+    auto number = [](std::string_view field) -> std::optional<int64_t> {
+      int64_t value = 0;
+      auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
+      if (field.empty() || error != std::errc() || end != field.data() + field.size()) {
+        return std::nullopt;
+      }
+      return value;
+    };
+    if (auto size = number(fields[1]); size && *size >= 0) {
+      entry.size = static_cast<uint64_t>(*size);
+    }
+    entry.modified = number(fields[2]);
+    entries.push_back(std::move(entry));
+  }
+  return entries;
+}
 
 // The helper showing a file: ended if a call to it has not been answered by its deadline, or when
 // another file or stop() ends it; for an animation, the frame asked for ahead and when the next
@@ -334,10 +366,8 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   try {
     auto answer = answered.results();
     std::string_view format(answer.getFormat().cStr());
-    for (auto known : kFormats) {
-      if (format == known) {
-        preview.format = format;
-      }
+    if (format.size() <= kLongestFormat && printable(format)) {
+      preview.format = format;
     }
     preview.title = answer.getTitle().cStr();
     if (preview.title.size() > kLongestTitle) {
@@ -378,14 +408,19 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
         if (preview.kind == Preview::Kind::Text) {
           preview.text = textOf(pages, answer.getText());
           preview.partial = answer.getPartial();
+        } else if (preview.kind == Preview::Kind::Listing) {
+          preview.entries = entriesOf(textOf(pages, answer.getText()));
+          preview.partial = answer.getPartial();
         } else {
           auto pixels = answer.getPixels();
           preview.image = mapped(pages, pixels.getWidth(), pixels.getHeight(), pixels.getRowBytes(),
                                  width, height);
         }
       }
-      // A recording need carry no picture; anything else shows what it carries.
-      if (!preview.image && preview.text.empty() && preview.kind != Preview::Kind::Sound) {
+      // A recording need carry no picture, nor an empty archive entries; anything else shows what
+      // it carries.
+      if (!preview.image && preview.text.empty() && preview.kind != Preview::Kind::Sound &&
+          preview.kind != Preview::Kind::Listing) {
         preview.status = Preview::Status::Failed;
       }
     }

@@ -163,3 +163,12 @@
 [submodule "external/expat"]
 	path = external/expat
 	url = https://github.com/libexpat/libexpat.git
+[submodule "external/libarchive"]
+	path = external/libarchive
+	url = https://github.com/libarchive/libarchive.git
+[submodule "external/xz"]
+	path = external/xz
+	url = https://github.com/tukaani-project/xz.git
+[submodule "external/bzip2"]
+	path = external/bzip2
+	url = https://gitlab.com/bzip2/bzip2.git

@@ -3,9 +3,10 @@
 #include <string>
 #include <vector>
 
-// Recordings the suite's checks play, made here so that no encoder is needed on the build machine:
-// WAV and AIFF as they are written, FLAC in uncompressed frames, MP3 as frames of silence, and Ogg
-// Vorbis and Ogg Opus through the system's encoders. See recordings.cpp.
+// Recordings and archives the suite's checks open, made here so that no encoder is needed on the
+// build machine: WAV and AIFF as they are written, FLAC in uncompressed frames, MP3 as frames of
+// silence, Ogg Vorbis and Ogg Opus through the system's encoders, and archives through libarchive's
+// writers. See recordings.cpp.
 namespace desktop::test_recordings {
 
 // `frames` of a 440 Hz tone at `rate`, one channel.
@@ -30,4 +31,9 @@ std::vector<uint8_t> mp3(uint32_t frames, const std::string &title,
 std::vector<uint8_t> vorbis(uint32_t rate, const std::vector<int16_t> &samples,
                             const std::string &title);
 std::vector<uint8_t> opus(const std::vector<int16_t> &samples, const std::string &title);
+
+// An archive written by libarchive in `format` (ARCHIVE_FORMAT_*) with `filter` (ARCHIVE_FILTER_*)
+// over it, holding a folder "docs" with "docs/readme.txt" of 11 bytes in it, and "notes.txt" of 5,
+// both last modified at 1,700,000,000 seconds; or, given `files`, that many empty files instead.
+std::vector<uint8_t> archive(int format, int filter, size_t files = 0);
 } // namespace desktop::test_recordings

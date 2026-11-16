@@ -39,6 +39,11 @@ constexpr float kSoundGap = 6;
 constexpr float kCoverSide = 200;
 constexpr float kIconSide = 64;
 
+// An archive's listing: its width, and the height of its table's header, frame included, and rows.
+constexpr float kListingWidth = 560;
+constexpr float kListingHeader = 26;
+constexpr float kListingRow = 18;
+
 // A time as minutes and seconds, or hours too for a long one: 4:05, 1:02:03.
 std::string clock(uint64_t milliseconds) {
   auto seconds = milliseconds / 1000;
@@ -226,6 +231,11 @@ Size PreviewWindow::size(const Room &room) {
     auto height = 2 * kSoundInset + picture + kSoundGap + 20 + kSoundGap + 18 + kSoundGap + 24 +
                   kStatusBarHeight;
     size = held(kSoundWidth, height);
+  } else if (item_ && preview_.status == Preview::Status::Decoded &&
+             preview_.kind == Preview::Kind::Listing) {
+    // Every entry where there is room, under the table's header and over the status line.
+    auto rows = static_cast<float>(std::max<size_t>(preview_.entries.size(), 3));
+    size = held(kListingWidth, kListingHeader + rows * kListingRow + kStatusBarHeight);
   } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
     // A pixel to a device pixel, made smaller to fit, keeping its proportions.
     auto scale = room.scale > 0 ? room.scale : 1.0f;
@@ -434,7 +444,46 @@ Element PreviewWindow::sound(const Lifetime &owner) {
                 {.gap = 0});
 }
 
+// An archive's entries, in a table of their paths, sizes and times, in the archive's order, over a
+// status line giving its format and how many entries it holds.
+Element PreviewWindow::listing() {
+  Table table;
+  table.columns = {{"name", "Name", fill()},
+                   {"size", "Size", 80, true, true},
+                   {"modified", "Modified", 150, false, true}};
+  table.count = preview_.entries.size();
+  // The entries, shared with the rows the table makes as they come into view.
+  auto entries = std::make_shared<std::vector<Preview::Entry>>(preview_.entries);
+  auto locale = std::make_shared<locale::Locale>(locale_);
+  table.row = [entries, locale](size_t index) {
+    const auto &entry = (*entries)[index];
+    TableRow row;
+    row.icon = entry.folder ? Icon::Folder : Icon::File;
+    row.cells = {entry.path,
+                 entry.size && !entry.folder ? formatSize(*entry.size, *locale) : std::string(),
+                 entry.modified && *entry.modified > 0
+                     ? formatTime(static_cast<uint64_t>(*entry.modified), *locale)
+                     : std::string()};
+    return row;
+  };
+  table.contents = item_ ? item_->path : std::string();
+  auto shown = ui::table("entries", std::move(table));
+  shown.width = fill();
+  shown.height = fill();
+  auto count = locale_.integer(preview_.entries.size()) +
+               (preview_.entries.size() == 1 ? " item" : " items");
+  std::string about = (preview_.format.empty() ? std::string("Archive") : preview_.format) + ", " +
+                      (preview_.partial ? "the first " + count : count) + ", " +
+                      formatSize(item_->size, locale_);
+  return column("preview", {std::move(shown), statusBar("status", {label("about", about)})},
+                {.gap = 0});
+}
+
 Element PreviewWindow::view(const Lifetime &owner) {
+  if (item_ && preview_.status == Preview::Status::Decoded &&
+      preview_.kind == Preview::Kind::Listing) {
+    return listing();
+  }
   if (item_ && preview_.status == Preview::Status::Decoded &&
       preview_.kind == Preview::Kind::Sound) {
     return sound(owner);

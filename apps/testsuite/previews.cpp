@@ -14,12 +14,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <dirent.h>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
 #include <ui/files/preview.h>
 #include <unistd.h>
 #include <vector>
+
+#include <archive.h>
 
 #include "pictures.h"
 #include "recordings.h"
@@ -454,6 +457,45 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                  "and goes where it is asked to");
   }
 
+  // An archive lists what it holds, whatever compression it is in.
+  struct Archived {
+    const char *name;
+    const char *format;
+  };
+  for (auto archived :
+       {Archived{"docs.zip", "ZIP archive"}, Archived{"docs.7z", "7-Zip archive"},
+        Archived{"docs.tar.gz", "tar archive, gzip"},
+        Archived{"docs.tar.bz2", "tar archive, bzip2"}, Archived{"docs.tar.xz", "tar archive, xz"},
+        Archived{"docs.tar.zst", "tar archive, Zstandard"}}) {
+    preview = co_await previewer.decode(folder + "/" + archived.name, 2048, 2048, 1);
+    // In whatever order the format keeps them, as 7-Zip keeps folders after files.
+    auto find = [&preview](std::string_view path) -> const Preview::Entry * {
+      for (const auto &entry : preview.entries) {
+        if (entry.path == path) {
+          return &entry;
+        }
+      }
+      return nullptr;
+    };
+    const auto *readme = find("docs/readme.txt");
+    const auto *notes = find("notes.txt");
+    const auto *docs = find("docs/") ? find("docs/") : find("docs");
+    auto listed = preview.entries.size() == 3 && docs && docs->folder && readme &&
+                  !readme->folder && readme->size == 11u && readme->modified == 1700000000 &&
+                  notes && notes->size == 5u;
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Listing &&
+                          preview.format == archived.format && listed && !preview.partial,
+                      "an archive lists its entries, with their sizes and times")) {
+      base::logError("%s: status %d, kind %d, format '%s', %zu entries.", archived.name,
+                     static_cast<int>(preview.status), static_cast<int>(preview.kind),
+                     preview.format.c_str(), preview.entries.size());
+    }
+  }
+  preview = co_await previewer.decode(folder + "/many.tar", 2048, 2048, 1);
+  checks.check(preview.kind == Kind::Listing &&
+                   preview.entries.size() == ui::files::kLargestListing && preview.partial,
+               "a long archive lists its first entries, and says it holds more");
+
   preview = co_await previewer.decode(text, 64, 64);
   checks.check(preview.status == Status::Decoded && preview.format == "Text" &&
                    preview.kind == Kind::Text && !preview.image &&
@@ -543,6 +585,17 @@ int usePreviews() {
       {"page.xml", "<?xml version=\"1.0\"?>\n<page><title>Not a picture</title></page>\n"},
   };
   namespace recordings = test_recordings;
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> archives = {
+      {"docs.zip", recordings::archive(ARCHIVE_FORMAT_ZIP, ARCHIVE_FILTER_NONE)},
+      {"docs.7z", recordings::archive(ARCHIVE_FORMAT_7ZIP, ARCHIVE_FILTER_NONE)},
+      {"docs.tar.gz", recordings::archive(ARCHIVE_FORMAT_TAR_PAX_RESTRICTED, ARCHIVE_FILTER_GZIP)},
+      {"docs.tar.bz2",
+       recordings::archive(ARCHIVE_FORMAT_TAR_PAX_RESTRICTED, ARCHIVE_FILTER_BZIP2)},
+      {"docs.tar.xz", recordings::archive(ARCHIVE_FORMAT_TAR_PAX_RESTRICTED, ARCHIVE_FILTER_XZ)},
+      {"docs.tar.zst", recordings::archive(ARCHIVE_FORMAT_TAR_PAX_RESTRICTED, ARCHIVE_FILTER_ZSTD)},
+      {"many.tar", recordings::archive(ARCHIVE_FORMAT_TAR_USTAR, ARCHIVE_FILTER_NONE,
+                                       ui::files::kLargestListing + 1)},
+  };
   auto tone = recordings::tone(44100, 22050);
   std::vector<uint8_t> cover(std::begin(test_pictures::kPng), std::end(test_pictures::kPng));
   std::vector<std::pair<std::string, std::vector<uint8_t>>> sounds = {
@@ -584,6 +637,12 @@ int usePreviews() {
                                      reinterpret_cast<const uint8_t *>(file.second.data()),
                                      file.second.size());
                       }) &&
+          std::all_of(archives.begin(), archives.end(),
+                      [&folder](const auto &file) {
+                        return !file.second.empty() &&
+                               write(folder + "/" + file.first, file.second.data(),
+                                     file.second.size());
+                      }) &&
           std::all_of(sounds.begin(), sounds.end(),
                       [&folder](const auto &sound) {
                         return !sound.second.empty() &&
@@ -607,12 +666,15 @@ int usePreviews() {
     executor.drain();
   }
 
-  for (const char *name :
-       {"halves.png",  "halves.jpg", "turned.jpg", "green.bmp",  "looping.gif", "once.gif",
-        "shapes.pdf",  "words.pdf",  "locked.pdf", "tone.wav",   "tone.aiff",   "tone.flac",
-        "silence.mp3", "tone.ogg",   "tone.opus",  "halves.svg", "boxed.svg",   "words.svg",
-        "page.xml",    "notes.txt",  "binary.dat", "long.log"}) {
-    unlink((folder + "/" + name).c_str());
+  // Everything the checks wrote.
+  if (auto *directory = opendir(folder.c_str())) {
+    while (auto *entry = readdir(directory)) {
+      std::string name = entry->d_name;
+      if (name != "." && name != "..") {
+        unlink((folder + "/" + name).c_str());
+      }
+    }
+    closedir(directory);
   }
   rmdir(folder.c_str());
   return checks.failures;

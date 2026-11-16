@@ -28,6 +28,9 @@ inline constexpr uint32_t kPreviewStartupHandle = 1;
 // does not embed.
 inline constexpr const char *kSystemFonts = "/Desktop/Fonts";
 
+// The most entries of an archive a preview lists: the first of one holding more.
+inline constexpr uint32_t kLargestListing = 5000;
+
 // The most text a preview shows: the start of a file holding more.
 inline constexpr size_t kLargestPreviewText = 1u << 20;
 

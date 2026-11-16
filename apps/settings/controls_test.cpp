@@ -3685,6 +3685,22 @@ void previewing() {
   browser.select("notes.txt");
   window.follow(browser.selection());
 
+  // An archive lists its entries in a table, under its format and how many there are.
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
+                                        .format = "tar archive, gzip",
+                                        .partial = true,
+                                        .kind = files::Preview::Kind::Listing,
+                                        .entries = {{"docs/", true, std::nullopt, 1700000000},
+                                                    {"docs/readme.txt", false, 2048, 1700000000}}});
+  declared(tree);
+  check(text(tree, "about") == "tar archive, gzip, the first 2 items, 1.5 KB" &&
+            tree.find("entries") && sized(560, 26 + 3 * 18 + ui::kStatusBarHeight),
+        "an archive lists its entries, and says when they are only the first");
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+
   auto count = asked.size();
   window.follow(browser.selection());
   check(asked.size() == count, "the same file, unchanged, is not asked for again");

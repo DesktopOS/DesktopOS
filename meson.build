@@ -762,6 +762,9 @@ subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
 subdir('ports/pdfium')
+subdir('ports/bzip2')
+subdir('ports/xz')
+subdir('ports/libarchive')
 subdir('ports/openssl')
 subdir('ports/curl')
 subdir('ports/sqlite')
@@ -1902,6 +1905,9 @@ system_libraries = {
   'libavif.so': libavif_shared_library[0],
   'libopus.so': opus_shared_library[0],
   'libexpat.so': expat_shared_library[0],
+  'libbz2.so': bzip2_shared_library[0],
+  'liblzma.so': xz_shared_library[0],
+  'libarchive.so': libarchive_shared_library[0],
   'libogg.so': libogg_shared_library[0],
   'libvorbis.so': libvorbis_shared_library[0],
   'libvorbisfile.so': libvorbisfile_shared_library[0],
@@ -2296,6 +2302,7 @@ license_files = {
   'DesktopOS': 'LICENSE',
   'brotli': 'external/brotli/LICENSE',
   'capnproto': 'external/capnproto/LICENSE',
+  'bzip2': 'external/bzip2/LICENSE',
   'curl': 'external/curl/COPYING',
   'expat': 'external/expat/expat/COPYING',
   'dav1d': 'external/dav1d/COPYING',
@@ -2307,6 +2314,7 @@ license_files = {
   'jq/COPYING': 'external/jq/COPYING',
   'jq/decNumber.html': 'external/jq/vendor/decNumber/ICU-license.html',
   'jq/Oniguruma': 'external/jq/vendor/oniguruma/COPYING',
+  'libarchive': 'external/libarchive/COPYING',
   'libavif': 'external/libavif/LICENSE',
   'libjpeg-turbo/LICENSE.md': 'external/libjpeg-turbo/LICENSE.md',
   'libjpeg-turbo/README.ijg': 'external/libjpeg-turbo/README.ijg',
@@ -2340,6 +2348,7 @@ license_files = {
   'vulkan-loader': 'external/vulkan-loader/LICENSE.txt',
   'vulkanmemoryallocator': 'external/vulkanmemoryallocator/LICENSE.txt',
   'wuffs': 'external/wuffs/LICENSE',
+  'xz': 'external/xz/COPYING.0BSD',
   'zstd': 'external/zstd/LICENSE',
   'zsh': 'external/zsh/LICENCE',
   'ca-certificates': 'ports/openssl/cacert.pem.license',

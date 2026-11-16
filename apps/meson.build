@@ -364,6 +364,8 @@ program_libraries += {
     'libogg',
     'libvorbis',
     'libvorbisenc',
+    # And the archives it lists.
+    'libarchive',
   ],
 }
 
@@ -1073,7 +1075,7 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include + libogg_include + libvorbis_include + [
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include + libogg_include + libvorbis_include + libarchive_include + [
     '-I' + opus_root / 'include',
     # What `ssh -V` reports, which the suite compares.
     '-DOPENSSH_RELEASE="' + openssh_version + '"',
@@ -1215,14 +1217,15 @@ program_sources += {
     'previewer/pdf.cpp',
     'previewer/sound.cpp',
     'previewer/svg.cpp',
+    'previewer/archive.cpp',
   ),
 }
 program_schemas += {'Previewer': ['preview', 'playback']}
 program_libraries += {
-  'Previewer': ['skia', 'harfbuzz', 'pdfium', 'opusfile', 'opus', 'libvorbisfile', 'libvorbis', 'libogg'],
+  'Previewer': ['skia', 'harfbuzz', 'pdfium', 'opusfile', 'opus', 'libvorbisfile', 'libvorbis', 'libogg', 'libarchive'],
 }
 program_extra_flags += {
-  'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + [
+  'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + libarchive_include + [
     '-I' + opus_root / 'include',
     '-I' + src_root / 'external' / 'dr_libs',
   ],
