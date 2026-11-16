@@ -43,6 +43,8 @@ A step file is a JSON list of steps, each an object with one action:
                                                          --update writes the screen as it is instead. See
                                                          tools/drive/README.md
     {"sleep": 2}                                         wait this many seconds
+    {"link": false}                                      take the network's cable out, or with true put it back:
+                                                         QEMU's set_link on the machine's network, net0
 
 Pixels are the display's, with the origin at the top left, so a screenshot shows where to click. The machine boots at
 the size the build gives the display unless --size gives another; 1280x800 makes screenshots a quarter of the size.
@@ -169,6 +171,7 @@ ACTIONS = {
     "screenshot": set(),
     "golden": {"ignore", "timeout"},
     "sleep": set(),
+    "link": set(),
 }
 
 
@@ -591,6 +594,12 @@ class Machine:
         if not isinstance(value, (int, float)) or value < 0:
             raise StepError("sleep takes seconds")
         time.sleep(value)
+        return ""
+
+    def do_link(self, value, step) -> str:
+        if not isinstance(value, bool):
+            raise StepError("link takes true or false")
+        self.qmp.execute("set_link", {"name": "net0", "up": value})
         return ""
 
     def screen(self) -> tuple[int, int, bytes]:
