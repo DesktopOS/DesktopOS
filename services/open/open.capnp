@@ -110,6 +110,27 @@ interface Open {
   # as handlers lists those for files: so a browser asking whether to open a link elsewhere can
   # name the application. Empty when nothing installed opens it. kInvalid as for url.
   urlHandlers @9 (url :Text) -> (handlers :List(Handler));
+
+  # Gives the running program `session` files another running program, `grantor`, sees, as the
+  # compositor gives a program the files a person dropped on its window
+  # (services/windows.md#drag-and-drop). Each is given as the grantor sees it, read only where it may
+  # only read and to change where `write` asks and it may, to the program and to what it launched
+  # that sees what it sees, until they end. Nothing is kept for a later run.
+  #
+  # kAccessDenied unless the caller was given `open:give`, which only the compositor declares, or
+  # for a file the grantor does not wholly see; kNotFound for a program that has ended; kInvalid for
+  # no files, more than window::kMaximumDragFiles (user-include/window/drag.h), or a path that is not
+  # absolute or holds `.` or `..`. See services/open.md#dropped-files.
+  give @10 (session :UInt64, grantor :UInt64, files :List(GivenFile)) -> ();
+}
+
+# A file Open.give hands to a program.
+struct GivenFile {
+  # An absolute path without `.` or `..`.
+  path @0 :Text;
+
+  # Whether the program may change it, where the grantor may.
+  write @1 :Bool;
 }
 
 # An installed application that opens files of a type, as its manifest's `opens` declares.

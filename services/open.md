@@ -269,6 +269,29 @@ A protected startup file saved is kept for no program, and `choose` answers it w
 the person agreed to it for this run, and a later run asks again. A grant redeemed is never chosen,
 so one kept for such a file before it was protected gives it only to read.
 
+## Dropped files
+
+A drag can carry files and folders the dragging program sees
+([drag and drop](windows.md#drag-and-drop)). When one is dropped on a window of another program, the
+compositor asks `Open.give` to give them to that program, naming the dragging program as the
+grantor, and only then lets the window read what was dropped. The drop is the consent, as choosing
+in a file dialog is. The service asks the Loader to widen the program's view with the grantor named
+(`Loader.widen`'s `grantor`, see [opened programs](../library/loader.md#opened-programs)), and the
+Loader gives each file only if the grantor sees all of it, and only as it sees it: what the grantor
+may only read is given to read whatever the drag asked, and what it does not see within a folder
+stays unseen. A file it does not see refuses the whole request with `kAccessDenied`. The program,
+and what it launched that sees what it sees, has them until it ends. Nothing is kept for a later
+run, and they are not chosen, so a startup file the namespace protects stays read only. Only a
+caller given `open:give` may ask, which only the compositor declares and no bundle may.
+
+A Terminal [passes what is dropped on it to its shell](terminal.md#dropping-files), whose sandbox
+may see less than the Terminal does. Pasting files gives nothing: the clipboard is read by whichever
+window has focus, whenever it likes.
+
+`useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) checks `give` as the compositor calls
+it, with AccessProbe as both programs; dropping needs a person, so the drag itself is checked by
+hand.
+
 ## Limitations
 
 - **Types are the system's.** A bundle names types the registry has, and cannot add one, so a
@@ -286,8 +309,9 @@ so one kept for such a file before it was protected gives it only to read.
 - **Identity is a path.** An installed bundle is identified by where it is, so moving or
   reinstalling it elsewhere leaves its grants behind. A program that is not opened, such as a
   script's interpreter, keeps its grants under the interpreter's name.
-- **Programs launched before a file is chosen** do not see it; what the program launches from then
-  on does.
+- **Programs launched with a view of their own** before a file is chosen or dropped, such as a
+  browser's restricted renderers, do not see it; what sees what the program sees does, and so does
+  what any of them launches from then on.
 - **Saving through a temporary file.** A program given one file cannot write a temporary file beside
   it and rename it over the chosen one; it must write the file itself.
 - **The powerbox can be imitated.** A program can draw something that looks like the file dialog in

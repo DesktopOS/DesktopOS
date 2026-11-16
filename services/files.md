@@ -251,10 +251,12 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
   it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
   walk to it or make it. A program that sees the whole namespace, without a view, still sees it.
-- A view can grow while its program runs: the Loader adds files a person chose for it
-  (`Loader.widen`, chosen where the person chose them just now) and tells Vfs with `Vfs.extend`,
-  which only the Loader's own connections may call. Every connection the program holds sees them
-  from its next walk; a directory already handed out whole keeps the rights it was given with.
+- A view can grow while its program runs: the Loader adds files a person chose or dropped for it
+  (`Loader.widen`, chosen where the person chose them in a file dialog just now) or that the
+  program that launched it shares (`Loader.share`), and tells Vfs with `Vfs.extend`, which only the
+  Loader's own connections may call. Every connection the program holds sees them from its next
+  walk; a directory already handed out whole keeps the rights it was given with. See
+  [opened programs](../library/loader.md#opened-programs).
 
 A view bounds what Vfs serves its program, not what the program was handed: a channel given at
 launch, such as a descriptor `posix_spawn` passes, reaches what it reaches. A service the program

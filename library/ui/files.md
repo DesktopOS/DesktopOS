@@ -133,8 +133,10 @@ A browser made with `Options::drag` lets its rows be [dragged](README.md#drag-an
 carrying its entry (`dragItems`) in three formats: the clipboard's `kClipboardFiles`, marked `copy`
 since the drop's action rather than the mark says whether it moves; `text/uri-list` (`kUriList`),
 a `file:` URI a line, each line ending in CR LF, with every byte but a letter, digit, slash and
-`-._~` percent-encoded, for programs that take URIs; and plain text with the path. The drag offers
-a move or a copy. One entry is dragged at a time, since the table selects one.
+`-._~` percent-encoded, for programs that take URIs; and plain text with the path. It hands over the
+entry too ([drag and drop](../../services/windows.md#drag-and-drop)), to change as far as the
+dragging program may, so a confined program it is dropped on can open it. The drag offers a move or
+a copy. One entry is dragged at a time, since the table selects one.
 
 A browser made with `Options::dropped` takes drops of `kClipboardFiles` on its table, from itself
 or another window (`dropping`, `drop`). A drop on a folder's row goes into that folder, which is

@@ -39,6 +39,7 @@
 #include <ui/files/browser.h>
 #include <unistd.h>
 #include <vector>
+#include <window/drag.h>
 
 // The broker of security.md: opens programs as themselves, with what their declarations give them
 // rather than their caller's authority, and hands them typed intents rather than arguments. It
@@ -49,6 +50,10 @@ namespace {
 // The scope of `open` that lets a caller run command lines, which only the desktop's launcher
 // holds.
 constexpr const char *kCommandScope = "command";
+
+// The scope of `open` that lets a caller give one program files another sees, as the compositor
+// gives what was dropped on a window. See services/open.md#dropped-files.
+constexpr const char *kGiveScope = "give";
 
 // Where bundles are installed, each an application of its own. See
 // library/loader.md#installed-bundles.
@@ -144,6 +149,14 @@ public:
   // Adds a file to what the running program `session` sees, through the Loader: `chosen` when a
   // person has just chosen it in a file dialog.
   base::Async<SystemCallError> widen(uint64_t session, std::string path, bool write, bool chosen) {
+    co_return co_await widen(session, {{std::move(path), write}}, chosen, 0);
+  }
+
+  // Adds files, each a path and whether it may be written, to what the running program `session`
+  // sees, through the Loader, as `grantor` sees them when it is not zero.
+  base::Async<SystemCallError> widen(uint64_t session,
+                                     std::vector<std::pair<std::string, bool>> files, bool chosen,
+                                     uint64_t grantor) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       co_return opened.status();
@@ -154,10 +167,13 @@ public:
     transport.start();
     auto request = loader.widenRequest();
     request.setSession(session);
-    auto grants = request.initGrants(1);
-    grants[0].setPath(path.c_str());
-    grants[0].setWrite(write);
+    auto grants = request.initGrants(static_cast<unsigned>(files.size()));
+    for (unsigned index = 0; index < grants.size(); ++index) {
+      grants[index].setPath(files[index].first.c_str());
+      grants[index].setWrite(files[index].second);
+    }
     request.setChosen(chosen);
+    request.setGrantor(grantor);
     auto widened = co_await request.send();
     transport.stop();
     co_return widened.status();
@@ -680,9 +696,10 @@ bool checkIntent(const Intent &intent) {
 // One caller's connection, which knows who the caller is from what the Loader said as it connected.
 class Connection final : public rpc::Open::Service {
 public:
-  Connection(Broker &broker, uint64_t session, std::string application, bool mayCommand)
+  Connection(Broker &broker, uint64_t session, std::string application, bool mayCommand,
+             bool mayGive)
       : broker_(broker), session_(session), application_(std::move(application)),
-        mayCommand_(mayCommand) {}
+        mayCommand_(mayCommand), mayGive_(mayGive) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
     std::string path = context.params().getPath().cStr();
@@ -1182,6 +1199,35 @@ public:
     co_return;
   }
 
+  // Files dropped on a program's window, which the compositor hands over. See
+  // services/open.md#dropped-files.
+  base::rpc::Handled give(GiveContext context) override {
+    if (!mayGive_) {
+      base::logWarning("%s asked to give files without open:give.", application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    std::vector<std::pair<std::string, bool>> files;
+    for (auto file : context.params().getFiles()) {
+      files.emplace_back(file.getPath().cStr(), file.getWrite());
+    }
+    if (files.empty() || (files.size() > window::kMaximumDragFiles) ||
+        !std::ranges::all_of(
+            files, [](const auto &file) { return filesystem::view::checkPath(file.first); })) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto status = co_await broker_.widen(context.params().getSession(), std::move(files), false,
+                                         context.params().getGrantor());
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // The caller's connection has ended: any dialog it is waiting on is closed.
   void ended() {
     ended_ = true;
@@ -1257,6 +1303,7 @@ private:
   const uint64_t session_;
   const std::string application_;
   const bool mayCommand_;
+  const bool mayGive_;
   std::vector<Chooser *> choosers_;
   bool ended_ = false;
 };
@@ -1271,15 +1318,16 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayCommand = false;
+    auto mayCommand = false, mayGive = false;
     for (auto scope : context.params().getScopes()) {
       mayCommand = mayCommand || (std::string_view(scope.cStr()) == kCommandScope);
+      mayGive = mayGive || (std::string_view(scope.cStr()) == kGiveScope);
     }
 
     Caller caller;
     caller.connection =
         std::make_unique<Connection>(broker_, context.params().getSession(),
-                                     context.params().getApplication().cStr(), mayCommand);
+                                     context.params().getApplication().cStr(), mayCommand, mayGive);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

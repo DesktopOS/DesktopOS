@@ -13234,6 +13234,18 @@ static int useTerminalPaste() {
             input.viewCommand() == TypedTerminal::ViewCommand::kNone,
         "a paste of only control characters queued input.");
 
+  // A dropped path as one word of a command line, with nothing in it a shell or the line editor
+  // acts on.
+  using desktop::terminal::shellQuoted;
+  check(shellQuoted("/Home/notes-1.txt") == "/Home/notes-1.txt" &&
+            shellQuoted("/Home/caf\xc3\xa9") == "/Home/caf\xc3\xa9",
+        "a path with nothing special in it was quoted.");
+  check(shellQuoted("/Home/a b's") == "'/Home/a b'\\''s'" && shellQuoted("~x") == "'~x'" &&
+            shellQuoted("") == "''",
+        "a path a shell would split or expand was not single-quoted.");
+  check(shellQuoted("/Home/a\nb\\'\33") == "$'/Home/a\\x0ab\\\\\\'\\x1b'",
+        "a path holding a control character was not quoted with escapes.");
+
   return failures;
 }
 
@@ -30637,7 +30649,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // After useFileSystem, which finds the data volume this writes its bundle to.
+  // After useNamespace, which finds the data volume this writes its bundle to.
   if (auto result = runTest("useDeclaredUse", [] { return useDeclaredUse(testDataRoot); })) {
     return result;
   }

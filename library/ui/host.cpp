@@ -781,7 +781,8 @@ base::Task WindowHost::dragging(std::shared_ptr<DragIcon> icon, DragOut out) {
             static_cast<uint32_t>(std::clamp(out.hotspotX, 0.0f, static_cast<float>(width))),
             static_cast<uint32_t>(std::clamp(out.hotspotY, 0.0f, static_cast<float>(height)))};
   }
-  auto started = co_await window_.drag(std::move(out.items), out.actions, size, &icon->window);
+  auto started = co_await window_.drag(std::move(out.items), std::move(out.files), out.actions,
+                                       size, &icon->window);
   if (!started) {
     // Refused, as when the button came up first: the press is simply over.
     if (running_ && tree_.dragEnded()) {

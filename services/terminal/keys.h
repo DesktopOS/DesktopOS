@@ -70,4 +70,11 @@ private:
   bool rightAlt_ = false;
   ViewCommand viewCommand_ = ViewCommand::kNone;
 };
+
+// `text` as one word of a shell's command line, as a Terminal types a path dropped on it: as it is
+// when it holds only characters no shell treats specially, in single quotes when it holds others,
+// and as $'...', with \\, \' and \xHH for every control character, when it holds a control
+// character, so that no line break or Escape in a name reaches the line editor. See
+// services/terminal.md#dropping-files.
+std::string shellQuoted(std::string_view text);
 } // namespace desktop::terminal

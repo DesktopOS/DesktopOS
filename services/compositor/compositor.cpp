@@ -47,6 +47,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -64,6 +65,7 @@
 #include <keyboard.rpc.h>
 #include <map>
 #include <memory>
+#include <open.rpc.h>
 #include <optional>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
@@ -729,8 +731,9 @@ public:
   // `dragIcon` makes the overlay the icon of the drag under way, at `popup`, which follows the
   // pointer until the drag ends; see startDrag.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
-                                      Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
-                                      Rectangle popup = {}, bool tooltip = false,
+                                      uint64_t session, Payer payer, uint32_t parent = 0,
+                                      uint32_t popupOwner = 0, Rectangle popup = {},
+                                      bool tooltip = false,
                                       ::Presentation presentation = ::Presentation::NORMAL,
                                       const Hud *hud = nullptr, bool menu = false,
                                       bool dragIcon = false, bool modeless = false);
@@ -741,21 +744,26 @@ public:
   // makes `icon` a window drawn under the pointer, its hotspot on the pointer's tip. False with
   // `error` set for a drag that cannot start. acceptDrag and cancelDrag handle Window.acceptDrag
   // and Window.cancelDrag; dropped is what the last drop on `window` holds, or null.
-  bool startDrag(uint32_t window, std::string application, Payer payer,
-                 std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
-                 uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY,
+  bool startDrag(uint32_t window, std::string application, uint64_t session, Payer payer,
+                 std::vector<desktop::window::ClipboardItem> items,
+                 std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t iconWidth,
+                 uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY,
                  desktop::ChannelHandle &icon, desktop::SystemCallError &error);
   bool acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallError &error);
   const std::vector<desktop::window::ClipboardItem> *dropped(uint32_t window) const {
     return window && window == dropTarget_ ? &dropItems_ : nullptr;
   }
+  // dropped, once the files the drop carried have been given to the program that drew `window`,
+  // or failed to be.
+  desktop::base::Async<const std::vector<desktop::window::ClipboardItem> *>
+  droppedOnceGiven(uint32_t window);
   // Ends the drag under way without a drop: any drag for zero, or only one `source` started.
   void cancelDrag(uint32_t source = 0);
 
-  desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
-                                   int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
-                                   uint32_t &height, bool tooltip, ::PopupPlacement placement,
-                                   desktop::SystemCallError &error);
+  desktop::ChannelHandle openPopup(uint32_t owner, std::string application, uint64_t session,
+                                   Payer payer, int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
+                                   uint32_t &width, uint32_t &height, bool tooltip,
+                                   ::PopupPlacement placement, desktop::SystemCallError &error);
 
   // What a popup asked for, by Window.popup or Window.placePopup: its anchor in its owner's logical
   // content coordinates, its logical size and the side of the anchor it goes on.
@@ -789,9 +797,9 @@ public:
   // and `x` and `y` its place, in logical output coordinates. A passive one is kept out of the seat
   // as a tooltip is; an interactive one remembers who had focus, and takes it as it opens unless it
   // is a notification.
-  desktop::ChannelHandle openHud(std::string application, Payer payer, uint32_t &width,
-                                 uint32_t &height, ::HudPlacement placement, bool interactive,
-                                 uint32_t over, int32_t &x, int32_t &y,
+  desktop::ChannelHandle openHud(std::string application, uint64_t session, Payer payer,
+                                 uint32_t &width, uint32_t &height, ::HudPlacement placement,
+                                 bool interactive, uint32_t over, int32_t &x, int32_t &y,
                                  desktop::SystemCallError &error);
 
   // A HUD surface's area for a content size, placed below the panel unless a fullscreen window
@@ -806,9 +814,9 @@ public:
   // Opens `owner`'s menu, for Window.menu: a popup of `width` by `height` logical units placed
   // below the owner's caption icon. They become the granted size, and `x` and `y` its place in the
   // owner's content coordinates. Refused as Window.popup refuses an interactive popup.
-  desktop::ChannelHandle openMenu(uint32_t owner, std::string application, Payer payer,
-                                  uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
-                                  desktop::SystemCallError &error);
+  desktop::ChannelHandle openMenu(uint32_t owner, std::string application, uint64_t session,
+                                  Payer payer, uint32_t &width, uint32_t &height, int32_t &x,
+                                  int32_t &y, desktop::SystemCallError &error);
 
   // Where a menu of a content size goes for its owner, in logical output coordinates: its top left
   // corner at the left of the owner's caption icon and the bottom of its caption, or the owner's
@@ -1332,8 +1340,10 @@ private:
     PopupRequest popupRequest;
 
     // The Loader's name for the program it belongs to, and that program's own icon, from its
-    // launcher entries, or null for the generic one.
+    // launcher entries, or null for the generic one; and the program's session, as the Loader names
+    // it to its services.
     std::string application;
+    uint64_t session = 0;
     std::shared_ptr<const desktop::drawing::Icon> icon;
 
     // A HUD surface of the panel (Window.hud), how it is placed, and for an interactive one the
@@ -1505,6 +1515,17 @@ private:
   uint32_t dragHotspotY_ = 0;
   std::vector<desktop::window::ClipboardItem> dropItems_;
   uint32_t dropTarget_ = 0;
+
+  // The files the drag under way hands over and the session of the program dragging them, and the
+  // drops whose files are still being given (giveDropped), which a target's reading waits for.
+  std::vector<desktop::window::DragFile> dragFiles_;
+  uint64_t dragSession_ = 0;
+  unsigned giving_ = 0;
+  desktop::base::Waiters given_{executor_};
+
+  // Has the Open service give the program `target` names the files `source`'s program dragged.
+  desktop::base::Task giveDropped(uint64_t target, uint64_t source,
+                                  std::vector<desktop::window::DragFile> files);
 
   // Where a drag's icon goes for the pointer where it is now, in logical units, held on screen.
   Rectangle dragIconArea() const;
@@ -1846,10 +1867,11 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 Screen::~Screen() = default;
 
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
-                                            std::string application, Payer payer, uint32_t parent,
-                                            uint32_t popupOwner, Rectangle popup, bool tooltip,
-                                            ::Presentation presentation, const Hud *hud, bool menu,
-                                            bool dragIcon, bool modeless) {
+                                            std::string application, uint64_t session, Payer payer,
+                                            uint32_t parent, uint32_t popupOwner, Rectangle popup,
+                                            bool tooltip, ::Presentation presentation,
+                                            const Hud *hud, bool menu, bool dragIcon,
+                                            bool modeless) {
   auto panel = role == ::WindowRole::PANEL;
   auto trusted = role == ::WindowRole::TRUSTED;
   // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
@@ -1895,21 +1917,22 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Capture capture;
   WindowService::Capture keyboard;
   if (!overlay || (popupOwner && !tooltip)) {
-    popper = [this, identifier, application, payer](int32_t &x, int32_t &y, uint32_t aw,
-                                                    uint32_t ah, uint32_t &width, uint32_t &height,
-                                                    bool tooltip, ::PopupPlacement placement,
-                                                    desktop::SystemCallError &error) {
-      return openPopup(identifier, application, payer, x, y, aw, ah, width, height, tooltip,
-                       placement, error);
+    popper = [this, identifier, application, session,
+              payer](int32_t &x, int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
+                     uint32_t &height, bool tooltip, ::PopupPlacement placement,
+                     desktop::SystemCallError &error) {
+      return openPopup(identifier, application, session, payer, x, y, aw, ah, width, height,
+                       tooltip, placement, error);
     };
   }
   if (!overlay) {
-    dialog = [this, identifier, application, payer](std::string title, bool modeless,
-                                                    desktop::SystemCallError &error) {
+    dialog = [this, identifier, application, session, payer](std::string title, bool modeless,
+                                                             desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
-      return createWindow(std::move(title), ::WindowRole::TILED, application, payer, identifier, 0,
-                          {}, false, ::Presentation::NORMAL, nullptr, false, false, modeless);
+      return createWindow(std::move(title), ::WindowRole::TILED, application, session, payer,
+                          identifier, 0, {}, false, ::Presentation::NORMAL, nullptr, false, false,
+                          modeless);
     };
   }
   if (hud) {
@@ -1947,11 +1970,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         return connectWindow(identifier, error);
       });
   if (panel) {
-    service->setHud([this, application, payer](uint32_t &width, uint32_t &height,
-                                               ::HudPlacement placement, bool interactive,
-                                               uint32_t over, int32_t &x, int32_t &y,
-                                               desktop::SystemCallError &error) {
-      return openHud(application, payer, width, height, placement, interactive, over, x, y, error);
+    service->setHud([this, application, session, payer](uint32_t &width, uint32_t &height,
+                                                        ::HudPlacement placement, bool interactive,
+                                                        uint32_t over, int32_t &x, int32_t &y,
+                                                        desktop::SystemCallError &error) {
+      return openHud(application, session, payer, width, height, placement, interactive, over, x, y,
+                     error);
     });
     service->setTargets([this](std::vector<desktop::compositor::WorkspaceTarget> targets) {
       targets_ = std::move(targets);
@@ -1964,10 +1988,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   if (!overlay) {
-    service->setMenu([this, identifier, application, payer](uint32_t &width, uint32_t &height,
-                                                            int32_t &x, int32_t &y,
-                                                            desktop::SystemCallError &error) {
-      return openMenu(identifier, application, payer, width, height, x, y, error);
+    service->setMenu([this, identifier, application, session,
+                      payer](uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
+                             desktop::SystemCallError &error) {
+      return openMenu(identifier, application, session, payer, width, height, x, y, error);
     });
   }
   // Window.popup's popups move, hide and show themselves; a menu follows the compositor's rule.
@@ -1995,17 +2019,19 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   // Any window that can hold a press can drag; a drag's icon takes none.
   if (!dragIcon) {
     service->allowDrag(
-        [this, identifier, application,
-         payer](std::vector<desktop::window::ClipboardItem> items, uint8_t actions, uint32_t width,
+        [this, identifier, application, session,
+         payer](std::vector<desktop::window::ClipboardItem> items,
+                std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t width,
                 uint32_t height, uint32_t hotspotX, uint32_t hotspotY, desktop::ChannelHandle &icon,
                 desktop::SystemCallError &error) {
-          return startDrag(identifier, application, payer, std::move(items), actions, width, height,
-                           hotspotX, hotspotY, icon, error);
+          return startDrag(identifier, application, session, payer, std::move(items),
+                           std::move(files), actions, width, height, hotspotX, hotspotY, icon,
+                           error);
         },
         [this, identifier](uint8_t action, desktop::SystemCallError &error) {
           return acceptDrag(identifier, action, error);
         },
-        [this, identifier] { return dropped(identifier); },
+        [this, identifier] { return droppedOnceGiven(identifier); },
         [this, identifier] { cancelDrag(identifier); });
   }
   service->setPayer(std::move(payer));
@@ -2027,6 +2053,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     dragIcon_ = identifier;
   }
   windows_.back().application = application;
+  windows_.back().session = session;
   windows_.back().icon = iconFor(application);
   if (hud) {
     windows_.back().hud = true;
@@ -2118,10 +2145,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   return pair.second.release();
 }
 
-desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, Payer payer,
-                                         int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
-                                         uint32_t &width, uint32_t &height, bool tooltip,
-                                         ::PopupPlacement placement,
+desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, uint64_t session,
+                                         Payer payer, int32_t &x, int32_t &y, uint32_t aw,
+                                         uint32_t ah, uint32_t &width, uint32_t &height,
+                                         bool tooltip, ::PopupPlacement placement,
                                          desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
   if (!entry || (!tooltip && !focusedFor(owner)) || entry->content.empty() || !visible(owner)) {
@@ -2139,8 +2166,8 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   // The popups the replaced one opened go with it at the arrangement createWindow makes.
   replacePopup(owner, tooltip);
   error = desktop::SystemCallError::kNoMemory;
-  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
-                              0, owner, *area, tooltip);
+  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), session,
+                              std::move(payer), 0, owner, *area, tooltip);
   if (channel.isValid()) {
     windows_.back().popupRequest = request;
     x = int32_t(area->x) - ox;
@@ -2308,9 +2335,9 @@ bool Screen::resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height) {
   return true;
 }
 
-desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uint32_t &width,
-                                       uint32_t &height, ::HudPlacement placement, bool interactive,
-                                       uint32_t over, int32_t &x, int32_t &y,
+desktop::ChannelHandle Screen::openHud(std::string application, uint64_t session, Payer payer,
+                                       uint32_t &width, uint32_t &height, ::HudPlacement placement,
+                                       bool interactive, uint32_t over, int32_t &x, int32_t &y,
                                        desktop::SystemCallError &error) {
   // A closed HUD surface still counts against the overlay limit until it is swept.
   reap();
@@ -2329,8 +2356,9 @@ desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uin
     }
   }
   error = desktop::SystemCallError::kNoMemory;
-  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
-                              0, 0, area, !interactive, ::Presentation::NORMAL, &hud);
+  auto channel =
+      createWindow({}, ::WindowRole::OVERLAY, std::move(application), session, std::move(payer), 0,
+                   0, area, !interactive, ::Presentation::NORMAL, &hud);
   if (channel.isValid()) {
     x = static_cast<int32_t>(area.x);
     y = static_cast<int32_t>(area.y);
@@ -2370,9 +2398,9 @@ Rectangle Screen::menuArea(const Rectangle &anchor, uint32_t width, uint32_t hei
                                         bottom - top, width, height);
 }
 
-desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application, Payer payer,
-                                        uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
-                                        desktop::SystemCallError &error) {
+desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application, uint64_t session,
+                                        Payer payer, uint32_t &width, uint32_t &height, int32_t &x,
+                                        int32_t &y, desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
   if (!entry || !focusedFor(owner) || entry->content.empty() || !visible(owner)) {
     error = desktop::SystemCallError::kNotReady;
@@ -2385,8 +2413,9 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
   auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
   replacePopup(owner, false);
   error = desktop::SystemCallError::kNoMemory;
-  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
-                              0, owner, area, false, ::Presentation::NORMAL, nullptr, true);
+  auto channel =
+      createWindow({}, ::WindowRole::OVERLAY, std::move(application), session, std::move(payer), 0,
+                   owner, area, false, ::Presentation::NORMAL, nullptr, true);
   if (channel.isValid()) {
     // The size asked for, which arrangements place again, rather than what this output held it to.
     auto &made = windows_.back();
@@ -2601,8 +2630,9 @@ bool Screen::pictureCursor(uint32_t identifier, std::shared_ptr<const Scene::Pic
   return true;
 }
 
-bool Screen::startDrag(uint32_t window, std::string application, Payer payer,
-                       std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
+bool Screen::startDrag(uint32_t window, std::string application, uint64_t session, Payer payer,
+                       std::vector<desktop::window::ClipboardItem> items,
+                       std::vector<desktop::window::DragFile> files, uint8_t actions,
                        uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX,
                        uint32_t hotspotY, desktop::ChannelHandle &icon,
                        desktop::SystemCallError &error) {
@@ -2618,8 +2648,9 @@ bool Screen::startDrag(uint32_t window, std::string application, Payer payer,
   dragHotspotY_ = std::min(hotspotY, iconHeight);
   if (iconWidth && iconHeight) {
     reap();
-    icon = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer), 0, 0,
-                        dragIconArea(), true, ::Presentation::NORMAL, nullptr, false, true);
+    icon =
+        createWindow({}, ::WindowRole::OVERLAY, std::move(application), session, std::move(payer),
+                     0, 0, dragIconArea(), true, ::Presentation::NORMAL, nullptr, false, true);
     if (!icon.isValid()) {
       error = desktop::SystemCallError::kNoMemory;
       return false;
@@ -2633,6 +2664,8 @@ bool Screen::startDrag(uint32_t window, std::string application, Payer payer,
   std::vector<Delivery> deliveries;
   seat_.startDrag(window, actions, std::move(formats), deliveries);
   dragItems_ = std::move(items);
+  dragFiles_ = std::move(files);
+  dragSession_ = session;
   dropItems_.clear();
   dropTarget_ = 0;
   deliver(deliveries);
@@ -2663,6 +2696,45 @@ void Screen::cancelDrag(uint32_t source) {
   seat_.cancelDrag(deliveries);
   deliver(deliveries);
   endDrag(0);
+}
+
+desktop::base::Async<const std::vector<desktop::window::ClipboardItem> *>
+Screen::droppedOnceGiven(uint32_t window) {
+  while (giving_) {
+    co_await given_;
+  }
+  co_return dropped(window);
+}
+
+desktop::base::Task Screen::giveDropped(uint64_t target, uint64_t source,
+                                        std::vector<desktop::window::DragFile> files) {
+  auto opened = co_await desktop::base::openService(executor_, "open");
+  if (opened.ok()) {
+    desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                         desktop::rpc::Open::kInterfaceId);
+    desktop::rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.giveRequest();
+    request.setSession(target);
+    request.setGrantor(source);
+    auto given = request.initFiles(static_cast<unsigned>(files.size()));
+    for (unsigned index = 0; index < given.size(); ++index) {
+      given[index].setPath(files[index].path.c_str());
+      given[index].setWrite(files[index].write);
+    }
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      desktop::base::logWarning("Files dropped on a window were not given to its program: %ld.",
+                                static_cast<long>(answer.status()));
+    }
+  } else {
+    desktop::base::logWarning("Files dropped on a window were not given, as the Open service "
+                              "could not be reached: %ld.",
+                              static_cast<long>(opened.status()));
+  }
+  --giving_;
+  given_.notify();
 }
 
 Rectangle Screen::dragIconArea() const {
@@ -2697,8 +2769,20 @@ void Screen::endDrag(uint32_t target) {
   if (target) {
     dropItems_ = std::move(dragItems_);
     dropTarget_ = target;
+
+    // The files go to the program the target belongs to before it can read what was dropped, since
+    // it is told of the drop already and may open them as soon as it reads their paths. Counted
+    // now, since the task giving them first runs on a later turn.
+    const auto *entry = entryFor(target);
+    auto session = entry ? entry->session : 0;
+    if (!dragFiles_.empty() && session && dragSession_ && (session != dragSession_)) {
+      ++giving_;
+      executor_.spawn(giveDropped(session, dragSession_, std::move(dragFiles_)));
+    }
   }
   dragItems_.clear();
+  dragFiles_.clear();
+  dragSession_ = 0;
 
   // Off the screen at once; its client closes it once it hears the drag ended.
   if (auto *entry = entryFor(dragIcon_)) {
@@ -5836,9 +5920,9 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    bool desktop, bool trusted, bool automate)
+                    uint64_t session, bool desktop, bool trusted, bool automate)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        desktop_(desktop), trusted_(trusted), automate_(automate) {}
+        session_(session), desktop_(desktop), trusted_(trusted), automate_(automate) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -5888,8 +5972,8 @@ public:
       co_return;
     }
 
-    auto window = screen_.createWindow(title.cStr(), role, application_, std::move(payer), 0, 0, {},
-                                       false, presentation);
+    auto window = screen_.createWindow(title.cStr(), role, application_, session_, std::move(payer),
+                                       0, 0, {}, false, presentation);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
@@ -6175,6 +6259,8 @@ private:
   // The program this connection is for, as the Loader named it, and whether its manifest gave it
   // `windows:desktop`, `windows:trusted` and `windows:automate`. See Provider.connect.
   std::string application_;
+  // The program's session, as the Loader names it to its services.
+  uint64_t session_ = 0;
   bool desktop_;
   bool trusted_;
   bool automate_;
@@ -6251,8 +6337,9 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "automate"; });
 
     Caller caller;
-    caller.service = std::make_unique<CompositorService>(
-        screen_, settings_, parameters.getApplication().cStr(), desktop, trusted, automate);
+    caller.service =
+        std::make_unique<CompositorService>(screen_, settings_, parameters.getApplication().cStr(),
+                                            parameters.getSession(), desktop, trusted, automate);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

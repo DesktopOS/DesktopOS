@@ -650,6 +650,11 @@ struct Session {
   // for full access. See library/loader.md#profile-launches.
   std::optional<loader::Permissions> startedUnder;
 
+  // Whether it was given a view of its own, by an opening, a restricted launch naming its files or
+  // a profile launch, rather than seeing what its launcher sees. A widening of its launcher's view
+  // reaches it only if not. See Loader.widen.
+  bool ownView = false;
+
   Launched launched;
 
   // The server reading the loader's end of the service registry channel, which it owns: requests
@@ -761,6 +766,9 @@ struct StartOptions {
   bool opened = false;
   std::vector<desktop::filesystem::FileGrant> grants;
 
+  // Whether it sees something other than what its launcher sees: Session::ownView.
+  bool ownView = false;
+
   // For an opened installed application, what a person approved of its declaration, which narrows
   // it. See security.md#the-review-sheet.
   std::optional<loader::Approval> approval;
@@ -809,6 +817,7 @@ struct StartOptions {
     wrapper.launcherSession = launcherSession;
     wrapper.refusal = refusal;
     wrapper.opened = opened;
+    wrapper.ownView = ownView;
     if (approval) {
       wrapper.startedUnder = declared;
     }
@@ -1194,6 +1203,7 @@ public:
   desktop::base::rpc::Handled endPrograms(EndProgramsContext context) override;
   desktop::base::rpc::Handled setCrashHandler(SetCrashHandlerContext context) override;
   desktop::base::rpc::Handled widen(WidenContext context) override;
+  desktop::base::rpc::Handled share(ShareContext context) override;
 
 private:
   LoaderService &loader_;
@@ -1525,6 +1535,7 @@ public:
       session->launcher = options.launcher;
       session->launcherSession = options.launcherSession;
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
+      session->ownView = options.ownView;
       session->essential = grants.essential;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
@@ -2235,6 +2246,10 @@ public:
     // library/loader.md#profile-launches.
     if (context.params().getProfile() && hasScope(*starter, loader::kProfileScope)) {
       options.ceiling = starter->startedUnder;
+      options.ownView = true;
+    }
+    if (options.restriction && !options.restriction->files.full) {
+      options.ownView = true;
     }
 
     // An opened program is bounded by its declaration alone, as the Loader's own starts are, and
@@ -2271,6 +2286,7 @@ public:
         }
       }
       options.opened = true;
+      options.ownView = true;
       options.ceiling.reset();
       environment = initialEnvironment_;
 
@@ -2384,9 +2400,8 @@ public:
     return found;
   }
 
-  // Adds files to a running program's view, for a caller given loader:open. The namespace is told
-  // before the reply, so the program sees them by the time its caller hears they were given. See
-  // library/loader.md#opened-programs.
+  // Adds files to a running program's view, for a caller given loader:open, as the files of
+  // `grantor`, when the caller names one, as it sees them. See library/loader.md#opened-programs.
   desktop::base::rpc::Handled widen(uint64_t caller, desktop::rpc::Loader::WidenContext context) {
     const auto *asking = sessionById(caller);
     if (!asking || !hasScope(*asking, loader::kOpenScope)) {
@@ -2413,50 +2428,143 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    if (target->permissions.files.full) {
-      context.reply();
+
+    if (auto granting = context.params().getGrantor()) {
+      const auto *grantor = sessionById(granting);
+      if (!grantor || grantor->ended ||
+          !desktop::filesystem::view::seenBy(grantor->permissions.files, grants)) {
+        desktop::base::logWarning("%s was not given files %s does not see.",
+                                  target->application.c_str(),
+                                  grantor ? grantor->application.c_str() : "a program");
+        context.fail(SystemCallError::kAccessDenied);
+        co_return;
+      }
+    }
+
+    auto status = co_await widenSandbox(*target, std::move(grants), asking->application);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Gives a program the caller launched files the caller sees. See library/loader.md#sharing-files.
+  desktop::base::rpc::Handled share(uint64_t caller, desktop::rpc::Loader::ShareContext context) {
+    const auto *asking = sessionById(caller);
+    auto *target = sessionById(context.params().getSession());
+    if (!asking || !target || target->ended) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (target->launcherSession != caller) {
+      desktop::base::logWarning("%s asked to share files with %s, which it did not launch.",
+                                asking->application.c_str(), target->application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
-    // What it launches from now on may see them too, as it would anything else it sees.
-    namespace view = desktop::filesystem::view;
-    target->permissions.files = view::widen(std::move(target->permissions.files), grants);
-    if (!target->authority.full) {
-      target->authority.files = view::widen(std::move(target->authority.files), grants);
+    std::vector<desktop::filesystem::FileGrant> grants;
+    auto paths = context.params().getPaths();
+    if (paths.size() > loader::kMaximumShared) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
     }
-    auto application = target->application;
-    desktop::base::logInfo("%s was given %zu more file%s by %s.", application.c_str(),
-                           grants.size(), (grants.size() == 1) ? "" : "s",
-                           asking->application.c_str());
+    for (auto path : paths) {
+      grants.push_back({path.cStr(), true});
+    }
+    std::string error;
+    if (!desktop::filesystem::view::checkGrants(grants, error)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!desktop::filesystem::view::seenBy(asking->permissions.files, grants)) {
+      desktop::base::logWarning("%s asked to share files with %s that it does not see.",
+                                asking->application.c_str(), target->application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
 
-    // Every connection the program holds sees them now; one it makes later is told them as it
+    auto status = co_await widenSandbox(*target, std::move(grants), asking->application);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Adds `grants` to the views of `target` and of the running programs it launched, directly or
+  // through others, that see what it sees, and to what any of them launches from then on. The
+  // namespace is told before this answers, so each sees them by the time the caller hears they
+  // were given. `giver` names who gave them, for the log.
+  desktop::base::Async<SystemCallError>
+  widenSandbox(Session &target, std::vector<desktop::filesystem::FileGrant> grants,
+               std::string giver) {
+    namespace view = desktop::filesystem::view;
+    // Copied, since the session may be collected while the namespace is being told.
+    auto application = target.application;
+    std::vector<uint64_t> widened;
+    for (const auto &held : sessions_) {
+      auto &session = *held;
+      if (session.ended || session.permissions.files.full || !reachedBy(target.id, session)) {
+        continue;
+      }
+      session.permissions.files = view::widen(std::move(session.permissions.files), grants);
+      if (!session.authority.full) {
+        session.authority.files = view::widen(std::move(session.authority.files), grants);
+      }
+      widened.push_back(session.id);
+    }
+    if (widened.empty()) {
+      co_return SystemCallError::kSuccess;
+    }
+    desktop::base::logInfo("%s was given %zu more file%s by %s.", application.c_str(),
+                           grants.size(), (grants.size() == 1) ? "" : "s", giver.c_str());
+
+    // Every connection each program holds sees them now; one it makes later is told them as it
     // connects.
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
     if (!service.valid()) {
-      context.fail(status);
-      co_return;
+      co_return status;
     }
     desktop::base::rpc::Client transport(executor_, std::move(service),
                                          desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client namespaces(transport);
     transport.start();
-    auto request = namespaces.extendRequest();
-    request.setSession(id);
-    auto scopes = request.initGrants(static_cast<unsigned>(grants.size()));
-    for (unsigned index = 0; index < grants.size(); ++index) {
-      scopes.set(index, desktop::filesystem::view::scopeOf(grants[index]).c_str());
+    for (auto id : widened) {
+      auto request = namespaces.extendRequest();
+      request.setSession(id);
+      auto scopes = request.initGrants(static_cast<unsigned>(grants.size()));
+      for (unsigned index = 0; index < grants.size(); ++index) {
+        scopes.set(index, view::scopeOf(grants[index]).c_str());
+      }
+      auto extended = co_await request.send();
+      if (!extended.ok() && (status == SystemCallError::kSuccess)) {
+        desktop::base::logWarning("The namespace did not widen %s's view: %ld.",
+                                  application.c_str(), static_cast<long>(extended.status()));
+        status = extended.status();
+      }
     }
-    auto extended = co_await request.send();
     transport.stop();
-    if (!extended.ok()) {
-      desktop::base::logWarning("The namespace did not widen %s's view: %ld.", application.c_str(),
-                                static_cast<long>(extended.status()));
-      context.fail(extended.status());
-      co_return;
+    co_return status;
+  }
+
+  // Whether `session` is the program `target` names, or one it launched, directly or through
+  // others, each seeing what its launcher sees.
+  bool reachedBy(uint64_t target, Session &session) {
+    for (auto *step = &session; step;) {
+      if (step->id == target) {
+        return true;
+      }
+      if (step->ownView) {
+        return false;
+      }
+      step = sessionById(step->launcherSession);
     }
-    context.reply();
-    co_return;
+    return false;
   }
 
   // Ends every program of one kind so the machine can stop with nothing still writing.
@@ -3934,6 +4042,10 @@ desktop::base::rpc::Handled ConnectionLoader::setCrashHandler(SetCrashHandlerCon
 
 desktop::base::rpc::Handled ConnectionLoader::widen(WidenContext context) {
   return loader_.widen(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::share(ShareContext context) {
+  return loader_.share(session_, std::move(context));
 }
 
 int run() {

@@ -333,6 +333,15 @@ struct ClipboardItem {
   data @1 :Data;
 }
 
+# A file or folder a drag hands to the program whose window it is dropped on (Window.drag).
+struct DraggedFile {
+  # An absolute path without `.` or `..`.
+  path @0 :Text;
+
+  # Whether the program it is dropped on may change it, where the dragging program may.
+  write @1 :Bool;
+}
+
 # One of a window's commands, as Window.setCommands gives it: what a person can ask the window to
 # do, which the launcher finds and the guide to the keys lists. See library/ui/commands.md.
 struct WindowCommand {
@@ -908,13 +917,21 @@ interface Window {
   # and taking no input, until the drag ends; the client draws it as any window, translucent if it
   # likes. Without one, `icon` is no channel and the cursor alone shows the drag.
   #
+  # `files` are files and folders this window's program sees that the drop hands to the program
+  # whose window it lands on, which sees them from then on as this one does, read only where this
+  # one may only read: the Open service gives them (Open.give) before that window can read what was
+  # dropped. A drop on a window of the same program gives nothing.
+  #
   # The items are held to the clipboard's bounds and checked as writeClipboard checks them, with
-  # the same errors. kInvalid also for no action, or an icon over window::kMaximumDragIcon a side;
-  # kNotReady for a window not holding a press in its content, or while a drag or relative pointer
-  # capture is under way; kNoCall where the compositor has no drag and drop; and kNoMemory if the
-  # icon cannot be made. See services/windows.md, Drag and drop.
+  # the same errors, and the files' paths count toward its bytes. kInvalid also for no action, an
+  # icon over window::kMaximumDragIcon a side, more than window::kMaximumDragFiles files or a path
+  # that is not absolute or holds `.` or `..`; kNotReady for a window not holding a press in its
+  # content, or while a drag or relative pointer capture is under way; kNoCall where the compositor
+  # has no drag and drop; and kNoMemory if the icon cannot be made. See services/windows.md, Drag
+  # and drop.
   drag @25 (items :List(ClipboardItem), actions :UInt8, iconWidth :UInt32, iconHeight :UInt32,
-            hotspotX :UInt32, hotspotY :UInt32) -> (icon :UInt32 $Rpc.handle(channel));
+            hotspotX :UInt32, hotspotY :UInt32, files :List(DraggedFile))
+      -> (icon :UInt32 $Rpc.handle(channel));
 
   # The answer to a dragEnter or dragMotion: the action a drop where the drag is now would take, one
   # of those offered, or 0 for none, which the cursor shows. kNotReady for a window the drag is not
@@ -922,7 +939,8 @@ interface Window {
   acceptDrag @26 (action :UInt8) -> ();
 
   # What the drag last dropped on this window holds, in every format it was dragged in, until
-  # another drag starts. kNotFound for a window no drag was dropped on.
+  # another drag starts, answered once the files it carried have been given to this window's
+  # program, or failed to be. kNotFound for a window no drag was dropped on.
   dropped @27 () -> (items :List(ClipboardItem));
 
   # Ends a drag this window started without a drop, as Escape does. Nothing while it has none.

@@ -756,8 +756,11 @@ Element Browser::table(std::string key, const Lifetime &owner) {
         return std::nullopt;
       }
       const auto &item = shown_[index];
-      return DragOut{dragItems({item.path}), window::kDragCopy | window::kDragMove, iconOf(item),
-                     item.name};
+      DragOut out{dragItems({item.path}), window::kDragCopy | window::kDragMove, iconOf(item),
+                  item.name};
+      // Handed to the program it is dropped on, to change as far as this program may.
+      out.files = {{item.path, true}};
+      return out;
     };
   }
   if (options_.dropped) {

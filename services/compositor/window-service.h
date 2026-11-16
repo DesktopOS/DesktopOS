@@ -6,6 +6,7 @@
 #include "seat.h"
 #include "workspaces.h"
 #include <algorithm>
+#include <base/async.h>
 #include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -16,6 +17,7 @@
 #include <base/vmar.h>
 #include <deque>
 #include <drawing/raster.h>
+#include <filesystem/view.h>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -189,18 +191,19 @@ public:
   // afterwards, or returns false with the error to report. See Window.setFullscreen.
   using Fullscreen = std::function<bool(bool, bool &, desktop::SystemCallError &)>;
 
-  // Starts a drag of this window's (Window.drag) with items already checked, its actions, and its
-  // icon's size and hotspot in logical units, setting the icon's channel, which is invalid without
-  // one; or returns false with the error to report.
-  using Drag =
-      std::function<bool(std::vector<window::ClipboardItem>, uint8_t, uint32_t, uint32_t, uint32_t,
-                         uint32_t, desktop::ChannelHandle &, desktop::SystemCallError &)>;
+  // Starts a drag of this window's (Window.drag) with items and files already checked, its
+  // actions, and its icon's size and hotspot in logical units, setting the icon's channel, which is
+  // invalid without one; or returns false with the error to report.
+  using Drag = std::function<bool(std::vector<window::ClipboardItem>, std::vector<window::DragFile>,
+                                  uint8_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                  desktop::ChannelHandle &, desktop::SystemCallError &)>;
 
   // This window's answer to the drag over it (Window.acceptDrag), or false with the error.
   using AcceptDrag = std::function<bool(uint8_t, desktop::SystemCallError &)>;
 
-  // What the drag last dropped on this window holds, or null for none (Window.dropped).
-  using Dropped = std::function<const std::vector<window::ClipboardItem> *()>;
+  // What the drag last dropped on this window holds, or null for none (Window.dropped), once the
+  // files it carried have been given to this window's program.
+  using Dropped = std::function<desktop::base::Async<const std::vector<window::ClipboardItem> *>()>;
 
   // Checks items offered to the clipboard or a drag against window/clipboard.h's bounds, and
   // converts them, or returns false with the error: kInvalid past the bounds or for a format named
@@ -230,6 +233,25 @@ public:
         return false;
       }
       checked.push_back({std::string(format), std::string(value)});
+    }
+    return true;
+  }
+
+  // Checks files a drag hands over against window/drag.h's bounds, their paths counting toward the
+  // clipboard's bytes after `bytes` of items, and converts them, or returns false: past the bounds
+  // or for a path that is not absolute or holds `.` or `..`.
+  static bool checkFiles(capnp::List<::DraggedFile>::Reader files,
+                         std::vector<window::DragFile> &checked, size_t bytes) {
+    if (files.size() > window::kMaximumDragFiles) {
+      return false;
+    }
+    for (auto file : files) {
+      std::string_view path(file.getPath().cStr(), file.getPath().size());
+      bytes += path.size();
+      if (bytes > window::kMaximumClipboardBytes || !desktop::filesystem::view::checkPath(path)) {
+        return false;
+      }
+      checked.push_back({std::string(path), file.getWrite()});
     }
     return true;
   }
@@ -638,9 +660,18 @@ public:
       context.fail(error);
       co_return;
     }
+    size_t bytes = 0;
+    for (const auto &item : items) {
+      bytes += item.data.size();
+    }
+    std::vector<window::DragFile> files;
+    if (!checkFiles(params.getFiles(), files, bytes)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
     desktop::ChannelHandle icon;
-    if (!drag_(std::move(items), actions, width, height, params.getHotspotX(), params.getHotspotY(),
-               icon, error)) {
+    if (!drag_(std::move(items), std::move(files), actions, width, height, params.getHotspotX(),
+               params.getHotspotY(), icon, error)) {
       context.fail(error);
       co_return;
     }
@@ -666,7 +697,7 @@ public:
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
-    const auto *items = dropped_();
+    const auto *items = co_await dropped_();
     if (!items) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;

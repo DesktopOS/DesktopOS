@@ -1147,6 +1147,8 @@ button has come up, during another drag, during relative pointer capture, or whi
 [trusted window](#the-trusted-path) is open, and opening that window ends a drag. The drag
 offers items in formats, as a clipboard write does, under the same bounds and checks, and the
 actions their drop may take ([window/drag.h](../user-include/window/drag.h)): copy, move and link.
+It may also hand over files and folders the dragging program sees, which the drop gives to the
+program it lands on (below).
 
 From then until the release, the press is the drag's. The source hears the pointer leave, and the
 content of whichever window is under the pointer, the source's own included, hears `dragEnter` with
@@ -1171,7 +1173,17 @@ starts. Only the window dropped on can read them, and nothing reads them before 
 holding something over a window shows it the formats and nothing else. The source then hears
 `dragEnded` with the action taken, or none when the release found no target that took it, Escape
 or `Window.cancelDrag` ended it, or the source closed. The action is what the target last
-accepted; nothing reports whether the target then did it. A move leaves the source to remove what
+accepted; nothing reports whether the target then did it.
+
+A drag's files (`Window.drag`'s `files`, `window::DragFile`) are paths, which count toward the
+clipboard's bytes, at most `window::kMaximumDragFiles` (64), each absolute without `.` or `..`.
+Dropped on a window of another program, they are given to that program before the window can read
+what was dropped: the compositor asks the [Open service](open.md#dropped-files) to give them, naming
+the dragging program as theirs, and `Window.dropped` answers once that is done or has failed, which
+the log notes. Each is given as the dragging program sees it, to change only where the drag asked and
+that program may, for as long as the program it was dropped on runs. A drop on a window of the same
+program, or a release over nothing, gives nothing. Each window's program is known by the session
+the Loader named when it connected (`Provider.connect`), never by anything a client sends. A move leaves the source to remove what
 it moved where the target has not, as dragging selected text does; a file manager's target moves
 the files itself.
 

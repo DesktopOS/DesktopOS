@@ -115,6 +115,10 @@
 //                                refused, writes a byte to the channel it was given as startup
 //                                handle 1, waits for a byte back, and then reads <path>, or writes
 //                                it
+//   AccessProbe inherits <path> [write]
+//                                starts AccessProbe widened <path> [write] seeing what it sees,
+//                                with its startup handle 1, and exits with its code
+//   AccessProbe wait             waits until startup handle 1 is written to or closed
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
 //                                with the one named <key>: kMissing if it is not among them,
 //                                kRefused if connecting or signing is refused
@@ -484,6 +488,63 @@ int probeWidened(const char *path, const char *action) {
       usleep(10'000);
     }
   } catch (const std::exception &) {
+  }
+  return kFailed;
+}
+
+// Starts `AccessProbe widened <path> [write]` seeing what this program sees, with this program's
+// startup handle 1, and answers its exit code, or kFailed if it could not start: so a widening of
+// this program's view is seen to reach a program it launched.
+int probeInherits(const char *self, const char *path, const char *action) {
+  auto handle = desktop::base::takeStartupHandle(1);
+  if (!handle.isValid()) {
+    return kFailed;
+  }
+  std::vector<const char *> arguments{self, "widened", path};
+  if (!strcmp(action, "write")) {
+    arguments.push_back("write");
+  }
+  const char *environment[] = {nullptr};
+  desktop::base::SpawnHandle handles[] = {{1, handle}};
+  desktop::base::SpawnRequest request;
+  request.name = self;
+  request.arguments = arguments.data();
+  request.argumentCount = arguments.size();
+  request.environment = environment;
+  request.handles = handles;
+  request.handleCount = 1;
+  uint64_t child = 0;
+  if (desktop::base::spawn(request, &child)) {
+    return kFailed;
+  }
+  uint64_t ended = 0;
+  int status = 0;
+  if (desktop::base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+    return kFailed;
+  }
+  return WEXITSTATUS(status);
+}
+
+// Runs until startup handle 1 is written to or closed, or ten seconds pass, so that a test holds a
+// running program with the view it was started with.
+int probeWait() {
+  desktop::base::Channel channel(
+      desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
+  if (!channel.valid()) {
+    return kFailed;
+  }
+  try {
+    for (int waited = 0; waited < 1000; ++waited) {
+      char byte = 0;
+      size_t size = 1;
+      size_t handles = 0;
+      if (channel.tryRead(&byte, &size, nullptr, &handles)) {
+        return kAllowed;
+      }
+      usleep(10'000);
+    }
+  } catch (const std::exception &) {
+    return kAllowed;
   }
   return kFailed;
 }
@@ -1015,6 +1076,15 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 4) && !strcmp(argv[1], "widened") && !strcmp(argv[3], "write")) {
     return probeWidened(argv[2], "write");
   }
+  if ((argc == 3) && !strcmp(argv[1], "inherits")) {
+    return probeInherits(argv[0], argv[2], "read");
+  }
+  if ((argc == 4) && !strcmp(argv[1], "inherits") && !strcmp(argv[3], "write")) {
+    return probeInherits(argv[0], argv[2], "write");
+  }
+  if ((argc == 2) && !strcmp(argv[1], "wait")) {
+    return probeWait();
+  }
   if ((argc == 3) && !strcmp(argv[1], "agent")) {
     return probeAgent(argv[2]);
   }
@@ -1055,7 +1125,8 @@ int main(int argc, char *argv[], char *[]) {
                     "lists <dir> <name> | command <program> <arguments> | "
                     "open <path> <entry> <url> [<file>...] | files <file>... | "
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
-                    "widened <path> [write] | reach|connect|send <address> <port> | "
+                    "widened <path> [write] | inherits <path> [write] | wait | "
+                    "reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name> | agent <key> | "
                     "password <host> | keys wireless | secret <name>\n");
     return kFailed;

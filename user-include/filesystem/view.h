@@ -301,6 +301,27 @@ inline bool within(FileView inner, const FileView &outer) {
   return equivalent(intersect(inner, outer), canonical(inner));
 }
 
+// `grants` as `grantor` sees each, so that passing them on never gives more than it has: each
+// becomes what the grantor's view holds at and below its path, writable only where the grantor may
+// write, with what the grantor's view hides below it hidden. False, leaving `grants` as they were,
+// when the grantor does not see the whole of one.
+inline bool seenBy(const FileView &grantor, std::vector<FileGrant> &grants) {
+  if (grantor.full) {
+    return true;
+  }
+  FileView seen;
+  seen.full = false;
+  for (const auto &grant : grants) {
+    if (!covered(grantor, grant.path)) {
+      return false;
+    }
+    auto both = intersect(FileView{false, {grant}, {}}, grantor);
+    seen.grants.insert(seen.grants.end(), both.grants.begin(), both.grants.end());
+  }
+  grants = canonical(std::move(seen)).grants;
+  return true;
+}
+
 // `view` with `grants` added, each replacing a grant of the same path. A full view is left as it
 // is.
 inline FileView widen(FileView view, const std::vector<FileGrant> &grants) {

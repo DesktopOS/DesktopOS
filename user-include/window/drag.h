@@ -1,5 +1,7 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace desktop::window {
 // What dropping what a drag carries does, as bits of a set where a drag offers several: the actions
@@ -36,4 +38,19 @@ constexpr bool singleDrag(uint8_t action) {
 
 // The widest and tallest a drag's icon may be, in logical units.
 inline constexpr uint32_t kMaximumDragIcon = 256;
+
+// A file or folder a drag hands to the program whose window it is dropped on, which sees it from
+// the drop for as long as it runs, as the dragging program sees it: to change where `write` asks
+// and the dragging program may change it, and otherwise to read. See services/windows.md, Drag and
+// drop.
+struct DragFile {
+  // An absolute path without `.` or `..`.
+  std::string path;
+  bool write = false;
+
+  bool operator==(const DragFile &) const = default;
+};
+
+// The most files one drag hands over.
+inline constexpr size_t kMaximumDragFiles = 64;
 } // namespace desktop::window

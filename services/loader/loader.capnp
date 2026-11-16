@@ -165,15 +165,33 @@ interface Loader {
   # launch's `crashHandler`.
   setCrashHandler @4 (handler :UInt32 $Rpc.handle(channel)) -> ();
 
-  # Adds `grants` to the file view of the running program `session`, and of what it launches from
-  # then on, each replacing whatever it had at that path, as the Open service does once a person has
-  # chosen a file for it. Its connections to the namespace see them at once. A program that sees the
-  # whole namespace is left as it is. `chosen` says a person chose them in a file dialog just now,
-  # so that those given to write may be written even where they are startup files the namespace
-  # protects (services/files.md#file-views); a saved grant given again is not chosen.
-  # kAccessDenied unless the caller was given `loader:open`, kNotFound for a session that has ended
-  # and kInvalid for a malformed grant. See library/loader.md#opened-programs.
-  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool) -> ();
+  # Adds `grants` to the file view of the running program `session`, of the running programs it
+  # launched that see what it sees, having been given no view of their own, and of what any of them
+  # launches from then on, each replacing whatever it had at that path, as the Open service does
+  # once a person has chosen a file for it. Their connections to the namespace see them at once. A
+  # program that sees the whole namespace is left as it is. `chosen` says a person chose them in a
+  # file dialog just now, so that those given to write may be written even where they are startup
+  # files the namespace protects (services/files.md#file-views); a saved grant given again is not
+  # chosen. `grantor`, when not zero, is the running program whose files they are, as a drag's
+  # source is the program whose files are dropped: each must be wholly within what it sees, and is
+  # given only as it sees it, read only where it may only read.
+  #
+  # kAccessDenied unless the caller was given `loader:open`, or for a file the grantor does not
+  # see; kNotFound for a session that has ended and kInvalid for a malformed grant. See
+  # library/loader.md#opened-programs.
+  widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64) -> ();
+
+  # Gives the running program `session`, which the caller launched, the files and folders at
+  # `paths`, each as the caller sees it, read only where the caller may only read, as a Terminal
+  # gives its shell what was dropped on its window. Programs `session` launched that see what it
+  # sees have them too, and so does whatever any of them launches from then on, as widen gives
+  # them. A program that sees the whole namespace is left as it is.
+  #
+  # kAccessDenied for a program the caller did not launch or a path it does not wholly see;
+  # kNotFound for a session that has ended; kInvalid for a path that is not absolute, holds `.` or
+  # `..` or is named twice, or more than 64 paths (loader::kMaximumShared). See
+  # library/loader.md#sharing-files.
+  share @6 (session :UInt64, paths :List(Text)) -> ();
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #

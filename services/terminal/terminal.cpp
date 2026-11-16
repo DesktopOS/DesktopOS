@@ -46,6 +46,7 @@
 #include <string_view>
 #include <ui/appearance.h>
 #include <ui/commands.h>
+#include <ui/files/browser.h>
 #include <ui/input.h>
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
@@ -116,6 +117,24 @@ public:
     // A copy or paste a command asks for meanwhile is waited for here, in order with the keys.
     reading_ = true;
     for (const auto &event : events) {
+      // Files dropped are given to the program and typed as their paths, and text dropped is typed
+      // as a paste types it. See services/terminal.md#dropping-files.
+      if (event.kind == desktop::window::Input::kDragEnter ||
+          event.kind == desktop::window::Input::kDragMotion) {
+        if (event.kind == desktop::window::Input::kDragEnter) {
+          dragFormats_ = event.formats;
+        }
+        (void)co_await window_.acceptDrag(dropAction(event.dragActions));
+        continue;
+      }
+      if (event.kind == desktop::window::Input::kDrop) {
+        (void)co_await drop();
+        continue;
+      }
+      if (event.kind == desktop::window::Input::kDragLeave) {
+        continue;
+      }
+
       // The Terminal's commands' keys come before the find bar and the program; a standard request,
       // as Super+C and Super+V send, goes to the find bar first while it has text to act on.
       auto pressed = chords_.accept(event);
@@ -522,23 +541,101 @@ private:
     co_return co_await window_.writeClipboard(text);
   }
 
-  // Types the clipboard's text, as Keys::paste describes. Only raw pastes are marked; a canonical
-  // paste stops before a line too long for the line discipline, and a raw one the input ring cannot
-  // hold is dropped whole. See services/terminal.md#copy-and-paste.
+  // Types the clipboard's text, as typePasted does.
   desktop::base::Async<bool> paste() {
     std::string text;
     if (!co_await window_.readClipboard(text) || stopped_ || ended_) {
       co_return false;
     }
+    co_return typePasted(text);
+  }
+
+  // Types text as a paste, as Keys::paste describes. Only raw pastes are marked; a canonical paste
+  // stops before a line too long for the line discipline, and a raw one the input ring cannot hold
+  // is dropped whole. See services/terminal.md#copy-and-paste.
+  bool typePasted(std::string_view text) {
     auto canonical = terminal_.mode().canonical;
     auto bytes = keys_.paste(text, screen_.bracketedPaste() && !canonical,
                              canonical ? desktop::base::kTerminalLine : 0);
     moveView();
     if (!canonical && (bytes.size() > terminal_.room())) {
-      co_return false;
+      return false;
     }
     (void)terminal_.type(bytes.data(), bytes.size());
-    co_return true;
+    return true;
+  }
+
+  // What a drop here would do, of the actions offered: a copy, or else a link, of files or text,
+  // which leaves them where they are; nothing once the program has ended.
+  uint8_t dropAction(uint8_t offered) const {
+    auto useful = std::ranges::any_of(dragFormats_, [](const std::string &format) {
+      return format == desktop::ui::files::kClipboardFiles ||
+             format == desktop::window::kClipboardText;
+    });
+    if (ended_ || !useful) {
+      return desktop::window::kDragNone;
+    }
+    return (offered & desktop::window::kDragCopy)   ? desktop::window::kDragCopy
+           : (offered & desktop::window::kDragLink) ? desktop::window::kDragLink
+                                                    : desktop::window::kDragNone;
+  }
+
+  // Types what was dropped: files' paths, quoted for a shell, each followed by a space, once the
+  // program has been given them, or else the text.
+  desktop::base::Async<bool> drop() {
+    std::vector<desktop::window::ClipboardItem> items;
+    if (!co_await window_.dropped(items) || stopped_ || ended_) {
+      co_return false;
+    }
+    std::optional<desktop::ui::files::FileList> files;
+    std::string text;
+    for (const auto &item : items) {
+      if (item.format == desktop::ui::files::kClipboardFiles) {
+        files = desktop::ui::files::parseClipboard(item.data);
+      } else if (item.format == desktop::window::kClipboardText) {
+        text = item.data;
+      }
+    }
+    if (files) {
+      (void)co_await share(files->paths);
+      if (stopped_ || ended_) {
+        co_return false;
+      }
+      text.clear();
+      for (const auto &path : files->paths) {
+        text += desktop::terminal::shellQuoted(path) + " ";
+      }
+    }
+    co_return !text.empty() && typePasted(text);
+  }
+
+  // Gives the program files dropped here, which this Terminal was given as they were dropped, so a
+  // shell in a sandbox, and what it runs, can reach them. See library/loader.md#sharing-files.
+  desktop::base::Async<bool> share(const std::vector<std::string> &paths) {
+    if (!program_ || paths.empty() || (paths.size() > desktop::window::kMaximumDragFiles)) {
+      co_return false;
+    }
+    auto opened = co_await desktop::base::openService(executor_, "loader");
+    if (!opened.ok() || stopped_) {
+      co_return false;
+    }
+    desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                         desktop::rpc::Loader::kInterfaceId);
+    desktop::rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.shareRequest();
+    request.setSession(program_);
+    auto list = request.initPaths(static_cast<unsigned>(paths.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list.set(index, paths[index].c_str());
+    }
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      desktop::base::logInfo("The files dropped were not given to the program: %ld.",
+                             static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
   }
 
   // Carries out a copy or paste a command asked for while input was being read.
@@ -711,6 +808,8 @@ private:
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<desktop::base::Async<bool>> plumbing_;
   uint64_t program_ = 0;
+  // The formats of the drag over the window, as it came.
+  std::vector<std::string> dragFormats_;
   desktop::ui::ChordReader chords_;
   desktop::ui::Commands *commands_ = nullptr;
   // Whether input is being read, and a copy (false) or paste (true) a command asked for meanwhile.

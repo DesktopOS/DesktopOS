@@ -447,6 +447,8 @@ struct DragOut {
   Icon icon = Icon::None;
   std::string label;
   float hotspotX = 0, hotspotY = 0;
+  // Files and folders the drop hands to the program it lands on (window::Window::drag).
+  std::vector<window::DragFile> files;
 };
 
 // Where a drop on a table would land: what it would do, one of the actions offered or none, and

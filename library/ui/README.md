@@ -348,8 +348,9 @@ as the clipboard holds them and hands them only to the window they are dropped o
 
 A control that captured the pointer with a press asks to drag (`Tree::requestDrag`) once the
 pointer has gone `Tree::kDragThreshold` units from the press, with a
-[`DragOut`](../../user-include/ui/controls.h): the items, the actions their drop may take, and a
-picture and label for the icon, with the point of it on the pointer's tip. Whatever reads the
+[`DragOut`](../../user-include/ui/controls.h): the items, the actions their drop may take, a
+picture and label for the icon, with the point of it on the pointer's tip, and any files and
+folders the drop hands to the program it lands on. Whatever reads the
 window's input takes the request after each event (`Tree::takeDrag`) and starts the drag; a
 [window host](#window-host) draws the icon. The capture is the drag's from then on: the compositor
 sends no release, and when the drag ends, or could not start because the button came up first,

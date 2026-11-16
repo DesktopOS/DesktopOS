@@ -459,6 +459,25 @@ are not marked.
 The pointer always selects, since there is no mouse reporting. There is no context menu,
 middle-click paste or separate primary selection.
 
+## Dropping files
+
+Files dragged from another window, such as Files', and dropped on a Terminal are typed at the
+prompt as their paths, each followed by a space, as a paste types text (`shellQuoted` in
+[keys.h](terminal/keys.h)): a path holding nothing a shell treats specially as it is, one holding
+spaces or quotes in single quotes, and one holding a control character as `$'...'` with escapes, so
+no line break or Escape in a name reaches the line editor. Text dropped is typed as a paste is. A
+Terminal accepts a drop as a copy, or as a link when only that is offered, and nothing once its
+program has ended.
+
+The drop gives the Terminal the files ([dropped files](open.md#dropped-files)), and before typing
+their paths the Terminal shares them with the program it runs (`Loader.share`, see
+[sharing files](../library/loader.md#sharing-files)), so a shell under a
+[sandbox profile](../library/loader.md#sandbox-profiles), and what it runs that sees what it sees,
+can reach them: dropping a file on a coding agent's Terminal is how to hand it over. Each is given
+as the dragging program sees it, until those programs end. Checked by hand on aarch64 on 2026-11-16
+with `tools/drive.py`: a shell under the `Agent` profile could not read a file in the home folder
+until it was dropped from Files, and then could.
+
 ## Resizing and presentation
 
 The screen stores cells and their attributes, then repaints them when its window

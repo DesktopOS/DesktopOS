@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
@@ -31,7 +32,8 @@
 // what an opened program sees (its data directory, the system volume, a private /tmp, what its
 // manifest's `files` adds and the files of its intent), and only a caller given open:command runs
 // command lines. It opens files with the application chosen for their type, which a helper seeing
-// only them reads. Loader.widen adds to a running program's view. Checked through AccessProbe, run
+// only them reads. Loader.widen, Loader.share and Open.give add to a running program's view.
+// Checked through AccessProbe, run
 // as a command line and installed as bundles with launch entries and with `opens`. See
 // library/loader.md#opened-programs and services/open.md.
 namespace desktop::opening_test {
@@ -756,29 +758,22 @@ void handled(Checks &checks, const std::string &root) {
   }
 }
 
-// Starts AccessProbe seeing `files`, each a path and whether it may be written, waits for it to
-// find `path` missing, or with `write` refused to be written, gives it the file through
-// Loader.widen, `chosen` as the powerbox gives a file a person chose, and answers what the probe
-// found then.
-int widening(Checks &checks, const std::string &path,
-             const std::vector<std::pair<std::string, bool>> &files, bool write, bool chosen) {
-  auto opened = base::openService("loader");
-  if (!opened.ok()) {
-    checks.expect(static_cast<int>(opened.status()), 0, "opening the Loader");
-    return kFailed;
-  }
-  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
-  rpc::Loader::Client loader(transport);
+// A file view for a restricted launch: each a path and whether it may be written.
+using View = std::vector<std::pair<std::string, bool>>;
 
+// Starts AccessProbe restricted to the baseline and seeing `files` with `arguments` after its name,
+// handing it the other end of `channel` as startup handle 1. Its session, or zero, with the
+// process in `child`.
+uint64_t launchProbe(Checks &checks, rpc::Loader::Client &loader,
+                     const std::vector<std::string> &arguments, const View &files,
+                     base::Channel &channel, base::Process &child) {
   auto pair = base::Channel::create();
   auto request = loader.launchRequest();
   request.setName(kProbe);
-  auto arguments = request.initArguments(write ? 4 : 3);
-  arguments.set(0, kProbe);
-  arguments.set(1, "widened");
-  arguments.set(2, path.c_str());
-  if (write) {
-    arguments.set(3, "write");
+  auto given = request.initArguments(static_cast<unsigned>(arguments.size() + 1));
+  given.set(0, kProbe);
+  for (unsigned index = 0; index < arguments.size(); ++index) {
+    given.set(index + 1, arguments[index].c_str());
   }
   auto restriction = request.initRestriction();
   auto uses = restriction.initUses(3);
@@ -796,10 +791,42 @@ int widening(Checks &checks, const std::string &path,
       base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
   auto launched = request.send().wait();
   if (!launched.ok()) {
-    checks.expect(static_cast<int>(launched.status()), 0, "starting the probe to widen");
+    checks.expect(static_cast<int>(launched.status()), 0, "starting the probe");
+    return 0;
+  }
+  channel = std::move(pair.first);
+  child = launched.handles.process.take();
+  return launched.results().getSession();
+}
+
+// How a check gives the probe its file once it has found it out of reach, given the probe's
+// session: the status of the call that gave it.
+using Give = std::function<SystemCallError(rpc::Loader::Client &, uint64_t)>;
+
+// Starts AccessProbe seeing `files`, waits for it to find `path` missing, or with `write` refused
+// to be written, has `give` give it the file, and answers what the probe found then. With
+// `inherits`, the probe starts another that sees what it sees, which does the finding, so the file
+// is given to the program that launched it.
+int widening(Checks &checks, const std::string &path, const View &files, bool write,
+             const Give &give, bool inherits = false) {
+  auto opened = base::openService("loader");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Loader");
     return kFailed;
   }
-  base::Process child = launched.handles.process.take();
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+
+  std::vector<std::string> arguments{inherits ? "inherits" : "widened", path};
+  if (write) {
+    arguments.emplace_back("write");
+  }
+  base::Channel channel;
+  base::Process child;
+  auto session = launchProbe(checks, loader, arguments, files, channel, child);
+  if (!session) {
+    return kFailed;
+  }
 
   // Waits for the probe to find the file out of reach.
   char byte = 0;
@@ -808,7 +835,7 @@ int widening(Checks &checks, const std::string &path,
     size_t size = 1;
     size_t handles = 0;
     try {
-      told = pair.first.tryRead(&byte, &size, nullptr, &handles);
+      told = channel.tryRead(&byte, &size, nullptr, &handles);
     } catch (const std::exception &) {
       break;
     }
@@ -818,42 +845,162 @@ int widening(Checks &checks, const std::string &path,
   }
 
   if (told) {
-    auto widen = loader.widenRequest();
-    widen.setSession(launched.results().getSession());
-    auto grants = widen.initGrants(1);
-    grants[0].setPath(path.c_str());
-    grants[0].setWrite(write);
-    widen.setChosen(chosen);
-    checks.expect(static_cast<int>(widen.send().wait().status()), 0, "widening a view");
-    pair.first.write(&byte, 1);
+    auto status = give(loader, session);
+    if (status != SystemCallError::kSuccess) {
+      // Ends the probe at once rather than letting it wait out its ten seconds.
+      channel = base::Channel();
+      (void)exitOf(child);
+      return -static_cast<int>(status);
+    }
+    channel.write(&byte, 1);
   }
   return exitOf(child);
 }
 
+// Gives the file through Loader.widen, `chosen` as the powerbox gives a file a person chose, as
+// the files of `grantor` when it is not zero.
+Give widen(const std::string &path, bool write, bool chosen, uint64_t grantor = 0) {
+  return [=](rpc::Loader::Client &loader, uint64_t session) {
+    auto request = loader.widenRequest();
+    request.setSession(session);
+    auto grants = request.initGrants(1);
+    grants[0].setPath(path.c_str());
+    grants[0].setWrite(write);
+    request.setChosen(chosen);
+    request.setGrantor(grantor);
+    return request.send().wait().status();
+  };
+}
+
+// A running AccessProbe holding the view it was started with, as the program files are handed on
+// from, until it goes out of scope.
+struct Holder {
+  Holder(Checks &checks, const View &files) {
+    auto opened = base::openService("loader");
+    if (!opened.ok()) {
+      checks.expect(static_cast<int>(opened.status()), 0, "opening the Loader");
+      return;
+    }
+    base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    session = launchProbe(checks, loader, {"wait"}, files, channel, process);
+  }
+  ~Holder() {
+    if (channel.valid()) {
+      char byte = 0;
+      channel.write(&byte, 1);
+      (void)exitOf(process);
+    }
+  }
+
+  base::Channel channel;
+  base::Process process;
+  uint64_t session = 0;
+};
+
 // Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
-// been given it, and not before. A startup file the namespace protects, which a program may not
-// write though it may write the folder holding it, may be written once it is given as a file a
-// person chose, and not when it is given otherwise. See services/files.md#file-views.
+// been given it, and not before, and so does what it launched that sees what it sees. A startup
+// file the namespace protects, which a program may not write though it may write the folder
+// holding it, may be written once it is given as a file a person chose, and not when it is given
+// otherwise. A file given as another program's is given only if that program sees it, and only as
+// it does. See services/files.md#file-views and library/loader.md#opened-programs.
 void widened(Checks &checks, const std::string &outside) {
-  checks.expect(widening(checks, outside, {{"/Desktop", false}}, false, false), kAllowed,
+  const View desktop = {{"/Desktop", false}};
+  checks.expect(widening(checks, outside, desktop, false, widen(outside, false, false)), kAllowed,
                 "a file given to a running program");
+  checks.expect(widening(checks, outside, desktop, false, widen(outside, false, false), true),
+                kAllowed, "a file given to a program, seen by what it launched");
 
   const std::string startup = "/User/Home/.zlogout";
   struct stat status{};
   auto existed = stat(startup.c_str(), &status) == 0;
   auto kept = existed ? read(startup) : std::string();
-  const std::vector<std::pair<std::string, bool>> home = {{"/Desktop", false},
-                                                          {"/User/Home", true}};
-  checks.expect(widening(checks, startup, home, true, false), kRefused,
+  const View home = {{"/Desktop", false}, {"/User/Home", true}};
+  checks.expect(widening(checks, startup, home, true, widen(startup, true, false)), kRefused,
                 "a startup file given to write, not chosen");
-  checks.expect(widening(checks, startup, home, true, true), kAllowed,
+  checks.expect(widening(checks, startup, home, true, widen(startup, true, true)), kAllowed,
                 "a startup file a person chose, given to write");
   if (existed) {
     (void)write(startup, kept);
   } else {
     (void)unlink(startup.c_str());
   }
+
+  // A probe checking a write is refused first needs to see the file to read.
+  const auto folder = outside.substr(0, outside.rfind('/'));
+  const View reads = {{"/Desktop", false}, {folder, false}};
+  Holder reading(checks, {{folder, false}});
+  Holder blind(checks, desktop);
+  checks.expect(
+      widening(checks, outside, desktop, false, widen(outside, false, false, reading.session)),
+      kAllowed, "a file given as the files of a program that sees it");
+  checks.expect(
+      widening(checks, outside, reads, true, widen(outside, true, false, reading.session)),
+      kRefused, "a file given to write as the files of a program that only reads it");
+  checks.expect(
+      widening(checks, outside, desktop, false, widen(outside, false, false, blind.session)),
+      -static_cast<int>(SystemCallError::kAccessDenied),
+      "a file given as the files of a program that does not see it");
 }
+
+// Loader.share: a program gives one it launched what it sees, and what that one launched sees it
+// too; a program it did not launch it gives nothing. The suite sees the whole namespace. See
+// library/loader.md#sharing-files.
+void shared(Checks &checks, const std::string &outside) {
+  auto share = [&](uint64_t session) {
+    return [=](rpc::Loader::Client &loader, uint64_t probe) {
+      auto request = loader.shareRequest();
+      request.setSession(session ? session : probe);
+      request.initPaths(1).set(0, outside.c_str());
+      return request.send().wait().status();
+    };
+  };
+  const View desktop = {{"/Desktop", false}};
+  const View reads = {{"/Desktop", false}, {outside.substr(0, outside.rfind('/')), false}};
+  checks.expect(widening(checks, outside, reads, true, share(0)), kAllowed,
+                "a file shared with a program the suite launched, to write as the suite may");
+  checks.expect(widening(checks, outside, desktop, false, share(0), true), kAllowed,
+                "a file shared with a program, seen by what it launched");
+  // The Loader's first start, a service that runs throughout, which the suite did not launch.
+  checks.expect(widening(checks, outside, desktop, false, share(1)),
+                -static_cast<int>(SystemCallError::kAccessDenied),
+                "a file shared with a program the suite did not launch");
+}
+
+// Open.give, which the suite's open:give allows, as the compositor gives what was dropped on a
+// window: the files of one program, as it sees them, given to another. See
+// services/open.md#dropped-files.
+void given(Checks &checks, const std::string &outside) {
+  auto give = [&](uint64_t grantor, bool write) {
+    return [=, &checks](rpc::Loader::Client &, uint64_t probe) {
+      auto opened = base::openService("open");
+      if (!opened.ok()) {
+        checks.expect(static_cast<int>(opened.status()), 0, "opening the Open service");
+        return opened.status();
+      }
+      base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+      rpc::Open::Client broker(transport);
+      auto request = broker.giveRequest();
+      request.setSession(probe);
+      request.setGrantor(grantor);
+      auto files = request.initFiles(1);
+      files[0].setPath(outside.c_str());
+      files[0].setWrite(write);
+      return request.send().wait().status();
+    };
+  };
+  const auto folder = outside.substr(0, outside.rfind('/'));
+  Holder writing(checks, {{folder, true}});
+  Holder blind(checks, {{"/Desktop", false}});
+  const View desktop = {{"/Desktop", false}};
+  const View reads = {{"/Desktop", false}, {folder, false}};
+  checks.expect(widening(checks, outside, reads, true, give(writing.session, true)), kAllowed,
+                "a file dropped, given to write as the program dragging it may");
+  checks.expect(widening(checks, outside, desktop, false, give(blind.session, false)),
+                -static_cast<int>(SystemCallError::kAccessDenied),
+                "a file dropped that the program dragging it does not see");
+}
+
 // The powerbox's refusals, which need no person: a dialog it was not given a window for, and tokens
 // never given. Choosing a file needs a person, so it is checked by hand; see services/open.md.
 void powerbox(Checks &checks) {
@@ -896,6 +1043,8 @@ int useOpening(const std::string &root) {
   handled(checks, root);
   ownSettings(checks);
   widened(checks, outside);
+  shared(checks, outside);
+  given(checks, outside);
   powerbox(checks);
   (void)unlink(outside.c_str());
   return checks.failures;

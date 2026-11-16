@@ -752,13 +752,20 @@ base::Async<bool> Window::clipboardFormats(std::vector<std::string> &into) {
 
 base::Async<bool> Window::drag(std::vector<ClipboardItem> items, uint8_t actions, DragIcon size,
                                Window *icon) {
+  co_return co_await drag(std::move(items), {}, actions, size, icon);
+}
+base::Async<bool> Window::drag(std::vector<ClipboardItem> items, std::vector<DragFile> files,
+                               uint8_t actions, DragIcon size, Window *icon) {
   size_t bytes = 0;
   for (const auto &item : items) {
     bytes += item.data.size();
   }
+  for (const auto &file : files) {
+    bytes += file.path.size();
+  }
   auto drawn = size.width && size.height;
   if (!valid() || bytes > kMaximumClipboardBytes || items.size() > kMaximumClipboardFormats ||
-      (drawn && (!icon || icon->state_ || icon->acquiring_))) {
+      files.size() > kMaximumDragFiles || (drawn && (!icon || icon->state_ || icon->acquiring_))) {
     co_return false;
   }
   auto request = state_->window.dragRequest();
@@ -767,6 +774,11 @@ base::Async<bool> Window::drag(std::vector<ClipboardItem> items, uint8_t actions
     list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
     list[i].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(items[i].data.data()),
                                         items[i].data.size()));
+  }
+  auto given = request.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned i = 0; i < files.size(); ++i) {
+    given[i].setPath(capnp::Text::Reader(files[i].path.data(), files[i].path.size()));
+    given[i].setWrite(files[i].write);
   }
   request.setActions(actions);
   request.setIconWidth(drawn ? size.width : 0);

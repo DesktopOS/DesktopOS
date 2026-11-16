@@ -253,11 +253,17 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   are added to that view, each replacing a grant of the same path. Each must be within what the
   session `grantor`, the program that asked for the opening, sees; otherwise the launch fails with
   `kAccessDenied`.
-- **Widening.** `Loader.widen` adds files to a running program's view, and to what it launches from
-  then on, as the Open service does once a person has chosen a file for it. The Loader tells Vfs
-  (`Vfs.extend`, which only the Loader's own connections may call), which applies the grants to
-  every connection the program holds, so the next walk from its root sees them. A program that
-  sees the whole namespace is left as it is. Files widened `chosen`, as a person chose them in a
+- **Widening.** `Loader.widen` adds files to a running program's view, as the Open service does
+  once a person has chosen a file for it or dropped one on its window. They reach the program, the
+  running programs it launched, directly or through others, that see what it sees, having been given
+  no view of their own by an opening, a restricted launch naming its files or a profile launch, and
+  what any of them launches from then on. The Loader tells Vfs (`Vfs.extend`, which only the
+  Loader's own connections may call), which applies the grants to every connection each program
+  holds, so the next walk from its root sees them. A program that sees the whole namespace is left
+  as it is. A widening may name a `grantor`, the running program whose files they are, as a drag's
+  source is: each must then be wholly within what the grantor sees, and is given only as it sees it,
+  read only where it may only read and hidden where it hides (`view::seenBy` in
+  [view.h](../user-include/filesystem/view.h)). Files widened `chosen`, as a person chose them in a
   file dialog just now, may be written even where they are startup files the namespace protects
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.
@@ -266,6 +272,19 @@ A spawned program's view is its launcher's, whatever its manifest's `files` says
 only when the program is opened. `Loader.launch` answers with the program's `session`, as its
 services know it, which `widen` takes. `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp)
 checks opened programs and widening, and the host test checks `openedView`.
+
+### Sharing files
+
+A program can give a program it launched files it sees, as a Terminal gives its shell the files
+dropped on its window ([dropping files](../services/terminal.md#dropping-files)). `Loader.share`
+names the program by the session its launch answered with, and the files and folders by path, at
+most `loader::kMaximumShared` (64). Each must be wholly within what the caller sees, and is given
+as it sees it, read only where it may only read, and widened as [widening](#opened-programs) widens:
+to the program, to what it launched that sees what it sees, and to what any of them launches from
+then on. No scope is needed, since nothing shared reaches past what the caller sees, and the caller
+chose what the program started with. A program the caller did not launch is refused with
+`kAccessDenied`. `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) checks sharing, and
+the host test checks `view::seenBy`.
 
 ### Restricted launch
 

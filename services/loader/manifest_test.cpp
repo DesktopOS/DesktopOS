@@ -556,7 +556,7 @@ int run() {
       ++failures;
     }
     if (!loader::allows(full, "keys", scopes) ||
-        (scopes != std::vector<std::string>{"ssh", "password", "manage", "secret"})) {
+        (scopes != std::vector<std::string>{"ssh", "password", "ntlm", "manage", "secret"})) {
       std::fprintf(stderr, "Full access did not use the person's keys and its own secrets.\n");
       ++failures;
     }
@@ -976,6 +976,32 @@ int run() {
                "was not widened as asked");
     expectView(view::widen(filesystem::FileView(), {{"/Home", false}}).full,
                "seeing everything was narrowed by widening");
+
+    // Files passed on are given as the program passing them sees them: wholly within its view or
+    // not at all, writable only where it may write, with what it reads or does not see below them
+    // kept so.
+    filesystem::FileView giver{
+        false,
+        {{"/Home", true}, {"/Home/Mail", false}, {"/Home/Secret", false, true}, {"/Music", false}},
+        "giver"};
+    std::vector<filesystem::FileGrant> passed{{"/Home", true}, {"/Music/song", true}};
+    expectView(view::seenBy(giver, passed), "of a program passing files it sees refused them");
+    auto given = view::widen(filesystem::FileView{false, {}, {}}, passed);
+    expectView(view::writable(given, "/Home/notes") && !view::writable(given, "/Home/Mail/a") &&
+                   view::covered(given, "/Home/Mail/a") && !view::visible(given, "/Home/Secret") &&
+                   view::covered(given, "/Music/song") && !view::writable(given, "/Music/song") &&
+                   !view::visible(given, "/Music/other"),
+               "passed on was not as the program passing it sees it");
+    std::vector<filesystem::FileGrant> unseen{{"/Home/a", false}, {"/Pictures", false}};
+    expectView(!view::seenBy(giver, unseen) && (unseen.size() == 2) &&
+                   (unseen[1].path == "/Pictures"),
+               "passed on by a program that does not see it was given, or changed");
+    std::vector<filesystem::FileGrant> partly{{"/", false}};
+    expectView(!view::seenBy(giver, partly),
+               "passed on whole by a program that sees part was given");
+    std::vector<filesystem::FileGrant> anything{{"/Pictures", true}};
+    expectView(view::seenBy(filesystem::FileView(), anything) && anything.front().write,
+               "passed on by a program seeing everything was not given as asked");
   }
 
   // An approval narrows an application's declaration to what a person approved of it: of the uses

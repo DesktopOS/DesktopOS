@@ -259,11 +259,30 @@ identity only, so "recent files" keep working across restarts.
 a dialog of the application's window and widens its file view, rather than handing it a `File`
 capability, since the C library's descriptors are paths; and it keeps grants under tokens. **Built**
 for "open with" too: Files opens the application a person chose with the file, which the Loader adds
-to what it sees ([handlers](services/open.md#choosing-an-application)), and keeps no token. Drag and
-drop hands what is dragged only to the window it is dropped on, and only once it is
-([drag and drop](services/windows.md#drag-and-drop)), but adds nothing to what that application
-sees: a confined application dropped a file's path cannot read it unless its view already holds
-the file. That part is not built.
+to what it sees ([handlers](services/open.md#choosing-an-application)), and keeps no token. **Built**
+for drag and drop: a drop hands the files a drag carries to the program whose window it lands on, as
+the dragging program sees them, until it ends ([dropped files](services/open.md#dropped-files)),
+and a Terminal passes them on to the sandbox its shell runs in
+([dropping files](services/terminal.md#dropping-files)). Pasting files gives nothing, since any
+window with focus can read the clipboard whenever it likes, which is no one's choice.
+
+**Proposed: how long a grant lasts, folders, and recent documents.** A person picking a file needs
+no later review; what keeps reaching past the application, the network, folders and keys, does. So:
+
+- **A file** given by a dialog, a drop or "open with" lasts while the program runs, and goes on the
+  application's list of **recent documents**, which the Policy service keeps, a few dozen for each
+  application, in place of the tokens each application keeps today. `Open.recent` answers the list
+  and gives the files on it again in a later run, so an Open Recent menu needs nothing of its own,
+  and being on the list is what gives the file again: clearing it takes that away. The Privacy page
+  shows the list as one line, with what is on it shown on request.
+- **A folder** a person chooses in a dialog's Choose Folder mode is standing: the application sees
+  it every time it starts, as it sees a folder its manifest declares and its review sheet approved.
+  The dialog says that the application will see everything in it, what is added later included. The
+  Privacy page lists chosen folders beside declared ones, each with Revoke, and Add Folder, which
+  opens the same dialog, so a ported program that never shows the system's dialog can be given one.
+  A folder dropped lasts while the program runs and goes on the recent list as a file does.
+- **Never chosen:** `/`, `/User`, and `/User/State` or anything in it, which holds every
+  application's data, as well as what no grant reaches today.
 
 ### Revocation
 

@@ -219,6 +219,9 @@ inline constexpr std::string_view kProfileScope = "profile";
 // program's file view, which the Open service holds. See library/loader.md#opened-programs.
 inline constexpr std::string_view kOpenScope = "open";
 
+// The most paths one Loader.share names. See library/loader.md#sharing-files.
+inline constexpr size_t kMaximumShared = 64;
+
 // The scopes full access gives, as `uses` entries: what any program may do on a system without
 // sandboxes, rather than a privilege, so that a program without a manifest started from a terminal
 // with full access reaches the network, uses the person's keys and keeps secrets of its own as it

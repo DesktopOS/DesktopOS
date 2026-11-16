@@ -24,6 +24,7 @@
     "bluetooth",
     "iommutest",
     "open:command",
+    "open:give",
     "policy:manage",
     "loader:open",
     "logger:levels",

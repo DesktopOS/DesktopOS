@@ -8,7 +8,8 @@
     "devices:firmware",
     "devices:keyboard",
     "devices:pointer",
-    "devices:touchpad"
+    "devices:touchpad",
+    "open:give"
   ],
   "priority": "above-normal",
   "essential": true

@@ -8,7 +8,10 @@
  **********************************************************/
 #include "keys.h"
 
+#include <algorithm>
+#include <cctype>
 #include <string>
+#include <string_view>
 
 namespace desktop::terminal {
 namespace {
@@ -123,6 +126,46 @@ std::string Keys::paste(std::string_view text, bool bracketed, size_t lineLimit)
     bytes = "\33[200~" + bytes + "\33[201~";
   }
   return bytes;
+}
+
+std::string shellQuoted(std::string_view text) {
+  // Not starting with ~ or =, which zsh expands at the start of a word.
+  auto plain = !text.empty() && (text.front() != '~') && (text.front() != '=') &&
+               std::ranges::all_of(text, [](char character) {
+                 auto value = static_cast<unsigned char>(character);
+                 return (value >= 0x80) || std::isalnum(value) ||
+                        (std::string_view("/._-+,:@%=~").find(character) != std::string_view::npos);
+               });
+  if (plain) {
+    return std::string(text);
+  }
+  auto control = std::ranges::any_of(text, [](char character) {
+    auto value = static_cast<unsigned char>(character);
+    return (value < 0x20) || (value == 0x7f);
+  });
+  if (!control) {
+    std::string quoted = "'";
+    for (auto character : text) {
+      quoted += (character == '\'') ? std::string("'\\''") : std::string(1, character);
+    }
+    return quoted + "'";
+  }
+  constexpr char kHex[] = "0123456789abcdef";
+  std::string quoted = "$'";
+  for (auto character : text) {
+    auto value = static_cast<unsigned char>(character);
+    if ((value < 0x20) || (value == 0x7f)) {
+      quoted += "\\x";
+      quoted += kHex[value >> 4];
+      quoted += kHex[value & 0xf];
+    } else if ((character == '\\') || (character == '\'')) {
+      quoted += '\\';
+      quoted += character;
+    } else {
+      quoted += character;
+    }
+  }
+  return quoted + "'";
 }
 
 void Keys::resetKeys() {

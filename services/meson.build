@@ -96,7 +96,7 @@ program_sources += {
 # does not link the window library.
 program_libraries += {
   'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui', 'open'],
-  'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications', 'bar'],
+  'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications', 'bar', 'open'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],
@@ -153,9 +153,11 @@ program_schemas += {
   ],
   # vfs and filesystem are needed to open a file, which the Compositor does at startup for its caption
   # font and its settings, and again when system.appearance names another caption font.
-  # acpi and power for firmware/0, which reports some laptops' brightness keys.
+  # acpi and power for firmware/0, which reports some laptops' brightness keys. open to give a
+  # program the files dropped on its window.
   'Compositor': [
     'window',
+    'open',
     'baritem',
     'playback',
     'display',

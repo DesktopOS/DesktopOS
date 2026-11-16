@@ -783,6 +783,7 @@ base::Task dragTests(Harness &test) {
 
   struct Started {
     std::vector<window::ClipboardItem> items;
+    std::vector<window::DragFile> files;
     uint8_t actions = 0;
     unsigned calls = 0;
   } started;
@@ -792,9 +793,11 @@ base::Task dragTests(Harness &test) {
   bool holding = false;
   unsigned canceled = 0;
   test.service.allowDrag(
-      [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t, uint32_t, uint32_t,
-          uint32_t, desktop::ChannelHandle &, SystemCallError &) {
+      [&](std::vector<window::ClipboardItem> items, std::vector<window::DragFile> files,
+          uint8_t actions, uint32_t, uint32_t, uint32_t, uint32_t, desktop::ChannelHandle &,
+          SystemCallError &) {
         started.items = std::move(items);
+        started.files = std::move(files);
         started.actions = actions;
         ++started.calls;
         return true;
@@ -804,7 +807,9 @@ base::Task dragTests(Harness &test) {
         error = SystemCallError::kNotReady;
         return accepting;
       },
-      [&]() -> const std::vector<window::ClipboardItem> * { return holding ? &dropped : nullptr; },
+      [&]() -> base::Async<const std::vector<window::ClipboardItem> *> {
+        co_return holding ? &dropped : nullptr;
+      },
       [&] { ++canceled; });
 
   test.check(co_await test.window.drag({{"text/uri-list", "file:///Home/a"}, {"text/plain", "a"}},
@@ -812,14 +817,25 @@ base::Task dragTests(Harness &test) {
                  started.calls == 1 && started.actions == 3 && started.items.size() == 2 &&
                  started.items[0].format == "text/uri-list",
              "a drag reaches the compositor with its items and actions");
+  test.check(co_await test.window.drag({{"text/plain", "a"}},
+                                       {{"/Home/a", true}, {"/Home/b", false}},
+                                       window::kDragCopy) &&
+                 started.calls == 2 && started.files.size() == 2 &&
+                 started.files[0] == window::DragFile{"/Home/a", true} &&
+                 started.files[1] == window::DragFile{"/Home/b", false},
+             "a drag reaches the compositor with the files it hands over");
   auto rawDrag = [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t width,
-                     uint32_t height) {
+                     uint32_t height, std::vector<std::string> paths = {}) {
     auto request = test.raw.dragRequest();
     auto list = request.initItems(static_cast<unsigned>(items.size()));
     for (unsigned i = 0; i < items.size(); ++i) {
       list[i].setFormat(items[i].format.c_str());
       list[i].setData(capnp::Data::Reader(
           reinterpret_cast<const capnp::byte *>(items[i].data.data()), items[i].data.size()));
+    }
+    auto files = request.initFiles(static_cast<unsigned>(paths.size()));
+    for (unsigned i = 0; i < paths.size(); ++i) {
+      files[i].setPath(paths[i].c_str());
     }
     request.setActions(actions);
     request.setIconWidth(width);
@@ -833,13 +849,24 @@ base::Task dragTests(Harness &test) {
   auto latin = co_await rawDrag({{"text/plain", "caf\xe9"}}, 1, 0, 0);
   auto large = co_await rawDrag(
       {{"text/plain", std::string(window::kMaximumClipboardBytes + 1, 'x')}}, 1, 0, 0);
+  auto relative = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0, {"Home/a"});
+  auto parent = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0, {"/Home/../User"});
+  auto many = co_await rawDrag({{"text/plain", "a"}}, 1, 0, 0,
+                               std::vector<std::string>(window::kMaximumDragFiles + 1, "/Home/a"));
+  auto heavy = co_await rawDrag(
+      {{"text/plain", std::string(window::kMaximumClipboardBytes - 4, 'x')}}, 1, 0, 0, {"/Home/a"});
   test.check(
       none.status() == SystemCallError::kInvalid && unknown.status() == SystemCallError::kInvalid &&
           wide.status() == SystemCallError::kInvalid && flat.status() == SystemCallError::kInvalid,
       "the service refuses a drag offering nothing, an unknown action or a bad icon size");
   test.check(latin.status() == SystemCallError::kIllegalSequence &&
-                 large.status() == SystemCallError::kInvalid && started.calls == 1,
+                 large.status() == SystemCallError::kInvalid && started.calls == 2,
              "and items the clipboard would refuse, before the compositor sees them");
+  test.check(relative.status() == SystemCallError::kInvalid &&
+                 parent.status() == SystemCallError::kInvalid &&
+                 many.status() == SystemCallError::kInvalid &&
+                 heavy.status() == SystemCallError::kInvalid && started.calls == 2,
+             "and files that are not absolute paths, too many, or past the clipboard's bytes");
 
   test.check(co_await test.window.acceptDrag(window::kDragMove) && accepted == window::kDragMove,
              "an answer reaches the compositor");

@@ -497,11 +497,17 @@ public:
   // pointer go far enough from a press does. With an icon size, `icon`, which must not be open, is
   // opened as the window shown under the pointer until the drag ends, for the caller to draw and to
   // close once it hears kDragEnded. False on refusal, as when the button has already come up.
+  // `files`, files and folders this program sees, are handed to the program whose window the drag
+  // is dropped on, which sees them from then on (window/drag.h's DragFile); their paths count
+  // toward the clipboard's bytes.
   // acceptDrag answers a kDragEnter or kDragMotion with the action a drop there would take, or
   // kDragNone. dropped reads what a drag dropped here holds, after kDrop, leaving `into` as it
-  // was on failure. cancelDrag ends a drag this window started without a drop.
+  // was on failure; files it carried are this program's by the time it answers. cancelDrag ends a
+  // drag this window started without a drop.
   base::Async<bool> drag(std::vector<ClipboardItem> items, uint8_t actions, DragIcon size = {},
                          Window *icon = nullptr);
+  base::Async<bool> drag(std::vector<ClipboardItem> items, std::vector<DragFile> files,
+                         uint8_t actions, DragIcon size = {}, Window *icon = nullptr);
   base::Async<bool> acceptDrag(uint8_t action);
   base::Async<bool> dropped(std::vector<ClipboardItem> &into);
   base::Async<bool> cancelDrag();
