@@ -9,6 +9,7 @@
 #include "../firmware/firmware.h"
 #include "compute.h"
 #include "context.h"
+#include "dcn.h"
 #include "display.h"
 #include "firmware.h"
 #include "gfx.h"
@@ -606,7 +607,7 @@ public:
     co_return;
   }
 
-  void show(PanelDisplay &display) { display_ = &display; }
+  void show(AmdDisplay &display) { display_ = &display; }
 
   Gate &gate() { return gate_; }
 
@@ -625,7 +626,7 @@ private:
   Suspendable &device_;
   Gate gate_;
   GpuFront displayGpu_;
-  PanelDisplay *display_ = nullptr;
+  AmdDisplay *display_ = nullptr;
   std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
   std::vector<GpuCaller> gpuServers_;
 };
@@ -905,6 +906,10 @@ private:
     if (backlight_) {
       backlight_->restore();
     }
+    // A display may have come or gone meanwhile, and the pins lost their settings.
+    if (connectors_ && connectors_->restore() && display_) {
+      display_->changed();
+    }
 
     if (engines && gfx_) {
       engines = startGraphics();
@@ -1166,8 +1171,8 @@ private:
     panelOutput_ =
         std::make_unique<PanelOutput>(*presenter_, carveOut_ + (scanout->address - memory.gpu),
                                       backlight_ ? &*backlight_ : nullptr);
-    display_ = std::make_unique<PanelDisplay>(executor_, *presenter_, *panelOutput_,
-                                              callers_.displayGpu());
+    display_ =
+        std::make_unique<AmdDisplay>(executor_, *presenter_, *panelOutput_, callers_.displayGpu());
     callers_.show(*display_);
     giveCursorMemory();
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
@@ -1233,6 +1238,12 @@ private:
     }
     base::logInfo("Video BIOS %s from VFCT, %zu bytes.", bios->atom().partNumber().c_str(),
                   bios->atom().size());
+    std::string pathsWhy;
+    displayPaths_ = bios->displayPaths(mmio_, pathsWhy);
+    if (displayPaths_.empty()) {
+      base::logWarning("%s found no display connectors besides the panel: %s.", name_.c_str(),
+                       pathsWhy.empty() ? "the video BIOS describes none" : pathsWhy.c_str());
+    }
     panel_ = Panel::attach(executor_, mmio_, std::move(*bios), panelWhy_);
     if (!panel_) {
       base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
@@ -1304,6 +1315,7 @@ private:
   // whether the gate serves callers.
   base::Task bringUp() {
     co_await attachPanel();
+    attachConnectors();
     querySmu();
     readFirmware();
     if (!startPsp()) {
@@ -1316,7 +1328,52 @@ private:
       base::logError("Not taking interrupts: %s.", reason);
       callers_.gate().open(nullptr);
     }
+    // Once the IH takes their interrupts, so a change from here on is heard.
+    if (connectors_ && connectors_->detect() && display_) {
+      display_->changed();
+    }
     startClockLimits();
+  }
+
+  // The display connectors besides the panel's, from the video BIOS's paths, given to the display
+  // to report. Also says which timing generators firmware left running, since only the first one
+  // is this driver's.
+  void attachConnectors() {
+    std::string running;
+    for (unsigned instance = 1; instance < 4; ++instance) {
+      if (read(at(kOtg0Control, instance, kOtgStride)) & kOtgMasterEnable) {
+        running += (running.empty() ? "" : ", ") + std::to_string(instance);
+      }
+    }
+    if (!running.empty()) {
+      base::logWarning("Firmware left timing generator %s running besides the first's; this "
+                       "driver leaves it alone.",
+                       running.c_str());
+    }
+    if (displayPaths_.empty()) {
+      return;
+    }
+    std::optional<unsigned> panelPin;
+    if (panel_) {
+      panelPin = panel_->path().hpd;
+    }
+    connectors_.emplace(mmio_, displayPaths_, panelPin);
+    for (const auto &connector : connectors_->all()) {
+      base::logInfo("Display connector %s: UNIPHY %c, hot plug pin %u, DDC line %u.",
+                    connector.name.c_str(), static_cast<char>('A' + connector.path.transmitter),
+                    connector.path.hpd + 1, connector.path.aux + 1);
+    }
+    if (display_) {
+      display_->attach(*connectors_);
+    }
+  }
+
+  // A hot plug interrupt's connector, read again once the pump has acknowledged it.
+  base::Task hotPlug(unsigned pin) {
+    if (connectors_ && connectors_->interrupted(pin) && display_) {
+      display_->changed();
+    }
+    co_return;
   }
 
   // amdgpu's automatic performance level, as its late init sets it: the SMU's clock levels read,
@@ -1981,6 +2038,14 @@ private:
               videoSubmitters_[*ring]->retire();
               retired = true;
             }
+          }
+        } else if ((entry.client == kClientDce) && (entry.source == kSourceHpd)) {
+          // Acknowledged here, as amdgpu's handler does, and read in a task of its own, since
+          // reading what is connected takes milliseconds the other entries should not wait.
+          counted = &hotPlugs_;
+          if (connectors_) {
+            connectors_->acknowledge(entry.data[0]);
+            executor_.spawn(hotPlug(entry.data[0]));
           }
         } else if ((entry.client == kClientDce) && (entry.source == kSourceHubp0Flip)) {
           // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
@@ -4126,6 +4191,7 @@ private:
   Counted computeEndOfPipes_;
   Counted translatedEndOfPipes_;
   Counted flips_;
+  Counted hotPlugs_;
   // The video engine's traps: the decode ring's, then each encode ring's.
   Counted vcnTraps_[1 + Vcn::kEncodeRings];
   Counted faults_;
@@ -4156,7 +4222,11 @@ private:
   std::unique_ptr<Presenter> presenter_;
   std::optional<Backlight> backlight_;
   std::unique_ptr<PanelOutput> panelOutput_;
-  std::unique_ptr<PanelDisplay> display_;
+  // The video BIOS's display paths, and the connectors besides the panel's, which the display
+  // refers to and so outlive it.
+  std::vector<DisplayPath> displayPaths_;
+  std::optional<Connectors> connectors_;
+  std::unique_ptr<AmdDisplay> display_;
   // What lights the panel again after a suspend, or why there is nothing that can.
   std::unique_ptr<Panel> panel_;
   std::string panelWhy_ = "the video BIOS has not been read yet";

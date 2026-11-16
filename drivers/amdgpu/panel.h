@@ -76,7 +76,7 @@ public:
   // Backlight sets. Or off. Always true.
   base::Async<bool> lightBacklight(bool lit);
 
-  const PanelPath &path() const { return path_; }
+  const DisplayPath &path() const { return path_; }
 
 private:
   struct Link {
@@ -92,7 +92,7 @@ private:
     uint32_t value;
   };
 
-  Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, PanelPath path);
+  Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, DisplayPath path);
 
   // A register of this panel's DIG, link or stream encoder, AUX channel or hot plug pin.
   Register link(const Register &first) const;
@@ -132,7 +132,7 @@ private:
   base::Executor &executor_;
   const Mmio &mmio_;
   VideoBios bios_;
-  PanelPath path_;
+  DisplayPath path_;
   AuxChannel aux_;
   // The DIG front end, and so the DP stream encoder, that firmware connected to the first timing
   // generator.

@@ -30,8 +30,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    physical memory, and a fixed set of registers: memory size, straps, frame buffer
    location, the graphics block's status and engine control registers, and the PSP
    and SMU message registers.
-4. Reads the video BIOS from ACPI's `VFCT` table and attaches the built-in panel; see
-   [Suspend and resume](#suspend-and-resume). Then calls `logSync` and sends the SMU the
+4. Reads the video BIOS from ACPI's `VFCT` table, attaches the built-in panel and finds the
+   other connectors; see [Suspend and resume](#suspend-and-resume) and
+   [The other connectors](#the-other-connectors). Then calls `logSync` and sends the SMU the
    four queries amdgpu starts with,
    `GetSmuVersion`, `GetDriverIfVersion`, `GetMinGfxclkFrequency` and
    `GetMaxGfxclkFrequency`, and logs the answers. None changes the SMU's state. The
@@ -616,6 +617,41 @@ to its last, and a second later it powered down with its tiles off (`UVD_POWER_S
 `00000901`, `UVD_PGFSM_STATUS` `002aaaaa`, as before the first start); the graphics engine
 switched off (GFXOFF) 200 ms after the video engine released it. `battery --package --sample 10`
 read 2.48 W before the check and 2.43 W 15 s after it.
+
+## The other connectors
+
+Besides the panel, the video BIOS's display object table names the connectors the board wired
+(`VideoBios::displayPaths` in [vbios.cpp](vbios.cpp)); on the laptop, three DisplayPort paths, the
+first of them the HDMI port (see [The HDMI port](#the-hdmi-port)). Once the video BIOS is read,
+the driver logs each with its UNIPHY, hot plug pin and DDC line, switches its hot plug pin on if
+firmware left it off, and gives it amdgpu's connect filter; it also warns if firmware left a timing
+generator other than the first running. The display reports each connector as an output after
+the panel's, numbered from 1 and named as Linux names them, `DP-1` for the HDMI port
+([connectors.cpp](connectors.cpp)).
+
+Once the IH takes interrupts, and again after waking or a reset, which lose the pins' settings,
+the driver reads every pin and arms its interrupt for the opposite of what it shows. The pump
+acknowledges a hot plug interrupt (client DCE, source 9, the pin from 0 in the first data word)
+and arms the opposite edge at once, as amdgpu's handler does, so the pin's level does not raise
+it again, then reads the connector again in a task of its own.
+
+Reading a connector with something plugged in goes through its DDC line and the display engine's
+I2C engine ([ddc.cpp](ddc.cpp)), in the register sequence amdgpu used in the laptop's trace: a
+DisplayPort connector's dual-mode adaptor identification, the 32 bytes at address 0x40
+([dualmode.h](dualmode.h), checked by the `DisplayPort dual-mode adaptors` host test), then the
+EDID's base block and first extension at 0x50, each read tried again once after 100 ms if it
+fails. A DisplayPort connector with no adaptor has a DisplayPort display, whose EDID comes over AUX,
+which the driver reads for no display but the panel, so it reports the display without one. Each
+change is logged, as `DP-1: DELL U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at
+59.950 Hz through Parade PS8209, a type 2 HDMI adaptor passing up to 600 MHz.`, and the display's
+generation moves. A connected display's modes are its EDID's detailed timings, preferred first,
+without interlaced ones or those faster than its adaptor passes.
+
+Nothing lights these outputs yet: `Display.configure` refuses with `kNoCall`, and their `Output`
+has no framebuffer (`DarkOutput` in [display.cpp](display.cpp)). The `displays` command lists
+what the driver reports. The reads poll the I2C engine with short sleeps on the driver's one
+thread, which holds everything else it does for about 30 ms a display. EDID blocks past the
+first extension, which need the E-DDC segment pointer, are not read. Not yet run on the laptop.
 
 ## Suspend and resume
 
@@ -1413,10 +1449,11 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
 - **No modesetting.** The display keeps firmware's timing on one pipe (OTG 0 and HUBP 0),
-  in firmware's mode, with firmware's delivery deadlines. Mode changes, EDID, hotplug,
-  DCC, and splitting the screen across two pipes as amdgpu does all wait for a
-  display driver proper, which would compute deadlines with amdgpu's display mode
-  library. Lighting the HDMI port's display is planned in
+  in firmware's mode, with firmware's delivery deadlines. The other connectors are watched
+  and their displays identified ([The other connectors](#the-other-connectors)), but mode
+  changes, lighting a second pipe, DCC, and splitting the screen across two pipes as amdgpu
+  does all wait for a display driver proper, which would compute deadlines with amdgpu's
+  display mode library. Lighting the HDMI port's display is planned in
   [displays-proposal.md](../../services/displays-proposal.md#the-laptop).
 - **Suspend for one panel.** Waking lights only a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a

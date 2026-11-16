@@ -157,7 +157,7 @@ constexpr auto kTableStuckLimit = std::chrono::milliseconds(2000);
 constexpr uint32_t kDomainOn = 0;
 } // namespace
 
-Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, PanelPath path)
+Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, DisplayPath path)
     : executor_(executor), mmio_(mmio), bios_(std::move(bios)), path_(path), aux_(mmio, path.aux) {
   bios_.atom().setStuckLimit(kTableStuckLimit);
 }

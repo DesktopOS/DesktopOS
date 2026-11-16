@@ -110,7 +110,8 @@ interface Display {
 # costs no drawing. The output supplies storage and presentation, not drawing operations.
 #
 # An unlit output keeps its framebuffer, which still accepts writes, and its mode is zero by zero;
-# flush answers and shows nothing, as while blanked.
+# flush answers and shows nothing, as while blanked. An output its driver cannot light at all has no
+# framebuffer, and frame answers kNoCall.
 interface Output {
   # The picture's size and row pitch. The stride is reported rather than derived from the width,
   # since a device may align rows, and a caller computing width * 4 would then write diagonally.

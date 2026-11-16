@@ -136,7 +136,9 @@ if arch == 'x86_64'
       'amdgpu/aux.cpp',
       'amdgpu/backlight.cpp',
       'amdgpu/compute.cpp',
+      'amdgpu/connectors.cpp',
       'amdgpu/context.cpp',
+      'amdgpu/ddc.cpp',
       'amdgpu/display.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
@@ -301,6 +303,15 @@ amdgpu_cursor_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('AMD GPU hardware cursor', amdgpu_cursor_test)
+
+# DisplayPort dual-mode adaptors' identification, checked against what the laptop's HDMI port gave.
+amdgpu_dualmode_test = executable(
+  'amdgpu-dualmode-test',
+  files('amdgpu/dualmode_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('DisplayPort dual-mode adaptors', amdgpu_dualmode_test)
 
 # EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
 edid_test = executable(

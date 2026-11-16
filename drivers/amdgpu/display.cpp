@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "display.h"
+
 #include "dcn.h"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <base/timer.h>
 #include <chrono>
 #include <cstring>
+#include <display/edid.h>
 #include <drm-uapi/drm_fourcc.h>
 #include <string>
 
@@ -675,18 +677,214 @@ base::rpc::Handled PanelOutput::moveCursor(MoveCursorContext context) {
   co_await presenter_.moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
   context.reply();
 }
-PanelDisplay::PanelDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
-                           rpc::Gpu::Service &gpu)
-    : display::SingleOutput(executor, panel,
-                            {.connector = "eDP",
-                             .builtIn = true,
-                             .width = presenter.mode().width,
-                             .height = presenter.mode().height,
-                             .refreshMillihertz = presenter.refreshMillihertz()},
-                            [&panel](const base::rpc::Server &caller) { panel.forget(caller); }),
-      gpu_(gpu) {}
+base::rpc::Handled DarkOutput::mode(ModeContext context) {
+  context.results().setGeneration(1);
+  context.reply();
+  co_return;
+}
 
-base::rpc::Handled PanelDisplay::accelerator(AcceleratorContext context) {
+base::rpc::Handled DarkOutput::frame(FrameContext context) {
+  context.fail(SystemCallError::kNoCall);
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::flush(FlushContext context) {
+  context.reply();
+  co_return;
+}
+
+// Its mode never changes, so a caller already told of it waits for good.
+base::rpc::Handled DarkOutput::watch(WatchContext context) {
+  if (context.params().getSince() != 1) {
+    context.results().setGeneration(1);
+    context.reply();
+  } else {
+    watchers_.push_back(std::move(context));
+  }
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::blank(BlankContext context) {
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::showing(ShowingContext context) {
+  showing_.watch(std::move(context));
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::brightness(BrightnessContext context) {
+  context.fail(SystemCallError::kNoCall);
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::setBrightness(SetBrightnessContext context) {
+  context.fail(SystemCallError::kNoCall);
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::setCursor(SetCursorContext context) {
+  context.fail(SystemCallError::kNoCall);
+  co_return;
+}
+
+base::rpc::Handled DarkOutput::moveCursor(MoveCursorContext context) {
+  context.fail(SystemCallError::kNoCall);
+  co_return;
+}
+
+void DarkOutput::forget(const base::rpc::Server &caller) {
+  std::erase_if(watchers_, [&caller](const WatchContext &context) {
+    return context.replyTarget().server == &caller;
+  });
+  showing_.forget(&caller);
+}
+
+AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
+                       rpc::Gpu::Service &gpu)
+    : executor_(executor), presenter_(presenter), panel_(panel), gpu_(gpu),
+      panelChannels_([&panel](const base::rpc::Server &caller) { panel.forget(caller); }) {}
+
+void AmdDisplay::attach(const Connectors &connectors) {
+  connectors_ = &connectors;
+  for (size_t index = 0; index < connectors.all().size(); ++index) {
+    dark_.push_back(std::make_unique<DarkOutput>());
+    auto *output = dark_.back().get();
+    darkChannels_.push_back(std::make_unique<display::OutputChannels>(
+        [output](const base::rpc::Server &caller) { output->forget(caller); }));
+  }
+  changed();
+}
+
+void AmdDisplay::changed() {
+  ++generation_;
+  auto waiting = std::move(waiting_);
+  waiting_.clear();
+  for (auto &context : waiting) {
+    describe(context);
+  }
+}
+
+// The panel, then each connector: the modes of a connected display are the detailed timings its
+// EDID gives, preferred first, less any the adaptor in front of it cannot pass.
+void AmdDisplay::describe(OutputsContext &context) const {
+  auto connectors = connectors_ ? connectors_->all() : std::span<const Connector>();
+  context.results().setGeneration(generation_);
+  auto outputs = context.results().initOutputs(static_cast<unsigned>(1 + connectors.size()));
+
+  const auto &mode = presenter_.mode();
+  auto panel = outputs[0];
+  panel.setIdentifier(0);
+  panel.setConnector("eDP");
+  panel.setBuiltIn(true);
+  panel.setConnected(true);
+  display::setMode(panel.initModes(1)[0], mode.width, mode.height, presenter_.refreshMillihertz());
+  panel.setLit(true);
+  display::setMode(panel.initMode(), mode.width, mode.height, presenter_.refreshMillihertz());
+
+  for (size_t index = 0; index < connectors.size(); ++index) {
+    const auto &connector = connectors[index];
+    auto output = outputs[static_cast<unsigned>(1 + index)];
+    output.setIdentifier(connector.identifier);
+    output.setConnector(connector.name.c_str());
+    output.setConnected(connector.connected);
+    output.initMode();
+    if (connector.edid.empty()) {
+      continue;
+    }
+    output.setEdid(capnp::Data::Reader(connector.edid.data(), connector.edid.size()));
+    auto edid = display::parseEdid(connector.edid);
+    if (!edid) {
+      continue;
+    }
+    std::vector<display::Timing> offered;
+    for (const auto &timing : edid->timings) {
+      auto passes = !connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz);
+      auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {
+        return (earlier.width == timing.width) && (earlier.height == timing.height) &&
+               (earlier.refreshMillihertz() == timing.refreshMillihertz());
+      });
+      if (passes && !timing.interlaced && !again) {
+        offered.push_back(timing);
+      }
+    }
+    auto modes = output.initModes(static_cast<unsigned>(offered.size()));
+    for (size_t at = 0; at < offered.size(); ++at) {
+      display::setMode(modes[static_cast<unsigned>(at)], offered[at].width, offered[at].height,
+                       offered[at].refreshMillihertz());
+    }
+  }
+  context.reply();
+}
+
+base::rpc::Handled AmdDisplay::outputs(OutputsContext context) {
+  if (context.params().getSince() == generation_) {
+    waiting_.push_back(std::move(context));
+  } else {
+    describe(context);
+  }
+  co_return;
+}
+
+base::rpc::Handled AmdDisplay::output(OutputContext context) {
+  auto identifier = context.params().getIdentifier();
+  auto pair = base::Channel::create();
+  if (identifier == 0) {
+    panelChannels_.serve(executor_, std::move(pair.first), panel_);
+  } else if (identifier <= dark_.size()) {
+    darkChannels_[identifier - 1]->serve(executor_, std::move(pair.first), *dark_[identifier - 1]);
+  } else {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  context.handles.output = std::move(pair.second);
+  context.reply();
+  co_return;
+}
+
+// The panel stays lit at firmware's mode, and nothing else can be lit yet: either asked for is
+// kNoCall, once every setting names an output, once, at a mode it offers.
+base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
+  auto settings = context.params().getOutputs();
+  std::vector<bool> named(1 + dark_.size());
+  auto refused = false;
+  const auto &panelMode = presenter_.mode();
+  for (auto setting : settings) {
+    auto identifier = setting.getIdentifier();
+    if ((identifier >= named.size()) || named[identifier]) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    named[identifier] = true;
+    auto mode = setting.getMode();
+    auto refresh = mode.getRefreshMillihertz();
+    if (identifier == 0) {
+      if (setting.getLit() &&
+          ((mode.getWidth() != panelMode.width) || (mode.getHeight() != panelMode.height) ||
+           (refresh && (refresh != presenter_.refreshMillihertz())))) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      refused = refused || !setting.getLit();
+    } else if (setting.getLit()) {
+      const auto &connector = connectors_->all()[identifier - 1];
+      if (!connector.connected) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      refused = true;
+    }
+  }
+  if (refused) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled AmdDisplay::accelerator(AcceleratorContext context) {
   // The gate's calls wait for bring-up to decide, so a finished server can still have one.
   std::erase_if(accelerators_,
                 [](const auto &server) { return server->finished() && server->idle(); });
@@ -697,5 +895,11 @@ base::rpc::Handled PanelDisplay::accelerator(AcceleratorContext context) {
   context.handles.gpu = std::move(pair.second);
   context.reply();
   co_return;
+}
+
+void AmdDisplay::forget(const base::rpc::Server &caller) {
+  std::erase_if(waiting_, [&caller](const OutputsContext &context) {
+    return context.replyTarget().server == &caller;
+  });
 }
 } // namespace desktop::amdgpu

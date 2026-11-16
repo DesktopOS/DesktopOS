@@ -42,6 +42,8 @@ inline constexpr uint32_t kDigStride = 0x100;
 inline constexpr uint32_t kAuxStride = 0x1c;
 inline constexpr uint32_t kHpdStride = 0x8;
 inline constexpr uint32_t kDdcStride = 0x4;
+inline constexpr uint32_t kI2cLineStride = 0x2;
+inline constexpr uint32_t kOtgStride = 0x80;
 inline constexpr uint32_t kDomainStride = 0x2;
 
 // Instance `instance` of a block whose instances are `stride` registers apart.
@@ -156,6 +158,16 @@ inline constexpr Register kHpdIntStatus{Block::kDce, 2, 0x1f14, "HPD0_DC_HPD_INT
 inline constexpr uint32_t kHpdSense = 0x00000002;
 inline constexpr Register kHpdControl{Block::kDce, 2, 0x1f16, "HPD0_DC_HPD_CONTROL"};
 inline constexpr uint32_t kHpdEnable = 0x10000000;
+inline constexpr Register kHpdToggleFilter{Block::kDce, 2, 0x1f18, "HPD0_DC_HPD_TOGGLE_FILT_CNTL"};
+
+// Each hot plug pin's interrupt, which the IH takes as client DCE, source 9, with the pin from 0 in
+// the entry's first data word: raised on the edge POLARITY names, a disconnect at 0 and a connect
+// at 1, while INT_EN is set, and acknowledged by writing INT_ACK.
+inline constexpr Register kHpdIntControl{Block::kDce, 2, 0x1f15, "HPD0_DC_HPD_INT_CONTROL"};
+inline constexpr uint32_t kHpdIntAck = 0x00000001;
+inline constexpr uint32_t kHpdIntPolarity = 0x00000100;
+inline constexpr uint32_t kHpdIntEnable = 0x00010000;
+inline constexpr uint8_t kSourceHpd = 9;
 
 // The panel power sequencer, which the video BIOS drives.
 inline constexpr Register kPwrseqCntl{Block::kDce, 2, 0x2883, "LVTMA_PWRSEQ_CNTL"};
@@ -220,6 +232,44 @@ inline constexpr Register kDcGpioDdcMask{Block::kDce, 2, 0x28d0, "DC_GPIO_DDC1_M
 inline constexpr uint32_t kDdcClockMask = 0x00000001;
 inline constexpr uint32_t kDdcDataMask = 0x00000100;
 inline constexpr uint32_t kAuxPadMode = 0x00010000;
+inline constexpr uint32_t kDdcClockPadEnable = 0x00000010;
+inline constexpr uint32_t kDdcDataPadEnable = 0x00001000;
+
+// The display engine's I2C engine (amdgpu's dce_i2c_hw.c), which DC_I2C_DDC_SELECT points at one
+// DDC line at a time: a software request takes it from the display microcontroller, up to four
+// transactions are queued with their bytes in its buffer, GO starts them, and the status says when
+// they are done. Each line has a speed and setup register of its own, kI2cLineStride apart.
+inline constexpr Register kDcI2cControl{Block::kDce, 2, 0x1e98, "DC_I2C_CONTROL"};
+inline constexpr uint32_t kI2cGo = 0x00000001;
+inline constexpr uint32_t kI2cSwStatusReset = 0x00000008;
+inline constexpr unsigned kI2cDdcSelectShift = 8;
+inline constexpr unsigned kI2cTransactionCountShift = 20;
+inline constexpr Register kDcI2cArbitration{Block::kDce, 2, 0x1e99, "DC_I2C_ARBITRATION"};
+inline constexpr uint32_t kI2cSwPriority = 0x00000003;
+inline constexpr uint32_t kI2cSwPriorityNormal = 0x00000001;
+inline constexpr uint32_t kI2cRegRwStatus = 0x0000000c;
+inline constexpr uint32_t kI2cRegRwSoftware = 0x00000004;
+inline constexpr uint32_t kI2cSwUseRequest = 0x00100000;
+inline constexpr uint32_t kI2cSwDone = 0x00200000;
+inline constexpr Register kDcI2cSwStatus{Block::kDce, 2, 0x1e9b, "DC_I2C_SW_STATUS"};
+inline constexpr uint32_t kI2cDone = 0x00000004;
+inline constexpr uint32_t kI2cFailed = 0x000001f0; // Aborted, timed out, interrupted, overflowed or
+                                                   // stopped on a NACK.
+inline constexpr uint32_t kI2cStoppedOnNack = 0x00000100;
+inline constexpr Register kDcI2cDdcSpeed{Block::kDce, 2, 0x1ea2, "DC_I2C_DDC1_SPEED"};
+inline constexpr Register kDcI2cDdcSetup{Block::kDce, 2, 0x1ea3, "DC_I2C_DDC1_SETUP"};
+inline constexpr Register kDcI2cTransaction0{Block::kDce, 2, 0x1eae, "DC_I2C_TRANSACTION0"};
+inline constexpr Register kDcI2cTransaction1{Block::kDce, 2, 0x1eaf, "DC_I2C_TRANSACTION1"};
+inline constexpr uint32_t kI2cRead = 0x00000001;
+inline constexpr uint32_t kI2cStopOnNack = 0x00000100;
+inline constexpr uint32_t kI2cStart = 0x00001000;
+inline constexpr uint32_t kI2cStop = 0x00002000;
+inline constexpr unsigned kI2cCountShift = 16;
+inline constexpr Register kDcI2cData{Block::kDce, 2, 0x1eb2, "DC_I2C_DATA"};
+inline constexpr uint32_t kI2cDataRead = 0x00000001;
+inline constexpr unsigned kI2cDataShift = 8;
+inline constexpr unsigned kI2cIndexShift = 16;
+inline constexpr uint32_t kI2cIndexWrite = 0x80000000;
 
 // What firmware tells drivers: whether it initialized the chip since power-up
 // (ATOM_S7_ASIC_INIT_COMPLETE_MASK), and whether a driver rather than VGA owns the display

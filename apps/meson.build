@@ -476,6 +476,12 @@ program_schemas += {'battery': ['power', 'stats', 'service_registry', 'terminal'
 app_programs += ['battery']
 package_manifests += files('power/battery.json')
 
+# A display's outputs, what is connected to them and how they are lit; see drivers/display.capnp.
+program_sources += {'displays': files('displays/displays.cpp')}
+program_schemas += {'displays': ['device', 'display', 'service_registry', 'logger']}
+app_programs += ['displays']
+package_manifests += files('displays/displays.json')
+
 # What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
 program_sources += {'gpupower': files('power/gpupower.cpp')}
 program_schemas += {'gpupower': ['stats', 'service_registry', 'terminal', 'logger']}

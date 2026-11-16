@@ -41,7 +41,6 @@ constexpr size_t kPathSize = 16;
 constexpr uint16_t kObjectIdMask = 0x00ff;
 constexpr unsigned kEnumIdShift = 8;
 constexpr uint16_t kEnumIdMask = 0x0700;
-constexpr uint8_t kConnectorEdp = 0x14;
 constexpr uint8_t kEncoderUniphy = 0x1e;
 constexpr uint8_t kEncoderUniphy1 = 0x20;
 constexpr uint8_t kEncoderUniphy2 = 0x21;
@@ -132,11 +131,12 @@ std::optional<VideoBios> VideoBios::fromVfct(std::span<const uint8_t> vfct, uint
   return std::nullopt;
 }
 
-std::optional<PanelPath> VideoBios::embeddedPanel(const Mmio &mmio, std::string &why) const {
+std::vector<DisplayPath> VideoBios::displayPaths(const Mmio &mmio, std::string &why) const {
+  std::vector<DisplayPath> found;
   auto objects = atom_.dataTable(kDisplayObjectInfo);
   if (!objects || (objects->format != 1) || ((objects->content != 4) && (objects->content != 5))) {
     why = "the display object table is missing or of an unknown version";
-    return std::nullopt;
+    return found;
   }
   auto table = atom_.bytes(objects->offset, objects->size);
   auto pinTable = atom_.dataTable(kGpioPinTable);
@@ -159,19 +159,12 @@ std::optional<PanelPath> VideoBios::embeddedPanel(const Mmio &mmio, std::string 
     if (at + kPathSize > table.size()) {
       break;
     }
-    PanelPath path;
+    DisplayPath path;
     path.connector = le16(table, at);
     path.encoder = le16(table, at + 4);
-    if ((path.connector & kObjectIdMask) != kConnectorEdp) {
-      continue;
-    }
     auto transmitter = transmitterOf(path.encoder);
     if (!transmitter) {
-      char text[96];
-      snprintf(text, sizeof(text), "the eDP connector's encoder %04x is not a UNIPHY",
-               path.encoder);
-      why = text;
-      return std::nullopt;
+      continue;
     }
     path.transmitter = *transmitter;
 
@@ -184,11 +177,11 @@ std::optional<PanelPath> VideoBios::embeddedPanel(const Mmio &mmio, std::string 
       if ((record + 4 > table.size()) || ((type != kI2cRecord) && (type != kHpdRecord))) {
         continue;
       }
-      auto found = pin(table[record + 2]);
-      if (!found) {
+      auto resolved = pin(table[record + 2]);
+      if (!resolved) {
         continue;
       }
-      auto [reg, bit] = *found;
+      auto [reg, bit] = *resolved;
       if (type == kHpdRecord) {
         for (unsigned line = 0; line < std::size(kHpdBits); ++line) {
           if ((reg == hpdRegister) && (bit == kHpdBits[line])) {
@@ -200,15 +193,25 @@ std::optional<PanelPath> VideoBios::embeddedPanel(const Mmio &mmio, std::string 
       }
     }
     if (!hpd || !aux) {
-      why = "the eDP connector's records name no hot plug pin or AUX line";
-      return std::nullopt;
+      continue;
     }
     path.hpd = *hpd;
     path.aux = *aux;
-    return path;
+    found.push_back(path);
   }
+  return found;
+}
 
-  why = "no display path is an eDP connector";
+std::optional<DisplayPath> VideoBios::embeddedPanel(const Mmio &mmio, std::string &why) const {
+  auto paths = displayPaths(mmio, why);
+  for (const auto &path : paths) {
+    if (path.type() == DisplayPath::kEdp) {
+      return path;
+    }
+  }
+  if (why.empty()) {
+    why = "no display path is an eDP connector with a UNIPHY, a hot plug pin and an AUX line";
+  }
   return std::nullopt;
 }
 } // namespace desktop::amdgpu

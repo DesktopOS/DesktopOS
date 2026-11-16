@@ -9,6 +9,7 @@
 #pragma once
 #include "backlight.h"
 #include "carveout.h"
+#include "connectors.h"
 #include "cursor.h"
 #include "registers.h"
 
@@ -261,17 +262,63 @@ private:
   display::Showing showing_;
 };
 
-// Display for the panel, the one output this driver drives, lit at firmware's mode; see
-// Limitations in the README. The GPU is reached through accelerator, which hands callers to `gpu`.
-class PanelDisplay final : public display::SingleOutput {
+// An output this driver cannot light yet, as every connector besides the panel's is: no
+// framebuffer, a mode of nothing, and calls that change nothing. See Limitations in the README.
+class DarkOutput final : public rpc::Output::Service {
 public:
-  PanelDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
-               rpc::Gpu::Service &gpu);
+  base::rpc::Handled mode(ModeContext context) override;
+  base::rpc::Handled frame(FrameContext context) override;
+  base::rpc::Handled flush(FlushContext context) override;
+  base::rpc::Handled watch(WatchContext context) override;
+  base::rpc::Handled blank(BlankContext context) override;
+  base::rpc::Handled showing(ShowingContext context) override;
+  base::rpc::Handled brightness(BrightnessContext context) override;
+  base::rpc::Handled setBrightness(SetBrightnessContext context) override;
+  base::rpc::Handled setCursor(SetCursorContext context) override;
+  base::rpc::Handled moveCursor(MoveCursorContext context) override;
 
-  base::rpc::Handled accelerator(AcceleratorContext context) override;
+  void forget(const base::rpc::Server &caller);
 
 private:
+  std::vector<WatchContext> watchers_;
+  display::Showing showing_;
+};
+
+// Display for the panel firmware lit, output 0, at firmware's mode, and the connectors besides it,
+// which it reports, with what is plugged into them, but cannot light. The GPU is reached through
+// accelerator, which hands callers to `gpu`.
+class AmdDisplay final : public rpc::Display::Service {
+public:
+  AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
+             rpc::Gpu::Service &gpu);
+
+  // The connectors besides the panel's, once the video BIOS has named them. They must outlive this.
+  void attach(const Connectors &connectors);
+
+  // What the connectors report has changed: a new generation for Display.outputs.
+  void changed();
+
+  base::rpc::Handled outputs(OutputsContext context) override;
+  base::rpc::Handled output(OutputContext context) override;
+  base::rpc::Handled configure(ConfigureContext context) override;
+  base::rpc::Handled accelerator(AcceleratorContext context) override;
+
+  // `caller`'s Display channel has ended: drops the Display.outputs calls it left waiting.
+  void forget(const base::rpc::Server &caller);
+
+private:
+  void describe(OutputsContext &context) const;
+
+  base::Executor &executor_;
+  Presenter &presenter_;
+  PanelOutput &panel_;
   rpc::Gpu::Service &gpu_;
+  display::OutputChannels panelChannels_;
+  const Connectors *connectors_ = nullptr;
+  std::vector<std::unique_ptr<DarkOutput>> dark_;
+  std::vector<std::unique_ptr<display::OutputChannels>> darkChannels_;
+  uint32_t generation_ = 1;
+  std::vector<OutputsContext> waiting_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
 };
 } // namespace desktop::amdgpu
