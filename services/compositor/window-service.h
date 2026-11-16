@@ -273,7 +273,7 @@ public:
                 std::vector<window::ClipboardItem> *clipboard = nullptr,
                 std::function<void()> redecorate = {}, Capture keyboard = {},
                 Repicture repicture = {}, Connect connect = {})
-      : executor_(executor), scene_(scene), buffers_(buffers), wake_(std::move(wake)),
+      : executor_(executor), scene_(&scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
         keyboard_(std::move(keyboard)), repicture_(std::move(repicture)),
@@ -417,18 +417,32 @@ public:
   // to another backend. Damages nothing: the caller redraws everything.
   void reshow() {
     if (const auto *buffer = find(showing_)) {
-      scene_.show(identifier_, sceneBuffer(buffer->memory));
+      scene_->show(identifier_, sceneBuffer(buffer->memory));
     }
   }
 
-  // Marks the commits whose damage pass `pass` has taken, which no earlier pass carried. A commit
-  // arriving afterward belongs to a later pass; answering it with this one would answer it before
-  // its frame is drawn. A commit waiting for its ready fence is not in the scene yet, so no pass
-  // carries it. Passes count from 1.
-  void carry(uint64_t pass) {
+  // Draws the window in another output's scene from here on, which has placed it, its displayed
+  // buffer shown there in full. Commits already carried by the last output's passes are answered
+  // with that output's.
+  void moveTo(Scene &scene) {
+    scene_ = &scene;
+    if (const auto *buffer = find(showing_)) {
+      scene_->show(identifier_, sceneBuffer(buffer->memory));
+      scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
+    }
+  }
+
+  // Marks the commits whose damage pass `pass` of output `output` has taken, which no earlier pass
+  // carried. A commit arriving afterward belongs to a later pass; answering it with this one would
+  // answer it before its frame is drawn. A commit waiting for its ready fence is not in the scene
+  // yet, so no pass carries it. Each output counts its passes from 1, and answers only the commits
+  // its own passes carried, so a window moving to another output is answered for what it committed
+  // before as the output that drew it reaches the screen.
+  void carry(uint32_t output, uint64_t pass) {
     for (auto &pending : committing_) {
       if (!pending.carried && !pending.held) {
         pending.carried = pass;
+        pending.output = output;
       }
     }
   }
@@ -537,23 +551,26 @@ public:
     sweep();
   }
 
-  // Answers the commits carried by passes up to `pass` before their frames reach the screen, now
-  // that nothing reads the buffers they replaced: every earlier pass has been drawn, and none
-  // showed one of this window's buffers as it is. `deadline` is the answer's: the latest the
-  // window's next commit can arrive and make the next refresh, or zero. presented() measures them
-  // once their passes reach the display.
-  void composed(uint64_t pass, uint64_t deadline = 0) { answerCarried(pass, deadline); }
+  // Answers the commits carried by passes of `output` up to `pass` before their frames reach the
+  // screen, now that nothing reads the buffers they replaced: every earlier pass has been drawn,
+  // and none showed one of this window's buffers as it is. `deadline` is the answer's: the latest
+  // the window's next commit can arrive and make the next refresh, or zero. presented() measures
+  // them once their passes reach the display.
+  void composed(uint32_t output, uint64_t pass, uint64_t deadline = 0) {
+    answerCarried(output, pass, deadline);
+  }
 
-  // The passes up to `pass` reached the display at `at`, or zero if this window's frames were not
-  // shown. Answers the commits they carried that composed() did not, with `deadline`.
+  // The passes up to `pass` of output `output` reached the display at `at`, or zero if this
+  // window's frames were not shown. Answers the commits they carried that composed() did not, with
+  // `deadline`.
   //
   // The first frame carrying an input time newer than any before it is the one that showed that
   // input, so it is measured, from the input reaching the machine to the frame reaching the
   // display, as a ui span named "input to photon". See library/trace.md#input-to-photon.
-  void presented(uint64_t pass, uint64_t at, uint64_t deadline = 0) {
-    answerCarried(pass, deadline);
+  void presented(uint32_t output, uint64_t pass, uint64_t at, uint64_t deadline = 0) {
+    answerCarried(output, pass, deadline);
     for (auto frame = answered_.begin(); frame != answered_.end();) {
-      if (frame->pass > pass) {
+      if (frame->output != output || frame->pass > pass) {
         ++frame;
         continue;
       }
@@ -1325,6 +1342,7 @@ private:
   // A commit answered before its pass reached the display: the pass, and the input time it
   // carried, which presented() measures.
   struct Answered {
+    uint32_t output;
     uint64_t pass;
     uint64_t input;
   };
@@ -1333,8 +1351,9 @@ private:
     CommitContext context;
     uint32_t buffer = 0;
     std::vector<uint32_t> released;
-    // The pass that carried it, or zero before one has.
+    // The pass that carried it, or zero before one has, and its output.
     uint64_t carried = 0;
+    uint32_t output = 0;
     // Waiting for its ready fence, and not yet shown.
     bool held = false;
   };
@@ -1387,11 +1406,11 @@ private:
     show(*held);
   }
 
-  // Answers the commits carried by passes up to `pass`, giving back the buffers they replaced, and
-  // keeps their input times for presented().
-  void answerCarried(uint64_t pass, uint64_t deadline) {
+  // Answers the commits carried by passes of `output` up to `pass`, giving back the buffers they
+  // replaced, and keeps their input times for presented().
+  void answerCarried(uint32_t output, uint64_t pass, uint64_t deadline) {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
-      if (!pending->carried || (pending->carried > pass)) {
+      if (!pending->carried || (pending->output != output) || (pending->carried > pass)) {
         ++pending;
         continue;
       }
@@ -1402,7 +1421,8 @@ private:
         released.set(index, pending->released[index]);
       }
       pending->context.results().setDeadline(deadline);
-      answered_.push_back({pending->carried, pending->context.params().getInput()});
+      answered_.push_back(
+          {pending->output, pending->carried, pending->context.params().getInput()});
 
       pending->context.reply();
       pending = committing_.erase(pending);
@@ -1423,16 +1443,16 @@ private:
     showing_ = pending.buffer;
 
     showingScale_ = pending.context.params().getScale();
-    scene_.show(identifier_, sceneBuffer(buffer->memory));
+    scene_->show(identifier_, sceneBuffer(buffer->memory));
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.
     if (first) {
-      scene_.damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
+      scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
     } else {
       for (auto damage : pending.context.params().getDamage()) {
-        scene_.damageWindow(identifier_,
-                            {damage.getX(), damage.getY(), damage.getWidth(), damage.getHeight()});
+        scene_->damageWindow(identifier_,
+                             {damage.getX(), damage.getY(), damage.getWidth(), damage.getHeight()});
       }
     }
 
@@ -1562,7 +1582,7 @@ private:
   }
 
   desktop::base::Executor &executor_;
-  Scene &scene_;
+  Scene *scene_;
   Buffers &buffers_;
   std::function<void()> wake_;
   Reposition reposition_;

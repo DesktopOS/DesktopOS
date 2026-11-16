@@ -198,23 +198,24 @@ Still ahead here:
 
 ## The compositor
 
-`Screen` holds one display throughout [compositor.cpp](compositor/compositor.cpp). The first step
-splits it, with no change in behavior: a desktop-wide part (workspaces, seat, focus, windows) and
-an `Output` per display (its channel, framebuffer or swapchain, `Scene`, `Pacing`, cursor plane,
-blanking and wallpaper image). Then:
+`Screen` in [compositor.cpp](compositor/compositor.cpp) is split into a desktop-wide part
+(workspaces, seat, focus, windows) and an `Output` per output (its channel, framebuffer or
+swapchain, `Scene`, `Pacing`, cursor plane, blanking and wallpaper image). Each output composes
+on its own: a window is in the scene of the output its workspace is on, and that output's passes
+carry its commits and answer them, so one output's refreshes do not pace another's windows.
+`Workspaces` gives each workspace an output and keeps one shown on each, with the rule for an
+output going away, tested on the build machine. Still to come:
 
-- An arrangement class, tested on the build machine like `Layout` and `Workspaces`, places outputs,
-  confines and moves the pointer, and finds neighbors across output edges.
-- `Workspaces` assigns each workspace an output and keeps one shown per output; the per-set records
-  and the leave and arrive rules are its, also tested on the build machine.
-- Each output composes on its own: its damage, passes and present timing, so a 30 Hz monitor
-  does not pace the panel's windows.
-- `Compositor.outputs` (new) tells the shell and Settings what is lit, its logical size, scale,
-  name and identity; `Compositor.workspaces` gains each workspace's output.
+- Finding neighbors across output edges for the arrow keys, and moving a workspace or a dragged
+  window to another output. The outputs' places are `Screen::arrangeOutputs`'s for now; a class
+  tested on the build machine would place them as a person arranges them.
+- The per-set records and the rule for a display arriving, in `Workspaces`.
+- `Compositor.outputs` (new) to tell the shell and Settings what is lit, its logical size, scale,
+  name and identity; `Compositor.workspaces` gaining each workspace's output.
 
-On the CPU this is the work. On the laptop's GPU it also needs a swapchain per output, presents
-waited on per output, and direct scanout per output. Until that lands, the compositor composes on
-the CPU while more than one output is lit, through the fallback it already has.
+On the CPU this is the work. Only the first output composes on the GPU, and the others on the CPU;
+the GPU for every output needs a swapchain per output, presents waited on per output, and direct
+scanout per output.
 
 ## Testing under QEMU
 
@@ -335,7 +336,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 2. The compositor split into a desktop and an `Output`, behavior unchanged (done 2026-11-16, with every lit output composed and the others showing the desktop) | QEMU | 1 |
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
-| 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs | QEMU, host tests | 2 |
+| 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (the pointer and cursor across outputs, and windows in a workspace per output, done 2026-11-16; keys and dragging across outputs remain) | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings | QEMU | 3 |
 | 6. A panel per output, workspace buttons between panels, Settings' displays page | QEMU | 3 |

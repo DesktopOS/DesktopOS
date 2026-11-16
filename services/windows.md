@@ -6,18 +6,19 @@ Every program with a window is a client, normally through the
 [window library](../user-include/window/window.h): the [shell](../apps/shell/README.md),
 Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) among them.
 
-It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.capnp)). Windows
-are shown on one of them, the first: the first lit when the compositor starts, or else the first
-with a display connected, which it lights at the display's preferred mode. Every other output with
-a display connected is lit at its preferred mode too, whenever one is plugged in, and shows the
-desktop, composed on the CPU. The outputs sit side by side in one space of pixels, the first at the
-left and each other to the right of the last, top edges level. A mouse or touchpad moves the
-pointer across them where two meet, and elsewhere it stops at the edge; an absolute pointing
-device, as QEMU's tablet is, reaches only the first (`Seat::extend`, tested on the build machine).
-The cursor is drawn on the output it is over, by the display engine only on the first. A display
-taken away puts its output out: the first output's screen keeps its size until a display is
-connected again, and another output is no longer composed onto until then. Placing windows on the
-other outputs, and the rest of what several displays need, is [proposed](displays-proposal.md).
+It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.capnp)). The first
+is the first lit when the compositor starts, or else the first with a display connected, which it
+lights at the display's preferred mode, and the panel is on it. Every other output with a display
+connected is lit at its preferred mode too, whenever one is plugged in, and composed on the CPU.
+Each output shows a workspace of its own (see [Workspaces](#workspaces)), so windows are on every
+output, each on one. The outputs sit side by side in one space of pixels, the first at the left
+and each other to the right of the last, top edges level. A mouse or touchpad moves the pointer
+across them where two meet, and elsewhere it stops at the edge; an absolute pointing device, as
+QEMU's tablet is, reaches only the first (`Seat::extend`, tested on the build machine). The cursor
+is drawn on the output it is over, by the display engine only on the first. A display taken away
+puts its output out: the first output's screen keeps its size until a display is connected again,
+and another output's workspaces go to the first. The rest of what several displays need is
+[proposed](displays-proposal.md).
 
 | Component | Responsibility |
 |---|---|
@@ -47,8 +48,7 @@ At startup, `Screen::chooseBackend` opens a `GpuBackend`
 `drawing::VulkanDisplay` can take `display/0`, and the display is the screen's size. That
 is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on the boot
 command line, the compositor stays on the CPU. The log says which it chose, and why when it
-is the CPU. Only the first output, the one windows are shown on, composes on the GPU; the others
-compose on the CPU.
+is the CPU. Only the first output composes on the GPU; the others compose on the CPU.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
@@ -849,34 +849,47 @@ leaves the focus where it was; the seat's handling of one is tested on the build
 ### Workspaces
 
 A workspace is a named task context with its own tree of stacks, its own floating windows and
-its own focus ([workspaces.h](compositor/workspaces.h), tested on the build machine). One is
-shown at a time; the panel and overlays belong to none and are always shown. The compositor
-starts with one, named "Workspace 1", until it has read the ones it kept.
+its own focus ([workspaces.h](compositor/workspaces.h), tested on the build machine). Each is on
+one output, and each output shows one of its own; the panel and overlays belong to none and are
+always shown. The compositor starts with one, named "Workspace 1", on the first output, until it
+has read the ones it kept, and an output lit later shows a new one.
 
-Every window with a frame is in exactly one workspace. A new window opens in the one shown,
-and a dialog in its parent's, so a window in a hidden workspace can open one there without
-being seen. Workspaces are kept under `/User` across restarts; see
-[Keeping workspaces](#keeping-workspaces). The panel's dialogs, such as the power prompt, move to each workspace as it is
-shown, since they are modal to the panel. A window in a hidden workspace is treated like a tab
-waiting behind another: it is not drawn, the pointer cannot reach it, and its commits are
-answered at most about once a second. Every workspace uses the screen's layout bounds;
-[GPU workspace transitions](#workspace-transitions) animate its presentation.
+One output is current, the one a person is working on: the output of whatever focus moved to
+last, or of the workspace shown last. A new window opens in the workspace it shows, and a dialog
+in its parent's, so a window in a hidden workspace can open one there without being seen. HUD
+surfaces such as the launcher open on it too. Workspaces are kept under `/User` across restarts,
+all on the first output; see [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such
+as the power prompt, move to each workspace shown on the panel's output, since they are modal to
+the panel. A window in a hidden workspace is treated like a tab waiting behind another: it is not
+drawn, the pointer cannot reach it, and its commits are answered at most about once a second.
+Each workspace uses its output's layout bounds, below the panel on the first, and a fullscreen
+window covers its own output and hides only the rest of it; [GPU workspace
+transitions](#workspace-transitions) animate its presentation.
 
-Showing a workspace focuses the window focused there when it was left, or else its top
-floating window, or else its newest stack's window. Leaving a workspace ends any relative
-pointer capture, and a drag in progress unless the dragged window is carried along (below).
+An output whose display is taken away gives its workspaces to the first output, hidden and in
+their places, except that one holding no windows and still named as a new one is deleted. The
+one it showed is shown on the first if it held the focused window.
+
+Showing a workspace shows it on its own output, leaving the others alone, and focuses the window
+focused there when it was left, or else its top floating window, or else its newest stack's
+window. One already shown on another output is focused there, and the pointer stays where it is.
+One with nothing to focus takes focus from a window on another output, so typing follows the
+person to that output, and a launcher opened there gives focus back to nothing when it closes.
+Leaving a workspace ends any relative pointer capture, and a drag in progress unless the dragged
+window is carried along (below).
 
 | Keys | Action |
 |---|---|
-| Super+1 to Super+9 | Show that workspace, counting from the first |
+| Super+1 to Super+9 | Show that workspace on its output, counting from the first whatever output each is on |
 | Super+Shift+1 to Super+Shift+9 | Send the focused window to that workspace |
-| Super+Ctrl+Left or Right | Show the workspace before or after the one shown |
-| Super+Ctrl+Shift+Left or Right | Take the focused window to the workspace before or after, and show it |
-| Super+Ctrl+D | Make a workspace after the last and show it |
-| Super+Ctrl+Delete | Delete the workspace shown |
+| Super+Ctrl+Left or Right | Show the current output's workspace before or after the one it shows |
+| Super+Ctrl+Shift+Left or Right | Take the focused window to that workspace, and show it |
+| Super+Ctrl+D | Make a workspace after the last, on the current output, and show it |
+| Super+Ctrl+Delete | Delete the workspace shown on the current output |
 
 The number after the last workspace's makes a new one, so Super+Shift with it sends a window
-to a fresh workspace; numbers past that do nothing. Previous and next stop at the ends.
+to a fresh workspace; numbers past that do nothing. Previous and next stop at the current
+output's first and last.
 Touchpads also switch with a [three-finger horizontal swipe](#input-devices): left shows the
 next workspace and right shows the previous one, stopping at the ends like the shortcuts.
 
@@ -911,9 +924,9 @@ second workspace button was sent there, and one held over it was carried there a
 beside the window already in it. The eased target, the drop confirmation and the slide of
 [GPU composition](#gpu-desktop-effects) have not been seen.
 
-Deleting a workspace gives its windows to the one before it, or after it for the first, in the
-same way, and shows that one if the deleted one was shown; the window focused stays shown.
-The last workspace cannot be deleted.
+Deleting a workspace gives its windows to the one before it on its output, or after it for the
+first there, in the same way, and shows that one if the deleted one was shown; the window focused
+stays shown. The last workspace on an output cannot be deleted.
 
 New workspaces are named "Workspace" and the lowest number no other's name has, and can be
 renamed. Names are 1 to 64 bytes, need not be unique, and there are at most 32 workspaces.
@@ -1053,9 +1066,10 @@ Limitations:
 
 Keyboard focus is click-to-focus: a press of any button anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
-it goes away, or its workspace is hidden. A new window is given focus when it is created, and a tab when it
-is shown. When the focused window closes, focus goes to the tab its stack shows next,
-or to the newest remaining window if the stack went with it. Rearranging the layout
+it goes away, or its workspace is hidden. A new window is given focus when it is created, and a
+tab when it is shown. When the focused window closes, focus goes to the tab its stack shows next,
+or to the newest remaining window on the current output if the stack went with it, or to none
+when that output shows none (`Seat::place`, tested on the build machine). Rearranging the layout
 does not change it. Pointer focus follows hit testing and grabs.
 The Windows keys (Super) belong to the compositor: they, and every key pressed while
 one is held, are kept from windows along with those keys' repeats and releases
@@ -1816,8 +1830,10 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-The compositor shows windows on one output and only the desktop on the others (see
-[Multiple displays](displays-proposal.md)), and has no subsurfaces. On the GPU path there are no overlay
+With several outputs the compositor has one panel, on the first, and one scale for every output.
+A window reaches another output only by being sent to a workspace there: arrow keys and dragging
+stop at its output's edges, and a workspace stays on its output while that is lit (see
+[Multiple displays](displays-proposal.md)). It has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 

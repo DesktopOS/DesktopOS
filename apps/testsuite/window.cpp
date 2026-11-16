@@ -143,8 +143,8 @@ struct Harness {
   void present() {
     (void)scene.composite(*surface->getCanvas());
     ++pass;
-    service.carry(pass);
-    service.presented(pass, presentedAt, deadlineAt);
+    service.carry(0, pass);
+    service.presented(0, pass, presentedAt, deadlineAt);
   }
   uint64_t pass = 0;
   // When present() says each pass reached the display.
@@ -407,15 +407,17 @@ base::Task rawTests(Harness &test) {
   }();
   co_await test.submitted;
   ++test.pass;
-  test.service.carry(test.pass);
-  test.service.composed(test.pass, 920000);
+  test.service.carry(0, test.pass);
+  // Another output's passes answer none of what this one's carried.
+  test.service.composed(1, test.pass, 900000);
+  test.service.composed(0, test.pass, 920000);
   auto answered = co_await early;
   test.check(answered.ok() && answered.results().getReleased().size() == 1 &&
                  answered.results().getReleased()[0] == drawn &&
                  answered.results().getDeadline() == 920000,
              "a commit answered once its pass is drawn releases the buffer it replaced");
   test.check(test.service.measured() == 0, "its input waits for the frame to be shown");
-  test.service.presented(test.pass, 950000);
+  test.service.presented(0, test.pass, 950000);
   test.check(test.service.measured() == 500000, "its input is measured once the frame is shown");
   test.check((co_await dispose(drawn)).ok(), "a buffer answered before its frame is shown can be "
                                              "disposed");

@@ -237,6 +237,27 @@ int main() {
     checkValue("an unplaced popup between ends the chain there", seat.active(), 4);
   }
 
+  // Focus taken from a window that went goes to the newest window within the area given, or to
+  // none, rather than to a window elsewhere.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    std::vector<Delivery> out;
+    Placement here{1, {0, 0, 400, 300}, {0, 0, 400, 300}, 120};
+    Placement there{2, {400, 0, 400, 300}, {400, 0, 400, 300}, 120};
+    Placement going{3, {400, 0, 200, 300}, {400, 0, 200, 300}, 120};
+    seat.place({here, there, going}, out);
+    seat.focusOn(3, out);
+    seat.place({here, there}, out, 0, {0, 0, 400, 300});
+    checkValue("focus stays within the area", seat.focus(), 1);
+    seat.place({here, there}, out);
+    seat.focusOn(1, out);
+    seat.place({there}, out, 0, {0, 0, 400, 300});
+    checkValue("with none there, none has it", seat.focus(), 0);
+    seat.place({there}, out);
+    checkValue("with no area, the newest anywhere does", seat.focus(), 2);
+  }
+
   // Keyboard capture: only the focused window, ended by focus moving, and after an emergency
   // release only regained by a left press in its content.
   {

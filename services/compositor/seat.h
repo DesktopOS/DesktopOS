@@ -280,9 +280,12 @@ public:
   // under the pointer, so it produces deliveries.
   //
   // A focused window that is no longer placed passes focus to `successor` if that is placed, and
-  // otherwise to the newest remaining window. The caller names the window that took its place,
-  // such as the tab shown after the focused one closed.
-  void place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor = 0);
+  // otherwise to the newest remaining window whose frame meets `within`, or anywhere when that is
+  // empty, or to none. The caller names the window that took its place, such as the tab shown after
+  // the focused one closed, and the output a person is working on, so focus does not jump to
+  // another.
+  void place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor = 0,
+             const Rectangle &within = {});
 
   // One pointer report, as drivers/pointer.capnp describes it. `motion` is none, absolute or
   // relative, matching the wire enum.

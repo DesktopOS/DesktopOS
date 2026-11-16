@@ -788,9 +788,9 @@ public:
     ::PopupPlacement placement = ::PopupPlacement::BELOW;
   };
 
-  // Where a popup goes for `request` from an owner whose content is `content`, in logical output
-  // coordinates, or nothing for an anchor outside that content.
-  std::optional<Rectangle> popupAreaFor(const Rectangle &content,
+  // Where a popup goes for `request` from an owner whose content is `content`, on output `key`, in
+  // the logical units every output shares, or nothing for an anchor outside that content.
+  std::optional<Rectangle> popupAreaFor(uint32_t key, const Rectangle &content,
                                         const PopupRequest &request) const;
 
   // Withdraws `owner`'s shown interactive popup, or its tooltip, for one taking its place, and asks
@@ -804,19 +804,19 @@ public:
   bool showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint32_t &width,
                  uint32_t &height, desktop::SystemCallError &error);
 
-  // Opens a HUD surface of the panel, for Window.hud: `width` and `height` become the granted size
-  // and `x` and `y` its place, in logical output coordinates. A passive one is kept out of the seat
-  // as a tooltip is; an interactive one remembers who had focus, and takes it as it opens unless it
-  // is a notification.
+  // Opens a HUD surface of the panel, for Window.hud, on the current output: `width` and `height`
+  // become the granted size and `x` and `y` its place, in the logical units every output shares. A
+  // passive one is kept out of the seat as a tooltip is; an interactive one remembers who had
+  // focus, and takes it as it opens unless it is a notification.
   desktop::ChannelHandle openHud(std::string application, uint64_t session, Payer payer,
                                  uint32_t &width, uint32_t &height, ::HudPlacement placement,
                                  bool interactive, uint32_t over, int32_t &x, int32_t &y,
                                  desktop::SystemCallError &error);
 
-  // A HUD surface's area for a content size, placed below the panel unless a fullscreen window
-  // hides it, or the content of the window it lies over, which is empty while that window is gone
-  // or off screen.
-  Rectangle hudArea(const Hud &hud);
+  // A HUD surface's area for a content size on output `key`, placed below the panel unless a
+  // fullscreen window hides it, or the content of the window it lies over, which is empty while
+  // that window is gone or off screen.
+  Rectangle hudArea(const Hud &hud, uint32_t key);
 
   // Handles Window.setSize on a HUD surface: places it again at the new size, granted in `width`
   // and `height`. False for any other window.
@@ -829,10 +829,11 @@ public:
                                   Payer payer, uint32_t &width, uint32_t &height, int32_t &x,
                                   int32_t &y, desktop::SystemCallError &error);
 
-  // Where a menu of a content size goes for its owner, in logical output coordinates: its top left
-  // corner at the left of the owner's caption icon and the bottom of its caption, or the owner's
-  // content's top left without a caption, held inside the output as a popup is.
-  Rectangle menuArea(const Rectangle &anchor, uint32_t width, uint32_t height) const;
+  // Where a menu of a content size goes for its owner on output `key`, in the logical units every
+  // output shares: its top left corner at the left of the owner's caption icon and the bottom of
+  // its caption, or the owner's content's top left without a caption, held inside the output as a
+  // popup is.
+  Rectangle menuArea(uint32_t key, const Rectangle &anchor, uint32_t width, uint32_t height) const;
 
   // Handles Window.setSize on a menu, as resizeHud does on a HUD surface.
   bool resizeMenu(uint32_t window, uint32_t &width, uint32_t &height);
@@ -840,8 +841,8 @@ public:
   // Whether a trusted window is open, which keeps another from opening. See WindowRole.trusted.
   bool trustedOpen() const { return trusted_ != 0; }
 
-  // A trusted window's area for a content size, in logical units, centered on the output.
-  Rectangle trustedArea(uint32_t width, uint32_t height) const;
+  // A trusted window's area for a content size, in logical units, centered on output `key`.
+  Rectangle trustedArea(uint32_t width, uint32_t height, uint32_t key) const;
 
   // Handles Window.setSize on the trusted window, as resizeHud does on a HUD surface.
   bool resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height);
@@ -944,10 +945,14 @@ public:
 
   const desktop::compositor::Workspaces &workspaces() const { return workspaces_; }
 
-  // Shows the workspace at a position and focuses what had focus there when it was left. The
-  // panel's dialogs come along, since they are modal to the panel, which every workspace shows.
+  // Shows the workspace at a position on its output and focuses what had focus there when it was
+  // left. The panel's dialogs come along to the panel's output, since they are modal to the panel.
   // False for a position with no workspace.
   bool showWorkspace(size_t position);
+
+  // Focuses `window`, which output `key` shows, or with none takes focus from a window on another
+  // output.
+  void focusOn(uint32_t key, uint32_t window);
 
   // Moves a window to the workspace at a position, with the window it is a dialog of and every
   // dialog of that, and shows that workspace if `follow`. False for the panel's dialogs, a window
@@ -998,7 +1003,7 @@ public:
   // highlight away for an empty one; false for a window not listed. See Compositor.highlight.
   bool highlight(uint32_t window, Rectangle area, const desktop::base::rpc::Server &caller);
 
-  Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
+  Rectangle hold(uint32_t key, int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
   // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
   // False for a window that is not an overlay, which makes setGeometry return kNoCall for other
@@ -1053,8 +1058,13 @@ public:
     }
   }
 
-  // A rectangle in the logical units of the area below the panel, as output pixels.
-  Rectangle onScreen(const Rectangle &area) const;
+  // A rectangle in the logical units of output `key`'s area below its panel, in that output's
+  // pixels, as its scene draws.
+  Rectangle onScreen(uint32_t key, const Rectangle &area) const;
+
+  // Shows a drop hint in output `key`'s scene, in its pixels, and takes away any other output's.
+  // An empty one takes every output's away.
+  void hint(uint32_t key, const Rectangle &area, uint64_t now);
 
   // Where a window would float with its caption centered on a point of the area below the panel,
   // in logical units, at its preferred size or half the area's.
@@ -1210,13 +1220,13 @@ private:
   // Requests a pass of one output, as wake() does of each.
   void wake(Output &output);
 
-  // Composites one output and presents the result. On the CPU it answers the commits the pass
-  // carried once flushed. On the GPU, once the pass is queued, if nothing reads the buffers they
-  // replaced (composed()), and otherwise once shown() says the present reached the screen. Only
-  // the first output's passes carry windows' commits, since only it shows windows.
+  // Composites one output and presents the result, carrying the commits of the windows in its
+  // scene. On the CPU it answers them once flushed. On the GPU, once the pass is queued, if nothing
+  // reads the buffers they replaced (composed()), and otherwise once shown() says the present
+  // reached the screen.
   desktop::base::Task present(Output &output);
 
-  // One output's new mode. The first's lays every window out again, since they are all on it.
+  // One output's new mode, which lays every window out again.
   bool resize(Output &output, uint32_t width, uint32_t height, uint32_t stride);
 
   // An output's framebuffer, mapped once. False, with the reason logged, if it cannot be.
@@ -1249,13 +1259,13 @@ private:
   // Keeps a pass in the record Compositor.passes reads.
   void record(Output &output, const Pass &pass);
 
-  // Answers the commits and redraws carried by passes up to `pass`, which reached the display at
-  // `presented`, or zero if they did not.
-  void answer(uint64_t pass, uint64_t presented);
+  // Answers the commits and redraws carried by an output's passes up to `pass`, which reached the
+  // display at `presented`, or zero if they did not.
+  void answer(Output &output, uint64_t pass, uint64_t presented);
 
-  // Answers the commits carried by passes up to `pass`, a pass on the GPU just queued, before it
-  // reaches the screen; redraws wait for that.
-  void composed(uint64_t pass);
+  // Answers the commits carried by an output's passes up to `pass`, a pass on the GPU just queued,
+  // before it reaches the screen; redraws wait for that.
+  void composed(Output &output, uint64_t pass);
 
   // The GPU presents up to `present` are on the screen: records their passes and answers what they
   // carried.
@@ -1410,17 +1420,24 @@ private:
     uint32_t trustedHeight = kDialogStartHeight;
     desktop::compositor::TrustedInput trustedInput;
 
+    // The output current when it opened, which a window outside the workspaces with no owner, such
+    // as a HUD surface or the trusted window, stays on; and the output whose scene the window is
+    // in. See outputOf().
+    uint32_t output = 0;
+    uint32_t placedOn = 0;
+
     // A window's menu (Window.menu): a popup of its owner's, and the content size it asks for, in
     // logical units.
     bool menu = false;
     uint32_t menuWidth = 0;
     uint32_t menuHeight = 0;
 
-    // What this window's menu hangs from, in output pixels: the caption icon's left edge and the
-    // caption's height, or the content's top left corner with no height. Set by every arrangement.
+    // What this window's menu hangs from, in the pixels every output shares: the caption icon's
+    // left edge and the caption's height, or the content's top left corner with no height. Set by
+    // every arrangement.
     Rectangle menuAnchor;
 
-    // Where the menu the panel asked for hangs instead, in output pixels: on an owner, until it
+    // Where the menu the panel asked for hangs instead, in those pixels: on an owner, until it
     // opens its menu or a press or Super+M asks for it; then on the menu, for as long as it is
     // open. Empty for none. See Compositor.currentMenu.
     Rectangle barAnchor;
@@ -1456,6 +1473,34 @@ private:
   const Output &out() const { return *outputs_.front(); }
   bool primary(const Output &output) const { return &output == outputs_.front().get(); }
   Output *outputFor(uint32_t identifier);
+
+  // The number Workspaces knows an output by: its place among outputs_, which keeps every output
+  // once seen. The first's is 0.
+  uint32_t keyOf(const Output &output) const;
+  Output &outputAt(uint32_t key) { return *outputs_[key]; }
+  const Output &outputAt(uint32_t key) const { return *outputs_[key]; }
+
+  // The output a window is on: its workspace's, its owner's for a popup, its window's for a HUD
+  // surface over one, the one under the pointer for a drag's icon, the first's for the panel, and
+  // otherwise the one it opened on. sceneOf is that output's scene.
+  uint32_t outputOf(uint32_t window);
+  Scene &sceneOf(uint32_t window) { return outputAt(outputOf(window)).scene; }
+
+  // The output the shared pixel at (x, y) is on, or else the current output.
+  uint32_t outputUnder(int32_t x, int32_t y) const;
+
+  // How much of an output the panel takes, in logical units: its height on the first while there is
+  // one, and nothing on the others.
+  uint32_t reservedOn(uint32_t key) const;
+
+  // An output's rectangle in the logical units of the space every output shares, which overlays are
+  // placed and held in.
+  Rectangle logicalArea(uint32_t key) const;
+
+  // A point of the shared pixel space in logical units of an output's workspace area, whose origin
+  // is below its panel.
+  int32_t workspaceX(uint32_t key, int32_t x) const;
+  int32_t workspaceY(uint32_t key, int32_t y) const;
 
   // Window buffers in ordinary pages, drawn on the CPU.
   desktop::compositor::RasterBuffers rasterBuffers_;
@@ -1869,6 +1914,75 @@ Screen::Output *Screen::outputFor(uint32_t identifier) {
   return nullptr;
 }
 
+uint32_t Screen::keyOf(const Output &output) const {
+  auto found =
+      std::ranges::find_if(outputs_, [&output](const auto &each) { return each.get() == &output; });
+  return static_cast<uint32_t>(found - outputs_.begin());
+}
+
+uint32_t Screen::outputOf(uint32_t window) {
+  // Bounded by the number of windows, as rootOf is, since an owner is followed to its own.
+  for (size_t steps = 0; steps <= windows_.size(); ++steps) {
+    if (const auto *workspace = workspaces_.holding(window)) {
+      return workspace->output;
+    }
+    const auto *entry = entryFor(window);
+    if (entry == nullptr || window == panel_) {
+      return 0;
+    }
+    if (entry->popupOwner) {
+      window = entry->popupOwner;
+    } else if (entry->hud && entry->hudRequest.place == desktop::compositor::HudPlace::kOver) {
+      window = entry->hudRequest.over;
+    } else if (entry->dragIcon) {
+      return outputUnder(seat_.x(), seat_.y());
+    } else {
+      return entry->output;
+    }
+  }
+  return 0;
+}
+
+uint32_t Screen::outputUnder(int32_t x, int32_t y) const {
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    const auto &output = outputAt(key);
+    if (!output.active || !output.surface) {
+      continue;
+    }
+    const auto &size = output.scene.output();
+    if ((x >= int64_t{output.x}) && (x < int64_t{output.x} + size.width) &&
+        (y >= int64_t{output.y}) && (y < int64_t{output.y} + size.height)) {
+      return key;
+    }
+  }
+  return workspaces_.current();
+}
+
+uint32_t Screen::reservedOn(uint32_t key) const {
+  if (!panel_ || key != 0) {
+    return 0;
+  }
+  return std::min(kPanelHeight,
+                  desktop::compositor::logicalFor(outputAt(key).scene.output().height, scale_));
+}
+
+Rectangle Screen::logicalArea(uint32_t key) const {
+  using desktop::compositor::logicalFor;
+  const auto &output = outputAt(key);
+  return {logicalFor(output.x, scale_), logicalFor(output.y, scale_),
+          logicalFor(output.scene.output().width, scale_),
+          logicalFor(output.scene.output().height, scale_)};
+}
+
+int32_t Screen::workspaceX(uint32_t key, int32_t x) const {
+  return logicalPoint(x - static_cast<int32_t>(outputAt(key).x), scale_);
+}
+
+int32_t Screen::workspaceY(uint32_t key, int32_t y) const {
+  return logicalPoint(y - static_cast<int32_t>(outputAt(key).y), scale_) -
+         static_cast<int32_t>(reservedOn(key));
+}
+
 void Screen::keepWorkspaces() {
   file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
       executor_, [this] { return workspaces_.save(); },
@@ -1924,23 +2038,19 @@ std::shared_ptr<const desktop::drawing::Icon> Screen::iconFor(const std::string 
   return icon;
 }
 
-// Clamps a client's logical rectangle to the screen: moved first, and shrunk only if it still does
-// not fit. Moving keeps a menu at the size its content was laid out for; shrinking is only for a
-// screen smaller than the menu.
-Rectangle Screen::hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const {
-  auto screenWidth = desktop::compositor::logicalFor(out().scene.output().width, scale_);
-  auto screenHeight = desktop::compositor::logicalFor(out().scene.output().height, scale_);
+// Clamps a client's logical rectangle to output `key`, in the logical units every output shares:
+// moved first, and shrunk only if it still does not fit. Moving keeps a menu at the size its
+// content was laid out for; shrinking is only for a screen smaller than the menu.
+Rectangle Screen::hold(uint32_t key, int32_t x, int32_t y, uint32_t width, uint32_t height) const {
+  auto screen = logicalArea(key);
+  width = std::min(width, screen.width);
+  height = std::min(height, screen.height);
 
-  width = std::min(width, screenWidth);
-  height = std::min(height, screenHeight);
-
-  auto left = std::max(x, 0);
-  auto top = std::max(y, 0);
-  left = std::min(left, static_cast<int32_t>(screenWidth - width));
-  top = std::min(top, static_cast<int32_t>(screenHeight - height));
-
-  return {static_cast<uint32_t>(std::max(left, 0)), static_cast<uint32_t>(std::max(top, 0)), width,
-          height};
+  auto left = std::max<int64_t>(x, screen.x);
+  auto top = std::max<int64_t>(y, screen.y);
+  left = std::min<int64_t>(left, int64_t{screen.right()} - width);
+  top = std::min<int64_t>(top, int64_t{screen.bottom()} - height);
+  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
 }
 
 bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width,
@@ -1952,7 +2062,7 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
     return false;
   }
 
-  found->area = hold(x, y, width, height);
+  found->area = hold(outputOf(identifier), x, y, width, height);
   x = static_cast<int32_t>(found->area.x);
   y = static_cast<int32_t>(found->area.y);
   width = found->area.width;
@@ -2155,6 +2265,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   windows_.back().application = application;
   windows_.back().session = session;
   windows_.back().icon = iconFor(application);
+  windows_.back().output = workspaces_.current();
   if (hud) {
     windows_.back().hud = true;
     windows_.back().hudRequest = *hud;
@@ -2180,12 +2291,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (parent) {
     // A dialog starts at a small size centered over its parent, which setSize changes once its
     // client has measured its content. A dialog of the panel is centered over the screen.
-    // It joins its parent's workspace, shown or not; the panel's joins the one shown.
+    // It joins its parent's workspace, shown or not; the panel's joins the one its output shows.
     windows_.back().parent = parent;
     windows_.back().modeless = modeless;
     windows_.back().beside = modeless;
-    Rectangle over{0, 0, layout().width(), layout().height()};
-    auto *home = &workspaces_.shown();
+    auto *home = workspaces_.shownOn(0);
+    Rectangle over{0, 0, home->layout.width(), home->layout.height()};
     if (auto *holding = workspaces_.holding(parent)) {
       home = holding;
       over = holding->areaOf(parent);
@@ -2197,7 +2308,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   } else if (panel) {
     panel_ = identifier;
   } else if (trusted) {
-    overlays_.push_back(Overlay{identifier, trustedArea(kDialogStartWidth, kDialogStartHeight)});
+    overlays_.push_back(Overlay{
+        identifier, trustedArea(kDialogStartWidth, kDialogStartHeight, windows_.back().output)});
   } else if (overlay) {
     // Outside the layout, so it takes no space from other windows. Owned popups start at their
     // granted placement. Independent overlays start small at the top left until setGeometry.
@@ -2223,8 +2335,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     if (workspaces_.shown().fullScreen() == identifier) {
       // As the fullscreen command does: no closing image, workspace slide or drop hint may cover
       // the fullscreen app.
-      out().scene.settleEffects();
-      out().scene.hint({}, 0);
+      auto &scene = sceneOf(identifier);
+      scene.settleEffects();
+      scene.hint({}, 0);
     }
   }
 
@@ -2256,7 +2369,7 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
     return {};
   }
   PopupRequest request{x, y, aw, ah, width, height, placement};
-  auto area = popupAreaFor(entry->content, request);
+  auto area = popupAreaFor(outputOf(owner), entry->content, request);
   if (!area) {
     error = desktop::SystemCallError::kInvalid;
     return {};
@@ -2278,7 +2391,7 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   return channel;
 }
 
-std::optional<Rectangle> Screen::popupAreaFor(const Rectangle &content,
+std::optional<Rectangle> Screen::popupAreaFor(uint32_t key, const Rectangle &content,
                                               const PopupRequest &request) const {
   using desktop::compositor::logicalFor;
   auto cw = logicalFor(content.width, scale_);
@@ -2288,16 +2401,20 @@ std::optional<Rectangle> Screen::popupAreaFor(const Rectangle &content,
       request.y >= int64_t(ch)) {
     return std::nullopt;
   }
-  auto x = int32_t(logicalFor(content.x, scale_)) + request.x;
-  auto y = int32_t(logicalFor(content.y, scale_)) + request.y;
-  Rectangle output{0, 0, logicalFor(out().scene.output().width, scale_),
-                   logicalFor(out().scene.output().height, scale_)};
-  return request.placement == ::PopupPlacement::BELOW
-             ? desktop::compositor::popupArea(output, x, y, request.anchorHeight, request.width,
-                                              request.height)
-             : desktop::compositor::besideArea(output, x, y, request.anchorWidth, request.width,
-                                               request.height,
-                                               request.placement == ::PopupPlacement::LEFT);
+  // Placed in the output's own logical units, then moved to where it is among the others.
+  auto screen = logicalArea(key);
+  auto x = int32_t(logicalFor(content.x, scale_)) + request.x - int32_t(screen.x);
+  auto y = int32_t(logicalFor(content.y, scale_)) + request.y - int32_t(screen.y);
+  Rectangle output{0, 0, screen.width, screen.height};
+  auto area = request.placement == ::PopupPlacement::BELOW
+                  ? desktop::compositor::popupArea(output, x, y, request.anchorHeight,
+                                                   request.width, request.height)
+                  : desktop::compositor::besideArea(output, x, y, request.anchorWidth,
+                                                    request.width, request.height,
+                                                    request.placement == ::PopupPlacement::LEFT);
+  area.x += screen.x;
+  area.y += screen.y;
+  return area;
 }
 
 void Screen::replacePopup(uint32_t owner, bool tooltip) {
@@ -2318,7 +2435,7 @@ bool Screen::placePopup(uint32_t popup, const PopupRequest &request, int32_t &x,
     error = desktop::SystemCallError::kNotReady;
     return false;
   }
-  auto area = popupAreaFor(owner->content, request);
+  auto area = popupAreaFor(outputOf(entry->popupOwner), owner->content, request);
   auto overlay = std::ranges::find_if(
       overlays_, [popup](const Overlay &each) { return each.window == popup; });
   if (!area || overlay == overlays_.end()) {
@@ -2368,7 +2485,7 @@ bool Screen::showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint3
       error = desktop::SystemCallError::kNotReady;
       return false;
     }
-    auto area = popupAreaFor(owner->content, entry->popupRequest);
+    auto area = popupAreaFor(outputOf(ownerId), owner->content, entry->popupRequest);
     if (!area) {
       error = desktop::SystemCallError::kInvalid;
       return false;
@@ -2396,7 +2513,7 @@ bool Screen::showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint3
   return true;
 }
 
-Rectangle Screen::hudArea(const Hud &hud) {
+Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
   if (hud.place == desktop::compositor::HudPlace::kOver) {
     const auto *over = entryFor(hud.over);
     if (!over || over->server->finished() || over->trusted || !visible(hud.over) ||
@@ -2407,17 +2524,18 @@ Rectangle Screen::hudArea(const Hud &hud) {
     return {logicalFor(over->content.x, scale_), logicalFor(over->content.y, scale_),
             logicalFor(over->content.width, scale_), logicalFor(over->content.height, scale_)};
   }
-  Rectangle output{0, 0, desktop::compositor::logicalFor(out().scene.output().width, scale_),
-                   desktop::compositor::logicalFor(out().scene.output().height, scale_)};
-  auto top =
-      (panel_ && !workspaces_.shown().fullScreen()) ? std::min(kPanelHeight, output.height) : 0u;
-  return desktop::compositor::hudArea(output, top, hud.place, hud.width, hud.height);
+  auto screen = logicalArea(key);
+  const auto *shown = workspaces_.shownOn(key);
+  auto top = shown && shown->fullScreen() ? 0u : reservedOn(key);
+  auto area = desktop::compositor::hudArea({0, 0, screen.width, screen.height}, top, hud.place,
+                                           hud.width, hud.height);
+  return {screen.x + area.x, screen.y + area.y, area.width, area.height};
 }
 
-Rectangle Screen::trustedArea(uint32_t width, uint32_t height) const {
-  Rectangle output{0, 0, desktop::compositor::logicalFor(out().scene.output().width, scale_),
-                   desktop::compositor::logicalFor(out().scene.output().height, scale_)};
-  return desktop::compositor::trustedArea(output, width, height);
+Rectangle Screen::trustedArea(uint32_t width, uint32_t height, uint32_t key) const {
+  auto screen = logicalArea(key);
+  auto area = desktop::compositor::trustedArea({0, 0, screen.width, screen.height}, width, height);
+  return {screen.x + area.x, screen.y + area.y, area.width, area.height};
 }
 
 bool Screen::resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height) {
@@ -2427,7 +2545,7 @@ bool Screen::resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height) {
   }
   entry->trustedWidth = width;
   entry->trustedHeight = height;
-  auto area = trustedArea(width, height);
+  auto area = trustedArea(width, height, entry->output);
   width = area.width;
   height = area.height;
   arrange();
@@ -2446,7 +2564,7 @@ desktop::ChannelHandle Screen::openHud(std::string application, uint64_t session
           : placement == ::HudPlacement::OVER       ? HudPlace::kOver
                                                     : HudPlace::kLauncher,
           width, height, over};
-  auto area = hudArea(hud);
+  auto area = hudArea(hud, workspaces_.current());
   // Only over a window listed and on screen.
   if (hud.place == HudPlace::kOver) {
     auto list = listed();
@@ -2477,7 +2595,7 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
   entry->hudRequest.height = height;
   // One over a window takes the window's size whatever was asked, and has none once the window has
   // gone.
-  auto area = hudArea(entry->hudRequest);
+  auto area = hudArea(entry->hudRequest, entry->output);
   if (area.empty()) {
     return false;
   }
@@ -2488,14 +2606,16 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
   return true;
 }
 
-Rectangle Screen::menuArea(const Rectangle &anchor, uint32_t width, uint32_t height) const {
+Rectangle Screen::menuArea(uint32_t key, const Rectangle &anchor, uint32_t width,
+                           uint32_t height) const {
   using desktop::compositor::logicalFor;
-  Rectangle output{0, 0, logicalFor(out().scene.output().width, scale_),
-                   logicalFor(out().scene.output().height, scale_)};
+  auto screen = logicalArea(key);
   auto top = logicalFor(anchor.y, scale_);
   auto bottom = logicalFor(anchor.y + anchor.height, scale_);
-  return desktop::compositor::popupArea(output, int32_t(logicalFor(anchor.x, scale_)), int32_t(top),
-                                        bottom - top, width, height);
+  auto area = desktop::compositor::popupArea({0, 0, screen.width, screen.height},
+                                             int32_t(logicalFor(anchor.x, scale_) - screen.x),
+                                             int32_t(top - screen.y), bottom - top, width, height);
+  return {screen.x + area.x, screen.y + area.y, area.width, area.height};
 }
 
 desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application, uint64_t session,
@@ -2508,7 +2628,8 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
   }
   // A menu the panel asked for hangs from the panel's control, and only that one menu does.
   auto barAnchor = std::exchange(entry->barAnchor, {});
-  auto area = menuArea(barAnchor.empty() ? entry->menuAnchor : barAnchor, width, height);
+  auto area =
+      menuArea(outputOf(owner), barAnchor.empty() ? entry->menuAnchor : barAnchor, width, height);
   auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
   auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
   replacePopup(owner, false);
@@ -2538,7 +2659,7 @@ bool Screen::resizeMenu(uint32_t window, uint32_t &width, uint32_t &height) {
   }
   entry->menuWidth = width;
   entry->menuHeight = height;
-  auto area = menuArea(anchorOf(*entry, *owner), width, height);
+  auto area = menuArea(outputOf(entry->popupOwner), anchorOf(*entry, *owner), width, height);
   width = area.width;
   height = area.height;
   arrange();
@@ -2634,7 +2755,7 @@ void Screen::reap() {
     if (auto shown = workspaces_.forget(identifier)) {
       successor = shown;
     }
-    out().scene.forget(identifier, onGpu() ? monotonicNow() : 0);
+    outputAt(entry->placedOn).scene.forget(identifier, onGpu() ? monotonicNow() : 0);
     entry = windows_.erase(entry);
     motion = Motion::kEase;
   }
@@ -2840,7 +2961,7 @@ desktop::base::Task Screen::giveDropped(uint64_t target, uint64_t source,
 Rectangle Screen::dragIconArea() const {
   auto x = logicalPoint(seat_.x(), scale_) - static_cast<int32_t>(dragHotspotX_);
   auto y = logicalPoint(seat_.y(), scale_) - static_cast<int32_t>(dragHotspotY_);
-  return hold(x, y, dragIconWidth_, dragIconHeight_);
+  return hold(outputUnder(seat_.x(), seat_.y()), x, y, dragIconWidth_, dragIconHeight_);
 }
 
 void Screen::moveDragIcon() {
@@ -2855,13 +2976,22 @@ void Screen::moveDragIcon() {
   }
   found->area = area;
 
-  // Only the icon moves, so it is placed again on its own rather than arranging every window.
-  Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_),
-                  desktop::compositor::pixelsFor(area.y, scale_),
+  // Only the icon moves, so it is placed again on its own rather than arranging every window,
+  // unless it crossed to another output, whose scene it goes to.
+  auto *entry = entryFor(dragIcon_);
+  auto key = outputOf(dragIcon_);
+  if (!entry || entry->placedOn != key) {
+    arrange();
+    wake();
+    return;
+  }
+  auto &output = outputAt(key);
+  Rectangle frame{desktop::compositor::pixelsFor(area.x, scale_) - output.x,
+                  desktop::compositor::pixelsFor(area.y, scale_) - output.y,
                   desktop::compositor::pixelsFor(area.width, scale_),
                   desktop::compositor::pixelsFor(area.height, scale_)};
-  out().scene.place(dragIcon_, frame, frame, Scene::Surface::kIcon);
-  out().scene.raise(dragIcon_);
+  output.scene.place(dragIcon_, frame, frame, Scene::Surface::kIcon);
+  output.scene.raise(dragIcon_);
   wake();
 }
 
@@ -2888,7 +3018,7 @@ void Screen::endDrag(uint32_t target) {
   if (auto *entry = entryFor(dragIcon_)) {
     entry->withdrawn = true;
     entry->service->close();
-    out().scene.place(dragIcon_, {}, {});
+    outputAt(entry->placedOn).scene.place(dragIcon_, {}, {});
     wake();
   }
   dragIcon_ = 0;
@@ -2934,8 +3064,10 @@ void Screen::recursor() {
     }
   } else if (desktop::compositor::resizes(part)) {
     // Every edge of a floating window moves; a tiled window's only where it is a divider.
+    const auto *under = workspaces_.holding(seat_.under());
+    const auto &layout = under ? under->layout : this->layout();
     name = desktop::compositor::cursorFor(
-        floating().holds(seat_.under()) ? part : layout().reach(seat_.under(), part));
+        under && under->floating.holds(seat_.under()) ? part : layout.reach(seat_.under(), part));
   } else {
     name = desktop::compositor::cursorFor(part);
   }
@@ -3122,8 +3254,16 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   deliveries.clear();
 
   // Focus moves by delivering it, which need not draw anything, as when a window that has drawn
-  // nothing yet is made.
+  // nothing yet is made. The output it moved to is the one a person is working on; showing a
+  // workspace on an output makes that one current without moving focus there.
   if (focusing) {
+    if (auto focused = seat_.focus()) {
+      auto generation = workspaces_.generation();
+      workspaces_.focus(outputOf(focused));
+      if (workspaces_.generation() != generation) {
+        answerWorkspaces();
+      }
+    }
     noticeCurrent();
   }
 }
@@ -3147,7 +3287,9 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
                      int32_t scrollVertical, int32_t scrollHorizontal) {
   // Pointer interaction uses the destination's granted geometry, so make it stationary first.
   if (button || scrollVertical || scrollHorizontal) {
-    out().scene.settleWorkspace();
+    for (auto &output : outputs_) {
+      output->scene.settleWorkspace();
+    }
   }
   if (button && !idle_.passButton(button, action)) {
     button = 0;
@@ -3193,33 +3335,37 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   }
 
   if (gesture.attention && onGpu()) {
-    out().scene.emphasize(gesture.attention, monotonicNow());
+    sceneOf(gesture.attention).emphasize(gesture.attention, monotonicNow());
     wake();
   }
 
-  // A drag reports an edge position in output pixels. The layout works in logical units and decides
-  // whether the edge is a movable divider.
+  // A drag reports an edge position in the pixels every output shares. The layout works in logical
+  // units of its output's area and decides whether the edge is a movable divider.
   // A floating window's edges all move; a tiled window's move only where they are dividers.
-  if (gesture.dragged) {
-    auto x = logicalPoint(gesture.x, scale_);
-    auto y = logicalPoint(gesture.y, scale_) - (panel_ ? static_cast<int32_t>(kPanelHeight) : 0);
-    if (floating().holds(gesture.window)) {
-      floating().stretch(gesture.window, gesture.grip, x, y);
+  if (auto *home = gesture.dragged ? workspaces_.holding(gesture.window) : nullptr) {
+    auto key = home->output;
+    auto x = workspaceX(key, gesture.x);
+    auto y = workspaceY(key, gesture.y);
+    if (home->floating.holds(gesture.window)) {
+      home->floating.stretch(gesture.window, gesture.grip, x, y);
       if (auto *entry = entryFor(gesture.window)) {
         entry->resized = true;
         entry->beside = false;
       }
     } else {
-      layout().divide(gesture.window, gesture.grip, x, y);
+      home->layout.divide(gesture.window, gesture.grip, x, y);
     }
     arrange();
   }
 
   // Pressing a floating window brings it to the top, and so does pressing a modeless dialog, which
   // the press does not focus.
-  auto raised = raise(floating(), seat_.focus());
-  if (gesture.pressed) {
-    raised |= floating().raise(gesture.pressed);
+  auto raised = false;
+  if (auto *home = workspaces_.holding(seat_.focus())) {
+    raised = raise(home->floating, seat_.focus());
+  }
+  if (auto *home = workspaces_.holding(gesture.pressed)) {
+    raised |= home->floating.raise(gesture.pressed);
   }
   if (raised) {
     arrange();
@@ -3229,20 +3375,22 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // release, which puts it there and focuses it. A floating window moves with the pointer, and
   // lands in the tree only on a stack's caption, so moving one across the stacks does not tile it.
   // Over the panel, a workspace's target is where it would go instead, sent there on the release.
-  if (gesture.moving || gesture.dropped) {
-    auto reserved = panel_ ? static_cast<int32_t>(kPanelHeight) : 0;
-    auto x = logicalPoint(gesture.x, scale_);
-    auto y = logicalPoint(gesture.y, scale_) - reserved;
-    auto drop = layout().dropAt(gesture.window, x, y);
-    auto floating = this->floating().holds(gesture.window);
+  auto *home = gesture.moving || gesture.dropped ? workspaces_.holding(gesture.window) : nullptr;
+  if (home) {
+    auto key = home->output;
+    auto reserved = static_cast<int32_t>(reservedOn(key));
+    auto x = workspaceX(key, gesture.x);
+    auto y = workspaceY(key, gesture.y);
+    auto drop = home->layout.dropAt(gesture.window, x, y);
+    auto floating = home->floating.holds(gesture.window);
     Rectangle sending;
-    const auto *target = targetAt(gesture.window, x, y + reserved, sending);
+    const auto *target = key == 0 ? targetAt(gesture.window, x, y + reserved, sending) : nullptr;
 
     Rectangle hint;
     if (floating) {
       if (gesture.moving) {
-        this->floating().move(gesture.window, logicalPoint(gesture.left, scale_),
-                              logicalPoint(gesture.top, scale_) - reserved);
+        home->floating.move(gesture.window, workspaceX(key, gesture.left),
+                            workspaceY(key, gesture.top));
         // A modeless dialog a person has moved stays where they put it.
         if (auto *entry = entryFor(gesture.window)) {
           entry->beside = false;
@@ -3259,20 +3407,18 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     }
 
     if (!gesture.dropped) {
-      auto shown = target ? sending : hint.empty() ? Rectangle{} : onScreen(hint);
-      if (shown != out().scene.hint()) {
-        out().scene.hint(shown, onGpu() && !shown.empty() ? monotonicNow() : 0);
-      }
+      auto shown = target ? sending : hint.empty() ? Rectangle{} : onScreen(key, hint);
+      this->hint(key, shown, onGpu() ? monotonicNow() : 0);
       holdOver(gesture.window, target ? target->workspace : 0);
     } else if (target) {
       spring_.release();
-      out().scene.hint({}, 0);
+      this->hint(key, {}, 0);
       if (sendWindow(gesture.window, workspaces_.find(target->workspace), false) && onGpu()) {
-        out().scene.confirmDrop(sending, monotonicNow());
+        outputAt(key).scene.confirmDrop(sending, monotonicNow());
       }
     } else {
       spring_.release();
-      out().scene.hint({}, 0);
+      this->hint(key, {}, 0);
       auto confirmed = false;
       if (!floating && drop.floats) {
         toFloating(gesture.window, hint);
@@ -3284,16 +3430,16 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       if (confirmed && onGpu()) {
         // The granted destination can differ from the preview when the tree is rearranged or a
         // floating rectangle is clamped. Confirm the actual placement, without keeping an image.
-        auto area = workspaces_.shown().areaOf(gesture.window);
-        out().scene.confirmDrop(onScreen(area), monotonicNow());
+        auto area = home->areaOf(gesture.window);
+        outputAt(key).scene.confirmDrop(onScreen(key, area), monotonicNow());
       }
     }
     wake();
   }
 
   // The pressed tab already has focus; showing it is what remains.
-  if (gesture.selected) {
-    layout().select(gesture.selected);
+  if (auto *holding = workspaces_.holding(gesture.selected)) {
+    holding->layout.select(gesture.selected);
     arrange(gesture.selected);
   }
 
@@ -3418,7 +3564,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     }
   };
 
+  // What acts on the focused window acts in its workspace, which is shown on its output.
   auto focused = seat_.focus();
+  auto *home = workspaces_.holding(focused);
+  auto &layout = home ? home->layout : this->layout();
   switch (command) {
   case Command::kReleaseCapture: {
     std::vector<Delivery> deliveries;
@@ -3453,13 +3602,13 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kNextTab:
   case Command::kPreviousTab: {
-    auto next = layout().neighbor(focused, command == Command::kNextTab);
+    auto next = layout.neighbor(focused, command == Command::kNextTab);
     if (next == 0 || next == focused) {
       return;
     }
 
-    workspaces_.shown().fullScreen(0);
-    layout().select(next);
+    home->fullScreen(0);
+    layout.select(next);
     arrange(next);
     focus(next);
     return;
@@ -3470,8 +3619,8 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kMoveUp:
   case Command::kMoveDown:
     // The window keeps focus: it is shown wherever it went.
-    if (layout().move(focused, sideOf(command))) {
-      workspaces_.shown().fullScreen(0);
+    if (layout.move(focused, sideOf(command))) {
+      home->fullScreen(0);
       arrange(focused, Motion::kEase);
     }
     return;
@@ -3481,7 +3630,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kFocusUp:
   case Command::kFocusDown: {
     // The stack across may be hidden by fullscreen; focus() restores the workspace first.
-    auto across = layout().adjacent(focused, sideOf(command));
+    auto across = layout.adjacent(focused, sideOf(command));
     if (across == 0) {
       return;
     }
@@ -3492,7 +3641,8 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kFullScreen: {
     focused = argument ? argument : focused;
-    auto &workspace = workspaces_.shown();
+    auto *holding = workspaces_.holding(focused);
+    auto &workspace = holding ? *holding : workspaces_.shown();
     if (auto target = workspace.fullScreen()) {
       present(target, false);
       focus(target);
@@ -3537,15 +3687,16 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     if (const auto *entry = entryFor(focused); entry && entry->parent) {
       return;
     }
-    if (floating().holds(focused)) {
-      auto area = floating().areaOf(focused);
+    auto *holding = workspaces_.holding(focused);
+    if (holding && holding->floating.holds(focused)) {
+      auto area = holding->floating.areaOf(focused);
       desktop::compositor::Drop drop;
-      drop.beside = layout().at(static_cast<int32_t>(area.x + area.width / 2),
-                                static_cast<int32_t>(area.y + area.height / 2));
+      drop.beside = holding->layout.at(static_cast<int32_t>(area.x + area.width / 2),
+                                       static_cast<int32_t>(area.y + area.height / 2));
       drop.into = true;
       toTiled(focused, drop);
-    } else if (layout().holds(focused)) {
-      auto area = layout().areaOf(focused);
+    } else if (holding && holding->layout.holds(focused)) {
+      auto area = holding->layout.areaOf(focused);
       auto around = floatAround(focused, static_cast<int32_t>(area.x + area.width / 2), 0);
       around.y = area.y + (area.height > around.height ? (area.height - around.height) / 2 : 0);
       toFloating(focused, around);
@@ -3575,12 +3726,16 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kNextWorkspace:
   case Command::kCarryToPreviousWorkspace:
   case Command::kCarryToNextWorkspace: {
+    // The workspace before or after the one shown among the current output's.
     auto forward = command == Command::kNextWorkspace || command == Command::kCarryToNextWorkspace;
     auto position = workspaces_.position();
-    if (forward ? position + 1 >= workspaces_.count() : position == 0) {
-      return;
-    }
-    position = forward ? position + 1 : position - 1;
+    const auto &all = workspaces_.all();
+    do {
+      if (forward ? position + 1 >= all.size() : position == 0) {
+        return;
+      }
+      position = forward ? position + 1 : position - 1;
+    } while (all[position].output != workspaces_.current());
     if (command == Command::kPreviousWorkspace || command == Command::kNextWorkspace) {
       showWorkspace(position);
     } else if (!sendWindow(focused, position, true)) {
@@ -3633,38 +3788,52 @@ bool Screen::showWorkspace(size_t position) {
     return true;
   }
 
-  auto changingFullScreen =
-      workspaces_.shown().fullScreen() || workspaces_.at(position).fullScreen();
-  if (changingFullScreen) {
-    out().scene.settleEffects();
+  // Shown on its own output, leaving the others as they are. One already shown there, on another
+  // output than the current one, only takes focus; the pointer stays where it is.
+  auto key = workspaces_.at(position).output;
+  auto &output = outputAt(key);
+  auto &leaving = *workspaces_.shownOn(key);
+  if (&leaving == &workspaces_.at(position)) {
+    workspaces_.show(position);
+    focusOn(key, focusIn(leaving));
+    answerWorkspaces();
+    wake();
+    return true;
   }
-  auto forward = position > workspaces_.position();
-  auto now = onGpu() ? monotonicNow() : 0;
-  auto top = panel_ ? desktop::compositor::pixelsFor(kPanelHeight, scale_) : 0u;
-  top = std::min(top, out().scene.output().height);
-  Rectangle area{0, top, out().scene.output().width, out().scene.output().height - top};
+
+  auto changingFullScreen = leaving.fullScreen() || workspaces_.at(position).fullScreen();
+  if (changingFullScreen) {
+    output.scene.settleEffects();
+  }
+  auto forward = position > workspaces_.find(leaving.identifier);
+  auto gpu = primary(output) && onGpu();
+  auto now = gpu ? monotonicNow() : 0;
+  auto top = std::min(desktop::compositor::pixelsFor(reservedOn(key), scale_),
+                      output.scene.output().height);
+  Rectangle area{0, top, output.scene.output().width, output.scene.output().height - top};
   sk_sp<SkImage> outgoing;
-  if (onGpu() && !out().dark && !changingFullScreen) {
-    out().scene.advance(now);
+  if (gpu && !output.dark && !changingFullScreen) {
+    output.scene.advance(now);
     bool failed = false;
-    outgoing = out().gpu->snapshotWorkspace(out().scene, area, failed);
-    out().snapshotPass = out().nextPass;
+    outgoing = output.gpu->snapshotWorkspace(output.scene, area, failed);
+    output.snapshotPass = output.nextPass;
     if (failed) {
       fallBack("the workspace snapshot could not be submitted");
     }
   }
 
-  if (auto &leaving = workspaces_.shown(); leaving.holds(seat_.focus())) {
+  if (leaving.holds(seat_.focus())) {
     leaving.focus = seat_.focus();
   }
   workspaces_.show(position);
   auto &shown = workspaces_.shown();
 
-  // The panel's dialogs follow, without taking the focus the workspace had.
+  // The panel's dialogs follow on the panel's output, without taking the focus the workspace had.
   auto remembered = shown.focus;
   for (const auto &entry : windows_) {
     auto identifier = entry.service->identifier();
-    if (entry.parent && panel_ && rootOf(identifier) == panel_ && !shown.holds(identifier)) {
+    if (key == 0 && entry.parent && panel_ && rootOf(identifier) == panel_ &&
+        !shown.holds(identifier)) {
       uint32_t successor = 0;
       workspaces_.send(identifier, position, successor);
     }
@@ -3672,16 +3841,31 @@ bool Screen::showWorkspace(size_t position) {
   shown.focus = remembered;
 
   // A drag in progress ends, since its window is no longer on screen; see Seat::place.
-  out().scene.hint({}, 0);
+  hint(key, {}, 0);
   auto next = focusIn(shown);
   arrange(next);
-  if (next) {
-    focus(next);
-  }
-  out().scene.slideWorkspace(std::move(outgoing), area, forward, now);
+  focusOn(key, next);
+  output.scene.slideWorkspace(std::move(outgoing), area, forward, now);
   answerWorkspaces();
   wake();
   return true;
+}
+
+void Screen::focusOn(uint32_t key, uint32_t window) {
+  if (window) {
+    focus(window);
+    return;
+  }
+  // Typing follows a person to the output they moved to, even with nothing there to type at, so
+  // focus another output's window keeps is taken away; a launcher opened next gives it back to
+  // nothing rather than to that window, which would make its output current again.
+  if (auto focused = seat_.focus(); focused && outputOf(focused) != key) {
+    std::vector<Delivery> deliveries;
+    seat_.focusOn(0, deliveries);
+    deliver(deliveries);
+    recursor();
+    redecorate();
+  }
 }
 
 bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
@@ -3690,6 +3874,7 @@ bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
   if (from == nullptr || position >= workspaces_.count() || from == &workspaces_.all()[position]) {
     return false;
   }
+  auto key = from->output;
 
   // The root first, so it is the one placed beside the focus there, then its dialogs.
   uint32_t successor = 0;
@@ -3708,10 +3893,10 @@ bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
     return true;
   }
 
-  // What the window left behind takes focus: the tab its stack now shows, or else what the
-  // workspace would focus if it were shown again.
+  // What the window left behind takes focus: the tab its stack now shows, or else what its output
+  // shows would focus.
   if (!successor || !visible(successor)) {
-    successor = focusIn(workspaces_.shown());
+    successor = focusIn(*workspaces_.shownOn(key));
   }
   arrange(successor, Motion::kEase);
   if (successor) {
@@ -3739,17 +3924,19 @@ bool Screen::renameWorkspace(size_t position, std::string_view name) {
 
 bool Screen::deleteWorkspace(size_t position) {
   auto focused = seat_.focus();
+  auto key = position < workspaces_.count() ? workspaces_.at(position).output : 0;
   if (!workspaces_.erase(position)) {
     return false;
   }
 
-  out().scene.settleWorkspace();
+  auto &output = outputAt(key);
+  output.scene.settleWorkspace();
   // The windows that came over join the stack focused there as tabs. The one being typed at, if it
   // came, stays shown rather than hiding behind the newest of them.
-  if (layout().holds(focused)) {
-    layout().select(focused);
+  if (auto *home = workspaces_.holding(focused); home && home->layout.holds(focused)) {
+    home->layout.select(focused);
   }
-  auto next = visible(focused) ? focused : focusIn(workspaces_.shown());
+  auto next = visible(focused) ? focused : focusIn(*workspaces_.shownOn(key));
   arrange(next);
   if (next) {
     focus(next);
@@ -3763,7 +3950,7 @@ bool Screen::resetWorkspace(size_t position) {
   if (!workspaces_.reset(position)) {
     return false;
   }
-  out().scene.settleWorkspace();
+  outputAt(workspaces_.at(position).output).scene.settleWorkspace();
   arrange();
   return true;
 }
@@ -3980,6 +4167,7 @@ bool Screen::highlight(uint32_t window, Rectangle area, const desktop::base::rpc
 
 void Screen::placeHighlight() {
   Rectangle shown;
+  uint32_t key = 0;
   if (highlight_) {
     const auto *entry = entryFor(highlight_->window);
     if (!entry || entry->server->finished()) {
@@ -3991,14 +4179,22 @@ void Screen::placeHighlight() {
                        entry->content.y + pixelsFor(area.y, scale_), pixelsFor(area.width, scale_),
                        pixelsFor(area.height, scale_)};
       shown = within.meet(entry->content);
+      key = outputOf(highlight_->window);
     }
   }
   if (shown.empty()) {
     shown = {};
   }
-  if (shown != out().scene.highlight()) {
-    out().scene.highlight(shown);
-    wake();
+  // On the window's output, in its pixels, and on no other.
+  for (uint32_t each = 0; each < outputs_.size(); ++each) {
+    auto &output = outputAt(each);
+    auto wanted = each == key && !shown.empty()
+                      ? Rectangle{shown.x - output.x, shown.y - output.y, shown.width, shown.height}
+                      : Rectangle{};
+    if (wanted != output.scene.highlight()) {
+      output.scene.highlight(wanted);
+      wake();
+    }
   }
 }
 
@@ -4197,8 +4393,10 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
     return;
   }
 
-  out().scene.settleWorkspace();
-  out().scene.hint({}, 0);
+  for (auto &output : outputs_) {
+    output->scene.settleWorkspace();
+  }
+  hint(0, {}, 0);
   auto next = visible(seat_.focus()) ? seat_.focus() : focusIn(workspaces_.shown());
   arrange(next);
   if (next) {
@@ -4304,10 +4502,14 @@ uint32_t Screen::successorOf(uint32_t popup) {
 }
 
 void Screen::present(uint32_t window, bool fullscreen) {
-  workspaces_.shown().fullScreen(fullscreen ? window : 0);
+  auto *workspace = workspaces_.holding(window);
+  if (workspace == nullptr) {
+    return;
+  }
+  workspace->fullScreen(fullscreen ? window : 0);
   // No closing image, workspace slide or drop hint may cover the fullscreen app.
-  out().scene.settleEffects();
-  out().scene.hint({}, 0);
+  outputAt(workspace->output).scene.settleEffects();
+  hint(0, {}, 0);
   arrange(window);
   // Present the restored shell or fullscreen geometry even if the client draws no new frame.
   wake();
@@ -4323,7 +4525,7 @@ bool Screen::requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
   if (!enabled) {
     // A hidden workspace keeps its fullscreen window until it is shown again, so it can let it go
     // while hidden too.
-    if (workspace != &workspaces_.shown()) {
+    if (workspace != workspaces_.shownOn(workspace->output)) {
       workspace->fullScreen(0);
       arrange();
     } else {
@@ -4333,7 +4535,7 @@ bool Screen::requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
     return true;
   }
   auto focused = seat_.focus();
-  if (workspace != &workspaces_.shown() || !visible(window) ||
+  if (!workspace || workspace != workspaces_.shownOn(workspace->output) || !visible(window) ||
       (focused != window && !ownsPopup(window, focused))) {
     error = desktop::SystemCallError::kNotReady;
     return false;
@@ -4355,7 +4557,9 @@ bool Screen::visible(uint32_t window) {
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
     return false;
   }
-  auto fullscreen = workspaces_.shown().fullScreen();
+  // A fullscreen window hides the rest of its own output.
+  const auto *shown = workspaces_.shownOn(outputOf(window));
+  auto fullscreen = shown ? shown->fullScreen() : 0;
   return !fullscreen || belongsTo(window, fullscreen);
 }
 
@@ -4366,9 +4570,11 @@ void Screen::focus(uint32_t window) {
     }
     window = entry->parent;
   }
-  if (auto fullscreen = workspaces_.shown().fullScreen();
+  // Focusing another window on a fullscreen window's output leaves fullscreen there.
+  auto *shown = workspaces_.shownOn(outputOf(window));
+  if (auto fullscreen = shown ? shown->fullScreen() : 0;
       fullscreen && !belongsTo(window, fullscreen) && !isHud(window) && !trusted_) {
-    workspaces_.shown().fullScreen(0);
+    shown->fullScreen(0);
     arrange(window);
     wake();
   }
@@ -4406,18 +4612,21 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   auto *workspace = workspaces_.holding(window);
   if (workspace && workspace->fullScreen() == window) {
     // Keep the normal rectangle and preferred size while the client adapts to fullscreen.
-    width = desktop::compositor::logicalFor(out().scene.output().width, scale_);
-    height = desktop::compositor::logicalFor(out().scene.output().height, scale_);
+    const auto &screen = outputAt(workspace->output).scene.output();
+    width = desktop::compositor::logicalFor(screen.width, scale_);
+    height = desktop::compositor::logicalFor(screen.height, scale_);
     return true;
   }
 
-  // The frame around that content, in logical units: the border on every side and the caption.
+  // The frame around that content, in logical units: the border on every side and the caption,
+  // held to the area of the output it is on.
   using desktop::compositor::Frame;
   constexpr auto kBorder = Frame::kRing * Frame::kRings;
+  const auto &bounds = workspace ? workspace->layout : layout();
   auto frameWidth = std::max(width + 2 * kBorder, Frame::kMinimumWidth);
   auto frameHeight = std::max(height + 2 * kBorder + Frame::kCaptionHeight, Frame::kMinimumHeight);
-  frameWidth = std::min(frameWidth, std::max(layout().width(), Frame::kMinimumWidth));
-  frameHeight = std::min(frameHeight, std::max(layout().height(), Frame::kMinimumHeight));
+  frameWidth = std::min(frameWidth, std::max(bounds.width(), Frame::kMinimumWidth));
+  frameHeight = std::min(frameHeight, std::max(bounds.height(), Frame::kMinimumHeight));
   entry->preferredWidth = frameWidth;
   entry->preferredHeight = frameHeight;
 
@@ -4435,7 +4644,7 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
     auto &floating = workspace->floating;
     floating.reshape(window, desktop::compositor::besideArea(
                                  workspace->areaOf(entry->parent), frameWidth, frameHeight,
-                                 layout().width(), layout().height(), kBesideGap));
+                                 bounds.width(), bounds.height(), kBesideGap));
     auto granted = floating.areaOf(window);
     frameWidth = granted.width;
     frameHeight = granted.height;
@@ -4460,16 +4669,28 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   return true;
 }
 
-Rectangle Screen::onScreen(const Rectangle &area) const {
+Rectangle Screen::onScreen(uint32_t key, const Rectangle &area) const {
   using desktop::compositor::pixelsFor;
-  auto reserved = panel_ ? kPanelHeight : 0u;
+  auto reserved = reservedOn(key);
   return {pixelsFor(area.x, scale_), pixelsFor(area.y + reserved, scale_),
           pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)};
 }
 
+void Screen::hint(uint32_t key, const Rectangle &area, uint64_t now) {
+  for (uint32_t each = 0; each < outputs_.size(); ++each) {
+    auto &scene = outputAt(each).scene;
+    auto wanted = each == key ? area : Rectangle{};
+    if (scene.hint() != wanted) {
+      scene.hint(wanted, wanted.empty() ? 0 : now);
+    }
+  }
+}
+
 Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
-  auto width = std::max(layout().width() / 2, desktop::compositor::Frame::kMinimumWidth);
-  auto height = std::max(layout().height() / 2, desktop::compositor::Frame::kMinimumHeight);
+  const auto *home = workspaces_.holding(window);
+  const auto &layout = home ? home->layout : this->layout();
+  auto width = std::max(layout.width() / 2, desktop::compositor::Frame::kMinimumWidth);
+  auto height = std::max(layout.height() / 2, desktop::compositor::Frame::kMinimumHeight);
   if (const auto *entry = entryFor(window); entry && entry->preferredWidth) {
     width = entry->preferredWidth;
     height = entry->preferredHeight;
@@ -4482,7 +4703,7 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
 
 const desktop::compositor::WorkspaceTarget *Screen::targetAt(uint32_t window, int32_t x, int32_t y,
                                                              Rectangle &shown) {
-  if (!panel_ || workspaces_.shown().fullScreen() || y >= static_cast<int32_t>(kPanelHeight) ||
+  if (!panel_ || workspaces_.shownOn(0)->fullScreen() || y >= static_cast<int32_t>(kPanelHeight) ||
       rootOf(window) == panel_) {
     return nullptr;
   }
@@ -4562,19 +4783,27 @@ void Screen::springInto(uint32_t window, uint32_t workspace) {
 }
 
 void Screen::toFloating(uint32_t window, const Rectangle &area) {
-  workspaces_.shown().fullScreen(0);
-  layout().remove(window);
-  floating().add(window, area);
+  auto *home = workspaces_.holding(window);
+  if (home == nullptr) {
+    return;
+  }
+  home->fullScreen(0);
+  home->layout.remove(window);
+  home->floating.add(window, area);
   workspaces_.floated(window, true);
   arrange(window, Motion::kEase);
   focus(window);
 }
 
 void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
-  workspaces_.shown().fullScreen(0);
-  floating().remove(window);
-  if (!layout().drop(window, drop)) {
-    layout().add(window, drop.beside);
+  auto *home = workspaces_.holding(window);
+  if (home == nullptr) {
+    return;
+  }
+  home->fullScreen(0);
+  home->floating.remove(window);
+  if (!home->layout.drop(window, drop)) {
+    home->layout.add(window, drop.beside);
   }
   workspaces_.floated(window, false);
   arrange(window, Motion::kEase);
@@ -4588,16 +4817,28 @@ void Screen::arrange(uint32_t successor, Motion motion) {
 
   std::vector<Placement> placements;
   auto ease = motion == Motion::kEase && onGpu() ? std::optional(monotonicNow()) : std::nullopt;
-  auto width = desktop::compositor::logicalFor(out().scene.output().width, scale_);
-  auto height = desktop::compositor::logicalFor(out().scene.output().height, scale_);
-  auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
-  workspaces_.resize(0, width, height - reserved);
-  // The most content a floating window may have, as resizeFloating holds a size asked for.
-  using desktop::compositor::Frame;
-  constexpr auto kBorder = Frame::kRing * Frame::kRings;
-  auto largestWidth = std::max(width, Frame::kMinimumWidth) - 2 * kBorder;
-  auto largestHeight =
-      std::max(height - reserved, Frame::kMinimumHeight) - 2 * kBorder - Frame::kCaptionHeight;
+  using desktop::compositor::logicalFor;
+  using desktop::compositor::pixelsFor;
+
+  // Each output composed onto has its workspaces laid out for its area below its panel, a new one
+  // showing a workspace of its own. One that went dark gives its workspaces to the first, which
+  // shows the one it showed if that held the focus. The first keeps its workspaces while dark.
+  auto generation = workspaces_.generation();
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    const auto &output = outputAt(key);
+    if (key == 0 || (output.active && output.surface)) {
+      auto width = logicalFor(output.scene.output().width, scale_);
+      auto height = logicalFor(output.scene.output().height, scale_);
+      if (!workspaces_.resize(key, width, height - reservedOn(key))) {
+        desktop::base::logWarning("Output %u has no workspace to show.", output.identifier);
+      }
+    } else if (const auto *shown = workspaces_.shownOn(key)) {
+      workspaces_.remove(key, shown->holds(seat_.focus()));
+    }
+  }
+  if (workspaces_.generation() != generation) {
+    answerWorkspaces();
+  }
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
   // display.
@@ -4605,7 +4846,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   for (auto &overlay : overlays_) {
     if (auto *entry = entryFor(overlay.window); entry && entry->hud) {
       // One over a window that went or left the screen closes, and stays where it was meanwhile.
-      auto area = hudArea(entry->hudRequest);
+      auto area = hudArea(entry->hudRequest, entry->output);
       if (area.empty()) {
         entry->service->close();
       } else {
@@ -4614,15 +4855,31 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       continue;
     }
     if (const auto *entry = entryFor(overlay.window); entry && entry->trusted) {
-      overlay.area = trustedArea(entry->trustedWidth, entry->trustedHeight);
+      overlay.area = trustedArea(entry->trustedWidth, entry->trustedHeight, entry->output);
       continue;
     }
-    overlay.area = hold(static_cast<int32_t>(overlay.area.x), static_cast<int32_t>(overlay.area.y),
-                        overlay.area.width, overlay.area.height);
+    overlay.area =
+        hold(outputOf(overlay.window), static_cast<int32_t>(overlay.area.x),
+             static_cast<int32_t>(overlay.area.y), overlay.area.width, overlay.area.height);
   }
 
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
+    auto key = outputOf(identifier);
+    auto &output = outputAt(key);
+    auto &scene = output.scene;
+    auto width = logicalFor(scene.output().width, scale_);
+    auto height = logicalFor(scene.output().height, scale_);
+    auto reserved = reservedOn(key);
+
+    // A window going to another output leaves the scene it was in for that output's.
+    if (entry.placedOn != key) {
+      outputAt(entry.placedOn).scene.forget(identifier, onGpu() ? monotonicNow() : 0);
+      entry.placedOn = key;
+      scene.place(identifier, {}, {});
+      entry.service->moveTo(scene);
+    }
+
     auto *workspace = workspaces_.holding(identifier);
     auto tiled = workspace && workspace->layout.holds(identifier);
     auto area = workspace ? workspace->areaOf(identifier) : Rectangle{};
@@ -4631,6 +4888,10 @@ void Screen::arrange(uint32_t successor, Motion motion) {
                                                      area.bottom() < height - reserved}
                         : desktop::compositor::Sides{};
     area.y += reserved;
+    // Overlays are placed in the logical units every output shares, and the rest within their
+    // output's.
+    auto originX = output.x;
+    auto originY = output.y;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
     } else if (const auto *overlay = overlayFor(identifier)) {
@@ -4639,33 +4900,40 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       if (const auto *owner = entry.menu ? entryFor(entry.popupOwner) : nullptr) {
         auto placed = std::ranges::find_if(
             overlays_, [identifier](const Overlay &each) { return each.window == identifier; });
-        placed->area = menuArea(anchorOf(entry, *owner), entry.menuWidth, entry.menuHeight);
+        placed->area = menuArea(key, anchorOf(entry, *owner), entry.menuWidth, entry.menuHeight);
       }
       area = overlay->area;
+      originX = 0;
+      originY = 0;
     }
 
-    // Logical coordinates are converted to output pixels here. The frame is inset in pixels because
-    // pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width): a content rectangle computed in
-    // logical units would not line up with the border drawn around it. For the same reason a
-    // tile's edges are each converted, so that neighbors meet without overlapping and each draws
-    // its own part of the splitter between them.
-    auto left = desktop::compositor::pixelsFor(area.x, scale_);
-    auto top = desktop::compositor::pixelsFor(area.y, scale_);
+    // Logical coordinates are converted to pixels of the space every output shares here. The frame
+    // is inset in pixels because pixelsFor(x) + pixelsFor(width) is not pixelsFor(x + width): a
+    // content rectangle computed in logical units would not line up with the border drawn around
+    // it. For the same reason a tile's edges are each converted, so that neighbors meet without
+    // overlapping and each draws its own part of the splitter between them.
+    auto left = pixelsFor(area.x, scale_);
+    auto top = pixelsFor(area.y, scale_);
     desktop::compositor::Bounds frame{
-        tiled ? Rectangle{left, top, desktop::compositor::pixelsFor(area.right(), scale_) - left,
-                          desktop::compositor::pixelsFor(area.bottom(), scale_) - top}
-              : Rectangle{left, top, desktop::compositor::pixelsFor(area.width, scale_),
-                          desktop::compositor::pixelsFor(area.height, scale_)},
+        tiled ? Rectangle{originX + left, originY + top, pixelsFor(area.right(), scale_) - left,
+                          pixelsFor(area.bottom(), scale_) - top}
+              : Rectangle{originX + left, originY + top, pixelsFor(area.width, scale_),
+                          pixelsFor(area.height, scale_)},
         shared};
     auto fullscreen = workspace && workspace->fullScreen() == identifier;
     if (fullscreen) {
       // Use the physical output extent so fractional density cannot leave an uncovered edge.
-      frame = Rectangle{0, 0, out().scene.output().width, out().scene.output().height};
+      frame = Rectangle{output.x, output.y, scene.output().width, scene.output().height};
     }
     // Equal rectangles give drawing and input the same undecorated content area.
     auto content = (fullscreen || identifier == panel_ || overlayFor(identifier))
                        ? static_cast<const Rectangle &>(frame)
-                       : out().scene.frame().content(frame);
+                       : scene.frame().content(frame);
+    // The scene is the output's own, its origin at the output's corner.
+    auto inScene = [&output](const Rectangle &shared) {
+      return Rectangle{shared.x - output.x, shared.y - output.y, shared.width, shared.height};
+    };
+    desktop::compositor::Bounds sceneFrame{inScene(frame), frame.shared};
 
     // A HUD surface is the panel's, and closes with it.
     if (entry.hud && !panel_ && !entry.withdrawn) {
@@ -4690,16 +4958,22 @@ void Screen::arrange(uint32_t successor, Motion motion) {
           successor = next;
         }
       }
-      out().scene.place(identifier, {}, {});
+      scene.place(identifier, {}, {});
       continue;
     }
 
     // Converted back to logical units for the client, rounded down by logicalFor so a window is
     // never told it is larger than the memory it is about to receive. A tab waiting behind another
-    // is configured as the one shown is, so showing it is immediate.
-    entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
-                               desktop::compositor::logicalFor(content.height, scale_), scale_,
-                               fullscreen, {largestWidth, largestHeight, entry.resized});
+    // is configured as the one shown is, so showing it is immediate. The most content a floating
+    // window may have is its output's area, as resizeFloating holds a size asked for.
+    using desktop::compositor::Frame;
+    constexpr auto kBorder = Frame::kRing * Frame::kRings;
+    auto largestWidth = std::max(width, Frame::kMinimumWidth) - 2 * kBorder;
+    auto largestHeight =
+        std::max(height - reserved, Frame::kMinimumHeight) - 2 * kBorder - Frame::kCaptionHeight;
+    entry.service->reconfigure(logicalFor(content.width, scale_),
+                               logicalFor(content.height, scale_), scale_, fullscreen,
+                               {largestWidth, largestHeight, entry.resized});
 
     // Its client hears when it comes on screen or goes off, so it can stop drawing what no one
     // sees. A popup's owner hiding withdraws it, so it hears neither.
@@ -4719,7 +4993,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
           successor = next;
         }
       }
-      out().scene.place(identifier, {}, {});
+      scene.place(identifier, {}, {});
       continue;
     }
 
@@ -4732,9 +5006,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
                    : !tiled                                 ? Scene::Surface::kFloating
                                                             : Scene::Surface::kFlat;
     // A modeless dialog shades nothing, since its parent is not blocked.
-    out().scene.place(identifier, frame, content, surface,
-                      surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
-                      entry.parent && panel_ && rootOf(identifier) == panel_, ease);
+    scene.place(identifier, sceneFrame, inScene(content), surface,
+                surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
+                entry.parent && panel_ && rootOf(identifier) == panel_, ease);
     auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
@@ -4745,8 +5019,8 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     if (frame != content) {
       auto index = static_cast<uint32_t>(std::ranges::find(tabs, identifier) - tabs.begin());
       auto count = tabs.empty() ? 1u : static_cast<uint32_t>(tabs.size());
-      auto icon = out().scene.frame().iconOf(frame, count, index < count ? index : 0);
-      auto caption = out().scene.frame().captionOf(frame);
+      auto icon = scene.frame().iconOf(frame, count, index < count ? index : 0);
+      auto caption = scene.frame().captionOf(frame);
       if (!icon.empty()) {
         entry.menuAnchor = {icon.x, caption.y, icon.width, caption.height};
       }
@@ -4762,15 +5036,17 @@ void Screen::arrange(uint32_t successor, Motion motion) {
 
   // Floating windows go above the tree, in the order they were raised, and overlays above them.
   auto toTop = [&placements, this](uint32_t window) {
-    out().scene.raise(window);
+    sceneOf(window).raise(window);
     auto found = std::ranges::find_if(
         placements, [window](const Placement &placement) { return placement.window == window; });
     if (found != placements.end()) {
       std::rotate(found, found + 1, placements.end());
     }
   };
-  for (auto window : floating().order()) {
-    toTop(window);
+  for (auto key : workspaces_.outputs()) {
+    for (auto window : workspaces_.shownOn(key)->floating.order()) {
+      toTop(window);
+    }
   }
 
   // Overlays go last in both orders, which is what makes them overlays. Drawing follows the scene's
@@ -4800,7 +5076,10 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   // The seat is updated last, since which window is under the pointer depends on where the windows
   // went.
   std::vector<Delivery> deliveries;
-  seat_.place(std::move(placements), deliveries, successor);
+  // Focus taken from a window that went stays on the output a person is working on.
+  const auto &current = outputAt(workspaces_.current());
+  seat_.place(std::move(placements), deliveries, successor,
+              {current.x, current.y, current.scene.output().width, current.scene.output().height});
   deliver(deliveries);
 
   // Then the frames and cursor, since the active window, the button under the pointer and the edge
@@ -4847,7 +5126,7 @@ void Screen::redecorate() {
       }
     }
 
-    out().scene.decorate(identifier, chrome, now);
+    outputAt(entry.placedOn).scene.decorate(identifier, chrome, now);
   }
 }
 
@@ -4963,11 +5242,11 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   showCursorPicture(output);
   if (primary(output)) {
     seat_.attach(width, height, scale_);
-    arrange();
-  } else {
-    wake(output);
   }
+  // Where the outputs sit decides where their windows go.
   arrangeOutputs();
+  arrange();
+  wake(output);
   return true;
 }
 
@@ -5295,7 +5574,7 @@ void Screen::stopGpu(const std::string &why) {
   out().awaitingImage = false;
   out().pacing.clear();
   out().snapshotPass = 0;
-  answer(UINT64_MAX, 0);
+  answer(out(), UINT64_MAX, 0);
   if (out().blankWhenShown) {
     out().blankWhenShown = false;
     executor_.spawn(setBlank());
@@ -5537,19 +5816,19 @@ desktop::base::Task Screen::present(Output &output) {
     auto drew = !rectangles.empty() || direct;
 
     // The trusted window takes input only once it has been on the screen a while, counted from the
-    // pass that first drew it. Windows are on the first output only.
-    auto showsWindows = primary(output);
+    // pass that first drew it.
+    auto key = keyOf(output);
     if (auto *entry = entryFor(trusted_);
-        showsWindows && entry && drew && entry->service->drawn()) {
+        entry && entry->placedOn == key && drew && entry->service->drawn()) {
       entry->trustedInput.shown(composited);
     }
 
-    // A pass carries the commits whose damage it took. One on the GPU that left damage for later
-    // took none of it.
-    if (showsWindows && (!gpu || drew || !output.scene.dirty())) {
+    // A pass carries the commits whose damage it took, of the windows in its scene. One on the GPU
+    // that left damage for later took none of it.
+    if (!gpu || drew || !output.scene.dirty()) {
       for (auto &entry : windows_) {
-        if (carries(entry, composited)) {
-          entry.service->carry(pass.sequence);
+        if (entry.placedOn == key && carries(entry, composited)) {
+          entry.service->carry(key, pass.sequence);
         }
       }
       for (auto &redraw : output.redrawing) {
@@ -5603,10 +5882,10 @@ desktop::base::Task Screen::present(Output &output) {
         output.presentsQueued.push_back(
             {output.presentsQueued.back().present, pass.sequence, 0, {}});
       } else {
-        answer(pass.sequence, output.dark ? 0 : monotonicNow());
+        answer(output, pass.sequence, output.dark ? 0 : monotonicNow());
       }
       if (early && (direct || drew)) {
-        composed(pass.sequence);
+        composed(output, pass.sequence);
       }
 
       // Nothing was awaited, so nothing arrived meanwhile, and what arrives next waits for this
@@ -5651,9 +5930,7 @@ desktop::base::Task Screen::present(Output &output) {
       pass.present = static_cast<uint32_t>(flushed - composited);
       record(output, pass);
     }
-    if (showsWindows) {
-      answer(pass.sequence, idle_.blank() ? 0 : flushed);
-    }
+    answer(output, pass.sequence, idle_.blank() ? 0 : flushed);
 
     again = drew;
   }
@@ -5729,17 +6006,20 @@ void Screen::record(Output &output, const Pass &pass) {
   output.passes.push_back(pass);
 }
 
-void Screen::answer(uint64_t pass, uint64_t presented) {
-  auto deadline = (presented && onGpu() && !out().dark) ? out().pacing.deadline(monotonicNow()) : 0;
+void Screen::answer(Output &output, uint64_t pass, uint64_t presented) {
+  auto deadline = (presented && primary(output) && onGpu() && !output.dark)
+                      ? output.pacing.deadline(monotonicNow())
+                      : 0;
 
   // By identifier, because a client can close its channel while a rectangle of its frame is in
   // flight and reap() is then free to take the window away. A window not on the screen was answered
-  // without being shown.
+  // without being shown. Each window answers only what this output's passes carried.
+  auto key = keyOf(output);
   for (auto &entry : windows_) {
     auto shown = visible(entry.service->identifier());
-    entry.service->presented(pass, shown ? presented : 0, shown ? deadline : 0);
+    entry.service->presented(key, pass, shown ? presented : 0, shown ? deadline : 0);
   }
-  std::erase_if(out().redrawing, [pass](Redraw &redraw) {
+  std::erase_if(output.redrawing, [pass](Redraw &redraw) {
     auto due = redraw.carried && (redraw.carried <= pass);
     if (due) {
       redraw.context.reply();
@@ -5748,11 +6028,12 @@ void Screen::answer(uint64_t pass, uint64_t presented) {
   });
 }
 
-void Screen::composed(uint64_t pass) {
-  auto deadline = out().dark ? 0 : out().pacing.deadline(monotonicNow());
+void Screen::composed(Output &output, uint64_t pass) {
+  auto deadline = output.dark ? 0 : output.pacing.deadline(monotonicNow());
+  auto key = keyOf(output);
   for (auto &entry : windows_) {
     auto shown = visible(entry.service->identifier());
-    entry.service->composed(pass, shown ? deadline : 0);
+    entry.service->composed(key, pass, shown ? deadline : 0);
   }
 }
 
@@ -5802,7 +6083,7 @@ void Screen::shown(uint64_t present) {
     upTo = queued.pass;
   }
   if (upTo) {
-    answer(upTo, presented);
+    answer(out(), upTo, presented);
     if (out().snapshotPass && (upTo >= out().snapshotPass)) {
       out().snapshotPass = 0;
     }
@@ -7250,7 +7531,10 @@ desktop::base::Task Screen::watchMode(Output &output) {
     if (output.active != was) {
       desktop::base::logInfo("Output %u is %s.", output.identifier,
                              output.active ? "lit again" : "dark");
+      // A dark output's workspaces go to the first.
       arrangeOutputs();
+      arrange();
+      wake();
     }
   }
 }

@@ -286,7 +286,8 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
   }
 }
 
-void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor) {
+void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor,
+                 const Rectangle &within) {
   windows_ = std::move(windows);
   if (relativeOwner_) {
     auto *owner = placementOf(relativeOwner_);
@@ -303,12 +304,14 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
 
   // Keyboard focus stays put. Re-laying out windows (one arriving or leaving, a divider moving) is
   // not a user choosing another window, so focus changes only if its window has gone. Then it moves
-  // to the successor the caller named, or the newest remaining window, since windows on screen
-  // with none focused would swallow every key.
+  // to the successor the caller named, or the newest remaining window within the area given, since
+  // windows on screen with none focused would swallow every key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
     if (const auto *named = placementOf(successor); !named || named->keyless) {
-      auto newest = std::find_if(windows_.rbegin(), windows_.rend(),
-                                 [](const Placement &placement) { return !placement.keyless; });
+      auto newest =
+          std::find_if(windows_.rbegin(), windows_.rend(), [&within](const Placement &placement) {
+            return !placement.keyless && (within.empty() || !placement.frame.meet(within).empty());
+          });
       successor = newest == windows_.rend() ? 0 : newest->window;
     }
     refocus(successor, into);
