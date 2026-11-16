@@ -48,8 +48,9 @@ public:
 
   // The width of `value` in logical units, as Tree::measure takes it.
   float measure(std::string_view value) const;
-  // The same in the tabular face.
+  // The same in the tabular face, and in the heading face.
   float measureTabular(std::string_view value) const;
+  float measureHeading(std::string_view value) const;
 
 private:
   Faces() = default;

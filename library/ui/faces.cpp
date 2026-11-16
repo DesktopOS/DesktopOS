@@ -44,4 +44,8 @@ float Faces::measure(std::string_view value) const {
 float Faces::measureTabular(std::string_view value) const {
   return scale_ ? static_cast<float>(tabular_->measure(value)) * 120.0f / scale_ : 0.0f;
 }
+
+float Faces::measureHeading(std::string_view value) const {
+  return scale_ ? static_cast<float>(heading_->measure(value)) * 120.0f / scale_ : 0.0f;
+}
 } // namespace desktop::ui

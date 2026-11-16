@@ -651,32 +651,44 @@ bool Tree::closeOverlay() {
   }
   return true;
 }
-void Tree::measure(std::function<float(std::string_view)> width) {
+namespace {
+// `width`, keeping what it measures, shared by the function so a copy of the tree keeps a cache
+// that is right for it; or none.
+std::function<float(std::string_view)> kept(std::function<float(std::string_view)> width) {
   if (!width) {
-    measure_ = {};
-    return;
+    return {};
   }
-  // Shared by the function, so a copy of the tree keeps a cache that is right for it.
   struct Kept {
     std::function<float(std::string_view)> width;
     std::unordered_map<std::string, float> widths;
   };
-  auto kept = std::make_shared<Kept>();
-  kept->width = std::move(width);
-  measure_ = [kept](std::string_view text) {
+  auto held = std::make_shared<Kept>();
+  held->width = std::move(width);
+  return [held](std::string_view text) {
     // Editing measures a field's every prefix, so the cache starts again rather than growing.
     constexpr size_t kMostKept = 2048;
     std::string key(text);
-    if (auto found = kept->widths.find(key); found != kept->widths.end()) {
+    if (auto found = held->widths.find(key); found != held->widths.end()) {
       return found->second;
     }
-    if (kept->widths.size() >= kMostKept) {
-      kept->widths.clear();
+    if (held->widths.size() >= kMostKept) {
+      held->widths.clear();
     }
-    auto measured = kept->width(text);
-    kept->widths.emplace(std::move(key), measured);
+    auto measured = held->width(text);
+    held->widths.emplace(std::move(key), measured);
     return measured;
   };
+}
+} // namespace
+
+void Tree::measure(std::function<float(std::string_view)> width) {
+  measure_ = kept(std::move(width));
+}
+void Tree::measureHeadings(std::function<float(std::string_view)> width) {
+  measureHeading_ = kept(std::move(width));
+}
+float Tree::measureHeading(std::string_view text) const {
+  return measureHeading_ ? measureHeading_(text) : measureText(text);
 }
 float Tree::measureText(std::string_view text) const {
   return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;

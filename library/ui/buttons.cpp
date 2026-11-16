@@ -30,7 +30,9 @@ public:
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     const auto &e = node.element;
     const auto &measure = tree.measurer();
-    float width = measure ? std::ceil(measure(e.label)) : 0;
+    float width = !measure                        ? 0
+                  : style_ == LabelStyle::Heading ? std::ceil(tree.measureHeading(e.label))
+                                                  : std::ceil(measure(e.label));
     if (!wrap_ || !std::isfinite(constraints.maxWidth)) {
       return {width, kLine};
     }

@@ -887,6 +887,9 @@ public:
   // Widths are kept as they are measured, since layout asks for the same text many times, until the
   // measure is set again; set it again when what it measures with changes.
   void measure(std::function<float(std::string_view)> width);
+  // The same for text in the heading face, which a label of LabelStyle::Heading is sized by.
+  // Without one, headings are measured as other text is.
+  void measureHeadings(std::function<float(std::string_view)> width);
   // A key press on the focused control. Space holds a button, checkbox, radio button or icon, which
   // the matching keyUp activates, as Windows does. On a slider, Up and Right move a step up and
   // Down and Left a step down, Page Up and Page Down a page, and Home and End go to the minimum and
@@ -1029,6 +1032,8 @@ public:
   // The width of `text` in logical units, by the tree's measure or eight units a byte without one.
   float measureText(std::string_view text) const;
   const std::function<float(std::string_view)> &measurer() const { return measure_; }
+  // The width of `text` in the heading face, by the heading measure, or as measureText without one.
+  float measureHeading(std::string_view text) const;
   // The cell of the fixed-width face the tree is drawn with (Faces::cell), which an editor lays its
   // text out in: eight by sixteen units until its owner gives it one. Laid out again on the next
   // layout().
@@ -1161,7 +1166,7 @@ private:
   Id wheeled_;    // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
-  std::function<float(std::string_view)> measure_;
+  std::function<float(std::string_view)> measure_, measureHeading_;
   Cell cell_;
   float scale_ = 1;
   float width_ = 0, height_ = 0, padding_ = 8;

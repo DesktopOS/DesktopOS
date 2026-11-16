@@ -72,7 +72,9 @@ What a child gets along each axis is its [`Length`](../../user-include/ui/contro
 one), or a fill with a weight. Every length keeps to its `minimum` and `maximum`. Content is the
 natural width when the control has one, as a button, check box, radio button or combo box does
 once the application gives the tree a text measure with `Tree::measure`; without one, content
-fills. A button is as wide as its label plus 8 either side, at least 72.
+fills. A label of `LabelStyle::Heading` is measured in the heading face, by the measure
+`Tree::measureHeadings` gives, which the window host sets with the other, or by the text measure
+without one. A button is as wide as its label plus 8 either side, at least 72.
 
 A row gives its fixed and content children their widths, shrinking them in proportion when they
 do not fit, and shares what is left among its fills by weight, after the gap its `Arrangement`
