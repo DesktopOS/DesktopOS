@@ -24,6 +24,26 @@ const Floating::Entry *Floating::find(uint32_t window) const {
   return const_cast<Floating *>(this)->find(window);
 }
 
+Rectangle besideArea(const Rectangle &parent, uint32_t width, uint32_t height, uint32_t areaWidth,
+                     uint32_t areaHeight, uint32_t gap) {
+  width = std::min(width, areaWidth);
+  height = std::min(height, areaHeight);
+  auto right = static_cast<int64_t>(parent.x) + parent.width + gap;
+  auto left = static_cast<int64_t>(parent.x) - gap - width;
+  int64_t x = 0;
+  if (right + width <= areaWidth) {
+    x = right;
+  } else if (left >= 0) {
+    x = left;
+  } else if (static_cast<int64_t>(areaWidth) - (static_cast<int64_t>(parent.x) + parent.width) >=
+             static_cast<int64_t>(parent.x)) {
+    x = static_cast<int64_t>(areaWidth) - width;
+  }
+  auto y = static_cast<int64_t>(parent.y) + (static_cast<int64_t>(parent.height) - height) / 2;
+  y = std::clamp<int64_t>(y, 0, static_cast<int64_t>(areaHeight) - height);
+  return {static_cast<uint32_t>(x), static_cast<uint32_t>(y), width, height};
+}
+
 Rectangle Floating::hold(int64_t x, int64_t y, int64_t width, int64_t height) const {
   auto wide = static_cast<int64_t>(width_);
   auto high = static_cast<int64_t>(height_);

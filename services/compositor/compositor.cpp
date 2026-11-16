@@ -986,6 +986,9 @@ public:
   // kinds.
   bool reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width, uint32_t &height);
 
+  // How far a modeless dialog stands off from its parent's side, in logical units.
+  static constexpr uint32_t kBesideGap = 8;
+
   // A dialog's frame size before its client sets one, in logical units.
   static constexpr uint32_t kDialogStartWidth = 320;
   static constexpr uint32_t kDialogStartHeight = 200;
@@ -1309,9 +1312,10 @@ private:
     bool returned = false;
 
     // The window this is a dialog of, or zero, and whether the dialog is modeless: neither modal
-    // to it nor ever focused.
+    // to it nor ever focused, and placed beside it by the first size its client asks for.
     uint32_t parent = 0;
     bool modeless = false;
+    bool beside = false;
     // Popup ownership is distinct from dialog modality; withdrawn popups have no scene/seat area.
     // `popupRoot` is the window a chain of popups belongs to, which is not itself a popup.
     uint32_t popupOwner = 0;
@@ -2052,6 +2056,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // It joins its parent's workspace, shown or not; the panel's joins the one shown.
     windows_.back().parent = parent;
     windows_.back().modeless = modeless;
+    windows_.back().beside = modeless;
     Rectangle over{0, 0, layout().width(), layout().height()};
     auto *home = &workspaces_.shown();
     if (auto *holding = workspaces_.holding(parent)) {
@@ -4222,10 +4227,22 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   // In whichever workspace holds it, shown or not. A window that went back to where its
   // application's last one floated keeps that area the first time, and is told the size it has.
   auto returned = std::exchange(entry->returned, false);
+  auto beside = std::exchange(entry->beside, false);
   if (workspace && workspace->floating.holds(window) && returned) {
     auto area = workspace->floating.areaOf(window);
     frameWidth = area.width;
     frameHeight = area.height;
+  } else if (workspace && workspace->floating.holds(window) && beside &&
+             workspace->holds(entry->parent)) {
+    // A modeless dialog shows what its parent chooses, so it covers as little of it as it can.
+    auto &floating = workspace->floating;
+    floating.reshape(window, desktop::compositor::besideArea(
+                                 workspace->areaOf(entry->parent), frameWidth, frameHeight,
+                                 layout().width(), layout().height(), kBesideGap));
+    auto granted = floating.areaOf(window);
+    frameWidth = granted.width;
+    frameHeight = granted.height;
+    arrange();
   } else if (workspace && workspace->floating.holds(window)) {
     auto &floating = workspace->floating;
     auto area = floating.areaOf(window);

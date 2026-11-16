@@ -808,8 +808,12 @@ as an ordinary floating window, though it still cannot be tiled or fullscreen.
 
 A dialog opened `modeless` is neither modal nor ever focused, for a window that shows what its
 parent chooses, as a file's preview follows the selection while the person types at the parent.
-It opens without taking focus, and a press on it, its frame included, reaches it, or grabs the
-frame, without focusing it, but raises it; focus passing on from a window that went never lands on
+The first size its client asks for places it beside its parent rather than over it: right of it
+where there is room, or else left of it, or else as far toward the side with more room as the area
+below the panel allows, with its middle level with the parent's (`besideArea` in
+[floating.h](compositor/floating.h), tested on the build machine). It opens without taking focus,
+and a press on it, its frame included, reaches it, or grabs the frame, without focusing it, but
+raises it; focus passing on from a window that went never lands on
 it, and focusing it focuses its parent instead. Its parent is pressed and typed at as though it were
 not there, and is not shaded. It stays above its parent in the floating layer, raised whenever the
 parent is, and its caption is active while its parent's is. Since it never has the keyboard, its

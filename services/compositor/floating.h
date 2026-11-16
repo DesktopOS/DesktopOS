@@ -13,6 +13,14 @@
 
 namespace desktop::compositor {
 
+// Where a window `width` by `height` goes beside `parent`, in an area `areaWidth` by `areaHeight`,
+// as a modeless dialog opens: right of it with `gap` between where there is room, or else left of
+// it, or else as far toward the side with more room as the area allows, so it covers as little of
+// its parent as it can. Its middle is level with the parent's, held inside the area, as is all of
+// it, shrunk if it must be.
+Rectangle besideArea(const Rectangle &parent, uint32_t width, uint32_t height, uint32_t areaWidth,
+                     uint32_t areaHeight, uint32_t gap);
+
 // The floating layer: framed windows above the tiled ones, each where the person put it and as
 // large as they made it, overlapping in the order they were last raised. See services/windows.md.
 //

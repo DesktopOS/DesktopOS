@@ -105,6 +105,23 @@ int main() {
     check("a caption stretches nothing", floating.areaOf(1).bottom() == 800);
   }
 
+  // A modeless dialog goes beside its parent, where it covers least of it.
+  {
+    using desktop::compositor::besideArea;
+    check("right of a parent where there is room",
+          besideArea({100, 100, 300, 200}, 200, 100, 1000, 800, 8), {408, 150, 200, 100});
+    check("left where the right has none", besideArea({600, 100, 300, 200}, 200, 100, 1000, 800, 8),
+          {392, 150, 200, 100});
+    check("toward the side with more room where neither has it",
+          besideArea({200, 300, 600, 400}, 500, 300, 1200, 800, 8), {700, 350, 500, 300});
+    check("or the left when that has more",
+          besideArea({400, 300, 600, 400}, 500, 300, 1200, 800, 8), {0, 350, 500, 300});
+    check("held inside the area down", besideArea({100, 700, 300, 100}, 200, 300, 1000, 800, 8),
+          {408, 500, 200, 300});
+    check("and shrunk to it", besideArea({0, 0, 1000, 800}, 2000, 1000, 1000, 800, 8),
+          {0, 0, 1000, 800});
+  }
+
   if (failures) {
     printf("%d floating placement(s) were wrong.\n", failures);
     return 1;
