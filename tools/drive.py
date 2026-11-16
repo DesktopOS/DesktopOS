@@ -98,6 +98,10 @@ GOLDEN_SECONDS = 10.0
 # one level, which nobody could see.
 TOLERANCE = 1
 
+# How long a typed or pressed key is held down, and the pause after each typed character.
+KEY_HOLD = 0.03
+KEY_GAP = 0.04
+
 # The background machine's record, in the mode's directory: its process and control socket.
 SESSION = "drive.json"
 
@@ -376,6 +380,8 @@ class Machine:
         self.private = tempfile.mkdtemp(prefix="desktop-drive-")
         self.process = None
         self.qmp = None
+        self.qmp_lock = threading.Lock()
+        self.releases: list[threading.Timer] = []
         self.log = None
         try:
             self.boot(arguments)
@@ -437,9 +443,12 @@ class Machine:
 
     def end(self) -> None:
         """Ends QEMU, which writes nothing more to the volumes once it is gone, and releases the directory."""
-        if self.qmp is not None:
-            self.qmp.close()
-            self.qmp = None
+        for release in self.releases:
+            release.cancel()
+        with self.qmp_lock:
+            if self.qmp is not None:
+                self.qmp.close()
+                self.qmp = None
         if self.process is not None:
             run.stop(self.process)
             self.process = None
@@ -486,11 +495,34 @@ class Machine:
                 raise StepError("not on the console after " + str(step.get("timeout", WAIT_SECONDS)) + " seconds")
             time.sleep(0.1)
 
-    def send_keys(self, codes: list[str], hold: float = 0.03) -> None:
-        # QEMU lets go after the hold time and answers at once, so later steps run while the keys are down.
-        self.qmp.execute(
-            "send-key", {"keys": [{"type": "qcode", "data": code} for code in codes], "hold-time": round(hold * 1000)}
+    def command(self, name: str, arguments: dict | None = None) -> None:
+        """Sends a QMP command. A held key's release comes from a timer thread, so commands take turns."""
+        with self.qmp_lock:
+            if self.qmp is None:
+                raise StepError("QEMU has exited")
+            self.qmp.execute(name, arguments)
+
+    def key_event(self, code: str, down: bool) -> None:
+        self.command(
+            "input-send-event",
+            {"events": [{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}]},
         )
+
+    def press_keys(self, codes: list[str]) -> None:
+        for code in codes:
+            self.key_event(code, True)
+
+    def release_keys(self, codes: list[str]) -> None:
+        for code in reversed(codes):
+            self.key_event(code, False)
+
+    def send_keys(self, codes: list[str]) -> None:
+        # Each press and release goes to the guest as it is sent, timed here rather than by QEMU's send-key. That
+        # queues them behind delays of its own and drops what arrives once 50 are waiting, which a long typed line
+        # overruns, losing keys and leaving Shift up or down partway through.
+        self.press_keys(codes)
+        time.sleep(KEY_HOLD)
+        self.release_keys(codes)
 
     def do_type(self, text, step) -> str:
         if not isinstance(text, str):
@@ -505,17 +537,29 @@ class Machine:
                 raise StepError("no key on a US keyboard types " + repr(character))
         for codes in chords:
             self.send_keys(codes)
-            time.sleep(0.04)
+            time.sleep(KEY_GAP)
         return ""
 
     def do_key(self, text, step) -> str:
         if not isinstance(text, str) or not text:
             raise StepError("key takes key names joined by -")
-        hold = step.get("hold", 0.03)
+        codes = key_codes(text)
+        if "hold" not in step:
+            self.send_keys(codes)
+            return ""
+        hold = step["hold"]
         if isinstance(hold, bool) or not isinstance(hold, (int, float)) or not 0 < hold <= 10:
             raise StepError("hold is seconds, more than 0 and at most 10")
-        self.send_keys(key_codes(text), hold)
+        self.press_keys(codes)
+        release = threading.Timer(hold, self.release_held, args=(codes,))
+        release.daemon = True
+        self.releases.append(release)
+        release.start()
         return ""
+
+    def release_held(self, codes: list[str]) -> None:
+        with suppress(StepError, OSError, ConnectionError, RuntimeError):
+            self.release_keys(codes)
 
     def pointer(self, x: int, y: int) -> None:
         width, height = self.size
@@ -527,7 +571,7 @@ class Machine:
         def scaled(position: int, size: int) -> int:
             return min(32767, (position * 32768 + size - 1) // size)
 
-        self.qmp.execute(
+        self.command(
             "input-send-event",
             {
                 "events": [
@@ -546,7 +590,7 @@ class Machine:
         self.pointer(x, y)
 
     def button(self, name: str, down: bool) -> None:
-        self.qmp.execute("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
+        self.command("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
         time.sleep(0.04)
 
     def do_click(self, value, step) -> str:
@@ -599,14 +643,14 @@ class Machine:
     def do_link(self, value, step) -> str:
         if not isinstance(value, bool):
             raise StepError("link takes true or false")
-        self.qmp.execute("set_link", {"name": "net0", "up": value})
+        self.command("set_link", {"name": "net0", "up": value})
         return ""
 
     def screen(self) -> tuple[int, int, bytes]:
         if self.gpu:
             raise StepError("the UTM machine's display gives QMP no picture")
         path = os.path.join(self.private, "screen.ppm")
-        self.qmp.execute("screendump", {"filename": path})
+        self.command("screendump", {"filename": path})
         width, height, rgb = read_ppm(path)
         os.remove(path)
         self.size = (width, height)
