@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Task contexts, one shown at a time
+ *   Task contexts, one shown on each output
  *   Desktop Core Program
  **********************************************************/
 #include "workspaces.h"
@@ -105,20 +105,155 @@ std::unique_ptr<Layout::Shape> shapeOf(const Value &value, size_t depth = 0) {
   return shape;
 }
 
+// Whether a name is one create() gives: "Workspace" and a number.
+bool defaultNamed(std::string_view name) {
+  constexpr std::string_view kPrefix = "Workspace ";
+  if (!name.starts_with(kPrefix) || name.size() == kPrefix.size()) {
+    return false;
+  }
+  name.remove_prefix(kPrefix.size());
+  return name.front() != '0' && std::ranges::all_of(name, [](char character) {
+           return character >= '0' && character <= '9';
+         });
+}
+
 } // namespace
 
 Workspaces::Workspaces() {
+  areas_.push_back({});
   create();
+  areas_.front().shown = workspaces_.front().identifier;
   generation_ = 1;
 }
 
-void Workspaces::resize(uint32_t width, uint32_t height) {
-  width_ = width;
-  height_ = height;
-  for (auto &workspace : workspaces_) {
-    workspace.layout.resize(width, height);
-    workspace.floating.resize(width, height);
+Workspaces::Area *Workspaces::areaFor(uint32_t output) {
+  return const_cast<Area *>(std::as_const(*this).areaFor(output));
+}
+
+const Workspaces::Area *Workspaces::areaFor(uint32_t output) const {
+  auto found = std::ranges::find(areas_, output, &Area::output);
+  return found == areas_.end() ? nullptr : &*found;
+}
+
+void Workspaces::assign(Workspace &workspace, const Area &area) {
+  workspace.output = area.output;
+  workspace.layout.resize(area.width, area.height);
+  workspace.floating.resize(area.width, area.height);
+}
+
+bool Workspaces::adopt(Area &area) {
+  auto position = create();
+  if (position == workspaces_.size()) {
+    // The last no output shows.
+    for (position = workspaces_.size(); position-- > 0;) {
+      auto identifier = workspaces_[position].identifier;
+      if (std::ranges::none_of(
+              areas_, [identifier](const Area &each) { return each.shown == identifier; })) {
+        break;
+      }
+    }
+    if (position == static_cast<size_t>(-1)) {
+      return false;
+    }
   }
+  assign(workspaces_[position], area);
+  area.shown = workspaces_[position].identifier;
+  return true;
+}
+
+bool Workspaces::resize(uint32_t output, uint32_t width, uint32_t height) {
+  auto *area = areaFor(output);
+  if (area == nullptr) {
+    Area added{output, width, height, 0};
+    if (!adopt(added)) {
+      return false;
+    }
+    areas_.push_back(added);
+    ++generation_;
+    return true;
+  }
+
+  area->width = width;
+  area->height = height;
+  for (auto &workspace : workspaces_) {
+    if (workspace.output == output) {
+      assign(workspace, *area);
+    }
+  }
+  return true;
+}
+
+bool Workspaces::remove(uint32_t output, bool follow) {
+  auto *going = areaFor(output);
+  if (going == nullptr || areas_.size() == 1) {
+    return false;
+  }
+  auto shown = going->shown;
+  areas_.erase(areas_.begin() + (going - areas_.data()));
+  auto &to = areas_.front();
+
+  std::erase_if(workspaces_, [output](const Workspace &workspace) {
+    return workspace.output == output && workspace.layout.windows().empty() &&
+           workspace.floating.order().empty() && defaultNamed(workspace.name);
+  });
+  for (auto &workspace : workspaces_) {
+    if (workspace.output == output) {
+      assign(workspace, to);
+    }
+  }
+  if (follow && find(shown) < workspaces_.size()) {
+    to.shown = shown;
+  }
+  if (current_ == output) {
+    current_ = to.output;
+  }
+  ++generation_;
+  return true;
+}
+
+std::vector<uint32_t> Workspaces::outputs() const {
+  std::vector<uint32_t> outputs;
+  for (const auto &area : areas_) {
+    outputs.push_back(area.output);
+  }
+  return outputs;
+}
+
+bool Workspaces::focus(uint32_t output) {
+  if (areaFor(output) == nullptr) {
+    return false;
+  }
+  if (current_ != output) {
+    current_ = output;
+    ++generation_;
+  }
+  return true;
+}
+
+size_t Workspaces::position() const { return find(areaFor(current_)->shown); }
+
+Workspace *Workspaces::shownOn(uint32_t output) {
+  return const_cast<Workspace *>(std::as_const(*this).shownOn(output));
+}
+
+const Workspace *Workspaces::shownOn(uint32_t output) const {
+  const auto *area = areaFor(output);
+  return area == nullptr ? nullptr : &workspaces_[find(area->shown)];
+}
+
+size_t Workspaces::neighbor(size_t position) const {
+  auto output = workspaces_[position].output;
+  for (auto before = position; before-- > 0;) {
+    if (workspaces_[before].output == output) {
+      return before;
+    }
+  }
+  for (auto after = position + 1; after < workspaces_.size(); ++after) {
+    if (workspaces_[after].output == output) {
+      return after;
+    }
+  }
+  return workspaces_.size();
 }
 
 size_t Workspaces::find(uint32_t identifier) const {
@@ -143,8 +278,11 @@ const Workspace *Workspaces::holding(uint32_t window) const {
 }
 
 bool Workspaces::visible(uint32_t window) const {
-  const auto &here = shown();
-  return here.floating.holds(window) || here.layout.shown(window);
+  const auto *here = holding(window);
+  if (here == nullptr || shownOn(here->output) != here) {
+    return false;
+  }
+  return here->floating.holds(window) || here->layout.shown(window);
 }
 
 std::string Workspaces::defaultName() const {
@@ -164,8 +302,7 @@ size_t Workspaces::create(std::string_view name) {
   Workspace workspace;
   workspace.identifier = nextIdentifier_++;
   workspace.name = name.empty() ? defaultName() : std::string(name);
-  workspace.layout.resize(width_, height_);
-  workspace.floating.resize(width_, height_);
+  assign(workspace, *areaFor(current_));
   workspaces_.push_back(std::move(workspace));
   ++generation_;
   return workspaces_.size() - 1;
@@ -186,10 +323,42 @@ bool Workspaces::show(size_t position) {
   if (position >= workspaces_.size()) {
     return false;
   }
-  if (position != shown_) {
-    shown_ = position;
+  auto &workspace = workspaces_[position];
+  auto *area = areaFor(workspace.output);
+  if (area->shown != workspace.identifier || current_ != area->output) {
+    area->shown = workspace.identifier;
+    current_ = area->output;
     ++generation_;
   }
+  return true;
+}
+
+bool Workspaces::move(size_t position, uint32_t output) {
+  auto *to = areaFor(output);
+  if (position >= workspaces_.size() || to == nullptr || workspaces_[position].output == output) {
+    return false;
+  }
+
+  auto &workspace = workspaces_[position];
+  auto *from = areaFor(workspace.output);
+  auto replacement = neighbor(position);
+  if (replacement == workspaces_.size()) {
+    // Alone on its output, it changes places with the one shown on the other.
+    auto &other = workspaces_[find(to->shown)];
+    assign(other, *from);
+    from->shown = other.identifier;
+  } else if (from->shown == workspace.identifier) {
+    from->shown = workspaces_[replacement].identifier;
+  } else {
+    assign(workspace, *to);
+    ++generation_;
+    return true;
+  }
+
+  assign(workspace, *to);
+  to->shown = workspace.identifier;
+  current_ = output;
+  ++generation_;
   return true;
 }
 
@@ -202,12 +371,16 @@ void Workspaces::receive(Workspace &to, uint32_t window, bool floating, const Re
 }
 
 bool Workspaces::erase(size_t position) {
-  if (position >= workspaces_.size() || workspaces_.size() == 1) {
+  if (position >= workspaces_.size()) {
+    return false;
+  }
+  auto neighbor = this->neighbor(position);
+  if (neighbor == workspaces_.size()) {
     return false;
   }
 
   auto &going = workspaces_[position];
-  auto &to = workspaces_[position ? position - 1 : position + 1];
+  auto &to = workspaces_[neighbor];
   for (auto window : going.layout.windows()) {
     receive(to, window, false, {});
   }
@@ -216,10 +389,11 @@ bool Workspaces::erase(size_t position) {
     receive(to, window, true, going.floating.areaOf(window));
   }
 
-  workspaces_.erase(workspaces_.begin() + static_cast<ptrdiff_t>(position));
-  if (shown_ > position || (shown_ == position && position > 0)) {
-    --shown_;
+  auto *area = areaFor(going.output);
+  if (area->shown == going.identifier) {
+    area->shown = to.identifier;
   }
+  workspaces_.erase(workspaces_.begin() + static_cast<ptrdiff_t>(position));
   ++generation_;
   return true;
 }
@@ -465,7 +639,7 @@ settings::Value Workspaces::save() const {
 
   Value::Object document;
   document.emplace_back("version", Value(kSavedVersion));
-  document.emplace_back("shown", Value(static_cast<int64_t>(shown_)));
+  document.emplace_back("shown", Value(static_cast<int64_t>(position())));
   document.emplace_back("workspaces", Value(std::move(workspaces)));
   return Value(std::move(document));
 }
@@ -502,8 +676,7 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
 
     Workspace workspace;
     workspace.name = name->asString();
-    workspace.layout.resize(width_, height_);
-    workspace.floating.resize(width_, height_);
+    assign(workspace, areas_.front());
     if (const auto *tree = value.find("tree")) {
       auto shape = shapeOf(*tree);
       if (shape == nullptr || !workspace.layout.restore(*shape)) {
@@ -582,11 +755,18 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     workspace.identifier = nextIdentifier_++;
   }
   workspaces_ = std::move(restored);
-  shown_ = *position;
+  auto &first = areas_.front();
+  first.shown = workspaces_[*position].identifier;
+  current_ = first.output;
+  // Never refused: each output shows a workspace of its own, so there are no more outputs than
+  // kMaximumCount, and each before this one leaves a workspace to make or take.
+  for (auto &area : std::span(areas_).subspan(1)) {
+    adopt(area);
+  }
   ++generation_;
 
   // A window that floats by its application's choice floats in the middle, at half the size.
-  Rectangle middle{width_ / 4, height_ / 4, width_ / 2, height_ / 2};
+  Rectangle middle{first.width / 4, first.height / 4, first.width / 2, first.height / 2};
   for (const auto &window : placing) {
     if (window.floats) {
       shown().floating.add(window.window, window.area);

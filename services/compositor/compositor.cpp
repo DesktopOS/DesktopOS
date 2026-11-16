@@ -4591,7 +4591,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   auto width = desktop::compositor::logicalFor(out().scene.output().width, scale_);
   auto height = desktop::compositor::logicalFor(out().scene.output().height, scale_);
   auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
-  workspaces_.resize(width, height - reserved);
+  workspaces_.resize(0, width, height - reserved);
   // The most content a floating window may have, as resizeFloating holds a size asked for.
   using desktop::compositor::Frame;
   constexpr auto kBorder = Frame::kRing * Frame::kRings;

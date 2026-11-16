@@ -72,7 +72,7 @@ int main() {
   // Each workspace has its own windows, and only the one shown is visible.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     workspaces.shown().layout.add(1);
     workspaces.shown().layout.add(2, 1);
     workspaces.create();
@@ -90,7 +90,7 @@ int main() {
           workspaces.all()[0].layout.areaOf(1) == Rectangle{0, 0, 1000, 800} &&
               workspaces.all()[1].layout.areaOf(3) == Rectangle{0, 0, 1000, 800});
 
-    workspaces.resize(800, 600);
+    workspaces.resize(0, 800, 600);
     check("including the one hidden",
           workspaces.all()[0].layout.areaOf(2) == Rectangle{0, 0, 800, 600});
   }
@@ -98,7 +98,7 @@ int main() {
   // Fullscreen belongs to a window and leaves its normal placement available for restoration.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     here.layout.add(1);
     here.layout.add(2, 1);
@@ -141,7 +141,7 @@ int main() {
   // Sending a window moves it, a tiled one as a tab of the stack focused there.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &first = workspaces.shown();
     first.layout.add(1);
     first.layout.add(2, 1);
@@ -176,7 +176,7 @@ int main() {
   // not to its own, nor to one that has gone.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     workspaces.shown().layout.add(1);
     workspaces.create();
     workspaces.create();
@@ -236,7 +236,7 @@ int main() {
   // Deleting a workspace gives its windows to the one before, and shows that one if it was shown.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     workspaces.shown().layout.add(1);
     workspaces.create();
     workspaces.create();
@@ -276,7 +276,7 @@ int main() {
   {
     using desktop::compositor::Side;
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     check("an unknown application is tiled",
@@ -317,7 +317,7 @@ int main() {
   // choice to float or tile an application's windows overrides what is remembered.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
@@ -369,7 +369,7 @@ int main() {
   // remembered or chosen for its application, and leaves both as they were.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
@@ -399,7 +399,7 @@ int main() {
   for (const auto &[name, variant] : std::vector<std::pair<std::string, std::string>>{
            {"Terminal", "terminal"}, {"/User/Tools/Terminal", "/user/tools/terminal"}}) {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
@@ -451,7 +451,7 @@ int main() {
   {
     using desktop::settings::Value;
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Terminal", 0, middle);
     workspaces.open(2, "Editor", 1, middle);
@@ -475,7 +475,7 @@ int main() {
           desktop::settings::formatJson(saved, text, error) &&
               desktop::settings::parseJson(text, parsed, error));
     Workspaces restored;
-    restored.resize(1000, 800);
+    restored.resize(0, 1000, 800);
     std::string why;
     check("a file with case variants restores", restored.restore(parsed, why));
     check("the last placement replaces the earlier one",
@@ -492,7 +492,7 @@ int main() {
               merged.find("workspaces")->asArray()[0].find("floats")->asObject().size() == 1);
 
     Workspaces again;
-    again.resize(1000, 800);
+    again.resize(0, 1000, 800);
     check("the merged document restores", again.restore(merged, why));
     check("and still matches another spelling",
           again.open(4, "tErMiNaL", 0, middle) == Workspaces::Opened::kTiled &&
@@ -515,7 +515,7 @@ int main() {
   // What is remembered is bounded, the stalest going first along with the stack it kept.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Base", 0, middle);
@@ -537,7 +537,7 @@ int main() {
   {
     using desktop::compositor::Side;
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     Rectangle middle{250, 200, 500, 400};
     workspaces.rename(0, "Code");
     workspaces.open(1, "Editor", 0, middle);
@@ -560,7 +560,7 @@ int main() {
     check("which reads back", desktop::settings::parseJson(text, parsed, error));
 
     Workspaces restored;
-    restored.resize(1000, 800);
+    restored.resize(0, 1000, 800);
     std::string why;
     check("a saved arrangement restores", restored.restore(parsed, why));
     check("with its workspaces", names(restored) == std::vector<std::string>{"Code", "Mail"});
@@ -600,7 +600,7 @@ int main() {
   // Windows already open when an arrangement is restored are placed again in it.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
     workspaces.open(2, "Terminal", 1, middle);
@@ -608,7 +608,7 @@ int main() {
     auto saved = workspaces.save();
 
     Workspaces later;
-    later.resize(1000, 800);
+    later.resize(0, 1000, 800);
     later.open(7, "Terminal", 0, middle);
     later.shown().floating.add(8, {5, 5, 300, 200});
     std::string why;
@@ -624,7 +624,7 @@ int main() {
   // remembered, which then decides instead.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
@@ -678,7 +678,7 @@ int main() {
     check("and one that is not saves no flag",
           places.find("Editor")->find("fullscreen") == nullptr);
     Workspaces restored;
-    restored.resize(1000, 800);
+    restored.resize(0, 1000, 800);
     std::string why;
     check("a fullscreen place restores", restored.restore(saved, why));
     restored.open(11, "Viewer", 0, middle);
@@ -699,17 +699,151 @@ int main() {
   // A window fullscreen when an arrangement is restored asks to be again.
   {
     Workspaces workspaces;
-    workspaces.resize(1000, 800);
+    workspaces.resize(0, 1000, 800);
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
     auto saved = workspaces.save();
 
     Workspaces later;
-    later.resize(1000, 800);
+    later.resize(0, 1000, 800);
     later.open(7, "Game", 0, middle, Workspaces::Request::kFullscreen);
     std::string why;
     check("restoring with a fullscreen window open succeeds", later.restore(saved, why));
     check("and it stays fullscreen", later.shown().fullScreen() == 7);
+  }
+
+  // Each output shows one of its own workspaces, and showing one on an output leaves the others.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    auto generation = workspaces.generation();
+    check("a new output is added", workspaces.resize(7, 600, 400));
+    check("which counts as a change", workspaces.generation() != generation);
+    check("in order", workspaces.outputs() == std::vector<uint32_t>{0, 7});
+    check("showing a new workspace", workspaces.count() == 2 && workspaces.all()[1].output == 7 &&
+                                         workspaces.shownOn(7) == &workspaces.all()[1]);
+    check("laid out for it", workspaces.all()[1].layout.areaOf(0).empty());
+    check("the first output stays current",
+          workspaces.current() == 0 && workspaces.position() == 0);
+    check("an unknown output shows nothing", workspaces.shownOn(3) == nullptr);
+
+    workspaces.at(0).layout.add(1);
+    workspaces.at(1).layout.add(2);
+    check("both outputs' windows are visible", workspaces.visible(1) && workspaces.visible(2));
+    check("each laid out for its own output",
+          workspaces.at(0).layout.areaOf(1) == Rectangle{0, 0, 1000, 800} &&
+              workspaces.at(1).layout.areaOf(2) == Rectangle{0, 0, 600, 400});
+
+    check("a new workspace goes on the current output",
+          workspaces.create() == 2 && workspaces.all()[2].output == 0);
+    check("showing a workspace makes its output current",
+          workspaces.show(1) && workspaces.current() == 7 && workspaces.position() == 1);
+    check("making one current shows nothing new", workspaces.focus(0) &&
+                                                      workspaces.position() == 0 &&
+                                                      workspaces.shownOn(7) == &workspaces.at(1));
+    check("an unknown output cannot be current", !workspaces.focus(3) && workspaces.current() == 0);
+    workspaces.show(2);
+    check("showing another on the first output", workspaces.position() == 2);
+    check("hides only that output's", !workspaces.visible(1) && workspaces.visible(2));
+
+    workspaces.focus(7);
+    check("new workspaces follow the current output",
+          workspaces.create() == 3 && workspaces.all()[3].output == 7);
+    check("the only workspace on an output cannot be deleted",
+          workspaces.erase(0) && !workspaces.erase(1));
+    check("deleting one gives its windows to one on its own output",
+          workspaces.at(0).output == 7 && workspaces.at(1).output == 0 &&
+              workspaces.at(1).holds(1));
+  }
+
+  // A workspace moves to another output whole, and its own output keeps one to show.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.resize(1, 600, 400);
+    workspaces.at(0).layout.add(1);
+    workspaces.at(0).floating.add(2, {700, 500, 200, 200});
+    workspaces.create();
+    check("an unknown output is refused", !workspaces.move(0, 9));
+    check("as is the output it is on", !workspaces.move(0, 0));
+    check("a shown workspace moves", workspaces.move(0, 1));
+    check("shown there", workspaces.shownOn(1) == &workspaces.at(0) && workspaces.current() == 1);
+    check("its output shows another of its own", workspaces.shownOn(0) == &workspaces.at(2));
+    check("the other output's workspace is hidden",
+          !workspaces.visible(3) && workspaces.at(1).output == 1);
+    check("its windows are laid out for the new output",
+          workspaces.at(0).layout.areaOf(1) == Rectangle{0, 0, 600, 400} &&
+              workspaces.at(0).floating.areaOf(2) == Rectangle{400, 200, 200, 200});
+
+    check("a workspace alone on its output changes places",
+          workspaces.move(2, 1) && workspaces.at(2).output == 1 && workspaces.at(0).output == 0 &&
+              workspaces.shownOn(0) == &workspaces.at(0) &&
+              workspaces.shownOn(1) == &workspaces.at(2));
+    check("a hidden one moves hidden", workspaces.move(1, 0) && workspaces.at(1).output == 0 &&
+                                           workspaces.shownOn(0) == &workspaces.at(0) &&
+                                           workspaces.current() == 1);
+  }
+
+  // An output taken away gives its workspaces to the first, deleting the empty unnamed ones.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.resize(1, 600, 400);
+    workspaces.resize(2, 800, 600);
+    workspaces.focus(1);
+    workspaces.create("Mail");
+    workspaces.create();
+    workspaces.at(1).layout.add(5);
+    check("an unknown output is not removed", !workspaces.remove(9, true));
+    check("an output is removed", workspaces.remove(1, true));
+    check("its workspaces kept their places",
+          names(workspaces) ==
+              std::vector<std::string>{"Workspace 1", "Workspace 2", "Workspace 3", "Mail"});
+    check("and went to the first output",
+          workspaces.at(1).output == 0 && workspaces.at(3).output == 0);
+    check("one with windows laid out for it",
+          workspaces.at(1).layout.areaOf(5) == Rectangle{0, 0, 1000, 800});
+    check("followed, the one shown is shown there", workspaces.shownOn(0) == &workspaces.at(1));
+    check("and that output is current", workspaces.current() == 0);
+    check("the outputs left", workspaces.outputs() == std::vector<uint32_t>{0, 2});
+
+    check("unfollowed, the first output's own stays shown",
+          workspaces.remove(2, false) && workspaces.shownOn(0) == &workspaces.at(1) &&
+              workspaces.count() == 3);
+    check("the only output stays", !workspaces.remove(0, true));
+    check("a removed output can come back",
+          workspaces.resize(2, 800, 600) && workspaces.shownOn(2)->output == 2);
+  }
+
+  // An output past kMaximumCount workspaces takes a hidden one, and with none is not added.
+  {
+    Workspaces workspaces;
+    while (workspaces.create() != workspaces.count()) {
+    }
+    check("an output takes the last hidden workspace",
+          workspaces.resize(1, 600, 400) &&
+              workspaces.shownOn(1) == &workspaces.at(Workspaces::kMaximumCount - 1));
+  }
+
+  // Restoring puts every workspace on the first output, and gives each other a new one.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    workspaces.create("Mail");
+    workspaces.show(1);
+    auto saved = workspaces.save();
+
+    Workspaces restored;
+    restored.resize(0, 1000, 800);
+    restored.resize(4, 600, 400);
+    restored.focus(4);
+    std::string why;
+    check("a saved arrangement restores with two outputs", restored.restore(saved, why));
+    check("onto the first", restored.at(0).output == 0 && restored.at(1).output == 0);
+    check("which shows what was shown, and is current",
+          restored.shownOn(0) == &restored.at(1) && restored.current() == 0);
+    check("the other showing a new one", restored.count() == 3 && restored.at(2).output == 4 &&
+                                             restored.shownOn(4) == &restored.at(2));
   }
 
   if (failures) {

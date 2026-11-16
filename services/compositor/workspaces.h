@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Task contexts, one shown at a time
+ *   Task contexts, one shown on each output
  *   Desktop Core Program
  **********************************************************/
 #pragma once
@@ -48,12 +48,16 @@ struct Remembered {
 };
 
 // One task context: its own tree of stacks, its own floating layer, and the window that had focus
-// when it was last left.
+// when it was last left. It is on one output, and shown there or hidden.
 struct Workspace {
   // Fixed for the workspace's life, so a caller that names one by it reaches that one even after
   // others are made or deleted. Positions change; identifiers do not.
   uint32_t identifier = 0;
   std::string name;
+
+  // The output it is on, by the number the caller gave that output; see Workspaces::resize.
+  uint32_t output = 0;
+
   Layout layout;
   Floating floating;
 
@@ -166,8 +170,14 @@ private:
   uint64_t since_ = 0;
 };
 
-// The workspaces, in the order a person arranged them, and which one is shown. Each window with a
-// frame is in exactly one; the panel and overlays are in none. See services/windows.md.
+// The workspaces, in the order a person arranged them, the output each is on, and which one each
+// output shows. Each window with a frame is in exactly one; the panel and overlays are in none. See
+// services/windows.md.
+//
+// Outputs are numbers the caller chooses, which this only compares. Each output it knows shows one
+// of its workspaces, and one output is current, the one a person is working on: shown() is the
+// workspace it shows, and new workspaces and windows go there. Positions count the whole list,
+// whatever output each workspace is on, so a workspace's number stays as outputs come and go.
 //
 // Each workspace remembers where applications' windows were when they closed, and whether a person
 // last floated or tiled each application's windows there; open() places a new window by both. All
@@ -204,19 +214,41 @@ public:
     kFloating,
   };
 
-  // Starts with one workspace, with the default name.
+  // Starts with output 0, current, showing one workspace with the default name.
   Workspaces();
 
-  // The area below the panel, in logical units. Every workspace follows it, so one shown is already
-  // laid out for the screen it appears on.
-  void resize(uint32_t width, uint32_t height);
+  // Sets the area below an output's panel, in logical units. Every workspace on the output follows
+  // it, so one shown is already laid out for the screen it appears on.
+  //
+  // An output not seen before is added after the others, showing a new workspace, or, when there
+  // are already kMaximumCount, the last one no output shows, moved to it. False, changing nothing,
+  // when every workspace is shown.
+  bool resize(uint32_t output, uint32_t width, uint32_t height);
+
+  // Takes an output away. Its workspaces go to the first output left, hidden and keeping their
+  // positions, except that one holding no windows and still named as create() names one is deleted.
+  // With `follow`, the one it showed is shown there instead, if it was kept. If it was current, the
+  // output it went to is current. False, changing nothing, for an output not known or the only one.
+  bool remove(uint32_t output, bool follow);
+
+  // The outputs, in the order they were added.
+  std::vector<uint32_t> outputs() const;
+
+  // The output a person is working on, which shown() is the workspace of. Making one current shows
+  // nothing new. False for an output not known.
+  uint32_t current() const { return current_; }
+  bool focus(uint32_t output);
 
   size_t count() const { return workspaces_.size(); }
 
-  // The workspace shown, and its position.
-  Workspace &shown() { return workspaces_[shown_]; }
-  const Workspace &shown() const { return workspaces_[shown_]; }
-  size_t position() const { return shown_; }
+  // The workspace the current output shows, and its position.
+  Workspace &shown() { return workspaces_[position()]; }
+  const Workspace &shown() const { return workspaces_[position()]; }
+  size_t position() const;
+
+  // The workspace an output shows, or null for an output not known.
+  Workspace *shownOn(uint32_t output);
+  const Workspace *shownOn(uint32_t output) const;
 
   // In order.
   const std::vector<Workspace> &all() const { return workspaces_; }
@@ -229,27 +261,33 @@ public:
   Workspace *holding(uint32_t window);
   const Workspace *holding(uint32_t window) const;
 
-  // Whether a window is on screen: in the workspace shown, and on screen within it. A window held
-  // by no workspace is not, which the caller decides for the panel and overlays.
+  // Whether a window is on screen: in a workspace an output shows, and on screen within it. A
+  // window held by no workspace is not, which the caller decides for the panel and overlays.
   bool visible(uint32_t window) const;
 
-  // Adds a workspace after the last, named `name` or, when that is empty, "Workspace" and the
-  // lowest number no other has. Returns its position, or count() when there are already
-  // kMaximumCount or the name is too long. Does not show it.
+  // Adds a workspace after the last, on the current output, named `name` or, when that is empty,
+  // "Workspace" and the lowest number no other has. Returns its position, or count() when there are
+  // already kMaximumCount or the name is too long. Does not show it.
   size_t create(std::string_view name = {});
 
   // Renames a workspace. False for an unknown position, or an empty or overlong name.
   bool rename(size_t position, std::string_view name);
 
-  // Shows a workspace. False for an unknown position; showing the one shown changes nothing and
-  // returns true.
+  // Shows a workspace on its output, and makes that output current. False for an unknown position;
+  // showing the one shown changes nothing else and returns true.
   bool show(size_t position);
 
-  // Deletes a workspace. Its windows go to the one before it, or after it for the first: tiled ones
-  // as tabs of that workspace's focused stack, and floating ones floating where they were. If it
-  // was shown, that workspace is shown instead. False, changing nothing, for an unknown position or
-  // the only workspace.
+  // Deletes a workspace. Its windows go to the one before it on its output, or after it for the
+  // first there: tiled ones as tabs of that workspace's focused stack, and floating ones floating
+  // where they were. If it was shown, that workspace is shown instead. False, changing nothing, for
+  // an unknown position or the only workspace on its output.
   bool erase(size_t position);
+
+  // Moves a workspace to another output, keeping its position. One shown is shown there, and that
+  // output becomes current; its own output then shows the workspace before it there, or after it
+  // for the first, or, having no other, the one the other output showed, which the two exchange.
+  // False, changing nothing, for an unknown position or output, or the output it is on.
+  bool move(size_t position, uint32_t output);
 
   // Moves a window to another workspace: a tiled one as the last tab of the stack focused there,
   // shown; a floating one floating where it was. It becomes that workspace's focus. False, changing
@@ -264,14 +302,14 @@ public:
   const WorkspaceTarget *targetAt(std::span<const WorkspaceTarget> targets, uint32_t window,
                                   int32_t x, int32_t y) const;
 
-  // Places a new window with a frame in the workspace shown, for an application named as the Loader
-  // names it. A window whose application has none open in that workspace goes back where that
-  // application's last one there closed: into the stack it was in, which takes back its space if it
-  // collapsed, or floating where it was. Otherwise, and for an application with no name, it joins
-  // the stack holding `beside` as Layout::add does. A person's choice to float or tile the
-  // application's windows in that workspace overrides either: one floated goes back only to
-  // floating, at `floating` when nothing is remembered, and one tiled only to a stack. Dialogs are
-  // not placed this way.
+  // Places a new window with a frame in the workspace shown on the current output, for an
+  // application named as the Loader names it. A window whose application has none open in that
+  // workspace goes back where that application's last one there closed: into the stack it was in,
+  // which takes back its space if it collapsed, or floating where it was. Otherwise, and for an
+  // application with no name, it joins the stack holding `beside` as Layout::add does. A person's
+  // choice to float or tile the application's windows in that workspace overrides either: one
+  // floated goes back only to floating, at `floating` when nothing is remembered, and one tiled
+  // only to a stack. Dialogs are not placed this way.
   //
   // The window enters fullscreen when it goes back to a place it was fullscreen in, or, when
   // nothing remembered is used, when it asks to; a remembered place that was not fullscreen
@@ -300,21 +338,23 @@ public:
   bool reset(size_t position);
 
   // Everything that persists: each workspace's name and tree, where applications go back to in it
-  // and whether fullscreen, its float choices, and which is shown. A window still open counts as
-  // closed where it is, so its application goes back there.
+  // and whether fullscreen, its float choices, and which is shown on the current output. A window
+  // still open counts as closed where it is, so its application goes back there. Which output each
+  // workspace is on is not kept.
   settings::Value save() const;
 
-  // Replaces the workspaces with saved ones, and shows the one that was shown. Every stack starts
-  // collapsed, so the screen is empty until windows open. Windows open now are placed again in the
-  // workspace shown, tiled ones as open() would and floating ones where they are; the one
-  // fullscreen in the workspace that was shown asks to be again. False, changing nothing, with
+  // Replaces the workspaces with saved ones, all on the first output, which shows the one that was
+  // shown and becomes current; every other output shows a new workspace, as one added does. Every
+  // stack starts collapsed, so the screen is empty until windows open. Windows open now are placed
+  // again in the workspace shown, tiled ones as open() would and floating ones where they are; the
+  // one fullscreen in the workspace that was shown asks to be again. False, changing nothing, with
   // `why` set, for an invalid document. Case variants of an application are merged, with the last
   // entry's placement or float choice used.
   bool restore(const settings::Value &saved, std::string &why);
 
-  // Counts every change to the names, order or shown workspace, from 1, so a follower can wait
-  // for the next. Window placement does not count, but the caller can count a change of its own,
-  // such as how many windows a workspace holds, with changed().
+  // Counts every change to the names, order, outputs, shown workspaces or current output, from 1,
+  // so a follower can wait for the next. Window placement does not count, but the caller can count
+  // a change of its own, such as how many windows a workspace holds, with changed().
   uint32_t generation() const { return generation_; }
   void changed() { ++generation_; }
 
@@ -324,6 +364,27 @@ public:
   }
 
 private:
+  // An output, its area, and the identifier of the workspace it shows.
+  struct Area {
+    uint32_t output = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t shown = 0;
+  };
+
+  Area *areaFor(uint32_t output);
+  const Area *areaFor(uint32_t output) const;
+
+  // Gives `area` a workspace to show: a new one, or the last no output shows. False when there is
+  // neither.
+  bool adopt(Area &area);
+
+  // Puts a workspace on an output, laid out for its area.
+  static void assign(Workspace &workspace, const Area &area);
+
+  // The position of the workspace before `position` on its output, or else after it, or count().
+  size_t neighbor(size_t position) const;
+
   // Places a window as open() does, setting `fullscreen` to what a remembered place says when one
   // is used.
   Opened place(uint32_t window, std::string_view application, uint32_t beside,
@@ -342,9 +403,8 @@ private:
   std::string defaultName() const;
 
   std::vector<Workspace> workspaces_;
-  size_t shown_ = 0;
-  uint32_t width_ = 0;
-  uint32_t height_ = 0;
+  std::vector<Area> areas_;
+  uint32_t current_ = 0;
   uint32_t nextIdentifier_ = 1;
   uint32_t generation_ = 1;
 
