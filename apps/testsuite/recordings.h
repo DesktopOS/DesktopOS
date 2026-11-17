@@ -13,7 +13,8 @@ namespace desktop::test_recordings {
 // `frames` of a 440 Hz tone at `rate`, one channel.
 std::vector<int16_t> tone(uint32_t rate, uint32_t frames);
 
-// WAV with a LIST INFO title, and AIFF, of `samples` at `rate`, one channel.
+// WAV with a chunk of a kind no reader knows and then a LIST INFO title, and AIFF, of `samples` at
+// `rate`, one channel.
 std::vector<uint8_t> wav(uint32_t rate, const std::vector<int16_t> &samples,
                          const std::string &title);
 std::vector<uint8_t> aiff(uint32_t rate, const std::vector<int16_t> &samples);

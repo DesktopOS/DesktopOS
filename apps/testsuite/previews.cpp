@@ -433,8 +433,10 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
           preview.image ? preview.image->width() : 0, preview.image ? preview.image->height() : 0);
     }
     auto before = co_await previewer.playback(0);
-    checks.check(before && before->playback.position == 0 && !before->playback.playing,
-                 "a recording shown waits at its start");
+    if (!checks.check(before && before->playback.position == 0 && !before->playback.playing,
+                      "a recording shown waits at its start")) {
+      continue;
+    }
     if (co_await previewer.play()) {
       // Played on an output: it moves on, and stops at its end.
       auto since = before->generation;

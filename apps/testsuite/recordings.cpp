@@ -64,9 +64,11 @@ std::vector<uint8_t> wav(uint32_t rate, const std::vector<int16_t> &samples,
   if (named % 2) {
     info.push_back(0);
   }
+  // A chunk no reader knows, which dr_wav keeps as metadata of its own kind ahead of the title.
+  const std::string unknown = "Something else";
   std::vector<uint8_t> out;
   putText(out, "RIFF");
-  putLittle(out, 4 + 24 + 8 + info.size() + 8 + samples.size() * 2, 4);
+  putLittle(out, 4 + 24 + 8 + unknown.size() + 8 + info.size() + 8 + samples.size() * 2, 4);
   putText(out, "WAVEfmt ");
   putLittle(out, 16, 4);
   putLittle(out, 1, 2);
@@ -75,6 +77,9 @@ std::vector<uint8_t> wav(uint32_t rate, const std::vector<int16_t> &samples,
   putLittle(out, rate * 2, 4);
   putLittle(out, 2, 2);
   putLittle(out, 16, 2);
+  putText(out, "xtra");
+  putLittle(out, unknown.size(), 4);
+  putText(out, unknown);
   putText(out, "LIST");
   putLittle(out, info.size(), 4);
   out.insert(out.end(), info.begin(), info.end());

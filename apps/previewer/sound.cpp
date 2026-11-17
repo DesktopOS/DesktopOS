@@ -311,14 +311,13 @@ public:
     }
     for (drwav_uint32 index = 0; index < wav_.metadataCount; ++index) {
       const auto &entry = wav_.pMetadata[index];
-      std::string text(entry.data.infoText.pString ? entry.data.infoText.pString : "",
-                       entry.data.infoText.pString ? entry.data.infoText.stringLength : 0);
-      if (entry.type == drwav_metadata_type_list_info_title) {
-        tags.title = text;
-      } else if (entry.type == drwav_metadata_type_list_info_artist) {
-        tags.artist = text;
-      } else if (entry.type == drwav_metadata_type_list_info_album) {
-        tags.album = text;
+      std::string *into = entry.type == drwav_metadata_type_list_info_title    ? &tags.title
+                          : entry.type == drwav_metadata_type_list_info_artist ? &tags.artist
+                          : entry.type == drwav_metadata_type_list_info_album  ? &tags.album
+                                                                               : nullptr;
+      // The entry's data is a union, so its text is read only once its type says it is text.
+      if (into && entry.data.infoText.pString) {
+        into->assign(entry.data.infoText.pString, entry.data.infoText.stringLength);
       }
     }
     rate = wav_.sampleRate;
