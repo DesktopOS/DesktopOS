@@ -18,6 +18,7 @@
 #include "hub.h"
 #include "ih.h"
 #include "info.h"
+#include "modeset.h"
 #include "native.h"
 #include "panel.h"
 #include "pipe.h"
@@ -912,9 +913,15 @@ private:
       backlight_->restore();
     }
     // A display may have come or gone meanwhile, and the pins lost their settings. Those lit
-    // before are lit again if they are still there.
-    if (connectors_ && connectors_->restore() && display_) {
-      display_->changed();
+    // before are lit again if they are still there, once the pins read what is connected.
+    if (connectors_) {
+      connectors_->restore();
+      auto timer = base::Timer::create();
+      timer.setAfter(Connectors::kSettle);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      if (connectors_->detect() && display_) {
+        display_->changed();
+      }
     }
     if (display_) {
       co_await display_->resume();
@@ -1359,6 +1366,7 @@ private:
     if (connectors_ && connectors_->detect() && display_) {
       display_->changed();
     }
+    takeFirmwareClock();
     startClockLimits();
   }
 
@@ -1392,7 +1400,50 @@ private:
     }
     if (display_) {
       display_->attach(*connectors_);
+      // Starting with a laptop's lid closed, firmware lights a monitor on the first pipe and
+      // leaves the panel dark.
+      if (auto shown = connectors_->litOnFirstPipe(); shown && !panel_) {
+        const auto &connector = connectors_->all()[*shown - 1];
+        base::logWarning("Firmware lit %s's display on the first pipe, not the panel, which "
+                         "stays dark; output 0 is %s's display.",
+                         connector.name.c_str(), connector.name.c_str());
+        display_->firmwareShows(*shown);
+      }
     }
+  }
+
+  // Where firmware lit a monitor on the first pipe, its pixel clock is the PHY's PLL rather than
+  // the DP DTO the Presenter started from: the EDID's timing with the generator's totals gives it.
+  void takeFirmwareClock() {
+    auto shown = display_ ? display_->firmwareShown() : std::nullopt;
+    if (!shown || !connectors_ || !presenter_) {
+      return;
+    }
+    const auto &connector = connectors_->all()[*shown - 1];
+    TimingRegisters registers;
+    registers.horizontalTotal = mmio_.read(kOtg0HTotal);
+    registers.horizontalSync = mmio_.read(kOtg0HSyncA);
+    registers.horizontalBlank = mmio_.read(kOtg0HBlankStartEnd);
+    registers.horizontalSyncNegative = mmio_.read(kOtg0HSyncACntl);
+    registers.verticalTotal = mmio_.read(kOtg0VTotal);
+    registers.verticalSync = mmio_.read(kOtg0VSyncA);
+    registers.verticalBlank = mmio_.read(kOtg0VBlankStartEnd);
+    registers.verticalSyncNegative = mmio_.read(kOtg0VSyncACntl);
+    auto firmware = timingOf(registers, 0);
+    auto edid = display::parseEdid(connector.edid);
+    for (const auto &timing : edid ? edid->timings : std::vector<display::Timing>()) {
+      if ((timing.width == firmware.width) && (timing.height == firmware.height) &&
+          (timing.horizontalTotal == firmware.horizontalTotal) &&
+          (timing.verticalTotal == firmware.verticalTotal)) {
+        presenter_->setPixelClock(timing.pixelClockKhz);
+        base::logInfo("The first pipe shows %ux%u at %u kHz, as %s's EDID gives it.", timing.width,
+                      timing.height, timing.pixelClockKhz, connector.name.c_str());
+        return;
+      }
+    }
+    base::logWarning("%s's EDID has no timing like the first pipe's %ux%u; its refresh rate is "
+                     "taken as the DP DTO gives it.",
+                     connector.name.c_str(), firmware.width, firmware.height);
   }
 
   // A hot plug interrupt's connector, read again once the pump has acknowledged it.

@@ -171,12 +171,29 @@ bool Connectors::detect() {
   return changed;
 }
 
-bool Connectors::restore() {
+void Connectors::restore() {
   for (const auto &connector : connectors_) {
     mmio_.write(at(kHpdControl, connector.path.hpd, kHpdStride), connector.hpdControl);
     mmio_.write(at(kHpdToggleFilter, connector.path.hpd, kHpdStride), kToggleFilter);
   }
-  return detect();
+}
+
+std::optional<uint32_t> Connectors::litOnFirstPipe() const {
+  for (const auto &connector : connectors_) {
+    auto transmitter = connector.path.transmitter;
+    if (!(mmio_.read(at(kDigBeEnCntl, transmitter, kDigStride)) & kDigEnable)) {
+      continue;
+    }
+    auto frontEnds = (mmio_.read(at(kDigBeCntl, transmitter, kDigStride)) & kDigFeSourceSelect) >>
+                     kDigFeSourceSelectShift;
+    for (unsigned frontEnd = 0; frontEnds; ++frontEnd, frontEnds >>= 1) {
+      if ((frontEnds & 1) &&
+          ((mmio_.read(at(kDigFeCntl, frontEnd, kDigStride)) & kDigSourceSelect) == 0)) {
+        return connector.identifier;
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 void Connectors::acknowledge(unsigned pin) {

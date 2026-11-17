@@ -11,6 +11,7 @@
 #include "registers.h"
 #include "vbios.h"
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -51,8 +52,15 @@ public:
   // changed. Holds the thread while it reads EDIDs, about 30 ms a display.
   bool detect();
 
-  // After waking or a reset, which lose the pins' settings: each put back, then detect.
-  bool restore();
+  // After waking or a reset, which lose the pins' settings: each put back. A pin reads as
+  // connected only once it has been high for its connection timer since it was enabled, and a
+  // display that stayed plugged in raises no interrupt, so the caller waits kSettle before
+  // detect.
+  void restore();
+
+  // How long a pin takes to read what is connected after restore: its connection timer, a few
+  // milliseconds (amdgpu's older display code sets 2.5), with a wide margin.
+  static constexpr std::chrono::milliseconds kSettle{50};
 
   // The hot plug interrupt for pin `pin`, from 0, as the interrupt arrives: acknowledged, and armed
   // for the opposite of what the pin shows now, so its level does not raise it again at once.
@@ -61,6 +69,12 @@ public:
   // Then, outside the interrupt's handling: the pin's connector read again and armed. True if
   // anything changed.
   bool interrupted(unsigned pin);
+
+  // The connector, by its identifier, whose display firmware lit on the first timing generator:
+  // its UNIPHY's DIG enabled and fed by a front end on that generator, as when a laptop starts
+  // with its lid closed and firmware lights a monitor rather than the panel. None if firmware lit
+  // none of these.
+  std::optional<uint32_t> litOnFirstPipe() const;
 
 private:
   bool read(Connector &connector);

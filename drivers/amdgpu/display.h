@@ -103,6 +103,10 @@ public:
   // nothing of a client's is read any more, and presenting refused until start(). Always true.
   base::Async<bool> stop();
 
+  // The pixel clock the pipe's timing generator runs at, where start() was given the wrong one, as
+  // the first pipe is when firmware lit a display whose clock is not the DP DTO's.
+  void setPixelClock(uint32_t pixelClockKhz);
+
   // Between start() and stop().
   bool lit() const { return lit_; }
 
@@ -286,6 +290,10 @@ public:
   // and be reaped.
   void forget(const base::rpc::Server &caller);
 
+  // The first pipe shows a display other than the panel, whose backlight is then not this
+  // output's: its brightness calls answer kNoCall.
+  void dropBacklight() { backlight_ = nullptr; }
+
 private:
   template <typename Context> void answer(Context &context) const;
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
@@ -324,6 +332,10 @@ public:
   // stopped. Always true.
   virtual base::Async<bool> putOut(const Connector &connector) = 0;
 
+  // `connector`'s link to its display, off while its picture is blanked so the display can sleep,
+  // and on again before it unblanks. False if it did not come on.
+  virtual base::Async<bool> powerLink(const Connector &connector, bool on) = 0;
+
   // What shows `connector`'s display while it is lit, or null.
   virtual Presenter *presenter(const Connector &connector) = 0;
 
@@ -345,10 +357,11 @@ public:
   ConnectorOutput();
 
   // Shows `width` by `height` from `surface`, copying the whole framebuffer there, through
-  // `presenter`, or with no surface, keeps the mode while nothing is shown, as while the machine
+  // `presenter`, with `link` switching the link to the display off as it blanks and on as it
+  // unblanks; or with no surface, keeps the mode while nothing is shown, as while the machine
   // sleeps. Either changes the mode's generation only if the mode changed.
   void show(uint32_t width, uint32_t height, const ConnectorLighting::Surface *surface,
-            Presenter *presenter);
+            Presenter *presenter, std::function<base::Async<bool>(bool on)> link = {});
 
   // Dark: the mode zero, nothing shown.
   void putOut();
@@ -386,6 +399,7 @@ private:
   uint32_t generation_ = 1;
   std::optional<ConnectorLighting::Surface> surface_;
   Presenter *presenter_ = nullptr;
+  std::function<base::Async<bool>(bool on)> link_;
   bool blanked_ = false;
   std::vector<WatchContext> watchers_;
   display::Showing showing_;
@@ -410,6 +424,12 @@ public:
   // What the connectors report has changed: a lit output whose display went or changed is put out,
   // then a new generation for Display.outputs.
   void changed();
+
+  // Firmware lit the display on connector `identifier` on the first pipe rather than the panel,
+  // which is then dark: output 0 is that display, described by its connector and EDID and not as
+  // built in, and the connector's own output is not offered besides.
+  void firmwareShows(uint32_t identifier);
+  std::optional<uint32_t> firmwareShown() const { return firmwareShown_; }
 
   // Before a suspend: every lit connector's display put out, each output keeping its mode. Calls to
   // configure wait until resume. Always true.
@@ -461,6 +481,7 @@ private:
   const Connectors *connectors_ = nullptr;
   ConnectorLighting *lighting_ = nullptr;
   std::vector<Lit> connectorOutputs_;
+  std::optional<uint32_t> firmwareShown_;
   uint32_t generation_ = 1;
   std::vector<OutputsContext> waiting_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;

@@ -634,8 +634,11 @@ generator other than the first running. The display reports each connector as an
 the panel's, numbered from 1 and named as Linux names them, `DP-1` for the HDMI port
 ([connectors.cpp](connectors.cpp)).
 
-Once the IH takes interrupts, and again after waking or a reset, which lose the pins' settings,
-the driver reads every pin and arms its interrupt for the opposite of what it shows. The pump
+Once the IH takes interrupts the driver reads every pin and arms its interrupt for the opposite of
+what it shows. Waking or a reset loses the pins' settings: the driver puts them back and waits
+50 ms before reading the pins, since a pin reads what is connected only once it has been high for
+its connection timer since it was enabled, and a display that stayed plugged in raises no
+interrupt. Read at once, the laptop's monitor read as gone after every suspend (2026-11-17). The pump
 acknowledges a hot plug interrupt (client DCE, source 9, the pin from 0 in the first data word)
 and arms the opposite edge at once, as amdgpu's handler does, so the pin's level does not raise
 it again, then reads the connector again in a task of its own.
@@ -651,6 +654,15 @@ change is logged, as `DP-1: DELL U2515H (DEL-D070-...), 553x311 mm, preferring 2
 59.950 Hz through Parade PS8209, a type 2 HDMI adaptor passing up to 600 MHz.`, and the display's
 generation moves. A connected display's modes are its EDID's detailed timings, preferred first,
 without interlaced ones, those faster than its adaptor passes, or those larger than 3840x2160.
+
+Starting with a laptop's lid closed, firmware lights a monitor on the first pipe instead of the
+panel, which it leaves dark. The driver tells this by the connector whose UNIPHY's DIG is enabled
+and fed from the first timing generator (`Connectors::litOnFirstPipe`) where the panel's is not:
+output 0 is then that display, described by its connector and EDID and not as built in, with the
+pixel clock of the EDID's timing that matches the timing generator's totals, since its clock is
+the PHY's PLL rather than the DP DTO; and the connector's own output is not offered besides. The
+panel stays dark until the next boot with the lid open, nothing is lit on the other pipes, and
+the driver refuses to suspend, since `Panel::attach` needs the panel firmware lit.
 
 The `displays` command lists what the driver reports. The reads poll the I2C engine with short
 sleeps on the driver's one thread, which holds everything else it does for about 30 ms a display.
@@ -681,6 +693,12 @@ enable; and under the timing generator's update lock, the pipe's power domains, 
 schedule's requests and deadlines and the first pipe's system aperture, its DPP's format and
 bypasses, its MPCC into output pipe 1, the surface, and the picture unblanked. A few frames later
 the driver logs how many went out and whether the pipe underflowed.
+
+Blanking the output (`Output.blank`) stops the link behind the black, as amdgpu's DPMS off does,
+so the display can go into standby, as the panel's backlight goes off: AVMUTE until the sink has
+seen it, the DIG let go of its front end, and the PHY off through the transmitter table, with the
+pipe left running (`Pipe::stopLink`). Unblanking starts the PHY again, connects the front end and
+lifts the mute before the picture is unblanked (`Pipe::startLink`).
 
 Putting a display out is amdgpu's unplug: black and the MPCC out of the output pipe, the fetch
 blanked, the pipe's clocks off and its domains gated, AVMUTE for two frames, the packets stopped,
@@ -1554,6 +1572,9 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   the driver, which allocates them, so the client's page limit does not count them and
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
+- **The panel lights only if firmware lit it.** After starting with the lid closed, the panel
+  stays dark until the next boot, a display firmware lit on the first pipe takes its place as
+  output 0, and suspend is refused ([The other connectors](#the-other-connectors)).
 - **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps
   firmware's timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode, with firmware's
   delivery deadlines and global sync whatever else is lit, where amdgpu works them out again for

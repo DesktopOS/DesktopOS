@@ -145,6 +145,13 @@ Register Presenter::dpp(const Register &first) const { return at(first, instance
 // The MPC's CUR<n>_VUPDATE_LOCK_SET0, by the output pipe the pipe feeds, which is its own.
 Register Presenter::cursorLock() const { return at(kCursor0VupdateLock, instance_, 1); }
 
+void Presenter::setPixelClock(uint32_t pixelClockKhz) {
+  pixelClockKhz_ = pixelClockKhz;
+  auto frame = uint64_t{(mmio_.read(otg(kOtg0HTotal)) & kOtgTotalMask) + 1} *
+               ((mmio_.read(otg(kOtg0VTotal)) & kOtgTotalMask) + 1);
+  refreshMillihertz_ = static_cast<uint32_t>(uint64_t{pixelClockKhz_} * 1'000'000 / frame);
+}
+
 void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
   mode_ = mode;
   linear_ = {mmio_.read(hubp(kHubp0AddrConfig)), mmio_.read(hubp(kHubp0TilingConfig)),
@@ -782,12 +789,14 @@ void ConnectorOutput::modeChanged() {
 }
 
 void ConnectorOutput::show(uint32_t width, uint32_t height,
-                           const ConnectorLighting::Surface *surface, Presenter *presenter) {
+                           const ConnectorLighting::Surface *surface, Presenter *presenter,
+                           std::function<base::Async<bool>(bool on)> link) {
   auto changed = (width != width_) || (height != height_);
   width_ = width;
   height_ = height;
   surface_.reset();
   presenter_ = presenter;
+  link_ = std::move(link);
   if (surface) {
     surface_ = *surface;
     copy(0, 0, width_, height_);
@@ -813,6 +822,7 @@ void ConnectorOutput::show(uint32_t width, uint32_t height,
 void ConnectorOutput::putOut() {
   surface_.reset();
   presenter_ = nullptr;
+  link_ = {};
   blanked_ = false;
   if (width_ || height_) {
     width_ = 0;
@@ -888,6 +898,8 @@ base::rpc::Handled ConnectorOutput::watch(WatchContext context) {
 }
 
 // The whole framebuffer is copied before unblanking, since a caller need not flush while dark.
+// Blanked, the link goes off behind the black so the display can sleep, as the panel's backlight
+// goes off; unblanked, it comes on before the picture does.
 base::rpc::Handled ConnectorOutput::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
   auto *presenter = this->presenter();
@@ -896,8 +908,14 @@ base::rpc::Handled ConnectorOutput::blank(BlankContext context) {
     if (!blanked) {
       copy(0, 0, width_, height_);
       completeWrites();
+      if (link_) {
+        co_await link_(true);
+      }
     }
     co_await presenter->blank(blanked);
+    if (blanked && link_) {
+      co_await link_(false);
+    }
   }
   context.reply();
 }
@@ -1066,7 +1084,9 @@ base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timi
   }
   lit.timing = timing;
   lit.edid = connector.edid;
-  lit.output->show(timing.width, timing.height, &surface, lighting_->presenter(connector));
+  lit.output->show(
+      timing.width, timing.height, &surface, lighting_->presenter(connector),
+      [this, index](bool on) { return lighting_->powerLink(connectors_->all()[index], on); });
   co_return SystemCallError::kSuccess;
 }
 
@@ -1134,8 +1154,17 @@ void AmdDisplay::describe(OutputsContext &context) const {
   const auto &mode = presenter_.mode();
   auto panel = outputs[0];
   panel.setIdentifier(0);
-  panel.setConnector("eDP");
-  panel.setBuiltIn(true);
+  const Connector *shown = nullptr;
+  if (firmwareShown_) {
+    shown = &connectors[*firmwareShown_ - 1];
+    panel.setConnector(shown->name.c_str());
+    if (!shown->edid.empty()) {
+      panel.setEdid(capnp::Data::Reader(shown->edid.data(), shown->edid.size()));
+    }
+  } else {
+    panel.setConnector("eDP");
+    panel.setBuiltIn(true);
+  }
   panel.setConnected(true);
   display::setMode(panel.initModes(1)[0], mode.width, mode.height, presenter_.refreshMillihertz());
   panel.setLit(true);
@@ -1147,6 +1176,11 @@ void AmdDisplay::describe(OutputsContext &context) const {
     auto output = outputs[static_cast<unsigned>(1 + index)];
     output.setIdentifier(connector.identifier);
     output.setConnector(connector.name.c_str());
+    // Its display is output 0's.
+    if (&connector == shown) {
+      output.initMode();
+      continue;
+    }
     output.setConnected(connector.connected);
     if (lit.output->lit() && connector.connected && (connector.edid == lit.edid)) {
       output.setLit(true);
@@ -1167,6 +1201,12 @@ void AmdDisplay::describe(OutputsContext &context) const {
     }
   }
   context.reply();
+}
+
+void AmdDisplay::firmwareShows(uint32_t identifier) {
+  firmwareShown_ = identifier;
+  panel_.dropBacklight();
+  changed();
 }
 
 base::rpc::Handled AmdDisplay::outputs(OutputsContext context) {
@@ -1233,7 +1273,7 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
       changes.push_back({identifier - 1, std::nullopt});
       continue;
     }
-    if (!connector.connected) {
+    if (!connector.connected || (firmwareShown_ == identifier)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }

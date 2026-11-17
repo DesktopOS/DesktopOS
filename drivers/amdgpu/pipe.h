@@ -62,6 +62,12 @@ public:
   // watermarks back to what the panel alone was given. Always true.
   base::Async<bool> putOut();
 
+  // The display's link, off behind a blanked picture so the display can sleep, as amdgpu's DPMS
+  // off stops it, with the pipe left running: the stream muted, then the PHY off. And on again,
+  // as lighting starts it. Each only while lit; startLink is false if the PHY did not start.
+  base::Async<bool> stopLink();
+  bool startLink();
+
 private:
   Register place(const Register &first, uint32_t stride) const {
     return at(first, instance_, stride);
@@ -95,6 +101,8 @@ private:
   DisplayPath path_;
   display::Timing timing_;
   bool lit_ = false;
+  // Whether the PHY sends the stream: from lighting until stopLink or putOut.
+  bool linked_ = false;
   // The hub's watermarks and arbitration settings as they were before the first lighting, which
   // putting the display out goes back to.
   std::vector<uint32_t> aloneWatermarks_;
@@ -117,6 +125,7 @@ public:
   base::Async<SystemCallError> light(const Connector &connector, const display::Timing &timing,
                                      Surface &surface) override;
   base::Async<bool> putOut(const Connector &connector) override;
+  base::Async<bool> powerLink(const Connector &connector, bool on) override;
   Presenter *presenter(const Connector &connector) override;
 
   // The pipe's Presenter, whose flip interrupt the driver passes on.

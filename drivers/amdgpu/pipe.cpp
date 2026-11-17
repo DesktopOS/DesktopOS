@@ -514,6 +514,7 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
   lit_ = true;
   auto ok = co_await startTiming(schedule);
   ok = ok && startStream();
+  linked_ = ok;
   ok = ok && co_await showPlane(schedule, surface, pitch);
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
   if (!ok) {
@@ -523,6 +524,40 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
   }
   co_await report();
   co_return true;
+}
+
+// As core_link_disable_stream stops an HDMI link: AVMUTE sent until the sink has seen it, the DIG
+// let go of its front end, then the PHY off (disable_link_output).
+base::Async<bool> Pipe::stopLink() {
+  if (!lit_ || !linked_) {
+    co_return true;
+  }
+  linked_ = false;
+  mmio_.modify(dig(kHdmiGc), 0, kHdmiGcAvmute);
+  co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(kAvmuteSettle));
+  mmio_.modify(link(kDigBeCntl), (1u << instance_) << kDigFeSourceSelectShift, 0);
+  transmitter(atom::kActionDisable, "stopping the monitor's PHY");
+  base::logInfo("Pipe %u's link is off, so its display can sleep.", instance_);
+  co_return true;
+}
+
+// As lighting starts it: the PHY on, the DIG's front end connected again, which the transmitter's
+// enable disconnects, and the mute lifted.
+bool Pipe::startLink() {
+  if (!lit_ || linked_) {
+    return true;
+  }
+  auto connected = (1u << instance_) << kDigFeSourceSelectShift;
+  auto backEnd = link(kDigBeCntl);
+  mmio_.modify(backEnd, 0, connected);
+  if (!transmitter(atom::kActionEnable, "starting the monitor's PHY again")) {
+    return false;
+  }
+  mmio_.modify(backEnd, kDigFeSourceSelect, connected);
+  mmio_.modify(dig(kHdmiGc), kHdmiGcAvmute, 0);
+  linked_ = true;
+  base::logInfo("Pipe %u's link is on again.", instance_);
+  return true;
 }
 
 base::Async<bool> Pipe::putOut() {
@@ -552,15 +587,12 @@ base::Async<bool> Pipe::putOut() {
   mmio_.modify(place(kDppTop0Control, kDppStride), kDppClockEnable, 0);
   co_await powerDomains(false);
 
-  // core_link_disable_stream for HDMI: AVMUTE sent until the sink has seen it, the packets
-  // stopped, the DIG let go of its front end, then the PHY off (disable_link_output).
-  mmio_.modify(dig(kHdmiGc), 0, kHdmiGcAvmute);
-  co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(kAvmuteSettle));
+  // core_link_disable_stream for HDMI: the link stopped, if a blank had not stopped it, then the
+  // packets.
+  co_await stopLink();
   for (const auto &reg : kHdmiGenericPacketControl) {
     mmio_.write(dig(reg), 0);
   }
-  mmio_.modify(link(kDigBeCntl), (1u << instance_) << kDigFeSourceSelectShift, 0);
-  transmitter(atom::kActionDisable, "stopping the monitor's PHY");
 
   // optc1_disable_crtc, then the generator's clocks and the PHY's PLL off.
   mmio_.modify(place(kOtg0Control, kOtgStride), kOtgDisablePointCntl | kOtgMasterEnable,
@@ -711,6 +743,16 @@ base::Async<bool> PipeLighting::putOut(const Connector &connector) {
   }
   owner_ = 0;
   co_return true;
+}
+
+base::Async<bool> PipeLighting::powerLink(const Connector &connector, bool on) {
+  if (owner_ != connector.identifier) {
+    co_return true;
+  }
+  if (on) {
+    co_return pipe_.startLink();
+  }
+  co_return co_await pipe_.stopLink();
 }
 
 Presenter *PipeLighting::presenter(const Connector &connector) {
