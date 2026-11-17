@@ -75,7 +75,7 @@ private:
     std::string token;
   };
 
-  ui::Element view();
+  std::vector<ui::Element> view();
   void perform(Request request);
   base::Async<bool> run(Request request);
   // Shows the Choose Folder dialog for `program`, to see the folder chosen, and to change it with

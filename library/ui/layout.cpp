@@ -412,6 +412,111 @@ private:
   }
 };
 
+// A scroll region that flows its children down side-by-side columns when one column would scroll
+// (see ui::flow). It measures as one column does, since a region's own height is what it declares.
+class FlowControl : public ScrollControl {
+public:
+  FlowControl(Arrangement arrangement, float minimum)
+      : ScrollControl(Role::Scroll, arrangement), minimum_(minimum) {}
+
+  bool valid(const Element &element, std::span<const Element *const> children) const override {
+    return ScrollControl::valid(element, children) && std::isfinite(minimum_) && minimum_ >= 0;
+  }
+
+  void arrange(Tree &tree, Node &node) const override {
+    const auto bounds = node.bounds;
+    // The bar is always reserved, as a region's is, so nothing moves when it appears.
+    const float width = std::max(0.0f, bounds.width - ScrollBar::kWidth - kBarGap);
+    const size_t count = node.children.size();
+    size_t most = 1;
+    if (minimum_ > 0 && count > 1) {
+      most = std::clamp(static_cast<size_t>((width + kFlowGap) / (minimum_ + kFlowGap)), size_t(1),
+                        count);
+    }
+    Columns chosen;
+    for (size_t columns = 1; columns <= most; ++columns) {
+      chosen = lay(tree, node, width, columns);
+      if (chosen.tallest <= bounds.height) {
+        break;
+      }
+    }
+
+    auto &state = *stateOf<ScrollState>(node);
+    state.content = chosen.tallest;
+    state.offset = std::clamp(state.offset, 0.0f, std::max(0.0f, state.content - bounds.height));
+    for (size_t column = 0, child = 0; column < chosen.ends.size(); ++column) {
+      const float x = bounds.x + static_cast<float>(column) * (chosen.width + kFlowGap);
+      float y = bounds.y - state.offset;
+      for (; child < chosen.ends[column]; ++child) {
+        auto &placed = node.children[child];
+        tree.place(placed, {x, y, childWidth(tree, placed, chosen.width), chosen.heights[child]},
+                   node.clip);
+        y += chosen.heights[child] + arrangement_.gap;
+      }
+    }
+  }
+
+private:
+  // The children in `columns` columns: how wide each column is, each child's height at that width,
+  // where each column's run of children ends, and how tall the tallest column is.
+  struct Columns {
+    float width = 0;
+    std::vector<float> heights;
+    std::vector<size_t> ends;
+    float tallest = 0;
+  };
+
+  // Splits the children, in order, into `columns` runs that leave the tallest column as short as
+  // can be. Where two splits tie, the earlier columns take more, as a page is read.
+  Columns lay(const Tree &tree, const Node &node, float width, size_t columns) const {
+    const auto gap = arrangement_.gap;
+    const size_t count = node.children.size();
+    Columns result;
+    result.width = std::max(0.0f, (width - kFlowGap * static_cast<float>(columns - 1)) /
+                                      static_cast<float>(columns));
+    result.heights.resize(count);
+    std::vector<float> before(count + 1, 0); // the heights of the children before each, summed
+    for (size_t i = 0; i < count; ++i) {
+      const auto &child = node.children[i];
+      result.heights[i] = tree.preferred(child, childWidth(tree, child, result.width)).height;
+      before[i + 1] = before[i] + result.heights[i];
+    }
+    auto run = [&](size_t from, size_t to) {
+      return to > from ? before[to] - before[from] + gap * static_cast<float>(to - from - 1) : 0;
+    };
+    if (count == 0) {
+      result.ends.assign(1, 0);
+      return result;
+    }
+    // tallest[k][i]: the shortest the tallest of k columns can be holding the first i children,
+    // and split[k][i] where the last of those columns starts.
+    columns = std::min(columns, count);
+    std::vector<std::vector<float>> tallest(columns + 1, std::vector<float>(count + 1, kUnbounded));
+    std::vector<std::vector<size_t>> split(columns + 1, std::vector<size_t>(count + 1, 0));
+    tallest[0][0] = 0;
+    for (size_t k = 1; k <= columns; ++k) {
+      for (size_t i = k; i <= count; ++i) {
+        for (size_t from = k - 1; from < i; ++from) {
+          const float candidate = std::max(tallest[k - 1][from], run(from, i));
+          if (candidate <= tallest[k][i]) {
+            tallest[k][i] = candidate;
+            split[k][i] = from;
+          }
+        }
+      }
+    }
+    result.tallest = tallest[columns][count];
+    result.ends.resize(columns);
+    for (size_t k = columns, i = count; k > 0; --k) {
+      result.ends[k - 1] = i;
+      i = split[k][i];
+    }
+    return result;
+  }
+
+  float minimum_;
+};
+
 struct ListState : ScrollState {
   std::vector<size_t> rows; // the index each child shows
   bool stale = true;        // the declaration changed since the rows were made
@@ -918,6 +1023,13 @@ Element scroll(std::string key, std::vector<Element> children, float height,
                Arrangement arrangement) {
   auto result = container(std::move(key), std::move(children),
                           std::make_shared<const ScrollControl>(Role::Scroll, arrangement));
+  result.height = height > 0 ? height : 240;
+  return result;
+}
+Element flow(std::string key, std::vector<Element> children, float minimum, float height,
+             Arrangement arrangement) {
+  auto result = container(std::move(key), std::move(children),
+                          std::make_shared<const FlowControl>(arrangement, minimum));
   result.height = height > 0 ? height : 240;
   return result;
 }

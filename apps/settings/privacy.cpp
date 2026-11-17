@@ -14,6 +14,10 @@
 namespace desktop::settings {
 namespace {
 
+// How wide a section of the page grows, so that a button stays near the line it acts on and the
+// introduction's lines stay short enough to read in a wide window.
+constexpr float kWidest = 640;
+
 // An application's name as a person knows it: a system program's own, or an installed bundle's,
 // the last part of its program's path.
 std::string nameOf(const std::string &program) {
@@ -60,7 +64,7 @@ Form::Page PrivacyPage::page() {
           .status = [this] { return status_; }};
 }
 
-ui::Element PrivacyPage::view() {
+std::vector<ui::Element> PrivacyPage::view() {
   using namespace ui;
   std::vector<Element> rows;
   rows.push_back(paragraph(
@@ -202,7 +206,10 @@ ui::Element PrivacyPage::view() {
     }
     rows.push_back(column(key, std::move(parts)));
   }
-  return column("privacy", std::move(rows), {.gap = 12});
+  for (auto &section : rows) {
+    section.width = ui::fill().atMost(kWidest);
+  }
+  return rows;
 }
 
 void PrivacyPage::perform(Request request) {

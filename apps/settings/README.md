@@ -44,11 +44,23 @@ automatic. `"x-ui-hidden": true` shows no control for a key the form still loads
 
 The list of pages runs down the window's left side, above a [status bar](../../library/ui/README.md#status-bars)
 along its bottom edge. Settings scroll in the space beside the list, above an etched line and
-Restore defaults on the left, Apply on the right. The settings and their buttons grow with the
-window up to 480 units wide (`Form::kWidth`), scroll bar included, and keep to its left beyond that.
-Object and array headings use bold text and extra space around their rows. The viewport grows with
-the window; arrays retain their own bounded scrolling inside it. Each page keeps its scroll position
-while another is shown.
+Restore defaults on the left, Apply on the right. The window opens with room for 480 units of them
+(`Form::kWidth`), scroll bar included, and they fill it as it is resized, the bar and Apply at its
+right edge. Object and array headings use bold text and extra space around their rows. The viewport
+grows with the window; arrays retain their own bounded scrolling inside it. Each page keeps its
+scroll position while another is shown.
+
+A page is made of sections: each group and map at its domain's top level, and each run of settings
+between them. They [flow](../../library/ui/README.md#flows) down the viewport in one column while
+they fit it, and when they would scroll in a window wide enough for two columns of at least 440
+units (`Form::kColumn`), they are laid side by side in as few columns as fit them, in order, such as
+Appearance's color schemes beside its wallpaper and fonts. A section stays whole, so a page that is
+one long section scrolls in one column. Every column's captions share the form's one column width.
+Text fields that can hold long values, such as paths, grow with the column; a slider and the field
+naming a map's new entry stop at 320 units (`Form::kControl`), and drop-downs, spin boxes and
+buttons keep their own widths. The [Privacy](#privacy) page flows the same way, its introduction and
+each application its sections, each at most 640 units wide so that a button stays near the line it
+acts on.
 
 Each setting has its label, then its control; radio choices form a column whose
 caption aligns with the first option. The labels share one column on every page, as wide as the

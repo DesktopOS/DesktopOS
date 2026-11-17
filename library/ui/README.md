@@ -131,6 +131,21 @@ first control in the row they reach, scrolling it into view, which makes it. Tab
 rows made. A list reports how many rows it has to an [accessibility provider](#accessibility),
 whose tree holds only the rows made.
 
+### Flows
+
+A flow (`ui::flow`) is a scroll region for a page of sections, such as a
+[settings page](../../apps/settings/README.md)'s groups, that makes use of a wide window. While its
+sections fit its height in one column, it stacks them as a scroll region does. When they would
+scroll, it tries two columns, then three, up to as many as its width holds at the minimum width it
+was declared with, `ui::kFlowGap` (24 units) apart, and takes the first number that fits, or the
+most if none does, which scrolls the least. The columns share the width beside the always-reserved
+scroll bar evenly. Sections keep their order, down the first column and then the next, and each
+stays whole in one column: the flow splits them into the runs that leave the tallest column as short
+as can be, and where two splits tie, the earlier columns take more. The columns scroll together, as
+tall as the tallest, and Tab moves down one column before the next, since it follows the sections'
+order. The number of columns is decided as the flow lays out, by the height it is given, so a
+section that grows or a window that is resized may change it.
+
 ### Status bars
 
 `ui::statusBar` is 22 units tall, with an etched line across its top, and lays its cells out as a

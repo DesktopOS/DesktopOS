@@ -30,7 +30,9 @@ namespace desktop::settings {
 // become headed groups. A map -- an object whose members the schema does not name, only their
 // shape, by `additionalProperties` -- is a list of named entries to choose, add and remove, with
 // the chosen entry's settings below it, and so is an array of objects with `x-ui-entry-title`.
-// Adding a schema property is enough to add a setting here; this file names none.
+// The groups and maps at a domain's top level, and the runs of settings between them, are the
+// sections a wide window lays side by side (ui::flow). Adding a schema property is enough to add a
+// setting here; this file names none.
 class Form {
 public:
   // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
@@ -110,7 +112,8 @@ public:
   struct Page {
     std::string name;    // as select names it, such as "privacy"
     std::string heading; // as the list of pages shows it
-    std::function<ui::Element()> view;
+    // Its sections, which flow down columns side by side as the form's do in a wide window.
+    std::function<std::vector<ui::Element>()> view;
     // Runs each time the page is chosen, as by select or the list, to bring it up to date.
     std::function<void()> shown;
     // What the status bar says, or nothing.
@@ -123,9 +126,16 @@ public:
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
 
-  // How wide the settings, or a page, and the buttons below them grow, scroll bar included, so a
-  // wide window does not stretch a slider across it.
+  // How wide the settings, or a page, and the buttons below them are, scroll bar included, when a
+  // settings window opens. They grow and shrink with the window after that.
   static constexpr float kWidth = 480;
+  // How narrow a column of settings can be. A window wide enough for two or more of these, when one
+  // column would scroll, flows the page's sections down columns side by side (ui::flow).
+  static constexpr float kColumn = 440;
+  // How wide a slider, or a field naming a map's new entry, grows: what is chosen along one or
+  // typed in the other needs no more, and a wide column would otherwise stretch it across. A field
+  // that can hold a long value, such as a path, grows with the column.
+  static constexpr float kControl = 320;
 
   // Chooses a file for a path field (`x-ui-control: "file"`), offering the kinds of file its schema
   // lists: the window opens a file dialog, which writes the path chosen into the field's content.
@@ -425,7 +435,7 @@ public:
     using namespace ui;
     const auto rows = order();
     auto shown = pane();
-    shown.width = fill().atMost(kWidth);
+    shown.width = fill();
     shown.height = fill();
     auto main = std::move(shown);
     if (rows.size() > 1) {
@@ -528,19 +538,41 @@ private:
       contents.push_back(label("empty", "No settings schemas are installed."));
     }
     if (const auto *page = shownPage()) {
-      auto shown = scroll("page", {page->view()});
+      auto shown = flow("page", page->view(), kColumn, 0, {.gap = 12});
       shown.height = fill();
       auto keyed = column(page->name, {std::move(shown)});
       keyed.height = fill();
       contents.push_back(std::move(keyed));
       return column("pane", std::move(contents), {.gap = 8});
     }
-    // Every page's captions share one column, so a control starts in the same place on each.
+    // Every page's captions share one column, so a control starts in the same place on each, and
+    // in each of a page's columns.
     const auto shared = captions();
+    // The page's sections, each a grid of its rows, which a wide window lays side by side: each
+    // group and map at the domain's top level, and each run of the settings between them.
+    std::vector<Element> sections;
     std::vector<Element> body;
+    std::string section;
+    auto close = [&] {
+      if (!body.empty()) {
+        sections.push_back(grid(section, std::move(body), {}, shared));
+        body.clear();
+      }
+    };
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
+      bool grouped = false; // whether the section open is a group or map
       for (size_t index = group.first; index < group.first + group.count;) {
+        const auto &field = *fields_[index];
+        const bool top = field.key.find('.', field.domain.size() + 1) == std::string::npos;
+        const bool heads = field.type == "object" || field.map;
+        if (!field.hidden && top && (heads || grouped)) {
+          close();
+          section = identity(field) + "-section";
+          grouped = heads;
+        } else if (section.empty()) {
+          section = identity(field) + "-section";
+        }
         // An array's elements go in their own scroll region so a long array does not push the rest
         // of the form out of the window.
         if (fields_[index]->array) {
@@ -571,7 +603,8 @@ private:
                                ready);
     auto reset = button("reset", "Restore defaults",
                         {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
-    auto settings = scroll("settings", {grid("fields", std::move(body), {}, shared)});
+    close();
+    auto settings = flow("settings", std::move(sections), kColumn);
     settings.height = fill();
     auto keyed =
         column(shownGroup() ? shownGroup()->name : std::string("none"), {std::move(settings)});
@@ -1519,6 +1552,7 @@ private:
                              slide(field, range);
                              status = "Preview updated; not yet applied.";
                            }});
+      track.width = fill().atMost(kControl);
       auto readout = label(id + "-value", field.content.get() + unitOf(*schema, false));
       readout.width = 64;
       into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
@@ -1845,9 +1879,11 @@ private:
                   {lifetime.token(), [this, &map] { removeEntry(map, map.selected.get()); }},
                   !busy)}));
     }
+    auto name = ui::field(map.key + "-name", "", map.name.bind(), {.compact = true});
+    name.width = fill().atMost(kControl);
     into.push_back(labelled(
         map.key + "-add-row", label(map.key + "-add-label", "New " + map.noun),
-        {ui::field(map.key + "-name", "", map.name.bind(), {.compact = true}),
+        {std::move(name),
          button(map.key + "-add", "Add",
                 {lifetime.token(), [this, &map] { addEntry(map, map.name.get()); }}, !busy)}));
     if (auto *entry = find(map, map.selected.get()); entry && !entry->removed) {

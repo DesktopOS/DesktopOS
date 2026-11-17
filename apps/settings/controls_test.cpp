@@ -653,6 +653,12 @@ void sliderForm() {
   check(tree.find("apps.sliders.speed-value")->element.label == "1.037" &&
             tree.semantics("apps.sliders.speed")->current == 1.037f,
         "Restore defaults restores the slider thumb and readout");
+  tree.layout(1600, 480);
+  check(
+      tree.find("apps.sliders.speed")->bounds.width == Form::kControl &&
+          tree.find("apps.sliders.speed-value")->bounds.x ==
+              tree.find("apps.sliders.speed")->bounds.x + Form::kControl + 4,
+      "a wide window stretches a slider no wider than the form's sliders grow, its readout beside");
   removeTree(root);
 }
 // A map's entries: those the schema ships, one added and one removed, the shipped ones put back by
@@ -695,6 +701,22 @@ void mapForm() {
   check(tree.find("apps.maps.chosen") &&
             tree.find("apps.maps.chosen")->element.role() == ui::Role::ComboBox,
         "a key naming a map's entries is a drop-down of them");
+  auto chosen = tree.find("apps.maps.chosen-section");
+  auto schemes = tree.find("apps.maps.schemes-section");
+  check(chosen && schemes && schemes->bounds.x == chosen->bounds.x &&
+            schemes->bounds.y > chosen->bounds.y,
+        "a map is a section of its page, below the settings before it in a narrow window");
+  // With no text measure, the list of pages takes half the window.
+  tree.layout(2400, 200);
+  chosen = tree.find("apps.maps.chosen-section");
+  schemes = tree.find("apps.maps.schemes-section");
+  check(schemes->bounds.y == chosen->bounds.y &&
+            schemes->bounds.x == chosen->bounds.x + chosen->bounds.width + ui::kFlowGap &&
+            chosen->bounds.width >= Form::kColumn &&
+            tree.find("apps.maps.schemes-name")->element.width.maximum == Form::kControl &&
+            tree.find("apps.maps.schemes-name")->bounds.width <= Form::kControl,
+        "and beside them in a wide window it would not fit, its new entry's name kept short");
+  tree.layout(640, 480);
   check(ui::enabled(tree.find("apply")->element),
         "an optional key no entry sets, which has no empty spelling, leaves Apply enabled");
   form.field("apps.maps.schemes.Classic.rows")->content.set("");
@@ -2028,10 +2050,11 @@ void pages() {
   auto registry = scratchRegistry(root);
   Form form;
   int shown = 0;
-  form.pages.push_back({.name = "privacy",
-                        .heading = "Privacy",
-                        .view = [] { return ui::label("page-text", "A page"); },
-                        .shown = [&shown] { ++shown; }});
+  form.pages.push_back(
+      {.name = "privacy",
+       .heading = "Privacy",
+       .view = [] { return std::vector<ui::Element>{ui::label("page-text", "A page")}; },
+       .shown = [&shown] { ++shown; }});
   form.build(*registry);
 
   ui::Tree tree;
@@ -2103,9 +2126,9 @@ void fixedFooter() {
   removeTree(root);
 }
 
-// In a wide window, the settings and their buttons keep to Form::kWidth beside the list, their
-// controls start in the same place on every page, check boxes and radio buttons line up with the
-// white of the fields, and the status bar runs along the window's bottom edge.
+// In a wide window, the settings and their buttons fill the window beside the list, their controls
+// start in the same place on every page, check boxes and radio buttons line up with the white of
+// the fields, and the status bar runs along the window's bottom edge.
 void formLayout() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -2120,8 +2143,8 @@ void formLayout() {
   const auto pane = tree.find("pane")->bounds;
   const auto bar = tree.find("status-bar")->bounds;
   const auto edge = tree.find("edge")->bounds;
-  check(pane.width == Form::kWidth && pane.x > tree.find("pages")->bounds.x,
-        "the settings beside the list keep to the form's width in a wide window");
+  check(pane.x + pane.width == 1200 - 8 && pane.x > tree.find("pages")->bounds.x,
+        "the settings beside the list grow with a wide window, to its margin");
   check(bar.x == 0 && bar.width == 1200 && bar.height == 22 && bar.y + bar.height == 400 &&
             tree.find("status")->element.label == form.status && !tree.find("help"),
         "the status bar spans the window's bottom edge and says the form's status, without help");
@@ -2469,6 +2492,44 @@ void lengths() {
   ui::Element bad = ui::label("bad", "Bad");
   bad.width = ui::fill().atLeast(20).atMost(10);
   check(!tree.update(bad), "a length whose minimum passes its maximum is refused");
+}
+
+// A flow keeps its sections in one column while they fit its height, and otherwise lays them down
+// as few columns as fit them, at least its minimum wide, or as many as its width holds.
+void flows() {
+  ui::Tree tree;
+  auto view = [](float height) {
+    std::vector<ui::Element> sections;
+    for (const char *name : {"a", "b", "c", "d"}) {
+      auto section = ui::label(name, name);
+      section.height = 50;
+      sections.push_back(std::move(section));
+    }
+    auto flowed = ui::flow("flow", std::move(sections), 100, height);
+    return ui::column("root", {std::move(flowed)});
+  };
+  // 403 wide leaves 384 beside the scroll bar: three columns of 100 and the gaps between them.
+  tree.update(view(4 * 50 + 3 * 4));
+  tree.layout(403, 400, 0);
+  auto at = [&](const char *name) { return tree.find(name)->bounds; };
+  check(at("a").x == 0 && at("d").x == 0 && at("d").y == 3 * 54 && at("a").width == 384 &&
+            !ui::ScrollBar::of(*tree.find("flow")).shown,
+        "sections that fit stay in one column as wide as the flow");
+  tree.update(view(120));
+  tree.layout(403, 400, 0);
+  check(at("b").x == 0 && at("b").y == 54 && at("c").x == 180 + ui::kFlowGap && at("c").y == 0 &&
+            at("c").width == 180 && at("d").y == 54 && !ui::ScrollBar::of(*tree.find("flow")).shown,
+        "sections that would scroll flow into as few columns as fit them");
+  tree.update(view(60));
+  tree.layout(403, 400, 0);
+  check(at("b").x == 0 && at("c").x == 112 + ui::kFlowGap && at("c").y == 0 &&
+            at("d").x == 2 * (112 + ui::kFlowGap) && ui::ScrollBar::of(*tree.find("flow")).shown &&
+            ui::ScrollRegion::content(*tree.find("flow")) == 104,
+        "with no number of columns fitting, as many as fit across scroll the least, the earlier "
+        "columns taking more");
+  tree.layout(200, 400, 0);
+  check(at("d").x == 0 && ui::ScrollRegion::content(*tree.find("flow")) == 4 * 50 + 3 * 4,
+        "a flow too narrow for two columns scrolls one");
 }
 } // namespace
 // The cursor a tree asks for follows what the pointer is over: the I-beam on a text field and the
@@ -4802,6 +4863,7 @@ int tests(const char *output) {
   listBoxes();
   richForm();
   lengths();
+  flows();
   cursors();
   appearance();
   check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");

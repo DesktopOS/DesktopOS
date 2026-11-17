@@ -388,6 +388,16 @@ Export Element column(std::string key, std::vector<Element> children, Arrangemen
 Export Element scroll(std::string key, std::vector<Element> children, float height = 0,
                       Arrangement arrangement = {});
 
+// A scroll region whose children, the sections of a page, flow down columns side by side, in order,
+// as a newspaper's do: one column while they fit its height, and otherwise as few more as it takes
+// to fit them, each at least `minimum` wide and kFlowGap apart, or as many as its width holds if
+// none fit, to scroll the least. A child stays whole in one column, and the columns share its width
+// evenly and are as tall as the tallest. `arrangement.gap` is between the children in a column.
+// 240 units tall unless `height` says otherwise. See library/ui/README.md#flows.
+Export Element flow(std::string key, std::vector<Element> children, float minimum, float height = 0,
+                    Arrangement arrangement = {});
+inline constexpr float kFlowGap = 24;
+
 // A scroll region of `count` rows, each `rowHeight` tall, of which it declares only those it shows:
 // as it lays out, it calls `row` for each index in view, and keeps a row while focus, the pointer,
 // a press, a capture or an overlay is on it. A row with no key of its own is keyed by its index, so
