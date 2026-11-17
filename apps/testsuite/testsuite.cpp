@@ -26352,11 +26352,16 @@ static int useClockPage() {
     ++failures;
   }
 
-  // Each read is a microsecond at most from the next, so the difference moves by a few at most.
-  auto ahead = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
-  nanosleep(&pause, nullptr);
-  auto later = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
-  auto drift = (later > ahead) ? (later - ahead) : (ahead - later);
+  // Each read is a microsecond at most from the next, so the difference moves by a few at most. The
+  // Network service sets the clock when it reaches a time server, which can fall between the two,
+  // so the check takes the best of a few tries.
+  uint64_t drift = UINT64_MAX;
+  for (int attempt = 0; (attempt < 3) && (drift > 100000); ++attempt) {
+    auto ahead = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
+    nanosleep(&pause, nullptr);
+    auto later = read(desktop::Clock::kRealtime) - read(desktop::Clock::kMonotonic);
+    drift = std::min(drift, (later > ahead) ? (later - ahead) : (ahead - later));
+  }
   if (drift > 100000) {
     desktop::base::logError("The real-time clock moved %llu ns against the monotonic one.",
                             static_cast<unsigned long long>(drift));
