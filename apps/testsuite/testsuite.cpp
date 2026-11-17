@@ -18785,7 +18785,7 @@ static int useOutputs() {
       }
     }
 
-    // A scale saved for the second display alone, as Settings' Display Arrangement page saves it,
+    // A scale saved for the second display alone, as Settings' Display page saves it,
     // reaches that output and no other; removing it gives back what its EDID's size gives.
     {
       auto scaleOf = [&compositor](uint32_t index) -> desktop::base::Async<uint32_t> {
@@ -18835,7 +18835,12 @@ static int useOutputs() {
     }
 
     // Placed as a person arranges the displays: to the left of the first, then far off to the right
-    // and a little down, which brings it back to touch the first, and back where it was.
+    // and a little down, which brings it back to touch the first, and back where it was; then to
+    // the left again, where it is to come back to once unplugged and plugged in below.
+    int64_t homeX = 0;
+    int64_t homeY = 0;
+    int64_t secondWidth = 0;
+    bool placedLeft = false;
     {
       struct Placed {
         int64_t x, y, width;
@@ -18892,6 +18897,13 @@ static int useOutputs() {
         if ((co_await place(0xffff, 0, 0)).status() != desktop::SystemCallError::kNotFound) {
           fail("placing an output there is not was not refused with kNotFound");
         }
+        homeX = secondAt->x;
+        homeY = secondAt->y;
+        secondWidth = width;
+        placedLeft = (co_await place(second, -width, 0)).ok();
+        if (!placedLeft) {
+          fail("the second output could not be placed to the left again");
+        }
       }
     }
 
@@ -18943,6 +18955,45 @@ static int useOutputs() {
     } else if (!co_await until([&](const auto &listed) { return where(listed, second, true); },
                                15)) {
       fail("the second output's workspace did not come back to it, shown");
+    }
+
+    // Back where it was placed with the first, as each display is when the machine starts with the
+    // same ones, then back where it started.
+    if (placedLeft) {
+      auto placesOf = [&compositor](uint32_t one, uint32_t other)
+          -> desktop::base::Async<std::optional<std::pair<int64_t, int64_t>>> {
+        auto request = compositor.outputsRequest();
+        request.setSince(0);
+        auto answer = co_await request.send();
+        std::optional<int64_t> x, y;
+        for (auto output :
+             answer.ok() ? answer.results().getOutputs() : capnp::List<::OutputUse>::Reader()) {
+          if (output.getIdentifier() == one && output.getInUse()) {
+            x = output.getX();
+          } else if (output.getIdentifier() == other && output.getInUse()) {
+            y = output.getX();
+          }
+        }
+        co_return x &&y ? std::optional(std::pair{*x, *y}) : std::nullopt;
+      };
+      auto back = false;
+      for (int tries = 0; tries < 30 && !back; ++tries) {
+        auto places = co_await placesOf(second, first);
+        back = places && places->first == 0 && places->second == secondWidth;
+        if (!back) {
+          usleep(100 * 1000);
+        }
+      }
+      if (!back) {
+        fail("the second output did not come back where it was placed");
+      }
+      auto request = compositor.placeOutputRequest();
+      request.setOutput(second);
+      request.setX(static_cast<int32_t>(homeX));
+      request.setY(static_cast<int32_t>(homeY));
+      if (!(co_await request.send()).ok()) {
+        fail("the second output could not be placed back where it started");
+      }
     }
     (void)co_await rename(kept, name);
     executor.stop();

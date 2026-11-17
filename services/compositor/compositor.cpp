@@ -5515,6 +5515,11 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   auto generation = workspaces_.generation();
   auto now = monotonicNow();
   uint32_t followed = 0;
+  // Where each display was placed, which a display joining its set's record can change.
+  std::vector<std::optional<desktop::compositor::arrangement::Spot>> placed;
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    placed.push_back(workspaces_.placed(key));
+  }
   auto anyInUse = false;
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     anyInUse = anyInUse || inUse(key);
@@ -5547,6 +5552,14 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     const auto &output = outputAt(key);
     workspaces_.resize(key, logicalFor(output.scene.output().width, output.scale),
                        logicalFor(output.scene.output().height, output.scale) - reservedOn(key));
+  }
+  // A display that just joined a set recorded with places goes where it was placed, as the
+  // displays a machine starts with do, which were arranged before they joined.
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    if (workspaces_.placed(key) != placed[key]) {
+      arrangeOutputs();
+      break;
+    }
   }
   // The workspace that came with the focus has it again.
   if (auto position = workspaces_.find(followed);
