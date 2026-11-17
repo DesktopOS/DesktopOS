@@ -615,6 +615,65 @@ inline constexpr uint32_t kAfmtAudioClockEnable = 0x00000001;
 inline constexpr Register kAfmtVbiPacketControl1{Block::kDce, 2, 0x20e7,
                                                  "DIG0_AFMT_VBI_PACKET_CONTROL1"};
 inline constexpr uint32_t kAfmtGeneric0ImmediateUpdate = 0x00000004;
+// HDMI audio: the DIG's audio packets, clock regeneration, channel status and audio source; the
+// audio DTO, which clocks the audio formatter against the pixel clock; and the audio endpoints the
+// GPU's HDA codec reads, which amdgpu pairs with DIGs of the same instance, each reached through
+// an index and data pair (see HDMI audio in the README).
+inline constexpr Register kHdmiAudioPacketControl{Block::kDce, 2, 0x2073,
+                                                  "DIG0_HDMI_AUDIO_PACKET_CONTROL"};
+inline constexpr uint32_t kHdmiAudioDelay = 0x00000030;
+inline constexpr uint32_t kHdmiAudioDelayEnabled = 0x00000010;
+inline constexpr Register kHdmiAcrPacketControl{Block::kDce, 2, 0x2074,
+                                                "DIG0_HDMI_ACR_PACKET_CONTROL"};
+inline constexpr uint32_t kHdmiAcrSource = 0x00000100;
+inline constexpr uint32_t kHdmiAcrAutoSend = 0x00001000;
+inline constexpr uint32_t kHdmiAcrAudioPriority = 0x80000000;
+inline constexpr Register kAfmtAudioPacketControl2{Block::kDce, 2, 0x207c,
+                                                   "DIG0_AFMT_AUDIO_PACKET_CONTROL2"};
+inline constexpr uint32_t kAfmtAudioLayoutOverride = 0x00000001;
+inline constexpr uint32_t kAfmtAudioChannelEnable = 0x0000ff00;
+inline constexpr unsigned kAfmtAudioChannelEnableShift = 8;
+inline constexpr uint32_t kAfmt60958OsfOverride = 0x10000000;
+// HDMI_ACR_32_0 holds 32 kHz's CTS and HDMI_ACR_32_1 its N; 44.1 and 48 kHz's pairs follow.
+inline constexpr Register kHdmiAcr32{Block::kDce, 2, 0x2096, "DIG0_HDMI_ACR_32_0"};
+inline constexpr uint32_t kHdmiAcrCts = 0xfffff000;
+inline constexpr unsigned kHdmiAcrCtsShift = 12;
+inline constexpr uint32_t kHdmiAcrN = 0x000fffff;
+inline constexpr Register kAfmt60958[] = {
+    {Block::kDce, 2, 0x20a0, "DIG0_AFMT_60958_0"},
+    {Block::kDce, 2, 0x20a1, "DIG0_AFMT_60958_1"},
+    {Block::kDce, 2, 0x20a7, "DIG0_AFMT_60958_2"},
+};
+inline constexpr uint32_t kAfmt60958ChannelNumber = 0x00f00000;
+inline constexpr unsigned kAfmt60958ChannelNumberShift = 20;
+inline constexpr uint32_t kAfmt60958ClockAccuracy = 0x30000000;
+inline constexpr uint32_t kAfmt60958ChannelNumbers = 0x00ffffff;
+inline constexpr Register kAfmtAudioPacketControl{Block::kDce, 2, 0x20aa,
+                                                  "DIG0_AFMT_AUDIO_PACKET_CONTROL"};
+inline constexpr uint32_t kAfmtAudioSampleSend = 0x00000001;
+inline constexpr uint32_t kAfmt60958CsUpdate = 0x04000000;
+inline constexpr Register kAfmtAudioSrcControl{Block::kDce, 2, 0x20ad,
+                                               "DIG0_AFMT_AUDIO_SRC_CONTROL"};
+inline constexpr Register kDccgAudioDtoSource{Block::kDce, 1, 0x00ab, "DCCG_AUDIO_DTO_SOURCE"};
+inline constexpr uint32_t kDccgAudioDto0SourceSelect = 0x00000007;
+inline constexpr uint32_t kDccgAudioDtoSelect = 0x00000030;
+inline constexpr Register kDccgAudioDto0Phase{Block::kDce, 1, 0x00ac, "DCCG_AUDIO_DTO0_PHASE"};
+inline constexpr Register kDccgAudioDto0Module{Block::kDce, 1, 0x00ad, "DCCG_AUDIO_DTO0_MODULE"};
+inline constexpr Register kAzEndpointIndex{Block::kDce, 2, 0x0386,
+                                           "AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_INDEX"};
+inline constexpr Register kAzEndpointData{Block::kDce, 2, 0x0387,
+                                          "AZF0ENDPOINT0_AZALIA_F0_CODEC_ENDPOINT_DATA"};
+inline constexpr uint32_t kAzEndpointStride = 0x6;
+inline constexpr Register kAzSupportedSizeRates{
+    Block::kDce, 2, 0x040b, "AZALIA_F0_CODEC_FUNCTION_PARAMETER_SUPPORTED_SIZE_RATES"};
+inline constexpr uint32_t kAzRateCapabilities = 0x00000fff;
+// 32, 44.1 and 48 kHz.
+inline constexpr uint32_t kAzRates = 0x00000070;
+inline constexpr Register kAzPowerStates{Block::kDce, 2, 0x040d,
+                                         "AZALIA_F0_CODEC_FUNCTION_PARAMETER_POWER_STATES"};
+inline constexpr uint32_t kAzClockStop = 0x40000000;
+inline constexpr uint32_t kAzEpss = 0x80000000;
+
 // DIG_FE_CNTL's stereo sync selection, which amdgpu points at the timing generator and gates.
 inline constexpr uint32_t kDigStereosyncSelect = 0x00000070;
 inline constexpr unsigned kDigStereosyncSelectShift = 4;

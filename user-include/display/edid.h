@@ -7,6 +7,7 @@
  *   Desktop Display Drivers
  **********************************************************/
 #pragma once
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -46,8 +47,38 @@ struct Timing {
   bool operator==(const Timing &) const = default;
 };
 
+// A CTA-861 short audio descriptor: a coding type and channel count, the sample rates it takes,
+// and for LPCM its sample sizes, for other types what the type gives there.
+struct AudioDescriptor {
+  std::array<uint8_t, 3> bytes{};
+
+  uint8_t format() const { return (bytes[0] >> 3) & 0x0f; }
+  uint32_t channels() const { return (bytes[0] & 0x07) + 1u; }
+  // 32, 44.1, 48, 88.2, 96, 176.4 and 192 kHz from the lowest bit.
+  uint8_t rates() const { return bytes[1]; }
+
+  bool operator==(const AudioDescriptor &) const = default;
+};
+
+// What a display's CTA-861 extensions say of the sound it takes, all empty for a display that says
+// nothing of it, as a DVI display does: the extension's revision, whether it takes basic audio
+// (two-channel LPCM at 32, 44.1 and 48 kHz), its short audio descriptors, the first byte of its
+// speaker allocation where it gives one, and its HDMI vendor block's progressive video and audio
+// latencies, as that block encodes them, where it gives them.
+struct EdidAudio {
+  uint8_t ctaRevision = 0;
+  bool basic = false;
+  std::vector<AudioDescriptor> descriptors;
+  bool speakersGiven = false;
+  uint8_t speakers = 0;
+  uint8_t videoLatency = 0;
+  uint8_t audioLatency = 0;
+
+  bool operator==(const EdidAudio &) const = default;
+};
+
 // The parts of an EDID that the system uses: who made the display, which one it is, how large its
-// picture is, and the timings it describes in full. See parseEdid.
+// picture is, the timings it describes in full, and the sound it takes. See parseEdid.
 struct Edid {
   // The three-letter PNP manufacturer code, such as "DEL".
   std::string manufacturer;
@@ -70,6 +101,7 @@ struct Edid {
   // past 340 MHz needs.
   uint32_t maxTmdsKhz = 0;
   bool scdc = false;
+  EdidAudio audio;
 
   bool hasSerial() const { return serialNumber || !serialText.empty(); }
 
@@ -194,6 +226,53 @@ inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &
   }
 }
 
+// What a CTA-861 extension says of sound: its revision and, from revision 2, whether the display
+// takes basic audio; its audio data blocks' short audio descriptors; its speaker allocation data
+// block's first byte; and the latencies of HDMI 1.4's vendor block, whose eighth byte's top bit
+// says its ninth and tenth hold them.
+inline void ctaAudio(std::span<const uint8_t> block, EdidAudio &audio) {
+  if ((block[0] != kCtaExtension) || (block[1] < 1)) {
+    return;
+  }
+  audio.ctaRevision = block[1];
+  if (block[1] < 2) {
+    return;
+  }
+  constexpr uint8_t kBasicAudio = 0x40;
+  audio.basic = audio.basic || (block[3] & kBasicAudio);
+  if (block[1] < 3) {
+    return;
+  }
+  size_t end = block[2];
+  if (end > kBlock - 1) {
+    return;
+  }
+  constexpr uint8_t kAudioTag = 1, kVendorTag = 3, kSpeakerTag = 4;
+  constexpr uint8_t kLatencyPresent = 0x80;
+  for (size_t at = 4; at < end;) {
+    auto tag = block[at] >> 5;
+    size_t length = block[at] & 0x1f;
+    if (at + 1 + length > end) {
+      break;
+    }
+    auto data = block.subspan(at + 1, length);
+    if (tag == kAudioTag) {
+      for (size_t offset = 0; offset + 3 <= length; offset += 3) {
+        audio.descriptors.push_back({{data[offset], data[offset + 1], data[offset + 2]}});
+      }
+    } else if ((tag == kSpeakerTag) && (length >= 1)) {
+      audio.speakersGiven = true;
+      audio.speakers = data[0];
+    } else if ((tag == kVendorTag) && (length >= 10) &&
+               ((data[0] | (data[1] << 8) | (data[2] << 16)) == 0x000c03) &&
+               (data[7] & kLatencyPresent)) {
+      audio.videoLatency = data[8];
+      audio.audioLatency = data[9];
+    }
+    at += 1 + length;
+  }
+}
+
 // The 18-byte descriptors a CTA-861 extension block holds after its data blocks.
 inline void ctaTimings(std::span<const uint8_t> block, std::vector<Timing> &timings) {
   if ((block[0] != kCtaExtension) || (block[1] < 3)) {
@@ -264,6 +343,7 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
     if (summed(block)) {
       ctaTimings(block, result.timings);
       ctaHdmi(block, result.maxTmdsKhz, result.scdc);
+      ctaAudio(block, result.audio);
     }
   }
 

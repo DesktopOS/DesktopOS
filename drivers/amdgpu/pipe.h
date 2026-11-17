@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "audio.h"
 #include "bandwidth.h"
 #include "dcn.h"
 #include "display.h"
@@ -51,14 +52,15 @@ public:
 
   // Lights `path`'s display at `timing` with `schedule`, its pipe's part of `bandwidth`, scanning
   // out the surface at GPU `surface`, whose rows are `pitch` pixels apart: `bandwidth`'s clocks and
-  // watermarks, the timing generator started black, the stream encoder set up for HDMI with an AVI
-  // InfoFrame, the PHY started, then under the timing generator's update lock the pipe's power,
-  // fetch, format and blending, and the picture shown. Logs whether frames are going out and
-  // whether the pipe underflowed. False, after logging what failed, if a step did; what it got to
-  // is put out again.
+  // watermarks, a display that takes `audio` given its sound's description and the packets to
+  // carry it, the timing generator started black, the stream encoder set up for HDMI with an AVI
+  // InfoFrame, the PHY started and the sound let through, then under the timing generator's update
+  // lock the pipe's power, fetch, format and blending, and the picture shown. Logs whether frames
+  // are going out and whether the pipe underflowed. False, after logging what failed, if a step
+  // did; what it got to is put out again.
   base::Async<bool> light(const DisplayPath &path, const display::Timing &timing,
                           const Bandwidth &bandwidth, const Schedule &schedule, uint64_t surface,
-                          uint32_t pitch);
+                          uint32_t pitch, const std::optional<SinkAudio> &audio);
 
   // The first pipe's, where firmware left `panel` dark and lit a monitor there: the display
   // firmware lit through `path`'s UNIPHY over TMDS, fed by front end `frontEnd` at
@@ -83,8 +85,9 @@ public:
   base::Async<bool> putOut();
 
   // The display's link, off behind a blanked picture so the display can sleep, as amdgpu's DPMS
-  // off stops it, with the pipe left running: the stream muted, then the PHY off. And on again,
-  // as lighting starts it. Each only while lit; startLink is false if the PHY did not start.
+  // off stops it, with the pipe left running: the stream muted, its sound stopped, the PHY off and
+  // the audio endpoint disabled, so the HDA codec no longer offers the display. And on again, as
+  // lighting starts it. Each only while lit; startLink is false if the PHY did not start.
   base::Async<bool> stopLink();
   bool startLink();
 
@@ -110,6 +113,16 @@ private:
   base::Async<bool> powerDomains(bool on);
   base::Async<bool> startTiming(const Schedule &schedule);
   bool setUpSink();
+  // HDMI audio (see HDMI audio in the README): the endpoint, DTO and stream encoder set up for
+  // the display's sound, before the timing; the endpoint enabled and samples sent once the PHY
+  // is on; and, as the link stops, the samples and the formatter's clock stopped, and once the PHY
+  // is off, the endpoint disabled.
+  uint32_t endpointRead(uint8_t index);
+  void endpointWrite(uint8_t index, uint32_t value);
+  void setUpAudio(const SinkAudio &sink);
+  void startAudio();
+  void muteAudio();
+  void stopAudio();
   bool startStream();
   base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch,
                               bool show = true);
@@ -136,6 +149,8 @@ private:
   bool lit_ = false;
   // Whether the PHY sends the stream: from lighting until stopLink or putOut.
   bool linked_ = false;
+  // Whether the display was given sound, which the link's stops and starts follow.
+  bool audible_ = false;
   // The hub's watermarks and arbitration settings as they were before the first lighting, which
   // putting the display out goes back to.
   std::vector<uint32_t> aloneWatermarks_;

@@ -687,7 +687,8 @@ schedule sets) and blanks it as the panel's does, timing generator first.
 Lighting is amdgpu's sequence from the console capture (The HDMI port), with the pipe's instance of
 every block: the SMU told of two displays, and given the data fabric's and display controller's
 floors, the display clock and the deep sleep floor the schedule asks for (for the laptop's monitor,
-the lowest levels, 246 MHz and 17 MHz); the hub's watermarks; the timing generator's clocks, the
+the lowest levels, 246 MHz and 17 MHz); the hub's watermarks; for a display that takes sound, its
+audio ([HDMI audio](#hdmi-audio)); the timing generator's clocks, the
 UNIPHY's PLL through the video BIOS's pixel clock table, the timing (worked out from the EDID as
 `optc1_program_timing` does) and the generator started black; the stream encoder (DIG 1) on it, the
 DIG in HDMI mode, the video BIOS's encoder setup, HDMI's General Control packet and an AVI InfoFrame
@@ -744,6 +745,47 @@ training over AUX, is not lit. On the laptop (2026-11-17) the Dell lit at its pr
 the schedule amdgpu wrote for it, which is the one the calculation gives, and showed the
 compositor's desktop, drawn on the CPU and on the GPU, its tiled frames flipped onto pipe 1 with the
 cursor; so did a Lenovo T32p-20 at 3840x2160 and 60 Hz.
+
+## HDMI audio
+
+A connector's display is given sound where its EDID says it takes some ([audio.h](audio.h)):
+the short audio descriptors of a CTA-861 extension of revision 3 or later, as amdgpu reads
+them, or where the extension says the display takes basic audio and lists no LPCM, basic
+audio's two-channel LPCM at 32, 44.1 and 48 kHz in 16 bits, which amdgpu would leave silent.
+The display engine has an audio endpoint for each DIG, and the GPU's HDA codec presents each as
+a pin ([HDMI and DisplayPort](../hda.md#hdmi-and-displayport)): DIG 1, which pipe 1 lights
+through, has endpoint 1, the codec's pin `0x5`, as amdgpu paired them for the laptop's monitor.
+
+Lighting gives the display its sound in the order amdgpu did for that monitor (the console
+capture's probe trace, lines 30754-30960 and 31666-31673; see [The HDMI port](#the-hdmi-port)),
+before the timing generator starts:
+
+- the endpoints' shared rates (32, 44.1 and 48 kHz) and power states, as `dce_aud_hw_init`
+  writes them through the first endpoint, and firmware had already set them on the laptop;
+- the audio DTO (`dce_aud_wall_dto_setup`), fed from the pipe's timing generator, generating
+  24 MHz against the pixel clock: phase 240,000 and module the pixel clock, both in 100 Hz;
+- the stream encoder (`enc1_se_hdmi_audio_setup`): the audio formatter's clock, its audio delay,
+  channel status numbering left 1, right 2 and the rest 3 to 8, clock regeneration packets sent
+  as needed with N and CTS for 32, 44.1 and 48 kHz (amdgpu's table for the clocks it lists,
+  otherwise HDMI's 4096, 6272 and 6144 with the clock in kHz as CTS, which the hardware's
+  measured CTS replaces), the endpoint as the formatter's source, and the channels the speaker
+  allocation takes;
+- the endpoint (`dce_aud_az_configure`): the speaker allocation over HDMI, a descriptor for each
+  coding type it has one for, LPCM's rates limited to what the timing's blanking carries
+  (`check_audio_bandwidth_hdmi`), whether eight channels at 192 kHz would fit, the HDMI block's
+  latencies, and the display's manufacturer, product and name, which the codec reports as the
+  output's name.
+
+Once the PHY is on, the endpoint is enabled, which the codec sees as the display arriving, and
+the formatter lets samples through. The audio InfoFrame is sent from what the codec sets, as
+amdgpu's stream attributes already asked. Stopping the link, to blank the display or put it out,
+holds samples back and stops the formatter's clock before the PHY goes, then disables the
+endpoint, so the codec no longer offers the display; starting the link enables both again.
+
+The `AMD GPU HDMI audio` host test ([audio_test.cpp](audio_test.cpp)) checks the arithmetic
+against every value amdgpu wrote for the Dell. A DisplayPort display's sound, which travels in
+secondary data packets, is not set up, and the one audio DTO serves the one connector lit at a
+time.
 
 ## Starting with the lid closed
 
@@ -1621,7 +1663,8 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   (urgent 9.750 against 6.937 us). The captures' DTN logs (`amdgpu_dm_dtn_log`) hold each pipe's
   request, delivery deadline and TTU settings for both layouts.
 - **Audio.** amdgpu set up DIG 1's HDMI audio packets (clock regeneration for 32, 44.1 and 48 kHz)
-  and Azalia endpoint 1 even for the console. The monitor's ELD offers two-channel LPCM.
+  and Azalia endpoint 1 even for the console ([HDMI audio](#hdmi-audio)). The HDA codec showed the
+  monitor on pin `0x5`, its ELD offering two-channel LPCM at 32, 44.1 and 48 kHz.
 - Hyprland placed the monitor right of the panel with their top edges level.
 - **The other paths.** The video BIOS (from the 2026-09-27 captures) names four: eDP on UNIPHY A
   with DDC and AUX line 1 and hot plug pin 1, and DisplayPort on UNIPHY B, C and D with lines and

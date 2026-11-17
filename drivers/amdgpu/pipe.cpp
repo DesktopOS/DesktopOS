@@ -403,7 +403,130 @@ bool Pipe::startStream() {
        {&kOtg0TestPatternControl, &kOtg0TestPatternColor, &kOtg0TestPatternParameters}) {
     mmio_.write(place(*reg, kOtgStride), 0);
   }
+  startAudio();
   return true;
+}
+
+uint32_t Pipe::endpointRead(uint8_t index) {
+  mmio_.write(at(kAzEndpointIndex, frontEnd_, kAzEndpointStride), index);
+  return mmio_.read(at(kAzEndpointData, frontEnd_, kAzEndpointStride));
+}
+
+void Pipe::endpointWrite(uint8_t index, uint32_t value) {
+  mmio_.write(at(kAzEndpointIndex, frontEnd_, kAzEndpointStride), index);
+  mmio_.write(at(kAzEndpointData, frontEnd_, kAzEndpointStride), value);
+}
+
+// dce_aud_hw_init's rates and power states, shared by every endpoint and written through the
+// first, which amdgpu sets at each hardware initialization and firmware had set already on the
+// laptop; then for this display dce_aud_wall_dto_setup's DTO for HDMI, fed by the pipe's timing
+// generator, enc1_se_hdmi_audio_setup's audio formatter, clock regeneration and channel status
+// with the endpoint of the DIG's instance as its source, and dce_aud_az_configure's description of
+// the display, in the order amdgpu wrote them, each register read and written back as amdgpu's
+// field updates do.
+void Pipe::setUpAudio(const SinkAudio &sink) {
+  auto plan = planAudio(sink, timing_);
+  mmio_.write(kAzEndpointIndex, endpoint::kHotPlugControl);
+  auto first = mmio_.read(kAzEndpointData);
+  mmio_.write(kAzEndpointData, first | endpoint::kClockGatingDisable);
+  mmio_.modify(kAzSupportedSizeRates, kAzRateCapabilities, kAzRates);
+  mmio_.modify(kAzPowerStates, 0, kAzClockStop | kAzEpss);
+  mmio_.write(kAzEndpointIndex, endpoint::kHotPlugControl);
+  mmio_.write(kAzEndpointData, first & ~endpoint::kClockGatingDisable);
+
+  mmio_.modify(kDccgAudioDtoSource, kDccgAudioDto0SourceSelect | kDccgAudioDtoSelect, instance_);
+  mmio_.write(kDccgAudioDto0Module, plan.dtoModule);
+  mmio_.write(kDccgAudioDto0Phase, plan.dtoPhase);
+
+  mmio_.modify(dig(kAfmtCntl), 0, kAfmtAudioClockEnable);
+  mmio_.modify(dig(kHdmiAudioPacketControl), kHdmiAudioDelay, kHdmiAudioDelayEnabled);
+  mmio_.modify(dig(kAfmtAudioPacketControl), 0, kAfmt60958CsUpdate);
+  mmio_.modify(dig(kAfmtAudioPacketControl2), kAfmtAudioLayoutOverride | kAfmt60958OsfOverride, 0);
+  mmio_.modify(dig(kHdmiAcrPacketControl),
+               kHdmiAcrAutoSend | kHdmiAcrSource | kHdmiAcrAudioPriority, kHdmiAcrAutoSend);
+  unsigned pair = 0;
+  for (const auto &rate : {plan.at32, plan.at44, plan.at48}) {
+    mmio_.modify(dig(at(kHdmiAcr32, 2 * pair, 1)), kHdmiAcrCts, rate.cts << kHdmiAcrCtsShift);
+    mmio_.modify(dig(at(kHdmiAcr32, 2 * pair + 1, 1)), kHdmiAcrN, rate.n);
+    ++pair;
+  }
+  // Left is channel 1, right 2, and the rest 3 to 8, with the clock's accuracy level II.
+  mmio_.modify(dig(kAfmt60958[0]), kAfmt60958ChannelNumber | kAfmt60958ClockAccuracy,
+               1u << kAfmt60958ChannelNumberShift);
+  mmio_.modify(dig(kAfmt60958[1]), kAfmt60958ChannelNumber, 2u << kAfmt60958ChannelNumberShift);
+  mmio_.modify(dig(kAfmt60958[2]), kAfmt60958ChannelNumbers, 0x00876543);
+  mmio_.write(dig(kAfmtAudioSrcControl), frontEnd_);
+  mmio_.modify(dig(kAfmtAudioPacketControl2), kAfmtAudioChannelEnable,
+               plan.channels << kAfmtAudioChannelEnableShift);
+
+  // The endpoint, with its clock held on while it is written.
+  auto control = endpointRead(endpoint::kHotPlugControl);
+  endpointWrite(endpoint::kHotPlugControl, control | endpoint::kClockGatingDisable);
+  auto speakers = endpointRead(endpoint::kChannelSpeaker);
+  speakers &= ~(endpoint::kSpeakerAllocation | endpoint::kHdmiConnection | endpoint::kDpConnection |
+                endpoint::kExtraConnectionFirst | endpoint::kLfePlaybackLevel);
+  endpointWrite(endpoint::kChannelSpeaker,
+                speakers | plan.speakerAllocation | endpoint::kHdmiConnection);
+  auto acp = endpointRead(endpoint::kAcpData) & ~endpoint::kSupportsAi;
+  endpointWrite(endpoint::kAcpData, acp | (plan.supportsAi ? endpoint::kSupportsAi : 0));
+  for (unsigned index = 0; index < endpoint::kAudioDescriptors; ++index) {
+    if (plan.descriptors[index]) {
+      endpointWrite(static_cast<uint8_t>(endpoint::kAudioDescriptor0 + index),
+                    *plan.descriptors[index]);
+    }
+  }
+  auto hbr = endpointRead(endpoint::kHbr) & ~endpoint::kHbrCapable;
+  endpointWrite(endpoint::kHbr, hbr | (plan.hbrCapable ? endpoint::kHbrCapable : 0));
+  auto lipsync = endpointRead(endpoint::kLipsync) & ~endpoint::kVideoLipsync;
+  endpointWrite(endpoint::kLipsync, lipsync | plan.videoLatency);
+  lipsync = endpointRead(endpoint::kLipsync) & ~endpoint::kAudioLipsync;
+  endpointWrite(endpoint::kLipsync, lipsync | (uint32_t{plan.audioLatency} << 8));
+  for (unsigned index = 0; index < endpoint::kSinkInfos; ++index) {
+    endpointWrite(static_cast<uint8_t>(endpoint::kSinkInfo0 + index), plan.sinkInfo[index]);
+  }
+  control = endpointRead(endpoint::kHotPlugControl);
+  endpointWrite(endpoint::kHotPlugControl, control & ~endpoint::kClockGatingDisable);
+  audible_ = true;
+  auto rates = (plan.descriptors[0].value_or(0) >> 8) & 0xff;
+  base::logInfo("Pipe %u sends sound to %s through audio endpoint %u: LPCM up to %u channels, "
+                "rates %02x, speakers %02x.",
+                instance_, sink.name.empty() ? "its display" : sink.name.c_str(), frontEnd_,
+                (plan.descriptors[0].value_or(0) & 7) + 1, rates, plan.speakerAllocation);
+}
+
+// dce_aud_az_enable, then enc1_se_audio_mute_control letting samples through.
+void Pipe::startAudio() {
+  if (!audible_) {
+    return;
+  }
+  mmio_.modify(dig(kAfmtCntl), 0, kAfmtAudioClockEnable);
+  auto control = endpointRead(endpoint::kHotPlugControl);
+  endpointWrite(endpoint::kHotPlugControl,
+                control | endpoint::kClockGatingDisable | endpoint::kAudioEnabled);
+  endpointWrite(endpoint::kHotPlugControl,
+                (control | endpoint::kAudioEnabled) & ~endpoint::kClockGatingDisable);
+  mmio_.modify(dig(kAfmtAudioPacketControl), 0, kAfmtAudioSampleSend);
+}
+
+// dce110_disable_audio_stream's first half: samples held back and the formatter's clock off.
+void Pipe::muteAudio() {
+  if (!audible_) {
+    return;
+  }
+  mmio_.modify(dig(kAfmtAudioPacketControl), kAfmtAudioSampleSend, 0);
+  mmio_.modify(dig(kAfmtCntl), kAfmtAudioClockEnable, 0);
+}
+
+// dce_aud_az_disable, once the link is off: the codec sees the display go.
+void Pipe::stopAudio() {
+  if (!audible_) {
+    return;
+  }
+  auto control = endpointRead(endpoint::kHotPlugControl);
+  endpointWrite(endpoint::kHotPlugControl, control | endpoint::kClockGatingDisable);
+  control = (control | endpoint::kClockGatingDisable) & ~endpoint::kAudioEnabled;
+  endpointWrite(endpoint::kHotPlugControl, control);
+  endpointWrite(endpoint::kHotPlugControl, control & ~endpoint::kClockGatingDisable);
 }
 
 // dcn10_program_pipe for a linear 32-bit surface shown whole and unscaled, under the timing
@@ -558,10 +681,12 @@ void Pipe::budget(const Bandwidth &bandwidth) {
 
 base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &timing,
                               const Bandwidth &bandwidth, const Schedule &schedule,
-                              uint64_t surface, uint32_t pitch) {
+                              uint64_t surface, uint32_t pitch,
+                              const std::optional<SinkAudio> &audio) {
   path_ = path;
   timing_ = timing;
   frontEnd_ = instance_;
+  audible_ = false;
   auto refresh = timing.refreshMillihertz();
   base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as HDMI.", instance_,
                 timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
@@ -569,6 +694,9 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
 
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
   budget(bandwidth);
+  if (audio) {
+    setUpAudio(*audio);
+  }
 
   lit_ = true;
   auto ok = co_await startTiming(schedule);
@@ -644,8 +772,10 @@ base::Async<bool> Pipe::stopLink() {
   linked_ = false;
   mmio_.modify(dig(kHdmiGc), 0, kHdmiGcAvmute);
   co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(kAvmuteSettle));
+  muteAudio();
   mmio_.modify(link(kDigBeCntl), (1u << frontEnd_) << kDigFeSourceSelectShift, 0);
   transmitter(atom::kActionDisable, "stopping the monitor's PHY");
+  stopAudio();
   base::logInfo("Pipe %u's link is off, so its display can sleep.", instance_);
   co_return true;
 }
@@ -665,6 +795,7 @@ bool Pipe::startLink() {
     return false;
   }
   mmio_.modify(backEnd, kDigFeSourceSelect, connected);
+  startAudio();
   mmio_.modify(dig(kHdmiGc), kHdmiGcAvmute, 0);
   linked_ = true;
   base::logInfo("Pipe %u's link is on again.", instance_);
@@ -857,7 +988,14 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   publish();
 
   owner_ = connector.identifier;
-  if (!co_await pipe_.light(connector.path, timing, bandwidth, schedule, surface_->gpu, pitch)) {
+  // Sound only for a display whose EDID says it takes some, as amdgpu gives a stream audio only
+  // where its sink lists audio modes.
+  std::optional<SinkAudio> audio;
+  if (auto edid = display::parseEdid(connector.edid)) {
+    audio = sinkAudio(*edid);
+  }
+  if (!co_await pipe_.light(connector.path, timing, bandwidth, schedule, surface_->gpu, pitch,
+                            audio)) {
     heap_.free(*surface_);
     surface_.reset();
     owner_ = 0;

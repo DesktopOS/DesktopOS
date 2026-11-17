@@ -345,6 +345,19 @@ amdgpu_modeset_test = executable(
 )
 test('AMD GPU mode arithmetic', amdgpu_modeset_test)
 
+# The AMD GPU's HDMI audio, checked against what amdgpu wrote for the laptop's monitor.
+amdgpu_audio_test = executable(
+  'amdgpu-audio-test',
+  files('amdgpu/audio_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir(),
+  ] + first_party_warning_flags,
+)
+test('AMD GPU HDMI audio', amdgpu_audio_test)
+
 # The display engine's bandwidth calculation, checked against what amdgpu programmed for the
 # laptop's panel and monitor.
 amdgpu_bandwidth_test = executable(
