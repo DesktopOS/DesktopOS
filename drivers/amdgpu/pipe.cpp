@@ -897,4 +897,11 @@ base::Async<bool> PipeLighting::powerLink(const Connector &connector, bool on) {
 Presenter *PipeLighting::presenter(const Connector &connector) {
   return ((owner_ == connector.identifier) && presenter_.lit()) ? &presenter_ : nullptr;
 }
+
+// A suspend puts the pipe out with no owner, keeping the cursor of the display it showed.
+void PipeLighting::forgetCursor(const Connector &connector) {
+  if ((owner_ == 0) || (owner_ == connector.identifier)) {
+    presenter_.forgetCursor();
+  }
+}
 } // namespace desktop::amdgpu

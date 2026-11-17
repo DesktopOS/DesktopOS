@@ -178,6 +178,7 @@ public:
   base::Async<bool> putOut(const Connector &connector) override;
   base::Async<bool> powerLink(const Connector &connector, bool on) override;
   Presenter *presenter(const Connector &connector) override;
+  void forgetCursor(const Connector &connector) override;
 
   // The pipe's Presenter, whose flip interrupt the driver passes on.
   Presenter &pipePresenter() { return presenter_; }

@@ -485,6 +485,12 @@ base::Async<bool> Presenter::moveCursor(int32_t x, int32_t y, bool visible) {
   co_return true;
 }
 
+void Presenter::forgetCursor() {
+  cursorVisible_ = false;
+  placeCursorRegisters();
+  cursorImage_ = false;
+}
+
 // Polls until `reached`, or gives up and answers false once a flip would have.
 base::Async<bool> Presenter::until(std::function<bool()> reached) {
   auto timer = base::Timer::create();
@@ -1145,6 +1151,7 @@ base::Async<bool> AmdDisplay::putOut(size_t index) {
     if (!suspended_) {
       co_await lighting_->putOut(connectors_->all()[index]);
     }
+    lighting_->forgetCursor(connectors_->all()[index]);
     lit.output->putOut();
     lit.edid.clear();
   }
@@ -1179,6 +1186,7 @@ base::Async<bool> AmdDisplay::resume() {
       continue;
     }
     base::logInfo("%s's output stays out after waking.", connector.name.c_str());
+    lighting_->forgetCursor(connector);
     lit.output->putOut();
     lit.edid.clear();
     changed = true;

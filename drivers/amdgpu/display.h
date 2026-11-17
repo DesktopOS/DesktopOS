@@ -190,6 +190,10 @@ public:
   // suspended. Always true.
   base::Async<bool> moveCursor(int32_t x, int32_t y, bool visible);
 
+  // Hides the cursor and drops its picture, so the pipe shows none until setCursor gives it
+  // another. start() otherwise shows the cursor the pipe last had, as waking needs.
+  void forgetCursor();
+
 private:
   struct Flip {
     uint64_t address;
@@ -356,6 +360,11 @@ public:
 
   // What shows `connector`'s display while it is lit, or null.
   virtual Presenter *presenter(const Connector &connector) = 0;
+
+  // `connector`'s display was put out for good rather than for a suspend, so its pipe, lit again
+  // for it or another display, shows no cursor until the compositor gives it one. The compositor's
+  // request to hide the cursor comes after the output is put out, which refuses it.
+  virtual void forgetCursor(const Connector &connector) = 0;
 
 protected:
   ~ConnectorLighting() = default;

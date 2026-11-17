@@ -1508,7 +1508,10 @@ effect at the next vertical update, so an image does not tear. `DCN_CUR0_TTU_CNT
 `CNTL1` are written once, as amdgpu's mode set wrote them; firmware has no cursor to set them
 for. [cursor.h](cursor.h) holds the values and the position arithmetic, and `AMD GPU hardware
 cursor` checks them against the trace. A blanked pipe has its cursor off, and resuming from a
-suspend writes all of it again. Its registers are unchanged by a flip or by a layout change.
+suspend writes all of it again. A display put out for good takes the cursor with it
+(`Presenter::forgetCursor`), so a pipe lit again shows none until the compositor gives it one: the
+compositor's request to hide it comes after the output is put out, which refuses it. Its registers
+are unchanged by a flip or by a layout change.
 
 ### The video engine's start
 
