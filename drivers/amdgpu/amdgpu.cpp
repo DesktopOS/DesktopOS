@@ -20,6 +20,7 @@
 #include "info.h"
 #include "native.h"
 #include "panel.h"
+#include "pipe.h"
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
@@ -792,6 +793,9 @@ private:
   base::Async<bool> stopDevice() {
     sleepVideo();
 
+    if (display_) {
+      co_await display_->suspend();
+    }
     co_await presenter_->suspend();
     if (backlight_) {
       backlight_->suspend();
@@ -906,9 +910,13 @@ private:
     if (backlight_) {
       backlight_->restore();
     }
-    // A display may have come or gone meanwhile, and the pins lost their settings.
+    // A display may have come or gone meanwhile, and the pins lost their settings. Those lit
+    // before are lit again if they are still there.
     if (connectors_ && connectors_->restore() && display_) {
       display_->changed();
+    }
+    if (display_) {
+      co_await display_->resume();
     }
 
     if (engines && gfx_) {
@@ -1194,6 +1202,18 @@ private:
     }
   }
 
+  // Lights the connectors' displays, once the heap, the video BIOS and the panel are all there,
+  // which the panel's clocks are taken from. Without them the display answers kNoCall for lighting
+  // one.
+  void startLighting() {
+    if (lighting_ || !heap_ || !bios_ || !panel_ || !display_) {
+      return;
+    }
+    lighting_ = std::make_unique<PipeLighting>(executor_, mmio_, *bios_, *heap_,
+                                               panel_->pixelClockKhz(), panel_->displayClockMhz());
+    display_->attachLighting(*lighting_);
+  }
+
   // Reads the video BIOS from ACPI's VFCT table and learns from it and the panel what lighting the
   // panel again after a suspend takes. Without it the driver refuses to suspend.
   base::Async<bool> attachPanel() {
@@ -1238,13 +1258,14 @@ private:
     }
     base::logInfo("Video BIOS %s from VFCT, %zu bytes.", bios->atom().partNumber().c_str(),
                   bios->atom().size());
+    bios_.emplace(std::move(*bios));
     std::string pathsWhy;
-    displayPaths_ = bios->displayPaths(mmio_, pathsWhy);
+    displayPaths_ = bios_->displayPaths(mmio_, pathsWhy);
     if (displayPaths_.empty()) {
       base::logWarning("%s found no display connectors besides the panel: %s.", name_.c_str(),
                        pathsWhy.empty() ? "the video BIOS describes none" : pathsWhy.c_str());
     }
-    panel_ = Panel::attach(executor_, mmio_, std::move(*bios), panelWhy_);
+    panel_ = Panel::attach(executor_, mmio_, *bios_, panelWhy_);
     if (!panel_) {
       base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
       co_return false;
@@ -3202,6 +3223,7 @@ private:
     }
     heap_.emplace(carveOut(0, memory.size), first, end - first);
     giveCursorMemory();
+    startLighting();
     base::logInfo("Frame buffer heap: %llu MB from %llu MB, leaving firmware %llu KB.",
                   static_cast<unsigned long long>((end - first) >> 20),
                   static_cast<unsigned long long>(first >> 20),
@@ -4227,8 +4249,12 @@ private:
   std::vector<DisplayPath> displayPaths_;
   std::optional<Connectors> connectors_;
   std::unique_ptr<AmdDisplay> display_;
+  // The video BIOS, which the panel and the pipes lighting the connectors run tables from.
+  std::optional<VideoBios> bios_;
   // What lights the panel again after a suspend, or why there is nothing that can.
   std::unique_ptr<Panel> panel_;
+  // What lights the connectors' displays, once startLighting has what it needs.
+  std::unique_ptr<PipeLighting> lighting_;
   std::string panelWhy_ = "the video BIOS has not been read yet";
   // How far bring-up got, which resume repeats.
   bool pspStarted_ = false;

@@ -190,7 +190,8 @@ scanout its device has, with QEMU's EDIDs.
 
 Still ahead here:
 
-- The AMD driver's other outputs, from L1 on.
+- The AMD driver lights one connector at a time, at a recorded mode, through the CPU (L2); see the
+  laptop phases below.
 - `GpuResource.present` shows a blob on output 0 only. Naming the output, with libgpu's
   `desktop_gpu_open_display` and `desktop_gpu_display_mode` and the Mesa display WSI
   ([wsi_display_desktop.c](../ports/mesa/wsi_display_desktop.c)) listing one `VkDisplayKHR` per
@@ -312,21 +313,28 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 - **L1, detection.** The driver lists every path, reads each hot plug pin, reads a connected
   display's EDID and adaptor identification, logs them, and logs whether firmware lit any other
   pipe at boot. It reports the monitor as a connected, unlit output. Nothing the panel shows is
-  touched. Written on 2026-11-16 ([The other connectors](../drivers/amdgpu/README.md#the-other-connectors));
-  not yet run on the laptop, where the `displays` command lists what it finds.
+  touched. Done on 2026-11-16 ([The other connectors](../drivers/amdgpu/README.md#the-other-connectors)):
+  on the laptop the `displays` command listed the Dell with its modes, and unplugging and plugging
+  it in were seen.
 - **L2, first light.** The Dell at its 2560x1440, 241.5 MHz mode, which the PS8209 passes, on the
   second pipe as amdgpu used it, through the CPU framebuffer and `Output.flush`, with the deadlines,
-  watermarks and clocks the capture recorded for the two displays together, and a suite test that
-  shows a pattern on it.
+  watermarks and clocks the capture recorded for the two displays together. Written on 2026-11-16,
+  with the video BIOS's calls checked against the capture by replaying the laptop's image
+  ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)); not yet run on the
+  laptop. Putting the display out on unplug, lighting it on plug through the compositor's
+  rules, and lighting it again after a suspend are written with it, which leaves L4 and L6 to be
+  tried rather than built. The suite's `useDisplay` checks that a connected output the compositor
+  lit is at its preferred mode with a framebuffer, so a test build on the laptop with the monitor
+  plugged in checks the lighting.
 - **L3, the calculation.** The bandwidth calculation and deadlines ported, checked on the build
   machine against the trace's values for both the panel's mode and the monitor's, so other monitors
   and modes work.
 - **L4, unplugging.** Turning the output off on unplug and lighting it again on plug, end to end
-  with the compositor's leave and arrive rules.
+  with the compositor's leave and arrive rules; written with L2.
 - **L5, the GPU path.** Flips, the cursor and blanking on the second pipe; the compositor composing
   on the GPU with two outputs; direct scanout on either.
-- **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the stored
-  configuration, and the lid closed with the monitor lit.
+- **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the
+  stored configuration (written with L2), and the lid closed with the monitor lit.
 - **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
   over USB-C, which reuses the panel's link training but needs the port's alternate mode entered.
 

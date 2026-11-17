@@ -16085,6 +16085,12 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
     auto preferred = described.getModes()[0];
     auto lit =
         co_await configure({{identifier, true, preferred.getWidth(), preferred.getHeight()}});
+    if (lit.status() == desktop::SystemCallError::kNoCall) {
+      // A driver with nothing to light this display with, as the AMD driver has for a mode it
+      // has no recorded schedule for.
+      debugf("  output %u's driver cannot light it.\n", identifier);
+      continue;
+    }
     auto opened = co_await [&] {
       auto request = engine.outputRequest();
       request.setIdentifier(identifier);

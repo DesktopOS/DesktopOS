@@ -22,6 +22,7 @@
 #include <base/waiters.h>
 #include <cstdint>
 #include <display.rpc.h>
+#include <display/edid.h>
 #include <display/outputs.h>
 #include <display/showing.h>
 #include <functional>
@@ -262,10 +263,60 @@ private:
   display::Showing showing_;
 };
 
-// An output this driver cannot light yet, as every connector besides the panel's is: no
-// framebuffer, a mode of nothing, and calls that change nothing. See Limitations in the README.
-class DarkOutput final : public rpc::Output::Service {
+// What lights a connector's output, which the driver implements once it can: the pipes, the video
+// BIOS and the frame buffer memory a pipe scans out are the driver's. Calls come one at a time.
+class ConnectorLighting {
 public:
+  // The surface a lit output's pipe scans out: the CPU's write-combining view of it, and its rows'
+  // spacing in pixels.
+  struct Surface {
+    volatile uint8_t *cpu = nullptr;
+    uint32_t pitch = 0;
+  };
+
+  // Lights `connector`'s display at `timing`, showing black until the caller copies a picture into
+  // `surface`. kSuccess, or kNoCall when the driver has nothing to light that mode with (see
+  // Lighting a connector in the README), kOutOfBounds when no pipe is free, kNoMemory without the
+  // frame buffer memory, kUnexpected when the hardware did not light.
+  virtual base::Async<SystemCallError> light(const Connector &connector,
+                                             const display::Timing &timing, Surface &surface) = 0;
+
+  // Puts `connector`'s display out and lets its surface go. Always true.
+  virtual base::Async<bool> putOut(const Connector &connector) = 0;
+
+  // Output.blank for `connector`'s lit display. Always true.
+  virtual base::Async<bool> blank(const Connector &connector, bool blanked) = 0;
+
+protected:
+  ~ConnectorLighting() = default;
+};
+
+// A connector's output: dark until the display lights it, then CPU drawing to a RAM pageset that
+// flush copies into the surface its pipe scans out, as the panel's output does. The framebuffer is
+// sized for the largest mode an output may be lit at, kMaxWidth by kMaxHeight, and costs memory
+// only as it is written. While dark, frame still answers, flush shows nothing, and the mode is
+// zero; blank says to blank or unblank the display through `onBlank`.
+class ConnectorOutput final : public rpc::Output::Service {
+public:
+  static constexpr uint32_t kMaxWidth = 3840;
+  static constexpr uint32_t kMaxHeight = 2160;
+
+  ConnectorOutput();
+
+  // Shows `width` by `height` from `surface`, copying the whole framebuffer there, or with no
+  // surface, keeps the mode while nothing is shown, as while the machine sleeps. Either changes
+  // the mode's generation only if the mode changed.
+  void show(uint32_t width, uint32_t height, const ConnectorLighting::Surface *surface);
+
+  // Dark: the mode zero, nothing shown.
+  void putOut();
+
+  bool lit() const { return width_ != 0; }
+  uint32_t width() const { return width_; }
+  uint32_t height() const { return height_; }
+
+  void onBlank(std::function<base::Async<bool>(bool)> blank) { onBlank_ = std::move(blank); }
+
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
   base::rpc::Handled flush(FlushContext context) override;
@@ -280,13 +331,27 @@ public:
   void forget(const base::rpc::Server &caller);
 
 private:
+  template <typename Context> void answer(Context &context) const;
+  void modeChanged();
+  void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+
+  base::Pageset frame_;
+  base::Vmar frameMapping_;
+  uint32_t *pixels_ = nullptr;
+  uint32_t width_ = 0;
+  uint32_t height_ = 0;
+  uint32_t generation_ = 1;
+  std::optional<ConnectorLighting::Surface> surface_;
+  bool blanked_ = false;
+  std::function<base::Async<bool>(bool)> onBlank_;
   std::vector<WatchContext> watchers_;
   display::Showing showing_;
 };
 
 // Display for the panel firmware lit, output 0, at firmware's mode, and the connectors besides it,
-// which it reports, with what is plugged into them, but cannot light. The GPU is reached through
-// accelerator, which hands callers to `gpu`.
+// which it reports with what is plugged into them, and lights through the driver's
+// ConnectorLighting once it has one. A connector's display that goes away puts its output out. The
+// GPU is reached through accelerator, which hands callers to `gpu`.
 class AmdDisplay final : public rpc::Display::Service {
 public:
   AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
@@ -295,8 +360,21 @@ public:
   // The connectors besides the panel's, once the video BIOS has named them. They must outlive this.
   void attach(const Connectors &connectors);
 
-  // What the connectors report has changed: a new generation for Display.outputs.
+  // What lights connectors, once the driver has it, which a caller told kNoCall before hears of as
+  // a new generation. It must outlive this.
+  void attachLighting(ConnectorLighting &lighting);
+
+  // What the connectors report has changed: a lit output whose display went or changed is put out,
+  // then a new generation for Display.outputs.
   void changed();
+
+  // Before a suspend: every lit connector's display put out, each output keeping its mode. Calls to
+  // configure wait until resume. Always true.
+  base::Async<bool> suspend();
+
+  // After waking: each output lit before the suspend lit again if the same display is still
+  // there, and put out if not. Always true.
+  base::Async<bool> resume();
 
   base::rpc::Handled outputs(OutputsContext context) override;
   base::rpc::Handled output(OutputContext context) override;
@@ -307,7 +385,22 @@ public:
   void forget(const base::rpc::Server &caller);
 
 private:
+  // A connector's output and the display and mode it was lit for.
+  struct Lit {
+    std::unique_ptr<ConnectorOutput> output;
+    std::unique_ptr<display::OutputChannels> channels;
+    display::Timing timing;
+    std::vector<uint8_t> edid;
+  };
+
   void describe(OutputsContext &context) const;
+  base::Task reconcile();
+  // One change at a time: configure, reconcile, suspend and resume wait their turn.
+  base::Async<bool> acquire();
+  void release();
+  base::Async<SystemCallError> light(size_t index, const display::Timing &timing);
+  base::Async<bool> putOut(size_t index);
+  base::Async<bool> blank(size_t index, bool blanked);
 
   base::Executor &executor_;
   Presenter &presenter_;
@@ -315,10 +408,20 @@ private:
   rpc::Gpu::Service &gpu_;
   display::OutputChannels panelChannels_;
   const Connectors *connectors_ = nullptr;
-  std::vector<std::unique_ptr<DarkOutput>> dark_;
-  std::vector<std::unique_ptr<display::OutputChannels>> darkChannels_;
+  ConnectorLighting *lighting_ = nullptr;
+  std::vector<Lit> connectorOutputs_;
   uint32_t generation_ = 1;
   std::vector<OutputsContext> waiting_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
+  bool busy_ = false;
+  bool suspended_ = false;
+  base::Waiters idle_{executor_};
+  // The outputs a suspend put out, which resume lights again.
+  std::vector<size_t> sleeping_;
 };
+
+// The modes a connector's display can be lit at, as Display.outputs lists them: the detailed
+// timings its EDID gives, preferred first, without interlaced ones, ones faster than the adaptor in
+// front of it passes, or another of the same size and refresh rate.
+std::vector<display::Timing> offeredTimings(const Connector &connector);
 } // namespace desktop::amdgpu

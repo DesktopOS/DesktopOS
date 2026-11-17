@@ -149,6 +149,7 @@ if arch == 'x86_64'
       'amdgpu/info.cpp',
       'amdgpu/native.cpp',
       'amdgpu/panel.cpp',
+      'amdgpu/pipe.cpp',
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
       'amdgpu/server.cpp',
@@ -295,6 +296,16 @@ atom_test = executable(
 )
 test('AtomBIOS interpreter', atom_test)
 
+# Runs one of a video BIOS's command tables against registers replayed from a Linux register trace
+# and compares its writes with amdgpu's. A tool rather than a test, since the images and traces are
+# kept outside the repository. See Lighting a connector in drivers/amdgpu/README.md.
+executable(
+  'atom-replay',
+  files('amdgpu/atom_replay.cpp', 'amdgpu/atom.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+
 # The AMD GPU's hardware cursor registers, checked against the laptop's trace.
 amdgpu_cursor_test = executable(
   'amdgpu-cursor-test',
@@ -303,6 +314,18 @@ amdgpu_cursor_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('AMD GPU hardware cursor', amdgpu_cursor_test)
+
+# The AMD GPU's timing generator and AVI InfoFrame arithmetic, checked against the laptop's traces.
+amdgpu_modeset_test = executable(
+  'amdgpu-modeset-test',
+  files('amdgpu/modeset_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('AMD GPU mode arithmetic', amdgpu_modeset_test)
 
 # DisplayPort dual-mode adaptors' identification, checked against what the laptop's HDMI port gave.
 amdgpu_dualmode_test = executable(

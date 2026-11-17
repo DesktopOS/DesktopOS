@@ -677,68 +677,178 @@ base::rpc::Handled PanelOutput::moveCursor(MoveCursorContext context) {
   co_await presenter_.moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
   context.reply();
 }
-base::rpc::Handled DarkOutput::mode(ModeContext context) {
-  context.results().setGeneration(1);
+ConnectorOutput::ConnectorOutput() {
+  constexpr size_t kFrameSize =
+      (size_t{kMaxWidth} * kMaxHeight * 4 + kPageSize - 1) & ~(kPageSize - 1);
+  frame_ = base::PagesetRef::create(kFrameSize);
+  frame_.alloc(0, kFrameSize);
+  frameMapping_ = base::Vmar::reserve(kCurrentAddressSpace, kFrameSize);
+  pixels_ = reinterpret_cast<uint32_t *>(
+      frameMapping_.map(frame_, kFrameSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack,
+                        0, frameMapping_.start()));
+}
+
+void ConnectorOutput::modeChanged() {
+  ++generation_;
+  for (auto &context : std::exchange(watchers_, {})) {
+    answer(context);
+  }
+}
+
+void ConnectorOutput::show(uint32_t width, uint32_t height,
+                           const ConnectorLighting::Surface *surface) {
+  auto changed = (width != width_) || (height != height_);
+  width_ = width;
+  height_ = height;
+  surface_.reset();
+  if (surface) {
+    surface_ = *surface;
+    copy(0, 0, width_, height_);
+    completeWrites();
+  }
+  if (changed) {
+    modeChanged();
+  }
+}
+
+void ConnectorOutput::putOut() {
+  surface_.reset();
+  blanked_ = false;
+  if (width_ || height_) {
+    width_ = 0;
+    height_ = 0;
+    modeChanged();
+  }
+}
+
+template <typename Context> void ConnectorOutput::answer(Context &context) const {
+  context.results().setWidth(width_);
+  context.results().setHeight(height_);
+  context.results().setStride(width_ * 4);
+  context.results().setGeneration(generation_);
+  context.reply();
+}
+
+base::rpc::Handled ConnectorOutput::mode(ModeContext context) {
+  answer(context);
+  co_return;
+}
+
+base::rpc::Handled ConnectorOutput::frame(FrameContext context) {
+  context.handles.pages =
+      frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
+                       PagesetRights::kDuplicate | PagesetRights::kObserve);
   context.reply();
   co_return;
 }
 
-base::rpc::Handled DarkOutput::frame(FrameContext context) {
-  context.fail(SystemCallError::kNoCall);
-  co_return;
+// As the panel's output copies: clipped, with the top byte written as zero.
+void ConnectorOutput::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+  if (!surface_ || (x >= width_) || (y >= height_)) {
+    return;
+  }
+  width = std::min(width, width_ - x);
+  height = std::min(height, height_ - y);
+  for (uint32_t row = y; row < y + height; ++row) {
+    auto *to =
+        reinterpret_cast<volatile uint32_t *>(surface_->cpu) + size_t{row} * surface_->pitch + x;
+    const auto *from = pixels_ + size_t{row} * width_ + x;
+    for (uint32_t column = 0; column < width; ++column) {
+      to[column] = from[column] & 0xffffff;
+    }
+  }
 }
 
-base::rpc::Handled DarkOutput::flush(FlushContext context) {
+base::rpc::Handled ConnectorOutput::flush(FlushContext context) {
+  for (auto rectangle : context.params().getRectangles()) {
+    copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
+  }
+  completeWrites();
+  showing_.flushed(context.replyTarget().server);
   context.reply();
   co_return;
 }
 
-// Its mode never changes, so a caller already told of it waits for good.
-base::rpc::Handled DarkOutput::watch(WatchContext context) {
-  if (context.params().getSince() != 1) {
-    context.results().setGeneration(1);
-    context.reply();
+base::rpc::Handled ConnectorOutput::watch(WatchContext context) {
+  if (context.params().getSince() != generation_) {
+    answer(context);
   } else {
     watchers_.push_back(std::move(context));
   }
   co_return;
 }
 
-base::rpc::Handled DarkOutput::blank(BlankContext context) {
+// The whole framebuffer is copied before unblanking, since a caller need not flush while dark.
+base::rpc::Handled ConnectorOutput::blank(BlankContext context) {
+  auto blanked = context.params().getBlanked();
+  if (lit() && (blanked != blanked_)) {
+    blanked_ = blanked;
+    if (!blanked) {
+      copy(0, 0, width_, height_);
+      completeWrites();
+    }
+    if (onBlank_) {
+      co_await onBlank_(blanked);
+    }
+  }
   context.reply();
-  co_return;
 }
 
-base::rpc::Handled DarkOutput::showing(ShowingContext context) {
+base::rpc::Handled ConnectorOutput::showing(ShowingContext context) {
   showing_.watch(std::move(context));
   co_return;
 }
 
-base::rpc::Handled DarkOutput::brightness(BrightnessContext context) {
+base::rpc::Handled ConnectorOutput::brightness(BrightnessContext context) {
   context.fail(SystemCallError::kNoCall);
   co_return;
 }
 
-base::rpc::Handled DarkOutput::setBrightness(SetBrightnessContext context) {
+base::rpc::Handled ConnectorOutput::setBrightness(SetBrightnessContext context) {
   context.fail(SystemCallError::kNoCall);
   co_return;
 }
 
-base::rpc::Handled DarkOutput::setCursor(SetCursorContext context) {
+// The pipe's cursor is not set up; the compositor draws its own.
+base::rpc::Handled ConnectorOutput::setCursor(SetCursorContext context) {
   context.fail(SystemCallError::kNoCall);
   co_return;
 }
 
-base::rpc::Handled DarkOutput::moveCursor(MoveCursorContext context) {
+base::rpc::Handled ConnectorOutput::moveCursor(MoveCursorContext context) {
   context.fail(SystemCallError::kNoCall);
   co_return;
 }
 
-void DarkOutput::forget(const base::rpc::Server &caller) {
+void ConnectorOutput::forget(const base::rpc::Server &caller) {
   std::erase_if(watchers_, [&caller](const WatchContext &context) {
     return context.replyTarget().server == &caller;
   });
   showing_.forget(&caller);
+}
+
+std::vector<display::Timing> offeredTimings(const Connector &connector) {
+  std::vector<display::Timing> offered;
+  if (connector.edid.empty()) {
+    return offered;
+  }
+  auto edid = display::parseEdid(connector.edid);
+  if (!edid) {
+    return offered;
+  }
+  for (const auto &timing : edid->timings) {
+    auto passes = !connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz);
+    auto fits = (timing.width <= ConnectorOutput::kMaxWidth) &&
+                (timing.height <= ConnectorOutput::kMaxHeight);
+    auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {
+      return (earlier.width == timing.width) && (earlier.height == timing.height) &&
+             (earlier.refreshMillihertz() == timing.refreshMillihertz());
+    });
+    if (passes && fits && !timing.interlaced && !again) {
+      offered.push_back(timing);
+    }
+  }
+  return offered;
 }
 
 AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
@@ -749,25 +859,134 @@ AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutp
 void AmdDisplay::attach(const Connectors &connectors) {
   connectors_ = &connectors;
   for (size_t index = 0; index < connectors.all().size(); ++index) {
-    dark_.push_back(std::make_unique<DarkOutput>());
-    auto *output = dark_.back().get();
-    darkChannels_.push_back(std::make_unique<display::OutputChannels>(
-        [output](const base::rpc::Server &caller) { output->forget(caller); }));
+    Lit lit;
+    lit.output = std::make_unique<ConnectorOutput>();
+    auto *output = lit.output.get();
+    lit.channels = std::make_unique<display::OutputChannels>(
+        [output](const base::rpc::Server &caller) { output->forget(caller); });
+    output->onBlank([this, index](bool blanked) { return blank(index, blanked); });
+    connectorOutputs_.push_back(std::move(lit));
   }
   changed();
 }
 
-void AmdDisplay::changed() {
-  ++generation_;
-  auto waiting = std::move(waiting_);
-  waiting_.clear();
-  for (auto &context : waiting) {
-    describe(context);
-  }
+void AmdDisplay::attachLighting(ConnectorLighting &lighting) {
+  lighting_ = &lighting;
+  changed();
 }
 
-// The panel, then each connector: the modes of a connected display are the detailed timings its
-// EDID gives, preferred first, less any the adaptor in front of it cannot pass.
+void AmdDisplay::changed() { executor_.spawn(reconcile()); }
+
+base::Async<bool> AmdDisplay::blank(size_t index, bool blanked) {
+  if (lighting_ && !suspended_) {
+    co_await lighting_->blank(connectors_->all()[index], blanked);
+  }
+  co_return true;
+}
+
+base::Async<bool> AmdDisplay::acquire() {
+  while (busy_) {
+    co_await idle_;
+  }
+  busy_ = true;
+  co_return true;
+}
+
+void AmdDisplay::release() {
+  busy_ = false;
+  idle_.notify();
+}
+
+// An output stays lit only for the display it was lit for. Then the change is reported, whatever
+// it was.
+base::Task AmdDisplay::reconcile() {
+  co_await acquire();
+  for (size_t index = 0; index < connectorOutputs_.size(); ++index) {
+    const auto &connector = connectors_->all()[index];
+    auto &lit = connectorOutputs_[index];
+    if (lit.output->lit() && (!connector.connected || (connector.edid != lit.edid))) {
+      base::logInfo("%s's display went or changed; putting its output out.",
+                    connector.name.c_str());
+      co_await putOut(index);
+    }
+  }
+  ++generation_;
+  for (auto &context : std::exchange(waiting_, {})) {
+    describe(context);
+  }
+  release();
+}
+
+base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timing &timing) {
+  const auto &connector = connectors_->all()[index];
+  auto &lit = connectorOutputs_[index];
+  ConnectorLighting::Surface surface;
+  auto result = co_await lighting_->light(connector, timing, surface);
+  if (result != SystemCallError::kSuccess) {
+    co_return result;
+  }
+  lit.timing = timing;
+  lit.edid = connector.edid;
+  lit.output->show(timing.width, timing.height, &surface);
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<bool> AmdDisplay::putOut(size_t index) {
+  auto &lit = connectorOutputs_[index];
+  if (lit.output->lit()) {
+    if (!suspended_) {
+      co_await lighting_->putOut(connectors_->all()[index]);
+    }
+    lit.output->putOut();
+    lit.edid.clear();
+  }
+  co_return true;
+}
+
+base::Async<bool> AmdDisplay::suspend() {
+  co_await acquire();
+  sleeping_.clear();
+  for (size_t index = 0; index < connectorOutputs_.size(); ++index) {
+    auto &lit = connectorOutputs_[index];
+    if (lit.output->lit()) {
+      co_await lighting_->putOut(connectors_->all()[index]);
+      lit.output->show(lit.output->width(), lit.output->height(), nullptr);
+      sleeping_.push_back(index);
+    }
+  }
+  suspended_ = true;
+  release();
+  co_return true;
+}
+
+base::Async<bool> AmdDisplay::resume() {
+  co_await acquire();
+  suspended_ = false;
+  auto changed = false;
+  for (auto index : std::exchange(sleeping_, {})) {
+    const auto &connector = connectors_->all()[index];
+    auto &lit = connectorOutputs_[index];
+    if (connector.connected && (connector.edid == lit.edid) &&
+        (co_await light(index, lit.timing) == SystemCallError::kSuccess)) {
+      continue;
+    }
+    base::logInfo("%s's output stays out after waking.", connector.name.c_str());
+    lit.output->putOut();
+    lit.edid.clear();
+    changed = true;
+  }
+  if (changed) {
+    ++generation_;
+    for (auto &context : std::exchange(waiting_, {})) {
+      describe(context);
+    }
+  }
+  release();
+  co_return true;
+}
+
+// The panel, then each connector: the modes of a connected display are offeredTimings', and an
+// output is lit while its connector has the display it was lit for.
 void AmdDisplay::describe(OutputsContext &context) const {
   auto connectors = connectors_ ? connectors_->all() : std::span<const Connector>();
   context.results().setGeneration(generation_);
@@ -785,30 +1004,23 @@ void AmdDisplay::describe(OutputsContext &context) const {
 
   for (size_t index = 0; index < connectors.size(); ++index) {
     const auto &connector = connectors[index];
+    const auto &lit = connectorOutputs_[index];
     auto output = outputs[static_cast<unsigned>(1 + index)];
     output.setIdentifier(connector.identifier);
     output.setConnector(connector.name.c_str());
     output.setConnected(connector.connected);
-    output.initMode();
+    if (lit.output->lit() && connector.connected && (connector.edid == lit.edid)) {
+      output.setLit(true);
+      display::setMode(output.initMode(), lit.timing.width, lit.timing.height,
+                       lit.timing.refreshMillihertz());
+    } else {
+      output.initMode();
+    }
     if (connector.edid.empty()) {
       continue;
     }
     output.setEdid(capnp::Data::Reader(connector.edid.data(), connector.edid.size()));
-    auto edid = display::parseEdid(connector.edid);
-    if (!edid) {
-      continue;
-    }
-    std::vector<display::Timing> offered;
-    for (const auto &timing : edid->timings) {
-      auto passes = !connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz);
-      auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {
-        return (earlier.width == timing.width) && (earlier.height == timing.height) &&
-               (earlier.refreshMillihertz() == timing.refreshMillihertz());
-      });
-      if (passes && !timing.interlaced && !again) {
-        offered.push_back(timing);
-      }
-    }
+    auto offered = offeredTimings(connector);
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (size_t at = 0; at < offered.size(); ++at) {
       display::setMode(modes[static_cast<unsigned>(at)], offered[at].width, offered[at].height,
@@ -832,8 +1044,9 @@ base::rpc::Handled AmdDisplay::output(OutputContext context) {
   auto pair = base::Channel::create();
   if (identifier == 0) {
     panelChannels_.serve(executor_, std::move(pair.first), panel_);
-  } else if (identifier <= dark_.size()) {
-    darkChannels_[identifier - 1]->serve(executor_, std::move(pair.first), *dark_[identifier - 1]);
+  } else if (identifier <= connectorOutputs_.size()) {
+    auto &lit = connectorOutputs_[identifier - 1];
+    lit.channels->serve(executor_, std::move(pair.first), *lit.output);
   } else {
     context.fail(SystemCallError::kInvalid);
     co_return;
@@ -843,12 +1056,17 @@ base::rpc::Handled AmdDisplay::output(OutputContext context) {
   co_return;
 }
 
-// The panel stays lit at firmware's mode, and nothing else can be lit yet: either asked for is
-// kNoCall, once every setting names an output, once, at a mode it offers.
+// The panel stays lit at firmware's mode; a connector's output is lit at one of its display's
+// modes, or put out, through the driver's ConnectorLighting. Every setting is checked before
+// anything changes; if lighting one fails, those this call lit are put out again.
 base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
+  struct Change {
+    size_t index;
+    std::optional<display::Timing> timing;
+  };
   auto settings = context.params().getOutputs();
-  std::vector<bool> named(1 + dark_.size());
-  auto refused = false;
+  std::vector<bool> named(1 + connectorOutputs_.size());
+  std::vector<Change> changes;
   const auto &panelMode = presenter_.mode();
   for (auto setting : settings) {
     auto identifier = setting.getIdentifier();
@@ -860,28 +1078,92 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
     auto mode = setting.getMode();
     auto refresh = mode.getRefreshMillihertz();
     if (identifier == 0) {
-      if (setting.getLit() &&
-          ((mode.getWidth() != panelMode.width) || (mode.getHeight() != panelMode.height) ||
-           (refresh && (refresh != presenter_.refreshMillihertz())))) {
+      if (!setting.getLit()) {
+        context.fail(SystemCallError::kNoCall);
+        co_return;
+      }
+      if ((mode.getWidth() != panelMode.width) || (mode.getHeight() != panelMode.height) ||
+          (refresh && (refresh != presenter_.refreshMillihertz()))) {
         context.fail(SystemCallError::kInvalid);
         co_return;
       }
-      refused = refused || !setting.getLit();
-    } else if (setting.getLit()) {
-      const auto &connector = connectors_->all()[identifier - 1];
-      if (!connector.connected) {
-        context.fail(SystemCallError::kInvalid);
-        co_return;
-      }
-      refused = true;
+      continue;
     }
+    const auto &connector = connectors_->all()[identifier - 1];
+    if (!setting.getLit()) {
+      changes.push_back({identifier - 1, std::nullopt});
+      continue;
+    }
+    if (!connector.connected) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    std::optional<display::Timing> chosen;
+    for (const auto &timing : offeredTimings(connector)) {
+      if ((timing.width == mode.getWidth()) && (timing.height == mode.getHeight()) &&
+          (!refresh || (timing.refreshMillihertz() == refresh))) {
+        chosen = timing;
+        break;
+      }
+    }
+    if (!chosen) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    changes.push_back({identifier - 1, chosen});
   }
-  if (refused) {
+  auto lighting =
+      std::ranges::any_of(changes, [](const Change &change) { return change.timing.has_value(); });
+  if (lighting && !lighting_) {
     context.fail(SystemCallError::kNoCall);
     co_return;
   }
+
+  co_await acquire();
+  while (suspended_) {
+    release();
+    co_await idle_;
+    co_await acquire();
+  }
+  std::vector<size_t> litHere;
+  auto result = SystemCallError::kSuccess;
+  auto changed = false;
+  for (const auto &change : changes) {
+    auto &lit = connectorOutputs_[change.index];
+    const auto &connector = connectors_->all()[change.index];
+    if (!change.timing) {
+      changed = lit.output->lit() || changed;
+      co_await putOut(change.index);
+      continue;
+    }
+    if (lit.output->lit() && (lit.timing == *change.timing) && (lit.edid == connector.edid)) {
+      continue;
+    }
+    co_await putOut(change.index);
+    changed = true;
+    result = co_await light(change.index, *change.timing);
+    if (result != SystemCallError::kSuccess) {
+      break;
+    }
+    litHere.push_back(change.index);
+  }
+  if (result != SystemCallError::kSuccess) {
+    for (auto index : litHere) {
+      co_await putOut(index);
+    }
+  }
+  if (changed) {
+    ++generation_;
+    for (auto &waiting : std::exchange(waiting_, {})) {
+      describe(waiting);
+    }
+  }
+  release();
+  if (result != SystemCallError::kSuccess) {
+    context.fail(result);
+    co_return;
+  }
   context.reply();
-  co_return;
 }
 
 base::rpc::Handled AmdDisplay::accelerator(AcceleratorContext context) {

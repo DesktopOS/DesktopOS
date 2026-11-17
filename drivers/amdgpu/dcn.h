@@ -556,4 +556,254 @@ inline constexpr Register kPlaneState[] = {
     {Block::kDce, 2, 0x05f1, "CURSOR0_CURSOR_HOT_SPOT"},
     {Block::kDce, 2, 0x05f3, "CURSOR0_CURSOR_DST_OFFSET"},
 };
+
+// A whole pipe, for lighting one past the first (pipe.cpp): its timing generator, output pipe,
+// blending, DPP and hub, each named by its first instance and placed with at() and the stride
+// below. Instance n of each makes up pipe n, as amdgpu uses them without splitting a picture.
+inline constexpr uint32_t kOdmStride = 0x10;
+inline constexpr uint32_t kVtgStride = 0x1;
+inline constexpr uint32_t kOppStride = 0x5a;
+inline constexpr uint32_t kMpccStride = 0x1b;
+inline constexpr uint32_t kMpcOutStride = 0x1;
+inline constexpr uint32_t kDppStride = 0x11b;
+inline constexpr uint32_t kHubpStride = 0xc4;
+
+// The timing generator, beside those above.
+inline constexpr Register kOtg0HSyncA{Block::kDce, 2, 0x1b2c, "OTG0_OTG_H_SYNC_A"};
+inline constexpr Register kOtg0HBlankStartEnd{Block::kDce, 2, 0x1b2b, "OTG0_OTG_H_BLANK_START_END"};
+inline constexpr Register kOtg0HSyncACntl{Block::kDce, 2, 0x1b2d, "OTG0_OTG_H_SYNC_A_CNTL"};
+inline constexpr Register kOtg0HTimingCntl{Block::kDce, 2, 0x1b2e, "OTG0_OTG_H_TIMING_CNTL"};
+inline constexpr Register kOtg0VTotalMin{Block::kDce, 2, 0x1b30, "OTG0_OTG_V_TOTAL_MIN"};
+inline constexpr Register kOtg0VTotalMax{Block::kDce, 2, 0x1b31, "OTG0_OTG_V_TOTAL_MAX"};
+inline constexpr Register kOtg0VBlankStartEnd{Block::kDce, 2, 0x1b36, "OTG0_OTG_V_BLANK_START_END"};
+inline constexpr Register kOtg0VSyncA{Block::kDce, 2, 0x1b37, "OTG0_OTG_V_SYNC_A"};
+inline constexpr Register kOtg0VSyncACntl{Block::kDce, 2, 0x1b38, "OTG0_OTG_V_SYNC_A_CNTL"};
+inline constexpr Register kOtg0TrigaCntl{Block::kDce, 2, 0x1b39, "OTG0_OTG_TRIGA_CNTL"};
+// optc1_setup_manual_trigger's: source 22, rising edges, cleared; the pipe in PIPE_SELECT.
+inline constexpr uint32_t kOtgTrigaManual = 0x80010016;
+inline constexpr unsigned kOtgTrigaPipeShift = 5;
+inline constexpr Register kOtg0InterlaceControl{Block::kDce, 2, 0x1b44,
+                                                "OTG0_OTG_INTERLACE_CONTROL"};
+inline constexpr Register kOtg0StatusPosition{Block::kDce, 2, 0x1b4a, "OTG0_OTG_STATUS_POSITION"};
+inline constexpr Register kOtg0DoubleBufferControl{Block::kDce, 2, 0x1b5b,
+                                                   "OTG0_OTG_DOUBLE_BUFFER_CONTROL"};
+inline constexpr uint32_t kOtgBlankDataDoubleBuffer = 0x00010000;
+// When V_TOTAL_MIN and _MAX take a new value: optc1_tg_init's 2, at the frame after the lock goes.
+inline constexpr uint32_t kOtgRangeTimingUpdateMode = 0x03000000;
+inline constexpr uint32_t kOtgRangeTimingUpdateAfterLock = 0x02000000;
+inline constexpr Register kOtg0TestPatternControl{Block::kDce, 2, 0x1b5c,
+                                                  "OTG0_OTG_TEST_PATTERN_CONTROL"};
+inline constexpr Register kOtg0TestPatternParameters{Block::kDce, 2, 0x1b5d,
+                                                     "OTG0_OTG_TEST_PATTERN_PARAMETERS"};
+inline constexpr Register kOtg0TestPatternColor{Block::kDce, 2, 0x1b5e,
+                                                "OTG0_OTG_TEST_PATTERN_COLOR"};
+inline constexpr Register kOtg0VerticalInterrupt2Position{Block::kDce, 2, 0x1b69,
+                                                          "OTG0_OTG_VERTICAL_INTERRUPT2_POSITION"};
+inline constexpr Register kOtg0StaticScreenControl{Block::kDce, 2, 0x1b84,
+                                                   "OTG0_OTG_STATIC_SCREEN_CONTROL"};
+// optc1_set_static_screen_control's frame count, two, with no events.
+inline constexpr uint32_t kOtgStaticScreenFrames = 0x00020000;
+inline constexpr Register kOtg0VstartupParam{Block::kDce, 2, 0x1b89, "OTG0_OTG_VSTARTUP_PARAM"};
+inline constexpr Register kOtg0VupdateParam{Block::kDce, 2, 0x1b8a, "OTG0_OTG_VUPDATE_PARAM"};
+inline constexpr Register kOtg0VreadyParam{Block::kDce, 2, 0x1b8b, "OTG0_OTG_VREADY_PARAM"};
+inline constexpr Register kOtg0GlobalControl2{Block::kDce, 2, 0x1b94, "OTG0_OTG_GLOBAL_CONTROL2"};
+inline constexpr unsigned kOtgManualFlowSelectShift = 16;
+inline constexpr unsigned kOtgMasterUpdateLockSelectShift = 25;
+inline constexpr Register kOtg0ManualFlowControl{Block::kDce, 2, 0x1b97,
+                                                 "OTG0_OTG_MANUAL_FLOW_CONTROL"};
+inline constexpr uint32_t kOtgManualFlow = 0x00000001;
+inline constexpr uint32_t kOtgCurrentMasterEnable = 0x00010000;
+inline constexpr uint32_t kVtgVcountInitShift = 15;
+inline constexpr uint32_t kVtgVcountInit = 0x3fff8000;
+inline constexpr uint32_t kVtgFp2 = 0x00007fff;
+inline constexpr Register kOdm0DataSourceSelect{Block::kDce, 2, 0x1acb,
+                                                "ODM0_OPTC_DATA_SOURCE_SELECT"};
+inline constexpr unsigned kOdmSourceShift = 8;
+inline constexpr Register kOdm0InputGlobalControl{Block::kDce, 2, 0x1aca,
+                                                  "ODM0_OPTC_INPUT_GLOBAL_CONTROL"};
+inline constexpr uint32_t kOptcUnderflowClear = 0x00001000;
+inline constexpr uint32_t kOptcUnderflowOccurred = 0x00000400;
+
+// The output pipe's bit depth reduction and clamping, and its clock.
+inline constexpr Register kFmt0Control{Block::kDce, 2, 0x1840, "FMT0_FMT_CONTROL"};
+inline constexpr Register kFmt0BitDepthControl{Block::kDce, 2, 0x1841,
+                                               "FMT0_FMT_BIT_DEPTH_CONTROL"};
+inline constexpr Register kFmt0DitherRandRSeed{Block::kDce, 2, 0x1842,
+                                               "FMT0_FMT_DITHER_RAND_R_SEED"};
+inline constexpr Register kFmt0DitherRandGSeed{Block::kDce, 2, 0x1843,
+                                               "FMT0_FMT_DITHER_RAND_G_SEED"};
+inline constexpr Register kFmt0DitherRandBSeed{Block::kDce, 2, 0x1844,
+                                               "FMT0_FMT_DITHER_RAND_B_SEED"};
+inline constexpr Register kFmt0ClampCntl{Block::kDce, 2, 0x1848, "FMT0_FMT_CLAMP_CNTL"};
+inline constexpr Register kFmt0DynamicExpCntl{Block::kDce, 2, 0x183f, "FMT0_FMT_DYNAMIC_EXP_CNTL"};
+inline constexpr Register kOppPipe0Control{Block::kDce, 2, 0x188c, "OPP_PIPE0_OPP_PIPE_CONTROL"};
+inline constexpr uint32_t kOppPipeClockEnable = 0x00000001;
+
+// Blending: each MPCC picks its DPP (TOP_SEL), what is below it (BOT_SEL) and the output pipe it
+// feeds; 0xf is none. MPC_OUT n's mux names the MPCC that output pipe n takes.
+inline constexpr Register kMpcc0TopSel{Block::kDce, 2, 0x1630, "MPCC0_MPCC_TOP_SEL"};
+inline constexpr Register kMpcc0BotSel{Block::kDce, 2, 0x1631, "MPCC0_MPCC_BOT_SEL"};
+inline constexpr Register kMpcc0OppId{Block::kDce, 2, 0x1632, "MPCC0_MPCC_OPP_ID"};
+inline constexpr Register kMpcc0Control{Block::kDce, 2, 0x1633, "MPCC0_MPCC_CONTROL"};
+inline constexpr Register kMpcc0UpdateLockSel{Block::kDce, 2, 0x1635, "MPCC0_MPCC_UPDATE_LOCK_SEL"};
+inline constexpr Register kMpcc0BgRCr{Block::kDce, 2, 0x1639, "MPCC0_MPCC_BG_R_CR"};
+inline constexpr Register kMpcc0BgGY{Block::kDce, 2, 0x163a, "MPCC0_MPCC_BG_G_Y"};
+inline constexpr Register kMpcc0BgBCb{Block::kDce, 2, 0x163b, "MPCC0_MPCC_BG_B_CB"};
+inline constexpr Register kMpcOut0Mux{Block::kDce, 2, 0x172f, "MPC_OUT0_MUX"};
+inline constexpr uint32_t kMpcNone = 0xf;
+
+// The DPP: its clock, the input format, color management and the scaler, bypassed.
+inline constexpr Register kDppTop0Control{Block::kDce, 2, 0x0c3d, "DPP_TOP0_DPP_CONTROL"};
+inline constexpr uint32_t kDppClockEnable = 0x00000010;
+inline constexpr uint32_t kDppClockRateHalf = 0x01000000;
+inline constexpr Register kCnvc0SurfacePixelFormat{Block::kDce, 2, 0x0c47,
+                                                   "CNVC_CFG0_CNVC_SURFACE_PIXEL_FORMAT"};
+inline constexpr Register kCnvc0FormatControl{Block::kDce, 2, 0x0c48, "CNVC_CFG0_FORMAT_CONTROL"};
+inline constexpr uint32_t kCnvcExpansionMode = 0x00000001;
+inline constexpr uint32_t kCnvcAlphaEnable = 0x00000100;
+inline constexpr Register kDscl0SclMode{Block::kDce, 2, 0x0c64, "DSCL0_SCL_MODE"};
+inline constexpr Register kDscl0Control{Block::kDce, 2, 0x0c66, "DSCL0_DSCL_CONTROL"};
+inline constexpr Register kDscl0Autocal{Block::kDce, 2, 0x0c75, "DSCL0_DSCL_AUTOCAL"};
+inline constexpr Register kDscl0RecoutStart{Block::kDce, 2, 0x0c7a, "DSCL0_RECOUT_START"};
+inline constexpr Register kDscl0RecoutSize{Block::kDce, 2, 0x0c7b, "DSCL0_RECOUT_SIZE"};
+inline constexpr Register kDscl0MpcSize{Block::kDce, 2, 0x0c7c, "DSCL0_MPC_SIZE"};
+inline constexpr Register kDscl0LbDataFormat{Block::kDce, 2, 0x0c7d, "DSCL0_LB_DATA_FORMAT"};
+inline constexpr Register kDscl0LbMemoryCtrl{Block::kDce, 2, 0x0c7e, "DSCL0_LB_MEMORY_CTRL"};
+inline constexpr Register kCm0Control{Block::kDce, 2, 0x0c92, "CM0_CM_CONTROL"};
+inline constexpr Register kCm0IgamControl{Block::kDce, 2, 0x0c9f, "CM0_CM_IGAM_CONTROL"};
+inline constexpr uint32_t kIgamLutMode = 0x00000003;
+inline constexpr Register kCm0IcscControl{Block::kDce, 2, 0x0ca9, "CM0_CM_ICSC_CONTROL"};
+inline constexpr Register kCm0GamutRemapControl{Block::kDce, 2, 0x0cb0,
+                                                "CM0_CM_GAMUT_REMAP_CONTROL"};
+inline constexpr Register kCm0OcscControl{Block::kDce, 2, 0x0cb7, "CM0_CM_OCSC_CONTROL"};
+inline constexpr Register kCm0OcscC11C12{Block::kDce, 2, 0x0cb8, "CM0_CM_OCSC_C11_C12"};
+inline constexpr Register kCm0BnsValuesR{Block::kDce, 2, 0x0cbe, "CM0_CM_BNS_VALUES_R"};
+inline constexpr Register kCm0DgamControl{Block::kDce, 2, 0x0cc1, "CM0_CM_DGAM_CONTROL"};
+inline constexpr Register kCm0RgamControl{Block::kDce, 2, 0x0ced, "CM0_CM_RGAM_CONTROL"};
+inline constexpr Register kCm0HdrMultCoef{Block::kDce, 2, 0x0d2b, "CM0_CM_HDR_MULT_COEF"};
+inline constexpr Register kCm0CmoutControl{Block::kDce, 2, 0x0d30, "CM0_CM_CMOUT_CONTROL"};
+
+// The hub's pipe: its clock, the requests and delivery deadlines a Schedule gives, the system
+// aperture it reaches memory through, and the surface.
+inline constexpr Register kHubp0ClkCntl{Block::kDce, 2, 0x0567, "HUBP0_HUBP_CLK_CNTL"};
+inline constexpr uint32_t kHubpClockEnable = 0x00000001;
+inline constexpr unsigned kHubpVtgSelectShift = 4;
+inline constexpr uint32_t kHubpVtgSelect = 0x000000f0;
+inline constexpr Register kHubp0RequestSizeConfigC{Block::kDce, 2, 0x0565,
+                                                   "HUBP0_DCHUBP_REQ_SIZE_CONFIG_C"};
+inline constexpr Register kHubp0DebugDb{Block::kDce, 2, 0x0569, "HUBP0_HUBPREQ_DEBUG_DB"};
+inline constexpr Register kHubp0PriViewportStart{Block::kDce, 2, 0x055c,
+                                                 "HUBP0_DCSURF_PRI_VIEWPORT_START"};
+inline constexpr Register kHubp0PriViewportDimensionC{Block::kDce, 2, 0x055f,
+                                                      "HUBP0_DCSURF_PRI_VIEWPORT_DIMENSION_C"};
+inline constexpr Register kHubp0PriViewportStartC{Block::kDce, 2, 0x055e,
+                                                  "HUBP0_DCSURF_PRI_VIEWPORT_START_C"};
+inline constexpr Register kHubp0SecViewportDimension{Block::kDce, 2, 0x0561,
+                                                     "HUBP0_DCSURF_SEC_VIEWPORT_DIMENSION"};
+inline constexpr Register kHubp0SecViewportStart{Block::kDce, 2, 0x0560,
+                                                 "HUBP0_DCSURF_SEC_VIEWPORT_START"};
+inline constexpr Register kHubp0SecViewportDimensionC{Block::kDce, 2, 0x0563,
+                                                      "HUBP0_DCSURF_SEC_VIEWPORT_DIMENSION_C"};
+inline constexpr Register kHubp0SecViewportStartC{Block::kDce, 2, 0x0562,
+                                                  "HUBP0_DCSURF_SEC_VIEWPORT_START_C"};
+inline constexpr Register kHubp0SurfaceControl{Block::kDce, 2, 0x058d,
+                                               "HUBPREQ0_DCSURF_SURFACE_CONTROL"};
+inline constexpr Register kHubpret0Control{Block::kDce, 2, 0x05e0, "HUBPRET0_HUBPRET_CONTROL"};
+inline constexpr Register kHubp0ExpansionMode{Block::kDce, 2, 0x059b,
+                                              "HUBPREQ0_DCN_EXPANSION_MODE"};
+// The system aperture and the VM context the pipe reaches memory through, the same for every pipe,
+// so a pipe being lit takes the first pipe's.
+inline constexpr Register kHubpAperture[] = {
+    {Block::kDce, 2, 0x05a9, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_DEFAULT_ADDR_MSB"},
+    {Block::kDce, 2, 0x05a8, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_DEFAULT_ADDR_LSB"},
+    {Block::kDce, 2, 0x05a5, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_LOW_ADDR_MSB"},
+    {Block::kDce, 2, 0x05a4, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_LOW_ADDR_LSB"},
+    {Block::kDce, 2, 0x05a7, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_HIGH_ADDR_MSB"},
+    {Block::kDce, 2, 0x05a6, "HUBPREQ0_DCN_VM_SYSTEM_APERTURE_HIGH_ADDR_LSB"},
+    {Block::kDce, 2, 0x05ad, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_MSB"},
+    {Block::kDce, 2, 0x05ac, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LSB"},
+    {Block::kDce, 2, 0x05af, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_MSB"},
+    {Block::kDce, 2, 0x05ae, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_START_ADDR_LSB"},
+    {Block::kDce, 2, 0x05b1, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_MSB"},
+    {Block::kDce, 2, 0x05b0, "HUBPREQ0_DCN_VM_CONTEXT0_PAGE_TABLE_END_ADDR_LSB"},
+    {Block::kDce, 2, 0x05ab, "HUBPREQ0_DCN_VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR_MSB"},
+    {Block::kDce, 2, 0x05aa, "HUBPREQ0_DCN_VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR_LSB"},
+    {Block::kDce, 2, 0x05b5, "HUBPREQ0_DCN_VM_MX_L1_TLB_CNTL"},
+};
+
+// The hub's watermarks, sets A to D in order, each set five registers: urgent, PTE and meta
+// urgent, self refresh enter and exit, and DRAM clock change. The arbiter's saturation level and
+// outstanding requests to the data fabric go with them.
+inline constexpr Register kDchubbubWatermarkA{Block::kDce, 2, 0x0509,
+                                              "DCHUBBUB_ARB_DATA_URGENCY_WATERMARK_A"};
+inline constexpr unsigned kWatermarkSets = 4;
+inline constexpr unsigned kWatermarksPerSet = 5;
+inline constexpr Register kDchubbubArbSatLevel{Block::kDce, 2, 0x0506, "DCHUBBUB_ARB_SAT_LEVEL"};
+inline constexpr Register kDchubbubArbDfReqOutstand{Block::kDce, 2, 0x0505,
+                                                    "DCHUBBUB_ARB_DF_REQ_OUTSTAND"};
+
+// The DIG's HDMI encoder and its packets: general control, the General Control packet (and its
+// AVMUTE), InfoFrames, and the generic packets the AVI InfoFrame goes out in, through the audio
+// formatter's packet memory.
+inline constexpr Register kHdmiControl{Block::kDce, 2, 0x2071, "DIG0_HDMI_CONTROL"};
+inline constexpr uint32_t kHdmiKeepoutMode = 0x00000001;
+inline constexpr uint32_t kHdmiDataScramble = 0x00000002;
+inline constexpr uint32_t kHdmiClockChannelRate = 0x00000004;
+inline constexpr uint32_t kHdmiNoExtraNullPacket = 0x00000008;
+inline constexpr uint32_t kHdmiPacketGenVersion = 0x00000010;
+inline constexpr uint32_t kHdmiDeepColor = 0x31000000;
+inline constexpr Register kHdmiVbiPacketControl{Block::kDce, 2, 0x2075,
+                                                "DIG0_HDMI_VBI_PACKET_CONTROL"};
+inline constexpr uint32_t kHdmiNullSend = 0x00000001;
+inline constexpr uint32_t kHdmiGcSend = 0x00000010;
+inline constexpr uint32_t kHdmiGcCont = 0x00000020;
+inline constexpr uint32_t kHdmiAcpSend = 0x00001000;
+inline constexpr Register kHdmiInfoframeControl0{Block::kDce, 2, 0x2076,
+                                                 "DIG0_HDMI_INFOFRAME_CONTROL0"};
+inline constexpr uint32_t kHdmiAudioInfoSend = 0x00000010;
+inline constexpr Register kHdmiInfoframeControl1{Block::kDce, 2, 0x2077,
+                                                 "DIG0_HDMI_INFOFRAME_CONTROL1"};
+inline constexpr uint32_t kHdmiAudioInfoLine = 0x00003f00;
+inline constexpr unsigned kHdmiAudioInfoLineShift = 8;
+inline constexpr Register kHdmiGenericPacketControl0{Block::kDce, 2, 0x2078,
+                                                     "DIG0_HDMI_GENERIC_PACKET_CONTROL0"};
+inline constexpr uint32_t kHdmiGeneric0Send = 0x00000001;
+inline constexpr uint32_t kHdmiGeneric0Cont = 0x00000002;
+inline constexpr unsigned kHdmiGeneric0LineShift = 16;
+inline constexpr Register kHdmiGenericPacketControl[] = {
+    {Block::kDce, 2, 0x2078, "DIG0_HDMI_GENERIC_PACKET_CONTROL0"},
+    {Block::kDce, 2, 0x2095, "DIG0_HDMI_GENERIC_PACKET_CONTROL1"},
+    {Block::kDce, 2, 0x2086, "DIG0_HDMI_GENERIC_PACKET_CONTROL2"},
+    {Block::kDce, 2, 0x2087, "DIG0_HDMI_GENERIC_PACKET_CONTROL3"},
+};
+inline constexpr Register kHdmiGc{Block::kDce, 2, 0x207b, "DIG0_HDMI_GC"};
+inline constexpr uint32_t kHdmiGcAvmute = 0x00000001;
+inline constexpr Register kHdmiDbControl{Block::kDce, 2, 0x2088, "DIG0_HDMI_DB_CONTROL"};
+inline constexpr uint32_t kHdmiDbDisable = 0x00001000;
+inline constexpr Register kAfmtGenericHdr{Block::kDce, 2, 0x208c, "DIG0_AFMT_GENERIC_HDR"};
+inline constexpr Register kAfmtGeneric0{Block::kDce, 2, 0x208d, "DIG0_AFMT_GENERIC_0"};
+inline constexpr Register kAfmtVbiPacketControl{Block::kDce, 2, 0x20ab,
+                                                "DIG0_AFMT_VBI_PACKET_CONTROL"};
+inline constexpr uint32_t kAfmtGenericConflict = 0x00010000;
+inline constexpr uint32_t kAfmtGenericConflictClear = 0x00020000;
+inline constexpr uint32_t kAfmtGenericIndex = 0xf0000000;
+inline constexpr Register kAfmtInfoframeControl0{Block::kDce, 2, 0x20ac,
+                                                 "DIG0_AFMT_INFOFRAME_CONTROL0"};
+inline constexpr uint32_t kAfmtAudioInfoUpdate = 0x00000080;
+inline constexpr Register kAfmtCntl{Block::kDce, 2, 0x20e6, "DIG0_AFMT_CNTL"};
+inline constexpr uint32_t kAfmtAudioClockEnable = 0x00000001;
+inline constexpr Register kAfmtVbiPacketControl1{Block::kDce, 2, 0x20e7,
+                                                 "DIG0_AFMT_VBI_PACKET_CONTROL1"};
+inline constexpr uint32_t kAfmtGeneric0ImmediateUpdate = 0x00000004;
+// DIG_FE_CNTL's stereo sync selection, which amdgpu points at the timing generator and gates.
+inline constexpr uint32_t kDigStereosyncSelect = 0x00000070;
+inline constexpr unsigned kDigStereosyncSelectShift = 4;
+inline constexpr uint32_t kDigStereosyncGate = 0x00000100;
+inline constexpr uint32_t kDigTmdsEncoding = 0xd0000000;
+// DIG_BE_CNTL's DIG_MODE for HDMI.
+inline constexpr uint32_t kDigModeHdmi = 3;
+
+// What the video BIOS keeps in BIOS_SCRATCH_6 besides the driver's ownership: that a mode change
+// is under way, which bios_set_scratch_critical_state sets around one.
+inline constexpr uint32_t kBiosCriticalState = 0x00000100;
 } // namespace desktop::amdgpu

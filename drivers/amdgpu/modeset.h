@@ -1,0 +1,104 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   AMD GPU mode arithmetic
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include <cstdint>
+#include <display/edid.h>
+
+// What a timing generator and an HDMI stream encoder are given for a mode, worked out from the
+// display's timing as amdgpu's display core does, and the display clock a pipe needs for it.
+// Arithmetic only, so it is tested on the build machine against what amdgpu wrote for the laptop's
+// panel and HDMI monitor (modeset_test.cpp). See Lighting a connector in the README.
+namespace desktop::amdgpu {
+
+// DCN 1.0's display clock in MHz for a pixel clock, as amdgpu's display mode library sizes it for
+// one unscaled pipe: 0.5% for the PHY's spread spectrum and 1% ramping margin, rounded up. The
+// laptop's 138.65 MHz panel gave the 141 MHz amdgpu set, and its 241.5 MHz monitor the 246 MHz.
+inline uint32_t displayClockFor(uint32_t pixelClockKhz) {
+  auto khz = uint64_t{pixelClockKhz} * 1005 * 101;
+  return static_cast<uint32_t>((khz + 100000ull * 1000 - 1) / (100000ull * 1000));
+}
+
+// The timing generator's frame, as optc1_program_timing writes it: each total less one, the
+// blanking measured from the start of sync, which starts each line and frame, and each sync's
+// polarity as a register bit, set for negative. VCOUNT_INIT is VTG_CONTROL's, where the vertical
+// counter starts.
+struct TimingRegisters {
+  uint32_t horizontalTotal = 0;
+  uint32_t horizontalSync = 0;
+  uint32_t horizontalBlank = 0;
+  uint32_t horizontalSyncNegative = 0;
+  uint32_t verticalTotal = 0;
+  uint32_t verticalSync = 0;
+  uint32_t verticalBlank = 0;
+  uint32_t verticalSyncNegative = 0;
+  uint32_t vcountInit = 0;
+};
+
+inline TimingRegisters timingRegisters(const display::Timing &timing) {
+  // OTG_*_SYNC_A and OTG_*_BLANK_START_END hold a start in the low half and an end in the high.
+  auto pair = [](uint32_t start, uint32_t end) { return start | (end << 16); };
+  auto horizontalBlankEnd = timing.horizontalTotal - timing.width - timing.horizontalSyncOffset;
+  auto verticalBlankEnd = timing.verticalTotal - timing.height - timing.verticalSyncOffset;
+  auto verticalBlankStart = verticalBlankEnd + timing.height;
+  TimingRegisters registers;
+  registers.horizontalTotal = timing.horizontalTotal - 1;
+  registers.horizontalSync = pair(0, timing.horizontalSyncWidth);
+  registers.horizontalBlank = pair(horizontalBlankEnd + timing.width, horizontalBlankEnd);
+  registers.horizontalSyncNegative = timing.horizontalSyncPositive ? 0 : 1;
+  registers.verticalTotal = timing.verticalTotal - 1;
+  registers.verticalSync = pair(0, timing.verticalSyncWidth);
+  registers.verticalBlank = pair(verticalBlankStart, verticalBlankEnd);
+  registers.verticalSyncNegative = timing.verticalSyncPositive ? 0 : 1;
+  registers.vcountInit = verticalBlankStart;
+  return registers;
+}
+
+// An HDMI AVI InfoFrame as set_avi_info_frame fills it for an RGB picture, laid out as
+// AFMT_GENERIC_HDR and AFMT_GENERIC_0 to _7 take it: the header bytes, then the checksum and
+// payload, four bytes a register, little-endian. It says the picture is RGB, underscanned, at its
+// own aspect ratio, with bars past every edge, as amdgpu says; no VIC, since amdgpu gives one only
+// to CTA-861 modes, and the laptop's monitor's is not one.
+struct InfoFrame {
+  uint32_t header = 0;
+  uint32_t payload[8] = {};
+};
+
+inline InfoFrame aviInfoFrame(const display::Timing &timing) {
+  constexpr uint8_t kType = 0x82;
+  constexpr uint8_t kVersion = 2;
+  constexpr uint8_t kLength = 13;
+  uint8_t bytes[32] = {};
+  // PB1: RGB, active format present, both bars valid, underscanned. PB2: no colorimetry or
+  // picture aspect, the active format the same as the picture. PB3: IT content.
+  bytes[1] = 0x1e;
+  bytes[2] = 0x08;
+  bytes[3] = 0x80;
+  // The bars: none at the top or left, and the bottom and right ones starting past the frame.
+  auto bottom = timing.verticalTotal + 1;
+  auto right = timing.horizontalTotal + 1;
+  bytes[8] = static_cast<uint8_t>(bottom);
+  bytes[9] = static_cast<uint8_t>(bottom >> 8);
+  bytes[12] = static_cast<uint8_t>(right);
+  bytes[13] = static_cast<uint8_t>(right >> 8);
+  uint8_t sum = kType + kVersion + kLength;
+  for (auto byte : bytes) {
+    sum = static_cast<uint8_t>(sum + byte);
+  }
+  bytes[0] = static_cast<uint8_t>(0x100 - sum);
+
+  InfoFrame frame;
+  frame.header = kType | (kVersion << 8) | (kLength << 16);
+  for (unsigned index = 0; index < 8; ++index) {
+    frame.payload[index] = bytes[4 * index] | (bytes[4 * index + 1] << 8) |
+                           (bytes[4 * index + 2] << 16) |
+                           (static_cast<uint32_t>(bytes[4 * index + 3]) << 24);
+  }
+  return frame;
+}
+} // namespace desktop::amdgpu

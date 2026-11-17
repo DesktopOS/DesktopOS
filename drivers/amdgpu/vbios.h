@@ -18,6 +18,45 @@
 
 namespace desktop::amdgpu {
 
+// atom_master_list_of_command_functions_v2_1's indexes of the command tables this driver runs, and
+// the versions of their parameter structures it fills, which amdgpu's display core takes on
+// DCN 1.0: asic_init, DIG encoder control 1.5, set pixel clock 1.7, display power gating 2.1 and
+// dig1transmittercontrol 1.6.
+namespace atom {
+inline constexpr unsigned kAsicInit = 0;
+inline constexpr unsigned kDigEncoderControl = 4;
+inline constexpr unsigned kSetPixelClock = 12;
+inline constexpr unsigned kEnableDispPowerGating = 13;
+inline constexpr unsigned kTransmitterControl = 76;
+
+// ATOM_TRANSMITTER_ACTION_*.
+inline constexpr uint8_t kActionDisable = 0;
+inline constexpr uint8_t kActionEnable = 1;
+inline constexpr uint8_t kActionBacklightOff = 2;
+inline constexpr uint8_t kActionBacklightOn = 3;
+inline constexpr uint8_t kActionInit = 7;
+inline constexpr uint8_t kActionSetupVoltageSwing = 11;
+inline constexpr uint8_t kActionPowerOn = 12;
+inline constexpr uint8_t kActionPowerOff = 13;
+
+// atom_encode_mode_def, which the pixel clock, encoder and transmitter tables share, and
+// ATOM_TRANSMITTER_DIGMODE_V6_DVI, which amdgpu passes where no signal is named.
+inline constexpr uint8_t kModeDp = 0;
+inline constexpr uint8_t kModeDvi = 2;
+inline constexpr uint8_t kModeHdmi = 3;
+
+// atom_pll_def's: the DP DTO, and the PHY PLL of each UNIPHY from A.
+inline constexpr uint8_t kPllDpDto = 11;
+inline constexpr uint8_t kPllComboPhy0 = 20;
+
+// ATOM_ENCODER_CMD_STREAM_SETUP, and set_pixel_clock_parameter_v1_7's flag that makes a clock of
+// zero power the PLL down.
+inline constexpr uint8_t kEncoderStreamSetup = 0x0f;
+inline constexpr uint8_t kPixelClockForcePll = 0x01;
+// ATOM_CRTC_INVALID, the timing generator a PLL powered down is for.
+inline constexpr uint8_t kNoTimingGenerator = 0xff;
+} // namespace atom
+
 // Where the board wired one of its display connectors, from the video BIOS's display object table,
 // as amdgpu's display core resolves it: the connector, the encoder whose transmitter drives it, and
 // the pins behind its hot plug detect and DDC records, through the GPIO pin table.
@@ -50,6 +89,14 @@ public:
 
   AtomBios &atom() { return atom_; }
   const AtomBios &atom() const { return atom_; }
+
+  // Runs command table `table` against the registers `mmio` reaches, with `parameters` read and
+  // written in place. The log is flushed first, since a table can hang the display, and a failure
+  // or anything amdgpu would log and carry on from is logged, naming `what` it was for. A table
+  // may wait on the hardware for 2 s, far less than amdgpu's 20 s, since the driver does nothing
+  // else meanwhile and link training calls the PHY's tables up to four times over. False if the
+  // table failed.
+  bool run(const Mmio &mmio, unsigned table, std::span<uint32_t> parameters, const char *what);
 
   // Every display path whose encoder is a UNIPHY and whose records name a hot plug pin and a DDC
   // line this driver knows, in the table's order. Empty, with `why` set, if the table is missing or

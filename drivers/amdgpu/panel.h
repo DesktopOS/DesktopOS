@@ -46,7 +46,8 @@ public:
   // sink's capabilities and the link firmware trained (from its DPCD over AUX). Null, with `why`
   // set, if anything is missing or unlike what the sequences assume; the driver then refuses to
   // suspend.
-  static std::unique_ptr<Panel> attach(base::Executor &executor, const Mmio &mmio, VideoBios bios,
+  // `bios` must outlive it.
+  static std::unique_ptr<Panel> attach(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
                                        std::string &why);
 
   // Records the pipe's configuration, then switches the panel off as amdgpu's display core does
@@ -78,6 +79,16 @@ public:
 
   const DisplayPath &path() const { return path_; }
 
+  // The panel's pixel clock, which firmware set, and the display clock that suffices for it alone.
+  uint32_t pixelClockKhz() const { return pixelClockKhz_; }
+  uint32_t displayClockMhz() const { return displayClockMhz_; }
+
+  // What amdgpu's display core asked of the SMU for the panel alone on the laptop (Reference data
+  // in the README), besides kMinFabricClock: the lowest display controller clock and deep sleep
+  // clock it reported, in MHz.
+  static constexpr uint32_t kMinDcefClock = 300;
+  static constexpr uint32_t kMinDeepSleepDcefClock = 9;
+
 private:
   struct Link {
     uint8_t rate = 0; // LINK_BW_SET, in 0.27 Gbps units.
@@ -92,7 +103,7 @@ private:
     uint32_t value;
   };
 
-  Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, DisplayPath path);
+  Panel(base::Executor &executor, const Mmio &mmio, VideoBios &bios, DisplayPath path);
 
   // A register of this panel's DIG, link or stream encoder, AUX channel or hot plug pin.
   Register link(const Register &first) const;
@@ -100,7 +111,7 @@ private:
   Register hpd(const Register &first) const;
   Register aux(const Register &first) const;
 
-  // Runs a command table, logging and returning false if it fails.
+  // Runs a command table, logging and returning false if it fails (VideoBios::run).
   bool atom(unsigned table, std::span<uint32_t> parameters, const char *what);
   // dig1transmittercontrol v1.6, as transmitter_control_v1_6 fills it.
   bool transmitter(uint8_t action, uint8_t modeOrLaneSet, uint8_t lanes, uint32_t symbolClock10Khz,
@@ -131,7 +142,7 @@ private:
 
   base::Executor &executor_;
   const Mmio &mmio_;
-  VideoBios bios_;
+  VideoBios &bios_;
   DisplayPath path_;
   AuxChannel aux_;
   // The DIG front end, and so the DP stream encoder, that firmware connected to the first timing

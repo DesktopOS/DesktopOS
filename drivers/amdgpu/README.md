@@ -645,13 +645,70 @@ which the driver reads for no display but the panel, so it reports the display w
 change is logged, as `DP-1: DELL U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at
 59.950 Hz through Parade PS8209, a type 2 HDMI adaptor passing up to 600 MHz.`, and the display's
 generation moves. A connected display's modes are its EDID's detailed timings, preferred first,
-without interlaced ones or those faster than its adaptor passes.
+without interlaced ones, those faster than its adaptor passes, or those larger than 3840x2160.
 
-Nothing lights these outputs yet: `Display.configure` refuses with `kNoCall`, and their `Output`
-has no framebuffer (`DarkOutput` in [display.cpp](display.cpp)). The `displays` command lists
-what the driver reports. The reads poll the I2C engine with short sleeps on the driver's one
-thread, which holds everything else it does for about 30 ms a display. EDID blocks past the
-first extension, which need the E-DDC segment pointer, are not read. Not yet run on the laptop.
+The `displays` command lists what the driver reports. The reads poll the I2C engine with short
+sleeps on the driver's one thread, which holds everything else it does for about 30 ms a display.
+EDID blocks past the first extension, which need the E-DDC segment pointer, are not read. On the
+laptop on 2026-11-16, the Dell U2515H on the HDMI port was listed with its EDID and modes, and
+unplugging and plugging it back in were each seen.
+
+## Lighting a connector
+
+`Display.configure` lights a connector's display through pipe 1, the second of the display
+engine's four, as amdgpu lit the laptop's HDMI monitor ([pipe.cpp](pipe.cpp)), and only where
+there is a recorded schedule for the mode (below); any other answers `kNoCall`. The output's
+framebuffer is a RAM pageset sized for 3840x2160 and costing memory only as it is written; `flush`
+copies into a surface from the frame buffer heap that the pipe scans out, linear 32-bit with rows
+on 64 pixels, as the panel's output copies into firmware's scanout. The pipe has no cursor, so the
+compositor draws its own there, and `blank` has the timing generator send black.
+
+Lighting is amdgpu's sequence from the console capture (The HDMI port), with the pipe's instance of
+every block: the SMU told of two displays, the display clock raised for both (246 MHz) and the
+deep sleep floor to 17 MHz; the hub's watermarks for both; the timing generator's clocks, the
+UNIPHY's PLL through the video BIOS's pixel clock table, the timing (worked out from the EDID as
+`optc1_program_timing` does) and the generator started black; the stream encoder (DIG 1) on it, the
+DIG in HDMI mode, the video BIOS's encoder setup, HDMI's General Control packet and an AVI InfoFrame
+in its first generic packet ([modeset.h](modeset.h)), then the PHY through the transmitter table's
+enable; and under the timing generator's update lock, the pipe's power domains, its hub with the
+schedule's requests and deadlines and the first pipe's system aperture, its DPP's format and
+bypasses, its MPCC into output pipe 1, the surface, and the picture unblanked. A few frames later
+the driver logs how many went out and whether the pipe underflowed.
+
+Putting a display out is amdgpu's unplug: black and the MPCC out of the output pipe, the fetch
+blanked, the pipe's clocks off and its domains gated, AVMUTE for two frames, the packets stopped,
+the PHY through the transmitter table's disable, the timing generator stopped, the PLL powered down
+through the pixel clock table, and the display count, display clock and watermarks back to what
+the panel alone had. A display that goes away, or is replaced by another, puts its output out. A
+suspend puts every lit connector's display out, keeping its output's mode, and waking lights it
+again if the same display is still there.
+
+The video BIOS calls were checked before the laptop ran them, with
+[atom_replay.cpp](atom_replay.cpp) (`atom-replay`, built for the build machine): the laptop's own
+image run through this driver's interpreter against registers replayed from the console capture
+wrote the same registers with the same values, in the same order, as amdgpu's calls did. With
+`gpu-data/normal/vbios.rom` and the decompressed `run1-console` traces:
+
+| Call | Trace and lines | Table and parameters |
+|---|---|---|
+| The pixel clock, 2,415,000 × 100 Hz on PHY PLL 1 (`ATOM_COMBOPHY_PLL1`) for timing generator 1 | probe, 30990-31154 | 12 `0024d998 00031e15 00000001` |
+| The encoder table's stream setup for DIG 1, HDMI, 4 lanes | probe, 31214-31222 | 4 `04030f01 00005e56` |
+| The transmitter table's enable for UNIPHY B, HDMI, hot plug pin 2 | probe, 31277-31375 | 76 `04030101 00005e56 00130002` |
+| Its disable | hotplug, 27362-27412 | 76 `04030001 00005e56 00130002` |
+| The PLL powered down: no clock or timing generator, `FORCE_PROG_PPLL` | hotplug, 32111-32195 | 12 `00000000 01000015 000000ff` |
+
+The `AMD GPU mode arithmetic` host test checks the timing and the InfoFrame against what amdgpu
+wrote for the monitor and the panel.
+
+The schedule, what amdgpu's display mode library worked out for the two displays together, is
+recorded (`recordedSchedule` in [pipe.cpp](pipe.cpp)): the hub's requests, deadlines and
+time-to-urgent settings for pipe 1, the timing generator's global sync, and the watermarks, from
+the console capture's commit and its DTN log, for the panel at 138.65 MHz beside a 2560x1440
+display at 241.5 MHz, so only the Dell's preferred mode lights. The panel's pipe keeps firmware's
+deadlines whatever is lit. Working the schedule out for any mode is laptop phase L3
+([displays-proposal.md](../../services/displays-proposal.md#laptop-phases)). Only pipe 1 is used, so
+one connector is lit at a time; a DisplayPort display, which needs link training over AUX, is not
+lit. Written on 2026-11-16 and not yet run on the laptop.
 
 ## Suspend and resume
 
@@ -706,8 +763,10 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
 1. Holds clients: a context made or closed, a submission or a buffer freed waits until
    resume, and the kernel rings take nothing more. What they already have is given up to
    2 s to complete. The video engine is then stopped and powered down if it was up.
-2. Blanks the pipe as `Output.blank` does and holds it: a flip meanwhile is taken as
-   while blanked, and blanking waits. The backlight's PWM goes to zero.
+2. Puts every lit connector's display out, as unplugging it does, keeping its output's mode
+   for waking to light it again ([Lighting a connector](#lighting-a-connector)), then blanks
+   the first pipe as `Output.blank` does and holds it: a flip meanwhile is taken as while
+   blanked, and blanking waits. The backlight's PWM goes to zero.
 3. Records the pipe's configuration (below), then switches the panel off as amdgpu's
    display core drops a stream on eDP: the backlight enable off, the stream stopped at the
    next vertical blank, the sink waited on to go idle and put in D3, the PHY stopped and
@@ -775,8 +834,8 @@ in the laptop's trace ([dcn.h](dcn.h)): the display clocks' gating and dividers,
 hub, the timing generator and output formatting, the stream's attributes, and the pipe's
 fetch, deadlines, color, scaler and blending. Registers written in sequence or with side
 effects (enables, locks, blanks, the surface and its address, interrupts) are not in the
-record; the sequence writes them. The record is the firmware's mode as the driver shows
-it, which is the only mode the driver has.
+record; the sequence writes them. The record is firmware's mode as the driver shows it,
+which is the only mode the panel has.
 
 The trace is of a fast boot, in which amdgpu leaves alone what firmware set, so a register
 firmware sets and amdgpu never rewrites is missing from it. A suspend that kept power
@@ -1448,16 +1507,18 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   the driver, which allocates them, so the client's page limit does not count them and
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
-- **No modesetting.** The display keeps firmware's timing on one pipe (OTG 0 and HUBP 0),
-  in firmware's mode, with firmware's delivery deadlines. The other connectors are watched
-  and their displays identified ([The other connectors](#the-other-connectors)), but mode
-  changes, lighting a second pipe, DCC, and splitting the screen across two pipes as amdgpu
-  does all wait for a display driver proper, which would compute deadlines with amdgpu's
-  display mode library. Lighting the HDMI port's display is planned in
-  [displays-proposal.md](../../services/displays-proposal.md#the-laptop).
-- **Suspend for one panel.** Waking lights only a built-in eDP panel on the first pipe, in
+- **Modes are recorded, not computed.** The panel keeps firmware's timing on the first pipe
+  (OTG 0 and HUBP 0), in firmware's mode, with firmware's delivery deadlines. A connector's
+  display lights on pipe 1 only at a mode whose deadlines and watermarks amdgpu's were recorded
+  for, which is the laptop's HDMI monitor's preferred mode, over TMDS only, and is shown through
+  the CPU; see [Lighting a connector](#lighting-a-connector). Computing deadlines for any mode
+  with amdgpu's display mode library, flips, the cursor and GPU composition on that pipe, DCC, and
+  splitting a picture across two pipes as amdgpu does are planned in
+  [displays-proposal.md](../../services/displays-proposal.md#laptop-phases).
+- **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a
-  machine without one refuses to suspend. On the laptop a suspend to RAM (production build,
+  machine without one refuses to suspend. A connector's display lit before is lit again
+  afterwards ([Lighting a connector](#lighting-a-connector)), which is not yet tried. On the laptop a suspend to RAM (production build,
   2026-10-08) woke with the desktop shown and working, in about 200 ms of the driver's
   resume, with GFXOFF switching the engine off again. `amdgpucycle=1` does not predict a
   suspend (see [Checking without sleeping](#checking-without-sleeping)). See

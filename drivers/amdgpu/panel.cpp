@@ -9,6 +9,7 @@
 #include "panel.h"
 
 #include "dcn.h"
+#include "modeset.h"
 #include "smu.h"
 
 #include <algorithm>
@@ -21,26 +22,6 @@
 namespace desktop::amdgpu {
 namespace {
 
-// atom_master_list_of_command_functions_v2_1's indexes, and the versions of their parameter
-// structures this driver fills, which amdgpu's display core takes on DCN 1.0.
-constexpr unsigned kAsicInit = 0;
-constexpr unsigned kSetPixelClock = 12;
-constexpr unsigned kEnableDispPowerGating = 13;
-constexpr unsigned kTransmitterControl = 76;
-
-// ATOM_TRANSMITTER_ACTION_*.
-constexpr uint8_t kActionDisable = 0;
-constexpr uint8_t kActionEnable = 1;
-constexpr uint8_t kActionBacklightOff = 2;
-constexpr uint8_t kActionBacklightOn = 3;
-constexpr uint8_t kActionInit = 7;
-constexpr uint8_t kActionSetupVoltageSwing = 11;
-constexpr uint8_t kActionPowerOn = 12;
-constexpr uint8_t kActionPowerOff = 13;
-// ATOM_TRANSMITTER_DIGMODE_V6_DP, and _DVI, which is what amdgpu's panel power control passes,
-// since it names no signal.
-constexpr uint8_t kDigModeDp = 0;
-constexpr uint8_t kDigModeUnnamed = 2;
 // What amdgpu passes as the lane count for actions that are not about the link.
 constexpr uint8_t kAllLanes = 4;
 
@@ -48,11 +29,6 @@ constexpr uint8_t kAllLanes = 4;
 constexpr uint8_t kPipeDisable = 0;
 constexpr uint8_t kPipeInit = 7;
 constexpr unsigned kPipes = 4;
-
-// set_pixel_clock_parameter_v1_7's clock source for a DP stream (ATOM_DP_DTO), and its encoder
-// mode (ATOM_ENCODER_MODE_DP).
-constexpr uint8_t kPllDpDto = 11;
-constexpr uint8_t kEncoderModeDp = 0;
 
 // The DPCD (drm_dp.h).
 constexpr uint32_t kDpcdReceiverCapabilities = 0x000;
@@ -134,33 +110,12 @@ constexpr uint32_t kVideoN = 0x8000;
 constexpr uint32_t kIdleBsInterval = 0x2000;
 constexpr uint32_t kScramblerBsCount = 0x1ff;
 
-// What else amdgpu's display core asked of the SMU for this panel on the laptop (Reference data in
-// the README), besides one display and Panel::kMinFabricClock: the lowest display controller clock
-// and deep sleep clock it reported, in MHz.
-constexpr uint32_t kMinDcefClock = 300;
-constexpr uint32_t kMinDeepSleepDcefClock = 9;
-
-// DCN 1.0's display clock for a pixel clock, as amdgpu's display mode library sizes it for one
-// unscaled pipe: 0.5% for the PHY's spread spectrum and 1% ramping margin. 138.65 MHz gave the 141
-// MHz amdgpu set on the laptop.
-uint32_t displayClockFor(uint32_t pixelClockKhz) {
-  auto khz = uint64_t{pixelClockKhz} * 1005 * 101;
-  return static_cast<uint32_t>((khz + 100000ull * 1000 - 1) / (100000ull * 1000));
-}
-
-// How long one of the panel's tables may wait on the hardware, such as for the PHY's PLL to lock,
-// which takes well under a millisecond when it works: far less than amdgpu's 20 s, since link
-// training calls them up to four times over and the driver does nothing else meanwhile.
-constexpr auto kTableStuckLimit = std::chrono::milliseconds(2000);
-
 // PGFSM_PWR_STATUS reads zero when the domain is on.
 constexpr uint32_t kDomainOn = 0;
 } // namespace
 
-Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios bios, DisplayPath path)
-    : executor_(executor), mmio_(mmio), bios_(std::move(bios)), path_(path), aux_(mmio, path.aux) {
-  bios_.atom().setStuckLimit(kTableStuckLimit);
-}
+Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios &bios, DisplayPath path)
+    : executor_(executor), mmio_(mmio), bios_(bios), path_(path), aux_(mmio, path.aux) {}
 
 Register Panel::link(const Register &first) const {
   return at(first, path_.transmitter, kDigStride);
@@ -172,7 +127,7 @@ Register Panel::hpd(const Register &first) const { return at(first, path_.hpd, k
 
 Register Panel::aux(const Register &first) const { return at(first, path_.aux, kAuxStride); }
 
-std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio, VideoBios bios,
+std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
                                      std::string &why) {
   auto path = bios.embeddedPanel(mmio, why);
   if (!path) {
@@ -186,9 +141,9 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
     uint8_t content;
     const char *name;
   };
-  for (const auto &needed : {Needed{kTransmitterControl, 1, 6, "dig1transmittercontrol"},
-                             Needed{kSetPixelClock, 1, 7, "setpixelclock"},
-                             Needed{kEnableDispPowerGating, 2, 1, "enabledisppowergating"}}) {
+  for (const auto &needed : {Needed{atom::kTransmitterControl, 1, 6, "dig1transmittercontrol"},
+                             Needed{atom::kSetPixelClock, 1, 7, "setpixelclock"},
+                             Needed{atom::kEnableDispPowerGating, 2, 1, "enabledisppowergating"}}) {
     auto table = bios.atom().commandTable(needed.index);
     if (!table || (table->format != needed.format) || (table->content != needed.content)) {
       char text[128];
@@ -199,7 +154,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
     }
   }
 
-  std::unique_ptr<Panel> panel(new Panel(executor, mmio, std::move(bios), *path));
+  std::unique_ptr<Panel> panel(new Panel(executor, mmio, bios, *path));
   auto &self = *panel;
 
   // How firmware drives the panel: its DIG enabled, fed by one front end, which takes the first
@@ -274,24 +229,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
 }
 
 bool Panel::atom(unsigned table, std::span<uint32_t> parameters, const char *what) {
-  struct Bus final : AtomBus {
-    const Mmio &mmio;
-    explicit Bus(const Mmio &mmio) : mmio(mmio) {}
-    uint32_t read(uint32_t index) override { return mmio.readIndex(index); }
-    void write(uint32_t index, uint32_t value) override { mmio.writeIndex(index, value); }
-    void delay(uint32_t microseconds) override { usleep(microseconds); }
-  } bus(mmio_);
-
-  base::logSync();
-  std::string error;
-  if (!bios_.atom().execute(bus, table, parameters, error)) {
-    base::logError("The video BIOS's table for %s failed: %s.", what, error.c_str());
-    return false;
-  }
-  if (!bios_.atom().anomaly().empty()) {
-    base::logWarning("The video BIOS's table for %s: %s.", what, bios_.atom().anomaly().c_str());
-  }
-  return true;
+  return bios_.run(mmio_, table, parameters, what);
 }
 
 bool Panel::transmitter(uint8_t action, uint8_t modeOrLaneSet, uint8_t lanes,
@@ -305,7 +243,7 @@ bool Panel::transmitter(uint8_t action, uint8_t modeOrLaneSet, uint8_t lanes,
       uint32_t{static_cast<uint8_t>(path_.hpd + 1)} |
           (uint32_t{static_cast<uint8_t>(path_.connector)} << 16),
   };
-  return atom(kTransmitterControl, parameters, what);
+  return atom(atom::kTransmitterControl, parameters, what);
 }
 
 bool Panel::readDpcd(uint32_t address, std::span<uint8_t> into, const char *what) {
@@ -404,9 +342,11 @@ base::Async<bool> Panel::lightBacklight(bool lit) {
                          status);
       }
     }
-    transmitter(kActionBacklightOn, kDigModeDp, kAllLanes, 0, "switching the backlight on");
+    transmitter(atom::kActionBacklightOn, atom::kModeDp, kAllLanes, 0,
+                "switching the backlight on");
   } else {
-    transmitter(kActionBacklightOff, kDigModeDp, kAllLanes, 0, "switching the backlight off");
+    transmitter(atom::kActionBacklightOff, atom::kModeDp, kAllLanes, 0,
+                "switching the backlight off");
   }
   co_return true;
 }
@@ -417,7 +357,8 @@ base::Async<bool> Panel::powerPanel(bool on) {
     co_return true;
   }
   if (!on) {
-    transmitter(kActionPowerOff, kDigModeUnnamed, kAllLanes, 0, "switching the panel's power off");
+    transmitter(atom::kActionPowerOff, atom::kModeDvi, kAllLanes, 0,
+                "switching the panel's power off");
     poweredOff_ = std::chrono::steady_clock::now();
     co_return true;
   }
@@ -429,7 +370,7 @@ base::Async<bool> Panel::powerPanel(bool on) {
     }
   }
   base::logInfo("Switching the panel's power on.");
-  if (!transmitter(kActionPowerOn, kDigModeUnnamed, kAllLanes, 0,
+  if (!transmitter(atom::kActionPowerOn, atom::kModeDvi, kAllLanes, 0,
                    "switching the panel's power on")) {
     co_return false;
   }
@@ -462,8 +403,8 @@ void Panel::setTrainingPattern(uint32_t pattern) {
 // pre-emphasis, all to the same values.
 void Panel::setLaneSettings(uint8_t laneSet) {
   for (unsigned lane = 0; lane < link_.lanes; ++lane) {
-    transmitter(kActionSetupVoltageSwing, laneSet, link_.lanes, link_.rate * kLinkRateUnitKhz / 10,
-                "setting the link's voltage swing");
+    transmitter(atom::kActionSetupVoltageSwing, laneSet, link_.lanes,
+                link_.rate * kLinkRateUnitKhz / 10, "setting the link's voltage swing");
   }
 }
 
@@ -491,7 +432,8 @@ base::Async<bool> Panel::trainOnce() {
   mmio_.write(link(kDpConfig), lanes - 1u);
   mmio_.modify(link(kDpDphyScramCntl), 0, kDphyScramblerAdvance);
   base::logInfo("Starting UNIPHY %c: %u lanes at %x.", 'A' + path_.transmitter, lanes, link_.rate);
-  if (!transmitter(kActionEnable, kDigModeDp, lanes, symbolClock10Khz, "starting the PHY")) {
+  if (!transmitter(atom::kActionEnable, atom::kModeDp, lanes, symbolClock10Khz,
+                   "starting the PHY")) {
     co_return false;
   }
   writeDpcd(kDpcdSetPower, kPowerD0, "waking the sink");
@@ -653,7 +595,7 @@ base::Async<bool> Panel::trainLink() {
     }
     // dp_disable_link_phy, then a longer wait each time.
     writeDpcd(kDpcdSetPower, kPowerD3, "powering the sink down");
-    transmitter(kActionDisable, kDigModeDp, 0, 0, "stopping the PHY");
+    transmitter(atom::kActionDisable, atom::kModeDp, 0, 0, "stopping the PHY");
     mmio_.write(link(kDpDphyTrainingPatternSel), 0);
     mmio_.modify(link(kDpLinkCntl), kDpLinkTrainingComplete, 0);
     co_await sleep(
@@ -705,7 +647,7 @@ base::Async<bool> Panel::powerDown() {
   // dp_disable_link_phy and disable_link_output: the sink to D3, the PHY off and its encoder reset,
   // the stream's front end disconnected, then the panel's power.
   writeDpcd(kDpcdSetPower, kPowerD3, "powering the sink down");
-  transmitter(kActionDisable, kDigModeDp, 0, 0, "stopping the PHY");
+  transmitter(atom::kActionDisable, atom::kModeDp, 0, 0, "stopping the PHY");
   mmio_.write(link(kDpDphyTrainingPatternSel), 0);
   mmio_.modify(link(kDpLinkCntl), kDpLinkTrainingComplete, 0);
   mmio_.modify(link(kDigBeCntl), (1u << frontEnd_) << kDigFeSourceSelectShift, 0);
@@ -734,7 +676,7 @@ bool Panel::initializeChip(bool always) {
                                                   : "The video BIOS says the chip is not "
                                                     "initialized");
   base::logSync();
-  return atom(kAsicInit, parameters, "initializing the chip");
+  return atom(atom::kAsicInit, parameters, "initializing the chip");
 }
 
 base::Async<bool> Panel::powerUp() {
@@ -762,12 +704,12 @@ base::Async<bool> Panel::powerUp() {
 
   // dcn10_bios_golden_init: the whole engine, then each pipe disabled.
   uint32_t gating[4] = {uint32_t{kPipeInit} << 8};
-  if (!atom(kEnableDispPowerGating, gating, "the display engine's golden settings")) {
+  if (!atom(atom::kEnableDispPowerGating, gating, "the display engine's golden settings")) {
     co_return false;
   }
   for (unsigned pipe = 0; pipe < kPipes; ++pipe) {
     uint32_t parameters[4] = {pipe | (uint32_t{kPipeDisable} << 8)};
-    if (!atom(kEnableDispPowerGating, parameters, "disabling a pipe")) {
+    if (!atom(atom::kEnableDispPowerGating, parameters, "disabling a pipe")) {
       co_return false;
     }
   }
@@ -784,9 +726,10 @@ base::Async<bool> Panel::powerUp() {
     };
     report("SetDisplayCount", smu.send(smu10::kSetDisplayCount, 1));
     report("SetHardMinFclkByFreq", smu.send(smu10::kSetHardMinFclkByFreq, kMinFabricClock));
-    report("SetHardMinDcefclkByFreq", smu.send(smu10::kSetHardMinDcefclkByFreq, kMinDcefClock));
+    report("SetHardMinDcefclkByFreq",
+           smu.send(smu10::kSetHardMinDcefclkByFreq, Panel::kMinDcefClock));
     report("SetMinDeepSleepDcefclk",
-           smu.send(smu10::kSetMinDeepSleepDcefclk, kMinDeepSleepDcefClock));
+           smu.send(smu10::kSetMinDeepSleepDcefclk, Panel::kMinDeepSleepDcefClock));
     auto display = smu.sendDisplay(smu10::kSetDispclkFreq, displayClockMhz_);
     report("SetDispclkFreq", display);
     constexpr uint32_t kDprefclkDivider = 0x7f000000;
@@ -804,7 +747,7 @@ base::Async<bool> Panel::powerUp() {
 
   // dcn10_link_encoder_hw_init: the PHY's initialization, the AUX channel's hot plug pin and
   // receive window (dcn10_aux_initialize), and the DIG's hot plug pin (hpd_initialize).
-  if (!transmitter(kActionInit, kDigModeDp, kAllLanes, 0, "initializing the PHY")) {
+  if (!transmitter(atom::kActionInit, atom::kModeDp, kAllLanes, 0, "initializing the PHY")) {
     co_return false;
   }
   mmio_.modify(aux(kAuxControl), kAuxHpdSelect | kAuxLsReadEnable, path_.hpd << kAuxHpdSelectShift);
@@ -849,10 +792,10 @@ base::Async<bool> Panel::powerUp() {
                      mmio_.read(kOdm0InputClockControl), mmio_.read(kOtg0ClockControl));
   }
   uint32_t pixelClock[4] = {pixelClockKhz_ * 10,
-                            uint32_t{kPllDpDto} | (uint32_t{path_.encoder & 0xffu} << 8) |
-                                (uint32_t{kEncoderModeDp} << 16),
+                            uint32_t{atom::kPllDpDto} | (uint32_t{path_.encoder & 0xffu} << 8) |
+                                (uint32_t{atom::kModeDp} << 16),
                             0};
-  if (!atom(kSetPixelClock, pixelClock, "the pixel clock")) {
+  if (!atom(atom::kSetPixelClock, pixelClock, "the pixel clock")) {
     co_return false;
   }
   restore(timing_);

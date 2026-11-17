@@ -10,8 +10,10 @@
 
 #include "dcn.h"
 
+#include <base/log.h>
 #include <cstdio>
 #include <cstring>
+#include <unistd.h>
 
 namespace desktop::amdgpu {
 namespace {
@@ -55,6 +57,10 @@ constexpr uint8_t kLastRecord = 0xff;
 constexpr size_t kPinSize = 8;
 constexpr size_t kPinBitAt = 4;
 constexpr size_t kPinIdAt = 6;
+
+// How long a table may wait on the hardware, such as for a PHY's PLL to lock, which takes well
+// under a millisecond when it works.
+constexpr auto kTableStuckLimit = std::chrono::milliseconds(2000);
 
 // DC_GPIO_HPD_A's bit for each hot plug detect pin (dcn10's hw_translate).
 constexpr unsigned kHpdBits[] = {0, 8, 16, 24, 26, 28};
@@ -114,6 +120,7 @@ std::optional<VideoBios> VideoBios::fromVfct(std::span<const uint8_t> vfct, uint
         return std::nullopt;
       }
       VideoBios bios(std::move(*atom));
+      bios.atom_.setStuckLimit(kTableStuckLimit);
       // atom_firmware_info_v3_1's boot-up clocks, which amdgpu_atom_asic_init passes.
       if (auto info = bios.atom_.dataTable(kFirmwareInfo); info && (info->size >= 16)) {
         auto bytes = bios.atom_.bytes(info->offset, info->size);
@@ -129,6 +136,28 @@ std::optional<VideoBios> VideoBios::fromVfct(std::span<const uint8_t> vfct, uint
   snprintf(text, sizeof(text), "the VFCT table has no image for %04x:%04x", vendor, device);
   error = text;
   return std::nullopt;
+}
+
+bool VideoBios::run(const Mmio &mmio, unsigned table, std::span<uint32_t> parameters,
+                    const char *what) {
+  struct Bus final : AtomBus {
+    const Mmio &mmio;
+    explicit Bus(const Mmio &mmio) : mmio(mmio) {}
+    uint32_t read(uint32_t index) override { return mmio.readIndex(index); }
+    void write(uint32_t index, uint32_t value) override { mmio.writeIndex(index, value); }
+    void delay(uint32_t microseconds) override { usleep(microseconds); }
+  } bus(mmio);
+
+  base::logSync();
+  std::string error;
+  if (!atom_.execute(bus, table, parameters, error)) {
+    base::logError("The video BIOS's table for %s failed: %s.", what, error.c_str());
+    return false;
+  }
+  if (!atom_.anomaly().empty()) {
+    base::logWarning("The video BIOS's table for %s: %s.", what, atom_.anomaly().c_str());
+  }
+  return true;
 }
 
 std::vector<DisplayPath> VideoBios::displayPaths(const Mmio &mmio, std::string &why) const {
