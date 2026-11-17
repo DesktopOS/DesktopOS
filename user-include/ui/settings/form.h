@@ -112,6 +112,9 @@ public:
   struct Page {
     std::string name;    // as select names it, such as "privacy"
     std::string heading; // as the list of pages shows it
+    // A domain the page stands in for, if any: the list does not name the domain, and selecting it
+    // selects the page, as the Display page does for system.display.
+    std::string replaces;
     // Its sections, which flow down columns side by side as the form's do in a wide window.
     std::function<std::vector<ui::Element>()> view;
     // Runs each time the page is chosen, as by select or the list, to bring it up to date.
@@ -490,11 +493,21 @@ private:
     std::stable_sort(rows.begin(), rows.end(), [&](size_t left, size_t right) {
       return system(left) == system(right) ? title(left) < title(right) : system(left);
     });
+    std::erase_if(rows, [this](size_t index) {
+      return index < groups_.size() &&
+             std::ranges::any_of(
+                 pages, [&](const Page &page) { return page.replaces == groups_[index].name; });
+    });
     return rows;
   }
 
-  // The list's row for a domain or page, by its name.
+  // The list's row for a domain or page, by its name; a domain a page stands in for is the page's.
   std::optional<size_t> indexOf(std::string_view name) const {
+    for (const auto &page : pages) {
+      if (!page.replaces.empty() && page.replaces == name) {
+        name = page.name;
+      }
+    }
     const auto rows = order();
     for (size_t row = 0; row < rows.size(); ++row) {
       const auto index = rows[row];

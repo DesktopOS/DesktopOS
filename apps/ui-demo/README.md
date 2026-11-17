@@ -61,7 +61,7 @@ tools/run.py test x86_64 --headless
 tools/run.py test x86_64 --headless --hardware
 ```
 
-Select a fractional scale for the display in Settings' Display Arrangement page, which the
+Select a fractional scale for the display in Settings' Display page, which the
 compositor applies when it is saved; choosing 100% again restores what QEMU's EDID gives. Captured
 output
 is `out/<arch>/<mode>/run.log`. Interactive QEMU resizing, pause/resume, close and Terminal

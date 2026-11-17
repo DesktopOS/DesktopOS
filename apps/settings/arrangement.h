@@ -30,7 +30,7 @@ struct ShownMode {
   bool operator==(const ShownMode &) const = default;
 };
 
-// A display as the Displays page shows it, from Compositor.outputs: where it sits and how large it
+// A display as the Display page shows it, from Compositor.outputs: where it sits and how large it
 // is in the logical units every output shares, its scale in 120ths, its mode, and the modes it
 // offers, preferred first.
 struct ShownDisplay {

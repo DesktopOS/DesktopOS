@@ -2086,6 +2086,32 @@ void pages() {
   removeTree(root);
 }
 
+// A page standing in for a domain takes its place in the list, and selecting the domain selects
+// the page, as the Display page does for system.display.
+void replacingPages() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  form.pages.push_back(
+      {.name = "displays", .heading = "Display", .replaces = "system.display", .view = [] {
+         return std::vector<ui::Element>{ui::label("page-text", "A page")};
+       }});
+  form.build(*registry);
+
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(400, 600);
+  const auto *picker = tree.find("pages");
+  check(picker && tree.semantics(picker->id)->maximum == 3,
+        "the list names the page in place of the domain it stands in for");
+  form.select("system.display");
+  tree.update(form.view());
+  check(form.selected() == "displays" && tree.find("page-text") &&
+            !tree.find("system.display.scale"),
+        "selecting the domain shows the page");
+  removeTree(root);
+}
+
 void fixedFooter() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -3831,7 +3857,7 @@ void previewing() {
         "a window no one decodes for never opens");
 }
 
-// The Displays page's picture of the displays: dragging one reports where it was let go, in logical
+// The Display page's picture of the displays: dragging one reports where it was let go, in logical
 // units, and a press that does not move, or one beside the displays, reports nothing.
 void displayArrangement() {
   std::vector<ShownDisplay> displays(2);
@@ -4961,6 +4987,7 @@ int tests(const char *output) {
   colorPicker();
   controls();
   pages();
+  replacingPages();
   fixedFooter();
   formLayout();
   spinBoxes();

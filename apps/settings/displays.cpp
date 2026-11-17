@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The Displays page
+ *   The Display page
  *   Desktop Settings
  **********************************************************/
 #include "displays.h"
@@ -13,6 +13,7 @@
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <service_registry.rpc.h>
@@ -107,7 +108,8 @@ std::string DisplaysPage::modeName(const ShownMode &mode) {
 
 Form::Page DisplaysPage::page() {
   return {.name = "displays",
-          .heading = "Display Arrangement",
+          .heading = "Display",
+          .replaces = "system.display",
           .view = [this] { return view(); },
           .shown = [this] { perform({}); },
           .status = [this] { return status_; }};
@@ -200,6 +202,20 @@ std::vector<ui::Element> DisplaysPage::view() {
               {std::move(caption), comboBox(key + "-mode", std::move(modes), chosenMode.bind(),
                                             {lifetime_.token(), changed})}));
     }
+    if (display.inUse && display.builtIn) {
+      auto changed = [token = lifetime_.token(), this] {
+        auto alive = token.lock();
+        if (alive && *alive) {
+          writeBrightness();
+        }
+      };
+      auto caption = label(key + "-brightness-label", "Brightness");
+      caption.width = fixed(kCaptionWidth);
+      parts.push_back(
+          row(key + "-brightening",
+              {std::move(caption), slider(key + "-brightness", "Brightness", brightness_.bind(), 0,
+                                          100, 1, 10, {lifetime_.token(), changed})}));
+    }
     if (display.inUse) {
       auto &chosen = chosen_.try_emplace(display.identity, percent(display.scale)).first->second;
       // A scale between the presets is shown as it is.
@@ -240,6 +256,23 @@ void DisplaysPage::perform(Request request) {
   }
   busy_ = true;
   host_->perform([this, request = std::move(request)] { return run(request); });
+}
+
+// As the compositor's bar slider does, each step as it is made: the compositor follows the saved
+// brightness.
+void DisplaysPage::writeBrightness() {
+  auto percent = std::round(brightness_.get());
+  if (percent == written_) {
+    return;
+  }
+  Diagnostic error;
+  auto store = domain::open({}, "system.display", error);
+  if (!store || !store->set("brightness", Value(static_cast<double>(percent)), error) ||
+      !store->save(error)) {
+    status_ = "Could not save the brightness: " + error.format();
+    return;
+  }
+  written_ = percent;
 }
 
 bool DisplaysPage::writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
@@ -316,6 +349,17 @@ base::Async<bool> DisplaysPage::run(Request request) {
         return each.identity == identity && each.pixelWidth == mode.width &&
                each.pixelHeight == mode.height && each.refreshMillihertz == mode.refreshMillihertz;
       };
+    }
+  }
+
+  // The brightness as saved, which the compositor's bar or keys may have changed.
+  {
+    Diagnostic error;
+    auto store = domain::open({}, "system.display", error);
+    const auto *saved = store ? store->get("brightness") : nullptr;
+    if (saved && saved->isNumber()) {
+      written_ = std::round(saved->asNumber());
+      brightness_.set(static_cast<float>(written_));
     }
   }
 

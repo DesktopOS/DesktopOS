@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The Displays page
+ *   The Display page
  *   Desktop Settings
  **********************************************************/
 #pragma once
@@ -25,9 +25,10 @@ namespace desktop::ui {
 class WindowHost;
 } // namespace desktop::ui
 
-// The Settings window's Displays page: the displays the compositor composes onto, as
-// Compositor.outputs reports them, which a person arranges by dragging their picture and gives each
-// a scale. See README.md#displays.
+// The Settings window's Display page, in place of system.display's settings: the displays the
+// compositor composes onto, as Compositor.outputs reports them, which a person arranges by dragging
+// their picture and gives each a resolution and scale, and the built-in display's brightness. See
+// README.md#display.
 namespace desktop::settings {
 
 class DisplaysPage {
@@ -65,6 +66,8 @@ private:
   // user's settings file. False with `why` if it could not.
   bool writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
                     std::string &why);
+  // Saves the slider's brightness as system.display.brightness, if it moved.
+  void writeBrightness();
 
   base::Executor &executor_;
   ui::WindowHost *host_ = nullptr;
@@ -74,6 +77,9 @@ private:
   // Each display's scale and mode as their drop-downs show them, by identity.
   std::map<std::string, ui::State<std::string>> chosen_;
   std::map<std::string, ui::State<std::string>> chosenMode_;
+  // The built-in display's brightness as its slider shows it, and as last saved.
+  ui::State<float> brightness_{100};
+  double written_ = -1;
   bool loaded_ = false, busy_ = false;
 };
 } // namespace desktop::settings

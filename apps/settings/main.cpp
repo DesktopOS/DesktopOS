@@ -182,7 +182,7 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  // The Privacy and Displays pages follow the domains; settings:privacy and settings:displays open
+  // The Privacy and Display pages follow the domains; settings:privacy and settings:displays open
   // on them.
   PrivacyPage privacy(executor);
   DisplaysPage displays(executor);

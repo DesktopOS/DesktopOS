@@ -351,7 +351,7 @@ compositor converts to the 120ths everything below it counts in
 ([display-scale.h](compositor/display-scale.h)). A display takes:
 
 - its own scale in `system.display.displays`, by the identity `Compositor.outputs`
-  reports, which Settings' Display Arrangement page sets;
+  reports, which Settings' Display page sets;
 - otherwise the one its EDID's size gives: its pixels per inch along the diagonal over
   110, rounded to the nearest scale Settings offers and never below 100%. The laptop's
   25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
@@ -1940,7 +1940,7 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-Displays are arranged with the pointer on Settings' Display Arrangement page only; the keyboard
+Displays are arranged with the pointer on Settings' Display page only; the keyboard
 does not move them. It has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
