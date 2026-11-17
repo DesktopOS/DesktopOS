@@ -428,6 +428,12 @@ struct WorkspaceInfo {
 
   # How many windows it holds, not counting dialogs, which are with the windows they belong to.
   windows @2 :UInt32;
+
+  # The output it is on, by the identifier display/0 gives the output (drivers/display.capnp), and
+  # whether that output shows it. Each output shows one of its workspaces; see services/windows.md,
+  # Workspaces.
+  output @3 :UInt32;
+  displayed @4 :Bool;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See
@@ -505,10 +511,10 @@ interface Compositor {
   # value that is not a number.
   setBrightness @5 (percent :Float64) -> ();
 
-  # The workspaces in order, and the identifier of the one shown. Answers at once when `since`
-  # differs from the current generation, and otherwise waits for a change to the names, the order,
-  # which is shown or how many windows one holds, as brightness does. Generations start at 1, so 0
-  # reads the current list. See services/windows.md, Workspaces.
+  # The workspaces in order, and the identifier of the one the current output shows. Answers at
+  # once when `since` differs from the current generation, and otherwise waits for a change to the
+  # names, the order, the outputs, which are shown or how many windows one holds, as brightness
+  # does. Generations start at 1, so 0 reads the current list. See services/windows.md, Workspaces.
   workspaces @6 (since :UInt32)
       -> (workspaces :List(WorkspaceInfo), shown :UInt32, generation :UInt32);
 

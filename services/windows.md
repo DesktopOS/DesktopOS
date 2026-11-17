@@ -876,9 +876,24 @@ Each workspace uses its output's layout bounds, below the panel on the first, an
 window covers its own output and hides only the rest of it; [GPU workspace
 transitions](#workspace-transitions) animate its presentation.
 
-An output whose display is taken away gives its workspaces to the first output, hidden and in
-their places, except that one holding no windows and still named as a new one is deleted. The
-one it showed is shown on the first if it held the focused window.
+An output whose display has been away for two seconds gives its workspaces to the first output,
+hidden and in their places, except that one holding no windows and still named as a new one is
+deleted. The one it showed is shown on the first if it held the focused window. Until then its
+windows are hidden, and a display back within the two seconds, as some monitors come back from
+standby, changes nothing.
+
+Each display is known by an identity from its EDID: its manufacturer, product and serial number,
+with the connector's name added where the EDID gives no serial number, so two displays of one
+model are told apart by where they are plugged in. The displays connected make a set, and the
+compositor keeps a record for each set it has seen, the 16 connected most recently: which
+workspaces each display held, in order, and which it showed, following every change while the set
+is connected. When a set connects again, whether a display arrived or one left, each display
+named gets back the workspaces it held that are still there; a display arriving shows what it
+showed, and the others keep what they show while it is still theirs. A display not in any record
+with the others shows a new workspace, and the rest stay where they are. `Workspaces` keeps the
+records, tested on the build machine; the suite's `useOutputs`, run with `tools/run.py --outputs
+2`, takes the second output's display away and plugs it back in through the host fixture and
+checks its workspace goes to the first output and comes back, shown.
 
 Showing a workspace shows it on its own output, leaving the others alone, and focuses the window
 focused there when it was left, or else its top floating window, or else its newest stack's
@@ -1014,9 +1029,9 @@ build machine.
 ### Keeping workspaces
 
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
-name and tree of stacks, with their dividers, where each application goes back to in it and
-whether fullscreen, and its float choices, with which is shown, in
-`/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
+identifier, name and tree of stacks, with their dividers, where each application goes back to in
+it and whether fullscreen, and its float choices, with which is shown and the records of the sets
+of displays, in `/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
 several of one application's, the one last focused in its workspace, or else the first in
@@ -1026,8 +1041,10 @@ read once and rewritten whole needs nothing more than this.
 
 The compositor reads the file once `/User` appears, which can be after it starts, and writes
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
-Restored workspaces have every stack collapsed, so the screen is empty and no application is
-started; each window then opens where its application goes back to. Windows already open when
+Restored workspaces keep their identifiers and start on the first output, and the record of the
+displays connected then puts back what it names, as each later display arriving does. Their
+stacks are all collapsed, so the screen is empty and no application is started; each window then
+opens where its application goes back to. Windows already open when
 the file is read are placed again in the workspace shown, and the one fullscreen there asks to
 be again. A file that cannot be read, is not
 JSON, or does not describe workspaces is logged and replaced at the next save.

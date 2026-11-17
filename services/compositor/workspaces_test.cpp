@@ -717,7 +717,7 @@ int main() {
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
     auto generation = workspaces.generation();
-    check("a new output is added", workspaces.resize(7, 600, 400));
+    check("a new output is added", workspaces.add(7, "Display 7", 600, 400));
     check("which counts as a change", workspaces.generation() != generation);
     check("in order", workspaces.outputs() == std::vector<uint32_t>{0, 7});
     check("showing a new workspace", workspaces.count() == 2 && workspaces.all()[1].output == 7 &&
@@ -760,7 +760,7 @@ int main() {
   {
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
-    workspaces.resize(1, 600, 400);
+    workspaces.add(1, "Display 1", 600, 400);
     workspaces.at(0).layout.add(1);
     workspaces.at(0).floating.add(2, {700, 500, 200, 200});
     workspaces.create();
@@ -788,8 +788,8 @@ int main() {
   {
     Workspaces workspaces;
     workspaces.resize(0, 1000, 800);
-    workspaces.resize(1, 600, 400);
-    workspaces.resize(2, 800, 600);
+    workspaces.add(1, "Display 1", 600, 400);
+    workspaces.add(2, "Display 2", 800, 600);
     workspaces.focus(1);
     workspaces.create("Mail");
     workspaces.create();
@@ -812,7 +812,7 @@ int main() {
               workspaces.count() == 3);
     check("the only output stays", !workspaces.remove(0, true));
     check("a removed output can come back",
-          workspaces.resize(2, 800, 600) && workspaces.shownOn(2)->output == 2);
+          workspaces.add(2, "Display 2", 800, 600) && workspaces.shownOn(2)->output == 2);
   }
 
   // An output past kMaximumCount workspaces takes a hidden one, and with none is not added.
@@ -821,7 +821,7 @@ int main() {
     while (workspaces.create() != workspaces.count()) {
     }
     check("an output takes the last hidden workspace",
-          workspaces.resize(1, 600, 400) &&
+          workspaces.add(1, "Display 1", 600, 400) &&
               workspaces.shownOn(1) == &workspaces.at(Workspaces::kMaximumCount - 1));
   }
 
@@ -835,7 +835,7 @@ int main() {
 
     Workspaces restored;
     restored.resize(0, 1000, 800);
-    restored.resize(4, 600, 400);
+    restored.add(4, "Display 4", 600, 400);
     restored.focus(4);
     std::string why;
     check("a saved arrangement restores with two outputs", restored.restore(saved, why));
@@ -844,6 +844,88 @@ int main() {
           restored.shownOn(0) == &restored.at(1) && restored.current() == 0);
     check("the other showing a new one", restored.count() == 3 && restored.at(2).output == 4 &&
                                              restored.shownOn(4) == &restored.at(2));
+  }
+
+  // A set of displays connected again gets back the workspaces each display held, and shows what
+  // each showed.
+  {
+    Workspaces workspaces;
+    workspaces.identify(0, "Panel");
+    workspaces.resize(0, 1000, 800);
+    workspaces.add(1, "Monitor", 800, 600);
+    workspaces.focus(1);
+    workspaces.create("Mail");
+    workspaces.rename(1, "Code");
+    workspaces.show(2);
+    workspaces.at(1).layout.add(5);
+    auto code = workspaces.at(1).identifier;
+    auto mail = workspaces.at(2).identifier;
+    check("two sets are recorded", workspaces.sets() == 2);
+
+    workspaces.remove(1, false);
+    check("taken away, its workspaces go to the first",
+          workspaces.at(1).output == 0 && workspaces.at(2).output == 0);
+    check("which keeps showing its own", workspaces.shownOn(0) == &workspaces.at(0));
+
+    auto count = workspaces.count();
+    check("connected again", workspaces.add(1, "Monitor", 800, 600));
+    check("it gets them back", workspaces.at(1).output == 1 && workspaces.at(2).output == 1);
+    check("and shows what it showed", workspaces.shownOn(1)->identifier == mail);
+    check("with no new workspace", workspaces.count() == count);
+    check("laid out for it again", workspaces.at(1).layout.areaOf(5) == Rectangle{0, 0, 800, 600});
+    check("the first keeps showing its own", workspaces.shownOn(0) == &workspaces.at(0));
+
+    // A set not seen before keeps the workspaces where they are and gives the new display one.
+    workspaces.add(2, "Projector", 640, 480);
+    check("a display not seen with these shows a new workspace",
+          workspaces.count() == count + 1 && workspaces.shownOn(2)->output == 2 &&
+              workspaces.at(1).output == 1);
+
+    // The set left behind when one goes is put back as it was.
+    workspaces.move(workspaces.find(mail), 2);
+    check("moved while the projector is there", workspaces.at(workspaces.find(mail)).output == 2);
+    workspaces.remove(2, false);
+    check("its going puts back what the set left held",
+          workspaces.at(workspaces.find(mail)).output == 1 &&
+              workspaces.at(workspaces.find(code)).output == 1);
+
+    // What persists keeps identifiers and records.
+    auto saved = workspaces.save();
+    Workspaces restored;
+    restored.identify(0, "Panel");
+    restored.resize(0, 1000, 800);
+    std::string why;
+    check("records restore", restored.restore(saved, why));
+    check("with the workspaces' identifiers", restored.find(code) == 1 && restored.find(mail) == 2);
+    check("each on the first while it is alone",
+          restored.at(1).output == 0 && restored.at(2).output == 0);
+    restored.add(1, "Monitor", 800, 600);
+    // It showed Code once Mail went to the projector, and kept it when Mail came back.
+    check("and the monitor gets them back", restored.at(1).output == 1 &&
+                                                restored.at(2).output == 1 &&
+                                                restored.shownOn(1)->identifier == code);
+    check("with every set remembered", restored.sets() == workspaces.sets());
+
+    // Another display on the same output is another set.
+    count = restored.count();
+    restored.identify(1, "Other");
+    check("another display keeps the workspaces where they are",
+          restored.at(1).output == 1 && restored.count() == count);
+    restored.identify(1, "Monitor");
+    check("and the first coming back changes nothing", restored.at(1).output == 1);
+  }
+
+  // At most kMaximumSets are remembered, the one connected longest ago going first.
+  {
+    Workspaces workspaces;
+    workspaces.identify(0, "Panel");
+    for (uint32_t display = 0; display < Workspaces::kMaximumSets + 4; ++display) {
+      workspaces.add(1, "Display " + std::to_string(display), 800, 600);
+      workspaces.remove(1, false);
+    }
+    check("the sets remembered are bounded", workspaces.sets() == Workspaces::kMaximumSets);
+    check("an identity too long is refused",
+          !workspaces.identify(0, std::string(Workspaces::kMaximumIdentity + 1, 'a')));
   }
 
   if (failures) {

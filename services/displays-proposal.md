@@ -124,17 +124,17 @@ Some monitors drop hot plug detect when they go to standby. A display that leave
 seconds before its workspaces move; one that comes back within that time changes nothing.
 
 A display arriving makes a new set of connected displays. Each set is named by the identities of
-its displays, and the compositor keeps, for every set it has seen:
+its displays, and the compositor keeps, for every set it has seen, which workspaces each display
+held, in order, and which it showed, and once outputs can be arranged, where each display sits.
 
-- where each display sits;
-- which workspaces each display held, in order, and which it showed.
-
-When a known set comes back, its record is applied: workspaces return to their displays and each
-shows what it showed. Workspaces made since the record was written stay where they are, and
-deleted ones are skipped. For a set not seen before, workspaces on displays still present stay, and
-each new display shows a new workspace. The record follows every change while the set is
-connected, so it is always the last arrangement, as a workspace is ([windows.md](windows.md#where-windows-go-back-to)).
-Nothing prompts, and a few sets are kept (proposed: 16, forgetting the least recently connected).
+When a known set comes back, its record is applied: workspaces return to their displays, and an
+arriving display shows what it showed. Workspaces made since the record was written stay where
+they are, and deleted ones are skipped. For a set not seen before, workspaces on displays still
+present stay, and each new display shows a new workspace. The record follows every change while the
+set is connected, so it is always the last arrangement, as a workspace is
+([windows.md](windows.md#where-windows-go-back-to)). Nothing prompts, and 16 sets are kept,
+forgetting the least recently connected. The hold and the records are built as
+[windows.md](windows.md#workspaces) describes.
 
 Closing the lid with another display lit is the panel leaving; opening it is the panel arriving,
 with the set's record putting its workspaces back. The machine goes on running as it does with the
@@ -206,12 +206,11 @@ swapchain, `Scene`, `Pacing`, cursor plane, blanking and wallpaper image). Each 
 on its own: a window is in the scene of the output its workspace is on, and that output's passes
 carry its commits and answer them, so one output's refreshes do not pace another's windows.
 `Workspaces` gives each workspace an output and keeps one shown on each, with the rule for an
-output going away, tested on the build machine. The arrow keys, Super+Alt and dragging cross
+output going away and the records of the sets of displays, tested on the build machine. The arrow keys, Super+Alt and dragging cross
 output edges as [windows.md](windows.md#workspaces) describes. Still to come:
 
 - Placing outputs as a person arranges them. `Screen::arrangeOutputs` puts them side by side in the
   order they were lit; a class tested on the build machine would hold the arrangement.
-- The per-set records and the rule for a display arriving, in `Workspaces`.
 - `Compositor.outputs` (new) to tell the shell and Settings what is lit, its logical size, scale,
   name and identity; `Compositor.workspaces` gaining each workspace's output.
 
@@ -248,10 +247,10 @@ working out positions from the arrangement.
 
 Then, with step 3 and after:
 
-- A suite test asks the host to unplug and replug the second output, as headless runs already plug
-  in USB devices over QMP, and checks that its workspace moves to the first output and comes back.
-- The arrangement, assignment and per-set rules are host tests; one or two golden images of a
-  two-output desktop join `tools/drive`.
+- The suite's `useOutputs` asks the host fixture to unplug and replug the second output, through
+  its VNC server, and checks that its workspace moves to the first output and comes back.
+- The assignment and per-set rules are host tests; still to come, the arrangement's, and one or
+  two golden images of a two-output desktop in `tools/drive`.
 
 The GPU compositor's multiple outputs cannot be tested under QEMU, since it composes on the GPU
 only on the laptop.
@@ -339,7 +338,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
-| 4. Displays coming and going, per-set records, the lid | QEMU, host tests | 3 |
+| 4. Displays coming and going, per-set records, the lid (the hold and the records done 2026-11-16; the lid remains) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings | QEMU | 3 |
 | 6. A panel per output, workspace buttons between panels, Settings' displays page | QEMU | 3 |
 | L2-L4. Lighting, the calculation, unplugging | Laptop | L0, L1, 4 |

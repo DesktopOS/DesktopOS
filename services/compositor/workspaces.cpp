@@ -164,13 +164,7 @@ bool Workspaces::adopt(Area &area) {
 bool Workspaces::resize(uint32_t output, uint32_t width, uint32_t height) {
   auto *area = areaFor(output);
   if (area == nullptr) {
-    Area added{output, width, height, 0};
-    if (!adopt(added)) {
-      return false;
-    }
-    areas_.push_back(added);
-    ++generation_;
-    return true;
+    return false;
   }
 
   area->width = width;
@@ -183,14 +177,40 @@ bool Workspaces::resize(uint32_t output, uint32_t width, uint32_t height) {
   return true;
 }
 
+bool Workspaces::add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height) {
+  if (areaFor(output) != nullptr || identity.size() > kMaximumIdentity || !spare()) {
+    return false;
+  }
+  record();
+  areas_.push_back({output, std::string(identity), width, height, 0});
+  connect(output);
+  ++generation_;
+  return true;
+}
+
+bool Workspaces::identify(uint32_t output, std::string_view identity) {
+  auto *area = areaFor(output);
+  if (area == nullptr || identity.size() > kMaximumIdentity) {
+    return false;
+  }
+  if (area->identity != identity) {
+    record();
+    area->identity = identity;
+    connect(output);
+    ++generation_;
+  }
+  return true;
+}
+
 bool Workspaces::remove(uint32_t output, bool follow) {
   auto *going = areaFor(output);
   if (going == nullptr || areas_.size() == 1) {
     return false;
   }
+  record();
   auto shown = going->shown;
   areas_.erase(areas_.begin() + (going - areas_.data()));
-  auto &to = areas_.front();
+  const auto &to = areas_.front();
 
   std::erase_if(workspaces_, [output](const Workspace &workspace) {
     return workspace.output == output && workspace.layout.windows().empty() &&
@@ -201,14 +221,109 @@ bool Workspaces::remove(uint32_t output, bool follow) {
       assign(workspace, to);
     }
   }
-  if (follow && find(shown) < workspaces_.size()) {
-    to.shown = shown;
-  }
   if (current_ == output) {
     current_ = to.output;
   }
+  connect();
+  if (auto position = find(shown); follow && position < workspaces_.size()) {
+    auto *area = areaFor(workspaces_[position].output);
+    area->shown = shown;
+    current_ = area->output;
+  }
   ++generation_;
   return true;
+}
+
+Workspaces::Set Workspaces::connected() const {
+  Set set;
+  for (const auto &area : areas_) {
+    if (area.identity.empty() || std::ranges::any_of(set.displays, [&area](const Held &held) {
+          return held.identity == area.identity;
+        })) {
+      return {};
+    }
+    Held held{area.identity, {}, area.shown};
+    for (const auto &workspace : workspaces_) {
+      if (workspace.output == area.output) {
+        held.workspaces.push_back(workspace.identifier);
+      }
+    }
+    set.displays.push_back(std::move(held));
+  }
+  std::ranges::sort(set.displays, {}, &Held::identity);
+  return set;
+}
+
+bool Workspaces::same(const Set &one, const Set &other) {
+  return std::ranges::equal(one.displays, other.displays, {}, &Held::identity, &Held::identity);
+}
+
+void Workspaces::record() {
+  auto now = connected();
+  if (now.displays.empty()) {
+    return;
+  }
+  auto found = std::ranges::find_if(sets_, [&now](const Set &set) { return same(set, now); });
+  if (found != sets_.end()) {
+    found->displays = std::move(now.displays);
+    return;
+  }
+  now.used = ++connections_;
+  sets_.push_back(std::move(now));
+  if (sets_.size() > kMaximumSets) {
+    sets_.erase(std::ranges::min_element(sets_, {}, &Set::used));
+  }
+}
+
+void Workspaces::connect(std::optional<uint32_t> arriving) {
+  auto now = connected();
+  auto found = now.displays.empty()
+                   ? sets_.end()
+                   : std::ranges::find_if(sets_, [&now](const Set &set) { return same(set, now); });
+
+  // Each display named gets back the workspaces it held that are still here; one arriving shows
+  // what it showed, as does one whose workspace shown went elsewhere.
+  if (found != sets_.end()) {
+    found->used = ++connections_;
+    for (const auto &held : found->displays) {
+      auto area = std::ranges::find(areas_, held.identity, &Area::identity);
+      for (auto identifier : held.workspaces) {
+        if (auto position = find(identifier); position < workspaces_.size()) {
+          assign(workspaces_[position], *area);
+        }
+      }
+    }
+    for (const auto &held : found->displays) {
+      auto area = std::ranges::find(areas_, held.identity, &Area::identity);
+      auto position = find(area->shown);
+      auto kept = position < workspaces_.size() && workspaces_[position].output == area->output;
+      auto recorded = find(held.shown);
+      if ((area->output == arriving || !kept) && recorded < workspaces_.size() &&
+          workspaces_[recorded].output == area->output) {
+        area->shown = held.shown;
+      }
+    }
+  }
+
+  // An output whose workspace shown went elsewhere shows the first it has, or else a new one.
+  for (auto &area : areas_) {
+    auto position = find(area.shown);
+    if (position < workspaces_.size() && workspaces_[position].output == area.output) {
+      continue;
+    }
+    auto first = std::ranges::find(workspaces_, area.output, &Workspace::output);
+    if (first != workspaces_.end()) {
+      area.shown = first->identifier;
+    } else {
+      // Never refused: add() checks there is one to give, and taking an output away or naming its
+      // display leaves as many workspaces as outputs.
+      adopt(area);
+    }
+  }
+  if (areaFor(current_) == nullptr) {
+    current_ = areas_.front().output;
+  }
+  record();
 }
 
 std::vector<uint32_t> Workspaces::outputs() const {
@@ -623,6 +738,7 @@ settings::Value Workspaces::save() const {
     }
 
     Value::Object saved;
+    saved.emplace_back("identifier", Value(static_cast<int64_t>(workspace.identifier)));
     saved.emplace_back("name", Value(workspace.name));
     if (auto shape = workspace.layout.shape()) {
       saved.emplace_back("tree", shapeValue(*shape));
@@ -637,10 +753,44 @@ settings::Value Workspaces::save() const {
     workspaces.push_back(Value(std::move(saved)));
   }
 
+  // The records, oldest connected first, the set connected now as it is, and naming only
+  // workspaces there are.
+  auto now = connected();
+  std::vector<const Set *> records;
+  for (const auto &set : sets_) {
+    records.push_back(!now.displays.empty() && same(set, now) ? &now : &set);
+  }
+  std::ranges::sort(records, {}, [this, &now](const Set *set) {
+    return set == &now ? connections_ + 1 : set->used;
+  });
+  Value::Array sets;
+  for (const auto *set : records) {
+    Value::Array displays;
+    for (const auto &held : set->displays) {
+      Value::Array identifiers;
+      for (auto identifier : held.workspaces) {
+        if (find(identifier) < workspaces_.size()) {
+          identifiers.push_back(Value(static_cast<int64_t>(identifier)));
+        }
+      }
+      Value::Object display;
+      display.emplace_back("identity", Value(held.identity));
+      display.emplace_back("workspaces", Value(std::move(identifiers)));
+      if (find(held.shown) < workspaces_.size()) {
+        display.emplace_back("shown", Value(static_cast<int64_t>(held.shown)));
+      }
+      displays.push_back(Value(std::move(display)));
+    }
+    Value::Object saved;
+    saved.emplace_back("displays", Value(std::move(displays)));
+    sets.push_back(Value(std::move(saved)));
+  }
+
   Value::Object document;
   document.emplace_back("version", Value(kSavedVersion));
   document.emplace_back("shown", Value(static_cast<int64_t>(position())));
   document.emplace_back("workspaces", Value(std::move(workspaces)));
+  document.emplace_back("sets", Value(std::move(sets)));
   return Value(std::move(document));
 }
 
@@ -676,6 +826,13 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
 
     Workspace workspace;
     workspace.name = name->asString();
+    if (const auto *identifier = value.find("identifier")) {
+      auto kept = unsignedOf(identifier, 1);
+      if (!kept || std::ranges::contains(restored, *kept, &Workspace::identifier)) {
+        return refuse("a workspace's identifier is not a number of its own");
+      }
+      workspace.identifier = *kept;
+    }
     assign(workspace, areas_.front());
     if (const auto *tree = value.find("tree")) {
       auto shape = shapeOf(*tree);
@@ -733,6 +890,53 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     restored.push_back(std::move(workspace));
   }
 
+  // What each set of displays held, naming only the workspaces listed, the oldest connected first.
+  std::vector<Set> sets;
+  if (const auto *records = saved.find("sets")) {
+    if (!records->isArray() || records->asArray().size() > kMaximumSets) {
+      return refuse("the sets of displays are not a short list");
+    }
+    for (const auto &record : records->asArray()) {
+      const auto *displays = record.isObject() ? record.find("displays") : nullptr;
+      if (displays == nullptr || !displays->isArray() || displays->asArray().empty() ||
+          displays->asArray().size() > kMaximumCount) {
+        return refuse("a set of displays has no list of displays");
+      }
+      Set set;
+      set.used = sets.size() + 1;
+      for (const auto &display : displays->asArray()) {
+        const auto *identity = display.isObject() ? display.find("identity") : nullptr;
+        const auto *held = display.isObject() ? display.find("workspaces") : nullptr;
+        if (identity == nullptr || !identity->isString() || identity->asString().empty() ||
+            identity->asString().size() > kMaximumIdentity || held == nullptr || !held->isArray() ||
+            held->asArray().size() > kMaximumCount ||
+            std::ranges::contains(set.displays, identity->asString(), &Held::identity)) {
+          return refuse("a display in a set has no identity of its own or workspaces");
+        }
+        Held kept{identity->asString(), {}, 0};
+        for (const auto &identifier : held->asArray()) {
+          auto number = unsignedOf(&identifier, 1);
+          if (!number) {
+            return refuse("a display in a set names a workspace by something not a number");
+          }
+          if (std::ranges::contains(restored, *number, &Workspace::identifier)) {
+            kept.workspaces.push_back(*number);
+          }
+        }
+        if (const auto *shown = display.find("shown")) {
+          auto number = unsignedOf(shown, 1);
+          if (!number) {
+            return refuse("a display in a set shows something not a number");
+          }
+          kept.shown = *number;
+        }
+        set.displays.push_back(std::move(kept));
+      }
+      std::ranges::sort(set.displays, {}, &Held::identity);
+      sets.push_back(std::move(set));
+    }
+  }
+
   // Windows already open, to be placed again: tiled ones by their applications, floating ones
   // where they are, keeping their order.
   struct Open {
@@ -751,18 +955,25 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     }
   }
 
+  // Kept identifiers stay, and a workspace saved without one is given one none has.
+  for (const auto &workspace : restored) {
+    nextIdentifier_ = std::max(nextIdentifier_, workspace.identifier + 1);
+  }
   for (auto &workspace : restored) {
-    workspace.identifier = nextIdentifier_++;
+    if (workspace.identifier == 0) {
+      workspace.identifier = nextIdentifier_++;
+    }
   }
   workspaces_ = std::move(restored);
+  sets_ = std::move(sets);
+  connections_ = sets_.size();
   auto &first = areas_.front();
   first.shown = workspaces_[*position].identifier;
   current_ = first.output;
-  // Never refused: each output shows a workspace of its own, so there are no more outputs than
-  // kMaximumCount, and each before this one leaves a workspace to make or take.
   for (auto &area : std::span(areas_).subspan(1)) {
-    adopt(area);
+    area.shown = 0;
   }
+  connect();
   ++generation_;
 
   // A window that floats by its application's choice floats in the middle, at half the size.

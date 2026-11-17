@@ -179,6 +179,11 @@ private:
 // workspace it shows, and new workspaces and windows go there. Positions count the whole list,
 // whatever output each workspace is on, so a workspace's number stays as outputs come and go.
 //
+// Each output also has the identity of the display it shows, and the identities of every output
+// make a set. For each set seen it keeps a record of which workspaces each display held, in order,
+// and which it showed, following every change while the set is connected; when a set connects
+// again, its record puts the workspaces it names back. Records go with what save() keeps.
+//
 // Each workspace remembers where applications' windows were when they closed, and whether a person
 // last floated or tiled each application's windows there; open() places a new window by both. All
 // of it, with every tree, is what save() returns and restore() takes back.
@@ -197,6 +202,11 @@ public:
   static constexpr size_t kMaximumRemembered = 64;
   static constexpr size_t kMaximumChoices = 64;
 
+  // How many sets of displays are remembered, the one connected longest ago forgotten first, and
+  // the longest identity kept.
+  static constexpr size_t kMaximumSets = 16;
+  static constexpr size_t kMaximumIdentity = 128;
+
   // How open() placed a window.
   enum class Opened {
     // In the tree: a stack it went back to, or the one it was opened beside.
@@ -214,21 +224,32 @@ public:
     kFloating,
   };
 
-  // Starts with output 0, current, showing one workspace with the default name.
+  // Starts with output 0, current, showing one workspace with the default name, and naming no
+  // display yet.
   Workspaces();
 
   // Sets the area below an output's panel, in logical units. Every workspace on the output follows
-  // it, so one shown is already laid out for the screen it appears on.
-  //
-  // An output not seen before is added after the others, showing a new workspace, or, when there
-  // are already kMaximumCount, the last one no output shows, moved to it. False, changing nothing,
-  // when every workspace is shown.
+  // it, so one shown is already laid out for the screen it appears on. False for an output not
+  // known.
   bool resize(uint32_t output, uint32_t width, uint32_t height);
+
+  // Adds an output after the others, showing the display named `identity` with an area as resize()
+  // takes. If the set of displays this makes has a record, the record puts back the workspaces it
+  // names, and the output shows what it showed. Otherwise, or if that leaves it with none, it shows
+  // a new workspace, or, when there are already kMaximumCount, the last one no output shows. False,
+  // changing nothing, for an output already known, or when every workspace is shown.
+  bool add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height);
+
+  // Names the display an output shows, which changes the set as adding and taking away do. False
+  // for an output not known or an identity longer than kMaximumIdentity.
+  bool identify(uint32_t output, std::string_view identity);
 
   // Takes an output away. Its workspaces go to the first output left, hidden and keeping their
   // positions, except that one holding no windows and still named as create() names one is deleted.
-  // With `follow`, the one it showed is shown there instead, if it was kept. If it was current, the
-  // output it went to is current. False, changing nothing, for an output not known or the only one.
+  // Then the record of the set left, if there is one, puts back the workspaces it names. With
+  // `follow`, the one the output showed is shown where it went instead, if it was kept. If it was
+  // current, the output it went to is current. False, changing nothing, for an output not known or
+  // the only one.
   bool remove(uint32_t output, bool follow);
 
   // The outputs, in the order they were added.
@@ -337,20 +358,25 @@ public:
   // collapsed stacks. Its windows stay where they are. False for an unknown position.
   bool reset(size_t position);
 
-  // Everything that persists: each workspace's name and tree, where applications go back to in it
-  // and whether fullscreen, its float choices, and which is shown on the current output. A window
-  // still open counts as closed where it is, so its application goes back there. Which output each
-  // workspace is on is not kept.
+  // Everything that persists: each workspace's identifier, name and tree, where applications go
+  // back to in it and whether fullscreen, its float choices, which is shown on the current output,
+  // and the records of the sets of displays, the one connected now as it is. A window still open
+  // counts as closed where it is, so its application goes back there.
   settings::Value save() const;
 
-  // Replaces the workspaces with saved ones, all on the first output, which shows the one that was
-  // shown and becomes current; every other output shows a new workspace, as one added does. Every
-  // stack starts collapsed, so the screen is empty until windows open. Windows open now are placed
-  // again in the workspace shown, tiled ones as open() would and floating ones where they are; the
-  // one fullscreen in the workspace that was shown asks to be again. False, changing nothing, with
-  // `why` set, for an invalid document. Case variants of an application are merged, with the last
-  // entry's placement or float choice used.
+  // Replaces the workspaces and records with saved ones, all the workspaces on the first output,
+  // which shows the one that was shown and becomes current; every other output shows a new
+  // workspace, as one added does. Then the record of the set connected now, if any, puts back the
+  // workspaces it names. Workspaces keep their identifiers. Every stack starts collapsed, so the
+  // screen is empty until windows open. Windows open now are placed again in the workspace shown,
+  // tiled ones as open() would and floating ones where they are; the one fullscreen in the
+  // workspace that was shown asks to be again. False, changing nothing, with `why` set, for an
+  // invalid document. Case variants of an application are merged, with the last entry's placement
+  // or float choice used.
   bool restore(const settings::Value &saved, std::string &why);
+
+  // How many sets of displays have records, for tests.
+  size_t sets() const { return sets_.size(); }
 
   // Counts every change to the names, order, outputs, shown workspaces or current output, from 1,
   // so a follower can wait for the next. Window placement does not count, but the caller can count
@@ -364,13 +390,44 @@ public:
   }
 
 private:
-  // An output, its area, and the identifier of the workspace it shows.
+  // An output, the display it shows, its area, and the identifier of the workspace it shows.
   struct Area {
     uint32_t output = 0;
+    std::string identity;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t shown = 0;
   };
+
+  // What a set of displays held: for each display, by identity, the workspaces on it in order and
+  // the one it showed. `used` counts when the set was last connected, so the stalest is forgotten
+  // first.
+  struct Held {
+    std::string identity;
+    std::vector<uint32_t> workspaces;
+    uint32_t shown = 0;
+  };
+  struct Set {
+    std::vector<Held> displays;
+    uint64_t used = 0;
+  };
+
+  // The set connected now as a record of it, with no displays when an output names no display.
+  Set connected() const;
+
+  // Whether a record is of the same displays as another.
+  static bool same(const Set &one, const Set &other);
+
+  // Records the set connected now as it is, before it changes.
+  void record();
+
+  // Puts back the workspaces the record of the set connected now names, if there is one, then
+  // makes sure each output shows a workspace of its own and records the set. The output `arriving`
+  // shows what the record says it showed; the others keep what they show while it is still theirs.
+  void connect(std::optional<uint32_t> arriving = std::nullopt);
+
+  // Whether an output can be given a workspace to show: one made, or one no output shows.
+  bool spare() const { return workspaces_.size() < kMaximumCount || areas_.size() < count(); }
 
   Area *areaFor(uint32_t output);
   const Area *areaFor(uint32_t output) const;
@@ -407,6 +464,10 @@ private:
   uint32_t current_ = 0;
   uint32_t nextIdentifier_ = 1;
   uint32_t generation_ = 1;
+
+  // The records of the sets of displays seen, and the count Set::used is taken from.
+  std::vector<Set> sets_;
+  uint64_t connections_ = 0;
 
   // The application of each window opened with one.
   std::map<uint32_t, std::string> applications_;

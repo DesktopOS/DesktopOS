@@ -679,15 +679,21 @@ install_fixture: str | None = None
 # The user name and password the fixture's /login page takes, which the suite's useKeyAgent keeps in the key agent.
 FIXTURE_LOGIN = ("suite", "fixture-password")
 
+# The VNC servers of the outputs after the first, by head, and the size their displays are plugged in at, which
+# FixtureHandler's /display/unplug/N and /display/plug/N use to take output N's display away and put it back, for the
+# suite's useOutputs. Set when --outputs gives a test run more than one.
+display_fixture_heads: dict[int, str] = {}
+display_fixture_size = (1280, 800)
+
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
     FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
     file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which restarts its
-    server, /smb/connections, how many connections its server has, and for --install, /install/,
-    the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
-    the one served."""
+    server, /smb/connections, how many connections its server has, /display/unplug/N and /display/plug/N, which take
+    output N's display away and plug it back in, and for --install, /install/, the build as tools/publish.py serves
+    it, and /install/broken/, the same with a manifest naming a kernel that is not the one served."""
 
     protocol_version = "HTTP/1.1"
 
@@ -738,6 +744,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"changed\n")
             else:
                 self.reply(500, b"smbclient could not change the file\n")
+        elif self.path.startswith("/display/") and self.display(self.path[len("/display/") :]):
+            pass
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
         elif install_fixture and self.path.startswith("/install/"):
@@ -746,6 +754,19 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.reply(404, b"not found\n")
 
     do_HEAD = do_GET
+
+    def display(self, path: str) -> bool:
+        """Handles /display/unplug/N and /display/plug/N, or says it is neither."""
+        action, _, head = path.partition("/")
+        if action not in ("plug", "unplug") or not head.isdigit() or int(head) not in display_fixture_heads:
+            return False
+        try:
+            request_size(display_fixture_heads[int(head)], *(display_fixture_size if action == "plug" else (0, 0)))
+        except OSError as error:
+            self.reply(500, f"{error}\n".encode())
+            return True
+        self.reply(200, f"{action}ged\n".encode())
+        return True
 
     def install(self, path: str) -> None:
         broken, _, name = path.rpartition("/")
@@ -2318,7 +2339,10 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None, ag
                 heads = [os.path.join(private, f"vnc-{head}.sock") for head in range(1, arguments.outputs)]
                 for head, path in enumerate(heads, start=1):
                     command += ["-vnc", f"unix:{path},id=head{head},display={GPU_ID},head={head}"]
-                plug_outputs(heads, *configured_display_size(command))
+                global display_fixture_size
+                display_fixture_size = configured_display_size(command)
+                display_fixture_heads.update(enumerate(heads, start=1))
+                plug_outputs(heads, *display_fixture_size)
             return watch(
                 command,
                 directory,

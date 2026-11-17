@@ -18613,6 +18613,153 @@ static int useCurrentWindow() {
   return failures;
 }
 
+// With a second output, as tools/run.py --outputs 2 gives, takes its display away and plugs it back
+// in through the host fixture: the workspace it shows goes to the first output once the display has
+// been away for two seconds, and comes back to it with the display, shown there again, as the
+// record of that set of displays says. With one output, or no fixture, there is nothing to check.
+// See services/windows.md, Workspaces.
+static int useOutputs() {
+  debugf("Using outputs coming and going:\n");
+  auto http = desktop::base::commandLineOption("nethttp");
+  if (!http || http->empty()) {
+    debugf("  No host fixture; nothing to check.\n");
+    return 0;
+  }
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::base::Channel channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    const std::string &http, int &failures) -> desktop::base::Task {
+    auto fail = [&failures](const char *what) {
+      debugf("  %s\n", what);
+      ++failures;
+    };
+    struct Workspace {
+      uint32_t identifier;
+      std::string name;
+      uint32_t output;
+      bool displayed;
+    };
+    auto list = [&compositor]() -> desktop::base::Async<std::vector<Workspace>> {
+      auto request = compositor.workspacesRequest();
+      request.setSince(0);
+      auto answer = co_await request.send();
+      std::vector<Workspace> listed;
+      if (answer.ok()) {
+        for (auto workspace : answer.results().getWorkspaces()) {
+          listed.push_back({workspace.getIdentifier(), workspace.getName().cStr(),
+                            workspace.getOutput(), workspace.getDisplayed()});
+        }
+      }
+      co_return listed;
+    };
+    // Polls the list until `wanted` holds of it, for up to `seconds`. True if it did.
+    auto until = [&list](auto wanted, int seconds) -> desktop::base::Async<bool> {
+      for (int tries = 0; tries < seconds * 10; ++tries) {
+        if (wanted(co_await list())) {
+          co_return true;
+        }
+        usleep(100 * 1000);
+      }
+      co_return false;
+    };
+    auto fixture = [&http, &failures](const char *path) {
+      long code = -1;
+      runToybox({"curl", "-sS", "-f", "-o", "/dev/null", "http://10.0.2.2:" + http + path}, code,
+                failures);
+      return code == 0;
+    };
+    auto rename = [&compositor](uint32_t workspace, const std::string &name) {
+      auto request = compositor.renameWorkspaceRequest();
+      request.setWorkspace(workspace);
+      request.setName(name);
+      return request.send();
+    };
+
+    // The fixture has a second output to plug only when the machine has one; plugging in the
+    // display already there changes nothing.
+    if (!fixture("/display/plug/1")) {
+      debugf("  One output; nothing to check.\n");
+      executor.stop();
+      co_return;
+    }
+
+    // The workspace the second output shows, once the compositor has lit it.
+    uint32_t first = 0;
+    uint32_t second = 0;
+    uint32_t kept = 0;
+    std::string name;
+    auto found = co_await until(
+        [&](const std::vector<Workspace> &listed) {
+          if (listed.empty()) {
+            return false;
+          }
+          first = listed.front().output;
+          for (const auto &workspace : listed) {
+            if (workspace.output != first && workspace.displayed) {
+              second = workspace.output;
+              kept = workspace.identifier;
+              name = workspace.name;
+              return true;
+            }
+          }
+          return false;
+        },
+        10);
+    if (!found) {
+      fail("the compositor showed no workspace on the second output");
+      executor.stop();
+      co_return;
+    }
+
+    // A workspace with no windows and its default name would be deleted rather than moved.
+    if (!(co_await rename(kept, "Kept by useOutputs")).ok()) {
+      fail("the second output's workspace could not be renamed");
+    }
+    auto where = [kept](const std::vector<Workspace> &listed, uint32_t output, bool displayed) {
+      return std::ranges::any_of(listed, [&](const Workspace &workspace) {
+        return workspace.identifier == kept && workspace.output == output &&
+               workspace.displayed == displayed;
+      });
+    };
+
+    auto unplugged = std::chrono::steady_clock::now();
+    if (!fixture("/display/unplug/1")) {
+      fail("the fixture could not take the second output's display away");
+    } else if (!co_await until([&](const auto &listed) { return where(listed, first, false); },
+                               15)) {
+      fail("the second output's workspace did not go to the first, hidden, once it went dark");
+    } else if (std::chrono::steady_clock::now() - unplugged < std::chrono::milliseconds(1500)) {
+      fail("the second output's workspace went before its display had been away two seconds");
+    }
+
+    if (!fixture("/display/plug/1")) {
+      fail("the fixture could not plug the second output's display back in");
+    } else if (!co_await until([&](const auto &listed) { return where(listed, second, true); },
+                               15)) {
+      fail("the second output's workspace did not come back to it, shown");
+    }
+    (void)co_await rename(kept, name);
+    executor.stop();
+  }(executor, compositor, *http, failures));
+  executor.run();
+  transport.stop();
+  return failures ? 1 : 0;
+}
+
 static int useWorkspaces() {
   debugf("Using workspaces:\n");
   desktop::base::Executor executor;
@@ -30855,6 +31002,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDisplay", useDisplay)) {
+    return result;
+  }
+  if (auto result = runTest("useOutputs", useOutputs)) {
     return result;
   }
 

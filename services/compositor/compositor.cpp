@@ -55,6 +55,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/edid.h>
 #include <drawing/raster.h>
 #include <exception>
 #include <functional>
@@ -553,6 +554,10 @@ desktop::compositor::Shortcuts makeShortcuts() {
 // The height the panel's surface is given, in logical units, and taken from the tiled area: the
 // shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
+
+// How long an output's display may be away before its workspaces go to the first output, since some
+// monitors drop hot plug detect when they go to standby.
+constexpr uint64_t kDarkHold = 2'000'000;
 
 // How often a hidden tab's commits are answered at most: often enough that a terminal's output is
 // current when its tab is shown, rarely enough that an animation behind another tab costs nothing.
@@ -1276,6 +1281,9 @@ private:
   // them. Called whenever an output is lit, goes dark or changes size.
   void arrangeOutputs();
 
+  // Arranges again once an output has been dark for kDarkHold, when its workspaces go to the first.
+  desktop::base::Task holdDark(Output &output);
+
   // Shows the cursor on the output it is over, where the seat put it, and nowhere else; and gives
   // an output's Scene the cursor's picture.
   void placeCursor();
@@ -1893,6 +1901,16 @@ private:
     // What the scene's wallpaper was composed for, so that a resize or restyle changing none of it
     // decodes nothing.
     std::optional<WallpaperFit> wallpaperFit;
+
+    // The display it shows, as Workspaces knows it: its EDID's identity, with the connector's name
+    // where that gives no serial number. See identityOf().
+    std::string identity;
+
+    // When it went dark, or zero while lit, whether its workspace shown held the focus then, and
+    // the timer that ends kDarkHold. See holdDark().
+    uint64_t darkSince = 0;
+    bool heldFocus = false;
+    desktop::base::Timer holdTimer;
 
     // The cursor the display draws, where it can, and whether sendCursor is running.
     desktop::compositor::CursorPlane cursorPlane;
@@ -4193,6 +4211,8 @@ void Screen::answerWorkspaces() {
       list[index].setIdentifier(all[index].identifier);
       list[index].setName(all[index].name.c_str());
       list[index].setWindows(index < held_.size() ? held_[index] : 0);
+      list[index].setOutput(outputAt(all[index].output).identifier);
+      list[index].setDisplayed(workspaces_.shownOn(all[index].output) == &all[index]);
     }
     results.setShown(workspaces_.shown().identifier);
     results.setGeneration(generation);
@@ -4775,8 +4795,13 @@ bool Screen::visible(uint32_t window) {
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
     return false;
   }
+  // An output after the first that went dark shows nothing while it keeps its workspaces.
+  auto key = outputOf(window);
+  if (key != 0 && !outputAt(key).active) {
+    return false;
+  }
   // A fullscreen window hides the rest of its own output.
-  const auto *shown = workspaces_.shownOn(outputOf(window));
+  const auto *shown = workspaces_.shownOn(key);
   auto fullscreen = shown ? shown->fullScreen() : 0;
   return !fullscreen || belongsTo(window, fullscreen);
 }
@@ -5041,18 +5066,34 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   // Each output composed onto has its workspaces laid out for its area below its panel, a new one
   // showing a workspace of its own. One that went dark gives its workspaces to the first, which
   // shows the one it showed if that held the focus. The first keeps its workspaces while dark.
+  //
+  // One dark for less than kDarkHold keeps its workspaces, hidden, so a display that comes back
+  // within it changes nothing.
   auto generation = workspaces_.generation();
+  auto now = monotonicNow();
+  uint32_t followed = 0;
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     const auto &output = outputAt(key);
     if (key == 0 || (output.active && output.surface)) {
       auto width = logicalFor(output.scene.output().width, scale_);
       auto height = logicalFor(output.scene.output().height, scale_);
-      if (!workspaces_.resize(key, width, height - reservedOn(key))) {
+      height -= reservedOn(key);
+      if (workspaces_.shownOn(key)) {
+        workspaces_.identify(key, output.identity);
+        workspaces_.resize(key, width, height);
+      } else if (!workspaces_.add(key, output.identity, width, height)) {
         desktop::base::logWarning("Output %u has no workspace to show.", output.identifier);
       }
-    } else if (const auto *shown = workspaces_.shownOn(key)) {
-      workspaces_.remove(key, shown->holds(seat_.focus()));
+    } else if (const auto *shown = workspaces_.shownOn(key);
+               shown && (!output.darkSince || now >= output.darkSince + kDarkHold)) {
+      followed = output.heldFocus ? shown->identifier : 0;
+      workspaces_.remove(key, output.heldFocus);
     }
+  }
+  // The workspace that came with the focus has it again.
+  if (auto position = workspaces_.find(followed);
+      followed && !successor && position < workspaces_.count()) {
+    successor = focusIn(workspaces_.at(position));
   }
   if (workspaces_.generation() != generation) {
     answerWorkspaces();
@@ -7649,6 +7690,20 @@ desktop::base::Task openOutput(desktop::base::Executor &executor,
 
 } // namespace
 
+// The identity Workspaces knows a display by: its EDID's manufacturer, product and serial number,
+// and the connector's name where the EDID gives no serial number or there is none, so two displays
+// of one model are told apart by where they are plugged in.
+std::string identityOf(::OutputInfo::Reader described) {
+  auto bytes = described.getEdid();
+  auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
+  std::string identity = edid ? edid->identity() : std::string();
+  if (!edid || !edid->hasSerial()) {
+    identity += "@";
+    identity += described.getConnector().cStr();
+  }
+  return identity;
+}
+
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
   executor_.spawn(follow(engine));
 }
@@ -7676,12 +7731,19 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         (void)co_await lightOutput(engine, identifier, described.getModes()[0]);
         continue;
       }
-      if (outputFor(identifier)) {
+      if (auto *known = outputFor(identifier)) {
+        // Another display on a lit output is another set of displays.
+        if (auto identity = identityOf(described); identity != known->identity) {
+          known->identity = std::move(identity);
+          arrange();
+          wake();
+        }
         continue;
       }
       outputs_.push_back(std::make_unique<Output>());
       auto &output = *outputs_.back();
       output.identifier = identifier;
+      output.identity = identityOf(described);
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
                                 described.getConnector().cStr());
@@ -7744,7 +7806,17 @@ desktop::base::Task Screen::watchMode(Output &output) {
     auto width = changed.results().getWidth();
     auto height = changed.results().getHeight();
     auto was = output.active;
+    if (was && !(width && height)) {
+      // Before arranging hides its windows and so takes focus from them.
+      const auto *shown = workspaces_.shownOn(keyOf(output));
+      output.heldFocus = shown && shown->holds(seat_.focus());
+      output.darkSince = monotonicNow();
+      executor_.spawn(holdDark(output));
+    }
     output.active = width && height;
+    if (output.active) {
+      output.darkSince = 0;
+    }
     output.active = output.active && resize(output, width, height, changed.results().getStride());
     if (output.active != was) {
       desktop::base::logInfo("Output %u is %s.", output.identifier,
@@ -7755,6 +7827,23 @@ desktop::base::Task Screen::watchMode(Output &output) {
       wake();
     }
   }
+}
+
+desktop::base::Task Screen::holdDark(Output &output) {
+  try {
+    if (!output.holdTimer.valid()) {
+      output.holdTimer = desktop::base::Timer::create();
+    }
+    output.holdTimer.set(
+        desktop::base::Deadline(std::chrono::microseconds(output.darkSince + kDarkHold)));
+    (void)co_await desktop::base::Awaitable(executor_, output.holdTimer.handle());
+  } catch (const std::exception &thrown) {
+    desktop::base::logWarning("Could not wait for output %u to stay dark (%s).", output.identifier,
+                              thrown.what());
+    output.darkSince = 0;
+  }
+  arrange();
+  wake();
 }
 
 desktop::base::Task Screen::watchShowing(Output &output) {
