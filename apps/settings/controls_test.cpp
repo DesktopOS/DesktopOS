@@ -3431,9 +3431,9 @@ void browsing() {
 // focus, each file asked to be decoded at the window's pixels and the answer shown, a picture with
 // its size and format, text with its lines, and anything else as a page with its name and size, a
 // folder or nothing selected likewise, the selection followed while it is open, superseded answers
-// ignored and decoding stopped when it is not wanted; and the window sized to what it shows, a
-// picture a pixel to a device pixel and text whole, held to the screen. Decoding itself is the
-// suite's usePreviews.
+// ignored and decoding, or playing, stopped when it is not wanted; and the window sized to what it
+// shows, a picture a pixel to a device pixel and text whole, held to the screen. Decoding itself is
+// the suite's usePreviews.
 void previewing() {
   namespace files = ui::files;
   struct Asked {
@@ -3749,10 +3749,19 @@ void previewing() {
   check(window.title() == "Preview" && text(tree, "nothing") == "Nothing is selected.",
         "and nothing selected says so");
 
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  files::Preview played;
+  played.status = files::Preview::Status::Decoded;
+  played.kind = files::Preview::Kind::Sound;
+  played.format = "WAV";
+  window.decoded(asked.back().request, std::move(played));
   command = window.command(browser, false);
   check(command.enabled && command.checked == true, "while it is open, Preview closes it");
+  before = stopped;
   command.run();
   check(!window.shown() && !window.item(), "and closes it");
+  check(stopped == before + 1, "stopping the helper kept for what it showed, which may be playing");
 
   files::PreviewWindow without({});
   without.show(browser.selection());

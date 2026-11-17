@@ -121,7 +121,8 @@ public:
     // previewed and the window never opens. An owner that has stopped need not answer.
     std::function<void(std::string path, uint32_t width, uint32_t height, uint64_t request)> decode;
 
-    // Ends the decode under way, as the window closing or showing another file makes it unwanted.
+    // Ends the decode under way, or the helper kept for the file shown (an animation, a document
+    // or a playing recording), as the window closing or showing another file makes it unwanted.
     // Optional.
     std::function<void()> stop;
 
@@ -212,7 +213,8 @@ public:
   bool decoding() const { return pending_ != 0; }
 
 private:
-  void decode();
+  // Lets go of the helper decoding for the window or kept for what it shows, if any.
+  void release();
   Element card();
   Element text();
   Element pictured(const Lifetime &owner);

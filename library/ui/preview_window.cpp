@@ -80,25 +80,25 @@ void PreviewWindow::show(const Item *item) {
     item_ = *item;
   }
   preview_ = Preview();
-  answered_ = 0;
   turning_.reset();
   playback_ = Playback();
   seconds_.set(0);
   document_.reset();
-  decode();
+  release();
+  if (item_ && !item_->folder) {
+    pending_ = ++requests_;
+    options_.decode(item_->path, kPixels, kPixels, pending_);
+  }
 }
 
-void PreviewWindow::decode() {
-  auto wanted = item_ && !item_->folder;
-  if (!wanted) {
-    if (pending_ && options_.stop) {
-      options_.stop();
-    }
-    pending_ = 0;
-    return;
+void PreviewWindow::release() {
+  // The helper outlives its answer while it shows an animation, a document or a recording, which
+  // would otherwise go on playing.
+  if ((pending_ || answered_) && options_.stop) {
+    options_.stop();
   }
-  pending_ = ++requests_;
-  options_.decode(item_->path, kPixels, kPixels, pending_);
+  pending_ = 0;
+  answered_ = 0;
 }
 
 void PreviewWindow::close() {
@@ -109,16 +109,12 @@ void PreviewWindow::close() {
   opened_ = false;
   item_.reset();
   preview_ = Preview();
-  answered_ = 0;
   turning_.reset();
   playback_ = Playback();
   seconds_.set(0);
   document_.reset();
   sized_.reset();
-  if (pending_ && options_.stop) {
-    options_.stop();
-  }
-  pending_ = 0;
+  release();
 }
 
 void PreviewWindow::toggle(const Item *item) {
