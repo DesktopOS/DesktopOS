@@ -1,15 +1,23 @@
 @0xa0c62e2a6d15e9d0;
 
 # Buttons are named independently of any bus protocol, like keys. The virtio driver translates evdev
-# codes into these and the USB HID driver translates usages.
+# codes into these, the HID pointer driver the button page's usages and the PS/2 driver its packets'
+# bits.
 #
 # `none` is a report that changed no button, as most do. Buttons not named here are dropped by the
 # driver rather than reported as `none`, so callers never see an unattributable press.
+#
+# `back` and `forward` are the side buttons under a thumb: the fourth and fifth buttons of HID's
+# button page and of a five-button PS/2 mouse, and evdev's BTN_SIDE and BTN_EXTRA (BTN_BACK and
+# BTN_FORWARD too). Windows hear them as presses like any other; library/ui/commands.md#standard-ids
+# says what the toolkit does with them.
 enum Button {
-  none   @0;
-  left   @1;
-  right  @2;
-  middle @3;
+  none    @0;
+  left    @1;
+  right   @2;
+  middle  @3;
+  back    @4;
+  forward @5;
 }
 
 enum ButtonAction {

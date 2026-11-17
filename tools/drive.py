@@ -25,8 +25,9 @@ A step file is a JSON list of steps, each an object with one action:
                                                          single characters ("ctrl-c", "shift-tab", "meta-q")
     {"key": "meta", "hold": 2}                           hold them down this many seconds rather than 0.03; the
                                                          steps after it run while they are held
-    {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right or middle, and
-                                                         count 2 for a double click
+    {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right, middle, back or
+                                                         forward (a mouse's side buttons), and count 2 for a
+                                                         double click
     {"move": [x, y]}                                     move the pointer there
     {"nudge": [dx, dy]}                                  move the pointer by this much, for a machine started
                                                          with --relative-pointer, whose mouse reports
@@ -198,11 +199,15 @@ class StepError(Exception):
     pass
 
 
+# The buttons a step names, as QEMU names them: a mouse's side buttons are its side and extra.
+BUTTONS = {"left": "left", "right": "right", "middle": "middle", "back": "side", "forward": "extra"}
+
+
 def button_of(step) -> str:
     name = step.get("button", "left")
-    if name not in ("left", "right", "middle"):
-        raise StepError("button is left, right or middle")
-    return name
+    if name not in BUTTONS:
+        raise StepError("button is left, right, middle, back or forward")
+    return BUTTONS[name]
 
 
 def action_of(step) -> str:
@@ -617,9 +622,7 @@ class Machine:
 
     def do_click(self, value, step) -> str:
         x, y = point(value)
-        name = step.get("button", "left")
-        if name not in ("left", "right", "middle"):
-            raise StepError("button is left, right or middle")
+        name = button_of(step)
         self.arrive(x, y)
         for _ in range(int(step.get("count", 1))):
             self.button(name, True)

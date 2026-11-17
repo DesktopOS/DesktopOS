@@ -734,9 +734,9 @@ Translation stays enabled: the keyboard is set to scan code set 2 and the
 controller translates it to set 1, which `Ps2Keyboard` decodes. A make code for a
 key already down is reported as a repeat, since PS/2 keyboards generate their own
 typematic repeat, distinguishable from a new press only by the absence of an
-intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence,
-reports relative motion, and resynchronizes on the always-set bit of a packet's
-first byte.
+intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence, then
+the side buttons with the five-button one, reports relative motion, and
+resynchronizes on the always-set bit of a packet's first byte.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and
@@ -745,8 +745,8 @@ SysRq), Scroll Lock, Pause (and Break), laptop
 [volume and mute keys](../services/windows.md#volume-keys). Pause sends no break code, so its
 press is reported with a release at once. Keyboard LEDs are unsupported, so Num Lock
 and Caps Lock are only keys. The first press of each code with no key is logged
-at info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`,
-the five-button packet's extra buttons and horizontal scrolling are unsupported.
+at info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`
+and horizontal scrolling are unsupported.
 The virt board has no 8042 and no I/O space.
 
 ## AHCI and SATA

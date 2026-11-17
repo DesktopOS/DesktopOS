@@ -165,8 +165,8 @@ not transports:
 - [HidPointer](hidpointer/hidpointer.cpp), a mouse or other pointer (`0001:0002` and
   `0001:0001`). It reads the report carrying X and Y in that collection, with its buttons, wheel
   and horizontal wheel (AC Pan), and is absolute when its X field is, answering `Pointer.axes`
-  with that field's logical range. Buttons past the third are dropped, since `Pointer` names
-  three.
+  with that field's logical range. The fourth and fifth buttons are a mouse's side buttons,
+  `back` and `forward`; buttons past the fifth are dropped, since `Pointer` names five.
 - [HidKeyboard](hidkeyboard/hidkeyboard.cpp), a keyboard (`0001:0006`). It derives presses and
   releases from the difference between successive reports, ignoring a report that carries no
   keyboard fields, such as a keyboard's media keys, and generates repeats itself after 500 ms

@@ -60,6 +60,10 @@ constexpr uint16_t kRelativeWheel = 8;
 constexpr uint16_t kButtonLeft = 0x110;
 constexpr uint16_t kButtonRight = 0x111;
 constexpr uint16_t kButtonMiddle = 0x112;
+constexpr uint16_t kButtonSide = 0x113;
+constexpr uint16_t kButtonExtra = 0x114;
+constexpr uint16_t kButtonForward = 0x115;
+constexpr uint16_t kButtonBack = 0x116;
 
 constexpr uint8_t kConfigEventBits = 0x11;
 constexpr uint8_t kConfigAbsoluteInfo = 0x12;
@@ -72,9 +76,9 @@ constexpr size_t kConfigData = 8;
 // four bytes each.
 constexpr size_t kAbsoluteMaximum = kConfigData + 4;
 
-// How many button changes one report may carry before the rest are dropped: three, the number of
+// How many button changes one report may carry before the rest are dropped: five, the number of
 // buttons this interface defines.
-constexpr size_t kMaximumButtons = 3;
+constexpr size_t kMaximumButtons = 5;
 
 struct VirtioEvent {
   uint16_t type;
@@ -130,6 +134,14 @@ struct Report {
     return ::Button::RIGHT;
   case kButtonMiddle:
     return ::Button::MIDDLE;
+  // A mouse's side buttons are usually BTN_SIDE and BTN_EXTRA; BTN_BACK and BTN_FORWARD say the
+  // same of devices that name them.
+  case kButtonSide:
+  case kButtonBack:
+    return ::Button::BACK;
+  case kButtonExtra:
+  case kButtonForward:
+    return ::Button::FORWARD;
   default:
     return ::Button::NONE;
   }

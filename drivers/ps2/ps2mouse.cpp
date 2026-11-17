@@ -44,10 +44,12 @@ constexpr uint8_t kFiveButtonIdentity = 0x04;
 // The Reset reply after its acknowledgement: the self test result and the device's identity.
 constexpr uint32_t kResetResponses = 2;
 
-// The magic sample-rate sequence. Setting these three rates in order asks a pointer whether it has
-// a wheel; one with a wheel then answers Identify with three instead of zero, and one without is
-// left at 80 samples per second.
+// The magic sample-rate sequences. Setting the first three rates in order asks a pointer whether it
+// has a wheel; one with a wheel then answers Identify with three instead of zero, and one without
+// is left at 80 samples per second. The second asks a pointer with a wheel whether it has side
+// buttons too, which one that does answers with four.
 constexpr uint8_t kWheelKnock[] = {200, 100, 80};
+constexpr uint8_t kFiveButtonKnock[] = {200, 200, 80};
 
 // Samples per second, and resolution in counts per millimeter as a power of two. Eight counts per
 // millimeter is the long-standing PC default.
@@ -69,10 +71,27 @@ constexpr uint8_t kPacketOverflowY = 1u << 7;
 constexpr size_t kPacketBytes = 3;
 constexpr size_t kWheelPacketBytes = 4;
 
-// A four-byte packet's wheel field is four bits wide and signed. The upper bits carry the fourth
-// and fifth buttons, which are not reported, since Button names only three.
+// A four-byte packet's wheel field is four bits wide and signed. In the five-button protocol the
+// bits above it carry the fourth and fifth buttons, a mouse's side buttons.
 constexpr uint8_t kWheelMask = 0x0f;
 constexpr int32_t kWheelSignBit = 0x08;
+constexpr uint8_t kPacketFourth = 1u << 4;
+constexpr uint8_t kPacketFifth = 1u << 5;
+
+// The buttons held, as the first byte's three bits and two of these for the side buttons.
+constexpr uint8_t kHeldBack = 1u << 3;
+constexpr uint8_t kHeldForward = 1u << 4;
+constexpr uint8_t kHeldAll = kPacketLeft | kPacketRight | kPacketMiddle | kHeldBack | kHeldForward;
+
+struct ButtonBit {
+  uint8_t bit;
+  ::Button button;
+};
+constexpr ButtonBit kButtonBits[] = {
+    {kPacketLeft, ::Button::LEFT},     {kPacketRight, ::Button::RIGHT},
+    {kPacketMiddle, ::Button::MIDDLE}, {kHeldBack, ::Button::BACK},
+    {kHeldForward, ::Button::FORWARD},
+};
 
 struct BufferedEvent {
   ::Motion motion = ::Motion::NONE;
@@ -91,6 +110,7 @@ struct BoundDevice {
 
   Port port;
   bool wheel = false;
+  bool fiveButtons = false;
 
   std::deque<BufferedEvent> events;
 
@@ -102,6 +122,8 @@ struct BoundDevice {
 
   // When the first byte of the packet being filled arrived.
   uint64_t started = 0;
+
+  // The buttons held, as kButtonBits has them.
   uint8_t buttons = 0;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
@@ -164,9 +186,13 @@ void accept(BoundDevice &device) {
   // rolled toward the user.
   report.scrollVertical = -scroll;
 
-  auto changed =
-      static_cast<uint8_t>((flags ^ device.buttons) & (kPacketLeft | kPacketRight | kPacketMiddle));
-  device.buttons = flags & (kPacketLeft | kPacketRight | kPacketMiddle);
+  auto held = static_cast<uint8_t>(flags & (kPacketLeft | kPacketRight | kPacketMiddle));
+  if (device.fiveButtons) {
+    held |= (device.packet[3] & kPacketFourth) ? kHeldBack : 0;
+    held |= (device.packet[3] & kPacketFifth) ? kHeldForward : 0;
+  }
+  auto changed = static_cast<uint8_t>((held ^ device.buttons) & kHeldAll);
+  device.buttons = held;
 
   if (!changed) {
     if ((report.motion != ::Motion::NONE) || report.scrollVertical) {
@@ -176,24 +202,15 @@ void accept(BoundDevice &device) {
     return;
   }
 
-  struct {
-    uint8_t bit;
-    ::Button button;
-  } static constexpr kButtons[] = {
-      {kPacketLeft, ::Button::LEFT},
-      {kPacketRight, ::Button::RIGHT},
-      {kPacketMiddle, ::Button::MIDDLE},
-  };
-
   auto first = true;
-  for (const auto &entry : kButtons) {
+  for (const auto &entry : kButtonBits) {
     if (!(changed & entry.bit)) {
       continue;
     }
 
     auto event = first ? report : BufferedEvent{};
     event.button = entry.button;
-    event.action = (flags & entry.bit) ? ::ButtonAction::PRESS : ::ButtonAction::RELEASE;
+    event.action = (held & entry.bit) ? ::ButtonAction::PRESS : ::ButtonAction::RELEASE;
     push(device, event);
     first = false;
   }
@@ -234,16 +251,7 @@ base::Task pump(BoundDevice &device) {
 // Releases the buttons held down, for a reader that would otherwise never hear of it: the device
 // wakes from a suspend with every button up and reports nothing until one changes.
 void releaseHeld(BoundDevice &device) {
-  struct {
-    uint8_t bit;
-    ::Button button;
-  } static constexpr kButtons[] = {
-      {kPacketLeft, ::Button::LEFT},
-      {kPacketRight, ::Button::RIGHT},
-      {kPacketMiddle, ::Button::MIDDLE},
-  };
-
-  for (const auto &entry : kButtons) {
+  for (const auto &entry : kButtonBits) {
     if (device.buttons & entry.bit) {
       BufferedEvent event;
       event.button = entry.button;
@@ -257,23 +265,23 @@ void releaseHeld(BoundDevice &device) {
   signalEvents(device);
 }
 
-// Enables the wheel if present, and returns whether it is. A device that does not understand the
-// sequence acknowledges each rate and keeps sending three-byte packets, so failure here does not
-// stop the device from being driven.
-base::Async<bool> knock(BoundDevice &device) {
-  for (auto rate : kWheelKnock) {
+// Sets the rates of a magic sequence, then returns the identity the device answers with, or the
+// standard one if it answers nothing. A device that does not understand the sequence acknowledges
+// each rate and keeps sending three-byte packets, so failure here does not stop the device from
+// being driven.
+template <size_t N> base::Async<uint8_t> knock(BoundDevice &device, const uint8_t (&rates)[N]) {
+  for (auto rate : rates) {
     if (!(co_await device.port.command(kSetSampleRate)) || !(co_await device.port.command(rate))) {
-      co_return false;
+      co_return kStandardIdentity;
     }
   }
 
   std::vector<uint8_t> identity;
-  if (!(co_await device.port.command(kIdentify, kIdentifyResponses, &identity))) {
-    co_return false;
+  if (!(co_await device.port.command(kIdentify, kIdentifyResponses, &identity)) ||
+      identity.empty()) {
+    co_return kStandardIdentity;
   }
-
-  co_return !identity.empty() &&
-      ((identity.front() == kWheelIdentity) || (identity.front() == kFiveButtonIdentity));
+  co_return identity.front();
 }
 
 // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
@@ -284,7 +292,14 @@ base::Async<bool> start(BoundDevice &device) {
     co_return false;
   }
 
-  device.wheel = co_await knock(device);
+  // The side buttons are asked for only once the wheel is on, as the five-button protocol extends
+  // the wheel's.
+  auto identity = co_await knock(device, kWheelKnock);
+  device.wheel = identity == kWheelIdentity || identity == kFiveButtonIdentity;
+  device.fiveButtons = identity == kFiveButtonIdentity;
+  if (identity == kWheelIdentity) {
+    device.fiveButtons = co_await knock(device, kFiveButtonKnock) == kFiveButtonIdentity;
+  }
 
   if (!(co_await device.port.command(kSetResolution)) ||
       !(co_await device.port.command(kResolutionEightCounts)) ||
@@ -443,7 +458,9 @@ public:
     device->providerServer->start();
 
     base::logInfo("Took %s: PS/2 pointer, %s.", name.c_str(),
-                  device->wheel ? "three buttons and a wheel" : "three buttons");
+                  device->fiveButtons ? "five buttons and a wheel"
+                  : device->wheel     ? "three buttons and a wheel"
+                                      : "three buttons");
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();

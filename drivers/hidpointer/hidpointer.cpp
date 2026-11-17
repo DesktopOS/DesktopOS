@@ -39,9 +39,10 @@ constexpr size_t kBufferedEvents = 1024;
 constexpr uint32_t kReadBatch = 64;
 constexpr uint32_t kReportBatch = 64;
 
-// The buttons Pointer names, as the button page numbers them from one. The rest are dropped, as
-// pointer.capnp asks.
-constexpr ::Button kButtons[] = {::Button::LEFT, ::Button::RIGHT, ::Button::MIDDLE};
+// The buttons Pointer names, as the button page numbers them from one: a mouse's side buttons are
+// its fourth and fifth. The rest are dropped, as pointer.capnp asks.
+constexpr ::Button kButtons[] = {::Button::LEFT, ::Button::RIGHT, ::Button::MIDDLE, ::Button::BACK,
+                                 ::Button::FORWARD};
 constexpr size_t kMaximumButtons = sizeof(kButtons) / sizeof(kButtons[0]);
 
 struct BufferedEvent {
