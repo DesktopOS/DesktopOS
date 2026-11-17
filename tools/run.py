@@ -1117,7 +1117,7 @@ GPU_ID = "video0"
 def set_outputs(command: list[str], count: int) -> None:
     """Gives the virtio GPU `count` outputs, for this run only. QEMU shows only the first until something asks for a
     size for another: tools/drive.py's resize step does, through that output's VNC server. See
-    services/displays-proposal.md."""
+    services/displays.md, Testing."""
     if not 1 <= count <= 16:
         raise SystemExit("A virtio GPU has 1 to 16 outputs.")
     for index in range(1, len(command)):
@@ -1670,7 +1670,7 @@ def main() -> int:
         default=1,
         metavar="N",
         help="give the virtio GPU N outputs, each with a display plugged in at the first's size; a headless test run"
-        " only. See services/displays-proposal.md",
+        " only. See services/displays.md",
     )
     parser.add_argument(
         "--graphics",

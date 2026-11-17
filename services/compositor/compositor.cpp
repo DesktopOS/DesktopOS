@@ -2039,7 +2039,7 @@ private:
   // An output the screen composes onto: its channel and framebuffer, the backend and Scene that
   // draw it, its passes and their pacing, its cursor plane and whether it is blanked. Kept for as
   // long as the compositor runs once its display has been seen, as the driver keeps its
-  // framebuffer, and dark while its display is away. See services/displays-proposal.md.
+  // framebuffer, and dark while its display is away. See services/displays.md.
   struct Output {
     // Which of the display's outputs it is, and the channel to it, which `display` points at. The
     // first output's channel is main's.
@@ -8458,8 +8458,8 @@ std::vector<desktop::compositor::DisplayMode> modesOf(::OutputInfo::Reader descr
 
 // Chooses the first output to compose onto and opens it: the first lit, or else the first with a
 // display connected, which is lit at the mode `chosenFor` names for its display, or else its
-// preferred mode, or else the first. The others are followOutputs'; see
-// services/displays-proposal.md.
+// preferred mode, or else the first. The others are followOutputs'; see the start of
+// services/windows.md.
 desktop::base::Task openOutput(
     desktop::base::Executor &executor, desktop::rpc::Display::Client &engine,
     std::function<std::optional<desktop::compositor::ChosenMode>(::OutputInfo::Reader)> chosenFor,

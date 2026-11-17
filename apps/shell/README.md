@@ -137,7 +137,8 @@ Dropped on a workspace's button on another output's bar, the workspace moves to 
 output changes places with the one shown there, as Super+Alt and an arrow move it
 ([windows.md](../../services/windows.md#workspaces)). The bar it came from does not take it. The
 drag is the [toolkit's](../../library/ui/README.md#drag-and-drop), carrying the workspace's
-identifier in the `application/x-desktop-workspace` format.
+identifier in the `application/x-desktop-workspace` format. On the laptop on 2026-11-17, a
+workspace dragged between the panel's bar and the monitor's moved to the other display.
 
 A window dragged by its caption or tab and dropped on another workspace's button is sent to that
 workspace, as Super+Shift and its number sends it, while the workspace shown stays shown; the

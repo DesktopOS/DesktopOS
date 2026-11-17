@@ -22,8 +22,8 @@ to where it was, and floating is an explicit exception rather than the default.
 - **Per-instance context, such as a project directory, may come from the client**, since it only
   refines placement within the application the Loader named.
 - **Multiple displays get a saved layout per set of connected displays**, rather than reflowing one
-  layout across them: deterministic, and what docking needs. This waits on the compositor driving
-  more than one output; [displays-proposal.md](displays-proposal.md) is the plan.
+  layout across them: deterministic, and what docking needs. Built as
+  [displays.md](displays.md) describes.
 
 ## Proposed
 

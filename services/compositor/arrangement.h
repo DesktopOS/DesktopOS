@@ -19,8 +19,8 @@ namespace desktop::compositor {
 
 // Where outputs sit in the space they share: rectangles that do not overlap, each touching another
 // along an edge, so the pointer crosses from one to the next there. Units are the caller's, the
-// same for every rectangle. Arithmetic only, so it is tested on the build machine. See
-// services/displays-proposal.md, Focus and the pointer.
+// same for every rectangle. Arithmetic only, so it is tested on the build machine. See the start of
+// services/windows.md.
 namespace arrangement {
 
 struct Spot {

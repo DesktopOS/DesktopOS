@@ -192,7 +192,9 @@ a close suspends nothing, whatever `lidClose` says: it takes only the built-in
 display away, and the machine goes on as with the lid open
 ([windows.md](windows.md#workspaces)); sleeping when idle applies as always. A
 display unplugged while the lid is closed leaves the machine running with every
-screen dark, since only a close suspends. This has not been tried on the laptop.
+screen dark, since only a close suspends. On the laptop on 2026-11-17, closing the
+lid with a monitor on its HDMI port in use kept the machine running; unplugging the
+monitor with the lid closed has not been tried.
 
 Only a transition suspends: the first reading, and the first after each wake,
 only record the state, so a machine started or woken with its lid shut stays up.

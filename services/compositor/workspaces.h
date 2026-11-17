@@ -385,7 +385,7 @@ public:
   // Where the display an output shows sits among the others, in logical units, as the set of
   // displays connected now last had it: what place() kept, or, connecting a set again, what its
   // record kept. Nothing for a display never placed. place() keeps it, in the record too, and is
-  // false for an unknown output. See services/displays-proposal.md, Displays coming and going.
+  // false for an unknown output. See services/windows.md, Workspaces.
   std::optional<arrangement::Spot> placed(uint32_t output) const;
   bool place(uint32_t output, arrangement::Spot at);
 

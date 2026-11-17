@@ -8,13 +8,15 @@ Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) 
 
 It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.capnp)). The first
 is the first lit when the compositor starts, or else the first with a display connected, which it
-lights at the display's preferred mode. Every other output with a display connected is lit at its
-preferred mode too, whenever one is plugged in, and composed on the CPU. Each output in use shows a
+lights at the mode chosen for that display, or else its preferred mode (see
+[Coordinates and scaling](#coordinates-and-scaling)). Every other output with a display connected
+is lit the same way whenever one is plugged in, and composed as the first is (see
+[Backends](#backends)). Each output in use shows a
 workspace of its own (see [Workspaces](#workspaces)), so windows are on every output, each on one.
 The primary output, where the panel is and where an output going away gives its workspaces, is the
 built-in display while it is in use, and otherwise the first in use. The outputs sit in one space
-of pixels where a person put them (`Compositor.placeOutput`, which Settings' Display Arrangement
-page calls), each touching another along an edge and overlapping none (`arrangement::arrange` in
+of pixels where a person put them (`Compositor.placeOutput`, which Settings' Display page calls),
+each touching another along an edge and overlapping none (`arrangement::arrange` in
 [arrangement.h](compositor/arrangement.h), tested on the build machine). A display placed where it
 does not touch another, or over one, goes to the nearest place that touches and overlaps none, and
 within a few units of lining up with a neighbor's edges or middle, it lines up. Where each sat is
@@ -22,12 +24,12 @@ kept in the record of the set of displays connected (see [Workspaces](#workspace
 displays connected again sit as they did; a display not seen with these goes to the right of the
 others, its top level with the primary's. A mouse or touchpad moves the pointer across them where two meet, and elsewhere it stops at
 the edge; an absolute pointing device, as QEMU's tablet is, reaches only the first
-(`Seat::extend`, tested on the build machine). The cursor is drawn on the output it is over, by the
-display engine only on the first. A display taken away puts its output out, and its workspaces go
+(`Seat::extend`, tested on the build machine). The cursor is drawn on the output it is over (see
+[Input](#input)). A display taken away puts its output out, and its workspaces go
 to the primary output; with none other in use, the first keeps its workspaces and its screen's size
 until a display is connected again. `Compositor.outputs` reports each output, its display's identity
-and whether it is in use, and where. The rest of what several displays need is
-[proposed](displays-proposal.md).
+and whether it is in use, and where. [displays.md](displays.md) gives an overview of several
+displays, from the model to the drivers.
 
 | Component | Responsibility |
 |---|---|
@@ -345,7 +347,7 @@ scale. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
 
 Each output has a scale of its own, and a window takes the scale of the output it is
-on ([displays-proposal.md](displays-proposal.md#settings-and-state)). Scales are
+on. Scales are
 settings a person reads and writes as multipliers, 2.0 for 200%, which the
 compositor converts to the 120ths everything below it counts in
 ([display-scale.h](compositor/display-scale.h)). A display takes:
@@ -1492,7 +1494,8 @@ Closing the first ACPI lid blanks the display through the same path, even when i
 disabled, unless another display is in use: then the built-in display goes dark alone and goes
 away as an unplugged display does, its workspaces and the panel going to the others, which go on as
 if no lid had closed; opening the lid brings it back, with its set of displays' record putting its
-workspaces back (`Screen::followLid`; not yet tried on the laptop).
+workspaces back (`Screen::followLid`; seen on the laptop on 2026-11-17, with a monitor on its
+HDMI port).
 The Compositor reads its state at startup and after every firmware event, so it also handles
 starting with a closed lid and coalesced lid notifications. Input leaves the display blank while
 the lid is closed; reopening lights it and starts a fresh idle countdown. An absent or unreadable

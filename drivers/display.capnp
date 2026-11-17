@@ -69,7 +69,7 @@ struct OutputSetting {
 # that draw it, are on its own channel, Output, which Display.output gives. The display decides
 # what can be lit together, since its outputs share the engine's pipes, clocks and memory
 # bandwidth; which outputs are lit, and at what mode, is the caller's to decide. See
-# services/displays-proposal.md for how the compositor uses this.
+# services/displays.md for how the compositor uses this.
 interface Display {
   # Every output, in identifier order, and a generation that changes whenever any of what they
   # describe does: a display plugged in or taken away, a new EDID, a mode lit or put out, or a

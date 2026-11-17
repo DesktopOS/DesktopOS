@@ -705,7 +705,7 @@ told to expect it through its SCDC registers at I2C address 0x54 on the DDC line
 `write_scdc_data` does: the source's version where the sink's is 1, then the TMDS configuration
 (`Pipe::setUpSink`). Below 340 MHz the configuration written is plain. Without this a Lenovo
 T32p-20 at 3840x2160 and 60 Hz (533.25 MHz) lit, then dropped its hot plug pin and came back,
-over and over (2026-11-17); with it, not yet tried.
+over and over; with it, the Lenovo lit at that mode and stayed lit (2026-11-17).
 
 Blanking the output (`Output.blank`) stops the link behind the black, as amdgpu's DPMS off does,
 so the display can go into standby, as the panel's backlight goes off: AVMUTE until the sink has
@@ -743,7 +743,7 @@ Only pipe 1 is used, so one connector is lit at a time; a DisplayPort display, w
 training over AUX, is not lit. On the laptop (2026-11-17) the Dell lit at its preferred mode, with
 the schedule amdgpu wrote for it, which is the one the calculation gives, and showed the
 compositor's desktop, drawn on the CPU and on the GPU, its tiled frames flipped onto pipe 1 with the
-cursor. Other modes are not yet tried there.
+cursor; so did a Lenovo T32p-20 at 3840x2160 and 60 Hz.
 
 ## Starting with the lid closed
 
@@ -1620,6 +1620,11 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
 - **Audio.** amdgpu set up DIG 1's HDMI audio packets (clock regeneration for 32, 44.1 and 48 kHz)
   and Azalia endpoint 1 even for the console. The monitor's ELD offers two-channel LPCM.
 - Hyprland placed the monitor right of the panel with their top edges level.
+- **The other paths.** The video BIOS (from the 2026-09-27 captures) names four: eDP on UNIPHY A
+  with DDC and AUX line 1 and hot plug pin 1, and DisplayPort on UNIPHY B, C and D with lines and
+  pins 2, 3 and 4. A fifth path holds the USB-C connector's lookup records, and the integrated
+  system information table's external display list repeats paths 1 to 3, with an unidentified
+  capability bit (`0100`) on 2 and 3.
 
 ## Limitations
 
@@ -1646,15 +1651,15 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   DisplayPort displays are not lit. The hub's watermarks and clocks cover linear and tiled
   surfaces on every pipe at once rather than following what each shows, as amdgpu's do. No surface
   is scaled, carries DCC, or is split across two pipes as amdgpu splits a display alone. See
-  [displays-proposal.md](../../services/displays-proposal.md#laptop-phases).
+  [Multiple displays](../../services/displays.md#limitations).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode it was lit in, at the link it trained, with no fallback to a slower link; a
   machine without one refuses to suspend. A connector's display lit before is lit again
-  afterwards ([Lighting a connector](#lighting-a-connector)), which is not yet tried. On the laptop a suspend to RAM (production build,
-  2026-10-08) woke with the desktop shown and working, in about 200 ms of the driver's
-  resume, with GFXOFF switching the engine off again; that was before waking worked the pipe
-  out from the panel's mode, which is not yet tried there. `amdgpucycle=1` does not predict a
-  suspend (see [Checking without sleeping](#checking-without-sleeping)). See
+  afterwards ([Lighting a connector](#lighting-a-connector)). On the laptop a suspend to RAM
+  (production build, 2026-10-08) woke with the desktop shown and working, in about 200 ms of
+  the driver's resume, with GFXOFF switching the engine off again; on 2026-11-17 waking lit the
+  panel from its mode, and the monitor on the HDMI port again with it. `amdgpucycle=1` does not
+  predict a suspend (see [Checking without sleeping](#checking-without-sleeping)). See
   [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the
   screen with it. The [kept log](../../services/output.md#kept-logs)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Collects what the multiple displays plan (services/displays-proposal.md, The laptop) needs from
-# Linux on the laptop with a monitor on its HDMI port: each connector's state and EDID, the
+# Collects, for lighting displays besides the panel (drivers/amdgpu/README.md, The HDMI port), what
+# Linux shows on the laptop with a monitor on its HDMI port: each connector's state and EDID, the
 # dual-mode adaptor's identification, amdgpu's report of its pipes and clocks, and register traces
 # of amdgpu lighting the monitor and of the monitor being unplugged and plugged in again.
 #
