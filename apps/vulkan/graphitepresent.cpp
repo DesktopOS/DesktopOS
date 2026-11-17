@@ -406,7 +406,7 @@ int main(int, char *[], char *[]) {
     return kNoDisplay;
   }
 
-  auto display = desktop::drawing::VulkanDisplay::open(*context, why);
+  auto display = desktop::drawing::VulkanDisplay::open(*context, {}, why);
   if (!display) {
     printf("No Vulkan display: %s.\n", why.c_str());
     return kNoDisplay;

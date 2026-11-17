@@ -35,13 +35,27 @@ typedef struct desktop_gpu_capabilities {
 // must declare `devices:gpu` to open. Its resources cannot be presented. Null if none does.
 Export desktop_gpu *desktop_gpu_open(uint32_t protocol);
 
-// The GPU of `display/0`, whatever protocol it speaks, for presenting on that display, which the
-// program must declare `devices:display` to open. Null if the display has none.
+// The GPU of `display/0`, whatever protocol it speaks, for presenting on that display's outputs,
+// which the program must declare `devices:display` to open. Null if the display has none.
 Export desktop_gpu *desktop_gpu_open_display(void);
 
-// The mode of the output a GPU's resources are presented on, the first output of the display it was
-// reached through: its width and height in pixels. -1 for a GPU that is not a display's.
-Export int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t *height);
+// One lit output of the display a GPU was reached through: its identifier, which
+// desktop_gpu_presentation's `output` names, the mode it is lit at, and its connector's name, such
+// as "eDP" or "HDMI-A-1", cut to fit and NUL-terminated.
+typedef struct desktop_gpu_display_output {
+  uint32_t identifier;
+  uint32_t width;
+  uint32_t height;
+  uint32_t refresh_millihertz;
+  char connector[32];
+} desktop_gpu_display_output;
+
+// The display's lit outputs as they are now, in identifier order: `*count` says how many `outputs`
+// holds, and is set to how many there are, of which as many as fit are written. Asked again, the
+// answer follows displays plugged in, taken away, lit and put out. -1 for a GPU that is not a
+// display's, or if the display cannot be asked.
+Export int desktop_gpu_display_outputs(desktop_gpu *gpu, desktop_gpu_display_output *outputs,
+                                       uint32_t *count);
 Export void desktop_gpu_close(desktop_gpu *gpu);
 Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities);
 
@@ -193,8 +207,9 @@ Export desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *co
 #define DESKTOP_GPU_PRESENT_WAIT 1
 
 // One plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes into the
-// resource, DESKTOP_GPU_PRESENT_* flags, and its layout as a DRM format modifier: zero for linear,
-// or one of the GPU's present_modifiers.
+// resource, DESKTOP_GPU_PRESENT_* flags, its layout as a DRM format modifier: zero for linear, or
+// one of the GPU's present_modifiers, and the identifier of the output to show it on, as
+// desktop_gpu_display_outputs gives it. It must be that output's lit size.
 typedef struct desktop_gpu_presentation {
   uint32_t width;
   uint32_t height;
@@ -203,13 +218,15 @@ typedef struct desktop_gpu_presentation {
   uint32_t offset;
   uint32_t flags;
   uint64_t modifier;
+  uint32_t output;
 } desktop_gpu_presentation;
 
-// Shows the resource on the display whose GPU this is, if it was made or imported through
-// desktop_gpu_open_display's GPU rather than a gpu device. The pixels must be finished. With
-// `*timeline` zero it is on the screen on return; otherwise it is once desktop_gpu_completed says
-// `*completion` has completed on `*timeline`, and whatever was shown before it is then no longer
-// read. -1 if it cannot be shown, including while the display is blanked.
+// Shows the resource on an output of the display whose GPU this is, if it was made or imported
+// through desktop_gpu_open_display's GPU rather than a gpu device. The pixels must be finished.
+// With `*timeline` zero it is on the screen on return; otherwise it is once desktop_gpu_completed
+// says `*completion` has completed on `*timeline`, and whatever was shown before it on that output
+// is then no longer read. -1 if it cannot be shown, including while the output is blanked or not
+// lit.
 Export int desktop_gpu_resource_present(desktop_gpu_resource *resource,
                                         const desktop_gpu_presentation *presentation,
                                         uint32_t *timeline, uint64_t *completion);

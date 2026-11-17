@@ -613,15 +613,17 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     return condition;
   };
 
+  // The panel is output 0, which the buffers are made for.
   auto *display = desktop_gpu_open_display();
   desktop_gpu_capabilities shown{};
-  uint32_t displayWidth = 0;
-  uint32_t displayHeight = 0;
+  desktop_gpu_display_output outputs[8];
+  uint32_t outputCount = std::size(outputs);
   if (!check(display && !desktop_gpu_get_capabilities(display, &shown) &&
                  (shown.protocol == DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE) &&
-                 !desktop_gpu_display_mode(display, &displayWidth, &displayHeight) &&
-                 (displayWidth == width) && (displayHeight == height),
-             "the display's GPU is not the AMD GPU in the display's mode")) {
+                 !desktop_gpu_display_outputs(display, outputs, &outputCount) && outputCount &&
+                 (outputs[0].identifier == 0) && (outputs[0].width == width) &&
+                 (outputs[0].height == height),
+             "the display's GPU is not the AMD GPU in the panel's mode")) {
     desktop_gpu_close(display);
     desktop_gpu_close(gpu);
     return failures;

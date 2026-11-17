@@ -46,13 +46,21 @@ it; see [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu).
 
 ## Backends
 
-At startup, `Screen::chooseBackend` opens a `GpuBackend`
-([gpu-backend.h](compositor/gpu-backend.h)) when a GPU speaks the AMD native protocol,
-`drawing::VulkanDisplay` can take `display/0`, and the display is the screen's size. That
-is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on the boot
-command line, the compositor stays on the CPU. The log says which it chose, and why when it
-is the CPU. Only the first output composes on the GPU; the others compose on the CPU, drawing
-each window buffer's pages, so a buffer a client drew on the GPU shows only on the first output.
+At startup, `Screen::chooseBackend` opens a `GpuDevice` ([gpu-backend.h](compositor/gpu-backend.h))
+when a GPU speaks the AMD native protocol, and a `GpuBackend` on it for the first output, when
+`drawing::VulkanDisplay` can take that output by its connector's name and it is the output's
+size. That is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on
+the boot command line, the compositor stays on the CPU. The log says which it chose, and why
+when it is the CPU.
+
+Having chosen the GPU, every output composes there once it is lit: each has a `GpuBackend` of
+its own on the one device, with its own swapchain, presents, pacing and cursor plane, and is
+logged as composing on the GPU, or on the CPU and why. Window buffers are the device's, so
+every output's backend samples them in place, and a window moving between outputs is drawn
+from the same memory. An output whose backend cannot open composes on the CPU, drawing each
+window buffer's pages, so a buffer a client drew on the GPU, which has none, shows nothing
+there. An output that goes dark closes its backend, and opens another when it is lit again, as
+it does when its mode changes size.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
@@ -125,35 +133,37 @@ Nothing is drawn while the display is dark, from a blank request until an unblan
 answered, since presenting fails then. A blank waits until the queued presents are shown.
 The damage waits, and the unblank wakes a pass.
 
-A Vulkan failure falls back to the CPU. That covers an image that cannot be acquired or
-presented, a present that cannot be shown, a window buffer that cannot be shared, and a
-display that changes size. The swapchain is closed, what the queued presents carried is
-answered, and every window is shown again with its buffer's raster image. The Scene is
-attached again, so frame caches are remade for the CPU canvas and everything is damaged. The
-CPU path's first flush then shows the firmware's surface again. The Vulkan context and the
-buffers it made stay for their clients.
+A Vulkan failure falls back to the CPU. An image that cannot be acquired or presented, or a
+present that cannot be shown, falls back the output it was for; a window buffer that cannot be
+shared or mirrored falls back every output. The output's swapchain is closed, what its queued
+presents carried is answered, and its windows are shown again with their buffers' raster
+images. Its Scene is attached again, so frame caches are remade for the CPU canvas and
+everything is damaged. The CPU path's first flush then shows the output's own surface again.
+The device and the buffers it made stay for their clients.
 
 The usual failure is the GPU driver resetting a hung GPU, which loses the compositor's context
 if it had work in flight ([Resetting the GPU](../drivers/amdgpu/README.md#resetting-the-gpu)),
 after which a new context works. So the compositor tries the GPU again, as `Recovery`
 ([recovery.h](compositor/recovery.h)) times it: 3 s after the fallback, once the driver has
 noticed the hang and reset, then 10, 30 and 60 s after each attempt that fails, and never while
-the display is dark. An attempt opens a new `GpuBackend`, whose Vulkan device connects to the
-driver anew while buffers still hold the lost one ([the Mesa port](../ports/mesa/README.md#radv)),
-and on success every window is shown again and the Scene attached again, as for the fallback,
-so everything is redrawn on the GPU.
+the output is dark. Each output keeps its own `Recovery`. An attempt opens a new `GpuBackend`,
+on the device the other outputs present on, or, when none does, on a new `GpuDevice`, whose
+Vulkan device connects to the driver anew while buffers still hold the lost one
+([the Mesa port](../ports/mesa/README.md#radv)). On success the output's windows are shown
+again and its Scene attached again, as for the fallback, so everything there is redrawn on the
+GPU.
 A fallback within a minute of returning goes on from the delay after the one that brought it
 back rather than starting over: the compositor is not told whose work hung the GPU, and its own
 drawing may be what fails, so a GPU that keeps failing is tried a few times, further apart, and
 the driver stops serving one it resets four times in a minute. After the last attempt fails, the
 compositor stays on the CPU.
 
-Each buffer keeps the Vulkan context and GPU connection it was made with (`GpuBackend`'s
-device), since its client goes on drawing into it after a new backend replaces the one that made
-it; the old context goes when the last such buffer is released. A buffer's texture is sampled
-only by the backend that made it. A buffer with pages that the current backend cannot sample,
-made on the CPU or by an earlier backend, is drawn through a mirror (`Mirror` in
-[buffers.h](compositor/buffers.h)): a buffer that backend makes, kept with the client's, into
+Each buffer keeps the `GpuDevice`, Vulkan context and GPU connection it was made with, since its
+client goes on drawing into it after a new device replaces the one that made it; the old context
+goes when the last such buffer is released. A buffer's texture is sampled only by backends on
+the device that made it. A buffer with pages that an output's backend cannot sample, made on the
+CPU or by an earlier device, is drawn there through a mirror (`Mirror` in
+[buffers.h](compositor/buffers.h)): a buffer the current device makes, kept with the client's, into
 which the compositor copies the client's pages whole before a pass draws, once a commit has shown
 them. Copying only then is what makes it safe, since a pass starts only once no present is queued
 and so the GPU has finished sampling. A mirror costs a buffer's memory, counted against the
@@ -607,9 +617,9 @@ support anywhere else. It has run on the laptop.
 
 ### Showing a buffer as it is
 
-When one window's buffer alone makes up the screen, as a fullscreen window's does with nothing
-over it, the compositor has the display show that buffer as it is rather than composing a copy
-of it. That saves the GPU's pass over every pixel each frame, and its reading and writing a
+When one window's buffer alone makes up an output, as a fullscreen window's does with nothing
+over it, the compositor has that output show the buffer as it is rather than composing a copy of
+it. That saves the GPU's pass over every pixel each frame, and its reading and writing a
 screenful of memory, which a fullscreen video or game otherwise costs once more on top of the
 client's own drawing. It applies to [buffers drawn on a GPU](#buffers-drawn-on-a-gpu) only,
 since the display can read only the GPU's memory.
@@ -619,9 +629,10 @@ build machine): the topmost window's, drawn pixel for pixel over the whole outpu
 frame, opaque, fully faded in and neither dimmed nor emphasized, with nothing over it, the cursor
 included, and nothing animating. A fullscreen video qualifies once its player hides the cursor;
 moving the pointer brings the cursor back and composition with it. A buffer is offered to the
-display only if it is opaque and the display's size; the compositor imports it then through a
-connection of its own to the display's GPU, since only a resource reached that way may be
-presented ([drivers/gpu.md](../drivers/gpu.md)).
+display only if it is opaque and the size of an output composing on the GPU; the compositor
+imports it then through a connection of its own to the display's GPU, since only a resource
+reached that way may be presented ([drivers/gpu.md](../drivers/gpu.md)), and the output's
+backend presents it on that output.
 
 A pass that finds such a buffer takes the Scene's damage and presents the buffer instead of a
 swapchain image, through the same queue: the backend's thread presents it and waits until it is
@@ -633,7 +644,7 @@ the display goes on reading the buffer it replaces, which the commit's answer gi
 kept until a later present replaces it. Composing again redraws each swapchain image in full,
 since none holds what the screen showed meanwhile.
 
-The AMD driver shows only frame buffer memory in the display's layouts, linear at firmware's
+The AMD driver shows only frame buffer memory in the display's layouts, linear at the pipe's
 pitch or the GPU's tiled one; see [The display engine](../drivers/amdgpu/README.md). It says so
 only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
 composed again in full, and the log says so once per window. The log also says the first time
@@ -1158,20 +1169,21 @@ erase it. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
 is lost at higher scales.
 
-The cursor is drawn by the display engine where the compositor composes on the GPU and the
-display takes a cursor (`Output.setCursor`, `Output.moveCursor`). The pointer moving then costs a
+The cursor is drawn by the display engine on each output that composes on the GPU and whose
+display takes a cursor (`Output.setCursor`, `Output.moveCursor`), and hidden there while the
+pointer is on another output. The pointer moving then costs a
 few register writes and no GPU pass, so the GPU stays in its low-power state, and the cursor moves
 without waiting for a pass. A fullscreen window's buffer can be shown as it is with the cursor over
 it. Everywhere else, including the CPU path, QEMU and UTM, and with `cursor=software` on the boot
 command line, the Compositor draws one software cursor after the scene, positioned by its hotspot.
 
-`CursorPlane` ([cursor-plane.h](compositor/cursor-plane.h)) decides what the display is told,
-and the Screen makes those calls one at a time, so a burst of pointer reports sends the newest
-position. The Scene renders the current cursor, shadow included, into a picture at the output's
+`CursorPlane` ([cursor-plane.h](compositor/cursor-plane.h)) decides what each output's display
+is told, and the Screen makes each output's calls one at a time, so a burst of pointer reports
+sends the newest position. The Scene renders the current cursor, shadow included, into a picture at the output's
 scale and gives it to the display, and draws it itself until the display has answered. A picture
 that would not fit in a message, at most `window::kMaximumCursorBytes`, is drawn by the Scene
-until the next picture is tried. A failed call hands the cursor to the Scene for good, as does
-falling back to the CPU. Frame buttons
+until the next picture is tried. A failed call hands that output's cursor to its Scene for good,
+as does its falling back to the CPU. Frame buttons
 come from the Window [icon set](../icons/README.md). The caption icon, and each tab's in a stack,
 is the program's own from its launcher entries, which the Compositor follows through the
 [application catalog](../user-include/applications/catalog.h) by the name the Loader gave the window

@@ -193,16 +193,15 @@ its framebuffer for the driver's life, since a pageset cannot be revoked.
 FirmwareFb and the AMD driver each serve one output, lit at firmware's mode. VirtioGpu serves every
 scanout its device has, with QEMU's EDIDs.
 
-Still ahead here:
+`GpuResource.present` names the output it shows a blob on. libgpu's
+`desktop_gpu_display_outputs` lists the lit outputs of the display a GPU was reached through,
+and the Mesa display WSI ([wsi_display_desktop.c](../ports/mesa/wsi_display_desktop.c)) offers a
+`VkDisplayKHR` for each, named by its connector, which `drawing::VulkanDisplay::open` takes by
+that name. The compositor's identity for a display without a serial number adds the connector,
+as `identity()` leaves to its caller.
 
-- The AMD driver lights one connector at a time, at a recorded mode, through the CPU (L2); see the
-  laptop phases below.
-- `GpuResource.present` shows a blob on output 0 only. Naming the output, with libgpu's
-  `desktop_gpu_open_display` and `desktop_gpu_display_mode` and the Mesa display WSI
-  ([wsi_display_desktop.c](../ports/mesa/wsi_display_desktop.c)) listing one `VkDisplayKHR` per
-  lit output, waits for the laptop's GPU path (L5), and is the SDK change the step brings.
-- The compositor's identity for a display without a serial number adds the connector, as
-  `identity()` leaves to its caller.
+Still ahead here: the AMD driver lights one connector at a time, at a recorded mode (L2); see the
+laptop phases below.
 
 ## The compositor
 
@@ -223,9 +222,10 @@ output shares ([windows.md](windows.md#coordinates-and-scaling)). Still to come:
   identity, whether it is in use, its place and logical size, and its scale, and
   `Compositor.workspaces` each workspace's output.
 
-On the CPU this is the work. Only the first output composes on the GPU, and the others on the CPU;
-the GPU for every output needs a swapchain per output, presents waited on per output, and direct
-scanout per output.
+On the GPU, every output composes there once lit: one `GpuDevice` holds the Vulkan context and the
+window buffers, which every output samples in place, and each output has a `GpuBackend` of its
+own with its swapchain, presents, pacing, cursor plane and direct scanout
+([windows.md](windows.md#backends)). An output whose backend cannot open composes on the CPU.
 
 ## Testing under QEMU
 
@@ -332,14 +332,23 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
   rules, and lighting it again after a suspend are written with it, which leaves L4 and L6 to be
   tried rather than built. The suite's `useDisplay` checks that a connected output the compositor
   lit is at its preferred mode with a framebuffer, so a test build on the laptop with the monitor
-  plugged in checks the lighting.
+  plugged in checks the lighting. Run on the laptop on 2026-11-17: the Dell lit and showed the
+  wallpaper, and closing the lid moved the panel's windows there. Windows and the bar were missing
+  from it and the pointer crawled across it, since the compositor gave a CPU-composed output the
+  GPU's textures and woke its passes only for the panel's damage; both are fixed in the
+  compositor.
 - **L3, the calculation.** The bandwidth calculation and deadlines ported, checked on the build
   machine against the trace's values for both the panel's mode and the monitor's, so other monitors
   and modes work.
 - **L4, unplugging.** Turning the output off on unplug and lighting it again on plug, end to end
   with the compositor's leave and arrive rules; written with L2.
 - **L5, the GPU path.** Flips, the cursor and blanking on the second pipe; the compositor composing
-  on the GPU with two outputs; direct scanout on either.
+  on the GPU with two outputs; direct scanout on either. Written on 2026-11-17: a `Presenter` per
+  pipe in the AMD driver, with pipe 1's flip interrupt, cursor and blanking, `GpuResource.present`
+  naming its output, a Vulkan display per output, and a `GpuBackend` per output on one
+  `GpuDevice` in the compositor. Not yet run on the laptop. A tiled buffer on pipe 1 keeps the
+  recorded schedule's deadlines, which were worked out for a linear surface, so an underflow
+  there would point at them.
 - **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the
   stored configuration (written with L2), and the lid closed with the monitor lit.
 - **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
@@ -357,8 +366,8 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings (done 2026-11-16) | QEMU | 3 |
 | 6. A panel per output (done 2026-11-16), workspace buttons between panels, Settings' displays page | QEMU | 3 |
-| L2-L4. Lighting, the calculation, unplugging | Laptop | L0, L1, 4 |
-| L5-L6. The GPU path and sleeping | Laptop | L4 |
+| L2-L4. Lighting (L2 lit the Dell on 2026-11-17), the calculation, unplugging | Laptop | L0, L1, 4 |
+| L5-L6. The GPU path (written 2026-11-17) and sleeping | Laptop | L4 |
 
 ## Decisions
 

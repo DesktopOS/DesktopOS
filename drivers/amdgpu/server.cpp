@@ -232,15 +232,15 @@ public:
     context.reply();
   }
 
-  // Flips the panel's pipe to this buffer; see The display engine in the README. It must be frame
-  // buffer memory holding the panel's mode: its size and 32-bit pixels, either linear with the
+  // Flips an output's pipe to this buffer; see The display engine in the README. It must be frame
+  // buffer memory holding the output's mode: its size and 32-bit pixels, either linear with the
   // pipe's pitch from an offset the display engine can start at, or in the tiled layout
   // TiledFormat names, whole 64 KB blocks from a block boundary. The completion is on
   // kPresentTimeline, and is reached when the buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
     auto *native = owner_.native();
     auto request = context.params();
-    auto *presenter = owner_.presenter(0);
+    auto *presenter = owner_.presenter(request.getOutput());
     if (closed_ || !native) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -257,7 +257,9 @@ public:
       co_return;
     }
     if (!presenter) {
-      context.fail(SystemCallError::kInvalid);
+      auto *display = owner_.device().display;
+      context.fail((display && display->has(request.getOutput())) ? SystemCallError::kNotReady
+                                                                  : SystemCallError::kInvalid);
       co_return;
     }
     const auto &mode = presenter->mode();

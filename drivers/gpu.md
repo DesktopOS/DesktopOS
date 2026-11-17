@@ -24,9 +24,10 @@ A display driver whose device has a GPU offers it in two places:
   returns a channel to the same GPU, answering `kNoCall` where there is none.
   `Output.frame` and `Output.flush` remain available independently.
 
-The two differ only in presenting. The screen, the display's first output, is the display's, so
-only resources made or adopted through the accelerator can be shown with `GpuResource.present`; through the
-`gpu` device it answers `kAccessDenied`. A program that draws through the `gpu` device and
+The two differ only in presenting. The screens, the display's outputs, are the display's, so
+only resources made or adopted through the accelerator can be shown with `GpuResource.present`,
+which names the lit output to show the resource on; through the `gpu` device it answers
+`kAccessDenied`. A program that draws through the `gpu` device and
 presents through the display, as Mesa's `VK_KHR_display` does, exports what it drew and
 adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
 resources and returns another that can do what that connection's resources can. The

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <list>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -1032,7 +1033,8 @@ struct VulkanSwapchain {
 VulkanDisplay::VulkanDisplay(VulkanContext &context, SkISize size)
     : context_(context), size_(size) {}
 
-std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::string &why) {
+std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
+                                                   const std::string &connector, std::string &why) {
   auto &device = *context.device_;
   if (!device.presentable) {
     why = device.unpresentable;
@@ -1052,13 +1054,53 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
   auto getFormats = device.instanceProc<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
       "vkGetPhysicalDeviceSurfaceFormatsKHR");
 
-  // The first display and its first mode: DesktopOS offers one of each.
-  uint32_t count = 1;
-  VkDisplayPropertiesKHR display{};
-  if ((getDisplays(device.physical, &count, &display) < 0) || !count) {
-    why = "there is no Vulkan display";
+  // The display named for the connector, or the first, and its first mode: DesktopOS offers one,
+  // the mode the output is lit at.
+  uint32_t count = 0;
+  if (getDisplays(device.physical, &count, nullptr) < 0) {
+    count = 0;
+  }
+  std::vector<VkDisplayPropertiesKHR> displays(count);
+  if (count && (getDisplays(device.physical, &count, displays.data()) < 0)) {
+    count = 0;
+  }
+  displays.resize(count);
+  auto named = std::ranges::find_if(displays, [&connector](const VkDisplayPropertiesKHR &each) {
+    return connector.empty() || (each.displayName && (connector == each.displayName));
+  });
+  if (named == displays.end()) {
+    why = connector.empty() ? "there is no Vulkan display"
+                            : "there is no Vulkan display for " + connector;
     return nullptr;
   }
+  auto display = *named;
+
+  // The plane that shows it: DesktopOS gives each output one.
+  auto getPlaneDisplays = device.instanceProc<PFN_vkGetDisplayPlaneSupportedDisplaysKHR>(
+      "vkGetDisplayPlaneSupportedDisplaysKHR");
+  auto getPlanes = device.instanceProc<PFN_vkGetPhysicalDeviceDisplayPlanePropertiesKHR>(
+      "vkGetPhysicalDeviceDisplayPlanePropertiesKHR");
+  uint32_t planes = 0;
+  if (getPlanes(device.physical, &planes, nullptr) < 0) {
+    planes = 0;
+  }
+  std::optional<uint32_t> plane;
+  for (uint32_t index = 0; (index < planes) && !plane; ++index) {
+    uint32_t supported = 0;
+    if (getPlaneDisplays(device.physical, index, &supported, nullptr) < 0) {
+      continue;
+    }
+    std::vector<VkDisplayKHR> shown(supported);
+    if (supported && (getPlaneDisplays(device.physical, index, &supported, shown.data()) >= 0) &&
+        std::ranges::count(shown, display.display)) {
+      plane = index;
+    }
+  }
+  if (!plane) {
+    why = "no display plane shows " + connector;
+    return nullptr;
+  }
+
   count = 1;
   VkDisplayModePropertiesKHR mode{};
   if ((getModes(device.physical, display.display, &count, &mode) < 0) || !count) {
@@ -1091,7 +1133,7 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
   VkDisplaySurfaceCreateInfoKHR surfaceInfo{.sType =
                                                 VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR,
                                             .displayMode = mode.displayMode,
-                                            .planeIndex = 0,
+                                            .planeIndex = *plane,
                                             .planeStackIndex = 0,
                                             .transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
                                             .globalAlpha = 1.0f,

@@ -1454,10 +1454,16 @@ public:
       co_return;
     }
 
-    // Blobs are shown on the first output, which a flush, resize or blank also changes. A blanked
-    // output stays blank until Output.blank says otherwise, and an unlit one dark until it is lit.
+    // Shown on the output asked for, which a flush, resize or blank also changes. A blanked output
+    // stays blank until Output.blank says otherwise, and an unlit one dark until it is lit.
     auto shownLock = co_await device_.display.lock();
-    auto &screen = *device_.scanouts.front();
+    auto output = context.params().getOutput();
+    if (output >= device_.scanouts.size()) {
+      context_.finish(sequence);
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    auto &screen = *device_.scanouts[output];
     if (screen.blanked || !screen.lit) {
       context_.finish(sequence);
       context.fail(desktop::SystemCallError::kNotReady);

@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-/* VK_KHR_display on DesktopOS: display/0, in the one mode it has, with one plane, presenting
- * swapchain images through the display's GPU. It replaces Mesa's wsi_common_display.c, which drives
+/* VK_KHR_display on DesktopOS: each lit output of display/0 as a VkDisplayKHR named by its
+ * connector, in the one mode it is lit at, with a plane of its own, presenting swapchain images on
+ * that output through the display's GPU. It replaces Mesa's wsi_common_display.c, which drives
  * Linux KMS; see ports/mesa/README.md, Presenting.
  *
  * Each swapchain image is frame buffer memory, allocated through Mesa's DRM image path with the
@@ -39,28 +40,38 @@
 
 #include <gpu/native.h>
 
-/* desktop_gpu_display_mode reports no refresh rate. The laptop's panel measured 60.1 Hz by its
- * flips. */
+/* The refresh rate reported for an output whose mode gives none. */
 #define DESKTOP_REFRESH_MILLIHERTZ 60000
 
 /* What VK_KHR_display reports for a display with no stated size: 96 pixels to the inch. */
 #define DESKTOP_MM_PER_PIXEL (25.4 / 96.0)
 
+/* Outputs with identifiers below this are offered; display/0's drivers number theirs from 0. */
+#define DESKTOP_MAX_OUTPUTS 16
+
+/* One output, by its identifier, as last listed. Its VkDisplayKHR is the slot's address and its one
+ * mode's VkDisplayModeKHR that of `mode`, so a handle stays valid while the output goes dark and
+ * lights again, and plane n is output n's. */
+struct wsi_desktop_output {
+  bool lit;
+  uint32_t width;
+  uint32_t height;
+  uint32_t refresh_millihertz;
+  char connector[32];
+  char mode;
+};
+
 struct wsi_display {
   struct wsi_interface base;
   const VkAllocationCallbacks *alloc;
 
-  /* The display's GPU and mode, found on first use, so a program that never asks about displays
-   * never opens it. Guarded by lock. */
+  /* The display's GPU, opened on first use, so a program that never asks about displays never
+   * opens it, and its outputs, listed again each time a program asks for the displays. Guarded by
+   * lock. */
   simple_mtx_t lock;
   bool looked;
   desktop_gpu *gpu;
-  uint32_t width;
-  uint32_t height;
-
-  /* The one display and its one mode. Only their addresses are used, as the handles. */
-  char display;
-  char mode;
+  struct wsi_desktop_output outputs[DESKTOP_MAX_OUTPUTS];
 };
 
 static struct wsi_display *wsi_display_of(struct wsi_device *wsi_device) {
@@ -72,41 +83,95 @@ static struct wsi_display *wsi_display_of_physical(VkPhysicalDevice physicalDevi
   return wsi_display_of(pdevice->wsi_device);
 }
 
-/* Whether there is a display, opening its GPU the first time. */
-static bool wsi_display_present(struct wsi_display *wsi) {
+/* Lists the outputs again, with lock held. */
+static void wsi_display_list(struct wsi_display *wsi) {
+  desktop_gpu_display_output listed[DESKTOP_MAX_OUTPUTS];
+  uint32_t count = ARRAY_SIZE(listed);
+  if (desktop_gpu_display_outputs(wsi->gpu, listed, &count))
+    count = 0;
+  count = MIN2(count, ARRAY_SIZE(listed));
+  for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++)
+    wsi->outputs[i].lit = false;
+  for (uint32_t i = 0; i < count; i++) {
+    if (listed[i].identifier >= DESKTOP_MAX_OUTPUTS)
+      continue;
+    struct wsi_desktop_output *output = &wsi->outputs[listed[i].identifier];
+    output->lit = true;
+    output->width = listed[i].width;
+    output->height = listed[i].height;
+    output->refresh_millihertz =
+        listed[i].refresh_millihertz ? listed[i].refresh_millihertz : DESKTOP_REFRESH_MILLIHERTZ;
+    memcpy(output->connector, listed[i].connector, sizeof(output->connector));
+    output->connector[sizeof(output->connector) - 1] = 0;
+  }
+}
+
+/* Whether there is a display, opening its GPU the first time and, with `list`, listing its outputs
+ * again. */
+static bool wsi_display_open(struct wsi_display *wsi, bool list) {
   simple_mtx_lock(&wsi->lock);
   if (!wsi->looked) {
     wsi->looked = true;
+    list = true;
     /* Presenting imports each image through this GPU: the AMD driver's for RADV, VirtioGpu's for
      * Venus. An image drawn on another GPU fails to import, and its swapchain with it. */
     desktop_gpu_capabilities capabilities;
     wsi->gpu = desktop_gpu_open_display();
-    if (wsi->gpu && (desktop_gpu_get_capabilities(wsi->gpu, &capabilities) ||
-                     desktop_gpu_display_mode(wsi->gpu, &wsi->width, &wsi->height))) {
+    if (wsi->gpu && desktop_gpu_get_capabilities(wsi->gpu, &capabilities)) {
       desktop_gpu_close(wsi->gpu);
       wsi->gpu = NULL;
     }
   }
+  if (wsi->gpu && list)
+    wsi_display_list(wsi);
   bool present = wsi->gpu != NULL;
   simple_mtx_unlock(&wsi->lock);
   return present;
 }
 
-static VkDisplayKHR wsi_display_handle(struct wsi_display *wsi) {
-  return (VkDisplayKHR)(uintptr_t)&wsi->display;
+static bool wsi_display_present(struct wsi_display *wsi) { return wsi_display_open(wsi, false); }
+
+/* The output a display handle names, or NULL. */
+static struct wsi_desktop_output *wsi_output_of(struct wsi_display *wsi, VkDisplayKHR display) {
+  uintptr_t at = (uintptr_t)display;
+  uintptr_t first = (uintptr_t)&wsi->outputs[0];
+  if ((at < first) || (at >= (uintptr_t)&wsi->outputs[DESKTOP_MAX_OUTPUTS]) ||
+      ((at - first) % sizeof(wsi->outputs[0])))
+    return NULL;
+  return (struct wsi_desktop_output *)at;
 }
 
-static VkDisplayModeKHR wsi_mode_handle(struct wsi_display *wsi) {
-  return (VkDisplayModeKHR)(uintptr_t)&wsi->mode;
+/* The output a mode handle names, or NULL. */
+static struct wsi_desktop_output *wsi_output_of_mode(struct wsi_display *wsi,
+                                                     VkDisplayModeKHR mode) {
+  for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++) {
+    if ((VkDisplayModeKHR)(uintptr_t)&wsi->outputs[i].mode == mode)
+      return &wsi->outputs[i];
+  }
+  return NULL;
 }
 
-static void wsi_fill_display(struct wsi_display *wsi, VkDisplayPropertiesKHR *properties) {
-  properties->display = wsi_display_handle(wsi);
-  properties->displayName = "DesktopOS display";
-  properties->physicalResolution = (VkExtent2D){wsi->width, wsi->height};
+static uint32_t wsi_output_identifier(struct wsi_display *wsi,
+                                      const struct wsi_desktop_output *output) {
+  return (uint32_t)(output - wsi->outputs);
+}
+
+static VkDisplayKHR wsi_display_handle(struct wsi_desktop_output *output) {
+  return (VkDisplayKHR)(uintptr_t)output;
+}
+
+static VkDisplayModeKHR wsi_mode_handle(struct wsi_desktop_output *output) {
+  return (VkDisplayModeKHR)(uintptr_t)&output->mode;
+}
+
+static void wsi_fill_display(struct wsi_desktop_output *output,
+                             VkDisplayPropertiesKHR *properties) {
+  properties->display = wsi_display_handle(output);
+  properties->displayName = output->connector;
+  properties->physicalResolution = (VkExtent2D){output->width, output->height};
   properties->physicalDimensions = (VkExtent2D){
-      (uint32_t)(wsi->width * DESKTOP_MM_PER_PIXEL + 0.5),
-      (uint32_t)(wsi->height * DESKTOP_MM_PER_PIXEL + 0.5),
+      (uint32_t)(output->width * DESKTOP_MM_PER_PIXEL + 0.5),
+      (uint32_t)(output->height * DESKTOP_MM_PER_PIXEL + 0.5),
   };
   properties->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   properties->planeReorderPossible = VK_FALSE;
@@ -118,9 +183,13 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayProperties2KHR(
     VkDisplayProperties2KHR *pProperties) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
   VK_OUTARRAY_MAKE_TYPED(VkDisplayProperties2KHR, out, pProperties, pPropertyCount);
-  if (wsi_display_present(wsi)) {
-    vk_outarray_append_typed(VkDisplayProperties2KHR, &out, properties) {
-      wsi_fill_display(wsi, &properties->displayProperties);
+  if (wsi_display_open(wsi, true)) {
+    for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++) {
+      if (!wsi->outputs[i].lit)
+        continue;
+      vk_outarray_append_typed(VkDisplayProperties2KHR, &out, properties) {
+        wsi_fill_display(&wsi->outputs[i], &properties->displayProperties);
+      }
     }
   }
   return vk_outarray_status(&out);
@@ -131,9 +200,13 @@ wsi_GetPhysicalDeviceDisplayPropertiesKHR(VkPhysicalDevice physicalDevice, uint3
                                           VkDisplayPropertiesKHR *pProperties) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
   VK_OUTARRAY_MAKE_TYPED(VkDisplayPropertiesKHR, out, pProperties, pPropertyCount);
-  if (wsi_display_present(wsi)) {
-    vk_outarray_append_typed(VkDisplayPropertiesKHR, &out, properties) {
-      wsi_fill_display(wsi, properties);
+  if (wsi_display_open(wsi, true)) {
+    for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++) {
+      if (!wsi->outputs[i].lit)
+        continue;
+      vk_outarray_append_typed(VkDisplayPropertiesKHR, &out, properties) {
+        wsi_fill_display(&wsi->outputs[i], properties);
+      }
     }
   }
   return vk_outarray_status(&out);
@@ -147,10 +220,15 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayPlaneProperties2KHR(
   if (!wsi_display_present(wsi))
     return vk_outarray_status(&out);
 
-  vk_outarray_append_typed(VkDisplayPlaneProperties2KHR, &out, properties) {
-    properties->displayPlaneProperties.currentDisplay = wsi_display_handle(wsi);
-    properties->displayPlaneProperties.currentStackIndex = 0;
+  simple_mtx_lock(&wsi->lock);
+  for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++) {
+    vk_outarray_append_typed(VkDisplayPlaneProperties2KHR, &out, properties) {
+      properties->displayPlaneProperties.currentDisplay =
+          wsi->outputs[i].lit ? wsi_display_handle(&wsi->outputs[i]) : VK_NULL_HANDLE;
+      properties->displayPlaneProperties.currentStackIndex = 0;
+    }
   }
+  simple_mtx_unlock(&wsi->lock);
   return vk_outarray_status(&out);
 }
 
@@ -162,10 +240,15 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayPlanePropertiesKHR(
   if (!wsi_display_present(wsi))
     return vk_outarray_status(&out);
 
-  vk_outarray_append_typed(VkDisplayPlanePropertiesKHR, &out, properties) {
-    properties->currentDisplay = wsi_display_handle(wsi);
-    properties->currentStackIndex = 0;
+  simple_mtx_lock(&wsi->lock);
+  for (uint32_t i = 0; i < DESKTOP_MAX_OUTPUTS; i++) {
+    vk_outarray_append_typed(VkDisplayPlanePropertiesKHR, &out, properties) {
+      properties->currentDisplay =
+          wsi->outputs[i].lit ? wsi_display_handle(&wsi->outputs[i]) : VK_NULL_HANDLE;
+      properties->currentStackIndex = 0;
+    }
   }
+  simple_mtx_unlock(&wsi->lock);
   return vk_outarray_status(&out);
 }
 
@@ -174,26 +257,30 @@ wsi_GetDisplayPlaneSupportedDisplaysKHR(VkPhysicalDevice physicalDevice, uint32_
                                         uint32_t *pDisplayCount, VkDisplayKHR *pDisplays) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
   VK_OUTARRAY_MAKE_TYPED(VkDisplayKHR, out, pDisplays, pDisplayCount);
-  if ((planeIndex == 0) && wsi_display_present(wsi)) {
-    vk_outarray_append_typed(VkDisplayKHR, &out, display) { *display = wsi_display_handle(wsi); }
+  if ((planeIndex < DESKTOP_MAX_OUTPUTS) && wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayKHR, &out, display) {
+      *display = wsi_display_handle(&wsi->outputs[planeIndex]);
+    }
   }
   return vk_outarray_status(&out);
 }
 
-static void wsi_fill_mode(struct wsi_display *wsi, VkDisplayModePropertiesKHR *properties) {
-  properties->displayMode = wsi_mode_handle(wsi);
-  properties->parameters.visibleRegion = (VkExtent2D){wsi->width, wsi->height};
-  properties->parameters.refreshRate = DESKTOP_REFRESH_MILLIHERTZ;
+static void wsi_fill_mode(struct wsi_desktop_output *output,
+                          VkDisplayModePropertiesKHR *properties) {
+  properties->displayMode = wsi_mode_handle(output);
+  properties->parameters.visibleRegion = (VkExtent2D){output->width, output->height};
+  properties->parameters.refreshRate = output->refresh_millihertz;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayModeProperties2KHR(
     VkPhysicalDevice physicalDevice, VkDisplayKHR display, uint32_t *pPropertyCount,
     VkDisplayModeProperties2KHR *pProperties) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  struct wsi_desktop_output *output = wsi_output_of(wsi, display);
   VK_OUTARRAY_MAKE_TYPED(VkDisplayModeProperties2KHR, out, pProperties, pPropertyCount);
-  if ((display == wsi_display_handle(wsi)) && wsi_display_present(wsi)) {
+  if (output && wsi_display_present(wsi) && output->lit) {
     vk_outarray_append_typed(VkDisplayModeProperties2KHR, &out, properties) {
-      wsi_fill_mode(wsi, &properties->displayModeProperties);
+      wsi_fill_mode(output, &properties->displayModeProperties);
     }
   }
   return vk_outarray_status(&out);
@@ -203,16 +290,18 @@ VKAPI_ATTR VkResult VKAPI_CALL
 wsi_GetDisplayModePropertiesKHR(VkPhysicalDevice physicalDevice, VkDisplayKHR display,
                                 uint32_t *pPropertyCount, VkDisplayModePropertiesKHR *pProperties) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  struct wsi_desktop_output *output = wsi_output_of(wsi, display);
   VK_OUTARRAY_MAKE_TYPED(VkDisplayModePropertiesKHR, out, pProperties, pPropertyCount);
-  if ((display == wsi_display_handle(wsi)) && wsi_display_present(wsi)) {
+  if (output && wsi_display_present(wsi) && output->lit) {
     vk_outarray_append_typed(VkDisplayModePropertiesKHR, &out, properties) {
-      wsi_fill_mode(wsi, properties);
+      wsi_fill_mode(output, properties);
     }
   }
   return vk_outarray_status(&out);
 }
 
-/* The display has only the mode firmware set; nothing here can change it. */
+/* Each output has only the mode it is lit at; the compositor lights them, and nothing here can
+ * change it. */
 VKAPI_ATTR VkResult VKAPI_CALL
 wsi_CreateDisplayModeKHR(VkPhysicalDevice physicalDevice, VkDisplayKHR display,
                          const VkDisplayModeCreateInfoKHR *pCreateInfo,
@@ -224,7 +313,10 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayPlaneCapabilitiesKHR(
     VkPhysicalDevice physicalDevice, VkDisplayModeKHR mode, uint32_t planeIndex,
     VkDisplayPlaneCapabilitiesKHR *pCapabilities) {
   struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
-  VkExtent2D extent = {wsi->width, wsi->height};
+  struct wsi_desktop_output *output = wsi_output_of_mode(wsi, mode);
+  if (!output)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  VkExtent2D extent = {output->width, output->height};
 
   /* The plane covers the whole display, unscaled and opaque. */
   *pCapabilities = (VkDisplayPlaneCapabilitiesKHR){
@@ -271,10 +363,17 @@ VKAPI_ATTR VkResult VKAPI_CALL wsi_CreateDisplayPlaneSurfaceKHR(
   return VK_SUCCESS;
 }
 
+/* The output a display surface was made for, or NULL. */
+static struct wsi_desktop_output *wsi_output_of_surface(struct wsi_display *wsi,
+                                                        VkIcdSurfaceBase *surface) {
+  return wsi_output_of_mode(wsi, ((VkIcdSurfaceDisplay *)surface)->displayMode);
+}
+
 static VkResult wsi_display_surface_get_support(VkIcdSurfaceBase *surface,
                                                 struct wsi_device *wsi_device,
                                                 uint32_t queueFamilyIndex, VkBool32 *pSupported) {
-  *pSupported = wsi_display_present(wsi_display_of(wsi_device));
+  struct wsi_display *wsi = wsi_display_of(wsi_device);
+  *pSupported = wsi_display_present(wsi) && wsi_output_of_surface(wsi, surface);
   return VK_SUCCESS;
 }
 
@@ -283,14 +382,15 @@ static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
                                                       const void *info_next,
                                                       VkSurfaceCapabilities2KHR *caps) {
   struct wsi_display *wsi = wsi_display_of(wsi_device);
-  if (!wsi_display_present(wsi))
+  struct wsi_desktop_output *output = wsi_output_of_surface(wsi, surface);
+  if (!wsi_display_present(wsi) || !output || !output->lit)
     return VK_ERROR_SURFACE_LOST_KHR;
 
-  /* Images are the display's size. Three at least: one shown, one queued behind it, and one being
+  /* Images are the output's size. Three at least: one shown, one queued behind it, and one being
    * drawn, so a program drawing flat out presents without waiting and acquires only when it is two
    * frames ahead of the screen. */
   VkSurfaceCapabilitiesKHR *capabilities = &caps->surfaceCapabilities;
-  VkExtent2D extent = {wsi->width, wsi->height};
+  VkExtent2D extent = {output->width, output->height};
   capabilities->minImageCount = 3;
   capabilities->maxImageCount = 0;
   capabilities->currentExtent = extent;
@@ -385,9 +485,12 @@ static VkResult wsi_display_surface_get_present_rectangles(VkIcdSurfaceBase *sur
                                                            struct wsi_device *wsi_device,
                                                            uint32_t *pRectCount, VkRect2D *pRects) {
   struct wsi_display *wsi = wsi_display_of(wsi_device);
+  struct wsi_desktop_output *output = wsi_output_of_surface(wsi, surface);
   VK_OUTARRAY_MAKE_TYPED(VkRect2D, out, pRects, pRectCount);
-  vk_outarray_append_typed(VkRect2D, &out, rect) {
-    *rect = (VkRect2D){.offset = {0, 0}, .extent = {wsi->width, wsi->height}};
+  if (output) {
+    vk_outarray_append_typed(VkRect2D, &out, rect) {
+      *rect = (VkRect2D){.offset = {0, 0}, .extent = {output->width, output->height}};
+    }
   }
   return vk_outarray_status(&out);
 }
@@ -411,6 +514,11 @@ struct wsi_desktop_present {
 struct wsi_desktop_swapchain {
   struct wsi_swapchain base;
   struct wsi_display *wsi;
+
+  /* The output it presents on, and its size, which the output had when the swapchain was made. */
+  uint32_t output;
+  uint32_t width;
+  uint32_t height;
 
   /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
    * present reaches the screen, a present is queued, or the thread is to stop. */
@@ -546,13 +654,14 @@ static int wsi_desktop_present_thread(void *argument) {
         chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
       desktop_gpu_presentation presentation = {
-          .width = chain->wsi->width,
-          .height = chain->wsi->height,
+          .width = chain->width,
+          .height = chain->height,
           .format = DESKTOP_GPU_FORMAT_B8G8R8A8,
           .stride = image->base.row_pitches[0],
           .offset = (uint32_t)image->base.offsets[0],
           .flags = DESKTOP_GPU_PRESENT_WAIT,
           .modifier = image->base.drm_modifier,
+          .output = chain->output,
       };
       uint32_t timeline = 0;
       uint64_t completion = 0;
@@ -658,10 +767,19 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
                                                      const VkAllocationCallbacks *pAllocator,
                                                      struct wsi_swapchain **swapchain_out) {
   struct wsi_display *wsi = wsi_display_of(wsi_device);
-  if (!wsi_display_present(wsi))
+  if (!wsi_display_open(wsi, true))
     return VK_ERROR_SURFACE_LOST_KHR;
-  if ((pCreateInfo->imageExtent.width != wsi->width) ||
-      (pCreateInfo->imageExtent.height != wsi->height) || !wsi_device->supports_modifiers)
+  simple_mtx_lock(&wsi->lock);
+  struct wsi_desktop_output *output = wsi_output_of_surface(wsi, icd_surface);
+  bool lit = output && output->lit;
+  uint32_t identifier = output ? wsi_output_identifier(wsi, output) : 0;
+  uint32_t width = lit ? output->width : 0;
+  uint32_t height = lit ? output->height : 0;
+  simple_mtx_unlock(&wsi->lock);
+  if (!lit)
+    return VK_ERROR_SURFACE_LOST_KHR;
+  if ((pCreateInfo->imageExtent.width != width) || (pCreateInfo->imageExtent.height != height) ||
+      !wsi_device->supports_modifiers)
     return VK_ERROR_INITIALIZATION_FAILED;
 
   /* At least the three the surface reports as its minimum, even for an application asking for
@@ -708,6 +826,9 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
   chain->base.present_mode = VK_PRESENT_MODE_FIFO_KHR;
   chain->base.image_count = count;
   chain->wsi = wsi;
+  chain->output = identifier;
+  chain->width = width;
+  chain->height = height;
   chain->shown = -1;
   chain->status = VK_SUCCESS;
   mtx_init(&chain->lock, mtx_plain);

@@ -123,9 +123,11 @@ interface GpuResource {
   # Revokes every mapping before the device is allowed to reuse the aperture range.
   unmap @2 () -> ();
 
-  # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB, including its
-  # format values (1 is B8G8R8A8, 2 is B8G8R8X8); the first version accepts one packed plane and a
-  # full-resource rectangle. kNotReady while Output.blank has output 0 off, or it is unlit.
+  # Presents a blob directly on the display's output `output`, an identifier Display.outputs
+  # gives, at the mode it is lit at. The four-plane metadata follows SET_SCANOUT_BLOB, including
+  # its format values (1 is B8G8R8A8, 2 is B8G8R8X8); the first version accepts one packed plane
+  # and a full-resource rectangle. kNotReady while Output.blank has the output off, or it is unlit,
+  # and kInvalid for an output the display does not have.
   #
   # With `timeline` zero the blob is on the screen when this answers. Otherwise the answer means the
   # flip is queued, and `completion` is reached on that timeline of the resource's context once the
@@ -138,7 +140,7 @@ interface GpuResource {
   # Only a channel made or adopted through a display's accelerator can present, since the screen is
   # the display's: one made through a gpu device answers kAccessDenied. See drivers/gpu.md.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
-              stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64)
+              stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64, output :UInt32)
           -> (completion :UInt64, timeline :UInt32);
 
   # Permanently closes the resource, for every channel to it. Closing the last channel has the same

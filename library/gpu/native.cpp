@@ -91,9 +91,10 @@ struct desktop_gpu {
   uint32_t maxTimelines = 0;
   uint64_t apertureSize = 0;
   std::vector<uint64_t> presentModifiers;
-  // Reached as a display's accelerator: the display's mode. Zero otherwise, as for a gpu device.
-  uint32_t displayWidth = 0;
-  uint32_t displayHeight = 0;
+  // Reached as a display's accelerator: the display, which says which of its outputs are lit for
+  // resources to be presented on. Null otherwise, as for a gpu device.
+  std::unique_ptr<desktop::base::rpc::Client> displayTransport;
+  std::unique_ptr<desktop::rpc::Display::Client> display;
 };
 
 struct desktop_gpu_context {
@@ -244,31 +245,19 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool display, b
     openDisplay.setName("display/0");
     auto opened = co_await openDisplay.send();
     if (opened.ok()) {
-      desktop::base::Channel displayChannel = opened.handles.device.take();
-      desktop::base::rpc::Client displayTransport(gpu.executor, std::move(displayChannel),
-                                                  desktop::rpc::Display::kInterfaceId);
-      desktop::rpc::Display::Client displayClient(displayTransport);
-      displayTransport.start();
-      // The mode is output 0's, the output the accelerator's resources are presented on.
-      auto outputRequest = displayClient.outputRequest();
-      outputRequest.setIdentifier(0);
-      auto output = co_await outputRequest.send();
-      auto accelerated = co_await displayClient.acceleratorRequest().send();
-      displayTransport.stop();
+      // Kept open for desktop_gpu_display_outputs.
+      gpu.displayTransport = std::make_unique<desktop::base::rpc::Client>(
+          gpu.executor, opened.handles.device.take(), desktop::rpc::Display::kInterfaceId);
+      gpu.display = std::make_unique<desktop::rpc::Display::Client>(*gpu.displayTransport);
+      gpu.displayTransport->start();
+      auto accelerated = co_await gpu.display->acceleratorRequest().send();
       if (accelerated.ok()) {
         okay = co_await adopt(gpu, accelerated.handles.gpu.take(), kAnyProtocol);
       }
-      if (okay && output.ok()) {
-        desktop::base::rpc::Client outputTransport(gpu.executor, output.handles.output.take(),
-                                                   desktop::rpc::Output::kInterfaceId);
-        desktop::rpc::Output::Client outputClient(outputTransport);
-        outputTransport.start();
-        auto mode = co_await outputClient.modeRequest().send();
-        outputTransport.stop();
-        if (mode.ok()) {
-          gpu.displayWidth = mode.results().getWidth();
-          gpu.displayHeight = mode.results().getHeight();
-        }
+      if (!okay) {
+        gpu.displayTransport->stop();
+        gpu.display.reset();
+        gpu.displayTransport.reset();
       }
     }
   }
@@ -576,6 +565,7 @@ desktop::base::Task presentResource(desktop_gpu_resource &resource,
   request.setOffset(presentation.offset);
   request.setWait(presentation.flags & DESKTOP_GPU_PRESENT_WAIT);
   request.setModifier(presentation.modifier);
+  request.setOutput(presentation.output);
   auto presented = co_await request.send();
   okay = presented.ok();
   if (okay) {
@@ -584,6 +574,44 @@ desktop::base::Task presentResource(desktop_gpu_resource &resource,
   } else if (presented.status() != desktop::SystemCallError::kNotReady) {
     desktop::base::logWarning("Presenting a GPU blob failed with %ld.",
                               static_cast<long>(presented.status()));
+  }
+  done.signal();
+}
+
+// The display's lit outputs, in the order it lists them, as many as `capacity` holds; `count` is
+// how many there are.
+desktop::base::Task listOutputs(desktop_gpu &gpu, desktop_gpu_display_output *outputs,
+                                uint32_t capacity, uint32_t &count, bool &okay, Completion &done) {
+  // Drivers count generations from 1, so this is answered at once.
+  auto request = gpu.display->outputsRequest();
+  request.setSince(0);
+  auto listed = co_await request.send();
+  okay = listed.ok();
+  if (!okay) {
+    desktop::base::logWarning("Listing the display's outputs failed with %ld.",
+                              static_cast<long>(listed.status()));
+    done.signal();
+    co_return;
+  }
+  count = 0;
+  for (auto output : listed.results().getOutputs()) {
+    auto mode = output.getMode();
+    if (!output.getLit() || !mode.getWidth() || !mode.getHeight()) {
+      continue;
+    }
+    if (count < capacity) {
+      auto &into = outputs[count];
+      into = {};
+      into.identifier = output.getIdentifier();
+      into.width = mode.getWidth();
+      into.height = mode.getHeight();
+      into.refresh_millihertz = mode.getRefreshMillihertz();
+      auto connector = output.getConnector();
+      auto length = std::min<size_t>(connector.size(), sizeof(into.connector) - 1);
+      memcpy(into.connector, connector.cStr(), length);
+      into.connector[length] = 0;
+    }
+    ++count;
   }
   done.signal();
 }
@@ -709,6 +737,9 @@ void stopCalls(desktop_gpu &gpu) {
           if (gpu.transport) {
             gpu.transport->stop();
           }
+          if (gpu.displayTransport) {
+            gpu.displayTransport->stop();
+          }
         },
         done);
   });
@@ -825,13 +856,16 @@ desktop_gpu *desktop_gpu_open_display() {
   return gpu.release();
 }
 
-int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t *height) {
-  if (!gpu || !width || !height || !gpu->displayWidth) {
+int desktop_gpu_display_outputs(desktop_gpu *gpu, desktop_gpu_display_output *outputs,
+                                uint32_t *count) {
+  if (!gpu || !count || (*count && !outputs) || !gpu->display) {
     return -1;
   }
-  *width = gpu->displayWidth;
-  *height = gpu->displayHeight;
-  return 0;
+  auto capacity = *count;
+  bool okay = false;
+  call(*gpu,
+       [&](Completion &done) { return listOutputs(*gpu, outputs, capacity, *count, okay, done); });
+  return okay ? 0 : -1;
 }
 
 void desktop_gpu_close(desktop_gpu *gpu) {

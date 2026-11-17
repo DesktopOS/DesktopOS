@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <pthread.h>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,10 @@ namespace desktop::drawing {
 class VulkanContext;
 class VulkanDisplay;
 } // namespace desktop::drawing
+
+namespace skgpu::graphite {
+class Recorder;
+} // namespace skgpu::graphite
 
 namespace desktop::compositor {
 
@@ -54,44 +59,30 @@ struct Scanout {
   std::atomic<bool> refused = false;
 };
 
-// The Scene drawn with Graphite into the display's swapchain images, and window buffers the GPU
-// samples in place. See services/windows.md, Backends.
-//
-// A pass is begin(), Scene::composite on the canvas it returns, then finish(), which queues the
-// image and returns its present ID without waiting for it to be shown. Each image is redrawn where
-// it differs from the last one presented, so a pass draws its own damage and whatever the image
-// missed since it was last drawn.
-//
-// A thread of this backend's waits for each present to reach the screen, and the executor learns of
-// it by awaiting shown(). That is when a pass's commits may be answered, since until then a buffer
-// they replaced may still be sampled.
-//
-// close() stops presenting and keeps everything else: buffers already made stay valid for their
-// clients, and their raster images let the CPU path draw them. A buffer keeps the GPU connection
-// and Vulkan context it was made with for as long as it lasts, so the backend itself may go before
-// them once another has replaced it; only the backend that made a buffer samples its texture
-// (maker).
-class GpuBackend {
+// The GPU the compositor composes on: the connection to the driver, the Vulkan context on it, and
+// the window buffers made and attached through them, which every output composing on it samples in
+// place. Each output presents through a GpuBackend of its own on the one device. A buffer keeps the
+// device it was made with for as long as it lasts, so a device outlives its backends while any
+// buffer of its is in use. See services/windows.md, Backends.
+class GpuDevice : public std::enable_shared_from_this<GpuDevice> {
 public:
-  // Null, with `why`, where no GPU speaks the AMD native protocol, there is no Vulkan display, or
-  // the display is not `width` by `height`.
-  static std::unique_ptr<GpuBackend> open(uint32_t width, uint32_t height, std::string &why);
+  // Null, with `why`, where no GPU speaks the AMD native protocol or no Vulkan context can present.
+  static std::shared_ptr<GpuDevice> open(std::string &why);
 
-  ~GpuBackend();
-  GpuBackend(const GpuBackend &) = delete;
-  GpuBackend &operator=(const GpuBackend &) = delete;
+  ~GpuDevice();
+  GpuDevice(const GpuDevice &) = delete;
+  GpuDevice &operator=(const GpuDevice &) = delete;
 
-  const std::string &deviceName() const;
+  const std::string &name() const;
 
   // What WindowMemory::maker holds for the buffers this makes and attaches.
-  const void *maker() const { return device_.get(); }
+  const void *maker() const { return this; }
 
-  // Whether passes present through this, which close() ends.
-  bool presenting() const { return display_ != nullptr; }
+  drawing::VulkanContext &context() { return *context_; }
 
-  // The display's size in pixels, which the screen must keep for this to present.
-  uint32_t width() const { return width_; }
-  uint32_t height() const { return height_; }
+  // The display's GPU, through which client buffers are presented as they are, or null where it
+  // cannot be opened, and then nothing is.
+  const std::shared_ptr<desktop_gpu> &displayGpu() const { return displayGpu_; }
 
   // A buffer the client maps and the GPU samples, which the CPU can also read.
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
@@ -100,10 +91,63 @@ public:
   // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
   // samples in place: only in a layout without compression metadata, linear or one the display can
   // scan out, and only if the layout fits in the memory, as the driver gives its size. Nothing,
-  // with `why` and the error Window.attach answers, otherwise. An opaque buffer the display's size
-  // also gets a Scanout, so the display can show it as it is.
+  // with `why` and the error Window.attach answers, otherwise. An opaque buffer the size of one of
+  // `showable`, the outputs composing on the GPU, also gets a Scanout, so its output can show it
+  // as it is.
   std::optional<WindowMemory> attach(desktop::base::Channel resource, const GpuLayout &layout,
-                                     std::string &why, desktop::SystemCallError &error);
+                                     std::span<const SkISize> showable, std::string &why,
+                                     desktop::SystemCallError &error);
+
+private:
+  GpuDevice() = default;
+
+  desktop_gpu *gpu_ = nullptr;
+  std::unique_ptr<drawing::VulkanContext> context_;
+  // What wraps the buffers' images, which any output's recorder then draws. Before the context
+  // in destruction.
+  std::unique_ptr<skgpu::graphite::Recorder> recorder_;
+  std::shared_ptr<desktop_gpu> displayGpu_;
+};
+
+// The Scene drawn with Graphite into one output's swapchain images, sampling the device's window
+// buffers in place. See services/windows.md, Backends.
+//
+// A pass is begin(), Scene::composite on the canvas it returns, then finish(), which queues the
+// image and returns its present ID without waiting for it to be shown. Each image is redrawn where
+// it differs from the last one presented, so a pass draws its own damage and whatever the image
+// missed since it was last drawn. Passes of two outputs' backends must not interleave: each is
+// drawn and finished before another begins.
+//
+// A thread of this backend's waits for each present to reach the screen, and the executor learns of
+// it by awaiting shown(). That is when a pass's commits may be answered, since until then a buffer
+// they replaced may still be sampled.
+//
+// close() stops presenting. The device, and the buffers made through it, stay valid for their
+// clients and for other outputs' backends, and their raster images let the CPU path draw them.
+class GpuBackend {
+public:
+  // Composition onto the display's output `output`, whose connector is `connector`. Null, with
+  // `why`, where it has no Vulkan display, or it is not `width` by `height`.
+  static std::unique_ptr<GpuBackend> open(std::shared_ptr<GpuDevice> device, uint32_t output,
+                                          const std::string &connector, uint32_t width,
+                                          uint32_t height, std::string &why);
+
+  ~GpuBackend();
+  GpuBackend(const GpuBackend &) = delete;
+  GpuBackend &operator=(const GpuBackend &) = delete;
+
+  GpuDevice &device() { return *device_; }
+  const std::shared_ptr<GpuDevice> &sharedDevice() const { return device_; }
+
+  // What WindowMemory::maker holds for the buffers this samples.
+  const void *maker() const { return device_->maker(); }
+
+  // Whether passes present through this, which close() ends.
+  bool presenting() const { return display_ != nullptr; }
+
+  // The output's size in pixels, which the screen must keep for this to present.
+  uint32_t width() const { return width_; }
+  uint32_t height() const { return height_; }
 
   // Captures the current workspace (including an interrupted slide) into an independent GPU
   // image. Submits the copy before any subsequent pass can release the sampled client buffers.
@@ -169,15 +213,9 @@ public:
 private:
   GpuBackend() = default;
 
-  // The connection and Vulkan context, shared with every buffer made through them.
-  struct Device;
-  std::shared_ptr<Device> device_;
-  // device_'s, for brevity.
-  desktop_gpu *gpu_ = nullptr;
-  drawing::VulkanContext *context_ = nullptr;
-  // The display's GPU, through which client buffers are presented as they are; null where it
-  // cannot be opened, and then nothing is.
-  std::shared_ptr<desktop_gpu> displayGpu_;
+  std::shared_ptr<GpuDevice> device_;
+  // The display's identifier for the output.
+  uint32_t output_ = 0;
   std::unique_ptr<drawing::VulkanDisplay> display_;
 
   // What each swapchain image missed, by its surface.

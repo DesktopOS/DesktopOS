@@ -166,9 +166,11 @@ A context created with `VulkanContext::Use::kDisplay` also enables `VK_KHR_surfa
 `VK_KHR_display` on the instance and `VK_KHR_swapchain` on the device where they are
 offered, and prefers a device that reports a display. Without them it still draws
 offscreen. [`drawing::VulkanDisplay`](../../user-include/drawing/vulkan.h) then takes the
-first display in its first mode on plane 0, which is what the
-[Mesa port's WSI](../../ports/mesa/README.md#presenting) offers where the AMD GPU or Venus
-drives the screen. `open` fails with a reason anywhere else.
+display named for the connector it is given, or the first with none, in its first mode on the
+plane that shows it, which is what the [Mesa port's WSI](../../ports/mesa/README.md#presenting)
+offers for each lit output where the AMD GPU or Venus drives the screen. A context can open one
+for each output; each has its own recorder, and draws the context's images, such as shared
+images wrapped on another recorder. `open` fails with a reason anywhere else.
 
 The swapchain has the surface's minimum image count, at least two, in
 `B8G8R8A8_UNORM` with FIFO presentation. Each image is wrapped once as a Graphite surface on

@@ -284,24 +284,29 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       whether or not the context that made it still exists. It leaves that context's quota
       when that context releases it.
 
-    A `GpuResource`'s `present` flips the display to a frame buffer blob that holds the
-    display's mode (its size, 32-bit B8G8R8X8 or B8G8R8A8) at the next vertical sync:
-    linear with firmware's pitch from a 256-byte-aligned offset, or in GFX9's `64K_S_X`
-    layout, the one DRM format modifier `capabilities` offers, in whole 64 KB tiles from a
-    tile boundary. A present in a layout the pipe does not have writes the pipe's layout
-    registers and the address under the timing generator's update lock, so both change at
-    one vertical update, and every flip checks the pipe's underflow status, logging an
-    underflow. See [The display engine](#the-display-engine).
-    At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
-    written; its completion is on timeline 3 and is reached when the flip interrupt says the
-    blob is on the screen. One flip is in flight at a time, so a present made while another
-    is waiting waits for it. `Output.flush` copies its rectangles from the framebuffer
-    callers draw into to the surface the pipe scans out, and unblanking copies all of it,
-    since a caller need not flush while the screen is dark. `Output.flush` flips back to
-    the CPU surface, and a blob, or
-    everything of a context's, leaves the screen before its memory is freed. A flip whose
-    interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
-    a warning. See [display.cpp](display.cpp). On the laptop with commit `23d78cd5`, six
+    A `GpuResource`'s `present` flips the pipe of the output it names, the panel's for output
+    0 and pipe 1 for a lit connector's (see [Lighting a connector](#lighting-a-connector)),
+    to a frame buffer blob that holds that output's mode (its size, 32-bit B8G8R8X8 or
+    B8G8R8A8) at the next vertical sync: linear with the pipe's pitch from a 256-byte-aligned
+    offset, or in GFX9's `64K_S_X` layout, the one DRM format modifier `capabilities` offers,
+    in whole 64 KB tiles from a tile boundary. An output not lit answers `kNotReady`. A
+    present in a layout the pipe does not have writes the pipe's layout registers and the
+    address under its timing generator's update lock, so both change at one vertical update,
+    and every flip checks the pipe's underflow status, logging an underflow. See
+    [The display engine](#the-display-engine). Each pipe has a `Presenter` of its own
+    ([display.cpp](display.cpp)), with that pipe's instance of every register: the panel's
+    starts on firmware's surface at bind, when the driver logs the pipe's registers as firmware
+    left them, and pipe 1's starts once the pipe is lit and stops, back on its CPU surface,
+    before it is put out. It answers once the flip is written; its completion is on timeline 3
+    and is reached when the pipe's flip interrupt (`HUBP<n>_FLIP`, source `0x4f` plus the
+    pipe) says the blob is on the screen. One flip is in flight on each pipe at a time, so a
+    present made while another is waiting waits for it. `Output.flush` copies its rectangles
+    from the framebuffer callers draw into to the surface the pipe scans out, and unblanking
+    copies all of it, since a caller need not flush while the screen is dark. `Output.flush`
+    flips back to the CPU surface, and a blob, or everything of a context's, leaves every
+    pipe before its memory is freed. A flip whose interrupt has not come after 100 ms
+    completes once `FLIP_CONTROL` says it is done, with a warning. See
+    [display.cpp](display.cpp). On the laptop with commit `23d78cd5`, six
     presents of two blobs in turn completed 16.6 ms apart, one a frame, each by its
     interrupt.
 
@@ -660,8 +665,9 @@ engine's four, as amdgpu lit the laptop's HDMI monitor ([pipe.cpp](pipe.cpp)), a
 there is a recorded schedule for the mode (below); any other answers `kNoCall`. The output's
 framebuffer is a RAM pageset sized for 3840x2160 and costing memory only as it is written; `flush`
 copies into a surface from the frame buffer heap that the pipe scans out, linear 32-bit with rows
-on 64 pixels, as the panel's output copies into firmware's scanout. The pipe has no cursor, so the
-compositor draws its own there, and `blank` has the timing generator send black.
+on 64 pixels, as the panel's output copies into firmware's scanout. Once lit, the pipe's
+`Presenter` flips it to presented blobs, shows its cursor (whose deadlines the schedule sets) and
+blanks it as the panel's does, timing generator first.
 
 Lighting is amdgpu's sequence from the console capture (The HDMI port), with the pipe's instance of
 every block: the SMU told of two displays, the display clock raised for both (246 MHz) and the
@@ -708,7 +714,8 @@ display at 241.5 MHz, so only the Dell's preferred mode lights. The panel's pipe
 deadlines whatever is lit. Working the schedule out for any mode is laptop phase L3
 ([displays-proposal.md](../../services/displays-proposal.md#laptop-phases)). Only pipe 1 is used, so
 one connector is lit at a time; a DisplayPort display, which needs link training over AUX, is not
-lit. Written on 2026-11-16 and not yet run on the laptop.
+lit. On the laptop (2026-11-17) the Dell lit and showed the compositor's desktop drawn on the CPU;
+flips, the cursor and blanking through the pipe's `Presenter` are not yet tried there.
 
 ## Suspend and resume
 
@@ -1511,9 +1518,10 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   (OTG 0 and HUBP 0), in firmware's mode, with firmware's delivery deadlines. A connector's
   display lights on pipe 1 only at a mode whose deadlines and watermarks amdgpu's were recorded
   for, which is the laptop's HDMI monitor's preferred mode, over TMDS only, and is shown through
-  the CPU; see [Lighting a connector](#lighting-a-connector). Computing deadlines for any mode
-  with amdgpu's display mode library, flips, the cursor and GPU composition on that pipe, DCC, and
-  splitting a picture across two pipes as amdgpu does are planned in
+  the CPU or presented blobs; see [Lighting a connector](#lighting-a-connector). A tiled blob on
+  pipe 1 keeps the recorded schedule's deadlines, which amdgpu worked out for a linear surface.
+  Computing deadlines for any mode with amdgpu's display mode library, DCC, and splitting a
+  picture across two pipes as amdgpu does are planned in
   [displays-proposal.md](../../services/displays-proposal.md#laptop-phases).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a

@@ -7,6 +7,8 @@
  *   Desktop Core Program
  **********************************************************/
 #include "gpu-backend.h"
+#include "include/gpu/graphite/Context.h"
+#include "include/gpu/graphite/Recorder.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
 #include <base/files.h>
@@ -49,50 +51,66 @@ struct Shared {
 };
 } // namespace
 
-// The GPU connection and the Vulkan context on it, closed once neither the backend nor any buffer
-// made through them needs them. The context goes first: its device's memory is the connection's.
-struct GpuBackend::Device {
-  desktop_gpu *gpu = nullptr;
-  std::unique_ptr<drawing::VulkanContext> context;
-
-  ~Device() {
-    context.reset();
-    if (gpu) {
-      desktop_gpu_close(gpu);
-    }
-  }
-};
-
 Scanout::~Scanout() {
   if (resource) {
     desktop_gpu_resource_destroy(resource);
   }
 }
 
-std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, std::string &why) {
-  auto backend = std::unique_ptr<GpuBackend>(new GpuBackend());
-  backend->device_ = std::make_shared<Device>();
-  auto &device = *backend->device_;
+std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
+  auto device = std::shared_ptr<GpuDevice>(new GpuDevice());
 
   // Checked first, since it costs one call where making a Vulkan context loads Mesa: only a GPU the
   // AMD driver serves can share window memory and present.
-  device.gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
-  if (!device.gpu) {
+  device->gpu_ = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!device->gpu_) {
     why = "no GPU speaks the AMD native protocol";
     return nullptr;
   }
-  backend->gpu_ = device.gpu;
 
   // Without multisampling. The compositor's paths are icons and the cursor, a few dozen pixels
   // across, and a whole-screen redraw that drew them took the GPU 20.7 ms at 200 MHz on the laptop
   // with it, against 1.2 ms for the windows' content alone.
-  device.context = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay,
-                                                  drawing::VulkanContext::Paths::kAtlas);
-  if (!device.context) {
+  device->context_ = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay,
+                                                    drawing::VulkanContext::Paths::kAtlas);
+  if (!device->context_) {
     return nullptr;
   }
-  backend->context_ = device.context.get();
-  backend->display_ = drawing::VulkanDisplay::open(*backend->context_, why);
+  device->recorder_ = device->context_->graphite().makeRecorder();
+  if (!device->recorder_) {
+    why = "Graphite made no recorder for window buffers";
+    return nullptr;
+  }
+
+  // Only a resource reached through the display's GPU may be presented, so client buffers shown as
+  // they are go through a connection of the compositor's own. Without it, everything is composed.
+  if (auto *display = desktop_gpu_open_display()) {
+    device->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
+  } else {
+    desktop::base::logWarning("The display's GPU could not be opened for showing window buffers "
+                              "as they are; every frame is composed.");
+  }
+  return device;
+}
+
+GpuDevice::~GpuDevice() {
+  displayGpu_.reset();
+  recorder_.reset();
+  context_.reset();
+  if (gpu_) {
+    desktop_gpu_close(gpu_);
+  }
+}
+
+const std::string &GpuDevice::name() const { return context_->deviceName(); }
+
+std::unique_ptr<GpuBackend> GpuBackend::open(std::shared_ptr<GpuDevice> device, uint32_t output,
+                                             const std::string &connector, uint32_t width,
+                                             uint32_t height, std::string &why) {
+  auto backend = std::unique_ptr<GpuBackend>(new GpuBackend());
+  backend->device_ = std::move(device);
+  backend->output_ = output;
+  backend->display_ = drawing::VulkanDisplay::open(backend->device_->context(), connector, why);
   if (!backend->display_) {
     return nullptr;
   }
@@ -100,7 +118,7 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
   // A present returns before its image is shown, and a pass answers the commits it carried only
   // once it is: until then a buffer they replaced may still be sampled.
   if (!backend->display_->waitsForPresents()) {
-    why = backend->context_->deviceName() + " cannot say when a present is on the screen";
+    why = backend->device_->name() + " cannot say when a present is on the screen";
     return nullptr;
   }
 
@@ -108,28 +126,12 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
   if (static_cast<uint32_t>(size.width()) != width ||
       static_cast<uint32_t>(size.height()) != height) {
     why = "the Vulkan display is " + std::to_string(size.width()) + "x" +
-          std::to_string(size.height()) + ", not the screen's " + std::to_string(width) + "x" +
+          std::to_string(size.height()) + ", not the output's " + std::to_string(width) + "x" +
           std::to_string(height);
     return nullptr;
   }
   backend->width_ = width;
   backend->height_ = height;
-
-  // Only a resource reached through the display's GPU may be presented, so client buffers shown as
-  // they are go through a connection of the compositor's own. Without it, everything is composed.
-  uint32_t displayWidth = 0;
-  uint32_t displayHeight = 0;
-  if (auto *display = desktop_gpu_open_display()) {
-    backend->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
-    if (desktop_gpu_display_mode(display, &displayWidth, &displayHeight) ||
-        (displayWidth != width) || (displayHeight != height)) {
-      backend->displayGpu_.reset();
-    }
-  }
-  if (!backend->displayGpu_) {
-    desktop::base::logWarning("The display's GPU could not be opened for showing window buffers "
-                              "as they are; every frame is composed.");
-  }
   return backend;
 }
 
@@ -140,19 +142,12 @@ GpuBackend::~GpuBackend() {
   display_.reset();
 }
 
-const std::string &GpuBackend::deviceName() const { return context_->deviceName(); }
-
-std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, bool translucent,
-                                             std::string &why) {
-  if (!display_) {
-    why = "the GPU backend is closed";
-    return std::nullopt;
-  }
-
+std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, bool translucent,
+                                            std::string &why) {
   auto shared = std::make_shared<Shared>();
-  shared->device = device_;
+  shared->device = shared_from_this();
   shared->image = context_->makeSharedImage(
-      display_->recorder(), {static_cast<int>(width), static_cast<int>(height)}, why, translucent);
+      *recorder_, {static_cast<int>(width), static_cast<int>(height)}, why, translucent);
   if (!shared->image) {
     return std::nullopt;
   }
@@ -199,15 +194,10 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, bo
   return memory;
 }
 
-std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
-                                               const GpuLayout &layout, std::string &why,
-                                               desktop::SystemCallError &error) {
-  error = desktop::SystemCallError::kNoCall;
-  if (!display_) {
-    why = "the GPU backend is closed";
-    return std::nullopt;
-  }
-
+std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
+                                              const GpuLayout &layout,
+                                              std::span<const SkISize> showable, std::string &why,
+                                              desktop::SystemCallError &error) {
   // Layouts with compression metadata are refused: the image is sampled in a layout the client goes
   // on writing it in, which only a layout without metadata keeps the same. The display's own
   // layouts are such, and a buffer in one could later be scanned out directly.
@@ -252,12 +242,15 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
       layout.stride,
       layout.offset,
       layout.modifier};
-  // An opaque buffer the display's size may make up the whole screen, and then the display can show
-  // it as it is, if the driver takes its layout and memory, which it says only when asked to show
-  // it. Made before the import below, which takes the descriptor.
+  // An opaque buffer an output's size may make up the whole of that output, which can then show it
+  // as it is, if the driver takes its layout and memory, which it says only when asked to show it.
+  // Made before the import below, which takes the descriptor.
   std::shared_ptr<Scanout> scanout;
-  if (displayGpu_ && !layout.premultiplied && (layout.width == width_) &&
-      (layout.height == height_)) {
+  auto fills = std::ranges::any_of(showable, [&layout](const SkISize &size) {
+    return (static_cast<uint32_t>(size.width()) == layout.width) &&
+           (static_cast<uint32_t>(size.height()) == layout.height);
+  });
+  if (displayGpu_ && !layout.premultiplied && fills) {
     if (auto *shown = desktop_gpu_resource_import(displayGpu_.get(), descriptor)) {
       scanout = std::make_shared<Scanout>();
       scanout->gpu = displayGpu_;
@@ -270,8 +263,8 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
     }
   }
 
-  auto image = context_->importImage(display_->recorder(), descriptor, imported, available, why,
-                                     layout.premultiplied);
+  auto image =
+      context_->importImage(*recorder_, descriptor, imported, available, why, layout.premultiplied);
   if (!image) {
     ::close(descriptor);
     return std::nullopt;
@@ -283,7 +276,7 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
   memory.texture = std::move(image);
   memory.scanout = std::move(scanout);
   memory.maker = maker();
-  memory.keep = device_;
+  memory.keep = shared_from_this();
   return memory;
 }
 
@@ -310,10 +303,10 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
   }
   skgpu::graphite::InsertRecordingInfo insertion;
   insertion.fRecording = recording.get();
-  auto inserted =
-      context_->graphite().insertRecording(insertion) == skgpu::graphite::InsertStatus::kSuccess;
+  auto &graphite = device_->context().graphite();
+  auto inserted = graphite.insertRecording(insertion) == skgpu::graphite::InsertStatus::kSuccess;
   // The same queue executes this copy before later presents whose completion releases buffers.
-  auto submitted = context_->graphite().submit();
+  auto submitted = graphite.submit();
   failed = !inserted || !submitted;
   return failed ? nullptr : image;
 }
@@ -392,6 +385,7 @@ void *GpuBackend::wait(void *argument) {
     auto result = drawing::VulkanDisplay::Wait::kTimedOut;
     auto refused = false;
     if (present.scanout) {
+      // A buffer another output's size is refused here rather than by the driver.
       const auto &scanout = *present.scanout;
       desktop_gpu_presentation presentation = {
           .width = scanout.width,
@@ -401,11 +395,13 @@ void *GpuBackend::wait(void *argument) {
           .offset = scanout.offset,
           .flags = DESKTOP_GPU_PRESENT_WAIT,
           .modifier = scanout.modifier,
+          .output = backend.output_,
       };
       uint32_t timeline = 0;
       uint64_t completion = 0;
-      refused = desktop_gpu_resource_present(scanout.resource, &presentation, &timeline,
-                                             &completion) != 0;
+      refused = (scanout.width != backend.width_) || (scanout.height != backend.height_) ||
+                (desktop_gpu_resource_present(scanout.resource, &presentation, &timeline,
+                                              &completion) != 0);
       result = drawing::VulkanDisplay::Wait::kShown;
     } else {
       for (;;) {

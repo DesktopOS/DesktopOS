@@ -140,8 +140,9 @@ private:
   Owned *owned_ = nullptr;
 };
 
-// The screen, taken through VK_KHR_display: a swapchain of images the display's size, each drawn as
-// a Graphite surface and presented in turn, first in first out at the display's rate.
+// One output of the display, taken through VK_KHR_display: a swapchain of images its size, each
+// drawn as a Graphite surface and presented in turn, first in first out at its rate. A context can
+// open one for each lit output.
 //
 // A frame is acquire(), drawing on the surface it returns, then present(). Drawing is recorded on
 // recorder(), which belongs to the display, and present() runs it and queues the image, returning
@@ -157,9 +158,11 @@ private:
 // Not thread-safe, and must be destroyed before its context.
 class Export VulkanDisplay {
 public:
-  // Null, with `why` saying what was missing, when the context was not created for the display or
-  // there is no display to present to.
-  static std::unique_ptr<VulkanDisplay> open(VulkanContext &context, std::string &why);
+  // The output whose connector is `connector`, as Display.outputs names it, or with none the first
+  // lit, at the mode it is lit at. Null, with `why` saying what was missing, when the context was
+  // not created for the display or that output is not lit.
+  static std::unique_ptr<VulkanDisplay> open(VulkanContext &context, const std::string &connector,
+                                             std::string &why);
 
   ~VulkanDisplay();
   VulkanDisplay(const VulkanDisplay &) = delete;
