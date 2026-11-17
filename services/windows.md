@@ -51,7 +51,8 @@ At startup, `Screen::chooseBackend` opens a `GpuBackend`
 `drawing::VulkanDisplay` can take `display/0`, and the display is the screen's size. That
 is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on the boot
 command line, the compositor stays on the CPU. The log says which it chose, and why when it
-is the CPU. Only the first output composes on the GPU; the others compose on the CPU.
+is the CPU. Only the first output composes on the GPU; the others compose on the CPU, drawing
+each window buffer's pages, so a buffer a client drew on the GPU shows only on the first output.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
