@@ -4144,6 +4144,58 @@ int tests(const char *output) {
       check(targets[1].area.x + targets[1].area.width == other->bounds.x + other->bounds.width,
             "the last target ends with its button");
     }
+    // Dragged a few units, a workspace's button drags its workspace out instead of acting, and the
+    // buttons of another output's bar take it there; its own bar's leave it be.
+    if (const auto *button = tree.find("workspace-2")) {
+      auto x = button->bounds.x + button->bounds.width / 2;
+      auto y = button->bounds.y + button->bounds.height / 2;
+      auto before = shown;
+      tree.press(x, y);
+      tree.hover(x + ui::Tree::kDragThreshold, y);
+      auto out = tree.takeDrag();
+      check(out && out->items.size() == 1 &&
+                out->items[0].format == shell::controls::kWorkspaceFormat &&
+                out->items[0].data == "2" && out->actions == window::kDragMove &&
+                out->label == "Other",
+            "dragging a workspace's button drags out its workspace, labeled with its name");
+      ui::DragOffer offer{
+          {std::string(shell::controls::kWorkspaceFormat)}, window::kDragMove, tree.dragging()};
+      bool changed = false;
+      check(tree.dragOver(x, y, offer, changed) == window::kDragNone,
+            "a workspace is not taken by its own bar");
+      tree.dragLeave();
+      tree.dragEnded();
+      check(shown == before, "a press that became a drag does not show its workspace");
+
+      std::vector<std::pair<uint32_t, uint32_t>> moved;
+      model.moveWorkspace = [&](uint32_t workspace, uint32_t output) {
+        moved.emplace_back(workspace, output);
+      };
+      ui::Tree other;
+      other.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
+      other.update(model.view({}, 1));
+      other.layout(1280, 28, 3);
+      if (const auto *there = other.find("workspace-3")) {
+        auto tx = there->bounds.x + there->bounds.width / 2;
+        auto ty = there->bounds.y + there->bounds.height / 2;
+        offer.own = nullptr;
+        changed = false;
+        check(other.dragOver(tx, ty, offer, changed) == window::kDragMove && changed,
+              "another output's bar takes a workspace dragged onto its button");
+        other.drop(tx, ty, window::kDragMove,
+                   {{std::string(shell::controls::kWorkspaceFormat), "2"}});
+        check(moved.size() == 1 && moved[0] == std::pair<uint32_t, uint32_t>{2, 1},
+              "a workspace dropped on another output's bar is moved to that output");
+        offer.formats = {"text/plain"};
+        check(other.dragOver(tx, ty, offer, changed) == window::kDragNone,
+              "a bar takes nothing but a workspace");
+        other.dragLeave();
+      } else {
+        check(false, "the other output's bar has its workspace's button");
+      }
+      model.moveWorkspace = {};
+    }
+
     model.current = {};
     tree.update(model.view());
     check(tree.find("current") == nullptr, "no current window means no button for one");

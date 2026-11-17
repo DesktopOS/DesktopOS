@@ -96,6 +96,10 @@ public:
       closeSurface();
       executor_.spawn(changeWorkspace(Change::kReset, identifier));
     };
+    model_.moveWorkspace = [this](uint32_t identifier, uint32_t output) {
+      closeSurface();
+      executor_.spawn(changeWorkspace(Change::kMove, identifier, output));
+    };
     model_.renameWorkspace = [this](uint32_t identifier) {
       model_.renaming = identifier;
       model_.draft.set(model_.nameOf(identifier));
@@ -711,11 +715,11 @@ private:
     }
   }
 
-  enum class Change { kShow, kCreate, kRename, kDelete, kReset };
+  enum class Change { kShow, kCreate, kRename, kDelete, kReset, kMove };
 
-  // Asks the compositor to change the workspaces. What changed comes back through
-  // followWorkspaces, so only a failure is handled here.
-  base::Task changeWorkspace(Change change, uint32_t identifier) {
+  // Asks the compositor to change the workspaces, moving one to `output` for kMove. What changed
+  // comes back through followWorkspaces, so only a failure is handled here.
+  base::Task changeWorkspace(Change change, uint32_t identifier, uint32_t output = 0) {
     Work held(*this);
     if (!compositorClient_) {
       co_return;
@@ -750,6 +754,13 @@ private:
     case Change::kReset: {
       auto request = compositorClient_->resetWorkspaceRequest();
       request.setWorkspace(identifier);
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    case Change::kMove: {
+      auto request = compositorClient_->moveWorkspaceRequest();
+      request.setWorkspace(identifier);
+      request.setOutput(output);
       error = static_cast<long>((co_await request.send()).status());
       break;
     }

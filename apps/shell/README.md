@@ -130,6 +130,15 @@ Arrangement forgets where applications' windows go back to in it, and whether th
 with a default name and shows it. The menu below the button is an
 [anchored popup](../../services/windows.md#anchored-popups) and closes when it loses focus.
 
+A workspace's button pressed and moved a few units drags the workspace, labeled with its name,
+instead of acting as a press; let go over the button without moving, it acts as a press does.
+Dropped on a workspace's button on another output's bar, the workspace moves to that output
+(`Compositor.moveWorkspace`), keeping its number: one shown is shown there, and one alone on its
+output changes places with the one shown there, as Super+Alt and an arrow move it
+([windows.md](../../services/windows.md#workspaces)). The bar it came from does not take it. The
+drag is the [toolkit's](../../library/ui/README.md#drag-and-drop), carrying the workspace's
+identifier in the `application/x-desktop-workspace` format.
+
 A window dragged by its caption or tab and dropped on another workspace's button is sent to that
 workspace, as Super+Shift and its number sends it, while the workspace shown stays shown; the
 compositor tints and outlines the button's target in the selection color while the window is over
@@ -214,8 +223,8 @@ This was checked on the screen under QEMU with a crash on 2026-11-02.
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
 paints it, and exits. The test suite runs it: the bar's layout, the workspace and current window
-buttons, the workspaces' drop targets, the items' views and the icon's hit testing are checked on
-the build machine, the
+buttons, the workspaces' drop targets, dragging a workspace's button onto another output's bar,
+the items' views and the icon's hit testing are checked on the build machine, the
 launcher's model by `shell launcher`, and the HUD surface protocol by the suite's `useHud`, and this
 covers them together.
 

@@ -1004,6 +1004,12 @@ public:
   // Moves the workspace the current output shows to the output beside it on `side`.
   void workspaceAcross(desktop::compositor::Side side);
 
+  // Moves the workspace at `position` to the output display/0 calls `identifier`, keeping its
+  // place in the order (Workspaces::move): one shown is shown there, with the focus following it.
+  // True for the output it is on, which changes nothing; false for an unknown position or an
+  // output not in use.
+  bool moveWorkspace(size_t position, uint32_t identifier);
+
   // Sends the panel's dialogs to the workspace its output shows, keeping what that focuses, since
   // they are modal to the panel.
   void gatherPanelDialogs();
@@ -4167,28 +4173,44 @@ void Screen::moveAcross(uint32_t window, desktop::compositor::Side side) {
 }
 
 void Screen::workspaceAcross(desktop::compositor::Side side) {
-  auto from = workspaces_.current();
-  auto to = outputBeside(from, side);
-  if (!to) {
-    return;
+  if (auto to = outputBeside(workspaces_.current(), side)) {
+    (void)moveWorkspace(workspaces_.position(), outputAt(*to).identifier);
   }
-  auto position = workspaces_.position();
+}
+
+bool Screen::moveWorkspace(size_t position, uint32_t identifier) {
+  const auto *output = outputFor(identifier);
+  if ((position >= workspaces_.count()) || !output || !inUse(keyOf(*output))) {
+    return false;
+  }
+  auto to = keyOf(*output);
   auto &moving = workspaces_.at(position);
+  auto from = moving.output;
+  if (from == to) {
+    return true;
+  }
+  auto shown = workspaces_.shownOn(from) == &moving;
   auto focused = seat_.focus();
   if (moving.holds(focused)) {
     moving.focus = focused;
   }
-  for (auto key : {from, *to}) {
+  for (auto key : {from, to}) {
     outputAt(key).scene.settleEffects();
   }
   hint(0, {}, 0);
-  workspaces_.move(position, *to);
+  workspaces_.move(position, to);
   gatherPanelDialogs();
-  auto next = focusIn(workspaces_.at(position));
-  arrange(next);
-  focusOn(*to, next);
+  // A workspace not shown goes on waiting on the other output; one shown takes the focus there.
+  if (shown) {
+    auto next = focusIn(workspaces_.at(position));
+    arrange(next);
+    focusOn(to, next);
+  } else {
+    arrange();
+  }
   answerWorkspaces();
   wake();
+  return true;
 }
 
 void Screen::carryTo(uint32_t window, desktop::compositor::Workspace &to) {
@@ -7416,6 +7438,19 @@ public:
     }
     if (!screen_.deleteWorkspace(found)) {
       context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled moveWorkspace(MoveWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
+    if (!screen_.moveWorkspace(position(context.params().getWorkspace()),
+                               context.params().getOutput())) {
+      context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
     context.reply();

@@ -8,8 +8,12 @@
  **********************************************************/
 #pragma once
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <ui/control.h>
@@ -17,6 +21,8 @@
 #include <ui/paint.h>
 #include <utility>
 #include <vector>
+#include <window/clipboard.h>
+#include <window/drag.h>
 
 // What the bar draws that the UI library has no control for: a button for each workspace, a
 // button for an application with its own icon, and the rule between groups. Each is flat, as the
@@ -83,23 +89,141 @@ private:
   std::vector<ui::Element> menu_;
 };
 
+// The format a workspace's button drags its workspace in: the workspace's identifier, as
+// Compositor.workspaces gives it, in decimal.
+inline constexpr std::string_view kWorkspaceFormat = "application/x-desktop-workspace";
+
+// The workspace a drag's items carry, if they carry one.
+inline std::optional<uint32_t> draggedWorkspace(const std::vector<window::ClipboardItem> &items) {
+  for (const auto &item : items) {
+    uint32_t identifier = 0;
+    const auto *end = item.data.data() + item.data.size();
+    if (item.format == kWorkspaceFormat &&
+        std::from_chars(item.data.data(), end, identifier).ptr == end) {
+      return identifier;
+    }
+  }
+  return std::nullopt;
+}
+
+// A workspace's button between a press and its release, and while another bar's workspace is
+// dragged over it.
+struct WorkspaceState : ui::ContextMenuState {
+  float pressX = 0, pressY = 0;
+  // The press became a drag of the workspace.
+  bool dragged = false;
+  // The pointer is over the button while the press holds it.
+  bool over = false;
+  // A drop here would move a workspace to this bar's output.
+  bool target = false;
+};
+
 // A workspace's name, 8 units in from either side and at most kMaximum wide. The one shown stands
 // on the field color with the selection along its bottom, as a tab does; one holding no windows
 // has its name in the secondary color.
+//
+// A press dragged kDragThreshold units drags the workspace out, labeled with its name; let go
+// without that, over the button, it acts as a press does. A workspace dragged from another bar is
+// taken by any of this bar's buttons, which hands it to `received` to move to this bar's output;
+// one dragged from this bar is already on it.
 class WorkspaceControl : public ButtonControl {
 public:
   static constexpr float kMaximum = 160;
 
-  WorkspaceControl(bool shown, bool empty, std::vector<ui::Element> menu)
-      : ButtonControl(std::move(menu)), shown_(shown), empty_(empty) {}
+  WorkspaceControl(uint32_t identifier, bool shown, bool empty, std::vector<ui::Element> menu,
+                   std::function<void(uint32_t)> received)
+      : ButtonControl(std::move(menu)), identifier_(identifier), shown_(shown), empty_(empty),
+        received_(std::move(received)) {}
+
+  std::unique_ptr<ui::ControlState> created(const ui::Node &) const override {
+    return std::make_unique<WorkspaceState>();
+  }
+
+  ui::Grip press(ui::Tree &, ui::Node &node, const ui::PointerPress &press) const override {
+    if (auto *state = ui::stateOf<WorkspaceState>(node)) {
+      state->pressX = press.x;
+      state->pressY = press.y;
+      state->dragged = false;
+      state->over = true;
+    }
+    return ui::Grip::Capture;
+  }
+  bool drag(ui::Tree &tree, ui::Node &node, float x, float y) const override {
+    auto *state = ui::stateOf<WorkspaceState>(node);
+    if (!state || state->dragged) {
+      return false;
+    }
+    if ((std::abs(x - state->pressX) >= ui::Tree::kDragThreshold) ||
+        (std::abs(y - state->pressY) >= ui::Tree::kDragThreshold)) {
+      state->dragged = true;
+      state->over = false;
+      ui::DragOut out;
+      out.items = {{std::string(kWorkspaceFormat), std::to_string(identifier_)}};
+      out.actions = window::kDragMove;
+      out.label = node.element.label;
+      out.hotspotX = state->pressX - node.bounds.x;
+      out.hotspotY = state->pressY - node.bounds.y;
+      tree.requestDrag(std::move(out));
+      return true;
+    }
+    auto over = node.bounds.contains(x, y);
+    return std::exchange(state->over, over) != over;
+  }
+  bool release(ui::Tree &, ui::Node &node, float x, float y) const override {
+    auto *state = ui::stateOf<WorkspaceState>(node);
+    auto pressed = state && !state->dragged && node.bounds.contains(x, y);
+    if (state) {
+      state->dragged = false;
+      state->over = false;
+    }
+    if (pressed) {
+      auto action = node.element.action;
+      action.invoke();
+    }
+    return true;
+  }
+
+  uint8_t dragOver(ui::Tree &, ui::Node &node, float, float, const ui::DragOffer &offer,
+                   bool &changed) const override {
+    auto takes = offer.holds(kWorkspaceFormat) && !offer.own && received_ &&
+                 (offer.actions & window::kDragMove);
+    if (auto *state = ui::stateOf<WorkspaceState>(node)) {
+      changed = std::exchange(state->target, takes) != takes || changed;
+    }
+    return takes ? window::kDragMove : window::kDragNone;
+  }
+  bool dragLeave(ui::Tree &, ui::Node &node) const override {
+    auto *state = ui::stateOf<WorkspaceState>(node);
+    return state && std::exchange(state->target, false);
+  }
+  bool drop(ui::Tree &, ui::Node &node, float, float, uint8_t action,
+            std::vector<window::ClipboardItem> items) const override {
+    if (auto *state = ui::stateOf<WorkspaceState>(node)) {
+      state->target = false;
+    }
+    auto workspace = draggedWorkspace(items);
+    if (!workspace || (action != window::kDragMove) || !received_) {
+      return true;
+    }
+    auto received = received_;
+    received(*workspace);
+    return true;
+  }
 
   ui::Size measure(const ui::Tree &tree, const ui::Node &node, ui::Constraints) const override {
     const auto &measure = tree.measurer();
     auto width = measure ? std::ceil(measure(node.element.label)) + 2 * kInset : 0;
     return {std::min(width, kMaximum), 22};
   }
-  void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
-             const ui::Shown &shown) const override {
+  void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
+             const ui::Shown &given) const override {
+    // Held while its own press captures the pointer over it, and pointed at while it is where a
+    // dragged workspace would drop.
+    auto shown = given;
+    if (const auto *state = ui::stateOf<WorkspaceState>(node)) {
+      shown.held = shown.held || ((tree.captured() == node.id) && state->over && !state->dragged);
+      shown.pointed = shown.pointed || state->target;
+    }
     auto b = node.bounds;
     if (shown_ && !shown.held && !shown.pointed) {
       p.box(b, p.colors.window);
@@ -119,7 +243,9 @@ public:
 private:
   static constexpr float kInset = 8;
   static constexpr float kMark = 2;
+  uint32_t identifier_;
   bool shown_, empty_;
+  std::function<void(uint32_t)> received_;
 };
 
 // An application's own icon, or the generic one, and with `labelled`, a title after it that is cut
@@ -194,13 +320,16 @@ public:
   }
 };
 
-inline ui::Element workspace(std::string key, std::string name, bool shown, bool empty,
-                             ui::Action action, std::vector<ui::Element> menu) {
+// `received` is given a workspace dragged here from another bar; without it, none is taken.
+inline ui::Element workspace(std::string key, uint32_t identifier, std::string name, bool shown,
+                             bool empty, ui::Action action, std::vector<ui::Element> menu,
+                             std::function<void(uint32_t)> received = {}) {
   ui::Element element;
   element.key = std::move(key);
   element.label = std::move(name);
   element.action = std::move(action);
-  element.control = std::make_shared<const WorkspaceControl>(shown, empty, std::move(menu));
+  element.control = std::make_shared<const WorkspaceControl>(identifier, shown, empty,
+                                                             std::move(menu), std::move(received));
   return element;
 }
 

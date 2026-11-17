@@ -18802,6 +18802,28 @@ static int useOutputs() {
       });
     };
 
+    // Moved, as dropping its button on another output's bar moves it: shown on the first output,
+    // and alone on the second, so changing places with the one the first showed, then back.
+    auto move = [&compositor](uint32_t workspace, uint32_t output) {
+      auto request = compositor.moveWorkspaceRequest();
+      request.setWorkspace(workspace);
+      request.setOutput(output);
+      return request.send();
+    };
+    if (!(co_await move(kept, first)).ok() || !where(co_await list(), first, true)) {
+      fail("a workspace moved to the first output is not shown there");
+    }
+    if (!(co_await move(kept, second)).ok() || !where(co_await list(), second, true)) {
+      fail("a workspace moved back to the second output is not shown there");
+    } else if (!std::ranges::any_of(co_await list(), [first](const Workspace &workspace) {
+                 return workspace.output == first && workspace.displayed;
+               })) {
+      fail("the first output shows no workspace after the one moved there went back");
+    }
+    if ((co_await move(kept, 0xffff)).status() != desktop::SystemCallError::kNotFound) {
+      fail("moving a workspace to an output there is not was not refused with kNotFound");
+    }
+
     auto unplugged = std::chrono::steady_clock::now();
     if (!fixture("/display/unplug/1")) {
       fail("the fixture could not take the second output's display away");

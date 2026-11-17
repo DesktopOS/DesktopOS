@@ -956,7 +956,9 @@ output's first and last. A workspace moved to another output keeps its number an
 laid out again for that output, and is shown there, which becomes current; its own output shows
 the workspace before it there, or after it, or, with no other, the one the other output showed,
 which the two exchange. A press on an output's desktop where no window is makes it current, as
-showing a workspace there does.
+showing a workspace there does. `Compositor.moveWorkspace` moves any workspace to an output in use
+by the same rule, which the shell asks for when a workspace's button is dropped on another output's
+bar; one not shown goes on waiting, hidden, on the other output.
 Touchpads also switch with a [three-finger horizontal swipe](#input-devices): left shows the
 next workspace and right shows the previous one, stopping at the ends like the shortcuts.
 

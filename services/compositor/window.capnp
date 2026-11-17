@@ -673,6 +673,15 @@ interface Compositor {
   # generation that changes with any of what they report. Answers at once when `since` differs
   # from the current generation, and otherwise waits for a change, as workspaces does.
   outputs @21 (since :UInt32) -> (outputs :List(OutputUse), generation :UInt32);
+
+  # Moves a workspace to the output `output` names, by the identifier Compositor.outputs gives it,
+  # keeping its place in the order, as Super+Alt and an arrow moves the one shown: one shown is shown
+  # there, that output becomes current and the focus follows it, and one alone on its output
+  # changes places with the one the other shows. A workspace not shown waits on the other output.
+  # Moving one to the output it is on changes nothing. kNotFound for an unknown workspace or an
+  # output not in use, and kAccessDenied without `windows:desktop`. See services/windows.md,
+  # Workspaces.
+  moveWorkspace @22 (workspace :UInt32, output :UInt32) -> ();
 }
 
 interface Window {

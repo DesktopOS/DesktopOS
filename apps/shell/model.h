@@ -27,6 +27,8 @@ public:
   std::function<void()> renamed;
   std::function<void(uint32_t)> deleteWorkspace;
   std::function<void(uint32_t)> resetWorkspace;
+  // A workspace dropped on the bar of an output, to move there.
+  std::function<void(uint32_t workspace, uint32_t output)> moveWorkspace;
   std::function<void()> currentMenu;
   std::function<void(size_t)> launchPinned;
   std::function<void(size_t)> unpin;
@@ -149,17 +151,24 @@ public:
             ui::menuItem("new", "New Workspace", call(newWorkspace))};
   }
 
-  // A button for each workspace on `output`, in order. Pressing one shows it, and pressing the one
-  // that output shows opens its menu. See apps/shell/README.md#workspaces.
+  // A button for each workspace on `output`, in order. Pressing one shows it, pressing the one
+  // that output shows opens its menu, and dragging one onto another output's bar moves it there.
+  // See apps/shell/README.md#workspaces.
   void workspaceButtons(std::vector<ui::Element> &children, uint32_t output) {
+    auto received = [token = lifetime.token(), this, output](uint32_t workspace) {
+      auto alive = token.lock();
+      if (alive && *alive && moveWorkspace) {
+        moveWorkspace(workspace, output);
+      }
+    };
     for (size_t index = 0; index < workspaces.size(); ++index) {
       const auto &workspace = workspaces[index];
       if (workspace.output != output) {
         continue;
       }
       auto shown = workspace.displayed;
-      auto button = controls::workspace(workspaceKey(workspace.identifier), workspace.name, shown,
-                                        workspace.windows == 0,
+      auto button = controls::workspace(workspaceKey(workspace.identifier), workspace.identifier,
+                                        workspace.name, shown, workspace.windows == 0,
                                         {lifetime.token(),
                                          [this, identifier = workspace.identifier, shown] {
                                            if (shown) {
@@ -170,7 +179,7 @@ public:
                                              showWorkspace(identifier);
                                            }
                                          }},
-                                        workspaceActions(workspace.identifier));
+                                        workspaceActions(workspace.identifier), received);
       button.tooltip = workspace.name + "\n" +
                        (workspace.windows == 0   ? std::string("No windows")
                         : workspace.windows == 1 ? std::string("1 window")

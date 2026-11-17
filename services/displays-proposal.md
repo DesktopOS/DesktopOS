@@ -53,8 +53,8 @@ as it already survives a resize ([windows.md](windows.md#floating-windows)).
 Workspaces stay one ordered list with stable identifiers, each assigned to an output. Super+1 to
 Super+9 keep counting the whole list, so a workspace's number does not change when displays come
 and go. Each panel shows only its output's workspaces, with their numbers. The keys are built as
-below ([windows.md](windows.md#workspaces)); panels per output, and dropping a workspace's button
-on another, are step 6.
+below ([windows.md](windows.md#workspaces)), and the panels per output and dropping a workspace's
+button on another in step 6.
 
 | Keys | Action |
 |---|---|
@@ -365,7 +365,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings (done 2026-11-16) | QEMU | 3 |
-| 6. A panel per output (done 2026-11-16), workspace buttons between panels, Settings' displays page | QEMU | 3 |
+| 6. A panel per output (done 2026-11-16), workspace buttons between panels (done 2026-11-17), Settings' displays page | QEMU | 3 |
 | L2-L4. Lighting (L2 lit the Dell on 2026-11-17), the calculation, unplugging | Laptop | L0, L1, 4 |
 | L5-L6. The GPU path (written 2026-11-17) and sleeping | Laptop | L4 |
 
