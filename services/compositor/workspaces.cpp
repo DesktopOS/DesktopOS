@@ -177,12 +177,14 @@ bool Workspaces::resize(uint32_t output, uint32_t width, uint32_t height) {
   return true;
 }
 
-bool Workspaces::add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height) {
+bool Workspaces::add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height,
+                     bool first) {
   if (areaFor(output) != nullptr || identity.size() > kMaximumIdentity || !spare()) {
     return false;
   }
   record();
-  areas_.push_back({output, std::string(identity), width, height, 0});
+  areas_.insert(first ? areas_.begin() : areas_.end(),
+                Area{output, std::string(identity), width, height, 0});
   connect(output);
   ++generation_;
   return true;

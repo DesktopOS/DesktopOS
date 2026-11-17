@@ -433,7 +433,14 @@ private:
     co_return true;
   }
 
+  // Suspends for the lid, unless the compositor shows workspaces on a display other than the
+  // built-in one: closing the lid then takes only the built-in display away, and the machine goes
+  // on as with the lid open (services/windows.md, Workspaces).
   base::Task suspendForLid() {
+    if (co_await otherDisplayInUse()) {
+      base::logInfo("The lid was closed with another display in use; the machine goes on.");
+      co_return;
+    }
     auto slept = co_await suspendMachine("the lid was closed", false);
     if (slept.error == SystemCallError::kNoCall) {
       base::logInfo("The lid was closed, and the screen is off instead.");
@@ -864,6 +871,27 @@ private:
     co_await prepareDevices(false);
     auto error = base::systemPower(system, action);
     co_return (error == SystemCallError::kSuccess) ? SystemCallError::kUnexpected : error;
+  }
+
+  // Whether Compositor.outputs says a display other than the built-in one is in use. No when the
+  // compositor cannot be asked, so the lid suspends as it would without one.
+  base::Async<bool> otherDisplayInUse() {
+    auto *compositor = co_await reachCompositor();
+    if (!compositor) {
+      co_return false;
+    }
+    auto request = compositor->outputsRequest();
+    request.setSince(0);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      co_return false;
+    }
+    for (auto output : answer.results().getOutputs()) {
+      if (output.getInUse() && !output.getBuiltIn()) {
+        co_return true;
+      }
+    }
+    co_return false;
   }
 
   base::Async<rpc::Compositor::Client *> reachCompositor() {

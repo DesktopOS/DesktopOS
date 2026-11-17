@@ -915,6 +915,26 @@ int main() {
     check("and the first coming back changes nothing", restored.at(1).output == 1);
   }
 
+  // The built-in panel leaving and coming back first: its workspaces go to the monitor, and come
+  // back to it with the panel the first output again.
+  {
+    Workspaces workspaces;
+    workspaces.identify(0, "Panel");
+    workspaces.resize(0, 1000, 800);
+    workspaces.add(1, "Monitor", 800, 600);
+    workspaces.rename(0, "Panel's");
+    workspaces.remove(0, true);
+    check("the panel's workspace goes to the monitor, followed",
+          workspaces.outputs() == std::vector<uint32_t>{1} && workspaces.at(0).output == 1 &&
+              workspaces.shownOn(1) == &workspaces.at(0) && workspaces.current() == 1);
+    workspaces.add(0, "Panel", 1000, 800, true);
+    check("coming back first, the panel is the first output again",
+          workspaces.outputs() == std::vector<uint32_t>{0, 1});
+    check("and gets its workspace back, shown", workspaces.at(0).output == 0 &&
+                                                    workspaces.shownOn(0) == &workspaces.at(0) &&
+                                                    workspaces.shownOn(1) == &workspaces.at(1));
+  }
+
   // At most kMaximumSets are remembered, the one connected longest ago going first.
   {
     Workspaces workspaces;

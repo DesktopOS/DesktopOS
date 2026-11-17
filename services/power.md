@@ -187,6 +187,13 @@ Power follows the firmware's lid, as the compositor does for blanking
 leaves the machine running with the screen off, which the compositor does in
 either case. A machine that cannot suspend logs that the screen is off instead.
 
+While `Compositor.outputs` says a display other than the built-in one is in use,
+a close suspends nothing, whatever `lidClose` says: it takes only the built-in
+display away, and the machine goes on as with the lid open
+([windows.md](windows.md#workspaces)); sleeping when idle applies as always. A
+display unplugged while the lid is closed leaves the machine running with every
+screen dark, since only a close suspends. This has not been tried on the laptop.
+
 Only a transition suspends: the first reading, and the first after each wake,
 only record the state, so a machine started or woken with its lid shut stays up.
 `Acpi.lid` answers with the firmware service's count of wakes, which tells a

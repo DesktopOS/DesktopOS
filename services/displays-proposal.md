@@ -117,7 +117,7 @@ and the workspace that was shown there is shown on the primary output only if it
 window. An empty workspace that still has its default name is deleted rather than moved, so a
 hotel television does not leave workspaces behind.
 
-The primary output is the built-in panel while it is lit, and otherwise the leftmost output. It is
+The primary output is the built-in panel while it is in use, and otherwise the first in use. It is
 derived, not a setting, until there is a reason for one.
 
 Some monitors drop hot plug detect when they go to standby. A display that leaves is held for two
@@ -211,8 +211,9 @@ output edges as [windows.md](windows.md#workspaces) describes. Still to come:
 
 - Placing outputs as a person arranges them. `Screen::arrangeOutputs` puts them side by side in the
   order they were lit; a class tested on the build machine would hold the arrangement.
-- `Compositor.outputs` (new) to tell the shell and Settings what is lit, its logical size, scale,
-  name and identity; `Compositor.workspaces` gaining each workspace's output.
+- `Compositor.outputs` reporting each output's logical size and scale for the shell and Settings;
+  it reports what is in use, its place, connector and identity, and `Compositor.workspaces` each
+  workspace's output.
 
 On the CPU this is the work. Only the first output composes on the GPU, and the others on the CPU;
 the GPU for every output needs a swapchain per output, presents waited on per output, and direct
@@ -338,7 +339,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | L0. The Linux capture (taken 2026-11-16) | Laptop, by hand | |
 | L1. Detection and EDID on the laptop | Laptop | 1 |
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
-| 4. Displays coming and going, per-set records, the lid (the hold and the records done 2026-11-16; the lid remains) | QEMU, host tests | 3 |
+| 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings | QEMU | 3 |
 | 6. A panel per output, workspace buttons between panels, Settings' displays page | QEMU | 3 |
 | L2-L4. Lighting, the calculation, unplugging | Laptop | L0, L1, 4 |

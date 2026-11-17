@@ -436,6 +436,29 @@ struct WorkspaceInfo {
   displayed @4 :Bool;
 }
 
+# One output of display/0, as the compositor uses it. See Compositor.outputs.
+struct OutputUse {
+  # display/0's identifier for it and its connector's name, as Display.outputs gives them, and
+  # whether its display is part of the machine, as a laptop's panel is.
+  identifier @0 :UInt32;
+  connector @1 :Text;
+  builtIn @2 :Bool;
+
+  # The display's identity, which the compositor's records of the sets of displays name it by:
+  # its EDID's manufacturer, product and serial number, with "@" and the connector's name where
+  # the EDID gives no serial number. See services/windows.md, Workspaces.
+  identity @3 :Text;
+
+  # Whether it shows workspaces: lit, and for the built-in display, its lid open or no other
+  # display in use. Then where it is, in the pixels every output shares, and its size; otherwise
+  # all zero.
+  inUse @4 :Bool;
+  x @5 :UInt32;
+  y @6 :UInt32;
+  width @7 :UInt32;
+  height @8 :UInt32;
+}
+
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See
 # Window.setWorkspaceTargets.
 struct WorkspaceTarget {
@@ -491,8 +514,9 @@ interface Compositor {
   # Passes older than that are gone, which a gap in the sequence shows.
   passes @2 (since :UInt64) -> (passes :List(CompositionPass));
 
-  # Redraws the whole screen, and answers once the pass that drew it has presented it. For
-  # measuring a full-screen pass; see services/windows.md, Measuring composition.
+  # Redraws the whole of the primary output, the panel's, and answers once the pass that drew it
+  # has presented it. For measuring a full-screen pass; see services/windows.md, Measuring
+  # composition.
   redraw @3 () -> ();
 
   # The display's brightness as a percentage, 0 to 100, the dimmest the panel stays lit at to its
@@ -602,6 +626,11 @@ interface Compositor {
   # for a window windows does not list, and kAccessDenied without `windows:automate`. See
   # services/windows.md, Automation.
   highlight @20 (window :UInt32, x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
+
+  # The outputs the compositor has composed onto, lit or not, in the order it first did, and a
+  # generation that changes with any of what they report. Answers at once when `since` differs
+  # from the current generation, and otherwise waits for a change, as workspaces does.
+  outputs @21 (since :UInt32) -> (outputs :List(OutputUse), generation :UInt32);
 }
 
 interface Window {

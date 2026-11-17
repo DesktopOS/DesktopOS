@@ -233,12 +233,14 @@ public:
   // known.
   bool resize(uint32_t output, uint32_t width, uint32_t height);
 
-  // Adds an output after the others, showing the display named `identity` with an area as resize()
-  // takes. If the set of displays this makes has a record, the record puts back the workspaces it
-  // names, and the output shows what it showed. Otherwise, or if that leaves it with none, it shows
-  // a new workspace, or, when there are already kMaximumCount, the last one no output shows. False,
-  // changing nothing, for an output already known, or when every workspace is shown.
-  bool add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height);
+  // Adds an output after the others, or with `first` before them, showing the display named
+  // `identity` with an area as resize() takes. If the set of displays this makes has a record, the
+  // record puts back the workspaces it names, and the output shows what it showed. Otherwise, or if
+  // that leaves it with none, it shows a new workspace, or, when there are already kMaximumCount,
+  // the last one no output shows. False, changing nothing, for an output already known, or when
+  // every workspace is shown.
+  bool add(uint32_t output, std::string_view identity, uint32_t width, uint32_t height,
+           bool first = false);
 
   // Names the display an output shows, which changes the set as adding and taking away do. False
   // for an output not known or an identity longer than kMaximumIdentity.
@@ -252,7 +254,8 @@ public:
   // the only one.
   bool remove(uint32_t output, bool follow);
 
-  // The outputs, in the order they were added.
+  // The outputs, in the order they were added, the first being where an output taken away gives its
+  // workspaces.
   std::vector<uint32_t> outputs() const;
 
   // The output a person is working on, which shown() is the workspace of. Making one current shows

@@ -8,16 +8,19 @@ Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) 
 
 It composes onto the outputs of `display/0` ([display.capnp](../drivers/display.capnp)). The first
 is the first lit when the compositor starts, or else the first with a display connected, which it
-lights at the display's preferred mode, and the panel is on it. Every other output with a display
-connected is lit at its preferred mode too, whenever one is plugged in, and composed on the CPU.
-Each output shows a workspace of its own (see [Workspaces](#workspaces)), so windows are on every
-output, each on one. The outputs sit side by side in one space of pixels, the first at the left
-and each other to the right of the last, top edges level. A mouse or touchpad moves the pointer
-across them where two meet, and elsewhere it stops at the edge; an absolute pointing device, as
-QEMU's tablet is, reaches only the first (`Seat::extend`, tested on the build machine). The cursor
-is drawn on the output it is over, by the display engine only on the first. A display taken away
-puts its output out: the first output's screen keeps its size until a display is connected again,
-and another output's workspaces go to the first. The rest of what several displays need is
+lights at the display's preferred mode. Every other output with a display connected is lit at its
+preferred mode too, whenever one is plugged in, and composed on the CPU. Each output in use shows a
+workspace of its own (see [Workspaces](#workspaces)), so windows are on every output, each on one.
+The primary output, where the panel is and where an output going away gives its workspaces, is the
+built-in display while it is in use, and otherwise the first in use. The outputs sit side by side
+in one space of pixels, the first at the left and each other to the right of the last, top edges
+level. A mouse or touchpad moves the pointer across them where two meet, and elsewhere it stops at
+the edge; an absolute pointing device, as QEMU's tablet is, reaches only the first
+(`Seat::extend`, tested on the build machine). The cursor is drawn on the output it is over, by the
+display engine only on the first. A display taken away puts its output out, and its workspaces go
+to the primary output; with none other in use, the first keeps its workspaces and its screen's size
+until a display is connected again. `Compositor.outputs` reports each output, its display's identity
+and whether it is in use, and where. The rest of what several displays need is
 [proposed](displays-proposal.md).
 
 | Component | Responsibility |
@@ -868,19 +871,20 @@ One output is current, the one a person is working on: the output of whatever fo
 last, or of the workspace shown last. A new window opens in the workspace it shows, and a dialog
 in its parent's, so a window in a hidden workspace can open one there without being seen. HUD
 surfaces such as the launcher open on it too. Workspaces are kept under `/User` across restarts,
-all on the first output; see [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such
+all on the primary output; see [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such
 as the power prompt, move to each workspace shown on the panel's output, since they are modal to
 the panel. A window in a hidden workspace is treated like a tab waiting behind another: it is not
 drawn, the pointer cannot reach it, and its commits are answered at most about once a second.
-Each workspace uses its output's layout bounds, below the panel on the first, and a fullscreen
+Each workspace uses its output's layout bounds, below the panel on the primary, and a fullscreen
 window covers its own output and hides only the rest of it; [GPU workspace
 transitions](#workspace-transitions) animate its presentation.
 
-An output whose display has been away for two seconds gives its workspaces to the first output,
+An output whose display has been away for two seconds gives its workspaces to the primary output,
 hidden and in their places, except that one holding no windows and still named as a new one is
-deleted. The one it showed is shown on the first if it held the focused window. Until then its
+deleted. The one it showed is shown on the primary if it held the focused window. Until then its
 windows are hidden, and a display back within the two seconds, as some monitors come back from
-standby, changes nothing.
+standby, changes nothing. The built-in display with its lid closed while another is in use goes at
+once, the panel with it (see [Display blanking](#display-blanking)).
 
 Each display is known by an identity from its EDID: its manufacturer, product and serial number,
 with the connector's name added where the EDID gives no serial number, so two displays of one
@@ -893,7 +897,7 @@ showed, and the others keep what they show while it is still theirs. A display n
 with the others shows a new workspace, and the rest stay where they are. `Workspaces` keeps the
 records, tested on the build machine; the suite's `useOutputs`, run with `tools/run.py --outputs
 2`, takes the second output's display away and plugs it back in through the host fixture and
-checks its workspace goes to the first output and comes back, shown.
+checks its workspace goes to the primary output and comes back, shown.
 
 Showing a workspace shows it on its own output, leaving the others alone, and focuses the window
 focused there when it was left, or else its top floating window, or else its newest stack's
@@ -1041,7 +1045,7 @@ read once and rewritten whole needs nothing more than this.
 
 The compositor reads the file once `/User` appears, which can be after it starts, and writes
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
-Restored workspaces keep their identifiers and start on the first output, and the record of the
+Restored workspaces keep their identifiers and start on the primary output, and the record of the
 displays connected then puts back what it names, as each later display arriving does. Their
 stacks are all collapsed, so the screen is empty and no application is started; each window then
 opens where its application goes back to. Windows already open when
@@ -1417,7 +1421,11 @@ screen and the countdown starts again. A brightness key the firmware reports cou
 the last of these; the Power service sleeps the machine by it (see
 [sleeping when idle](power.md#sleeping-when-idle)).
 
-Closing the first ACPI lid blanks the display through the same path, even when idle blanking is disabled.
+Closing the first ACPI lid blanks the display through the same path, even when idle blanking is
+disabled, unless another display is in use: then the built-in display goes dark alone and goes
+away as an unplugged display does, its workspaces and the panel going to the others, which go on as
+if no lid had closed; opening the lid brings it back, with its set of displays' record putting its
+workspaces back (`Screen::followLid`; not yet tried on the laptop).
 The Compositor reads its state at startup and after every firmware event, so it also handles
 starting with a closed lid and coalesced lid notifications. Input leaves the display blank while
 the lid is closed; reopening lights it and starts a fresh idle countdown. An absent or unreadable

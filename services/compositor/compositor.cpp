@@ -705,6 +705,11 @@ public:
   // The first output, `identifier` of the display, which windows are shown on: its mode and
   // framebuffer read before anything else runs. False, with the reason logged, if it cannot be.
   bool attach(desktop::rpc::Output::Client &display, uint32_t identifier);
+
+  // The first output's new mode, as modeChanged takes it.
+  bool firstModeChanged(uint32_t width, uint32_t height, uint32_t stride) {
+    return modeChanged(out(), width, height, stride);
+  }
   void serve(desktop::rpc::Output::Client &display) { out().display = &display; }
 
   // Follows the display's outputs for as long as it runs: one whose display is connected is lit at
@@ -1010,6 +1015,11 @@ public:
   // Answers `context` with the workspaces once their generation differs from the one asked about.
   void workspaces(desktop::rpc::Compositor::WorkspacesContext context);
 
+  // Answers `context` with the outputs once their generation differs from the one asked about, and
+  // notices a change to what Compositor.outputs reports, answering those waiting.
+  void outputs(desktop::rpc::Compositor::OutputsContext context);
+  void noticeOutputs();
+
   // Answers `context` with the current window once its generation differs from the one asked about.
   // See Compositor.current.
   void current(desktop::rpc::Compositor::CurrentContext context);
@@ -1284,6 +1294,10 @@ private:
   // Arranges again once an output has been dark for kDarkHold, when its workspaces go to the first.
   desktop::base::Task holdDark(Output &output);
 
+  // An output's new mode, or zero by zero when it has gone dark, whose workspaces then go to the
+  // primary output after kDarkHold. False when it is lit at a mode it cannot be composed at.
+  bool modeChanged(Output &output, uint32_t width, uint32_t height, uint32_t stride);
+
   // Shows the cursor on the output it is over, where the seat put it, and nowhere else; and gives
   // an output's Scene the cursor's picture.
   void placeCursor();
@@ -1529,9 +1543,23 @@ private:
   // The output the shared pixel at (x, y) is on, or else the current output.
   uint32_t outputUnder(int32_t x, int32_t y) const;
 
-  // How much of an output the panel takes, in logical units: its height on the first while there is
-  // one, and nothing on the others.
+  // How much of an output the panel takes, in logical units: its height on the primary output while
+  // there is a panel, and nothing on the others.
   uint32_t reservedOn(uint32_t key) const;
+
+  // The primary output: where the panel is and where an output going away gives its workspaces. The
+  // built-in display while it is in use, and otherwise the first in use.
+  uint32_t primaryKey() const { return workspaces_.outputs().front(); }
+
+  // Whether an output shows workspaces: lit and composed onto, unless it is the built-in display
+  // with its lid closed while another display is in use. See followLid().
+  bool inUse(uint32_t key) const;
+
+  // Decides from the lid and the outputs in use whether the built-in display is away: its lid
+  // closed while another display is in use, when it goes as an unplugged display goes, and the
+  // others go on as if no lid had closed. Without another, a closed lid blanks every output, as
+  // Idle decides. Called whenever either changes; it arranges when the answer changes.
+  void followLid();
 
   // An output's rectangle in the logical units of the space every output shares, which overlays are
   // placed and held in.
@@ -1702,6 +1730,29 @@ private:
 
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
+
+  // The lid as the firmware last read it, once it has, and whether the built-in display is away:
+  // its lid closed while another display is in use. See followLid().
+  std::optional<bool> lidOpen_;
+  bool lidAway_ = false;
+
+  // What Compositor.outputs reports, and the generation it reports it at, which changes with it.
+  struct OutputUse {
+    uint32_t identifier;
+    std::string connector;
+    std::string identity;
+    bool builtIn;
+    bool inUse;
+    Rectangle area;
+    bool operator==(const OutputUse &) const = default;
+  };
+  std::vector<OutputUse> outputUses_;
+  uint32_t outputsGeneration_ = 1;
+  struct OutputsWait {
+    desktop::rpc::Compositor::OutputsContext context;
+    uint32_t since;
+  };
+  std::vector<OutputsWait> outputsWaits_;
 
   std::function<void(bool)> brightnessKey_;
   std::function<void(VolumeKey)> volumeKey_;
@@ -1903,8 +1954,11 @@ private:
     std::optional<WallpaperFit> wallpaperFit;
 
     // The display it shows, as Workspaces knows it: its EDID's identity, with the connector's name
-    // where that gives no serial number. See identityOf().
+    // where that gives no serial number (see identityOf()), the connector's name, and whether the
+    // display is part of the machine, as a laptop's panel is.
     std::string identity;
+    std::string connector;
+    bool builtIn = false;
 
     // When it went dark, or zero while lit, whether its workspace shown held the focus then, and
     // the timer that ends kDarkHold. See holdDark().
@@ -1978,7 +2032,7 @@ uint32_t Screen::outputOf(uint32_t window) {
     }
     const auto *entry = entryFor(window);
     if (entry == nullptr || window == panel_) {
-      return 0;
+      return primaryKey();
     }
     if (entry->popupOwner) {
       window = entry->popupOwner;
@@ -1987,16 +2041,16 @@ uint32_t Screen::outputOf(uint32_t window) {
     } else if (entry->dragIcon) {
       return outputUnder(seat_.x(), seat_.y());
     } else {
-      return entry->output;
+      return workspaces_.shownOn(entry->output) ? entry->output : primaryKey();
     }
   }
-  return 0;
+  return primaryKey();
 }
 
 uint32_t Screen::outputUnder(int32_t x, int32_t y) const {
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     const auto &output = outputAt(key);
-    if (!output.active || !output.surface) {
+    if (!inUse(key)) {
       continue;
     }
     const auto &size = output.scene.output();
@@ -2008,8 +2062,13 @@ uint32_t Screen::outputUnder(int32_t x, int32_t y) const {
   return workspaces_.current();
 }
 
+bool Screen::inUse(uint32_t key) const {
+  const auto &output = outputAt(key);
+  return output.active && output.surface && !(output.builtIn && lidAway_);
+}
+
 uint32_t Screen::reservedOn(uint32_t key) const {
-  if (!panel_ || key != 0) {
+  if (!panel_ || key != primaryKey()) {
     return 0;
   }
   return std::min(kPanelHeight,
@@ -2345,7 +2404,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     windows_.back().parent = parent;
     windows_.back().modeless = modeless;
     windows_.back().beside = modeless;
-    auto *home = workspaces_.shownOn(0);
+    auto *home = workspaces_.shownOn(primaryKey());
     Rectangle over{0, 0, home->layout.width(), home->layout.height()};
     if (auto *holding = workspaces_.holding(parent)) {
       home = holding;
@@ -3455,7 +3514,8 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     auto drop = over->layout.dropAt(gesture.window, x, y);
     auto floating = home->floating.holds(gesture.window);
     Rectangle sending;
-    const auto *target = key == 0 ? targetAt(gesture.window, x, y + reserved, sending) : nullptr;
+    const auto *target =
+        key == primaryKey() ? targetAt(gesture.window, x, y + reserved, sending) : nullptr;
 
     Rectangle hint;
     if (floating) {
@@ -3948,9 +4008,7 @@ void Screen::workspaceAcross(desktop::compositor::Side side) {
   }
   hint(0, {}, 0);
   workspaces_.move(position, *to);
-  if (from == 0 || *to == 0) {
-    gatherPanelDialogs();
-  }
+  gatherPanelDialogs();
   auto next = focusIn(workspaces_.at(position));
   arrange(next);
   focusOn(*to, next);
@@ -3982,7 +4040,7 @@ void Screen::gatherPanelDialogs() {
   if (!panel_) {
     return;
   }
-  auto &shown = *workspaces_.shownOn(0);
+  auto &shown = *workspaces_.shownOn(primaryKey());
   auto position = workspaces_.find(shown.identifier);
   auto remembered = shown.focus;
   for (const auto &entry : windows_) {
@@ -4072,7 +4130,7 @@ bool Screen::showWorkspace(size_t position) {
   auto &shown = workspaces_.shown();
 
   // The panel's dialogs follow on the panel's output, without taking the focus the workspace had.
-  if (key == 0) {
+  if (key == primaryKey()) {
     gatherPanelDialogs();
   }
 
@@ -4195,6 +4253,58 @@ void Screen::workspaces(desktop::rpc::Compositor::WorkspacesContext context) {
   auto since = context.params().getSince();
   workspacesWaits_.push_back({std::move(context), since});
   answerWorkspaces();
+}
+
+void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
+  auto since = context.params().getSince();
+  outputsWaits_.push_back({std::move(context), since});
+  // Answered with what was noticed last.
+  auto generation = outputsGeneration_;
+  std::erase_if(outputsWaits_, [this, generation](OutputsWait &wait) {
+    if (wait.since == generation) {
+      return false;
+    }
+    auto results = wait.context.results();
+    auto list = results.initOutputs(static_cast<unsigned>(outputUses_.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &use = outputUses_[index];
+      list[index].setIdentifier(use.identifier);
+      list[index].setConnector(use.connector.c_str());
+      list[index].setIdentity(use.identity.c_str());
+      list[index].setBuiltIn(use.builtIn);
+      list[index].setInUse(use.inUse);
+      list[index].setX(use.area.x);
+      list[index].setY(use.area.y);
+      list[index].setWidth(use.area.width);
+      list[index].setHeight(use.area.height);
+    }
+    results.setGeneration(generation);
+    wait.context.reply();
+    return true;
+  });
+}
+
+void Screen::noticeOutputs() {
+  std::vector<OutputUse> uses;
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    const auto &output = outputAt(key);
+    // The first is opened before it is listed; one never lit is not reported.
+    if (output.display == nullptr) {
+      continue;
+    }
+    auto used = workspaces_.shownOn(key) != nullptr && (inUse(key) || key == primaryKey());
+    const auto &size = output.scene.output();
+    uses.push_back({output.identifier, output.connector, output.identity, output.builtIn, used,
+                    used ? Rectangle{output.x, output.y, size.width, size.height} : Rectangle{}});
+  }
+  if (uses == outputUses_) {
+    return;
+  }
+  outputUses_ = std::move(uses);
+  ++outputsGeneration_;
+  for (auto &wait : std::exchange(outputsWaits_, {})) {
+    outputs(std::move(wait.context));
+  }
 }
 
 void Screen::answerWorkspaces() {
@@ -4795,9 +4905,10 @@ bool Screen::visible(uint32_t window) {
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
     return false;
   }
-  // An output after the first that went dark shows nothing while it keeps its workspaces.
+  // An output not in use shows nothing while it keeps its workspaces, as one dark for less than
+  // kDarkHold does, unless it is the primary, which keeps them while it is the only one.
   auto key = outputOf(window);
-  if (key != 0 && !outputAt(key).active) {
+  if (key != primaryKey() && !inUse(key)) {
     return false;
   }
   // A fullscreen window hides the rest of its own output.
@@ -4946,8 +5057,8 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
 
 const desktop::compositor::WorkspaceTarget *Screen::targetAt(uint32_t window, int32_t x, int32_t y,
                                                              Rectangle &shown) {
-  if (!panel_ || workspaces_.shownOn(0)->fullScreen() || y >= static_cast<int32_t>(kPanelHeight) ||
-      rootOf(window) == panel_) {
+  if (!panel_ || workspaces_.shownOn(primaryKey())->fullScreen() ||
+      y >= static_cast<int32_t>(kPanelHeight) || rootOf(window) == panel_) {
     return nullptr;
   }
   const auto *target = workspaces_.targetAt(targets_, rootOf(window), x, y);
@@ -5063,32 +5174,49 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   using desktop::compositor::logicalFor;
   using desktop::compositor::pixelsFor;
 
-  // Each output composed onto has its workspaces laid out for its area below its panel, a new one
-  // showing a workspace of its own. One that went dark gives its workspaces to the first, which
-  // shows the one it showed if that held the focus. The first keeps its workspaces while dark.
+  // Each output in use has its workspaces laid out for its area below its panel, a new one
+  // showing a workspace of its own, or what its set of displays' record says; the built-in display
+  // goes first, as the primary output. Then one no longer in use gives its workspaces to the
+  // primary, which shows the one it showed if that held the focus. With none in use, the first
+  // keeps its workspaces while dark.
   //
   // One dark for less than kDarkHold keeps its workspaces, hidden, so a display that comes back
   // within it changes nothing.
   auto generation = workspaces_.generation();
   auto now = monotonicNow();
   uint32_t followed = 0;
+  auto anyInUse = false;
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    anyInUse = anyInUse || inUse(key);
+  }
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
     const auto &output = outputAt(key);
-    if (key == 0 || (output.active && output.surface)) {
-      auto width = logicalFor(output.scene.output().width, scale_);
-      auto height = logicalFor(output.scene.output().height, scale_);
-      height -= reservedOn(key);
-      if (workspaces_.shownOn(key)) {
-        workspaces_.identify(key, output.identity);
-        workspaces_.resize(key, width, height);
-      } else if (!workspaces_.add(key, output.identity, width, height)) {
-        desktop::base::logWarning("Output %u has no workspace to show.", output.identifier);
-      }
-    } else if (const auto *shown = workspaces_.shownOn(key);
-               shown && (!output.darkSince || now >= output.darkSince + kDarkHold)) {
+    if (!inUse(key) && (anyInUse || key != 0)) {
+      continue;
+    }
+    auto width = logicalFor(output.scene.output().width, scale_);
+    auto height = logicalFor(output.scene.output().height, scale_);
+    if (workspaces_.shownOn(key)) {
+      workspaces_.identify(key, output.identity);
+      workspaces_.resize(key, width, height - reservedOn(key));
+    } else if (!workspaces_.add(key, output.identity, width, height, output.builtIn)) {
+      desktop::base::logWarning("Output %u has no workspace to show.", output.identifier);
+    }
+  }
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    const auto &output = outputAt(key);
+    const auto *shown = workspaces_.shownOn(key);
+    if (shown && !inUse(key) && (anyInUse || key != 0) &&
+        (!output.darkSince || now >= output.darkSince + kDarkHold)) {
       followed = output.heldFocus ? shown->identifier : 0;
       workspaces_.remove(key, output.heldFocus);
     }
+  }
+  // The primary's area below the panel, which a change of primary moves.
+  for (auto key : workspaces_.outputs()) {
+    const auto &output = outputAt(key);
+    workspaces_.resize(key, logicalFor(output.scene.output().width, scale_),
+                       logicalFor(output.scene.output().height, scale_) - reservedOn(key));
   }
   // The workspace that came with the focus has it again.
   if (auto position = workspaces_.find(followed);
@@ -5096,6 +5224,10 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     successor = focusIn(workspaces_.at(position));
   }
   if (workspaces_.generation() != generation) {
+    // A record moving the focused window's workspace takes the current output with it.
+    if (const auto *holding = workspaces_.holding(seat_.focus())) {
+      workspaces_.focus(holding->output);
+    }
     answerWorkspaces();
   }
 
@@ -5351,6 +5483,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   countWindows();
   noticeCurrent();
   placeHighlight();
+  noticeOutputs();
 }
 
 void Screen::redecorate() {
@@ -5512,8 +5645,9 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
 void Screen::arrangeOutputs() {
   std::vector<Rectangle> areas;
   uint32_t right = 0;
-  for (auto &output : outputs_) {
-    if (!output->active || !output->surface) {
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    auto *output = outputs_[key].get();
+    if (!inUse(key)) {
       continue;
     }
     const auto &size = output->scene.output();
@@ -5526,13 +5660,16 @@ void Screen::arrangeOutputs() {
   if (seat_.placed() && !seat_.relativeOwner()) {
     placeCursor();
   }
+  noticeOutputs();
 }
 
 void Screen::placeCursor() {
   auto x = static_cast<uint32_t>(std::max(seat_.x(), 0));
   auto y = static_cast<uint32_t>(std::max(seat_.y(), 0));
-  for (auto &output : outputs_) {
-    if (!output->active || !output->surface) {
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    auto *output = outputs_[key].get();
+    if (!inUse(key)) {
+      output->scene.hideCursor();
       continue;
     }
     const auto &size = output->scene.output();
@@ -5983,26 +6120,33 @@ std::vector<Screen::Pass> Screen::passesSince(uint64_t since) const {
 }
 
 void Screen::redraw(desktop::rpc::Compositor::RedrawContext context) {
-  // With no display no pass runs, and there is nothing to draw.
-  if (out().display == nullptr) {
+  // With no display no pass runs, and there is nothing to draw. The primary output is the one
+  // drawn, which the first stops being while dark.
+  auto &primary = outputAt(primaryKey());
+  if (primary.display == nullptr) {
     context.reply();
     return;
   }
 
-  const auto &output = out().scene.output();
-  out().scene.damage(Rectangle{0, 0, output.width, output.height});
-  out().redrawing.push_back({std::move(context), 0});
+  const auto &output = primary.scene.output();
+  primary.scene.damage(Rectangle{0, 0, output.width, output.height});
+  primary.redrawing.push_back({std::move(context), 0});
   wake();
 }
 
 void Screen::forget(const desktop::base::rpc::Server &caller) {
-  std::erase_if(out().redrawing, [&caller](const Redraw &redraw) {
-    return redraw.context.replyTarget().server == &caller;
-  });
+  for (auto &output : outputs_) {
+    std::erase_if(output->redrawing, [&caller](const Redraw &redraw) {
+      return redraw.context.replyTarget().server == &caller;
+    });
+  }
   std::erase_if(brightnessWaits_, [&caller](const BrightnessWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
   std::erase_if(workspacesWaits_, [&caller](const WorkspacesWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
+  std::erase_if(outputsWaits_, [&caller](const OutputsWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
   std::erase_if(currentWaits_, [&caller](const CurrentWait &wait) {
@@ -6426,6 +6570,14 @@ void Screen::lid(bool open) {
   if (!out().blankable || out().display == nullptr) {
     return;
   }
+  lidOpen_ = open;
+  // With another display in use, the lid takes the built-in display away and brings it back, and
+  // Idle never hears it close.
+  followLid();
+  if (lidAway_) {
+    countDown(true);
+    return;
+  }
   if (idle_.lid(open, monotonicNow())) {
     desktop::base::logInfo("The lid %s; %s the screen.", open ? "opened" : "closed",
                            open ? "lighting" : "blanking");
@@ -6437,6 +6589,52 @@ void Screen::lid(bool open) {
     }
   }
   countDown(true);
+}
+
+void Screen::followLid() {
+  auto &panel = out();
+  auto others = false;
+  for (uint32_t key = 1; key < outputs_.size(); ++key) {
+    const auto &output = outputAt(key);
+    others = others || (output.active && output.surface && !output.builtIn);
+  }
+  auto away = panel.builtIn && lidOpen_ && !*lidOpen_ && others;
+  if (away == lidAway_) {
+    return;
+  }
+
+  auto now = monotonicNow();
+  if (away) {
+    desktop::base::logInfo("The lid is closed with another display in use; the built-in display "
+                           "goes dark and its workspaces to the others.");
+    const auto *shown = workspaces_.shownOn(0);
+    panel.heldFocus = shown && shown->holds(seat_.focus());
+    lidAway_ = true;
+    // The others light if the lid had blanked them, and the built-in display goes dark alone.
+    (void)idle_.lid(true, now);
+    panel.dark = true;
+    if (onGpu() && !panel.presentsQueued.empty()) {
+      panel.blankWhenShown = true;
+    } else {
+      executor_.spawn(setBlank());
+    }
+  } else {
+    lidAway_ = false;
+    if (*lidOpen_) {
+      desktop::base::logInfo("The lid opened; the built-in display gets its workspaces back.");
+      panel.blankWhenShown = false;
+      executor_.spawn(setBlank());
+    } else {
+      // The other displays went with the lid closed, which then blanks everything as without them.
+      desktop::base::logInfo("No other display is in use with the lid closed; blanking.");
+      if (idle_.lid(false, now)) {
+        darken();
+      }
+    }
+  }
+  arrangeOutputs();
+  arrange();
+  wake();
 }
 
 void Screen::blankAfter(uint64_t timeout) {
@@ -6528,7 +6726,7 @@ desktop::base::Task Screen::setBlank() {
   }
   out().blanking = true;
   for (;;) {
-    auto blanked = idle_.blank();
+    auto blanked = idle_.blank() || lidAway_;
     // A close during an unblank still waits for any queued GPU presents before blanking.
     if (blanked && out().blankWhenShown) {
       break;
@@ -6548,7 +6746,7 @@ desktop::base::Task Screen::setBlank() {
       wake();
       break;
     }
-    if (blanked != idle_.blank()) {
+    if (blanked != (idle_.blank() || lidAway_)) {
       continue;
     }
     if (!blanked) {
@@ -6817,6 +7015,11 @@ public:
 
   desktop::base::rpc::Handled workspaces(WorkspacesContext context) override {
     screen_.workspaces(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled outputs(OutputsContext context) override {
+    screen_.outputs(std::move(context));
     co_return;
   }
 
@@ -7602,20 +7805,16 @@ desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
     auto height = changed.results().getHeight();
     generation = changed.results().getGeneration();
 
-    // Put out, as when its display is taken away: the screen keeps its size until keepLit lights
-    // the output again, and what is drawn meanwhile reaches nothing.
-    if (!width || !height) {
-      desktop::base::logInfo("The output went dark; the screen keeps its size until it is lit.");
-      continue;
-    }
-
-    if (!screen.resize(width, height, changed.results().getStride())) {
+    // Put out, as when its display is taken away: its workspaces go to another output in use once
+    // it has been dark a while, and otherwise the screen keeps its size until it is lit again.
+    if (!screen.firstModeChanged(width, height, changed.results().getStride())) {
       co_return;
     }
-
-    desktop::base::logInfo("The screen is %ux%u at a scale of %u/120.", width, height,
-                           screen.scale());
-    screen.wake();
+    if (width && height) {
+      desktop::base::logInfo("The screen is %ux%u at a scale of %u/120.", width, height,
+                             screen.scale());
+      screen.wake();
+    }
   }
 }
 // Lights `identifier` at `mode`. False, with the reason logged, if the display refuses.
@@ -7733,17 +7932,24 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       }
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
-        if (auto identity = identityOf(described); identity != known->identity) {
+        known->connector = described.getConnector().cStr();
+        auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
+        if (auto identity = identityOf(described);
+            identity != known->identity || builtIn != known->builtIn) {
           known->identity = std::move(identity);
+          followLid();
           arrange();
           wake();
         }
+        noticeOutputs();
         continue;
       }
       outputs_.push_back(std::make_unique<Output>());
       auto &output = *outputs_.back();
       output.identifier = identifier;
       output.identity = identityOf(described);
+      output.connector = described.getConnector().cStr();
+      output.builtIn = described.getBuiltIn();
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
                                 described.getConnector().cStr());
@@ -7786,8 +7992,8 @@ desktop::base::Async<bool> Screen::open(Output &output, desktop::rpc::Display::C
   output.active = width && height;
   output.active = output.active && resize(output, width, height, mode.results().getStride());
   if (output.active) {
-    desktop::base::logInfo("Composing output %u, %ux%u, showing the desktop.", output.identifier,
-                           width, height);
+    desktop::base::logInfo("Composing output %u, %ux%u.", output.identifier, width, height);
+    followLid();
   }
   co_return true;
 }
@@ -7803,30 +8009,37 @@ desktop::base::Task Screen::watchMode(Output &output) {
       co_return;
     }
     output.generation = changed.results().getGeneration();
-    auto width = changed.results().getWidth();
-    auto height = changed.results().getHeight();
-    auto was = output.active;
-    if (was && !(width && height)) {
-      // Before arranging hides its windows and so takes focus from them.
-      const auto *shown = workspaces_.shownOn(keyOf(output));
-      output.heldFocus = shown && shown->holds(seat_.focus());
-      output.darkSince = monotonicNow();
-      executor_.spawn(holdDark(output));
-    }
-    output.active = width && height;
-    if (output.active) {
-      output.darkSince = 0;
-    }
-    output.active = output.active && resize(output, width, height, changed.results().getStride());
-    if (output.active != was) {
-      desktop::base::logInfo("Output %u is %s.", output.identifier,
-                             output.active ? "lit again" : "dark");
-      // A dark output's workspaces go to the first.
-      arrangeOutputs();
-      arrange();
-      wake();
-    }
+    modeChanged(output, changed.results().getWidth(), changed.results().getHeight(),
+                changed.results().getStride());
   }
+}
+
+bool Screen::modeChanged(Output &output, uint32_t width, uint32_t height, uint32_t stride) {
+  auto was = output.active;
+  if (was && !(width && height)) {
+    // Before arranging hides its windows and so takes focus from them.
+    const auto *shown = workspaces_.shownOn(keyOf(output));
+    output.heldFocus = shown && shown->holds(seat_.focus());
+    output.darkSince = monotonicNow();
+    executor_.spawn(holdDark(output));
+  }
+  output.active = width && height;
+  if (output.active) {
+    output.darkSince = 0;
+  }
+  auto resized = output.active && resize(output, width, height, stride);
+  output.active = resized;
+  if (output.active != was) {
+    desktop::base::logInfo("Output %u is %s.", output.identifier,
+                           output.active ? "lit again" : "dark");
+    // A dark output's workspaces go to the primary; with the lid closed, whether another display
+    // is in use decides where the built-in display's go.
+    followLid();
+    arrangeOutputs();
+    arrange();
+    wake();
+  }
+  return resized || !(width && height);
 }
 
 desktop::base::Task Screen::holdDark(Output &output) {
