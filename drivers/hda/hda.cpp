@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
@@ -77,8 +78,8 @@ struct Completion {
 };
 struct BoundDevice {
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), resumed(executor), streamStarted(executor),
-        outputsChanged(executor) {}
+      : executor(executor), controls(executor), pinsChanged(executor), resumed(executor),
+        streamStarted(executor), outputsChanged(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -110,6 +111,28 @@ struct BoundDevice {
   };
   std::vector<Route> routes;
   bool jackKnown = false, headphonePresent = false;
+  // An AMD GPU's HDMI codec, and whether it is revision 3 or later, which maps channels one at a
+  // time and describes the display in full. Its ports are the display engine's audio endpoints, a
+  // pin and the converter wired to it each, with what the display lit there says of itself; `port`
+  // is the one a session plays through.
+  bool hdmi = false, rev3 = false;
+  struct Port {
+    uint8_t pin, converter, selection;
+    uint32_t pinCaps;
+    bool outAmp;
+    // Whether a display is there whose description is valid and which takes stereo LPCM at 48 kHz,
+    // its name and the manufacturer and product its EDID gives, as EDID orders their bytes.
+    bool plays = false;
+    std::string monitor;
+    uint16_t manufacturer = 0, product = 0;
+  };
+  std::vector<Port> ports;
+  size_t port = 0;
+  // A solicited response read from the response ring, and the unsolicited ones read and not yet
+  // handled, whose arrival tells pinsChanged.
+  std::optional<uint32_t> reply;
+  std::deque<uint32_t> unsolicited;
+  base::Waiters pinsChanged;
   Ring ring;
   std::array<Completion, kSlots> slots;
   void *owner = nullptr;
@@ -226,13 +249,39 @@ struct BoundDevice {
     }
     streamStarted.notify();
     outputsChanged.notify();
+    pinsChanged.notify();
   }
-  // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controller too;
-  // immediate commands are optional in HDA and are not used. Unsolicited replies are ignored.
+  // Reads every response the controller has written since the last read: the codec's reply to the
+  // command waiting, or an unsolicited response, kept for watchPins.
+  void takeResponses() {
+    require(!(read<uint8_t>(kCorbStatus) & 1) && !(read<uint8_t>(kRirbStatus) & 4),
+            "HDA command ring reported a DMA error or overrun");
+    auto end = static_cast<uint16_t>(read<uint16_t>(kRirbWp) & 0xff);
+    require(end < rirbEntries, "HDA response pointer is out of range");
+    std::atomic_thread_fence(std::memory_order_acquire);
+    while (rirbRead != end) {
+      rirbRead = static_cast<uint16_t>((rirbRead + 1) % rirbEntries);
+      auto *entry = reinterpret_cast<volatile uint32_t *>(pool + kPageSize) + rirbRead * 2;
+      auto result = entry[0], extended = entry[1];
+      if ((extended & 0xf) != codec) {
+        continue;
+      }
+      if (extended & 0x10) {
+        unsolicited.push_back(result);
+        pinsChanged.notify();
+      } else {
+        reply = result;
+      }
+    }
+  }
+  // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controllers too;
+  // immediate commands are optional in HDA and are not used. Replies are polled, and so are
+  // unsolicited responses, except on an HDMI codec, whose controller interrupts for them.
   base::Async<uint32_t> verb(uint8_t node, uint16_t operation, uint16_t value = 0) {
     require(!dead, "HDA device is unavailable");
     uint32_t command =
         uint32_t(codec) << 28 | uint32_t(node) << 20 | uint32_t(operation) << 8 | value;
+    reply.reset();
     corbWrite = static_cast<uint16_t>((corbWrite + 1) % corbEntries);
     reinterpret_cast<uint32_t *>(pool)[corbWrite] = command;
     std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -240,21 +289,11 @@ struct BoundDevice {
     auto deadline = now() + 100000;
     do {
       require(!dead, "HDA device disappeared during a codec command");
-      require(!(read<uint8_t>(kCorbStatus) & 1) && !(read<uint8_t>(kRirbStatus) & 4),
-              "HDA command ring reported a DMA error or overrun");
-      auto end = static_cast<uint16_t>(read<uint16_t>(kRirbWp) & 0xff);
-      require(end < rirbEntries, "HDA response pointer is out of range");
-      std::atomic_thread_fence(std::memory_order_acquire);
-      while (rirbRead != end) {
-        rirbRead = static_cast<uint16_t>((rirbRead + 1) % rirbEntries);
-        auto *reply = reinterpret_cast<volatile uint32_t *>(pool + kPageSize) + rirbRead * 2;
-        auto result = reply[0], extended = reply[1];
-        if (!(extended & 0x10) && (extended & 0xf) == codec) {
-          // Clear the response threshold before issuing another command. Controller interrupts
-          // are masked in INTCTL, so response status can be enabled while replies are polled.
-          write<uint8_t>(kRirbStatus, 1);
-          co_return result;
-        }
+      takeResponses();
+      if (reply) {
+        // Clear the response threshold before issuing another command.
+        write<uint8_t>(kRirbStatus, 1);
+        co_return *std::exchange(reply, std::nullopt);
       }
       require(co_await pause(100), "HDA command timer failed");
     } while (now() < deadline);
@@ -349,8 +388,183 @@ struct BoundDevice {
     publishAnalog();
     co_return true;
   }
+  // An HDMI port's output identifier, which names its pin.
+  static std::string portIdentifier(const Port &each) {
+    char identifier[16];
+    snprintf(identifier, sizeof(identifier), "pin-%x", each.pin);
+    return identifier;
+  }
+  // The HDMI codec's outputs: a display's at each port where one takes sound, named by its
+  // monitor and remembered by its EDID's manufacturer and product, as "display:DEL-D070", or where
+  // the codec gives neither, by the port.
+  void publishHdmi() {
+    std::vector<Output> now;
+    for (const auto &each : ports) {
+      if (!each.plays)
+        continue;
+      char identity[64];
+      if (each.manufacturer) {
+        // The PNP code's three letters, five bits each, from the two bytes in EDID's order.
+        auto code = static_cast<uint16_t>((each.manufacturer << 8) | (each.manufacturer >> 8));
+        snprintf(identity, sizeof(identity), "display:%c%c%c-%04X", '@' + ((code >> 10) & 0x1f),
+                 '@' + ((code >> 5) & 0x1f), '@' + (code & 0x1f), each.product);
+      } else {
+        snprintf(identity, sizeof(identity), "display:%s:%x", name.c_str(), each.pin);
+      }
+      now.push_back({portIdentifier(each), each.monitor.empty() ? "HDMI display" : each.monitor,
+                     identity, true});
+    }
+    publishOutputs(std::move(now));
+  }
+  // AMD's codec has no ELD buffer: its vendor verbs give what the display engine's audio endpoint
+  // was told of the display (Linux's atihdmi.c, get_eld_ati). Only what an output needs is read:
+  // whether the display's LPCM takes two channels at 48 kHz, and on revision 3 its description.
+  base::Async<bool> describe(Port &each) {
+    constexpr uint16_t kGetSpeakerAllocation = 0xf70, kSetAudioDescriptor = 0x776,
+                       kGetAudioDescriptor = 0xf76, kSetSinkInfoIndex = 0x780,
+                       kGetSinkInfoData = 0xf81;
+    constexpr uint8_t kManufacturer = 0, kProduct = 1, kDescriptionLength = 2,
+                      kDescriptionFirst = 5, kDescriptionMost = 18, kLpcm = 1;
+    // The descriptor's rates in its second byte, and two channels' own in its fourth.
+    constexpr uint32_t kRate48 = 0x0400, kStereoRate48 = 0x04000000;
+    each.plays = false;
+    each.monitor.clear();
+    each.manufacturer = each.product = 0;
+    if (!co_await verb(each.pin, kGetSpeakerAllocation))
+      co_return false;
+    co_await verb(each.pin, kSetAudioDescriptor, kLpcm << 3);
+    auto lpcm = co_await verb(each.pin, kGetAudioDescriptor);
+    if (!(lpcm & kRate48) && !(lpcm & kStereoRate48))
+      co_return false;
+    if (rev3) {
+      auto sinkInfo = [&](uint8_t index) -> base::Async<uint32_t> {
+        co_await verb(each.pin, kSetSinkInfoIndex, index);
+        co_return co_await verb(each.pin, kGetSinkInfoData);
+      };
+      each.manufacturer = static_cast<uint16_t>(co_await sinkInfo(kManufacturer));
+      each.product = static_cast<uint16_t>(co_await sinkInfo(kProduct));
+      auto length = std::min<uint32_t>(co_await sinkInfo(kDescriptionLength), kDescriptionMost);
+      for (uint8_t index = 0; index < length; ++index) {
+        auto character =
+            static_cast<char>(co_await sinkInfo(static_cast<uint8_t>(kDescriptionFirst + index)));
+        if (!character)
+          break;
+        each.monitor += (character >= 0x20 && character < 0x7f) ? character : '?';
+      }
+    }
+    each.plays = true;
+    co_return true;
+  }
+  // Reads each port's presence and description, as an unsolicited response asks, and lists the
+  // outputs anew.
+  base::Async<bool> sensePorts() {
+    constexpr uint16_t kExecutePinSense = 0x709, kGetPinSense = 0xf09;
+    constexpr uint32_t kPresent = 0x80000000, kDescriptionValid = 0x40000000;
+    for (auto &each : ports) {
+      // A pin whose sense must be triggered is told to measure first.
+      if (each.pinCaps & 2)
+        co_await verb(each.pin, kExecutePinSense, 0);
+      auto sense = co_await verb(each.pin, kGetPinSense);
+      auto played = each.plays;
+      auto monitor = each.monitor;
+      if ((sense & kPresent) && (sense & kDescriptionValid))
+        co_await describe(each);
+      else
+        each.plays = false;
+      if (each.plays != played || each.monitor != monitor) {
+        if (each.plays)
+          base::logInfo("%s: pin %#x plays to %s.", name.c_str(), each.pin,
+                        each.monitor.empty() ? "a display" : each.monitor.c_str());
+        else
+          base::logInfo("%s: pin %#x has no display that takes sound (sense %#x).", name.c_str(),
+                        each.pin, sense);
+      }
+    }
+    publishHdmi();
+    co_return true;
+  }
+  // The ports of an AMD GPU's HDMI codec: each digital output pin able to carry HDMI or
+  // DisplayPort that firmware says is connected, and the converter it takes, which on AMD's codec
+  // is the node before it. Each is set up as Linux's hdmi_init_pin and atihdmi_init do, with its
+  // unsolicited responses on and tagged with the pin.
+  base::Async<bool> discoverHdmi(unsigned begin, unsigned count) {
+    constexpr uint16_t kSetDownmixInfo = 0x772, kSetMultichannelMode = 0x789,
+                       kSetUnsolicited = 0x708;
+    constexpr uint16_t kSingleChannels = 1;
+    for (unsigned node = begin; node < begin + count; ++node) {
+      auto caps = co_await parameter(static_cast<uint8_t>(node), 9);
+      if (caps & (1 << 10))
+        co_await verb(static_cast<uint8_t>(node), 0x705, 0);
+      if (((caps >> 20) & 0xf) != 4 || !(caps & (1 << 9)))
+        continue;
+      auto pinCaps = co_await parameter(static_cast<uint8_t>(node), 0x0c);
+      auto config = co_await verb(static_cast<uint8_t>(node), 0xf1c);
+      if (!(pinCaps & 0x10) || !(pinCaps & ((1u << 7) | (1u << 24))) || (config >> 30) == 1)
+        continue;
+      auto connections = co_await parameter(static_cast<uint8_t>(node), 0x0e);
+      if ((connections & 0x80) || !(connections & 0x7f))
+        continue;
+      auto list = co_await verb(static_cast<uint8_t>(node), 0xf02, 0);
+      auto entries = std::min<uint32_t>(connections & 0x7f, 4);
+      uint8_t selection = 0;
+      for (uint8_t index = 0; index < entries; ++index)
+        if (static_cast<uint8_t>(list >> (index * 8)) == node - 1)
+          selection = index;
+      auto converter = static_cast<uint8_t>(list >> (selection * 8));
+      ports.push_back({static_cast<uint8_t>(node), converter, selection, pinCaps, (caps & 4) != 0});
+    }
+    require(!ports.empty(), "HDMI codec has no output port");
+    for (auto &each : ports) {
+      if (each.outAmp)
+        co_await verb(each.pin, 0x300, 0xb000);
+      co_await verb(each.pin, 0x707, 0x40);
+      co_await verb(each.pin, 0x701, each.selection);
+      co_await verb(each.pin, kSetDownmixInfo, 0);
+      if (rev3)
+        co_await verb(each.pin, kSetMultichannelMode, kSingleChannels);
+      co_await verb(each.pin, kSetUnsolicited, static_cast<uint16_t>(0x80 | (each.pin & 0x3f)));
+      base::logInfo("%s: HDMI pin %#x -> converter %#x.", name.c_str(), each.pin, each.converter);
+    }
+    co_await sensePorts();
+    co_return true;
+  }
+  // What a session sets up on the port it plays through, as Linux's HDMI codec driver prepares a
+  // stream there: the converter's digital output on for PCM, two channels to the first two slots
+  // and none to the rest, the InfoFrame's channel allocation for front left and right, AMD's
+  // ramp and no high bit rate, then the format and stream.
+  base::Async<bool> configurePort(Port &each) {
+    constexpr uint16_t kGetDigital = 0xf0d, kSetDigital = 0x70d, kSetChannelCount = 0x72d,
+                       kSetChannelAllocation = 0x771, kSetRampRate = 0x770, kGetHbrControl = 0xf7c,
+                       kSetHbrControl = 0x77c;
+    constexpr uint16_t kRampRate = 180;
+    constexpr uint32_t kDigitalEnable = 0x01, kNonAudio = 0x20, kHbrCapable = 0x01,
+                       kHbrEnable = 0x10;
+    auto digital = co_await verb(each.converter, kGetDigital) & 0xff;
+    co_await verb(each.converter, kSetDigital,
+                  static_cast<uint16_t>((digital & ~kNonAudio) | kDigitalEnable));
+    co_await verb(each.converter, kSetChannelCount, 1);
+    // Each slot's verb: the even slots' from 0x777, the odd slots' from 0x785, setting the slot's
+    // channel in the high nibble with the low bit enabling it. Before revision 3 slots go in
+    // pairs, the even slot's verb carrying both.
+    for (unsigned slot = 0; slot < 8; ++slot) {
+      if (!rev3 && (slot % 2))
+        continue;
+      auto setting = slot < 2 ? static_cast<uint16_t>((slot << 4) | 1) : uint16_t{0};
+      co_await verb(each.pin, static_cast<uint16_t>(0x777 + slot / 2 + (slot % 2) * 0xe), setting);
+    }
+    co_await verb(each.pin, kSetChannelAllocation, 0);
+    if (rev3)
+      co_await verb(each.converter, kSetRampRate, kRampRate);
+    auto hbr = co_await verb(each.pin, kGetHbrControl);
+    if ((hbr & kHbrCapable) && (hbr & kHbrEnable))
+      co_await verb(each.pin, kSetHbrControl, static_cast<uint16_t>(hbr & ~kHbrEnable & 0xff));
+    co_await verb(each.converter, 0x200, kFormat);
+    co_await verb(each.converter, 0x706, 0x10); // Tag 1, channels 0 and 1.
+    co_return true;
+  }
   base::Async<bool> discover() {
     routes.clear();
+    ports.clear();
     jackKnown = false;
     auto mask = read<uint16_t>(kState);
     bool found = false;
@@ -375,12 +589,23 @@ struct BoundDevice {
       throw std::runtime_error(reason);
     }
     --codec;
-    // The laptop's analog codec and QEMU's codec are supported. HDMI is a different routing
-    // contract, so it is not admitted simply because it also has an audio function group.
+    // The laptop's analog codec, QEMU's codec and AMD GPUs' HDMI codec are supported. Another
+    // codec's routing is not assumed simply because it also has an audio function group.
     base::logInfo("%s: discovered codec %#x at address %u, audio function group %#x.", name.c_str(),
                   codecId, codec, afg);
+    hdmi = codecId == 0x1002aa01;
+    if (hdmi) {
+      // The revision ID, in bits 15:8 of the root's revision parameter.
+      rev3 = ((co_await parameter(0, 2)) & 0xff00) >= 0x0300;
+      co_await verb(afg, 0x705, 0);
+      auto nodes = co_await parameter(afg, 4);
+      unsigned begin = (nodes >> 16) & 0xff, count = nodes & 0xff;
+      require(begin + count <= 128, "HDA widget range is invalid");
+      co_await discoverHdmi(begin, count);
+      co_return true;
+    }
     require(codecId == 0x10ec0215 || codecId == 0x1af40012,
-            "HDA codec is not a supported analog codec");
+            "HDA codec is not a supported analog or HDMI codec");
     auto subsystem = co_await verb(afg, 0xf20);
     if (codecId == 0x10ec0215)
       require(subsystem == 0x103c8585,
@@ -504,18 +729,22 @@ struct BoundDevice {
     write<uint8_t>(kRirbCtl, 3);
     write<uint8_t>(kCorbCtl, 2);
     co_await discover();
-    write<uint32_t>(kIntctl, uint32_t{1} << 31 | uint32_t{1} << streamIndex);
+    // An HDMI codec's unsolicited responses, which say a display came or went, interrupt as the
+    // controller's own; the analog codec's jack is polled.
+    write<uint32_t>(kIntctl, uint32_t{1} << 31 | (hdmi ? uint32_t{1} << 30 : 0) |
+                                 uint32_t{1} << streamIndex);
     co_return true;
   }
 
   // AMD's controller needs coherent DMA snooping for write-back cached rings and samples, and
   // Intel's has its traffic class selected; both in configuration space past the header, which
-  // PciBus does not restore after a suspend.
+  // PciBus does not restore after a suspend. An AMD GPU's HDMI controller snoops already and has
+  // no traffic class to select, as Linux's AZX_DCAPS_PRESET_ATI_HDMI says.
   void configureBus() {
     auto vendor = *reinterpret_cast<volatile uint16_t *>(configuration);
     if (vendor == 0x1022) {
       configuration[0x42] = static_cast<uint8_t>((configuration[0x42] & ~7) | 2);
-    } else {
+    } else if (vendor == 0x8086) {
       // Intel's traffic class selection is in the low three bits of TCSEL.
       configuration[0x44] = static_cast<uint8_t>(configuration[0x44] & ~7);
     }
@@ -608,6 +837,9 @@ struct BoundDevice {
     write<uint8_t>(stream + 2, 0x10); // Stream tag 1.
     write<uint8_t>(stream + 3, kStreamStatus);
     write<uint8_t>(stream, 0x1c); // Completion, FIFO and descriptor error interrupts.
+    if (hdmi) {
+      co_await configurePort(ports.at(port));
+    }
     for (auto &output : routes) {
       co_await verb(output.dac, 0x200, kFormat);
       co_await verb(output.dac, 0x706, 0x10); // Tag 1, channels 0 and 1.
@@ -666,6 +898,8 @@ struct BoundDevice {
     }
     for (auto &output : routes)
       co_await verb(output.dac, 0x706, 0);
+    if (hdmi && port < ports.size())
+      co_await verb(ports[port].converter, 0x706, 0);
     for (auto &slot : slots) {
       if (slot.busy && !slot.done) {
         slot.canceled = true;
@@ -702,6 +936,17 @@ base::Task pump(BoundDevice &device) {
     if (!device.progress())
       co_return;
     device.write<uint8_t>(device.stream + 3, kStreamStatus);
+    // A response arrived: a command's reply, which its verb takes too, or an unsolicited one.
+    if (device.read<uint8_t>(kRirbStatus) & 1) {
+      device.write<uint8_t>(kRirbStatus, 1);
+      try {
+        device.takeResponses();
+      } catch (const std::exception &error) {
+        base::logError("%s: %s.", device.name.c_str(), error.what());
+        device.shutdown();
+        co_return;
+      }
+    }
     device.interrupt.acknowledge();
   }
 }
@@ -740,6 +985,26 @@ base::Task watchJack(BoundDevice &device) {
     device.shutdown();
   }
 }
+// An HDMI codec's unsolicited responses say a port's display, or what it was told of it, changed:
+// every port is read again.
+base::Task watchPins(BoundDevice &device) {
+  try {
+    while (!device.dead) {
+      if (device.unsolicited.empty()) {
+        co_await device.pinsChanged;
+        continue;
+      }
+      for (auto response : std::exchange(device.unsolicited, {}))
+        base::logDebug("%s: unsolicited response %#x.", device.name.c_str(), response);
+      auto held = co_await device.controls.lock();
+      if (!device.dead)
+        co_await device.sensePorts();
+    }
+  } catch (const std::exception &error) {
+    base::logError("%s: reading its displays failed: %s.", device.name.c_str(), error.what());
+    device.shutdown();
+  }
+}
 } // namespace
 
 class AudioService : public rpc::AudioOutput::Service {
@@ -774,9 +1039,10 @@ public:
         co_return;
       }
     auto output = context.params().getOutput();
-    if (output.size() &&
-        std::none_of(device_.outputs.begin(), device_.outputs.end(),
-                     [&](const auto &each) { return output == each.identifier; })) {
+    auto listed =
+        std::find_if(device_.outputs.begin(), device_.outputs.end(),
+                     [&](const auto &each) { return !output.size() || output == each.identifier; });
+    if (listed == device_.outputs.end()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -795,6 +1061,11 @@ public:
       shared = device_.payload.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                          PagesetRights::kObserve | PagesetRights::kRead |
                                          PagesetRights::kWrite);
+      // An HDMI output names its pin.
+      for (size_t index = 0; index < device_.ports.size(); ++index) {
+        if (listed->identifier == device_.portIdentifier(device_.ports[index]))
+          device_.port = index;
+      }
       co_await device_.configureStream(frames);
     } catch (const std::exception &error) {
       base::logError("%s: audio configuration failed: %s.", device_.name.c_str(), error.what());
@@ -1161,7 +1432,7 @@ public:
     bound->providerServer->start();
     executor_.spawn(pump(*bound));
     executor_.spawn(watchdog(*bound));
-    executor_.spawn(watchJack(*bound));
+    executor_.spawn(bound->hdmi ? watchPins(*bound) : watchJack(*bound));
     base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
                   bound->name.c_str(), bound->codecId, bound->streamIndex);
     context.handles.provider = std::move(pair.second);

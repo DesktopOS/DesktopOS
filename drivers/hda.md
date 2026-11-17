@@ -10,8 +10,9 @@ ownership, submission ordering, client rights, and pool revocation follow the
 
 The native target is the HP EliteBook 745 G6: AMD Ryzen HDA controller `1022:15e3`,
 PCI subsystem `103c:8584`, Realtek ALC215 codec `10ec:0215`, codec subsystem
-`103c:8585`. The controller is separate from the laptop's HDMI/DP audio and AMD
-Audio Coprocessor. Those devices are not claimed. The
+`103c:8585`; and its GPU's HDMI/DP audio controller `1002:15de`, whose AMD HDMI codec
+`1002:aa01` plays to displays ([HDMI and DisplayPort](#hdmi-and-displayport)). The
+AMD Audio Coprocessor is not claimed. The
 [manifest](hda/hda.json) also admits QEMU's Intel HDA controller `8086:2668`
 with its output-only codec `1af4:0012` for controller and playback testing.
 Other codecs and ALC215 subsystem IDs are declined.
@@ -33,7 +34,7 @@ a 100 ms timer. A detected headphone mutes the speaker and enables the headphone
 pin; unplugging reverses that routing. ALC215 headphone activation includes the
 amplifier's low-power transition and settling waits, so switching can take longer
 than the polling interval. The hardware route remains independent of the master
-volume and mute settings. Microphone recording, headset buttons, mute LEDs, HDMI audio,
+volume and mute settings. Microphone recording, headset buttons, mute LEDs,
 and in-place recovery after failure are not implemented. Suspend and resume are in
 [the drivers' table](README.md#suspend-and-resume).
 
@@ -42,12 +43,44 @@ reset for a codec to ask for an address, which the specification allows 521 µs 
 codec just given power again may take longer; discovery then runs on whichever codecs
 asked.
 
+## HDMI and DisplayPort
+
+An AMD GPU's HDMI codec has no amplifiers or mixers to route through: each of its pins is
+one of the display engine's audio endpoints, which the [GPU's driver](amdgpu/README.md#hdmi-audio)
+tells about the display it lights there and enables. The driver takes each digital output
+pin able to carry HDMI or DisplayPort that firmware's configuration does not mark
+unconnected, with the converter it connects to, which on AMD's codec is the node before
+it (the laptop's are pins `0x3`, `0x5`, `0x7` and `0x9`), and sets each up as Linux's
+HDMI codec driver does: output enabled and unmuted, no downmix, and on the codec's
+revision 3 or later channels mapped one at a time.
+
+A pin's sense says whether a display is there and whether its description is valid. AMD's
+codec has no ELD buffer; its vendor verbs give the endpoint's contents instead (Linux's
+`atihdmi.c`): the display's short audio descriptor for LPCM, and on revision 3 its name and
+the manufacturer and product its EDID gives. A pin plays to a display whose description is
+valid and whose LPCM takes two channels at 48 kHz. Each pin's unsolicited responses are on,
+tagged with the pin, and on this controller they interrupt, unlike the analog codec's, whose
+jack is polled; each one has every pin read again. A session sets up its pin's converter as
+Linux prepares an HDMI stream: digital output on for PCM, two channels in the first two
+slots and none in the rest, the audio InfoFrame's channel allocation for front left and
+right, AMD's 180 ramp and no high bit rate, then the format and stream tag.
+
+The GPU's controller snoops already and has no traffic class to select (Linux's
+`AZX_DCAPS_PRESET_ATI_HDMI`), so neither is written; it uses the link position, as the
+analog controller does.
+
 ## Outputs
 
 The analog codec lists one [output](audio.md#outputs), `analog`, named for where its
 routing sends sound, `Speakers` or `Headphones`, or `Line out` for a codec with neither,
 as QEMU's has; its identity names the controller. Its name changes as headphones come
-and go, which moves the list's generation.
+and go, which moves the list's generation. The HDMI codec lists a display's output, named
+`pin-5` and so on, for each pin that plays to one, named for the monitor (or `HDMI
+display` where the codec gives no name), and whose identity, such as `display:DEL-D070`,
+names the monitor by its EDID's manufacturer and product wherever it is plugged in. A
+display that goes, or is put out or blanked, leaves the list; a session already playing to
+its pin goes on, its samples going nowhere, until the [Audio
+service](../services/audio.md#choosing-the-output) moves it.
 
 ## Playback memory and completion
 
@@ -111,7 +144,9 @@ The controller layout and verb encoding follow the
 The ALC215 vendor coefficient sequence is checked against Linux's
 [Realtek codec initialization](https://github.com/torvalds/linux/blob/master/sound/hda/codecs/realtek/alc269.c)
 (`alc285_hp_init` and `alc225_init`); AMD snooping and playback position handling
-are checked against the [HDA controller implementation](https://github.com/torvalds/linux/blob/master/sound/hda/controllers/intel.c).
+are checked against the [HDA controller implementation](https://github.com/torvalds/linux/blob/master/sound/hda/controllers/intel.c),
+and the HDMI codec's verbs against its [AMD codec driver](https://github.com/torvalds/linux/blob/master/sound/hda/codecs/hdmi/atihdmi.c)
+and [HDMI codec driver](https://github.com/torvalds/linux/blob/master/sound/hda/codecs/hdmi/hdmi.c).
 
 ## Validation and trying the laptop
 
@@ -127,7 +162,8 @@ suites passed on 2026-10-02 with the commands in this section and
 finished by powering off.
 
 The emulator exercises the controller, codec discovery, DMA, and the common audio
-contract; it does not emulate the ALC215's vendor coefficients or laptop amplifier.
+contract; it does not emulate the ALC215's vendor coefficients or laptop amplifier, or
+any HDMI codec, so the GPU's HDMI audio can be tried only on the laptop.
 
 ```sh
 tools/run.py test x86_64 --headless --audio none --audio-device hda
@@ -135,7 +171,10 @@ tools/run.py test x86_64 --headless --audio none --audio-device hda
 
 On the laptop, boot the x86_64 production build, open Terminal, and run
 `sound-tone 5`. Check the speakers, then headphones, then unplug the headphones
-while a tone is playing. [PCM playback](audio.md#trying-playback) describes the
+while a tone is playing. With a monitor that takes sound on the HDMI port, the volume's
+popup offers it below Mute; choose it and run `sound-tone 5` again, then unplug the
+monitor while a tone is playing, which moves the tone to the speakers. The log says which
+pin plays to which monitor (`pin 0x5 plays to DELL U2515H`). [PCM playback](audio.md#trying-playback) describes the
 same diagnostic and emulator backends. Emulator success alone does not establish
 audible laptop playback or jack switching. On the laptop, a suspend to RAM on
 2026-10-08 woke with HDA playing (see [Suspend and resume](README.md#suspend-and-resume)).
