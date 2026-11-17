@@ -35,7 +35,7 @@ constexpr useconds_t kPoll = 200;
 const char *DdcLine::describe(Result result) {
   switch (result) {
   case Result::kOk:
-    return "read";
+    return "done";
   case Result::kBusy:
     return "the I2C engine was not granted";
   case Result::kNack:
@@ -66,23 +66,55 @@ bool DdcLine::acquire() {
 
 void DdcLine::release() { mmio_.modify(kDcI2cArbitration, kI2cSwUseRequest, kI2cSwDone); }
 
+uint32_t DdcLine::select() const { return uint32_t{line_} << kI2cDdcSelectShift; }
+
+// The pins to the engine, their GPIO masks cleared and out of AUX mode with the pad enables amdgpu
+// left on, the engine taken and set up for the line. False if it was not granted.
+bool DdcLine::begin() {
+  mmio_.modify(at(kDcGpioDdcMask, line_, kDdcStride), kDdcClockMask | kDdcDataMask | kAuxPadMode,
+               kDdcClockPadEnable | kDdcDataPadEnable);
+  if (!acquire()) {
+    return false;
+  }
+  mmio_.write(at(kDcI2cDdcSpeed, line_, kI2cLineStride), kSpeed);
+  mmio_.write(kDcI2cControl, select() | kI2cSwStatusReset);
+  mmio_.write(at(kDcI2cDdcSetup, line_, kI2cLineStride), kSetup);
+  return true;
+}
+
+// Runs the `transactions` queued, polling until they are done, fail or take too long.
+DdcLine::Result DdcLine::run(unsigned transactions) {
+  auto queued = select() | ((transactions - 1) << kI2cTransactionCountShift);
+  mmio_.write(kDcI2cControl, queued);
+  mmio_.write(kDcI2cControl, queued | kI2cGo);
+  auto deadline = std::chrono::steady_clock::now() + kTransferTimeout;
+  for (;;) {
+    auto status = mmio_.read(kDcI2cSwStatus);
+    if (status & kI2cFailed) {
+      return (status & kI2cStoppedOnNack) ? Result::kNack : Result::kFailed;
+    }
+    if (status & kI2cDone) {
+      return Result::kOk;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return Result::kTimeout;
+    }
+    usleep(kPoll);
+  }
+}
+
+void DdcLine::end() {
+  mmio_.write(kDcI2cControl, select() | kI2cSwStatusReset);
+  release();
+}
+
 DdcLine::Result DdcLine::read(uint8_t address, uint8_t offset, std::span<uint8_t> into) {
   if (into.empty() || (into.size() > kMaxRead)) {
     return Result::kFailed;
   }
-
-  // The pins to the engine: their GPIO masks cleared and out of AUX mode, with the pad enables
-  // amdgpu left on.
-  mmio_.modify(at(kDcGpioDdcMask, line_, kDdcStride), kDdcClockMask | kDdcDataMask | kAuxPadMode,
-               kDdcClockPadEnable | kDdcDataPadEnable);
-  if (!acquire()) {
+  if (!begin()) {
     return Result::kBusy;
   }
-
-  auto select = uint32_t{line_} << kI2cDdcSelectShift;
-  mmio_.write(at(kDcI2cDdcSpeed, line_, kI2cLineStride), kSpeed);
-  mmio_.write(kDcI2cControl, select | kI2cSwStatusReset);
-  mmio_.write(at(kDcI2cDdcSetup, line_, kI2cLineStride), kSetup);
 
   // The offset written, then the bytes read after a repeated start; either stops on a NACK.
   mmio_.write(kDcI2cTransaction0, kI2cStart | kI2cStopOnNack | (1u << kI2cCountShift));
@@ -92,37 +124,35 @@ DdcLine::Result DdcLine::read(uint8_t address, uint8_t offset, std::span<uint8_t
                                       (static_cast<uint32_t>(into.size()) << kI2cCountShift));
   mmio_.write(kDcI2cData, ((uint32_t{address} << 1) | 1) << kI2cDataShift);
 
-  auto queued = select | (1u << kI2cTransactionCountShift);
-  mmio_.write(kDcI2cControl, queued);
-  mmio_.write(kDcI2cControl, queued | kI2cGo);
-
-  auto result = Result::kTimeout;
-  auto deadline = std::chrono::steady_clock::now() + kTransferTimeout;
-  for (;;) {
-    auto status = mmio_.read(kDcI2cSwStatus);
-    if (status & kI2cFailed) {
-      result = (status & kI2cStoppedOnNack) ? Result::kNack : Result::kFailed;
-      break;
-    }
-    if (status & kI2cDone) {
-      result = Result::kOk;
-      break;
-    }
-    if (std::chrono::steady_clock::now() >= deadline) {
-      break;
-    }
-    usleep(kPoll);
-  }
-
+  auto result = run(2);
   if (result == Result::kOk) {
     mmio_.write(kDcI2cData, kI2cIndexWrite | (kReadIndex << kI2cIndexShift) | kI2cDataRead);
     for (auto &byte : into) {
       byte = static_cast<uint8_t>(mmio_.read(kDcI2cData) >> kI2cDataShift);
     }
   }
+  end();
+  return result;
+}
 
-  mmio_.write(kDcI2cControl, queued | kI2cSwStatusReset);
-  release();
+DdcLine::Result DdcLine::write(uint8_t address, uint8_t offset, std::span<const uint8_t> bytes) {
+  if (bytes.empty() || (bytes.size() > kMaxWrite)) {
+    return Result::kFailed;
+  }
+  if (!begin()) {
+    return Result::kBusy;
+  }
+
+  // The offset and the bytes in one transaction, which stops on a NACK.
+  mmio_.write(kDcI2cTransaction0, kI2cStart | kI2cStop | kI2cStopOnNack |
+                                      (static_cast<uint32_t>(1 + bytes.size()) << kI2cCountShift));
+  mmio_.write(kDcI2cData, kI2cIndexWrite | (uint32_t{address} << 1) << kI2cDataShift);
+  mmio_.write(kDcI2cData, uint32_t{offset} << kI2cDataShift);
+  for (auto byte : bytes) {
+    mmio_.write(kDcI2cData, uint32_t{byte} << kI2cDataShift);
+  }
+  auto result = run(1);
+  end();
   return result;
 }
 } // namespace desktop::amdgpu

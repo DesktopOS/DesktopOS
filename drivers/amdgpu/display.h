@@ -310,6 +310,10 @@ private:
   display::Showing showing_;
 };
 
+// The fastest TMDS clock HDMI sends without scrambling, in kHz; past it, HDMI 2.0 scrambles, with
+// the sink told so through its SCDC registers.
+inline constexpr uint32_t kTmdsUnscrambledKhz = 340'000;
+
 // What lights a connector's output, which the driver implements once it can: the pipes, the video
 // BIOS and the frame buffer memory a pipe scans out are the driver's. Calls come one at a time.
 class ConnectorLighting {

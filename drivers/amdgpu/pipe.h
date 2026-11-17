@@ -87,6 +87,7 @@ private:
   void writeWatermarks(std::span<const uint32_t> values);
   base::Async<bool> powerDomains(bool on);
   base::Async<bool> startTiming(const Schedule &schedule);
+  bool setUpSink();
   bool startStream();
   base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch);
   void lock();

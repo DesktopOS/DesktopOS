@@ -6,6 +6,7 @@
  *   EDID parsing tests
  *   Desktop Display Drivers
  **********************************************************/
+#include <algorithm>
 #include <cstdio>
 #include <display/edid.h>
 #include <vector>
@@ -95,6 +96,30 @@ int main() {
             (second.width == 1920) && (second.height == 1080) &&
                 (second.pixelClockKhz == 148'500) && (second.refreshMillihertz() == 60'000));
     }
+  }
+
+  // The Dell's HDMI 1.4 block is five bytes, which give no TMDS limit, and it has no HDMI Forum
+  // block.
+  check("the Dell names no TMDS limit and has no SCDC", dell && !dell->maxTmdsKhz && !dell->scdc);
+
+  // An HDMI 2.0 display's extension, as the Dell's with its data blocks replaced by HDMI 1.4's
+  // block giving 300 MHz and the HDMI Forum's giving 600 MHz with SCDC.
+  {
+    auto bytes = kDell;
+    const uint8_t blocks[] = {0x67, 0x03, 0x0c, 0x00, 0x10, 0x00, 0x00, 0x3c,
+                              0x67, 0xd8, 0x5d, 0xc4, 0x01, 0x78, 0x80, 0x00};
+    std::fill(bytes.begin() + 128 + 4, bytes.begin() + 128 + 0x22, 0);
+    std::copy(std::begin(blocks), std::end(blocks), bytes.begin() + 128 + 4);
+    // The blocks end where they do, and the padding up to the descriptors is a zero-length block.
+    fixChecksum(bytes, 1);
+    auto forum = parseEdid(bytes);
+    check("the HDMI Forum's block gives the TMDS limit and SCDC",
+          forum && (forum->maxTmdsKhz == 600'000) && forum->scdc);
+    bytes[128 + 4 + 8] = 0x63;
+    fixChecksum(bytes, 1);
+    auto truncated = parseEdid(bytes);
+    check("without it, HDMI 1.4's block gives the TMDS limit",
+          truncated && (truncated->maxTmdsKhz == 300'000) && !truncated->scdc);
   }
 
   // Without the extension, as a display that sends only its base block.

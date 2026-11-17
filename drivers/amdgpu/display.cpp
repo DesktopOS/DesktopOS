@@ -980,8 +980,21 @@ std::vector<display::Timing> offeredTimings(const Connector &connector) {
   if (!edid) {
     return offered;
   }
+  // Over TMDS, a clock past 340 MHz is HDMI 2.0's, scrambled, which the sink must have SCDC for,
+  // and none past what its EDID says it takes.
+  auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
+  auto sinkTakes = [&edid, tmds](const display::Timing &timing) {
+    if (!tmds) {
+      return true;
+    }
+    if (edid->maxTmdsKhz && (timing.pixelClockKhz > edid->maxTmdsKhz)) {
+      return false;
+    }
+    return (timing.pixelClockKhz <= kTmdsUnscrambledKhz) || edid->scdc;
+  };
   for (const auto &timing : edid->timings) {
-    auto passes = !connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz);
+    auto passes = (!connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz)) &&
+                  sinkTakes(timing);
     auto fits = (timing.width <= ConnectorOutput::kMaxWidth) &&
                 (timing.height <= ConnectorOutput::kMaxHeight);
     auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {

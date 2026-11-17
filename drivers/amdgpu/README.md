@@ -653,7 +653,10 @@ which the driver reads for no display but the panel, so it reports the display w
 change is logged, as `DP-1: DELL U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at
 59.950 Hz through Parade PS8209, a type 2 HDMI adaptor passing up to 600 MHz.`, and the display's
 generation moves. A connected display's modes are its EDID's detailed timings, preferred first,
-without interlaced ones, those faster than its adaptor passes, or those larger than 3840x2160.
+without interlaced ones, those faster than its adaptor passes, those larger than 3840x2160, or,
+over TMDS, those faster than its EDID's HDMI vendor blocks say it takes and those past 340 MHz
+where the HDMI Forum's block does not say it has SCDC (`offeredTimings` in
+[display.cpp](display.cpp)).
 
 Starting with a laptop's lid closed, firmware lights a monitor on the first pipe instead of the
 panel, which it leaves dark. The driver tells this by the connector whose UNIPHY's DIG is enabled
@@ -693,6 +696,16 @@ enable; and under the timing generator's update lock, the pipe's power domains, 
 schedule's requests and deadlines and the first pipe's system aperture, its DPP's format and
 bypasses, its MPCC into output pipe 1, the surface, and the picture unblanked. A few frames later
 the driver logs how many went out and whether the pipe underflowed.
+
+A mode whose pixel clock is past 340 MHz, such as 3840x2160 at 60 Hz, is HDMI 2.0's. The stream
+encoder scrambles it, with the clock channel at a quarter of the character rate
+(`HDMI_DATA_SCRAMBLE_EN` and `HDMI_CLOCK_CHANNEL_RATE`, as
+`enc1_stream_encoder_hdmi_set_stream_attribute` sets them), and before the PHY starts, the sink is
+told to expect it through its SCDC registers at I2C address 0x54 on the DDC line, as amdgpu's
+`write_scdc_data` does: the source's version where the sink's is 1, then the TMDS configuration
+(`Pipe::setUpSink`). Below 340 MHz the configuration written is plain. Without this a Lenovo
+T32p-20 at 3840x2160 and 60 Hz (533.25 MHz) lit, then dropped its hot plug pin and came back,
+over and over (2026-11-17); with it, not yet tried.
 
 Blanking the output (`Output.blank`) stops the link behind the black, as amdgpu's DPMS off does,
 so the display can go into standby, as the panel's backlight goes off: AVMUTE until the sink has

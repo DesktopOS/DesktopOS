@@ -64,6 +64,12 @@ struct Edid {
   // Every detailed timing, the base block's first, then each CTA-861 extension's in order. The
   // first is the display's preferred mode, which EDID 1.4 requires and earlier versions flag.
   std::vector<Timing> timings;
+  // What its HDMI vendor data blocks say: the fastest TMDS clock it takes, in kHz, from the HDMI
+  // Forum's block where it gives one and else from HDMI 1.4's, zero where neither does; and
+  // whether it has the SCDC registers HDMI 2.0's scrambling is set up through, which a TMDS clock
+  // past 340 MHz needs.
+  uint32_t maxTmdsKhz = 0;
+  bool scdc = false;
 
   bool hasSerial() const { return serialNumber || !serialText.empty(); }
 
@@ -147,6 +153,47 @@ inline std::optional<Timing> timing(std::span<const uint8_t> descriptor) {
   return timing;
 }
 
+// What a CTA-861 extension's vendor data blocks say of HDMI: HDMI 1.4's (OUI 00-0C-03), whose
+// eighth byte is the fastest TMDS clock in 5 MHz steps, and the HDMI Forum's (C4-5D-D8), whose
+// sixth is the fastest TMDS character rate in the same steps and whose seventh's top bit says the
+// sink has SCDC.
+inline void ctaHdmi(std::span<const uint8_t> block, uint32_t &maxTmdsKhz, bool &scdc) {
+  if ((block[0] != kCtaExtension) || (block[1] < 3)) {
+    return;
+  }
+  size_t end = block[2];
+  if (end > kBlock - 1) {
+    return;
+  }
+  constexpr uint8_t kVendorTag = 3;
+  constexpr uint32_t kStepKhz = 5000;
+  uint32_t hdmi = 0;
+  uint32_t forum = 0;
+  for (size_t at = 4; at < end;) {
+    auto tag = block[at] >> 5;
+    size_t length = block[at] & 0x1f;
+    if (at + 1 + length > end) {
+      break;
+    }
+    auto data = block.subspan(at + 1, length);
+    if ((tag == kVendorTag) && (length >= 3)) {
+      auto oui = data[0] | (data[1] << 8) | (data[2] << 16);
+      if ((oui == 0x000c03) && (length >= 7)) {
+        hdmi = data[6] * kStepKhz;
+      } else if ((oui == 0xc45dd8) && (length >= 6)) {
+        forum = data[4] * kStepKhz;
+        scdc = scdc || (data[5] & 0x80);
+      }
+    }
+    at += 1 + length;
+  }
+  if (forum) {
+    maxTmdsKhz = forum;
+  } else if (hdmi && !maxTmdsKhz) {
+    maxTmdsKhz = hdmi;
+  }
+}
+
 // The 18-byte descriptors a CTA-861 extension block holds after its data blocks.
 inline void ctaTimings(std::span<const uint8_t> block, std::vector<Timing> &timings) {
   if ((block[0] != kCtaExtension) || (block[1] < 3)) {
@@ -216,6 +263,7 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
     auto block = bytes.subspan(index * kBlock, kBlock);
     if (summed(block)) {
       ctaTimings(block, result.timings);
+      ctaHdmi(block, result.maxTmdsKhz, result.scdc);
     }
   }
 

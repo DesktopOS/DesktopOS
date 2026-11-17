@@ -8,6 +8,7 @@
  **********************************************************/
 #include "pipe.h"
 
+#include "ddc.h"
 #include "modeset.h"
 #include "panel.h"
 #include "smu.h"
@@ -45,6 +46,15 @@ constexpr uint32_t kCmoutRoundingMask = 0x0000000f;
 constexpr uint32_t kCmControl = 0x00000100;
 // A linear surface, as amdgpu and firmware describe one: no swizzle, two-dimensional.
 constexpr uint32_t kTilingLinear = 0x00000080;
+// An HDMI sink's SCDC registers (HDMI 2.0): their I2C address on the DDC line, and the sink's
+// version, the source's version and the TMDS configuration, whose two low bits scramble the stream
+// and run the clock at a quarter of the character rate.
+constexpr uint8_t kScdcAddress = 0x54;
+constexpr uint8_t kScdcSinkVersion = 0x01;
+constexpr uint8_t kScdcSourceVersion = 0x02;
+constexpr uint8_t kScdcTmdsConfig = 0x20;
+constexpr uint8_t kScdcScrambledQuarterClock = 0x03;
+
 // The line amdgpu sends the audio InfoFrame and the AVI InfoFrame's generic packet on.
 constexpr uint32_t kInfoFrameLine = 2;
 
@@ -286,6 +296,34 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
   co_return true;
 }
 
+// write_scdc_data, before the PHY starts: a sink with SCDC version 1 told the source's version,
+// then its TMDS configuration, scrambled with the clock at a quarter of the character rate past 340
+// MHz and plain otherwise. A sink without SCDC answers nothing, which matters only past 340 MHz,
+// where offeredTimings needs it to have SCDC. False only if a scrambled stream's sink did not take
+// its configuration.
+bool Pipe::setUpSink() {
+  DdcLine ddc(mmio_, path_.aux);
+  uint8_t version = 0;
+  if ((ddc.read(kScdcAddress, kScdcSinkVersion, std::span(&version, 1)) == DdcLine::Result::kOk) &&
+      (version == 1)) {
+    const uint8_t source = 1;
+    (void)ddc.write(kScdcAddress, kScdcSourceVersion, std::span(&source, 1));
+  }
+  auto scrambled = timing_.pixelClockKhz > kTmdsUnscrambledKhz;
+  const uint8_t config = scrambled ? kScdcScrambledQuarterClock : 0;
+  auto result = ddc.write(kScdcAddress, kScdcTmdsConfig, std::span(&config, 1));
+  if (scrambled && (result != DdcLine::Result::kOk)) {
+    base::logWarning("Pipe %u: the sink did not take a scrambled stream's SCDC configuration: %s.",
+                     instance_, DdcLine::describe(result));
+    return false;
+  }
+  if (scrambled) {
+    base::logInfo("Pipe %u: the sink expects a scrambled stream (SCDC version %u).", instance_,
+                  version);
+  }
+  return true;
+}
+
 // core_link_enable_stream for HDMI: the stream encoder on the timing generator, the DIG in HDMI
 // mode, the video BIOS's encoder setup, HDMI's packets and the AVI InfoFrame
 // (enc1_stream_encoder_hdmi_set_stream_attribute and enc1_update_hdmi_info_packets), then the link
@@ -311,10 +349,13 @@ bool Pipe::startStream() {
   }
   mmio_.modify(frontEnd, kDigTmdsEncoding, 0);
 
+  // Past 340 MHz, HDMI 2.0's scrambling, with the clock channel at a quarter of the character rate.
+  auto scrambled =
+      timing_.pixelClockKhz > kTmdsUnscrambledKhz ? kHdmiDataScramble | kHdmiClockChannelRate : 0u;
   mmio_.modify(dig(kHdmiControl),
                kHdmiKeepoutMode | kHdmiDataScramble | kHdmiClockChannelRate |
                    kHdmiNoExtraNullPacket | kHdmiPacketGenVersion | kHdmiDeepColor,
-               kHdmiKeepoutMode | kHdmiNoExtraNullPacket | kHdmiPacketGenVersion);
+               kHdmiKeepoutMode | kHdmiNoExtraNullPacket | kHdmiPacketGenVersion | scrambled);
   mmio_.modify(dig(kHdmiVbiPacketControl), kHdmiGcCont | kHdmiGcSend | kHdmiNullSend | kHdmiAcpSend,
                kHdmiGcCont | kHdmiGcSend | kHdmiNullSend);
   mmio_.modify(dig(kHdmiInfoframeControl0), 0, kHdmiAudioInfoSend);
@@ -346,6 +387,9 @@ bool Pipe::startStream() {
                kHdmiGeneric0Send | kHdmiGeneric0Cont | (kInfoFrameLine << kHdmiGeneric0LineShift));
 
   auto connected = (1u << instance_) << kDigFeSourceSelectShift;
+  if (!setUpSink()) {
+    return false;
+  }
   mmio_.modify(backEnd, 0, connected);
   if (!transmitter(atom::kActionEnable, "starting the monitor's PHY")) {
     return false;
@@ -549,6 +593,8 @@ bool Pipe::startLink() {
   }
   auto connected = (1u << instance_) << kDigFeSourceSelectShift;
   auto backEnd = link(kDigBeCntl);
+  // A sink that slept may have forgotten its SCDC configuration.
+  (void)setUpSink();
   mmio_.modify(backEnd, 0, connected);
   if (!transmitter(atom::kActionEnable, "starting the monitor's PHY again")) {
     return false;
