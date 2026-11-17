@@ -1530,10 +1530,12 @@ at, to 100. It is the only program that sets the backlight, through `Output.setB
 `system.display.brightness`, 100 by default. Other programs read, follow and set it through
 `Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp).
 
-At startup the Compositor applies the saved brightness and asks the display for its own, which says
-whether it has a backlight. A display without one answers `kNoCall`, as does `Compositor.brightness`
-from then on; only the AMD driver has one. If the settings cannot be read, the brightness is the
-level firmware left. `Compositor.brightness` waits for that first answer.
+At startup the Compositor applies the saved brightness and asks the first output's display for its
+own, which says whether it has a backlight. A display without one answers `kNoCall`, as does
+`Compositor.brightness` from then on; only the AMD driver has one. If the settings cannot be read,
+the brightness is the level firmware left. `Compositor.brightness` waits for that first answer. It
+asks again, and sends the brightness again, whenever the first output shows another display, as the
+AMD driver's does when it lights the panel after starting with the lid closed.
 
 A change from a brightness key or `Compositor.setBrightness` applies at once, answers the callers
 following it, and is written to the user's file once changes have stopped for a second, so holding

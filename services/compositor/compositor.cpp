@@ -1279,8 +1279,10 @@ public:
     return now > idle_.last() ? now - idle_.last() : 0;
   }
 
-  // Asks the display what brightness it has, which says whether it has a backlight. Until it
-  // answers, Compositor.brightness waits. Called once, after serve().
+  // Asks the first output's display what brightness it has, which says whether it has a
+  // backlight, then sends it the brightness chosen. Until it answers, Compositor.brightness waits.
+  // Called after serve(), and again whenever the first output shows another display, which may
+  // have a backlight where the last had none.
   void probeBacklight();
 
   // Sets the brightness, a percentage, clamped to 0 to 100: sends it to the display and answers
@@ -1914,6 +1916,9 @@ private:
   // The level to send next, and whether sendBrightness is running.
   std::optional<uint16_t> brightness_;
   bool brightening_ = false;
+  // probeBacklight's calls, so an answer from a display the first output no longer shows is not
+  // taken.
+  uint32_t backlightProbes_ = 0;
 
   // Compositor.brightness calls waiting for a change, or for the display to answer the probe.
   struct BrightnessWait {
@@ -7323,8 +7328,15 @@ void Screen::probeBacklight() {
     backlight_ = Backlight::kAbsent;
     return;
   }
-  brightening_ = true;
-  executor_.spawn(sendBrightness());
+  ++backlightProbes_;
+  backlight_ = Backlight::kUnknown;
+  if (brightnessPercent_) {
+    brightness_ = desktop::compositor::brightnessLevel(*brightnessPercent_);
+  }
+  if (!brightening_) {
+    brightening_ = true;
+    executor_.spawn(sendBrightness());
+  }
 }
 
 void Screen::brighten(double percent) {
@@ -7390,42 +7402,52 @@ void Screen::answerBrightness() {
 }
 
 desktop::base::Task Screen::sendBrightness() {
-  if (backlight_ == Backlight::kUnknown) {
-    auto answered = co_await out().display->brightnessRequest().send();
-    if (answered.ok()) {
-      backlight_ = Backlight::kPresent;
-      // Without a saved brightness, the one firmware left.
-      if (!brightnessPercent_) {
-        brightnessPercent_ = answered.results().getLevel() * 100.0 / 0xffff;
+  for (;;) {
+    if (backlight_ == Backlight::kUnknown) {
+      auto probe = backlightProbes_;
+      auto answered = co_await out().display->brightnessRequest().send();
+      if (probe != backlightProbes_) {
+        continue;
       }
-    } else {
-      backlight_ = Backlight::kAbsent;
-      brightness_.reset();
-      if (answered.status() == desktop::SystemCallError::kNoCall) {
-        desktop::base::logInfo("The display has no backlight to set the brightness of.");
+      if (answered.ok()) {
+        backlight_ = Backlight::kPresent;
+        // Without a saved brightness, the one firmware left.
+        if (!brightnessPercent_) {
+          brightnessPercent_ = answered.results().getLevel() * 100.0 / 0xffff;
+        }
       } else {
-        desktop::base::logWarning("Asking the display for its brightness failed with %ld; "
-                                  "brightness is left alone.",
-                                  static_cast<long>(answered.status()));
+        backlight_ = Backlight::kAbsent;
+        brightness_.reset();
+        if (answered.status() == desktop::SystemCallError::kNoCall) {
+          desktop::base::logInfo("The display has no backlight to set the brightness of.");
+        } else {
+          desktop::base::logWarning("Asking the display for its brightness failed with %ld; "
+                                    "brightness is left alone.",
+                                    static_cast<long>(answered.status()));
+        }
       }
+      answerBrightness();
     }
-    answerBrightness();
-  }
 
-  while ((backlight_ == Backlight::kPresent) && brightness_) {
-    auto request = out().display->setBrightnessRequest();
-    request.setLevel(*brightness_);
-    brightness_.reset();
-    auto answered = co_await request.send();
-    if (answered.ok()) {
-      continue;
+    while ((backlight_ == Backlight::kPresent) && brightness_) {
+      auto request = out().display->setBrightnessRequest();
+      request.setLevel(*brightness_);
+      brightness_.reset();
+      auto answered = co_await request.send();
+      if (answered.ok()) {
+        continue;
+      }
+      // The display answered the probe, so this is a failure rather than a missing backlight.
+      desktop::base::logWarning("The display could not set its brightness (%ld); brightness is "
+                                "left alone.",
+                                static_cast<long>(answered.status()));
+      backlight_ = Backlight::kAbsent;
+      answerBrightness();
     }
-    // The display answered the probe, so this is a failure rather than a missing backlight.
-    desktop::base::logWarning("The display could not set its brightness (%ld); brightness is left "
-                              "alone.",
-                              static_cast<long>(answered.status()));
-    backlight_ = Backlight::kAbsent;
-    answerBrightness();
+    // Asked again meanwhile, since the first output shows another display.
+    if (backlight_ != Backlight::kUnknown) {
+      break;
+    }
   }
   brightening_ = false;
 }
@@ -8567,6 +8589,9 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
           followLid();
           arrange();
           wake();
+          if (known == &out()) {
+            probeBacklight();
+          }
         }
         applyScale(*known, scaleFor(*known));
         noticeOutputs();
