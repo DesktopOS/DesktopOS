@@ -2425,7 +2425,8 @@ license_notices = {
 }
 if arch == 'x86_64'
   # What drivers/amdgpu takes from Linux's amdgpu: the GFX9 clear state, register offsets and
-  # masks, the AtomBIOS interpreter and the golden settings. Each file carries AMD's notice.
+  # masks, the AtomBIOS interpreter, the golden settings and the display engine's bandwidth
+  # calculation. Each file carries AMD's notice.
   license_notices += {
     'amdgpu': custom_target(
       'amdgpu-notices',
@@ -2435,6 +2436,16 @@ if arch == 'x86_64'
         'drivers/amdgpu/atom.h',
         'drivers/amdgpu/clearstate_gfx9.h',
         'drivers/amdgpu/dcn.h',
+        'drivers/amdgpu/dml/dcn_calc_auto.c',
+        'drivers/amdgpu/dml/dcn_calc_auto.h',
+        'drivers/amdgpu/dml/dcn_calc_math.c',
+        'drivers/amdgpu/dml/dcn_calc_math.h',
+        'drivers/amdgpu/dml/dcn_calcs.h',
+        'drivers/amdgpu/dml/display_mode_enums.h',
+        'drivers/amdgpu/dml/display_mode_structs.h',
+        'drivers/amdgpu/dml/dml1_display_rq_dlg_calc.c',
+        'drivers/amdgpu/dml/dml1_display_rq_dlg_calc.h',
+        'drivers/amdgpu/dml/dml_inline_defs.h',
         'drivers/amdgpu/gfx.cpp',
         'drivers/amdgpu/registers.h',
         'drivers/amdgpu/sdma.cpp',

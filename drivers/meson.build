@@ -126,6 +126,20 @@ amdgpu_protocol_flags = [
   '-I' + src_root / 'external' / 'libdrm' / 'amdgpu',
 ]
 
+# Linux's DCN 1.0 bandwidth calculation, kept as upstream wrote it, and the headers that stand in
+# for the kernel's around it. Its arithmetic is the kernel's, which fuses no multiply-adds, so
+# neither does anything compiled with it. See drivers/amdgpu/dml/README.md.
+amdgpu_dml_sources = files(
+  'amdgpu/dml/dcn_calc_auto.c',
+  'amdgpu/dml/dcn_calc_math.c',
+  'amdgpu/dml/dml1_display_rq_dlg_calc.c',
+)
+amdgpu_dml_flags = [
+  '-I' + meson.current_source_dir() / 'amdgpu' / 'dml',
+  '-I' + meson.current_source_dir() / 'amdgpu' / 'dml' / 'shim',
+  '-ffp-contract=off',
+]
+
 # The AMD GPU driver, x86-64 only: the only chips it knows are integrated in x86 processors. See
 # drivers/amdgpu/README.md.
 if arch == 'x86_64'
@@ -326,6 +340,20 @@ amdgpu_modeset_test = executable(
   ] + first_party_warning_flags,
 )
 test('AMD GPU mode arithmetic', amdgpu_modeset_test)
+
+# The display engine's bandwidth calculation, checked against what amdgpu programmed for the
+# laptop's panel and monitor.
+amdgpu_bandwidth_test = executable(
+  'amdgpu-bandwidth-test',
+  files('amdgpu/bandwidth_test.cpp', 'amdgpu/bandwidth.cpp') + amdgpu_dml_sources,
+  native: true,
+  c_args: amdgpu_dml_flags + port_warning_flags,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + amdgpu_dml_flags + first_party_warning_flags,
+)
+test('AMD GPU display bandwidth', amdgpu_bandwidth_test)
 
 # DisplayPort dual-mode adaptors' identification, checked against what the laptop's HDMI port gave.
 amdgpu_dualmode_test = executable(

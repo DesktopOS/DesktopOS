@@ -708,7 +708,13 @@ inline constexpr Register kHubp0SecViewportStartC{Block::kDce, 2, 0x0562,
                                                   "HUBP0_DCSURF_SEC_VIEWPORT_START_C"};
 inline constexpr Register kHubp0SurfaceControl{Block::kDce, 2, 0x058d,
                                                "HUBPREQ0_DCSURF_SURFACE_CONTROL"};
+// Where the second plane starts in the detile buffer, and which fetched channel each of the pipe's
+// comes from: for ARGB8888, as hubp1_program_pixel_format sets it, alpha from 0, blue from 2 and
+// red from 3.
 inline constexpr Register kHubpret0Control{Block::kDce, 2, 0x05e0, "HUBPRET0_HUBPRET_CONTROL"};
+inline constexpr uint32_t kDetBufPlane1BaseMask = 0x00000fff;
+inline constexpr uint32_t kCrossbarAlphaCbCrMask = 0x00f30000;
+inline constexpr uint32_t kCrossbarArgb = 0x00e00000;
 inline constexpr Register kHubp0ExpansionMode{Block::kDce, 2, 0x059b,
                                               "HUBPREQ0_DCN_EXPANSION_MODE"};
 // The system aperture and the VM context the pipe reaches memory through, the same for every pipe,
