@@ -24,6 +24,8 @@ void Actions::setLevel(double) {}
 
 void Actions::setToggle(std::string, bool) {}
 
+void Actions::choose(std::string) {}
+
 base::Async<Form> Actions::submit(std::string, std::vector<Value>) { co_return Form{}; }
 
 namespace {
@@ -119,6 +121,21 @@ struct Publisher::Connection : public rpc::BarItem::Service {
       co_return;
     }
     publisher.actions_.setToggle(std::move(toggle), context.params().getOn());
+    context.reply();
+  }
+
+  base::rpc::Handled choose(ChooseContext context) override {
+    const auto &state = publisher.state_;
+    std::string choice = context.params().getChoice().cStr();
+    auto offered = state.popup == Popup::Level &&
+                   std::ranges::any_of(state.level.choices, [&](const Choice &each) {
+                     return each.enabled && each.identifier == choice;
+                   });
+    if (!offered) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    publisher.actions_.choose(std::move(choice));
     context.reply();
   }
 

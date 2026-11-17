@@ -201,6 +201,23 @@ void streaming() {
   require(slow.empty() &&
               std::any_of(tail.begin(), tail.end(), [](uint8_t byte) { return byte != 0; }),
           "final output period contains a finite audible filter tail");
+
+  // Output moving to a device at another rate keeps the input queued and the stream's gain, and
+  // resamples it as a source made for that rate would.
+  auto moved = tone(44100, 1000, 600);
+  Source switched(44100, 1, 44100), direct(44100, 1, 48000);
+  switched.gain(32768);
+  direct.gain(32768);
+  switched.enqueue({moved.data(), 300, 0});
+  switched.enqueue({moved.data() + 600, 300, 1});
+  capture(switched, 300);
+  require(switched.completed == std::vector<uint32_t>{0}, "the first packet played at 44.1 kHz");
+  switched.completed.clear();
+  switched.retarget(48000);
+  direct.enqueue({moved.data() + 600, 300, 1});
+  require(capture(switched, 512) == capture(direct, 512) &&
+              switched.completed == std::vector<uint32_t>{1},
+          "a retargeted source resamples its queued input with its gain at the new rate");
 }
 } // namespace
 int main(int argc, char **argv) {

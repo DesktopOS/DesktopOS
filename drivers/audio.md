@@ -21,9 +21,10 @@ little-endian sample. PCM stays in a shared pageset; RPC carries handles once at
 configuration and buffer metadata during playback. The driver does not map or
 copy PCM: virtio descriptors point directly at the producer's shared storage.
 
-`configure(sampleRate, periodFrames)` claims exclusive ownership for its connection,
+`configure(sampleRate, periodFrames, output)` claims exclusive ownership for its connection,
 sends SET_PARAMS followed by PREPARE, and returns `pages`, whose size the pageset
-reports. Choose a rate from `info` and 1–1024 frames per period. Map the returned
+reports. Choose a rate from `info`, 1–1024 frames per period, and one of the
+[outputs](#outputs) by its identifier, or none for the device's first. Map the returned
 pageset once with read/write permissions and write-back caching. Each configuration has a
 separate 32 KiB allocation, one run of device addresses, containing eight page-aligned
 PCM ranges.
@@ -74,10 +75,23 @@ buffers, rather than per-submission page protection. Writing then can corrupt it
 own playback. Clients receive read/write, observe, duplicate, and transfer rights;
 they cannot resize, allocate, execute, or revoke the pageset.
 
+## Outputs
+
+`outputs(since)` lists where the device can play now, in the order it prefers, and
+follows changes: generations start at 1 and move whenever the list changes, 0 reads at
+once, and the generation last answered waits for a change, one wait to a connection.
+Each output has an `identifier` that `configure` takes, a `name` a person knows it by,
+an `identity` that names it across restarts so a choice of it can be remembered, and
+whether it is the device's own or a display's. VirtioSound lists one output, `Speakers`,
+the stream it selected, whose identity names the device; [HDA](hda.md#outputs) lists its
+analog codec's one output or a display's for each monitor that takes audio. The
+[Audio service](../services/audio.md#choosing-the-output) follows every device's list.
+
 ## Errors and device lifetime
 
-Pool exhaustion, an already configured stream, wrong owner, or invalid start/stop
-state returns `kNotReady`. Invalid rates, period sizes, buffer IDs, frame counts,
+Pool exhaustion, an already configured stream, wrong owner, invalid start/stop
+state, or a second wait for outputs returns `kNotReady`. An output the device does not
+list returns `kNotFound` from `configure`. Invalid rates, period sizes, buffer IDs, frame counts,
 or lease tokens return `kInvalid`. Once `submit` identifies a valid lease belonging
 to its caller, it consumes that lease even if the frame count is invalid or queuing
 fails. Acquire again after any submission result; never retry with the old token.
@@ -113,7 +127,9 @@ The wire structures follow [Virtio 1.2, section 5.14](https://docs.oasis-open.or
 ## Trying playback
 
 Attach a sound device explicitly. `--audio-device` defaults to `virtio`; `hda`
-attaches an Intel HDA controller with QEMU's output-only codec on x86_64:
+attaches an Intel HDA controller with QEMU's output-only codec on x86_64, and a
+comma-separated list, such as `virtio,hda`, attaches one device for each, all playing
+into the one host backend:
 
 ```sh
 tools/run.py production aarch64 --audio coreaudio
@@ -138,6 +154,6 @@ of the viewer's SPICE connection.
 ## Further audio work (proposal)
 
 A USB audio driver could implement the same playback device contract.
-Recording, application output selection, and capabilities beyond stereo S16 need an extension.
+Recording, output per application, and capabilities beyond stereo S16 need an extension.
 Application mixing and its current limitations are described in
 [the Audio service contract](../services/audio.md).

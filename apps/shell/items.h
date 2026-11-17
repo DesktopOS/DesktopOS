@@ -43,16 +43,19 @@ struct Item {
   // Whether the service has answered; until it has, the item is not on the bar.
   bool reported = false;
 
-  // What the slider and the toggles below it are bound to.
+  // What the slider, the toggles below it and the choices below them are bound to.
   ui::State<float> level{0};
   std::map<std::string, std::unique_ptr<ui::State<bool>>> toggles;
+  ui::State<std::string> chosen{""};
 
   // The changes waiting to be sent, whether a task is sending them, and the toggles changed since
-  // it began, whose reported values are behind what the person chose.
+  // it began, and whether the choice did, whose reported values are behind what the person chose.
   std::optional<double> unsentLevel;
   std::vector<std::pair<std::string, bool>> unsentToggles;
+  std::optional<std::string> unsentChoice;
   bool sending = false;
   std::set<std::string> touched;
+  bool choiceTouched = false;
 
   ui::State<bool> &toggle(const std::string &identifier) {
     auto &held = toggles[identifier];
@@ -75,6 +78,9 @@ struct Item {
       if (!sending || !touched.contains(each.identifier)) {
         toggle(each.identifier).set(each.on);
       }
+    }
+    if (!sending || !choiceTouched) {
+      chosen.set(state.level.chosen);
     }
     return announced && state.shown;
   }
@@ -224,15 +230,17 @@ inline std::string levelText(double value, const bar::Level &level) {
 }
 
 // A level's surface: its value over a vertical slider, which the arrow keys move a step and Page Up
-// and Down a page, and its toggles centered below it. Surfaces use kPadding on every side, and the
-// value's 18-unit label sits 4 above the slider.
+// and Down a page, its toggles centered below it, and below them its choices' heading and radio
+// buttons at the left. Surfaces use kPadding on every side, the value's 18-unit label sits 4 above
+// the slider, and every row below it is 18 units, 4 below the one before.
 inline constexpr float kPadding = 8;
 inline constexpr float kSliderHeight = 131;
 inline constexpr float kLevelWidth = 60;
 inline constexpr float kLevelHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
+inline constexpr float kLevelRow = 4 + 18;
 
 inline ui::Element levelView(Item &item, std::weak_ptr<bool> owner, std::function<void()> moved,
-                             std::function<void(std::string)> toggled,
+                             std::function<void(std::string)> toggled, std::function<void()> chose,
                              const std::function<float(std::string_view)> &measure) {
   const auto &level = item.state.level;
   auto value = levelText(item.level.get(), level);
@@ -261,11 +269,26 @@ inline ui::Element levelView(Item &item, std::weak_ptr<bool> owner, std::functio
                                {ui::spacer("before"), std::move(box), ui::spacer("after")},
                                {.gap = 0}));
   }
+  if (!level.choices.empty()) {
+    children.push_back(
+        ui::row("choices", {ui::label("heading", level.choicesName), ui::spacer("after")}));
+    for (const auto &each : level.choices) {
+      auto button = ui::radioButton(keyOf(each.identifier), each.label, each.identifier,
+                                    item.chosen.bind(), {owner, [chose] {
+                                                           if (chose) {
+                                                             chose();
+                                                           }
+                                                         }});
+      button.enabled = each.enabled;
+      children.push_back(ui::row("choice-" + keyOf(each.identifier),
+                                 {std::move(button), ui::spacer("after")}, {.gap = 0}));
+    }
+  }
   return ui::column(keyOf(item.service), std::move(children));
 }
 
-// Wide enough for the value at its widest and each toggle's 22 units of box and gap before its
-// label, and tall enough for each toggle's 18-unit row 4 below the one before.
+// Wide enough for the value at its widest, each toggle's and choice's 22 units of box and gap
+// before its label, and the choices' heading, and tall enough for each of their rows.
 inline std::pair<float, float> levelSize(const bar::Level &level,
                                          const std::function<float(std::string_view)> &measure) {
   auto width = kLevelWidth;
@@ -274,8 +297,15 @@ inline std::pair<float, float> levelSize(const bar::Level &level,
     for (const auto &each : level.toggles) {
       width = std::max(width, std::ceil(measure(each.label)) + 22 + 2 * kPadding);
     }
+    if (!level.choices.empty()) {
+      width = std::max(width, std::ceil(measure(level.choicesName)) + 2 * kPadding);
+    }
+    for (const auto &each : level.choices) {
+      width = std::max(width, std::ceil(measure(each.label)) + 22 + 2 * kPadding);
+    }
   }
-  return {width, kLevelHeight + static_cast<float>(level.toggles.size()) * (4 + 18)};
+  auto rows = level.toggles.size() + (level.choices.empty() ? 0 : 1 + level.choices.size());
+  return {width, kLevelHeight + static_cast<float>(rows) * kLevelRow};
 }
 
 // A dialog an item gave, and what its fields hold while it is shown.

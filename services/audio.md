@@ -1,7 +1,8 @@
 # Application audio playback
 
-The `audio` service implements [Audio](audio/playback.capnp). It owns one
-[AudioOutput device](../drivers/audio.md) and mixes application PCM into the
+The `audio` service implements [Audio](audio/playback.capnp). It follows every
+[AudioOutput device](../drivers/audio.md), plays through one of their outputs at a time
+([Choosing the output](#choosing-the-output)), and mixes application PCM into that
 device's acquired buffers. Applications open `audio` through ServiceRegistry;
 one connection owns one input stream. The service starts on demand and needs no
 physical-memory authority. [The service](audio/audio.cpp) owns the device mapping,
@@ -52,9 +53,9 @@ gets a new pool.
 
 ## Mixing and pacing
 
-The first configuration selects the first `audio-output` device listed by Device
-Manager, prefers 48 kHz when supported, and otherwise uses its first reported
-rate. Output is stereo S16. The service prebuffers up to four device periods of
+The first configuration opens a session on the output the service plays through
+([Choosing the output](#choosing-the-output)), at 48 kHz when its device supports it
+and otherwise at the device's first reported rate. Output is stereo S16. The service prebuffers up to four device periods of
 up to 1,024 frames within the device's reported period range, starts playback,
 then replenishes a period when the oldest
 consumption reply arrives. It continues emitting silence while any stream is
@@ -96,7 +97,7 @@ and private resampler history, and cannot affect output already submitted to the
 device. Muted streams still consume input. All sources accumulate with wide signed arithmetic before the
 final saturation to S16; clipping therefore does not depend on stream order.
 The master volume is applied to the summed samples before final saturation. There
-is no limiter, channel routing, recording, or output selection API.
+is no limiter, channel routing, recording, or output per application.
 
 ## Master volume
 
@@ -149,15 +150,44 @@ and save timer alone. The Compositor uses these calls for
 The service publishes the [bar item](../library/bar/README.md) `bar.volume` from its
 start, whether or not there is an output device: a speaker, crossed out while
 muted, whose tooltip gives the percentage and says when output is muted. Pressing
-it opens a slider for the percentage with a Mute check box below it. The slider
-changes the volume as `setMasterVolume` does, unmuting, and Mute as
-`setMasterMuted` does. While output is muted the slider keeps the level unmuting
-restores.
+it opens a slider for the percentage with a Mute check box below it, and below
+that, while more than one output is offered, the outputs as radio buttons headed
+Output, with the one playing selected. The slider changes the volume as
+`setMasterVolume` does, unmuting, Mute as `setMasterMuted` does, and choosing an
+output as `chooseOutput` does. While output is muted the slider keeps the level
+unmuting restores.
 
 `stepMasterVolume` and `toggleMasterMuted`, the keys' calls, announce the item, so
 the bar shows the level they left under itself for a moment: the percentage, or
 "Muted" with an empty meter. Nothing else does, so the slider and Settings show no
 notice.
+
+## Choosing the output
+
+From its start the service watches Device Manager's `audio-output` class, opens each
+device once, and follows the [outputs it lists](../drivers/audio.md#outputs) over that
+connection, which its sessions also use. The outputs offered are every device's, devices
+in the order Device Manager names them and each device's in its own order; outputs of
+the same name, such as two identical monitors, are numbered after the first, as
+`DELL U2515H (2)`. `outputs(since)` lists them, with the identity of the one that plays,
+and follows changes as `masterVolume` does.
+
+The output that plays is the one chosen, while it is offered, and otherwise the first
+built-in one, or else the first. `chooseOutput(identity)`, and the volume's popup, choose
+one and save its identity as `system.audio.output`, which Settings does not show; with
+nothing chosen, as on a fresh system, the machine's own output plays. A display chosen
+once therefore plays whenever it is offered: when it is unplugged or put out, sound moves
+to the machine's own output, and when it comes back, sound moves back to it.
+
+Streams move as the wanted output changes. The pump checks after each period it hands
+the device, so within a period of the change it stops its session, which cancels the
+periods queued there (up to four, about 85 ms at 48 kHz, are not heard), configures the
+new output, prebuffers again and starts. Streams stay configured: their queued input,
+gain and drains carry on, and a canceled period counts as consumed, so a drain does not
+wait for one that will never play. Where the new device runs at another rate, each
+stream's resampler takes it with fresh filter history. A device whose playback fails is
+no longer offered, and streams move to the output then wanted; only when none is offered
+do they fail.
 
 ## Drain, cancellation, and errors
 
@@ -178,11 +208,11 @@ mapping and pageset handles without touching them after stop. Await canceled
 submissions and drains before configuring again on that connection.
 
 When the last stream stops, the pump stops/releases the device, awaits every
-outstanding device submission, and retires its mapping and connection. A new
-configuration waits for this cleanup before opening and configuring the output.
-Output failure cancels all streams and revokes their input pools. Later
-configuration attempts query Device Manager again, but the service does not
-transparently recover existing streams or change output when devices appear.
+outstanding device submission, and retires its mapping, keeping the device's connection
+for its outputs. A new configuration waits for this cleanup before configuring the
+output then wanted, and, when the service has just started, for every device to have
+listed its outputs. Output failure with no other output offered cancels all streams
+and revokes their input pools.
 The driver's control and playback deadlines bound stalled device RPCs; input
 producers have no submission or lease deadline.
 
@@ -190,7 +220,8 @@ Invalid rates, channel counts, IDs, tokens, frame counts, and gains return
 `kInvalid`. An unconfigured stream, duplicate configuration, exhausted pool,
 connection limit, or conflicting drain returns `kNotReady`. Operations on a stopped,
 disconnected, or failed stream return `kCanceled`; a successful new configuration
-clears that state. No output device returns `kNotFound` from configuration. Device,
+clears that state. No output offered returns `kNotFound` from configuration, as does
+choosing an output that is not offered. Device,
 allocation, and mapping failures propagate their error codes; exhausted 64-bit
 lease tokens return `kUnexpected` from acquisition.
 
@@ -215,9 +246,12 @@ do not infer device or target-architecture timing from this host check.
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
 stream and master volume, mute, delayed persistence, settings updates, drain,
 cancellation, and reconfiguration. The same command with `x86_64` exercises the
-PCI transport; adding `--audio-device hda` exercises the HDA driver. An explicit
+PCI transport; adding `--audio-device hda` exercises the HDA driver. Naming two
+devices, as `--audio-device virtio,virtio`, also has the suite choose between their
+outputs: both listed and told apart, a playing stream moved to the second without
+ending, and the choice saved and followed from the setting. An explicit
 `--audio` run requires an output device to bind successfully. The same suite
-checks direct device leases, period limits, consumption, prebuffer cancellation,
-and reconfiguration before it opens application streams. Without `--audio`, the suite checks master controls and settings,
+checks direct device leases, outputs, period limits, consumption, prebuffer
+cancellation, and reconfiguration before it opens application streams. Without `--audio`, the suite checks master controls and settings,
 invalid arguments, and unconfigured operations, then skips playback if no output
 device exists.

@@ -42,6 +42,13 @@ reset for a codec to ask for an address, which the specification allows 521 µs 
 codec just given power again may take longer; discovery then runs on whichever codecs
 asked.
 
+## Outputs
+
+The analog codec lists one [output](audio.md#outputs), `analog`, named for where its
+routing sends sound, `Speakers` or `Headphones`, or `Line out` for a codec with neither,
+as QEMU's has; its identity names the controller. Its name changes as headphones come
+and go, which moves the list's generation.
+
 ## Playback memory and completion
 
 `info` reports 48,000 Hz, `minPeriodFrames=128`, `maxPeriodFrames=1024`, and

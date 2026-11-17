@@ -88,6 +88,15 @@ void write(const Level &level, ::BarItem::Level::Builder into) {
     toggles[index].setOn(toggle.on);
     toggles[index].setEnabled(toggle.enabled);
   }
+  into.setChoicesName(level.choicesName.c_str());
+  auto choices = into.initChoices(static_cast<unsigned>(level.choices.size()));
+  for (unsigned index = 0; index < choices.size(); ++index) {
+    const auto &choice = level.choices[index];
+    choices[index].setIdentifier(choice.identifier.c_str());
+    choices[index].setLabel(choice.label.c_str());
+    choices[index].setEnabled(choice.enabled);
+  }
+  into.setChosen(level.chosen.c_str());
 }
 
 Level read(::BarItem::Level::Reader from) {
@@ -97,6 +106,12 @@ Level read(::BarItem::Level::Reader from) {
     level.toggles.push_back({toggle.getIdentifier().cStr(), toggle.getLabel().cStr(),
                              toggle.getOn(), toggle.getEnabled()});
   }
+  level.choicesName = from.getChoicesName().cStr();
+  for (auto choice : from.getChoices()) {
+    level.choices.push_back(
+        {choice.getIdentifier().cStr(), choice.getLabel().cStr(), choice.getEnabled()});
+  }
+  level.chosen = from.getChosen().cStr();
   return level;
 }
 

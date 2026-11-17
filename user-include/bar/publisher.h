@@ -23,8 +23,8 @@ namespace desktop::bar {
 
 // What an item does when it is used. Each call is made only for something the state last published
 // offers: an entry it has, the icon of an item whose popup is Popup::Action, the level of one whose
-// popup is Popup::Level, or one of that level's toggles. The rest are refused before they arrive
-// here, so an item implements only the calls its state offers.
+// popup is Popup::Level, or one of that level's toggles or choices. The rest are refused before
+// they arrive here, so an item implements only the calls its state offers.
 class Export Actions {
 public:
   virtual ~Actions();
@@ -39,6 +39,8 @@ public:
 
   virtual void setLevel(double value);
   virtual void setToggle(std::string toggle, bool on);
+  // One of the level's choices was selected.
+  virtual void choose(std::string choice);
 
   // A form the item gave was submitted. An empty form closes the dialog; another is shown in its
   // place, as one saying why the submission failed. A secret field's value is in `values`, which

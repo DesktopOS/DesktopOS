@@ -91,8 +91,17 @@ interface BarItem {
     enabled @3 :Bool = true;
   }
 
+  # One of a level's choices: a radio button below its toggles.
+  struct Choice {
+    identifier @0 :Text;
+    label @1 :Text;
+    enabled @2 :Bool = true;
+  }
+
   # A value the item's popup sets with a vertical slider, written above it with `unit` after it.
-  # The slider moves in `step`s from `minimum`, and Page Up and Down move it a `page`.
+  # The slider moves in `step`s from `minimum`, and Page Up and Down move it a `page`. Below its
+  # toggles, a level can offer `choices`, radio buttons headed `choicesName` of which `chosen`
+  # names the one selected, as the volume offers the outputs sound plays through.
   struct Level {
     # What it sets, which names the slider rather than being drawn.
     name @0 :Text;
@@ -103,6 +112,9 @@ interface BarItem {
     page @5 :Float64 = 10;
     unit @6 :Text;
     toggles @7 :List(Toggle);
+    choicesName @8 :Text;
+    choices @9 :List(Choice);
+    chosen @10 :Text;
   }
 
   # What the bar shows, for a moment, each time `announced` changes: the item's icon, a meter filled
@@ -213,6 +225,10 @@ interface BarItem {
 
   # A toggle was checked or cleared. kNotFound for one the item does not have, or has disabled.
   setToggle @4 (toggle :Text, on :Bool) -> ();
+
+  # One of the level's choices was selected. kNotFound for one the level does not have, or has
+  # disabled.
+  choose @6 (choice :Text) -> ();
 
   # A form was submitted. Answers once the item has acted, with an empty form to close the dialog
   # or a form to show in its place, as one saying why the submission failed. Secret, since a form

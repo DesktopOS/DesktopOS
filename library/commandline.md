@@ -17,6 +17,7 @@ the log and trace settings to child environments.
 | `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the build's `userVolume`; `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
 | `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound |
+| `audiodevices=N` | 1 | Set by `tools/run.py test --audio` with more than one `--audio-device`; with two or more, the audio suite chooses between their outputs |
 | `nettest=required` | none | Set by `tools/run.py test` when the machine has a virtio network device; the ethernet suite fails if no driver bound |
 | `netecho=49152` | none | Set by `tools/run.py test` beside `nettest=`: the port of the TCP echo server it runs on the host, which the sockets suite reaches at 10.0.2.2 |
 | `netdns=49153` | none | Set by `tools/run.py test` beside `nettest=`: the port of the DNS server it runs on the host, which the name resolution suite names in the network settings; see [name resolution](../services/network.md#name-resolution) |

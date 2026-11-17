@@ -15,6 +15,7 @@
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <device.capnp.h>
@@ -81,6 +82,16 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "invalid output capabilities");
     co_return false;
   }
+  auto listedOutputs = co_await output.outputsRequest().send();
+  check(listedOutputs.ok() && listedOutputs.results().getOutputs().size() &&
+            listedOutputs.results().getGeneration(),
+        "the device listed no output");
+  if (listedOutputs.ok()) {
+    for (auto each : listedOutputs.results().getOutputs()) {
+      check(each.getIdentifier().size() && each.getName().size() && each.getIdentity().size(),
+            "an output has no identifier, name or identity");
+    }
+  }
   auto configure = [&](uint32_t period) {
     auto request = output.configureRequest();
     request.setSampleRate(rates[0]);
@@ -89,6 +100,12 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   };
   check((co_await configure(minimum - 1)).status() == SystemCallError::kInvalid,
         "period below minimum accepted");
+  auto elsewhere = output.configureRequest();
+  elsewhere.setSampleRate(rates[0]);
+  elsewhere.setPeriodFrames(frames);
+  elsewhere.setOutput("no such output");
+  check((co_await elsewhere.send()).status() == SystemCallError::kNotFound,
+        "an output the device does not list was configured");
   auto configured = co_await configure(frames);
   if (!configured.ok()) {
     check(false, "output configuration failed");
@@ -207,6 +224,119 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   check((co_await output.stopRequest().send()).ok(), "minimum output period stop failed");
   transport.stop();
   registryTransport.stop();
+  co_return true;
+}
+
+// With two devices attached (tools/run.py --audio-device virtio,virtio), both outputs are listed
+// and told apart, the first plays until another is chosen, choosing moves a playing stream to the
+// other device without ending it, and the choice is saved and followed from the settings.
+base::Async<bool> exerciseChoice(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio outputs: %s\n", message);
+      ++failures;
+    }
+  };
+  auto opened = co_await base::openService(executor, "audio");
+  if (!opened.ok()) {
+    check(false, "service did not open");
+    co_return false;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
+  transport.start();
+  auto listed = co_await audio.outputsRequest().send();
+  if (!listed.ok() || listed.results().getOutputs().size() < 2) {
+    check(false, "two devices' outputs were not listed");
+    co_return false;
+  }
+  auto outputs = listed.results().getOutputs();
+  std::string first = outputs[0].getIdentity().cStr(), second = outputs[1].getIdentity().cStr();
+  check(first != second && outputs[0].getName() != outputs[1].getName(),
+        "two outputs share an identity or a name");
+  check(listed.results().getPlaying() == first, "the first output was not the one to play");
+  auto choose = [&](const std::string &identity) {
+    auto request = audio.chooseOutputRequest();
+    request.setIdentity(identity.c_str());
+    return request.send();
+  };
+  check((co_await choose("no such output")).status() == SystemCallError::kNotFound,
+        "an output that is not listed was chosen");
+
+  auto configure = audio.configureRequest();
+  configure.setSampleRate(48000);
+  configure.setChannels(2);
+  auto configured = co_await configure.send();
+  if (!configured.ok()) {
+    check(false, "a stream was not configured");
+    co_return false;
+  }
+  base::Pageset pages = configured.handles.pages.take();
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, pages.size());
+  auto *pcm =
+      reinterpret_cast<uint8_t *>(mapping.map(pages, pages.size(), MemoryPermissions::kReadWrite));
+  auto frames = configured.results().getMaxFrames();
+  // A quiet square wave, a few buffers at a time.
+  auto play = [&](unsigned buffers) -> base::Async<bool> {
+    std::vector<rpc::Audio::SubmitSend> sent;
+    for (unsigned index = 0; index < buffers; ++index) {
+      auto acquired = co_await audio.acquireRequest().send();
+      if (!acquired.ok()) {
+        co_return false;
+      }
+      auto *samples = reinterpret_cast<int16_t *>(pcm + acquired.results().getOffset());
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        samples[frame * 2] = samples[frame * 2 + 1] = (frame / 50) % 2 ? 500 : -500;
+      }
+      std::atomic_thread_fence(std::memory_order_release);
+      auto submit = audio.submitRequest();
+      submit.setBuffer(acquired.results().getBuffer());
+      submit.setLease(acquired.results().getLease());
+      submit.setFrames(frames);
+      sent.push_back(submit.send());
+    }
+    auto ok = true;
+    for (auto &each : sent) {
+      ok = (co_await each).ok() && ok;
+    }
+    co_return ok;
+  };
+  check(co_await play(4), "the stream did not play through the first output");
+  auto watch = audio.outputsRequest();
+  watch.setSince(listed.results().getGeneration());
+  auto changed = watch.send();
+  check((co_await choose(second)).ok(), "the second output was not chosen");
+  auto moved = co_await changed;
+  check(moved.ok() && moved.results().getPlaying() == second,
+        "choosing an output did not make it the one playing");
+  check(co_await play(8), "the stream did not go on playing through the second output");
+  check((co_await audio.drainRequest().send()).ok(),
+        "the stream did not drain on the second output");
+  check((co_await audio.stopRequest().send()).ok(), "the stream did not stop");
+
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.audio", error);
+  auto timer = base::Timer::create();
+  auto pause = [&](uint64_t delay) -> base::Async<bool> {
+    timer.setAfter(std::chrono::microseconds(delay));
+    co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
+  };
+  if (store) {
+    (void)co_await pause(1200000);
+    const auto *saved = store->reload(error) ? store->get("output") : nullptr;
+    check(saved && saved->isString() && saved->asString() == second,
+          "the chosen output was not saved");
+    // An empty choice is the machine's own output, as a fresh system has.
+    check(store->set("output", settings::Value(std::string()), error) && store->save(error),
+          "the output setting could not be cleared");
+    (void)co_await pause(400000);
+    auto followed = co_await audio.outputsRequest().send();
+    check(followed.ok() && followed.results().getPlaying() == first,
+          "audio did not follow the output setting");
+  } else {
+    check(false, "audio setting did not open");
+  }
+  transport.stop();
   co_return true;
 }
 
@@ -668,6 +798,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
         check((co_await next.stopRequest().send()).ok(), "fresh stop failed");
       }
       newTransport.stop();
+    }
+    if (std::atoi(base::commandLineOption("audiodevices").value_or("1").c_str()) >= 2) {
+      co_await exerciseChoice(executor, failures);
     }
     co_return true;
   };

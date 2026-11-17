@@ -28,6 +28,9 @@ public:
   // Includes the filter's pending output after all input leases have completed.
   bool empty() const { return packets_.empty() && remaining_ == 0; }
   void gain(uint32_t gain) { gain_ = gain; }
+  // Mixes into output at `outputRate` from now on, as when output moves to a device at another
+  // rate. Queued input and gain stay; the filter starts again with no history.
+  void retarget(uint32_t outputRate);
   void clear();
   void mix(std::span<int64_t> stereo);
   std::vector<uint32_t> completed;

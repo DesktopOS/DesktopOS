@@ -77,7 +77,8 @@ struct Completion {
 };
 struct BoundDevice {
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), resumed(executor), streamStarted(executor) {}
+      : executor(executor), controls(executor), resumed(executor), streamStarted(executor),
+        outputsChanged(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -105,7 +106,7 @@ struct BoundDevice {
     uint8_t pin, dac, selection;
     uint32_t pinCaps, pinAmp, dacAmp;
     uint8_t gain;
-    bool headphone;
+    bool headphone, speaker;
   };
   std::vector<Route> routes;
   bool jackKnown = false, headphonePresent = false;
@@ -122,6 +123,33 @@ struct BoundDevice {
   // Told when `running` becomes true, and when the device fails. The position timer waits here
   // while nothing plays, so an idle device takes no timer wakeups for it.
   base::Waiters streamStarted;
+  // What AudioOutput.outputs lists, its generation, and those waiting for it to change, which a
+  // failure and a connection ending also wake.
+  struct Output {
+    std::string identifier, name, identity;
+    bool display = false;
+    bool operator==(const Output &) const = default;
+  };
+  std::vector<Output> outputs;
+  uint32_t outputsGeneration = 1;
+  base::Waiters outputsChanged;
+  void publishOutputs(std::vector<Output> now) {
+    if (now == outputs)
+      return;
+    outputs = std::move(now);
+    // Zero reads now, so the generation never takes it.
+    if (!++outputsGeneration)
+      ++outputsGeneration;
+    outputsChanged.notify();
+  }
+  // The analog codec's one output, named for where its routing sends sound.
+  void publishAnalog() {
+    bool speaker =
+        std::any_of(routes.begin(), routes.end(), [](const Route &r) { return r.speaker; });
+    auto label = headphonePresent ? "Headphones" : speaker ? "Speakers" : "Line out";
+    publishOutputs({{kAnalog, label, "hda:" + name, false}});
+  }
+  static constexpr const char *kAnalog = "analog";
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
@@ -197,6 +225,7 @@ struct BoundDevice {
       wake(slot);
     }
     streamStarted.notify();
+    outputsChanged.notify();
   }
   // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controller too;
   // immediate commands are optional in HDA and are not used. Unsolicited replies are ignored.
@@ -317,6 +346,7 @@ struct BoundDevice {
     headphonePresent = present;
     jackKnown = true;
     base::logInfo("%s: audio routed to %s.", name.c_str(), present ? "headphones" : "speakers");
+    publishAnalog();
     co_return true;
   }
   base::Async<bool> discover() {
@@ -393,7 +423,7 @@ struct BoundDevice {
         auto pinAmp = caps & 4 ? co_await parameter(caps & 8 ? node : afg, 0x12) : 0;
         auto gain = static_cast<uint8_t>(std::min(amp & 0x7f, (amp >> 8) & 0x7f));
         routes.push_back({static_cast<uint8_t>(node), dac, static_cast<uint8_t>(selection), pinCaps,
-                          pinAmp, amp, gain, kind == 2});
+                          pinAmp, amp, gain, kind == 2, kind == 1});
         break;
       }
     }
@@ -743,6 +773,13 @@ public:
         context.fail(SystemCallError::kNotReady);
         co_return;
       }
+    auto output = context.params().getOutput();
+    if (output.size() &&
+        std::none_of(device_.outputs.begin(), device_.outputs.end(),
+                     [&](const auto &each) { return output == each.identifier; })) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
     auto frames = context.params().getPeriodFrames();
     if (frames < kMinFrames || frames > kMaxFrames || context.params().getSampleRate() != 48000) {
       context.fail(SystemCallError::kInvalid);
@@ -933,9 +970,39 @@ public:
       context.fail(status);
     co_return;
   }
+  base::rpc::Handled outputs(OutputsContext context) override {
+    auto since = context.params().getSince();
+    if (since == device_.outputsGeneration) {
+      if (waitingOutputs_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      waitingOutputs_ = true;
+      while (!ended && !device_.dead && since == device_.outputsGeneration) {
+        co_await device_.outputsChanged;
+      }
+      waitingOutputs_ = false;
+    }
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto list = context.results().initOutputs(static_cast<unsigned>(device_.outputs.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &output = device_.outputs[index];
+      list[index].setIdentifier(output.identifier.c_str());
+      list[index].setName(output.name.c_str());
+      list[index].setIdentity(output.identity.c_str());
+      list[index].setKind(output.display ? ::AudioOutput::OutputKind::DISPLAY
+                                         : ::AudioOutput::OutputKind::BUILT_IN);
+    }
+    context.results().setGeneration(device_.outputsGeneration);
+    context.reply();
+  }
   static void disconnected(void *state) {
     auto &service = *static_cast<AudioService *>(state);
     service.ended = true;
+    service.device_.outputsChanged.notify();
     service.device_.executor.spawn(service.cleanup());
   }
   bool ended = false, cleaned = false;
@@ -957,6 +1024,7 @@ private:
     cleaned = true;
   }
   BoundDevice &device_;
+  bool waitingOutputs_ = false;
 };
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:

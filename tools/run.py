@@ -1198,6 +1198,33 @@ def plug_outputs(paths: list[str], width: int, height: int) -> None:
     threading.Thread(target=plug, daemon=True).start()
 
 
+def audio_controllers(text: str, architecture: str) -> list[str]:
+    """The sound controllers --audio-device names, comma-separated: virtio, and hda on x86_64."""
+    controllers = text.split(",")
+    if any(controller not in ("virtio", "hda") for controller in controllers):
+        raise SystemExit("--audio-device takes virtio and hda.")
+    if "hda" in controllers and architecture != "x86_64":
+        raise SystemExit("--audio-device hda requires x86_64.")
+    return controllers
+
+
+def attach_audio(command: list[str], architecture: str, backend: str, controllers: list[str]) -> None:
+    """Attaches one sound device for each controller, all playing into QEMU's audio backend `backend`, which
+    mixes them: its name and options, such as "none" or "wav,path=out.wav"."""
+    device = "virtio-sound-device" if architecture == "aarch64" else "virtio-sound-pci"
+    command += ["-audiodev", backend.replace(",", ",id=audio0,", 1) if "," in backend else backend + ",id=audio0"]
+    for index, controller in enumerate(controllers):
+        if controller == "hda":
+            command += [
+                "-device",
+                f"intel-hda,id=hda{index}",
+                "-device",
+                f"hda-output,bus=hda{index}.0,audiodev=audio0",
+            ]
+        else:
+            command += ["-device", device + ",audiodev=audio0,streams=1"]
+
+
 def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
     """The machine the build describes, staged in the mode's directory with the media its arguments name relative to
     it, since QEMU runs there."""
@@ -1644,9 +1671,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--audio-device",
-        choices=("virtio", "hda"),
         default="virtio",
-        help="playback controller (hda requires x86_64 and --audio)",
+        help="playback controllers, comma-separated: virtio or hda (hda requires x86_64), one device each",
     )
     parser.add_argument("--audio-file", default="audio.wav", help="host WAV output path for --audio wav")
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
@@ -1885,18 +1911,14 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
-    if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
-        raise SystemExit("--audio-device hda requires x86_64 and --audio.")
+    controllers = audio_controllers(arguments.audio_device, arguments.architecture)
+    if "hda" in controllers and not arguments.audio:
+        raise SystemExit("--audio-device hda requires --audio.")
     if arguments.audio:
-        device = "virtio-sound-device" if arguments.architecture == "aarch64" else "virtio-sound-pci"
-        backend = arguments.audio + ",id=audio0"
+        backend = arguments.audio
         if arguments.audio == "wav":
             backend += ",path=" + os.path.abspath(arguments.audio_file).replace(",", ",,")
-        command += ["-audiodev", backend]
-        if arguments.audio_device == "hda":
-            command += ["-device", "intel-hda,id=hda0", "-device", "hda-output,bus=hda0.0,audiodev=audio0"]
-        else:
-            command += ["-device", device + ",audiodev=audio0,streams=1"]
+        attach_audio(command, arguments.architecture, backend, controllers)
     if arguments.relative_pointer:
         use_relative_pointer(command)
     if arguments.install:
@@ -1923,6 +1945,8 @@ def main() -> int:
     if arguments.mode == "test":
         if arguments.audio:
             line = (line + " audiotest=required").strip()
+            if len(controllers) > 1:
+                line = (line + f" audiodevices={len(controllers)}").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
         # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
         # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach.

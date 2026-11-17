@@ -60,7 +60,8 @@ A step file is a JSON list of steps, each an object with one action:
 Pixels are the display's, with the origin at the top left, so a screenshot shows where to click. The machine boots at
 the size the build gives the display unless --size gives another; 1280x800 makes screenshots a quarter of the size.
 --outputs N gives the virtio GPU N outputs, each with a VNC server of its own; the pointer's positions are the first
-output's.
+output's. --audio-device attaches sound controllers as tools/run.py's does, playing into a silent backend, so
+--audio-device virtio,virtio gives the volume two outputs to choose between.
 Keys and clicks go to whatever has them when they arrive, so wait for what is meant to receive them: a key typed before
 a program's window is ready reaches another.
 
@@ -423,6 +424,10 @@ class Machine:
             run.set_memory(command, arguments.memory)
         if arguments.forward:
             command = run.forward_ports(command, arguments.forward)
+        if arguments.audio_device:
+            run.attach_audio(
+                command, self.architecture, "none", run.audio_controllers(arguments.audio_device, self.architecture)
+            )
         self.qmp_path = os.path.join(self.private, "qmp.sock")
         self.vnc_path = os.path.join(self.private, "vnc.sock")
         self.gpu = arguments.graphics == "vulkan"
@@ -972,6 +977,8 @@ def start(arguments) -> int:
         command += ["--forward", str(port)]
     if arguments.command_line:
         command += ["--command-line", arguments.command_line]
+    if arguments.audio_device:
+        command += ["--audio-device", arguments.audio_device]
     command += ["--graphics", arguments.graphics]
     with open(server_log, "w", encoding="utf-8") as output:
         server = subprocess.Popen(
@@ -1040,6 +1047,11 @@ def main() -> int:
             default=[],
             metavar="PORT",
             help="connect TCP PORT on this machine's loopback to the guest's, as tools/run.py --forward does",
+        )
+        command.add_argument(
+            "--audio-device",
+            metavar="LIST",
+            help="attach sound controllers, comma-separated, as tools/run.py does, playing into a silent backend",
         )
         command.add_argument(
             "--graphics",

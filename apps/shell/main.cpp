@@ -1160,7 +1160,8 @@ private:
 
   std::string formId() const { return "form:" + form_.service + ":" + form_.form.identifier; }
 
-  // The slider moved, or a toggle changed: the change is sent, after any being sent.
+  // The slider moved, a toggle changed or a choice was selected: the change is sent, after any
+  // being sent.
   void levelMoved(Item &item) {
     item.unsentLevel = item.level.get();
     sendChanges(item);
@@ -1174,6 +1175,12 @@ private:
     sendChanges(item);
   }
 
+  void chose(Item &item) {
+    item.unsentChoice = item.chosen.get();
+    item.choiceTouched = true;
+    sendChanges(item);
+  }
+
   void sendChanges(Item &item) {
     invalidate();
     if (!item.sending) {
@@ -1182,24 +1189,32 @@ private:
     }
   }
 
-  // One call at a time, the latest level first, since a toggle still waiting was chosen after it;
-  // then the state is read again, since what was heard meanwhile is behind the controls.
+  // One call at a time, the latest level first, since a toggle or choice still waiting was chosen
+  // after it, then the toggles, then the choice; then the state is read again, since what was heard
+  // meanwhile is behind the controls.
   base::Task sendItemChanges(Item &item) {
     Work held(*this);
     auto connection = connectionOf(item);
-    while (running_ && connection && (item.unsentLevel || !item.unsentToggles.empty())) {
+    while (running_ && connection &&
+           (item.unsentLevel || !item.unsentToggles.empty() || item.unsentChoice)) {
       SystemCallError status;
       if (item.unsentLevel) {
         auto request = connection->client.setLevelRequest();
         request.setValue(*item.unsentLevel);
         item.unsentLevel.reset();
         status = (co_await request.send()).status();
-      } else {
+      } else if (!item.unsentToggles.empty()) {
         auto [toggle, on] = item.unsentToggles.front();
         item.unsentToggles.erase(item.unsentToggles.begin());
         auto request = connection->client.setToggleRequest();
         request.setToggle(toggle.c_str());
         request.setOn(on);
+        status = (co_await request.send()).status();
+      } else {
+        auto choice = std::move(*item.unsentChoice);
+        item.unsentChoice.reset();
+        auto request = connection->client.chooseRequest();
+        request.setChoice(choice.c_str());
         status = (co_await request.send()).status();
       }
       if (status != SystemCallError::kSuccess) {
@@ -1207,11 +1222,13 @@ private:
                        static_cast<long>(status));
         item.unsentLevel.reset();
         item.unsentToggles.clear();
+        item.unsentChoice.reset();
         break;
       }
     }
     item.sending = false;
     item.touched.clear();
+    item.choiceTouched = false;
     if (running_ && connection) {
       // Since 0 reads now, even while the follower's call waits on this connection.
       auto answered = co_await connection->client.stateRequest().send();
@@ -2217,7 +2234,8 @@ private:
       }
       content = levelView(
           *item, model_.lifetime.token(), [this, item] { levelMoved(*item); },
-          [this, item](const std::string &toggle) { toggled(*item, toggle); }, model_.measure);
+          [this, item](const std::string &toggle) { toggled(*item, toggle); },
+          [this, item] { chose(*item); }, model_.measure);
       std::tie(width, height) = levelSize(item->state.level, model_.measure);
       title = item->state.name;
       id = item->service + ":level";

@@ -108,7 +108,7 @@ struct BoundDevice {
   desktop::base::Vmar dmaMapping;
 
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), resumed(executor) {}
+      : executor(executor), controls(executor), resumed(executor), ended(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   base::Timer timer;
@@ -131,8 +131,14 @@ struct BoundDevice {
   bool suspended = false, resumeRunning = false;
   std::optional<base::AsyncMutex::Guard> suspendHeld;
   base::Waiters resumed;
+  // Told when the device fails and when a connection ends, which ends a wait for outputs to change:
+  // the device's one output never does.
+  base::Waiters ended;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
 };
+// The one output: the stream the driver selected, which plays wherever the host sends it.
+constexpr const char *kOutput = "speakers";
+constexpr uint32_t kOutputsGeneration = 1;
 void wake(BoundDevice &device, Completion &completion) {
   if (completion.waiter) {
     auto waiter = std::exchange(completion.waiter, {});
@@ -177,6 +183,7 @@ void shutdown(BoundDevice &device) {
     slot.canceled = true;
     wake(device, slot);
   }
+  device.ended.notify();
 }
 class Completed {
 public:
@@ -539,6 +546,11 @@ public:
         context.fail(SystemCallError::kNotReady);
         co_return;
       }
+    auto output = context.params().getOutput();
+    if (output.size() && output != kOutput) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
     auto frames = context.params().getPeriodFrames();
     unsigned rate = 0;
     while (rate < std::size(kRates) && kRates[rate] != context.params().getSampleRate())
@@ -735,9 +747,34 @@ public:
       context.fail(status);
     co_return;
   }
+  base::rpc::Handled outputs(OutputsContext context) override {
+    if (context.params().getSince() == kOutputsGeneration) {
+      if (waitingOutputs_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      waitingOutputs_ = true;
+      while (!ended && !device_.dead) {
+        co_await device_.ended;
+      }
+      waitingOutputs_ = false;
+    }
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto output = context.results().initOutputs(1)[0];
+    output.setIdentifier(kOutput);
+    output.setName("Speakers");
+    output.setIdentity(("virtio-sound:" + device_.name).c_str());
+    output.setKind(::AudioOutput::OutputKind::BUILT_IN);
+    context.results().setGeneration(kOutputsGeneration);
+    context.reply();
+  }
   static void disconnected(void *state) {
     auto &service = *static_cast<AudioService *>(state);
     service.ended = true;
+    service.device_.ended.notify();
     service.device_.executor.spawn(service.cleanup());
   }
   bool ended = false, cleaned = false;
@@ -750,6 +787,7 @@ private:
     cleaned = true;
   }
   BoundDevice &device_;
+  bool waitingOutputs_ = false;
 };
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:

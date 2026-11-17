@@ -22,11 +22,14 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cassert>
 #include <cmath>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <optional>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
 #include <service_registry.capnp.h>
@@ -66,15 +69,41 @@ private:
 };
 
 class Stream;
+
+// An audio-output device the service follows: its connection, through which it both lists outputs
+// and plays, and what it lists.
+struct Device {
+  struct Output {
+    std::string identifier, name, identity;
+    bool display = false;
+  };
+  std::string name;
+  std::unique_ptr<base::rpc::Client> transport;
+  std::unique_ptr<rpc::AudioOutput::Client> client;
+  std::vector<Output> outputs;
+  // Whether it has listed its outputs once, and whether its connection or its playback failed,
+  // after which its outputs are not offered.
+  bool listed = false, failed = false;
+};
+
+// An output the service offers: a device's, under a label no other offered output has.
+struct Offered {
+  std::shared_ptr<Device> device;
+  std::string identifier, identity, label;
+  bool display = false;
+};
+
 // The service, which also serves the bar's volume (library/bar/README.md): the speaker, its
-// tooltip, and a slider with Mute below it.
+// tooltip, and a slider with Mute below it and the outputs to choose from below that.
 class Audio : public rpc::Provider::Service, public bar::Actions {
 public:
   Audio(base::Executor &executor, base::Channel registry);
   base::rpc::Handled connect(ConnectContext context) override;
-  // The bar's slider and Mute, which change the volume as setMasterVolume and setMasterMuted do.
+  // The bar's slider, Mute and outputs, which do as setMasterVolume, setMasterMuted and
+  // chooseOutput do.
   void setLevel(double percent) override;
   void setToggle(std::string toggle, bool on) override;
+  void choose(std::string identity) override;
   // Shows on the bar what the keys left: stepMasterVolume and toggleMasterMuted are theirs.
   void announce() { volumeItem_.announce(); }
   void showVolume();
@@ -91,6 +120,15 @@ public:
   bool muted = false;
   uint32_t volumeGeneration = 1;
 
+  // What every device lists that can play, devices in the order Device Manager names them.
+  std::vector<Offered> offered() const;
+  // The output to play through: the chosen one while it is offered, else the first built-in one,
+  // else the first.
+  std::optional<Offered> wanted() const;
+  // Chooses the offered output `identity` names, saving the choice. False if none is offered.
+  bool chooseOutput(const std::string &identity);
+  uint32_t outputsGeneration = 1;
+
   base::Executor &executor;
   base::AsyncMutex controls;
   Changed changed;
@@ -100,6 +138,21 @@ public:
 
 private:
   void advance();
+  // The outputs offered, or the one wanted, may have changed.
+  void outputsChanged();
+  void setPreferred(std::string identity);
+  base::Task followDevices();
+  base::Task followOutputs(std::shared_ptr<Device> device);
+  // Whether every device listed so far has listed its outputs, so the wanted output is known.
+  bool settled() const;
+  // Configures `target`'s device to play through it and maps its pool.
+  base::Async<SystemCallError> openSession(const Offered &target);
+  // Plays until no stream is configured, another output is wanted, or the device fails, which
+  // sets `failed`.
+  base::Async<SystemCallError> play(bool &failed);
+  // Stops the session's device and awaits every period it was given.
+  base::Async<bool> endSession();
+  base::Async<SystemCallError> enqueue();
   struct Caller {
     std::unique_ptr<Stream> stream;
     std::unique_ptr<rpc::Audio::Server> server;
@@ -107,8 +160,17 @@ private:
   std::vector<std::unique_ptr<Caller>> callers_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
-  std::unique_ptr<base::rpc::Client> outputTransport_;
-  std::unique_ptr<rpc::AudioOutput::Client> output_;
+  std::vector<std::shared_ptr<Device>> devices_;
+  // Whether Device Manager has answered the first watch, and coroutines waiting for the outputs to
+  // be known.
+  bool devicesKnown_ = false;
+  base::Waiters settling_{executor};
+  // The identity system.audio.output names.
+  std::string preferred_;
+  // The session: the device and output it plays through, its pool, and the periods it was given.
+  std::shared_ptr<Device> playing_;
+  std::string playingOutput_;
+  std::deque<rpc::AudioOutput::SubmitSend> pending_;
   base::Pageset outputPages_;
   base::Vmar outputMapping_;
   uint8_t *pcm_ = nullptr;
@@ -124,7 +186,8 @@ private:
 class Stream : public rpc::Audio::Service {
 public:
   explicit Stream(Audio &audio)
-      : audio(audio), changed(audio.executor), volumeChanged(audio.executor) {}
+      : audio(audio), changed(audio.executor), volumeChanged(audio.executor),
+        outputsChanged(audio.executor) {}
   struct Slot {
     uint64_t lease = 0;
     bool held = false, submitted = false, mixed = false;
@@ -154,6 +217,7 @@ public:
     stream.ended = true;
     stream.cancel();
     stream.volumeChanged.notify();
+    stream.outputsChanged.notify();
   }
   base::rpc::Handled configure(ConfigureContext context) override {
     auto held = co_await audio.controls.lock();
@@ -367,6 +431,42 @@ public:
     context.reply();
     co_return;
   }
+  base::rpc::Handled outputs(OutputsContext context) override {
+    if (context.params().getSince() == audio.outputsGeneration) {
+      if (outputsWaiting) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      outputsWaiting = true;
+      while (!ended && context.params().getSince() == audio.outputsGeneration) {
+        co_await outputsChanged;
+      }
+      outputsWaiting = false;
+    }
+    if (ended) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto offered = audio.offered();
+    auto list = context.results().initOutputs(static_cast<unsigned>(offered.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setIdentity(offered[index].identity.c_str());
+      list[index].setName(offered[index].label.c_str());
+      list[index].setDisplay(offered[index].display);
+    }
+    auto wanted = audio.wanted();
+    context.results().setPlaying(wanted ? wanted->identity.c_str() : "");
+    context.results().setGeneration(audio.outputsGeneration);
+    context.reply();
+  }
+  base::rpc::Handled chooseOutput(ChooseOutputContext context) override {
+    if (audio.chooseOutput(context.params().getIdentity().cStr())) {
+      context.reply();
+    } else {
+      context.fail(SystemCallError::kNotFound);
+    }
+    co_return;
+  }
   base::rpc::Handled drain(DrainContext context) override {
     auto status = ready();
     if (status != SystemCallError::kSuccess || draining) {
@@ -398,8 +498,8 @@ public:
     co_return;
   }
   Audio &audio;
-  Changed changed, volumeChanged;
-  bool volumeWaiting = false;
+  Changed changed, volumeChanged, outputsChanged;
+  bool volumeWaiting = false, outputsWaiting = false;
   base::Pageset pages;
   base::Vmar mapping;
   const uint8_t *pcm = nullptr;
@@ -427,13 +527,20 @@ Audio::Audio(base::Executor &executor, base::Channel registry)
     auto applyMuted = [this](const settings::Value *value) {
       setMuted(value && value->isBoolean() && value->asBoolean());
     };
+    auto applyOutput = [this](const settings::Value *value) {
+      setPreferred(value && value->isString() ? value->asString() : std::string());
+    };
     apply(settings_->get("volume"));
     applyMuted(settings_->get("muted"));
+    applyOutput(settings_->get("output"));
     settings_->subscribe("volume", [apply](std::string_view, const settings::Value *,
                                            const settings::Value *after) { apply(after); });
     settings_->subscribe("muted",
                          [applyMuted](std::string_view, const settings::Value *,
                                       const settings::Value *after) { applyMuted(after); });
+    settings_->subscribe("output",
+                         [applyOutput](std::string_view, const settings::Value *,
+                                       const settings::Value *after) { applyOutput(after); });
     settingsWatcher_ = std::make_unique<settings::Watcher>(
         executor, *settings_, settings::Roots{}, "system.audio",
         [](const settings::Diagnostic &error) {
@@ -441,6 +548,7 @@ Audio::Audio(base::Executor &executor, base::Channel registry)
         });
   }
   showVolume();
+  executor.spawn(followDevices());
 }
 void Audio::setVolume(double percent) {
   if (volume == percent) {
@@ -487,10 +595,20 @@ void Audio::showVolume() {
   state.tooltip = "Volume: " + percent + (muted ? " (muted)" : "");
   state.popup = bar::Popup::Level;
   state.level = {"Volume", volume, 0, 100, 1, 10, "%", {{"mute", "Mute", muted, true}}};
+  // A choice only where there is one to make.
+  auto outputs = offered();
+  if (outputs.size() > 1) {
+    state.level.choicesName = "Output";
+    for (const auto &output : outputs) {
+      state.level.choices.push_back({output.identity, output.label});
+    }
+    state.level.chosen = wanted()->identity;
+  }
   state.notice = {muted ? 0.0f : static_cast<float>(volume / 100), muted ? "Muted" : percent};
   volumeItem_.publish(std::move(state));
 }
 void Audio::setLevel(double percent) { adjustVolume(percent); }
+void Audio::choose(std::string identity) { (void)chooseOutput(identity); }
 void Audio::setToggle(std::string, bool on) {
   if (on != muted) {
     setMuted(on);
@@ -564,6 +682,170 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
   callers_.push_back(std::move(caller));
   context.reply();
 }
+void Audio::setPreferred(std::string identity) {
+  if (identity != preferred_) {
+    preferred_ = std::move(identity);
+    outputsChanged();
+  }
+}
+void Audio::outputsChanged() {
+  // Keep zero reserved for an immediate read, including after generation wraparound.
+  if (!++outputsGeneration) {
+    ++outputsGeneration;
+  }
+  for (auto &caller : callers_) {
+    caller->stream->outputsChanged.notify();
+  }
+  settling_.notify();
+  showVolume();
+}
+std::vector<Offered> Audio::offered() const {
+  std::vector<Offered> outputs;
+  for (const auto &device : devices_) {
+    if (device->failed) {
+      continue;
+    }
+    for (const auto &output : device->outputs) {
+      outputs.push_back({device, output.identifier, output.identity, output.name, output.display});
+    }
+  }
+  // Outputs of the same name, as two identical monitors, are numbered after the first.
+  std::vector<std::string> names;
+  for (const auto &output : outputs) {
+    names.push_back(output.label);
+  }
+  for (size_t index = 0; index < outputs.size(); ++index) {
+    auto same =
+        std::count(names.begin(), names.begin() + static_cast<ptrdiff_t>(index), names[index]);
+    if (same) {
+      outputs[index].label += " (" + std::to_string(same + 1) + ")";
+    }
+  }
+  return outputs;
+}
+std::optional<Offered> Audio::wanted() const {
+  auto outputs = offered();
+  if (outputs.empty()) {
+    return std::nullopt;
+  }
+  for (const auto &output : outputs) {
+    if (!preferred_.empty() && output.identity == preferred_) {
+      return output;
+    }
+  }
+  for (const auto &output : outputs) {
+    if (!output.display) {
+      return output;
+    }
+  }
+  return outputs.front();
+}
+bool Audio::chooseOutput(const std::string &identity) {
+  auto outputs = offered();
+  if (std::none_of(outputs.begin(), outputs.end(),
+                   [&](const Offered &output) { return output.identity == identity; })) {
+    return false;
+  }
+  if (identity != preferred_) {
+    setPreferred(identity);
+    keep("output", settings::Value(identity));
+  }
+  return true;
+}
+bool Audio::settled() const {
+  return devicesKnown_ && std::all_of(devices_.begin(), devices_.end(),
+                                      [](const auto &device) { return device->listed; });
+}
+// Follows the audio-output class: each device that appears is opened once, and its outputs followed
+// over that connection until it closes.
+base::Task Audio::followDevices() {
+  auto request = registry_.openRequest();
+  request.setName("devices");
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    base::logError("The device registry could not be reached (%ld); there will be no output.",
+                   static_cast<long>(opened.status()));
+    devicesKnown_ = true;
+    settling_.notify();
+    co_return;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(),
+                              rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client registry(transport);
+  transport.start();
+  uint64_t generation = 0;
+  for (;;) {
+    auto watch = registry.watchRequest();
+    watch.setClass("audio-output");
+    watch.setGeneration(generation);
+    auto watched = co_await watch.send();
+    if (!watched.ok()) {
+      base::logError("Watching audio outputs failed (%ld).", static_cast<long>(watched.status()));
+      devicesKnown_ = true;
+      settling_.notify();
+      co_return;
+    }
+    generation = watched.results().getGeneration();
+    for (auto name : watched.results().getDevices()) {
+      auto known = std::any_of(devices_.begin(), devices_.end(),
+                               [&](const auto &device) { return device->name == name.cStr(); });
+      if (known) {
+        continue;
+      }
+      auto device = std::make_shared<Device>();
+      device->name = name.cStr();
+      auto open = registry.openRequest();
+      open.setName(name);
+      auto reached = co_await open.send();
+      if (!reached.ok()) {
+        base::logWarning("%s could not be opened (%ld).", name.cStr(),
+                         static_cast<long>(reached.status()));
+        device->listed = device->failed = true;
+      } else {
+        device->transport = std::make_unique<base::rpc::Client>(
+            executor, reached.handles.device.take(), rpc::AudioOutput::kInterfaceId);
+        device->client = std::make_unique<rpc::AudioOutput::Client>(*device->transport);
+        device->transport->start();
+        executor.spawn(followOutputs(device));
+      }
+      // In Device Manager's order, which is the order the volume's popup lists outputs in.
+      auto after = std::find_if(devices_.begin(), devices_.end(),
+                                [&](const auto &each) { return each->name > device->name; });
+      devices_.insert(after, std::move(device));
+    }
+    devicesKnown_ = true;
+    outputsChanged();
+  }
+}
+base::Task Audio::followOutputs(std::shared_ptr<Device> device) {
+  uint32_t since = 0;
+  for (;;) {
+    auto request = device->client->outputsRequest();
+    request.setSince(since);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      break;
+    }
+    since = answered.results().getGeneration();
+    device->outputs.clear();
+    for (auto output : answered.results().getOutputs()) {
+      device->outputs.push_back({output.getIdentifier().cStr(), output.getName().cStr(),
+                                 output.getIdentity().cStr(),
+                                 output.getKind() == ::AudioOutput::OutputKind::DISPLAY});
+    }
+    device->listed = true;
+    outputsChanged();
+  }
+  base::logInfo("%s went away.", device->name.c_str());
+  device->listed = device->failed = true;
+  device->outputs.clear();
+  std::erase(devices_, device);
+  outputsChanged();
+  // A session still on it ends when its playback fails; the connection goes with the last holder.
+  if (device != playing_) {
+    device->transport->stop();
+  }
+}
 base::Async<SystemCallError> Audio::prepare() {
   // The last stop may have left the pump retiring device submissions. Do not reconfigure until
   // STOP/RELEASE and every cancellation reply have completed.
@@ -573,175 +855,226 @@ base::Async<SystemCallError> Audio::prepare() {
   if (pumping) {
     co_return SystemCallError::kSuccess;
   }
-  auto request = registry_.openRequest();
-  request.setName("devices");
-  auto opened = co_await request.send();
-  if (!opened.ok()) {
-    co_return opened.status();
+  // The service starts on demand, perhaps for this very stream, before devices have answered.
+  while (!settled()) {
+    co_await settling_;
   }
-  base::Channel devicesChannel = opened.handles.service.take();
-  base::rpc::Client devicesTransport(executor, std::move(devicesChannel),
-                                     rpc::DeviceRegistry::kInterfaceId);
-  rpc::DeviceRegistry::Client devices(devicesTransport);
-  devicesTransport.start();
-  auto reach = [&]() -> base::Async<SystemCallError> {
-    auto list = devices.listRequest();
-    list.setClass("audio-output");
-    auto listed = co_await list.send();
-    if (!listed.ok()) {
-      co_return listed.status();
-    }
-    if (!listed.results().getDevices().size()) {
-      co_return SystemCallError::kNotFound;
-    }
-    auto open = devices.openRequest();
-    open.setName(listed.results().getDevices()[0]);
-    auto device = co_await open.send();
-    if (!device.ok()) {
-      co_return device.status();
-    }
-    outputTransport_ = std::make_unique<base::rpc::Client>(executor, device.handles.device.take(),
-                                                           rpc::AudioOutput::kInterfaceId);
-    output_ = std::make_unique<rpc::AudioOutput::Client>(*outputTransport_);
-    outputTransport_->start();
-    auto info = co_await output_->infoRequest().send();
-    if (!info.ok()) {
-      co_return info.status();
-    }
-    if (!info.results().getSampleRates().size()) {
-      co_return SystemCallError::kNotFound;
-    }
-    auto selected = info.results().getSampleRates()[0];
-    for (auto supported : info.results().getSampleRates()) {
-      if (supported == 48000) {
-        selected = supported;
-      }
-    }
-    frames = std::min(kFrames, info.results().getMaxPeriodFrames());
-    depth = std::min(4u, info.results().getQueuePeriods());
-    if (selected < 8000 || selected > 192000 || !info.results().getMinPeriodFrames() ||
-        frames < info.results().getMinPeriodFrames() || !depth) {
-      co_return SystemCallError::kInvalid;
-    }
-    auto configure = output_->configureRequest();
-    configure.setSampleRate(selected);
-    configure.setPeriodFrames(frames);
-    auto configured = co_await configure.send();
-    if (!configured.ok()) {
-      co_return configured.status();
-    }
-    outputPages_ = configured.handles.pages.take();
-    SystemCallError status = SystemCallError::kSuccess;
-    try {
-      outputSize_ = outputPages_.size();
-      if (!outputSize_) {
-        status = SystemCallError::kInvalid;
-      } else {
-        outputMapping_ = base::Vmar::reserve(kCurrentAddressSpace, outputSize_);
-        pcm_ = reinterpret_cast<uint8_t *>(
-            outputMapping_.map(outputPages_, outputSize_, MemoryPermissions::kReadWrite));
-      }
-    } catch (const std::exception &thrown) {
-      status = base::errorOf(thrown);
-    }
-    if (status != SystemCallError::kSuccess) {
-      co_await output_->stopRequest().send();
-      outputMapping_ = {};
-      outputPages_ = {};
-      co_return status;
-    }
-    rate = selected;
-    queued = consumed = 0;
+  if (pumping) {
     co_return SystemCallError::kSuccess;
-  };
-  auto status = co_await reach();
-  devicesTransport.stop();
-  if (status != SystemCallError::kSuccess) {
-    if (outputTransport_) {
-      outputTransport_->stop();
-    }
-    output_.reset();
-    outputTransport_.reset();
   }
-  co_return status;
+  auto target = wanted();
+  if (!target) {
+    co_return SystemCallError::kNotFound;
+  }
+  co_return co_await openSession(*target);
 }
-base::Task Audio::pump() {
-  std::deque<rpc::AudioOutput::SubmitSend> pending;
-  auto enqueue = [&]() -> base::Async<SystemCallError> {
-    auto acquired = co_await output_->acquireRequest().send();
-    if (!acquired.ok()) {
-      co_return acquired.status();
+base::Async<SystemCallError> Audio::openSession(const Offered &target) {
+  auto device = target.device;
+  auto &output = *device->client;
+  auto info = co_await output.infoRequest().send();
+  if (!info.ok()) {
+    co_return info.status();
+  }
+  if (!info.results().getSampleRates().size()) {
+    co_return SystemCallError::kNotFound;
+  }
+  auto selected = info.results().getSampleRates()[0];
+  for (auto supported : info.results().getSampleRates()) {
+    if (supported == 48000) {
+      selected = supported;
     }
-    auto lease = acquired.results();
-    auto offset = lease.getOffset();
-    if (lease.getCapacityFrames() < frames || offset > outputSize_ ||
-        uint64_t{frames} * 4 > outputSize_ - offset) {
-      co_return SystemCallError::kInvalid;
+  }
+  auto periodFrames = std::min(kFrames, info.results().getMaxPeriodFrames());
+  auto periods = std::min(4u, info.results().getQueuePeriods());
+  if (selected < 8000 || selected > 192000 || !info.results().getMinPeriodFrames() ||
+      periodFrames < info.results().getMinPeriodFrames() || !periods) {
+    co_return SystemCallError::kInvalid;
+  }
+  auto configure = output.configureRequest();
+  configure.setSampleRate(selected);
+  configure.setPeriodFrames(periodFrames);
+  configure.setOutput(target.identifier.c_str());
+  auto configured = co_await configure.send();
+  if (!configured.ok()) {
+    co_return configured.status();
+  }
+  outputPages_ = configured.handles.pages.take();
+  SystemCallError status = SystemCallError::kSuccess;
+  try {
+    outputSize_ = outputPages_.size();
+    if (!outputSize_) {
+      status = SystemCallError::kInvalid;
+    } else {
+      outputMapping_ = base::Vmar::reserve(kCurrentAddressSpace, outputSize_);
+      pcm_ = reinterpret_cast<uint8_t *>(
+          outputMapping_.map(outputPages_, outputSize_, MemoryPermissions::kReadWrite));
     }
-    std::array<Source *, kStreams> sources{};
-    size_t count = 0;
+  } catch (const std::exception &thrown) {
+    status = base::errorOf(thrown);
+  }
+  if (status != SystemCallError::kSuccess) {
+    co_await output.stopRequest().send();
+    outputMapping_ = {};
+    outputPages_ = {};
+    pcm_ = nullptr;
+    co_return status;
+  }
+  // Streams already playing go on at the new rate.
+  if (rate && selected != rate) {
     for (auto &caller : callers_) {
-      auto &stream = *caller->stream;
-      if (!stream.configured) {
-        continue;
+      if (caller->stream->configured) {
+        caller->stream->source->retarget(selected);
       }
-      // A source can retain filter output after its last input buffer has been released. Track
-      // every period through that tail so drain waits for its device consumption as well.
-      if (!stream.source->empty()) {
-        stream.lastMixed = queued + 1;
-      }
-      sources[count++] = stream.source.get();
     }
-    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-           muted ? 0 : masterGain(volume));
-    std::atomic_thread_fence(std::memory_order_release);
-    auto submit = output_->submitRequest();
-    submit.setBuffer(lease.getBuffer());
-    submit.setLease(lease.getLease());
-    submit.setFrames(frames);
-    pending.push_back(submit.send());
-    ++queued;
-    for (auto &caller : callers_) {
-      auto &stream = *caller->stream;
-      if (!stream.configured) {
-        continue;
-      }
-      for (auto buffer : stream.source->completed) {
-        stream.slots[buffer].mixed = true;
-      }
-      stream.source->completed.clear();
-      stream.changed.notify();
+  }
+  rate = selected;
+  frames = periodFrames;
+  depth = periods;
+  playing_ = device;
+  playingOutput_ = target.identifier;
+  base::logInfo("Playing through %s (%s on %s) at %u Hz.", target.label.c_str(),
+                target.identifier.c_str(), device->name.c_str(), selected);
+  co_return SystemCallError::kSuccess;
+}
+base::Async<SystemCallError> Audio::enqueue() {
+  auto &output = *playing_->client;
+  auto acquired = co_await output.acquireRequest().send();
+  if (!acquired.ok()) {
+    co_return acquired.status();
+  }
+  auto lease = acquired.results();
+  auto offset = lease.getOffset();
+  if (lease.getCapacityFrames() < frames || offset > outputSize_ ||
+      uint64_t{frames} * 4 > outputSize_ - offset) {
+    co_return SystemCallError::kInvalid;
+  }
+  std::array<Source *, kStreams> sources{};
+  size_t count = 0;
+  for (auto &caller : callers_) {
+    auto &stream = *caller->stream;
+    if (!stream.configured) {
+      continue;
     }
-    co_return SystemCallError::kSuccess;
+    // A source can retain filter output after its last input buffer has been released. Track
+    // every period through that tail so drain waits for its device consumption as well.
+    if (!stream.source->empty()) {
+      stream.lastMixed = queued + 1;
+    }
+    sources[count++] = stream.source.get();
+  }
+  render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
+         muted ? 0 : masterGain(volume));
+  std::atomic_thread_fence(std::memory_order_release);
+  auto submit = output.submitRequest();
+  submit.setBuffer(lease.getBuffer());
+  submit.setLease(lease.getLease());
+  submit.setFrames(frames);
+  pending_.push_back(submit.send());
+  ++queued;
+  for (auto &caller : callers_) {
+    auto &stream = *caller->stream;
+    if (!stream.configured) {
+      continue;
+    }
+    for (auto buffer : stream.source->completed) {
+      stream.slots[buffer].mixed = true;
+    }
+    stream.source->completed.clear();
+    stream.changed.notify();
+  }
+  co_return SystemCallError::kSuccess;
+}
+base::Async<SystemCallError> Audio::play(bool &failed) {
+  auto moved = [this] {
+    auto target = wanted();
+    return target && (target->device != playing_ || target->identifier != playingOutput_);
   };
   SystemCallError status = SystemCallError::kSuccess;
   try {
     for (uint32_t period = 0; period < depth && streamCount(); ++period) {
       status = co_await enqueue();
       if (status != SystemCallError::kSuccess) {
-        break;
+        failed = true;
+        co_return status;
       }
     }
-    if (!pending.empty() && status == SystemCallError::kSuccess) {
-      status = (co_await output_->startRequest().send()).status();
-    }
-    while (streamCount() && status == SystemCallError::kSuccess) {
-      auto reply = co_await pending.front();
-      pending.pop_front();
-      status = reply.status();
+    if (!pending_.empty()) {
+      status = (co_await playing_->client->startRequest().send()).status();
       if (status != SystemCallError::kSuccess) {
-        break;
+        failed = true;
+        co_return status;
       }
+    }
+    while (streamCount() && !moved()) {
+      auto reply = co_await pending_.front();
+      pending_.pop_front();
       ++consumed;
       for (auto &caller : callers_) {
         caller->stream->changed.notify();
       }
-      if (streamCount()) {
+      if (!reply.ok()) {
+        failed = true;
+        co_return reply.status();
+      }
+      if (streamCount() && !moved()) {
         status = co_await enqueue();
+        if (status != SystemCallError::kSuccess) {
+          failed = true;
+          co_return status;
+        }
       }
     }
   } catch (const std::exception &thrown) {
-    status = base::errorOf(thrown);
+    failed = true;
+    co_return base::errorOf(thrown);
+  }
+  co_return SystemCallError::kSuccess;
+}
+base::Async<bool> Audio::endSession() {
+  co_await playing_->client->stopRequest().send();
+  // Canceled periods have left the device's queue as surely as played ones, and a drain waiting
+  // for its last period must not wait for one that will never play.
+  while (!pending_.empty()) {
+    co_await pending_.front();
+    pending_.pop_front();
+    ++consumed;
+  }
+  for (auto &caller : callers_) {
+    caller->stream->changed.notify();
+  }
+  outputMapping_ = {};
+  outputPages_ = {};
+  pcm_ = nullptr;
+  auto device = std::exchange(playing_, nullptr);
+  playingOutput_.clear();
+  // A device that went away while playing lets its connection go once the session has.
+  if (device->failed) {
+    device->transport->stop();
+  }
+  co_return true;
+}
+base::Task Audio::pump() {
+  SystemCallError status = SystemCallError::kSuccess;
+  for (;;) {
+    bool failed = false;
+    status = co_await play(failed);
+    if (failed) {
+      base::logWarning("Playing through %s failed: %ld.", playing_->name.c_str(),
+                       static_cast<long>(status));
+      playing_->failed = true;
+      outputsChanged();
+    }
+    co_await endSession();
+    if (!streamCount()) {
+      status = SystemCallError::kSuccess;
+      break;
+    }
+    // Another output is wanted, or this one failed: streams go on through the one now wanted.
+    auto target = wanted();
+    status = target ? co_await openSession(*target) : SystemCallError::kNotFound;
+    if (status != SystemCallError::kSuccess) {
+      break;
+    }
   }
   if (status != SystemCallError::kSuccess) {
     base::logWarning("Audio output failed: %ld.", static_cast<long>(status));
@@ -749,17 +1082,6 @@ base::Task Audio::pump() {
       caller->stream->cancel();
     }
   }
-  co_await output_->stopRequest().send();
-  while (!pending.empty()) {
-    co_await pending.front();
-    pending.pop_front();
-  }
-  outputMapping_ = {};
-  outputPages_ = {};
-  outputTransport_->stop();
-  output_.reset();
-  outputTransport_.reset();
-  pcm_ = nullptr;
   rate = 0;
   pumping = false;
   changed.notify();

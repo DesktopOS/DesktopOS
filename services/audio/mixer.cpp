@@ -62,6 +62,16 @@ int32_t Source::sample(const Packet &packet, uint32_t frame, uint32_t channel) c
   auto value = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8u);
   return value >= 32768 ? static_cast<int32_t>(value) - 65536 : static_cast<int32_t>(value);
 }
+void Source::retarget(uint32_t outputRate) {
+  if (outputRate == outputRate_)
+    return;
+  Source next(rate_, channels_, outputRate);
+  next.packets_ = std::move(packets_);
+  next.cursor_ = cursor_;
+  next.gain_ = gain_;
+  next.completed = std::move(completed);
+  *this = std::move(next);
+}
 void Source::clear() {
   packets_.clear();
   completed.clear();

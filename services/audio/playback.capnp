@@ -41,4 +41,24 @@ interface Audio {
   setMasterMuted @10 (muted :Bool) -> ();
   # Inverts the master mute atomically in service request order, as stepMasterVolume steps.
   toggleMasterMuted @11 () -> ();
+  # The outputs sound can play through, in the order the volume's popup lists them, and the
+  # identity of the one it plays through, or would with a stream configured: the one chosen while
+  # it is listed, and otherwise the first built-in output, or else the first. Available without a
+  # configured stream. Generations start at 1, move when either changes, and 0 reads now; a
+  # matching generation waits for a change. One outstanding wait per connection; a second returns
+  # kNotReady. Disconnection cancels the wait. See services/audio.md#choosing-the-output.
+  outputs @12 (since :UInt32) -> (outputs :List(Output), playing :Text, generation :UInt32);
+  # Plays through the listed output with this identity from now on, moving streams already playing
+  # to it, and saves the choice as system.audio.output, so it plays again whenever it is listed.
+  # kNotFound for an identity not listed.
+  chooseOutput @13 (identity :Text) -> ();
+
+  struct Output {
+    # Names it across restarts, and names it to chooseOutput.
+    identity @0 :Text;
+    # What the volume's popup calls it, told apart from any other of the same name.
+    name @1 :Text;
+    # Whether it is a display's, over HDMI or DisplayPort, rather than the machine's own.
+    display @2 :Bool;
+  }
 }

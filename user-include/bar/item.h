@@ -108,6 +108,15 @@ struct Toggle {
   bool operator==(const Toggle &) const = default;
 };
 
+// One of a level's choices, a radio button below its toggles.
+struct Choice {
+  std::string identifier;
+  std::string label;
+  bool enabled = true;
+
+  bool operator==(const Choice &) const = default;
+};
+
 struct Level {
   std::string name;
   double value = 0;
@@ -117,6 +126,10 @@ struct Level {
   double page = 10;
   std::string unit;
   std::vector<Toggle> toggles;
+  // Radio buttons below the toggles, headed `choicesName`, of which `chosen` is selected.
+  std::string choicesName;
+  std::vector<Choice> choices;
+  std::string chosen;
 
   bool operator==(const Level &) const = default;
 };

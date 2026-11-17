@@ -10,7 +10,7 @@ person does with it.
 |---|---|---|
 | `bar.battery` | [Power](../../services/power.md#the-battery-on-the-bar) | nothing; its tooltip describes the battery |
 | `bar.brightness` | [Compositor](../../services/windows.md#brightness) | a slider |
-| `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | a slider and Mute |
+| `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | a slider, Mute, and the outputs to play through |
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
 | `bar.bluetooth` | [BluetoothDevices](../../drivers/bluetooth.md#the-bar-item) | a menu of paired devices, and of devices to pair with |
 | `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
@@ -54,8 +54,9 @@ length; a field can be disabled while a check box is on. Submitting calls `submi
 answered the dialog says what the form's `busy` says; the answer closes the dialog or replaces it,
 as with the reason a password was refused.
 
-A **level** is a value set with a vertical slider, with its value and unit above it, and check boxes
-(**toggles**) below it, as Mute is below the volume.
+A **level** is a value set with a vertical slider, with its value and unit above it, check boxes
+(**toggles**) below it, as Mute is below the volume, and below those, radio buttons under a heading
+(**choices**), one of them selected, as the outputs sound plays through are.
 
 Everything an item shows comes from its state, so a menu stays current while it is open: the Wi-Fi
 menu shows a scan's networks as they arrive. The Shell tells an item which of its menus it shows,
@@ -73,7 +74,8 @@ The Shell gives every item the same behavior, so a service only describes its it
 - A level's slider sends one change at a time, and the latest value once the last is answered.
   While its own changes are being sent the Shell shows the slider's value rather than what it hears,
   since those answers are behind it; once sending stops it reads the state again.
-- Toggles, menu choices and submissions are sent as they happen.
+- Toggles, a level's choices, menu choices and submissions are sent as they happen, and like the
+  slider's, a toggle or choice being sent shows what the person chose rather than what is heard.
 - A dialog's text is dropped when it closes, a secret field's included, and a secret field's value
   is cleared from the Shell's copy once sent.
 
