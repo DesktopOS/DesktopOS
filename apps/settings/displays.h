@@ -13,7 +13,10 @@
 #include <base/executor.h>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <settings/value.h>
 #include <string>
+#include <string_view>
 #include <ui/controls.h>
 #include <ui/settings/form.h>
 #include <vector>
@@ -40,30 +43,37 @@ public:
   // schema gives its scales.
   static const std::vector<std::pair<uint32_t, std::string>> &scales();
 
+  // How the page names a mode, such as "2560 × 1440, 59.95 Hz".
+  static std::string modeName(const ShownMode &mode);
+
 private:
-  // What the page asks for: the displays again, after placing one or giving one a scale.
+  // What the page asks for: the displays again, after placing one, or giving the display with an
+  // identity a scale or a mode.
   struct Request {
     std::optional<uint32_t> place;
     int32_t x = 0, y = 0;
     std::optional<std::string> scaled;
     uint32_t scale = 0;
+    std::optional<std::string> moded;
+    ShownMode mode;
   };
 
   std::vector<ui::Element> view();
   void perform(Request request);
   base::Async<bool> run(Request request);
-  // Writes `scale` for `display`: system.display.scale for the built-in display, or for the first
-  // where none is built in, and system.display.monitors otherwise. False with `why` if it could
-  // not.
-  bool writeScale(const ShownDisplay &display, uint32_t scale, std::string &why);
+  // Writes `value` as `key` of `display`'s entry in system.display.displays. False with `why` if
+  // it could not.
+  bool writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
+                    std::string &why);
 
   base::Executor &executor_;
   ui::WindowHost *host_ = nullptr;
   std::string status_;
   ui::Lifetime lifetime_;
   std::vector<ShownDisplay> displays_;
-  // Each display's scale as its drop-down shows it, by identity.
+  // Each display's scale and mode as their drop-downs show them, by identity.
   std::map<std::string, ui::State<std::string>> chosen_;
+  std::map<std::string, ui::State<std::string>> chosenMode_;
   bool loaded_ = false, busy_ = false;
 };
 } // namespace desktop::settings

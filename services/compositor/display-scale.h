@@ -9,14 +9,17 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
+#include <span>
 
-// Which scale each display is drawn at, in 120ths of a logical unit. Pure, so it is tested on the
-// build machine. See services/windows.md, Coordinates and scaling.
+// Which scale each display is drawn at, in 120ths of a logical unit, and which of its modes it is
+// lit at. Pure, so it is tested on the build machine. See services/windows.md, Coordinates and
+// scaling, and Displays.
 namespace desktop::compositor {
 
-// The scales Settings offers for system.display.scale and system.display.monitors, from 100% to
-// 400%, as display.json's presets list them.
+// The scales Settings offers for a display's scale (system.display.displays), from 100% to 400%,
+// as display.json's presets list them.
 inline constexpr uint32_t kOfferedScales[] = {120, 150, 180, 210, 240, 300, 360, 480};
 
 // The pixel density a desktop monitor is drawn at 100% at: about 110 pixels per inch.
@@ -46,29 +49,60 @@ inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heig
 
 // What decides a display's scale.
 struct DisplayFacts {
-  // Part of the machine, as a laptop's panel is, or else the first of its display engine's
-  // outputs, which stands in for one: system.display.scale is its scale, since that is what a
-  // person sets for the screen they use first.
-  bool builtIn = false;
-  bool first = false;
-  // Its system.display.monitors scale, where a person has set one.
+  // Its system.display.displays scale, where a person has set one.
   std::optional<uint32_t> chosen;
   // What its EDID's size gives (scaleFromSize).
   std::optional<uint32_t> fromSize;
 };
 
-// The built-in display takes the system scale; any other display its own setting, then the first
-// output the system scale, then what its size gives, then the system scale.
-inline uint32_t displayScale(const DisplayFacts &facts, uint32_t system) {
-  if (facts.builtIn) {
-    return system;
-  }
+// A display takes its own setting, then what its size gives, then `fallback`, system.display.scale,
+// as a laptop panel whose EDID nobody reads does.
+inline uint32_t displayScale(const DisplayFacts &facts, uint32_t fallback) {
   if (facts.chosen) {
     return *facts.chosen;
   }
-  if (facts.first || !facts.fromSize) {
-    return system;
+  return facts.fromSize ? *facts.fromSize : fallback;
+}
+// A mode a display offers, as Display.outputs lists it.
+struct DisplayMode {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t refreshMillihertz = 0;
+  bool operator==(const DisplayMode &) const = default;
+};
+
+// A display's mode a person chose (system.display.displays): its size, and its refresh rate where
+// they named one.
+struct ChosenMode {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::optional<uint32_t> refreshMillihertz;
+};
+
+// Which of `offered`, a display's modes with its preferred first, it is lit at: the one `chosen`
+// names, of its size and the refresh rate nearest the one chosen; or else the preferred mode.
+// None where it offers no mode.
+inline std::optional<size_t> modeFor(std::span<const DisplayMode> offered,
+                                     const std::optional<ChosenMode> &chosen) {
+  if (offered.empty()) {
+    return std::nullopt;
   }
-  return *facts.fromSize;
+  std::optional<size_t> best;
+  for (size_t index = 0; chosen && index < offered.size(); ++index) {
+    const auto &mode = offered[index];
+    if ((mode.width != chosen->width) || (mode.height != chosen->height)) {
+      continue;
+    }
+    auto distance = [&chosen](const DisplayMode &each) {
+      auto wanted = static_cast<int64_t>(chosen->refreshMillihertz.value_or(0));
+      return chosen->refreshMillihertz
+                 ? std::llabs(static_cast<int64_t>(each.refreshMillihertz) - wanted)
+                 : 0;
+    };
+    if (!best || (distance(mode) < distance(offered[*best]))) {
+      best = index;
+    }
+  }
+  return best ? best : std::optional<size_t>(0);
 }
 } // namespace desktop::compositor

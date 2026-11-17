@@ -221,16 +221,16 @@ caption, and a new window opens as a tab of the focused stack.
 [services/windows.md](services/windows.md#layout-and-decorations) has the rest. Some things to try
 in a Terminal:
 
-- Change a setting and watch it apply. Everything on screen redraws at the new scale at once, and
-  the same key is a control in the Settings window and a line in a JSON file under
+- Change a setting and watch it apply. Every window frame and the bar redraw in the new colors
+  at once, and the same key is a control in the Settings window and a line in a JSON file under
   `/User/Settings` ([library/settings.md](library/settings.md)):
 
   ```
-  Settings set system.display.scale 1.5
+  Settings set system.appearance.scheme Marine
   ```
 
-  `Settings set system.display.scale 9` is refused, since the schema caps the scale at 4, and
-  `Settings reset system.display.scale` puts the default back.
+  `Settings set system.display.brightness 150` is refused, since the schema caps the brightness at
+  100, and `Settings reset system.appearance.scheme` puts the default colors back.
 - Confine a command. Compare `ls /User/Home` with the same command under the `Agent` profile, which
   sees the system, one project folder and nothing else of the home directory. What it may not see
   is absent, not forbidden:

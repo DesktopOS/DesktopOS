@@ -36,15 +36,23 @@ int main() {
   check("a display without a size gives none", !scaleFromSize(1920, 1080, 0, 0));
 
   constexpr uint32_t kSystem = 150;
-  check("the built-in display takes the system scale",
-        displayScale({.builtIn = true, .chosen = 240, .fromSize = 120}, kSystem) == kSystem);
-  check("another display takes its own setting",
-        displayScale({.first = true, .chosen = 240, .fromSize = 120}, kSystem) == 240);
-  check("a first output without a setting takes the system scale",
-        displayScale({.first = true, .fromSize = 120}, kSystem) == kSystem);
-  check("another display without a setting takes its size's",
+  check("a display takes its own setting",
+        displayScale({.chosen = 240, .fromSize = 120}, kSystem) == 240);
+  check("a display without a setting takes its size's",
         displayScale({.fromSize = 180}, kSystem) == 180);
-  check("and without a size the system scale", displayScale({}, kSystem) == kSystem);
+  check("and without a size the fallback", displayScale({}, kSystem) == kSystem);
+
+  // The Dell's modes, preferred first, and a person's choice among them.
+  const DisplayMode dell[] = {{2560, 1440, 59950}, {1920, 1080, 60000}, {1920, 1080, 50000}};
+  check("a display with no choice is lit at its preferred mode", modeFor(dell, std::nullopt) == 0);
+  check("a chosen size and refresh rate is lit at that mode",
+        modeFor(dell, ChosenMode{1920, 1080, 50000}) == 2);
+  check("a chosen refresh rate takes the nearest offered",
+        modeFor(dell, ChosenMode{1920, 1080, 59940}) == 1);
+  check("a chosen size alone takes its first mode", modeFor(dell, ChosenMode{1920, 1080, {}}) == 1);
+  check("a size the display does not offer leaves the preferred mode",
+        modeFor(dell, ChosenMode{1280, 1024, 60000}) == 0);
+  check("a display with no modes has none", !modeFor({}, ChosenMode{1920, 1080, {}}));
 
   if (failures) {
     printf("%d failed\n", failures);

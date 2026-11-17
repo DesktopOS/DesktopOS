@@ -8,19 +8,20 @@
     "scale": {
       "type": "number",
       "title": "Display scaling",
-      "description": "The size of text and interface elements on the built-in display, or on the first display where none is built in. 2.0 draws every logical unit as two pixels.",
+      "description": "The size of text and interface elements on a display with no scaling of its own whose EDID gives no size, as a laptop panel's does where the system reads none. 2.0 draws every logical unit as two pixels. Each display's own is set in Settings' Display Arrangement page.",
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,
+      "x-ui-hidden": true,
       "x-ui-unit": "x",
       "x-ui-control": "dropdown",
       "x-ui-presets": [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4],
       "x-ui-enum-titles": ["100%", "125%", "150%", "175%", "200%", "250%", "300%", "400%"]
     },
-    "monitors": {
+    "displays": {
       "type": "object",
       "title": "Displays",
-      "description": "Each display's own scale, by its identity as the compositor reports it. A display without one, other than the built-in display or the first output, takes the scale its size gives. Settings' Display Arrangement page sets these by the displays connected.",
+      "description": "Each display's own settings, by its identity as the compositor reports it, which Settings' Display Arrangement page sets. A display without a scale takes the one its EDID's size gives, then the display scaling; one without a mode is lit at its preferred mode.",
       "x-ui-hidden": true,
       "additionalProperties": {
         "type": "object",
@@ -35,6 +36,18 @@
             "x-ui-control": "dropdown",
             "x-ui-presets": [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4],
             "x-ui-enum-titles": ["100%", "125%", "150%", "175%", "200%", "250%", "300%", "400%"]
+          },
+          "mode": {
+            "type": "object",
+            "title": "Resolution",
+            "description": "The mode it is lit at, where the display offers it: its width and height in pixels and its refresh rate in hertz.",
+            "additionalProperties": false,
+            "required": ["width", "height"],
+            "properties": {
+              "width": {"type": "integer", "minimum": 1, "maximum": 16384},
+              "height": {"type": "integer", "minimum": 1, "maximum": 16384},
+              "refresh": {"type": "number", "minimum": 0, "maximum": 1000}
+            }
           }
         }
       },

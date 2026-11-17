@@ -22,8 +22,17 @@
 
 namespace desktop::settings {
 
+// A mode a display offers, as Compositor.outputs lists it.
+struct ShownMode {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t refreshMillihertz = 0;
+  bool operator==(const ShownMode &) const = default;
+};
+
 // A display as the Displays page shows it, from Compositor.outputs: where it sits and how large it
-// is in the logical units every output shares, its scale in 120ths, and its mode's pixels.
+// is in the logical units every output shares, its scale in 120ths, its mode, and the modes it
+// offers, preferred first.
 struct ShownDisplay {
   uint32_t identifier = 0;
   std::string connector;
@@ -38,6 +47,8 @@ struct ShownDisplay {
   uint32_t scale = 120;
   uint32_t pixelWidth = 0;
   uint32_t pixelHeight = 0;
+  uint32_t refreshMillihertz = 0;
+  std::vector<ShownMode> modes;
 
   // What the page calls it: its EDID's name, "Built-in display" for one without, and otherwise
   // its connector's name.

@@ -146,20 +146,36 @@ public:
     }
   }
 
-  // The system scale in 120ths: the built-in display's, and the first output's where none is
-  // built in. See services/windows.md, Coordinates and scaling.
+  // The system scale in 120ths: the shared space's, and a display's with none of its own and no
+  // size. See services/windows.md, Coordinates and scaling.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
 
   // The scale a person chose for the display with `identity` (Compositor.outputs' identity) in
-  // system.display.monitors, in 120ths, if they chose one.
-  std::optional<uint32_t> monitorScale(const std::string &identity) const {
-    const auto *monitors = store_ ? store_->get("monitors") : nullptr;
-    const auto *monitor = monitors && monitors->isObject() ? monitors->find(identity) : nullptr;
-    const auto *scale = monitor && monitor->isObject() ? monitor->find("scale") : nullptr;
+  // system.display.displays, in 120ths, if they chose one.
+  std::optional<uint32_t> displayScale(const std::string &identity) const {
+    const auto *scale = displayValue(identity, "scale");
     if (!scale || !scale->isNumber()) {
       return std::nullopt;
     }
     return scaleOf(scale);
+  }
+
+  // The mode a person chose for that display, if they chose one.
+  std::optional<desktop::compositor::ChosenMode> displayMode(const std::string &identity) const {
+    const auto *mode = displayValue(identity, "mode");
+    const auto *width = mode && mode->isObject() ? mode->find("width") : nullptr;
+    const auto *height = mode && mode->isObject() ? mode->find("height") : nullptr;
+    const auto *refresh = mode && mode->isObject() ? mode->find("refresh") : nullptr;
+    if (!width || !height || !width->isNumber() || !height->isNumber()) {
+      return std::nullopt;
+    }
+    desktop::compositor::ChosenMode chosen;
+    chosen.width = static_cast<uint32_t>(std::lround(width->asNumber()));
+    chosen.height = static_cast<uint32_t>(std::lround(height->asNumber()));
+    if (refresh && refresh->isNumber()) {
+      chosen.refreshMillihertz = static_cast<uint32_t>(std::lround(refresh->asNumber() * 1000));
+    }
+    return chosen;
   }
 
   // The brightness as a percentage, or none when the settings could not be read, which leaves the
@@ -171,18 +187,18 @@ public:
     return brightnessOf(store_->get("brightness"));
   }
 
-  // Calls `rescaled` with the new system scale whenever the saved one changes, `remonitored`
-  // whenever the displays' own scales do, and `brightened` with the new percentage whenever the
+  // Calls `rescaled` with the new system scale whenever the saved one changes, `redisplayed`
+  // whenever the displays' own settings do, and `brightened` with the new percentage whenever the
   // saved brightness does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void()> remonitored, std::function<void(double)> brightened) {
+              std::function<void()> redisplayed, std::function<void(double)> brightened) {
     if (!store_) {
       return;
     }
 
-    store_->subscribe("monitors", [remonitored = std::move(remonitored)](
+    store_->subscribe("displays", [redisplayed = std::move(redisplayed)](
                                       std::string_view, const desktop::settings::Value *,
-                                      const desktop::settings::Value *) { remonitored(); });
+                                      const desktop::settings::Value *) { redisplayed(); });
     store_->subscribe("scale",
                       [rescaled = std::move(rescaled)](
                           std::string_view, const desktop::settings::Value *,
@@ -247,6 +263,14 @@ private:
     if (!store_->save(error)) {
       desktop::base::logWarning("The brightness could not be saved: %s.", error.format().c_str());
     }
+  }
+
+  // `key` of the display with `identity`'s entry in system.display.displays, or null.
+  const desktop::settings::Value *displayValue(const std::string &identity,
+                                               std::string_view key) const {
+    const auto *displays = store_ ? store_->get("displays") : nullptr;
+    const auto *display = displays && displays->isObject() ? displays->find(identity) : nullptr;
+    return display && display->isObject() ? display->find(key) : nullptr;
   }
 
   static uint32_t scaleOf(const desktop::settings::Value *scale) {
@@ -1110,12 +1134,17 @@ public:
   // out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Where a display's own scale comes from, system.display.monitors, by its identity; and, once
-  // that changes, each output's scale decided again. See displayScale.
-  void chooseScales(std::function<std::optional<uint32_t>(const std::string &)> chosen) {
-    chosenScale_ = std::move(chosen);
+  // Where a display's own scale and mode come from, system.display.displays, by its identity. See
+  // displayScale and modeFor.
+  void chooseDisplays(
+      std::function<std::optional<uint32_t>(const std::string &)> scale,
+      std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode) {
+    chosenScale_ = std::move(scale);
+    chosenMode_ = std::move(mode);
   }
-  void rescaleOutputs();
+  // Once they change: each output's scale decided again, and each lit output lit again at the mode
+  // chosen for its display if it is not at it.
+  void redisplay();
 
   // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
   // with the caption font and wallpaper it names. A caption family that will not open keeps the
@@ -1660,6 +1689,15 @@ private:
   uint32_t scaleFor(const Output &output) const;
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
+  std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
+  // The display engine, once followOutputs has it, which outputs are lit through.
+  desktop::rpc::Display::Client *engine_ = nullptr;
+  // Each output's scale decided again.
+  void rescaleOutputs();
+  // The offered mode an output's display is to be lit at.
+  std::optional<desktop::compositor::DisplayMode> wantedMode(const Output &output) const;
+  // Lights each lit output whose display was chosen another mode at that mode.
+  desktop::base::Task relight();
 
   // A point of the shared pixel space in logical units of an output's workspace area, whose origin
   // is below its panel.
@@ -1848,6 +1886,8 @@ private:
     uint32_t scale;
     uint32_t pixelWidth;
     uint32_t pixelHeight;
+    uint32_t refreshMillihertz;
+    std::vector<desktop::compositor::DisplayMode> modes;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -2068,10 +2108,14 @@ private:
     bool builtIn = false;
     // The name its EDID gives the display, such as "DELL U2515H", or empty.
     std::string name;
-    // Whether it is its display engine's first output, which takes the system scale where none is
-    // built in, and the scale its EDID's size gives. See scaleFor().
-    bool first = false;
+    // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
+    // one it is lit at, as Display.outputs last listed them.
     std::optional<uint32_t> sizeScale;
+    std::vector<desktop::compositor::DisplayMode> modes;
+    desktop::compositor::DisplayMode mode;
+    // A mode chosen for its display that the display engine would not light it at, which is not
+    // tried again until the choice changes.
+    std::optional<desktop::compositor::DisplayMode> refused;
 
     // When it went dark, or zero while lit, whether its workspace shown held the focus then, and
     // the timer that ends kDarkHold. See holdDark().
@@ -4541,6 +4585,13 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setScale(use.scale);
       list[index].setPixelWidth(use.pixelWidth);
       list[index].setPixelHeight(use.pixelHeight);
+      list[index].setRefreshMillihertz(use.refreshMillihertz);
+      auto modes = list[index].initModes(static_cast<unsigned>(use.modes.size()));
+      for (unsigned at = 0; at < modes.size(); ++at) {
+        modes[at].setWidth(use.modes[at].width);
+        modes[at].setHeight(use.modes[at].height);
+        modes[at].setRefreshMillihertz(use.modes[at].refreshMillihertz);
+      }
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -4560,7 +4611,8 @@ void Screen::noticeOutputs() {
     const auto &size = output.scene.output();
     uses.push_back({output.identifier, output.connector, output.identity, output.name,
                     output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
-                    used ? size.width : 0, used ? size.height : 0});
+                    used ? size.width : 0, used ? size.height : 0,
+                    used ? output.mode.refreshMillihertz : 0, output.modes});
   }
   if (uses == outputUses_) {
     return;
@@ -6101,8 +6153,6 @@ bool Screen::rescale(uint32_t scale) {
 
 uint32_t Screen::scaleFor(const Output &output) const {
   desktop::compositor::DisplayFacts facts;
-  facts.builtIn = output.builtIn;
-  facts.first = output.first;
   facts.fromSize = output.sizeScale;
   if (chosenScale_ && !output.identity.empty()) {
     facts.chosen = chosenScale_(output.identity);
@@ -6121,6 +6171,45 @@ void Screen::applyScale(Output &output, uint32_t scale) {
   if (output.active && output.surface) {
     const auto &area = output.scene.output();
     resize(output, area.width, area.height, output.stride);
+  }
+}
+
+desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, uint32_t identifier,
+                                       const desktop::compositor::DisplayMode &mode);
+
+void Screen::redisplay() {
+  rescaleOutputs();
+  for (auto &output : outputs_) {
+    output->refused.reset();
+  }
+  executor_.spawn(relight());
+}
+
+std::optional<desktop::compositor::DisplayMode> Screen::wantedMode(const Output &output) const {
+  auto chosen =
+      chosenMode_ && !output.identity.empty() ? chosenMode_(output.identity) : std::nullopt;
+  auto index = desktop::compositor::modeFor(output.modes, chosen);
+  return index ? std::optional(output.modes[*index]) : std::nullopt;
+}
+
+desktop::base::Task Screen::relight() {
+  if (!engine_) {
+    co_return;
+  }
+  // By identifier, since lighting one waits and the outputs can change meanwhile.
+  std::vector<std::pair<uint32_t, desktop::compositor::DisplayMode>> changing;
+  for (const auto &output : outputs_) {
+    auto wanted = wantedMode(*output);
+    if (output->mode.width && wanted && (*wanted != output->mode)) {
+      changing.emplace_back(output->identifier, *wanted);
+    }
+  }
+  for (const auto &[identifier, mode] : changing) {
+    if (!co_await lightOutput(*engine_, identifier, mode)) {
+      if (auto *output = outputFor(identifier)) {
+        output->refused = mode;
+      }
+    }
   }
 }
 
@@ -8297,15 +8386,15 @@ desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
 }
 // Lights `identifier` at `mode`. False, with the reason logged, if the display refuses.
 desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, uint32_t identifier,
-                                       ::OutputMode::Reader mode) {
+                                       const desktop::compositor::DisplayMode &mode) {
   auto request = engine.configureRequest();
   auto setting = request.initOutputs(1)[0];
   setting.setIdentifier(identifier);
   setting.setLit(true);
   auto wanted = setting.initMode();
-  wanted.setWidth(mode.getWidth());
-  wanted.setHeight(mode.getHeight());
-  wanted.setRefreshMillihertz(mode.getRefreshMillihertz());
+  wanted.setWidth(mode.width);
+  wanted.setHeight(mode.height);
+  wanted.setRefreshMillihertz(mode.refreshMillihertz);
   auto configured = co_await request.send();
   if (configured.status() == desktop::SystemCallError::kNoCall) {
     // A driver that cannot light this output, or not at this mode, as the AMD driver cannot light
@@ -8314,21 +8403,32 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
     co_return false;
   }
   if (!configured.ok()) {
-    desktop::base::logError("Lighting output %u at %ux%u failed with %ld.", identifier,
-                            mode.getWidth(), mode.getHeight(),
-                            static_cast<long>(configured.status()));
+    desktop::base::logError("Lighting output %u at %ux%u failed with %ld.", identifier, mode.width,
+                            mode.height, static_cast<long>(configured.status()));
     co_return false;
   }
-  desktop::base::logInfo("Lit output %u at %ux%u.", identifier, mode.getWidth(), mode.getHeight());
+  desktop::base::logInfo("Lit output %u at %ux%u, %u.%03u Hz.", identifier, mode.width, mode.height,
+                         mode.refreshMillihertz / 1000, mode.refreshMillihertz % 1000);
   co_return true;
 }
 
+// The modes an output's display offers, preferred first, as Display.outputs lists them.
+std::vector<desktop::compositor::DisplayMode> modesOf(::OutputInfo::Reader described) {
+  std::vector<desktop::compositor::DisplayMode> modes;
+  for (auto mode : described.getModes()) {
+    modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz()});
+  }
+  return modes;
+}
+
 // Chooses the first output to compose onto and opens it: the first lit, or else the first with a
-// display connected, which is lit at its preferred mode, or else the first. The others are
-// followOutputs'; see services/displays-proposal.md.
-desktop::base::Task openOutput(desktop::base::Executor &executor,
-                               desktop::rpc::Display::Client &engine, uint32_t &chosen,
-                               std::string &connector, desktop::base::Channel &found) {
+// display connected, which is lit at the mode `chosenFor` names for its display, or else its
+// preferred mode, or else the first. The others are followOutputs'; see
+// services/displays-proposal.md.
+desktop::base::Task openOutput(
+    desktop::base::Executor &executor, desktop::rpc::Display::Client &engine,
+    std::function<std::optional<desktop::compositor::ChosenMode>(::OutputInfo::Reader)> chosenFor,
+    uint32_t &chosen, std::string &connector, desktop::base::Channel &found) {
   auto request = engine.outputsRequest();
   request.setSince(0);
   auto listed = co_await request.send();
@@ -8355,7 +8455,9 @@ desktop::base::Task openOutput(desktop::base::Executor &executor,
     chosen = outputs[index].getIdentifier();
     connector = outputs[index].getConnector().cStr();
     if (!lit && connected) {
-      (void)co_await lightOutput(engine, chosen, outputs[index].getModes()[0]);
+      auto offered = modesOf(outputs[index]);
+      auto mode = desktop::compositor::modeFor(offered, chosenFor(outputs[index]));
+      (void)co_await lightOutput(engine, chosen, offered[mode.value()]);
     }
     auto opening = engine.outputRequest();
     opening.setIdentifier(chosen);
@@ -8403,12 +8505,14 @@ std::optional<uint32_t> sizeScaleOf(::OutputInfo::Reader described) {
 }
 
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
+  engine_ = &engine;
   executor_.spawn(follow(engine));
 }
 
 // A display that goes away puts its output out (see Display.outputs), so an output with a display
 // connected and not lit has just been plugged in, or the compositor has just started: it is lit at
-// the display's preferred mode, and the generation that follows reports it lit.
+// the mode chosen for its display, or else its preferred mode, and the generation that follows
+// reports it lit. A lit output not at the mode chosen for its display is lit again at it.
 desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
   uint32_t generation = 0;
   for (;;) {
@@ -8421,22 +8525,28 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
     }
     generation = listed.results().getGeneration();
     auto listing = listed.results().getOutputs();
-    auto lowest = listing.size() ? listing[0].getIdentifier() : 0;
     for (auto described : listing) {
       auto identifier = described.getIdentifier();
       if (!described.getConnected() || !described.getModes().size()) {
         continue;
       }
+      auto offered = modesOf(described);
       if (!described.getLit()) {
-        (void)co_await lightOutput(engine, identifier, described.getModes()[0]);
+        auto chosen = chosenMode_ ? chosenMode_(identityOf(described)) : std::nullopt;
+        (void)co_await lightOutput(engine, identifier,
+                                   offered[desktop::compositor::modeFor(offered, chosen).value()]);
         continue;
       }
+      auto lit = described.getMode();
+      desktop::compositor::DisplayMode mode{lit.getWidth(), lit.getHeight(),
+                                            lit.getRefreshMillihertz()};
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
         known->name = nameOf(described);
-        known->first = identifier == lowest;
         known->sizeScale = sizeScaleOf(described);
+        known->modes = std::move(offered);
+        known->mode = mode;
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
         if (auto identity = identityOf(described);
             identity != known->identity || builtIn != known->builtIn) {
@@ -8447,6 +8557,16 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         }
         applyScale(*known, scaleFor(*known));
         noticeOutputs();
+        // Lit at another mode than the one chosen for its display, as the first output is when
+        // its display was lit before the compositor started; tried once until the choice changes.
+        if (auto wanted = wantedMode(*known);
+            wanted && (*wanted != mode) && (known->refused != wanted)) {
+          if (!co_await lightOutput(engine, identifier, *wanted)) {
+            if (auto *still = outputFor(identifier)) {
+              still->refused = wanted;
+            }
+          }
+        }
         continue;
       }
       outputs_.push_back(std::make_unique<Output>());
@@ -8456,8 +8576,9 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.connector = described.getConnector().cStr();
       output.name = nameOf(described);
       output.builtIn = described.getBuiltIn();
-      output.first = identifier == lowest;
       output.sizeScale = sizeScaleOf(described);
+      output.modes = std::move(offered);
+      output.mode = mode;
       output.scale = scaleFor(output);
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
@@ -8645,10 +8766,15 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Display::Client engine(engineTransport);
   engineTransport.start();
 
+  DisplaySettings displaySettings;
   uint32_t outputIdentifier = 0;
   std::string outputConnector;
   desktop::base::Channel outputChannel;
-  executor.spawn(openOutput(executor, engine, outputIdentifier, outputConnector, outputChannel));
+  auto chosenFor = [&displaySettings](::OutputInfo::Reader described) {
+    return displaySettings.displayMode(identityOf(described));
+  };
+  executor.spawn(
+      openOutput(executor, engine, chosenFor, outputIdentifier, outputConnector, outputChannel));
   executor.run();
   if (!outputChannel.valid()) {
     desktop::base::logError("The display has no output to compose onto.");
@@ -8660,7 +8786,6 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Output::Client display(displayTransport);
   displayTransport.start();
 
-  DisplaySettings displaySettings;
   desktop::ui::AppearanceSettings appearanceSettings;
   Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
   if (!screen.attach(display, outputIdentifier, outputConnector)) {
@@ -8700,10 +8825,14 @@ int main(int, char *argv[], char *[]) {
   }
   screen.probeBacklight();
 
-  // A scale or brightness saved while this runs is applied immediately.
-  screen.chooseScales([&displaySettings](const std::string &identity) {
-    return displaySettings.monitorScale(identity);
-  });
+  // A scale, mode or brightness saved while this runs is applied immediately.
+  screen.chooseDisplays(
+      [&displaySettings](const std::string &identity) {
+        return displaySettings.displayScale(identity);
+      },
+      [&displaySettings](const std::string &identity) {
+        return displaySettings.displayMode(identity);
+      });
   displaySettings.follow(
       executor,
       [&screen](uint32_t scale) {
@@ -8713,7 +8842,7 @@ int main(int, char *argv[], char *[]) {
         }
       },
       [&screen] {
-        screen.rescaleOutputs();
+        screen.redisplay();
         screen.wake();
       },
       [&screen](double percent) { screen.brighten(percent); });

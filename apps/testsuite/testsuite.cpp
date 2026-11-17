@@ -16484,19 +16484,18 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   auto scale = configured.results().getScale();
   auto generation = configured.results().getGeneration();
 
-  // The compositor takes its scale from system.display.scale, so the settings say what the window
-  // should get. Read the way the compositor reads it, so this checks the compositor rather than
-  // duplicating the number.
+  // A window takes the scale of the output it opens on, the first, which Compositor.outputs
+  // reports.
   {
-    desktop::settings::Diagnostic error;
-    auto display = desktop::settings::domain::open({}, "system.display", error);
-    const auto *wanted = display ? display->get("scale") : nullptr;
-    if (wanted == nullptr || !wanted->isNumber()) {
-      desktop::base::logError("  the display settings say no scale: %s", error.format().c_str());
+    auto request = compositor.outputsRequest();
+    request.setSince(0);
+    auto answer = co_await request.send();
+    if (!answer.ok() || !answer.results().getOutputs().size()) {
+      desktop::base::logError("  the compositor listed no outputs (%ld).",
+                              static_cast<long>(answer.status()));
       ++failures;
-    } else if (auto expected = static_cast<uint32_t>(std::lround(wanted->asNumber() * 120.0));
-               scale != expected) {
-      desktop::base::logError("  a scale of %u where system.display.scale asks for %u.", scale,
+    } else if (auto expected = answer.results().getOutputs()[0].getScale(); scale != expected) {
+      desktop::base::logError("  a scale of %u where the window's output is at %u.", scale,
                               expected);
       ++failures;
     }
@@ -18736,16 +18735,10 @@ static int useOutputs() {
       co_return;
     }
 
-    // The first output takes system.display.scale, and the second the scale its EDID's size gives:
-    // QEMU says its displays have 100 pixels to the inch, which is 100%. Each is as large in
-    // logical units as its pixels at its scale.
+    // Each output takes the scale its EDID's size gives where no scale was chosen for it: QEMU
+    // says its displays have 100 pixels to the inch, which is 100%. Each is as large in logical
+    // units as its pixels at its scale, and lists the modes its display offers.
     {
-      desktop::settings::Diagnostic error;
-      auto display = desktop::settings::domain::open({}, "system.display", error);
-      const auto *wanted = display ? display->get("scale") : nullptr;
-      auto system = wanted && wanted->isNumber()
-                        ? static_cast<uint32_t>(std::lround(wanted->asNumber() * 120.0))
-                        : 0u;
       auto request = compositor.outputsRequest();
       request.setSince(0);
       auto answer = co_await request.send();
@@ -18759,11 +18752,11 @@ static int useOutputs() {
                  output.getConnector().cStr(), output.getX(), output.getY(), output.getWidth(),
                  output.getHeight(), output.getScale());
         }
-        if (outputs[0].getScale() != system) {
-          fail("the first output is not at system.display.scale");
+        if ((outputs[0].getScale() != 120) || (outputs[1].getScale() != 120)) {
+          fail("the outputs are not at the 100% their EDIDs' sizes give");
         }
-        if (outputs[1].getScale() != 120) {
-          fail("the second output is not at the 100% its EDID's size gives");
+        if (!outputs[0].getModes().size()) {
+          fail("the first output lists no modes");
         }
         if (outputs[1].getX() != outputs[0].getWidth()) {
           fail("the second output is not beside the first in logical units");

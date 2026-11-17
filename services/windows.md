@@ -348,20 +348,22 @@ Each output has a scale of its own, and a window takes the scale of the output i
 on ([displays-proposal.md](displays-proposal.md#settings-and-state)). Scales are
 settings a person reads and writes as multipliers, 2.0 for 200%, which the
 compositor converts to the 120ths everything below it counts in
-([display-scale.h](compositor/display-scale.h)):
+([display-scale.h](compositor/display-scale.h)). A display takes:
 
-- The built-in display, or where none is built in its display engine's first output,
-  takes `system.display.scale`. Its schema declares the default of 2.0, so an install
-  that ships no settings file composes that display at 200%. Change it with
-  `Settings set system.display.scale 1.5`.
-- Any other display takes its own scale from `system.display.monitors`, by the identity
-  `Compositor.outputs` reports, where a person has set one.
-- Otherwise its EDID's size gives one: its pixels per inch along the diagonal over 110,
-  rounded to the nearest scale Settings offers and never below 100%. The laptop's
+- its own scale in `system.display.displays`, by the identity `Compositor.outputs`
+  reports, which Settings' Display Arrangement page sets;
+- otherwise the one its EDID's size gives: its pixels per inch along the diagonal over
+  110, rounded to the nearest scale Settings offers and never below 100%. The laptop's
   25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
-  say 100 pixels per inch, so a headless run's second output (`--outputs 2`) is at 100%
-  beside its first at 200%.
-- Without a size, the system scale.
+  say 100 pixels per inch;
+- otherwise `system.display.scale`, whose schema declares a default of 2.0. The
+  laptop's panel is one, since the AMD driver reads no EDID from it. The key is not on
+  Settings' Display page; `Settings set system.display.scale 1.5` changes it.
+
+Each entry in `system.display.displays` may also name a mode, its width, height and
+refresh rate, which the display is lit at when it offers it: of that size, at the
+refresh rate nearest the one named. A display without one is lit at its preferred
+mode. `Compositor.outputs` lists the modes each display offers.
 
 The space every output shares counts in pixels at the system scale: the seat keeps
 the pointer there, and windows' frames and content are placed there for input. An
@@ -376,8 +378,9 @@ it is saved, whether by the Settings command or window or by editing
 `/User/Settings/System/Display.json`. That includes a user file found once `/User`
 attaches after the compositor started. A new scale is applied to an output the way a
 new mode is: its logical size changes, and its windows are laid out again and
-reconfigured with the new scale. A new system scale also changes the shared space, so
-every output is laid out again.
+reconfigured with the new scale. A new mode lights the display again at it, which the
+display engine reports as a new mode. A new system scale also changes the shared space,
+so every output is laid out again.
 
 A reconfigured window keeps showing the buffer it has until its client commits one
 for the new configuration. `Scene` draws that outdated buffer unscaled from the
@@ -1474,7 +1477,9 @@ only when the firmware's AC adapter reports itself offline, so a machine with no
 the system can read, counts as plugged in. The adapter is read at startup and after the firmware
 reports a battery change or waking. The countdown starts when the Compositor starts, and a changed
 setting or power source applies at once, counted from the last input. Nothing else holds the screen
-on: a program playing video cannot ask for it to stay lit.
+on: a program playing video cannot ask for it to stay lit. Every display in use is blanked. A
+laptop panel's backlight goes off, and a monitor on the AMD driver loses its link, so it goes into
+standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)).
 
 The machine waking from a suspend counts as input, so the power button that woke it lights the
 screen and the countdown starts again. A brightness key the firmware reports counts too.

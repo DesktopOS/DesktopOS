@@ -151,20 +151,15 @@ workspace carries them to whichever output it is on.
 
 ### Settings and state
 
-- `system.display.monitors` holds per-display preferences by identity: scale, and later the mode
-  and refresh rate. Built in step 5, with each display's scale decided as
+- `system.display.displays` holds each display's preferences by identity, the built-in panel's
+  included: its scale and the mode it is lit at, which Settings' Display Arrangement page sets,
+  with each display's scale and mode decided as
   [windows.md](windows.md#coordinates-and-scaling) describes.
 - A display without a scale of its own takes one from its EDID's physical size where the EDID gives
   one: its pixels per inch over about 110, the density of a desktop monitor at 100%, rounded to the
   nearest of the scales Settings offers and never below 100%. A 27-inch 2560x1440 monitor
   (109 per inch) comes out at 100%, a 27-inch 3840x2160 one (163) at 150%. Otherwise it takes
-  `system.display.scale`, which stays the built-in panel's scale, since that is what a person has
-  set for it.
-- Decided in step 5: where no display is built in, the display engine's first output takes
-  `system.display.scale` too, as the screen a person uses first, unless it has a scale of its own.
-  So a desktop's one monitor follows the setting a person reaches for, and QEMU's first display
-  stays at 200% for the headless runs and the goldens, while its others, whose EDIDs say about 100
-  pixels per inch, come up at 100%.
+  `system.display.scale`, which Settings' Display page does not show.
 - The per-set records are state, not preferences, and go beside the workspaces in
   `/User/State/Compositor/Workspaces.json`, written by `WorkspaceFile` as it writes them now.
   Settings' displays page moves displays through a new `Compositor` call rather than the settings

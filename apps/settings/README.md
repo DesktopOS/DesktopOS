@@ -177,12 +177,13 @@ asks the compositor to put it there (`Compositor.placeOutput`), which moves it t
 touch another without overlapping, and lines it up with a neighbor within a few units
 ([windows.md](../../services/windows.md#workspaces)); the picture then shows where it went. The
 compositor keeps that for the set of displays connected. Below the picture each display has its
-mode, its connector, whether it is built in or in use, and a Scale drop-down of the scales the
-Display page offers: the built-in display's, or the first output's where none is built in, is
-`system.display.scale`, and every other display's is its entry in `system.display.monitors`, by
-identity, which the Display page does not show. The page reads the displays each time it is chosen
-and after each change, waiting up to a second for the compositor to take a scale; a display
-plugged in while it is shown appears the next time. It acts at once, as the Privacy page does, and
+mode, its connector, whether it is built in or in use, a Resolution drop-down of the modes it
+offers and a Scale drop-down of the scales `system.display`'s schema presets, which write its entry
+in `system.display.displays`, by identity, which the Display page does not show
+([windows.md](../../services/windows.md#coordinates-and-scaling)). The page reads the displays each
+time it is chosen and after each change, waiting up to a second for the compositor to take a scale
+and five for it to light the display at a mode; a display plugged in while it is shown appears the
+next time. It acts at once, as the Privacy page does, and
 Settings declares `windows:displays` for it.
 
 ## Privacy

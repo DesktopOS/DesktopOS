@@ -492,16 +492,28 @@ struct OutputUse {
   height @8 :UInt32;
 
   # How many of its pixels make a logical unit, in 120ths, which its windows are configured with:
-  # the system scale for the built-in display, or the first output where none is built in, and
-  # otherwise its own (system.display.monitors) or what its size gives. See services/windows.md,
-  # Coordinates and scaling.
+  # its own (system.display.displays), or else what its EDID's size gives, or else the system
+  # scale. See services/windows.md, Coordinates and scaling.
   scale @9 :UInt32;
 
   # The name its EDID gives the display, such as "DELL U2515H", or empty where it gives none, and
-  # while it is in use, its size in pixels, which are its mode's; otherwise zero.
+  # while it is in use, its size in pixels and its refresh rate, which are its mode's; otherwise
+  # zero.
   name @10 :Text;
   pixelWidth @11 :UInt32;
   pixelHeight @12 :UInt32;
+  refreshMillihertz @13 :UInt32;
+
+  # The modes its display offers, its preferred first, which system.display.displays chooses
+  # among.
+  modes @14 :List(DisplayMode);
+}
+
+# A mode a display offers: its size in pixels and its refresh rate.
+struct DisplayMode {
+  width @0 :UInt32;
+  height @1 :UInt32;
+  refreshMillihertz @2 :UInt32;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See

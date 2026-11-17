@@ -61,9 +61,9 @@ tools/run.py test x86_64 --headless
 tools/run.py test x86_64 --headless --hardware
 ```
 
-Select fractional scale with `Settings set system.display.scale 1.5` in the booted
-system, which the compositor applies when it is saved; `Settings reset
-system.display.scale` restores 2.0. Captured output
+Select a fractional scale for the display in Settings' Display Arrangement page, which the
+compositor applies when it is saved; choosing 100% again restores what QEMU's EDID gives. Captured
+output
 is `out/<arch>/<mode>/run.log`. Interactive QEMU resizing, pause/resume, close and Terminal
 feel remain manual checks.
 
