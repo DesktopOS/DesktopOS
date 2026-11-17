@@ -358,6 +358,10 @@ public:
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
                          Presentation presentation = Presentation::kNormal);
 
+  // Opens the panel of one output, by the identifier Compositor.outputs gives it, as a shell does
+  // for each output in use. open() with Role::kPanel opens the first output's.
+  base::Async<bool> openPanel(const char *title, uint32_t output);
+
   // Changes the caption and this window's tab in a stack. Empty clears it. False if not open,
   // stopped, or above kMaximumTitleBytes. Acknowledges the change without waiting for presentation;
   // configuration and content buffers are unchanged.
@@ -562,6 +566,9 @@ public:
 private:
   base::Async<bool> configure(uint32_t since);
   base::Async<bool> retire();
+  // open() and openPanel(): the window asked of the compositor, and attached.
+  base::Async<bool> create(const char *title, Role role, Presentation presentation,
+                           uint32_t output);
   struct State;
 
   base::Executor &executor_;

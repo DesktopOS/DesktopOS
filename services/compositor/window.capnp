@@ -227,8 +227,9 @@ enum WindowRole {
   # of these at each leaf, showing one at a time; see services/windows.md.
   tiled @0;
 
-  # The single undecorated desktop surface above the tiled area, claimed by the first client to
-  # request one. It reserves 29 logical units. See apps/shell/README.md.
+  # An undecorated desktop surface above the tiled area of one output, which createWindow names:
+  # one an output, claimed by the first client to ask for that output's. It reserves 29 logical
+  # units there. See apps/shell/README.md.
   panel @1;
 
   # A client-positioned surface above everything else, with no frame: a menu or a popup. A dialog
@@ -492,9 +493,11 @@ interface Compositor {
   # have several. The title is written in the caption of the frame the compositor draws; the client
   # never sees that frame.
   #
-  # `role` selects the kind of window. kAccessDenied for the panel or an overlay without
-  # `windows:desktop`, or a trusted window without `windows:trusted`; kNoMemory for a second panel,
-  # or an overlay past the limit; and kBusy for a second trusted window.
+  # `role` selects the kind of window. kAccessDenied for a panel or an overlay without
+  # `windows:desktop`, or a trusted window without `windows:trusted`; kNoMemory for a second panel
+  # on one output, or an overlay past the limit; and kBusy for a second trusted window. A panel is
+  # for the output `output` names, by the identifier Compositor.outputs gives it, and is shown while
+  # that output is in use; `output` means nothing for any other role.
   #
   # `payer` is the process the window's buffers are charged to, normally the caller itself, by a
   # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
@@ -504,7 +507,7 @@ interface Compositor {
   # `presentation` asks how a tiled window opens; see Presentation. kInvalid for the panel or an
   # overlay asking for anything but normal, and kIllegalSequence for a title that is not UTF-8.
   createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
-                   presentation :Presentation = normal)
+                   presentation :Presentation = normal, output :UInt32 = 0)
       -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close and returns how many were asked.
@@ -578,11 +581,12 @@ interface Compositor {
   # while the panel or an overlay has focus, the window that had it before, for as long as it is
   # shown. `window` is zero, and the rest empty, when there is none. `title` is its caption's and
   # `application` the Loader's name for its program, as services/windows.md identifies one.
-  # Answers and waits as brightness does, a change being another window becoming current or its
-  # title changing. kAccessDenied without `windows:desktop`. See services/windows.md, The current
-  # window.
+  # `output` is the output it is on, by Compositor.outputs' identifier, or with no window the
+  # current output, whose panel shows it. Answers and waits as brightness does, a change being
+  # another window becoming current, its title changing, or its moving to another output.
+  # kAccessDenied without `windows:desktop`. See services/windows.md, The current window.
   current @13 (since :UInt32)
-      -> (window :UInt32, title :Text, application :Text, generation :UInt32);
+      -> (window :UInt32, title :Text, application :Text, generation :UInt32, output :UInt32);
 
   # Asks the current window for its menu, as Super+M does, focusing it first, and places the menu
   # below the panel with its left edge at `left`, a length `width` of the panel's content being

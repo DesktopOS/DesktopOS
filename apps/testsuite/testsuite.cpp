@@ -18768,6 +18768,26 @@ static int useOutputs() {
         if (outputs[1].getX() != outputs[0].getWidth()) {
           fail("the second output is not beside the first in logical units");
         }
+
+        // A panel of the second output's own, as a shell opens one on each: as wide as that output
+        // in logical units, at its scale, and the only one there.
+        desktop::window::Window panel(executor);
+        desktop::window::Window again(executor);
+        auto second = outputs[1].getIdentifier();
+        if (!co_await panel.openPanel("Second panel", second)) {
+          fail("a panel could not be opened on the second output");
+        } else {
+          const auto &configuration = panel.configuration();
+          if (configuration.width != outputs[1].getWidth() || configuration.scale != 120) {
+            debugf("  the second output's panel is %u wide at %u/120.\n", configuration.width,
+                   configuration.scale);
+            fail("the second output's panel is not across it at its scale");
+          }
+          if (co_await again.openPanel("Another second panel", second)) {
+            fail("a second panel was opened on the second output");
+          }
+          panel.close();
+        }
       }
     }
 

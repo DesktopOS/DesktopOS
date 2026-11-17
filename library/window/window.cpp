@@ -131,6 +131,15 @@ namespace {
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation) {
+  co_return co_await create(title, role, presentation, 0);
+}
+
+base::Async<bool> Window::openPanel(const char *title, uint32_t output) {
+  co_return co_await create(title, Role::kPanel, Presentation::kNormal, output);
+}
+
+base::Async<bool> Window::create(const char *title, Role role, Presentation presentation,
+                                 uint32_t output) {
   if (state_ || acquiring_) {
     co_return false;
   }
@@ -162,6 +171,7 @@ base::Async<bool> Window::open(const char *title, Role role, Presentation presen
     request.setTitle(title);
     request.setRole(roleOf(role));
     request.setPresentation(presentationOf(presentation));
+    request.setOutput(output);
 
     // This program pays for its own buffers. The handle lets the compositor make it do so and
     // nothing else; kTransfer is only what sending it takes.

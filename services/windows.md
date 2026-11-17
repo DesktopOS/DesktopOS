@@ -1598,9 +1598,13 @@ sees only a new `configure`.
 **tiled** is an application window. The screen is a tree of splits with a stack of
 these at every leaf, and the compositor draws a frame around the one shown.
 
-**panel** is the single undecorated surface above the tiled area, which the
-[desktop shell](../apps/shell/README.md#compositor-integration) owns. Panel input
-is client input even along its top edge. A second request for one is refused.
+**panel** is the undecorated surface above the tiled area of one output, which the
+[desktop shell](../apps/shell/README.md#compositor-integration) owns, one on every output in use.
+`createWindow` names the output, and a panel is shown while its output is in use. Panel input
+is client input even along its top edge. A second request for one output's is refused. Each
+panel's workspace targets are its own, the panel events (Super+Space, Super held alone, Super+J)
+go to the current output's, and a HUD surface is the panel's of the output it opens on and
+closes with it.
 
 **overlay** is an undecorated surface outside the layout. A client creates an
 independently positioned one with `createWindow`, or an owner-anchored one with
@@ -1891,8 +1895,7 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-With several outputs the compositor has one panel, on the first, and one scale for every output,
-and places outputs side by side in the order they were lit (see
+With several outputs the compositor places them side by side in the order they were lit (see
 [Multiple displays](displays-proposal.md)). It has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
