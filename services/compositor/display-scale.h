@@ -56,7 +56,7 @@ struct DisplayFacts {
 };
 
 // A display takes its own setting, then what its size gives, then `fallback`, system.display.scale,
-// as a laptop panel whose EDID nobody reads does.
+// as a display without an EDID does.
 inline uint32_t displayScale(const DisplayFacts &facts, uint32_t fallback) {
   if (facts.chosen) {
     return *facts.chosen;

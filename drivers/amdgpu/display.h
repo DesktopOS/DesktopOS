@@ -433,6 +433,9 @@ public:
   // which is then dark: output 0 is that display, described by its connector and EDID and not as
   // built in, and the connector's own output is not offered besides.
   void firmwareShows(uint32_t identifier);
+
+  // The panel's EDID, which output 0 is described with while it shows the panel.
+  void panelEdid(std::vector<uint8_t> edid);
   std::optional<uint32_t> firmwareShown() const { return firmwareShown_; }
 
   // Before a suspend: every lit connector's display put out, each output keeping its mode. Calls to
@@ -486,6 +489,7 @@ private:
   ConnectorLighting *lighting_ = nullptr;
   std::vector<Lit> connectorOutputs_;
   std::optional<uint32_t> firmwareShown_;
+  std::vector<uint8_t> panelEdid_;
   uint32_t generation_ = 1;
   std::vector<OutputsContext> waiting_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;

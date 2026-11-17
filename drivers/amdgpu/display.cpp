@@ -1177,6 +1177,9 @@ void AmdDisplay::describe(OutputsContext &context) const {
   } else {
     panel.setConnector("eDP");
     panel.setBuiltIn(true);
+    if (!panelEdid_.empty()) {
+      panel.setEdid(capnp::Data::Reader(panelEdid_.data(), panelEdid_.size()));
+    }
   }
   panel.setConnected(true);
   display::setMode(panel.initModes(1)[0], mode.width, mode.height, presenter_.refreshMillihertz());
@@ -1214,6 +1217,11 @@ void AmdDisplay::describe(OutputsContext &context) const {
     }
   }
   context.reply();
+}
+
+void AmdDisplay::panelEdid(std::vector<uint8_t> edid) {
+  panelEdid_ = std::move(edid);
+  changed();
 }
 
 void AmdDisplay::firmwareShows(uint32_t identifier) {

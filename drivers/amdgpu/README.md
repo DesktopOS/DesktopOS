@@ -831,7 +831,15 @@ again ([panel.cpp](panel.cpp)):
   sink's capabilities, its eDP revision, and the link firmware trained: its rate, lanes,
   enhanced framing, downspread and eDP configuration.
 
-If any of this is missing or unlike what the sequences below assume, the driver logs
+Then, over I2C on the same AUX channel, it reads the panel's EDID at address 0x50, its base block
+and first extension, as Linux's `drm_dp_i2c_xfer` does: each message opened by a bare address
+with the transaction kept open, the offset written, the bytes read 16 at a time, and the
+transaction closed by a bare address without it (`AuxChannel::readI2c`). Output 0 is described with
+it, so the panel has a name, an identity and a size, from which the compositor gives it a scale as
+it does a monitor. An EDID that cannot be read leaves the panel described without one, as the
+built-in display.
+
+If any of the rest is missing or unlike what the sequences below assume, the driver logs
 why and refuses `DeviceProvider.suspend`, so the machine does not sleep.
 
 ### Suspending

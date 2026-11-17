@@ -8,7 +8,7 @@
     "scale": {
       "type": "number",
       "title": "Display scaling",
-      "description": "The size of text and interface elements on a display with no scaling of its own whose EDID gives no size, as a laptop panel's does where the system reads none. 2.0 draws every logical unit as two pixels. Each display's own is set in Settings' Display page.",
+      "description": "The size of text and interface elements on a display with no scaling of its own whose EDID gives no size, or that has no EDID. 2.0 draws every logical unit as two pixels. Each display's own is set in Settings' Display page.",
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,

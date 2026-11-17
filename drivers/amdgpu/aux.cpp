@@ -10,17 +10,23 @@
 
 #include "dcn.h"
 
+#include <algorithm>
 #include <chrono>
 #include <unistd.h>
 
 namespace desktop::amdgpu {
 namespace {
 
-// The request's command nibble for a native AUX write and read.
+// The request's command nibble: a native AUX write and read, and over I2C a write and read, with
+// "middle of transaction" set to keep the I2C transaction open after the request.
 constexpr uint8_t kNativeWrite = 0x8;
 constexpr uint8_t kNativeRead = 0x9;
+constexpr uint8_t kAuxI2cWrite = 0x0;
+constexpr uint8_t kAuxI2cRead = 0x1;
+constexpr uint8_t kAuxI2cMiddleOfTransaction = 0x4;
 
-// The reply's command nibble.
+// The reply's command nibble: the native reply in its low two bits and, for an I2C request, the
+// I2C reply in its high two.
 constexpr uint8_t kReplyAck = 0x0;
 constexpr uint8_t kReplyNack = 0x1;
 constexpr uint8_t kReplyDefer = 0x2;
@@ -88,9 +94,11 @@ bool AuxChannel::acquire() {
 
 void AuxChannel::release() { mmio_.modify(reg(kAuxArbControl), kAuxSwUseRequest, kAuxSwDoneUsing); }
 
-AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<uint8_t> data,
+AuxChannel::Result AuxChannel::transfer(uint8_t command, uint32_t address, std::span<uint8_t> data,
                                         size_t &replied) {
   replied = 0;
+  // A native write, or an I2C one (the top bit clear and the low two bits zero).
+  auto write = (command == kNativeWrite) || ((command & 0xb) == kAuxI2cWrite);
   if (!acquire()) {
     return Result::kBusy;
   }
@@ -129,8 +137,7 @@ AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<
     mmio_.write(reg(kAuxSwData), (first ? kAuxSwAutoincrementDisable : 0) |
                                      (uint32_t{value} << kAuxSwDataByteShift));
   };
-  byte(static_cast<uint8_t>(((write ? kNativeWrite : kNativeRead) << 4) | ((address >> 16) & 0xf)),
-       true);
+  byte(static_cast<uint8_t>((command << 4) | ((address >> 16) & 0xf)), true);
   byte(static_cast<uint8_t>(address >> 8), false);
   byte(static_cast<uint8_t>(address), false);
   if (!data.empty()) {
@@ -169,8 +176,12 @@ AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<
       mmio_.write(reg(kAuxSwData), select);
       select |= kAuxSwDataRw;
       mmio_.write(reg(kAuxSwData), select);
-      auto command = ((mmio_.read(reg(kAuxSwData)) & kAuxSwDataByte) >> kAuxSwDataByteShift) >> 4;
-      if (command == kReplyAck) {
+      auto reply = ((mmio_.read(reg(kAuxSwData)) & kAuxSwDataByte) >> kAuxSwDataByteShift) >> 4;
+      // The native reply first, then for I2C the I2C reply; a native request's I2C bits are zero.
+      auto native = reply & 0x3;
+      auto overI2c = (reply >> 2) & 0x3;
+      auto said = native != kReplyAck ? native : overI2c;
+      if (said == kReplyAck) {
         replied = count - 1;
         if (!write) {
           for (size_t i = 0; (i < replied) && (i < data.size()); ++i) {
@@ -179,9 +190,9 @@ AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<
           }
         }
       } else {
-        result = (command == kReplyDefer)  ? Result::kDefer
-                 : (command == kReplyNack) ? Result::kNack
-                                           : Result::kInvalidReply;
+        result = (said == kReplyDefer)  ? Result::kDefer
+                 : (said == kReplyNack) ? Result::kNack
+                                        : Result::kInvalidReply;
       }
     }
   }
@@ -193,6 +204,7 @@ AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<
 // dce_aux_transfer_with_retries for native transfers: a deferral is retried after a millisecond, a
 // timeout or invalid reply after 400 us, a short read after 300 us, and a refusal is final.
 bool AuxChannel::transferWithRetries(bool write, uint32_t address, std::span<uint8_t> data) {
+  auto command = write ? kNativeWrite : kNativeRead;
   if (data.size() > kMaxBytes) {
     last_ = Result::kInvalidReply;
     return false;
@@ -201,7 +213,7 @@ bool AuxChannel::transferWithRetries(bool write, uint32_t address, std::span<uin
   unsigned invalid = 0;
   for (unsigned attempt = 0; attempt < kMaxAttempts; ++attempt) {
     size_t replied = 0;
-    last_ = transfer(write, address, data, replied);
+    last_ = transfer(command, address, data, replied);
     switch (last_) {
     case Result::kAck:
       if (write || (replied == data.size())) {
@@ -231,6 +243,71 @@ bool AuxChannel::transferWithRetries(bool write, uint32_t address, std::span<uin
     }
   }
   return false;
+}
+
+// One I2C-over-AUX request, retried as a native one is, but where a read is acknowledged short, the
+// rest asked for again, as drm_dp_i2c_drain_msg does. True once the whole of `data` went.
+bool AuxChannel::i2cRequest(uint8_t command, uint8_t address, std::span<uint8_t> data) {
+  unsigned timeouts = 0;
+  unsigned invalid = 0;
+  for (unsigned attempt = 0; attempt < kMaxAttempts * 4;) {
+    size_t replied = 0;
+    last_ = transfer(command, address, data, replied);
+    switch (last_) {
+    case Result::kAck:
+      if (((command & 0x3) == kAuxI2cWrite) || (replied >= data.size())) {
+        return true;
+      }
+      // Part of a read: the rest from where it stopped.
+      data = data.subspan(replied);
+      if (!replied) {
+        ++attempt;
+        usleep(300);
+      }
+      continue;
+    case Result::kDefer:
+    case Result::kBusy:
+      usleep(1000);
+      break;
+    case Result::kTimeout:
+      if (++timeouts > kMaxTimeoutRetries) {
+        return false;
+      }
+      usleep(400);
+      break;
+    case Result::kInvalidReply:
+      if (++invalid > kMaxInvalidReplyRetries) {
+        return false;
+      }
+      usleep(400);
+      break;
+    case Result::kNack:
+    case Result::kDisconnected:
+      return false;
+    }
+    ++attempt;
+  }
+  return false;
+}
+
+// drm_dp_i2c_xfer for a write of the offset and a read after it, as an EDID is read: each message
+// opened by a bare address with the transaction kept open, its bytes sent or read 16 at a time,
+// and the transaction closed by a bare address without it.
+bool AuxChannel::readI2c(uint8_t address, uint8_t offset, std::span<uint8_t> into) {
+  constexpr uint8_t kWriteOpen = kAuxI2cWrite | kAuxI2cMiddleOfTransaction;
+  constexpr uint8_t kReadOpen = kAuxI2cRead | kAuxI2cMiddleOfTransaction;
+  auto ok = i2cRequest(kWriteOpen, address, {}) &&
+            i2cRequest(kWriteOpen, address, std::span(&offset, 1)) &&
+            i2cRequest(kReadOpen, address, {});
+  for (size_t at = 0; ok && (at < into.size()); at += kMaxBytes) {
+    ok = i2cRequest(kReadOpen, address, into.subspan(at, std::min(kMaxBytes, into.size() - at)));
+  }
+  auto result = last_;
+  (void)i2cRequest(kAuxI2cRead, address, {});
+  if (!ok) {
+    last_ = result;
+  }
+  return ok;
 }
 
 bool AuxChannel::read(uint32_t address, std::span<uint8_t> into) {

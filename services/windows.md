@@ -356,9 +356,10 @@ compositor converts to the 120ths everything below it counts in
   110, rounded to the nearest scale Settings offers and never below 100%. The laptop's
   25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
   say 100 pixels per inch;
-- otherwise `system.display.scale`, whose schema declares a default of 2.0. The
-  laptop's panel is one, since the AMD driver reads no EDID from it. The key is not on
-  Settings' Display page; `Settings set system.display.scale 1.5` changes it.
+- otherwise, for a display whose EDID gives no size or that has none, as the laptop's
+  panel would where its EDID could not be read over AUX, `system.display.scale`, whose
+  schema declares a default of 2.0. The key is not on Settings' Display page;
+  `Settings set system.display.scale 1.5` changes it.
 
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the

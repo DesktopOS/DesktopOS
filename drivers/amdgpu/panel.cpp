@@ -17,6 +17,7 @@
 #include <base/timer.h>
 #include <bit>
 #include <cstdio>
+#include <display/edid.h>
 #include <unistd.h>
 
 namespace desktop::amdgpu {
@@ -225,7 +226,38 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
     return nullptr;
   }
 
+  // What the panel says of itself, which names it and gives its size; without it the panel is
+  // still driven, as the built-in display with no EDID.
+  self.edid_ = self.readEdid();
+  if (auto edid = display::parseEdid(self.edid_)) {
+    base::logInfo("  EDID: %s (%s), %ux%u mm, %zu bytes.",
+                  edid->name.empty() ? "no name" : edid->name.c_str(), edid->identity().c_str(),
+                  edid->widthMillimeters, edid->heightMillimeters, self.edid_.size());
+  } else {
+    base::logWarning("The panel's EDID could not be read over AUX (%s); it is described without "
+                     "one.",
+                     AuxChannel::describe(self.aux_.last()));
+    self.edid_.clear();
+  }
   return panel;
+}
+
+// Over I2C on the AUX channel at 0x50: the base block, then the first extension where the base
+// block says there is one.
+std::vector<uint8_t> Panel::readEdid() {
+  constexpr uint8_t kEdidAddress = 0x50;
+  constexpr size_t kBlock = 128;
+  std::vector<uint8_t> edid(kBlock);
+  if (!aux_.readI2c(kEdidAddress, 0, edid)) {
+    return {};
+  }
+  if (edid[126]) {
+    edid.resize(2 * kBlock);
+    if (!aux_.readI2c(kEdidAddress, kBlock, std::span(edid).subspan(kBlock))) {
+      edid.resize(kBlock);
+    }
+  }
+  return edid;
 }
 
 bool Panel::atom(unsigned table, std::span<uint32_t> parameters, const char *what) {

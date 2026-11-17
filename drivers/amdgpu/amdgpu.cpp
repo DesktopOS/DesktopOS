@@ -1283,6 +1283,9 @@ private:
       base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
       co_return false;
     }
+    if (display_ && !panel_->edid().empty()) {
+      display_->panelEdid(panel_->edid());
+    }
     co_return true;
   }
 

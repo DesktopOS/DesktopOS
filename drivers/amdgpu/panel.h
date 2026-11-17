@@ -79,6 +79,10 @@ public:
 
   const DisplayPath &path() const { return path_; }
 
+  // The panel's EDID, read over I2C on its AUX channel as it was attached: its base block and
+  // first extension, or empty where it could not be read.
+  const std::vector<uint8_t> &edid() const { return edid_; }
+
   // The panel's pixel clock, which firmware set, and the display clock that suffices for it alone.
   uint32_t pixelClockKhz() const { return pixelClockKhz_; }
   uint32_t displayClockMhz() const { return displayClockMhz_; }
@@ -118,6 +122,7 @@ private:
                    const char *what);
 
   bool readDpcd(uint32_t address, std::span<uint8_t> into, const char *what);
+  std::vector<uint8_t> readEdid();
   bool writeDpcd(uint32_t address, std::span<const uint8_t> from, const char *what);
   bool writeDpcd(uint32_t address, uint8_t value, const char *what);
 
@@ -145,6 +150,7 @@ private:
   VideoBios &bios_;
   DisplayPath path_;
   AuxChannel aux_;
+  std::vector<uint8_t> edid_;
   // The DIG front end, and so the DP stream encoder, that firmware connected to the first timing
   // generator.
   unsigned frontEnd_ = 0;
