@@ -68,7 +68,7 @@ every output's backend samples them in place, and a window moving between output
 from the same memory. An output whose backend cannot open composes on the CPU, drawing each
 window buffer's pages, so a buffer a client drew on the GPU, which has none, shows nothing
 there. An output that goes dark closes its backend, and opens another when it is lit again, as
-it does when its mode changes size.
+it does when its mode changes size, or once it unblanks if it was lit again while dark.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
@@ -1482,7 +1482,9 @@ reports a battery change or waking. The countdown starts when the Compositor sta
 setting or power source applies at once, counted from the last input. Nothing else holds the screen
 on: a program playing video cannot ask for it to stay lit. Every display in use is blanked. A
 laptop panel's backlight goes off, and a monitor on the AMD driver loses its link, so it goes into
-standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)).
+standby ([Lighting a connector](../drivers/amdgpu/README.md#lighting-a-connector)). A display put
+out loses its blanking (`Output.blank`), so one lit again while the screen is blank, as a monitor
+whose standby took its hot plug pin away and gave it back, is blanked again.
 
 The machine waking from a suspend counts as input, so the power button that woke it lights the
 screen and the countdown starts again. A brightness key the firmware reports counts too.

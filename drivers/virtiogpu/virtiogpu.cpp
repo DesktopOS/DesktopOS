@@ -938,8 +938,8 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, Scan
   co_return true;
 }
 
-// Puts a scanout out: it shows no resource, and its resource goes. Its framebuffer stays, for the
-// callers that mapped it. The caller holds `device.display`.
+// Puts a scanout out: it shows no resource, and its resource goes, and lit again it is not blanked.
+// Its framebuffer stays, for the callers that mapped it. The caller holds `device.display`.
 desktop::base::Async<bool> unlight(Commands &commands, Scanout &scanout) {
   auto &set = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
   set.rect = {};
@@ -960,6 +960,7 @@ desktop::base::Async<bool> unlight(Commands &commands, Scanout &scanout) {
 
   scanout.resourceId = kNoResource;
   scanout.lit = false;
+  scanout.blanked = false;
   scanout.width = 0;
   scanout.height = 0;
   scanout.stride = 0;

@@ -1473,6 +1473,15 @@ private:
   // recovery gives up, then redraws everything on it.
   desktop::base::Task returnToGpu(Output &output);
 
+  // Whether an output composing on the CPU composes on the GPU when next attached: the outputs
+  // compose there, its display is not dark, and it is neither waiting to try again after leaving
+  // the GPU nor given up on it.
+  bool joinsGpu(const Output &output) const;
+
+  // A lit output whose display was dark when it was last attached composes on the GPU now, where
+  // it would have then, attached again for it. True if it was.
+  bool rejoinGpu(Output &output);
+
   // Copies the pages of every mirrored buffer of an output's that changed into its mirror. Only
   // once the GPU has finished with the mirrors, which it has when no present is queued, as before a
   // pass draws.
@@ -5983,9 +5992,9 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   output.stride = stride;
 
   // An output lit, or lit again at another size, composes on the GPU where the outputs do, unless
-  // it is waiting to try again after leaving it, or gave up.
-  if (gpuWanted_ && !onGpu(output) && !output.returning && !output.recovery.abandoned() &&
-      !output.dark) {
+  // it is waiting to try again after leaving it, or gave up, or its display is dark, when
+  // rejoinGpu brings it there once the display lights.
+  if (joinsGpu(output)) {
     std::string why;
     if (openGpu(output, width, height, why)) {
       desktop::base::logInfo("Output %u (%s) composes on the GPU.", output.identifier,
@@ -6574,6 +6583,19 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
     }
   }
   output.returning = false;
+}
+
+bool Screen::joinsGpu(const Output &output) const {
+  return gpuWanted_ && !onGpu(output) && !output.returning && !output.recovery.abandoned() &&
+         !output.dark;
+}
+
+bool Screen::rejoinGpu(Output &output) {
+  if (!output.active || !output.surface || !joinsGpu(output)) {
+    return false;
+  }
+  const auto &area = output.scene.output();
+  return resize(output, area.width, area.height, output.stride);
 }
 
 void Screen::wake() {
@@ -7282,9 +7304,10 @@ desktop::base::Task Screen::setBlank() {
       continue;
     }
     if (!blanked) {
-      // What was damaged while the display was dark is drawn now that it can be shown.
+      // What was damaged while the display was dark is drawn now that it can be shown, on the GPU
+      // if the output was lit again while dark.
       out().dark = false;
-      if (out().scene.dirty() || out().scene.animating()) {
+      if (!rejoinGpu(out()) && (out().scene.dirty() || out().scene.animating())) {
         wake();
       }
     }
@@ -7310,13 +7333,18 @@ desktop::base::Task Screen::setBlank() {
     other.blankWhenShown = false;
     auto request = other.display->blankRequest();
     request.setBlanked(blank);
-    if ((co_await request.send()).ok()) {
+    auto answered = co_await request.send();
+    // Put out meanwhile, which ended its blanking (modeChanged).
+    if (!other.active) {
+      continue;
+    }
+    if (answered.ok()) {
       other.blanked = blank;
       other.dark = blank;
     } else {
       other.dark = other.blanked;
     }
-    if (!other.dark) {
+    if (!other.dark && !rejoinGpu(other)) {
       wake(other);
     }
   }
@@ -8688,6 +8716,13 @@ bool Screen::modeChanged(Output &output, uint32_t width, uint32_t height, uint32
   if (!(width && height) && onGpu(output)) {
     stopGpu(output, "its display went dark", false);
   }
+  // Put out, the output is no longer blanked (Output.blank); the first output's dark is the
+  // screen's, which setBlank asks for again once it is lit.
+  if (!(width && height) && (&output != &out())) {
+    output.blanked = false;
+    output.dark = false;
+    output.blankWhenShown = false;
+  }
   if (was && !(width && height)) {
     // Before arranging hides its windows and so takes focus from them.
     const auto *shown = workspaces_.shownOn(keyOf(output));
@@ -8710,6 +8745,10 @@ bool Screen::modeChanged(Output &output, uint32_t width, uint32_t height, uint32
     arrangeOutputs();
     arrange();
     wake();
+    // Lit unblanked, it blanks again while the screen is blank, as every display in use does.
+    if (output.active && (idle_.blank() || out().dark)) {
+      executor_.spawn(setBlank());
+    }
   }
   return resized || !(width && height);
 }

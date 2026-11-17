@@ -160,7 +160,8 @@ interface Output {
   #
   # Like the framebuffer, the state is the device's, not the caller's: one caller unblanks what
   # another blanked. The compositor is the only caller that blanks, when the lid is closed or
-  # input has stopped for as long as the display settings say.
+  # input has stopped for as long as the display settings say. Putting the output out ends it:
+  # lit again, the output shows its picture.
   #
   # A display with a backlight it controls switches it off while blanked and back on at its
   # brightness after; others leave the backlight on.
@@ -199,7 +200,8 @@ interface Output {
   #
   # kNoCall where the output draws no cursor, which leaves it to the caller, and kInvalid for a
   # picture too large for the display, of another byte count, with an empty side or a hot spot
-  # outside it. Like blanking, the state is the device's and the compositor is the only caller.
+  # outside it. Like blanking, the state is the device's and the compositor is the only caller,
+  # and putting the output out ends it: lit again, it shows no cursor until given a picture.
   # See services/windows.md, Input.
   setCursor @8 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32, pixels :Data)
       -> ();
