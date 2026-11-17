@@ -905,9 +905,14 @@ private:
       ih_->start(carveOut(work_ + kDefaultPageOffset, kPspPage));
     }
 
+    // The panel lit again as after starting with the lid closed, left blanked for the Presenter.
     // The Presenter is let go even if the panel did not light, so blanking and presenting do not
     // wait for it forever.
-    restarted.lit = co_await panel_->powerUp();
+    if (co_await panel_->restoreEngine()) {
+      auto plan = panelPlan();
+      restarted.lit = plan.bandwidth.supported &&
+                      co_await lightPanel(std::move(plan), presenter_->mode(), false);
+    }
     co_await presenter_->resume();
     if (restarted.lit) {
       co_await panel_->lightBacklight(true);
@@ -1414,32 +1419,22 @@ private:
       panelWhy_ = "firmware left the panel dark, and it could not be lit";
       co_return false;
     }
-    const FetchedDisplay alone[] = {{mode, false, SurfaceTiling::kLinear, 0}};
-    auto plan = planPipe(alone, 0, clockLevels_);
+    auto plan = panelPlan();
     if (!plan.bandwidth.supported) {
-      base::logError("Not lighting the dark panel: the hub cannot fetch its mode (%s).",
-                     plan.bandwidth.why.c_str());
       co_await panel_->powerOff();
       panelWhy_ = "firmware left the panel dark, and it could not be lit";
       co_return false;
     }
-    if (!plan.linearOnly.empty()) {
-      base::logWarning("The panel: %s; a tiled buffer is fetched to the linear surface's "
-                       "deadlines.",
-                       plan.linearOnly.c_str());
-    }
 
     co_await presenter_->stop();
-    auto lit = false;
     {
       Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz());
       co_await pipe.putOutFirmware(connector.path, first->frontEnd, presenter_->pixelClockKhz());
-      lit =
-          co_await pipe.lightPanel(*panel_, plan.bandwidth, plan.schedule, firmware.address, pitch);
     }
+    Scanout surface{mode.width, mode.height, pitch, firmware.address};
+    auto lit = co_await lightPanel(std::move(plan), surface, true);
     auto memory = frameBuffer();
-    presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines));
-    presenter_->start({mode.width, mode.height, pitch, firmware.address}, mode.pixelClockKhz);
+    presenter_->start(surface, mode.pixelClockKhz);
     if (!backlight_) {
       backlight_ = Backlight::start(mmio_);
     }
@@ -1458,6 +1453,35 @@ private:
     display_->panelShown();
     base::logInfo("The first pipe shows the panel%s; %s's display is a connector's again.",
                   lit ? "" : ", which did not light", connector.name.c_str());
+    co_return lit;
+  }
+
+  // What the hub needs to fetch the panel alone in its mode, linear and tiled (planPipe), logged.
+  PipePlan panelPlan() {
+    const FetchedDisplay alone[] = {{panel_->mode(), false, SurfaceTiling::kLinear, 0}};
+    auto plan = planPipe(alone, 0, clockLevels_);
+    if (!plan.bandwidth.supported) {
+      base::logError("Not lighting the panel: the hub cannot fetch its mode (%s).",
+                     plan.bandwidth.why.c_str());
+    } else if (!plan.linearOnly.empty()) {
+      base::logWarning("The panel: %s; a tiled buffer is fetched to the linear surface's "
+                       "deadlines.",
+                       plan.linearOnly.c_str());
+    }
+    return plan;
+  }
+
+  // The panel lit on the first pipe from nothing in its mode with `plan`, scanning out `surface`
+  // (Pipe::lightPanel), and left blanked unless `show`; the first pipe's Presenter is given the
+  // plan's deadlines for each layout. False if the pipe did not light.
+  base::Async<bool> lightPanel(PipePlan plan, Scanout surface, bool show) {
+    auto lit = false;
+    {
+      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz());
+      lit = co_await pipe.lightPanel(*panel_, plan.bandwidth, plan.schedule, surface.address,
+                                     surface.pitch, show);
+    }
+    presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines));
     co_return lit;
   }
 

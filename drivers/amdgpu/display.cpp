@@ -583,12 +583,22 @@ base::Async<bool> Presenter::suspend() {
   co_return true;
 }
 
-// Waking reset the pipe, so what it shows, deferred or not, is programmed whole as it unblanks.
+// Waking reset the pipe, so what it shows, deferred or not, is programmed whole as it unblanks. The
+// pipe was lit in a linear layout of its own, which a tiled buffer's request size and pitch follow
+// as tiled() makes them.
 base::Async<bool> Presenter::resume() {
   enableFlipInterrupt();
-  if (!deferred_) {
-    deferred_ = Surface{shown_, programmed_};
+  auto shown = deferred_ ? deferred_->layout : programmed_;
+  linear_ = {mmio_.read(hubp(kHubp0AddrConfig)), mmio_.read(hubp(kHubp0TilingConfig)),
+             mmio_.read(hubp(kHubp0SurfacePitch)), mmio_.read(hubp(kHubp0RequestSizeConfig))};
+  programmed_ = linear_;
+  if (shown.tiled()) {
+    shown.pitch = (linear_.pitch & ~kSurfacePitchMask) | (shown.pitch & kSurfacePitchMask);
+    shown.requestSize = (linear_.requestSize & ~kSwathHeightMask) | kTiledSwathHeight;
+  } else {
+    shown = linear_;
   }
+  deferred_ = Surface{deferred_ ? deferred_->address : shown_, shown};
   (void)underflowed();
   suspended_ = false;
 

@@ -467,7 +467,7 @@ driver logs the table's levels. If the SMU does not answer OK, or the table come
 uses amdgpu's built-in levels instead: fabric 400 to 1200 MHz, SoC 478 to 722 MHz. amdgpu takes
 a clock's first and last levels; the driver takes the slowest and fastest that are not empty,
 which are the same for a full table in order. The panel's fabric floor is the one
-`Panel::powerUp` asks for, as `rv1_update_clocks` does.
+`Panel::restoreEngine` asks for, as `rv1_update_clocks` does.
 
 The driver reads the table and sends the limits once bring-up's checks are done, as amdgpu's late
 init does, whether or not the engines started, and sends them again after waking and after a
@@ -782,8 +782,9 @@ bring-up has the interrupts and the SMU's clock limits, the driver (`lightDarkPa
 
 Nothing changes if the panel does not answer, its EDID gives no mode its link carries, the hub
 cannot fetch the mode, or the surface does not fit: the panel is switched off again and the monitor
-stays output 0. Once lit, the panel is suspended and woken as if firmware had lit it. This has not
-yet run on the laptop.
+stays output 0. Once lit, the panel is suspended and woken as if firmware had lit it. On the
+laptop on 2026-11-17, starting with the lid closed and the Dell U2515H on the HDMI port, the panel
+lit in the Dell's place and the Dell on pipe 1.
 
 ## Working out a schedule
 
@@ -837,8 +838,8 @@ The driver suspends and resumes with the machine as
 the GPU's power, and firmware does not run its graphics driver again on the way back,
 so waking leaves the engines without firmware and the display engine with none of its
 settings: the panel dark, its link down and its power off. Resuming does what binding
-did for the engines, and lights the panel from nothing, which binding never had to,
-since firmware had.
+did for the engines, and lights the panel from nothing, as binding does only after
+[starting with the lid closed](#starting-with-the-lid-closed).
 
 ### The video BIOS
 
@@ -868,7 +869,7 @@ again ([panel.cpp](panel.cpp)):
   fills;
 - that firmware left the path's DIG enabled with one front end, which takes the first
   timing generator, whose pixel clock is a DP DTO, and the pixel clock itself, the DTO's
-  phase;
+  phase, with the mode the timing generator holds (`timingOf` in [modeset.h](modeset.h));
 - over the panel's AUX channel ([aux.cpp](aux.cpp), amdgpu's `dce_aux.c` on DCN 1.0), the
   sink's capabilities, its eDP revision, and the link firmware trained: its rate, lanes,
   enhanced framing, downspread and eDP configuration.
@@ -926,26 +927,32 @@ of the cached state), in this order:
    recorded AUX PHY and hot plug detect settings.
 5. Power gating handed back to the hardware, and the first pipe's DPP and DCHUBP powered
    on.
-6. The recorded hub settings: its view of the frame buffer, watermarks and arbitration.
-7. The timing generator's clocks on, the pixel clock set by `SetPixelClock` on the DP DTO,
-   the recorded timing and output formatting, and the generator started showing black.
-8. The stream: its front end on the timing generator, its recorded attributes, then the
-   panel's power on and hot plug detect awaited (300 ms), and the link trained. The
-   transmitter table's `ENABLE` rewrites `DIG_BE_CNTL`, so the DIG is connected to its
-   front end and hot plug pin after training, as `dce110_enable_stream` connects it after
-   enabling the link.
+6. The recorded hub settings: its view of the frame buffer, watermarks and arbitration,
+   and the first pipe's system aperture. That ends `Panel::restoreEngine`.
+7. The panel lit on the first pipe in the mode it was lit in, as after
+   [starting with the lid closed](#starting-with-the-lid-closed) (`Pipe::lightPanel`), with
+   the clocks, watermarks and schedule the calculation gives it alone: the timing
+   generator's clocks on, the pixel clock set by `SetPixelClock` on the DP DTO, the timing
+   and output formatting worked out from the mode, and the generator started showing black.
+8. The stream (`Panel::startStream`): its front end on the timing generator with the
+   attributes worked out from the mode, then the panel's power on and hot plug detect
+   awaited (300 ms), and the link trained. The transmitter table's `ENABLE` rewrites
+   `DIG_BE_CNTL`, so the DIG is connected to its front end and hot plug pin after training,
+   as `dce110_enable_stream` connects it after enabling the link.
 9. The stream unblanked as `enc1_stream_encoder_dp_unblank` does: the M/N ratio seeded and
    measured, the FIFO resynchronized, video on from the next frame.
-10. The recorded pipe configuration, under the timing generator's update lock, with the
-    pipe blanked.
+10. Under the timing generator's update lock, the pipe's power, fetch, deadlines, format,
+    bypassed scaler and color, its blending and the surface, with the pipe left blanked.
 
-The Presenter then programs the surface it shows, enables the flip interrupt and
-unblanks, unless the pipe was blanked before the suspend; the backlight enable comes on
-once the sink says it is ready (eDP 1.2's `SINK_STATUS`), and the PWM is written back
-at its level.
+The Presenter then takes the linear layout the pipe was lit in as its own, programs the
+surface it shows in it, or in the tiled layout made from it with the tiled deadlines,
+enables the flip interrupt and unblanks, unless the pipe was blanked before the suspend;
+the backlight enable comes on once the sink says it is ready (eDP 1.2's `SINK_STATUS`),
+and the PWM is written back at its level.
 
 Link training is `dp_perform_8b_10b_link_training`'s at the rate, lanes, framing and
-downspread the panel was lit with (firmware's, or `Panel::wake`'s), with no fallback to a slower link: clock recovery on TPS1 from swing and
+downspread firmware trained, or `Panel::wake` chose, with no fallback to a slower link: clock
+recovery on TPS1 from swing and
 pre-emphasis 0, following the sink's requests at the highest any lane asks for, then
 channel equalization on TPS2, or TPS3 if the sink has it, each lane's drive set through
 the transmitter table's `SETUP_VSEMPH` as amdgpu does. Up to four attempts, each after
@@ -959,24 +966,14 @@ the video BIOS's transmitter table does not set it. So the driver writes the sou
 half as DCE's `setup_panel_mode` does, reads it back, and sets the panel's
 `EDP_CONFIGURATION_SET` to match what it reads.
 
-The mode is not computed. What the pipe was configured with is recorded before the panel
-goes off and written back, in the order amdgpu's display core first writes each register
-in the laptop's trace ([dcn.h](dcn.h)): the display clocks' gating and dividers, the
-hub, the timing generator and output formatting, the stream's attributes, and the pipe's
-fetch, deadlines, color, scaler and blending. Registers written in sequence or with side
-effects (enables, locks, blanks, the surface and its address, interrupts) are not in the
-record; the sequence writes them. The record is the mode the panel was lit in, firmware's or,
-after starting with the lid closed, its EDID's.
-
-The trace is of a fast boot, in which amdgpu leaves alone what firmware set, so a register
-firmware sets and amdgpu never rewrites is missing from it. A suspend that kept power
-cannot show the gap; losing power does. After a suspend to RAM on the laptop, 426 of the
-pipe's registers (the timing generator, output formatting, pixel pipeline, hub, fetch and
-encoder, less HDMI, audio and status) were compared with their values before it: the
-scaler's ratios, filter positions, 2-tap control and blank sizes had reset, which showed as
-a flat gray screen, so they are recorded after the line buffer's. Otherwise only status, the
-watermark change request, clock gating overrides the sequence sets, the unused secondary
-surface's high address and the TMDS clock pattern differed.
+What is written back is only what nothing works out, which firmware sets and amdgpu's fast boot
+leaves: the display clocks' gating and dividers, the AUX PHY and hot plug detect settings, the
+hub's view of the frame buffer and its arbitration, and the system aperture, recorded before
+the panel goes off in the order amdgpu's display core first writes each register in the
+laptop's trace ([dcn.h](dcn.h)). The pipe itself, its timing, stream and plane, is worked out
+from the panel's mode each time, as a connector's is; the mode is firmware's, read from the
+first timing generator when the panel is attached, or its EDID's after starting with the lid
+closed.
 
 ### Waking the engines
 
@@ -1014,8 +1011,8 @@ engines. Without the power going, the PSP may refuse a second `SETUP_TMR`; that 
 logged and the firmware loaded into the region it has.
 
 It is a poor stand-in for a suspend. Registers that only lose their value with the power,
-such as the source's alternate scrambler reset and the scaler's setup, keep firmware's
-values through it, so it passes where a suspend fails. The reverse also happens: with
+such as the source's alternate scrambler reset, keep firmware's values through it, so it
+passes where a suspend fails. The reverse also happens: with
 power kept, the engines restart over state that a suspend clears, and on the laptop the
 first client submission afterwards never completed, or the ring test failed, unless
 `gfxoff=0`. A reset showed the same after its restart (see
@@ -1638,10 +1635,9 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   the driver, which allocates them, so the client's page limit does not count them and
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
-- **The panel is lit from nothing only in a monitor's place.** After starting with the lid
-  closed, the driver lights the panel on the first pipe in its EDID's mode where firmware lit a
-  monitor there ([Starting with the lid closed](#starting-with-the-lid-closed)), which has not yet
-  run on the laptop. Waking writes back what was recorded rather than lighting the panel that way.
+- **The panel has one mode.** It is lit in firmware's mode, or after starting with the lid
+  closed in its EDID's preferred one ([Starting with the lid closed](#starting-with-the-lid-closed)),
+  and output 0 offers no other.
 - **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps its
   timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode or its EDID's, with the
   delivery deadlines and global sync it was lit with whatever else is lit, where amdgpu works them
@@ -1656,7 +1652,8 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   machine without one refuses to suspend. A connector's display lit before is lit again
   afterwards ([Lighting a connector](#lighting-a-connector)), which is not yet tried. On the laptop a suspend to RAM (production build,
   2026-10-08) woke with the desktop shown and working, in about 200 ms of the driver's
-  resume, with GFXOFF switching the engine off again. `amdgpucycle=1` does not predict a
+  resume, with GFXOFF switching the engine off again; that was before waking worked the pipe
+  out from the panel's mode, which is not yet tried there. `amdgpucycle=1` does not predict a
   suspend (see [Checking without sleeping](#checking-without-sleeping)). See
   [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the

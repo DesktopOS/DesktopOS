@@ -301,7 +301,8 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 - the pipes' delivery deadlines and the shared watermarks, computed for both displays together
   with amdgpu's own calculation for DCN 1.0
   ([Working out a schedule](../drivers/amdgpu/README.md#working-out-a-schedule)). The panel's pipe
-  keeps firmware's deadlines.
+  keeps the deadlines it was lit with: firmware's until the first suspend, then the
+  calculation's for the panel alone.
 
 ### Laptop phases
 
@@ -350,10 +351,11 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 - **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the
   stored configuration (written with L2), and the lid closed with the monitor lit.
 - **L7, starting with the lid closed.** Firmware lights the monitor on the first pipe and leaves
-  the panel dark. The panel's EDID read over AUX, run on the laptop on 2026-11-17; then the panel
-  lit on the first pipe in its EDID's mode in the monitor's place, and the monitor lit on pipe 1,
-  written on 2026-11-17 and not yet run on the laptop
-  ([Starting with the lid closed](../drivers/amdgpu/README.md#starting-with-the-lid-closed)).
+  the panel dark. The panel's EDID read over AUX, then the panel lit on the first pipe in its
+  EDID's mode in the monitor's place, and the monitor lit on pipe 1; run on the laptop on
+  2026-11-17 ([Starting with the lid closed](../drivers/amdgpu/README.md#starting-with-the-lid-closed)).
+  Waking now lights the panel the same way, from its mode, rather than writing back what firmware
+  set for the pipe; written on 2026-11-17 and not yet run on the laptop.
 - **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
   over USB-C, which reuses the panel's link training but needs the port's alternate mode entered.
 

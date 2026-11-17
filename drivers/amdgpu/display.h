@@ -164,9 +164,10 @@ public:
   // waits. A later pipe is put out instead. Always true.
   base::Async<bool> suspend();
 
-  // After the display engine was lit again with the pipe blanked and its registers lost: the flip
-  // interrupt enabled, and what is shown programmed as the pipe unblanks, which it does now unless
-  // it was blanked before the suspend. Always true.
+  // After the pipe was lit again from nothing, blanked, on the CPU surface in the linear layout its
+  // registers now hold, which becomes the pipe's: the flip interrupt enabled, and what is shown,
+  // in that layout or the tiled one made from it, programmed as the pipe unblanks, which it does
+  // now unless it was blanked before the suspend. Always true.
   base::Async<bool> resume();
 
   // Called as each flip completes with the owner of what is now shown, or null for the CPU

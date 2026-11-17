@@ -67,13 +67,14 @@ public:
   base::Async<bool> putOutFirmware(const DisplayPath &path, unsigned frontEnd,
                                    uint32_t pixelClockKhz);
 
-  // The first pipe's: `panel`, which wake() has read, lit in its mode as light lights a connector's
-  // display, with the DP DTO for its pixel clock, its output formatted for eDP, and the panel's
-  // own stream and link (Panel::startStream) in place of HDMI's; the plane is shown even if the
-  // link did not train, so the pipe holds the panel's whole mode. False, after logging, if a step
+  // The first pipe's: `panel` lit in its mode as light lights a connector's display, with the DP
+  // DTO for its pixel clock, its output formatted for eDP, and the panel's own stream and link
+  // (Panel::startStream) in place of HDMI's; the plane is programmed even if the link did not
+  // train, so the pipe holds the panel's whole mode. With `show` false, the timing generator and
+  // the fetch are left blanked, for the Presenter to unblank. False, after logging, if a step
   // failed; nothing is put out, since the panel keeps the pipe either way.
   base::Async<bool> lightPanel(Panel &panel, const Bandwidth &bandwidth, const Schedule &schedule,
-                               uint64_t surface, uint32_t pitch);
+                               uint64_t surface, uint32_t pitch, bool show);
 
   // Puts the display out as amdgpu did when the monitor was unplugged: the picture blanked and the
   // pipe taken out of blending, its fetch stopped and its power gated, the stream muted and its
@@ -110,7 +111,8 @@ private:
   base::Async<bool> startTiming(const Schedule &schedule);
   bool setUpSink();
   bool startStream();
-  base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch);
+  base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch,
+                              bool show = true);
   // putOut's parts: the picture black and out of blending, and its fetch stopped; the stream and
   // its link stopped; the timing generator stopped and its clocks off.
   base::Async<bool> blankPlane();

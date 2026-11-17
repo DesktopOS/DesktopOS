@@ -409,8 +409,9 @@ bool Pipe::startStream() {
 // dcn10_program_pipe for a linear 32-bit surface shown whole and unscaled, under the timing
 // generator's update lock: the pipe's power and clocks, the system aperture the first pipe uses,
 // the schedule's requests and deadlines, the DPP's format and bypasses, the MPCC feeding the output
-// pipe, the surface, and the picture unblanked.
-base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch) {
+// pipe, the surface, and unless `show` is false, the picture unblanked.
+base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch,
+                                  bool show) {
   lock();
   co_await powerDomains(true);
   mmio_.modify(place(kHubp0ClkCntl, kHubpStride), 0, kHubpClockEnable);
@@ -483,7 +484,9 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
   mmio_.write(place(kHubp0FlipControl, kHubpStride), 0);
   mmio_.write(place(kHubp0SurfaceAddressHigh, kHubpStride), static_cast<uint32_t>(surface >> 32));
   mmio_.write(place(kHubp0SurfaceAddress, kHubpStride), static_cast<uint32_t>(surface));
-  mmio_.modify(hubp, kHubpBlankEnable | kHubpTtuDisable, 0);
+  if (show) {
+    mmio_.modify(hubp, kHubpBlankEnable | kHubpTtuDisable, 0);
+  }
 
   mmio_.write(place(kCm0HdrMultCoef, kDppStride), kHdrMultIdentity);
   mmio_.modify(place(kCm0CmoutControl, kDppStride), kCmoutRoundingMask, kCmoutRounding);
@@ -491,7 +494,9 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
   mmio_.write(place(kCm0DgamControl, kDppStride), 0);
   mmio_.write(place(kCm0RgamControl, kDppStride), 0);
 
-  mmio_.modify(place(kOtg0BlankControl, kOtgStride), kOtgBlankDataEnable, 0);
+  if (show) {
+    mmio_.modify(place(kOtg0BlankControl, kOtgStride), kOtgBlankDataEnable, 0);
+  }
   mmio_.modify(place(kOdm0InputGlobalControl, kOdmStride), 0, kOptcUnderflowClear);
   unlock();
 
@@ -581,7 +586,8 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
 }
 
 base::Async<bool> Pipe::lightPanel(Panel &panel, const Bandwidth &bandwidth,
-                                   const Schedule &schedule, uint64_t surface, uint32_t pitch) {
+                                   const Schedule &schedule, uint64_t surface, uint32_t pitch,
+                                   bool show) {
   path_ = panel.path();
   timing_ = panel.mode();
   frontEnd_ = instance_;
@@ -596,14 +602,14 @@ base::Async<bool> Pipe::lightPanel(Panel &panel, const Bandwidth &bandwidth,
   lit_ = true;
   auto timed = co_await startTiming(schedule);
   auto streamed = timed && co_await panel.startStream();
-  auto shown = timed && co_await showPlane(schedule, surface, pitch);
+  auto shown = timed && co_await showPlane(schedule, surface, pitch, show);
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
   panel_ = nullptr;
   if (!timed || !streamed || !shown) {
     base::logError("Pipe %u did not light the panel: %s.", instance_,
                    !timed      ? "its timing did not start"
                    : !streamed ? "its link did not come up"
-                               : "its plane was not shown");
+                               : "its plane was not programmed");
   }
   co_await report();
   co_return timed && streamed && shown;
