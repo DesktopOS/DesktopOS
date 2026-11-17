@@ -133,6 +133,9 @@ struct BoundDevice {
   std::optional<uint32_t> reply;
   std::deque<uint32_t> unsolicited;
   base::Waiters pinsChanged;
+  // Whether the codec has sent an unsolicited response since binding; until it has, its pins are
+  // also polled.
+  bool heard = false;
   Ring ring;
   std::array<Completion, kSlots> slots;
   void *owner = nullptr;
@@ -267,6 +270,11 @@ struct BoundDevice {
         continue;
       }
       if (extended & 0x10) {
+        if (!heard)
+          base::logInfo("%s: the codec sends unsolicited responses (%#x); its pins are no longer "
+                        "polled.",
+                        name.c_str(), result);
+        heard = true;
         unsolicited.push_back(result);
         pinsChanged.notify();
       } else {
@@ -455,9 +463,9 @@ struct BoundDevice {
     each.plays = true;
     co_return true;
   }
-  // Reads each port's presence and description, as an unsolicited response asks, and lists the
-  // outputs anew.
-  base::Async<bool> sensePorts() {
+  // Reads each port's presence and description and lists the outputs anew, logging what changed and
+  // `why` it was read.
+  base::Async<bool> sensePorts(const char *why) {
     constexpr uint16_t kExecutePinSense = 0x709, kGetPinSense = 0xf09;
     constexpr uint32_t kPresent = 0x80000000, kDescriptionValid = 0x40000000;
     for (auto &each : ports) {
@@ -473,11 +481,11 @@ struct BoundDevice {
         each.plays = false;
       if (each.plays != played || each.monitor != monitor) {
         if (each.plays)
-          base::logInfo("%s: pin %#x plays to %s.", name.c_str(), each.pin,
-                        each.monitor.empty() ? "a display" : each.monitor.c_str());
+          base::logInfo("%s: pin %#x plays to %s (%s).", name.c_str(), each.pin,
+                        each.monitor.empty() ? "a display" : each.monitor.c_str(), why);
         else
-          base::logInfo("%s: pin %#x has no display that takes sound (sense %#x).", name.c_str(),
-                        each.pin, sense);
+          base::logInfo("%s: pin %#x has no display that takes sound (sense %#x, %s).",
+                        name.c_str(), each.pin, sense, why);
       }
     }
     publishHdmi();
@@ -525,7 +533,7 @@ struct BoundDevice {
       co_await verb(each.pin, kSetUnsolicited, static_cast<uint16_t>(0x80 | (each.pin & 0x3f)));
       base::logInfo("%s: HDMI pin %#x -> converter %#x.", name.c_str(), each.pin, each.converter);
     }
-    co_await sensePorts();
+    co_await sensePorts("at discovery");
     co_return true;
   }
   // What a session sets up on the port it plays through, as Linux's HDMI codec driver prepares a
@@ -998,7 +1006,27 @@ base::Task watchPins(BoundDevice &device) {
         base::logDebug("%s: unsolicited response %#x.", device.name.c_str(), response);
       auto held = co_await device.controls.lock();
       if (!device.dead)
-        co_await device.sensePorts();
+        co_await device.sensePorts("an unsolicited response");
+    }
+  } catch (const std::exception &error) {
+    base::logError("%s: reading its displays failed: %s.", device.name.c_str(), error.what());
+    device.shutdown();
+  }
+}
+// Until the codec has been heard to send an unsolicited response, which only a display's change
+// prompts, its pins are read every two seconds as well, so a codec that sends none still follows
+// its displays. Linux's driver learns of changes from the GPU's driver instead.
+base::Task pollPins(BoundDevice &device) {
+  try {
+    while (!device.dead && !device.heard) {
+      device.jackTimer.setAfter(std::chrono::seconds(2));
+      auto status = co_await base::Awaitable(device.executor, device.jackTimer.handle());
+      if (device.dead || device.heard)
+        co_return;
+      require(status == SystemCallError::kSuccess, "HDA pin timer failed");
+      auto held = co_await device.controls.lock();
+      if (!device.dead && !device.heard)
+        co_await device.sensePorts("polling");
     }
   } catch (const std::exception &error) {
     base::logError("%s: reading its displays failed: %s.", device.name.c_str(), error.what());
@@ -1432,7 +1460,12 @@ public:
     bound->providerServer->start();
     executor_.spawn(pump(*bound));
     executor_.spawn(watchdog(*bound));
-    executor_.spawn(bound->hdmi ? watchPins(*bound) : watchJack(*bound));
+    if (bound->hdmi) {
+      executor_.spawn(watchPins(*bound));
+      executor_.spawn(pollPins(*bound));
+    } else {
+      executor_.spawn(watchJack(*bound));
+    }
     base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
                   bound->name.c_str(), bound->codecId, bound->streamIndex);
     context.handles.provider = std::move(pair.second);

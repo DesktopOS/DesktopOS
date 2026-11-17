@@ -60,7 +60,11 @@ codec has no ELD buffer; its vendor verbs give the endpoint's contents instead (
 the manufacturer and product its EDID gives. A pin plays to a display whose description is
 valid and whose LPCM takes two channels at 48 kHz. Each pin's unsolicited responses are on,
 tagged with the pin, and on this controller they interrupt, unlike the analog codec's, whose
-jack is polled; each one has every pin read again. A session sets up its pin's converter as
+jack is polled; each one has every pin read again. Linux's driver learns of displays from the
+GPU's driver instead, so until the codec has sent one, which only a display's change prompts,
+its pins are also read every two seconds. Each change is logged with what found it (`at
+discovery`, `polling` or `an unsolicited response`), and the first unsolicited response ends
+the polling. A session sets up its pin's converter as
 Linux prepares an HDMI stream: digital output on for PCM, two channels in the first two
 slots and none in the rest, the audio InfoFrame's channel allocation for front left and
 right, AMD's 180 ramp and no high bit rate, then the format and stream tag.
