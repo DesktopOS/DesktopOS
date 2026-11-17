@@ -62,8 +62,9 @@ public:
   // that it then chooses; see apps/shell/README.md#bar-items.
   Application(base::Executor &executor, bool smoke, std::string smokeItem, std::string smokeEntry)
       : executor_(executor), smoke_(smoke), smokeItem_(std::move(smokeItem)),
-        smokeEntry_(std::move(smokeEntry)),
-        bar_(executor, [this] { return view(); }, fonts_, pictures_, barColors_, barOptions()) {
+        smokeEntry_(std::move(smokeEntry)), bar_(
+                                                executor, [this] { return view(homeOutput_); },
+                                                fonts_, pictures_, barColors_, barOptions(kHome)) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
       auto *current = fonts_.current();
@@ -75,7 +76,10 @@ public:
     };
     model_.launcher = [this] { toggleLauncher(); };
     model_.dismiss = [this] { closeSurface(); };
-    model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
+    model_.workspaceMenu = [this](uint32_t identifier) {
+      menuWorkspace_ = identifier;
+      openSurface(Surface::Workspaces);
+    };
     model_.showWorkspace = [this](uint32_t identifier) {
       closeSurface();
       executor_.spawn(changeWorkspace(Change::kShow, identifier));
@@ -161,6 +165,9 @@ public:
     model_.locale = nullptr;
     region_.reset();
     bar_.stop();
+    for (auto &bar : others_) {
+      bar->host->stop();
+    }
     timer_.close();
     noticeTimer_.close();
     // These service watches wait for a change.
@@ -175,11 +182,20 @@ public:
     }
     stopIfIdle();
   }
-  void close() { bar_.close(); }
+  void close() {
+    bar_.close();
+    for (auto &bar : others_) {
+      bar->host->close();
+    }
+  }
   int result = 0;
   base::Task start() {
     Work held(*this);
-    if (!co_await bar_.window().open("Desktop", window::Role::kPanel)) {
+    if (co_await reachCompositor()) {
+      homeOutput_ = co_await chooseHome();
+      activeOutput_ = homeOutput_;
+    }
+    if (!co_await bar_.window().openPanel("Desktop", homeOutput_)) {
       fail("Could not open desktop panel");
       co_return;
     }
@@ -206,7 +222,34 @@ public:
   }
 
 private:
-  ui::WindowHost::Options barOptions() {
+  // A bar other than the home one: the panel of another output in use. Each is kept once made,
+  // since the compositor hides a panel whose output is not in use and shows it again when it is.
+  struct Bar {
+    uint32_t output = 0;
+    std::unique_ptr<ui::WindowHost> host;
+  };
+
+  // What barOptions makes the home bar's options for, as opposed to another output's.
+  static constexpr uint32_t kHome = UINT32_MAX;
+
+  // The bar of `output`, or the home bar when that output has none.
+  ui::WindowHost &hostOf(uint32_t output) {
+    for (auto &bar : others_) {
+      if (bar->output == output) {
+        return *bar->host;
+      }
+    }
+    return bar_;
+  }
+  uint32_t barFor(uint32_t output) const {
+    auto has =
+        std::ranges::any_of(others_, [output](const auto &bar) { return bar->output == output; });
+    return has ? output : homeOutput_;
+  }
+
+  // The options of the home bar (`which` kHome) or of output `which`'s.
+  ui::WindowHost::Options barOptions(uint32_t which) {
+    auto home = which == kHome;
     ui::WindowHost::Options options;
     options.name = "desktop bar";
     // The bar is one row: the launcher on the left, a spacer, then the icons and clock at the right
@@ -214,8 +257,10 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, Super held alone, and Super+J.
-    options.intercept = [this](const window::Event &event) {
+    // The compositor's events for the panel: Super+Space, Super held alone, and Super+J. Whatever
+    // reaches a bar first makes it the one the surfaces it opens hang from.
+    options.intercept = [this, home, which](const window::Event &event) {
+      activeOutput_ = home ? homeOutput_ : which;
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
         return true;
@@ -239,15 +284,16 @@ private:
         status_.clear();
       }
       // The clock's tooltip shows the seconds, so it ticks every second while it is pointed at.
-      auto clock = ui::names(bar_.tooltipTarget(), "clock");
+      auto clock = clockPointed();
       if (clock && !clockPointed_ && timer_.handle().isValid()) {
         timer_.setAfter(std::chrono::microseconds(1000000));
         invalidate();
       }
       clockPointed_ = clock;
     };
-    options.decorate = [this](SkCanvas &canvas, ui::Faces &faces,
-                              const window::Configuration &configuration) {
+    options.decorate = [this, home, which](SkCanvas &canvas, ui::Faces &faces,
+                                           const window::Configuration &configuration) {
+      auto &host = home ? bar_ : hostOf(which);
       float scale = faces.scale() / 120.0f;
       const auto &colors = barColors_;
       auto rule = static_cast<float>(configuration.height) - kRule;
@@ -256,16 +302,16 @@ private:
       canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
                       edge);
       // In the space between the left of the bar and the right, when it fits there.
-      if (const auto *gap = bar_.tree().find("gap"); gap && !status_.empty()) {
+      if (const auto *gap = host.tree().find("gap"); gap && !status_.empty()) {
         auto x = static_cast<int>(gap->bounds.x) + 8;
         if (faces.measure(status_) <= gap->bounds.width - 16) {
           faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
         }
       }
     };
-    options.presented = [this] {
-      reportTargets();
-      if (presented_) {
+    options.presented = [this, home, which] {
+      reportTargets(home ? homeOutput_ : which);
+      if (!home || presented_) {
         return;
       }
       presented_ = true;
@@ -283,7 +329,12 @@ private:
       }
       startItemSmoke();
     };
-    options.ended = [this](ui::WindowHost::End end) {
+    options.ended = [this, home, which](ui::WindowHost::End end) {
+      // Another output's bar ending leaves the rest of the desktop as it is.
+      if (!home) {
+        base::logWarning("Output %u's bar has ended.", which);
+        return;
+      }
       if (end == ui::WindowHost::End::Failed) {
         result = 1;
       }
@@ -293,16 +344,32 @@ private:
     return options;
   }
   void stopIfIdle() {
-    if (!running_ && !work_ && bar_.idle()) {
+    auto idle = bar_.idle() &&
+                std::ranges::all_of(others_, [](const auto &bar) { return bar->host->idle(); });
+    if (!running_ && !work_ && idle) {
       executor_.stop();
     }
+  }
+
+  // Whether the pointer rests on the clock of any bar.
+  bool clockPointed() {
+    if (ui::names(bar_.tooltipTarget(), "clock")) {
+      return true;
+    }
+    return std::ranges::any_of(
+        others_, [](const auto &bar) { return ui::names(bar->host->tooltipTarget(), "clock"); });
   }
   void fail(const char *message) {
     base::logError("%s", message);
     result = 1;
     stop();
   }
-  void invalidate() { bar_.invalidate(); }
+  void invalidate() {
+    bar_.invalidate();
+    for (auto &bar : others_) {
+      bar->host->invalidate();
+    }
+  }
   // What the launcher asks the Open service to open: an installed application's entry, with a URL
   // for it to show, or a command line. The program runs as itself rather than with the Shell's
   // authority. See apps/shell/launcher.md#opening-programs.
@@ -387,7 +454,7 @@ private:
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      auto seconds = ui::names(bar_.tooltipTarget(), "clock") ? 1 : 60 - std::time(nullptr) % 60;
+      auto seconds = clockPointed() ? 1 : 60 - std::time(nullptr) % 60;
       timer_.setAfter(std::chrono::microseconds(seconds * 1000000));
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
@@ -432,13 +499,82 @@ private:
     co_return power_;
   }
 
-  // Follows the compositor's workspaces and current window once it answers.
+  // Follows the compositor's workspaces, current window and outputs once it answers.
   base::Task followCompositor() {
     Work held(*this);
-    if (co_await reachCompositor()) {
+    if (compositorClient_ || co_await reachCompositor()) {
       executor_.spawn(followWorkspaces());
       executor_.spawn(followCurrent());
+      executor_.spawn(followOutputs());
     }
+  }
+
+  // The output the home bar is on: the built-in display's, or the first in use, or with none
+  // listed, the first output's.
+  base::Async<uint32_t> chooseHome() {
+    auto request = compositorClient_->outputsRequest();
+    request.setSince(0);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      co_return 0;
+    }
+    std::optional<uint32_t> first;
+    for (auto output : answered.results().getOutputs()) {
+      if (output.getInUse() && output.getBuiltIn()) {
+        co_return output.getIdentifier();
+      }
+      if (output.getInUse() && !first) {
+        first = output.getIdentifier();
+      }
+    }
+    co_return first.value_or(0);
+  }
+
+  // Opens a bar on every output in use that has none, as each comes into use. See
+  // apps/shell/README.md#compositor-integration.
+  base::Task followOutputs() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->outputsRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_ || !answered.ok()) {
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      std::vector<uint32_t> wanted;
+      for (auto output : answered.results().getOutputs()) {
+        auto identifier = output.getIdentifier();
+        if (output.getInUse() && identifier != homeOutput_ && barFor(identifier) != identifier) {
+          wanted.push_back(identifier);
+        }
+      }
+      for (auto output : wanted) {
+        co_await openBar(output);
+      }
+    }
+  }
+
+  base::Async<bool> openBar(uint32_t output) {
+    auto bar = std::make_unique<Bar>();
+    bar->output = output;
+    bar->host = std::make_unique<ui::WindowHost>(
+        executor_, [this, output] { return view(output); }, fonts_, pictures_, barColors_,
+        barOptions(output));
+    if (!co_await bar->host->window().openPanel("Desktop", output)) {
+      base::logWarning("Could not open a bar on output %u.", output);
+      co_return false;
+    }
+    auto &host = *bar->host;
+    others_.push_back(std::move(bar));
+    if (!host.start()) {
+      base::logWarning("The bar on output %u did not start.", output);
+      co_return false;
+    }
+    base::logInfo("Opened a bar on output %u.", output);
+    invalidate();
+    co_return true;
   }
 
   // The compositor, for the workspaces and the current window, opened once. The window library
@@ -479,8 +615,9 @@ private:
       generation = answered.results().getGeneration();
       model_.workspaces.clear();
       for (auto workspace : answered.results().getWorkspaces()) {
-        model_.workspaces.push_back(
-            {workspace.getIdentifier(), workspace.getName().cStr(), workspace.getWindows()});
+        model_.workspaces.push_back({workspace.getIdentifier(), workspace.getName().cStr(),
+                                     workspace.getWindows(), workspace.getOutput(),
+                                     workspace.getDisplayed()});
       }
       model_.shownWorkspace = answered.results().getShown();
       rebuildLauncher();
@@ -515,48 +652,52 @@ private:
       }
       current.window = answered.results().getWindow();
       current.title = answered.results().getTitle().cStr();
+      currentOutput_ = answered.results().getOutput();
       current.application = std::move(application);
       markPinned();
       invalidate();
     }
   }
 
-  // Tells the compositor where the workspace buttons are, so a window dragged onto one goes to that
-  // workspace, whenever a new layout of the bar has moved them. One call at a time, and then the
-  // latest, as a slider's moves are sent.
-  void reportTargets() {
-    auto height = static_cast<float>(bar_.window().configuration().height);
+  // Tells the compositor where the workspace buttons are on `output`'s bar, so a window dragged
+  // onto one goes to that workspace, whenever a new layout of the bar has moved them. One call at a
+  // time for each bar, and then the latest, as a slider's moves are sent.
+  void reportTargets(uint32_t output) {
+    auto &host = hostOf(output);
+    auto &sending = targets_[output];
+    auto height = static_cast<float>(host.window().configuration().height);
     std::vector<window::WorkspaceTarget> targets;
-    for (const auto &[workspace, area] : model_.workspaceTargets(bar_.tree(), height)) {
+    for (const auto &[workspace, area] : model_.workspaceTargets(host.tree(), height)) {
       auto left = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x)));
       auto right = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x + area.width)));
       targets.push_back({workspace, {left, 0, right - left, static_cast<uint32_t>(height)}});
     }
-    if (targets == targetsWanted_) {
+    if (targets == sending.wanted) {
       return;
     }
-    targetsWanted_ = std::move(targets);
-    if (!sendingTargets_) {
-      executor_.spawn(sendTargets());
+    sending.wanted = std::move(targets);
+    if (!sending.busy) {
+      executor_.spawn(sendTargets(output));
     }
   }
-  base::Task sendTargets() {
+  base::Task sendTargets(uint32_t output) {
     Work held(*this);
-    sendingTargets_ = true;
-    while (running_ && targetsSent_ != targetsWanted_) {
-      auto sending = targetsWanted_;
-      if (!co_await bar_.window().setWorkspaceTargets(sending)) {
+    auto &sending = targets_[output];
+    sending.busy = true;
+    while (running_ && sending.sent != sending.wanted) {
+      auto next = sending.wanted;
+      if (!co_await hostOf(output).window().setWorkspaceTargets(next)) {
         break;
       }
-      targetsSent_ = std::move(sending);
+      sending.sent = std::move(next);
     }
-    sendingTargets_ = false;
+    sending.busy = false;
   }
 
   // Asks the compositor for the current window's menu, hanging below the button that shows it.
   base::Task openCurrentMenu() {
     Work held(*this);
-    const auto *button = bar_.tree().find("current");
+    const auto *button = hostOf(barFor(currentOutput_)).tree().find("current");
     if (!compositorClient_ || !button) {
       co_return;
     }
@@ -695,6 +836,7 @@ private:
   void notify(const std::string &service) {
     const auto *item = itemOf(service);
     notice_ = service;
+    noticeOutput_ = barFor(currentOutput_);
     auto shown = (item && !noticeActions(*item).empty())
                      ? std::chrono::steady_clock::duration(kActionNoticeTime)
                      : std::chrono::steady_clock::duration(kNoticeTime);
@@ -999,7 +1141,8 @@ private:
     // field lost it while the submission was answered.
     form_.reset(item.service, std::move(next));
     invalidate();
-    if (auto *dialog = bar_.popup(formId()); dialog && dialog->tree().focus().empty()) {
+    if (auto *dialog = hostOf(surfaceOutput_).popup(formId());
+        dialog && dialog->tree().focus().empty()) {
       dialog->tree().key(ui::Key::Tab);
     }
   }
@@ -1177,6 +1320,7 @@ private:
     }
     launcher_.reset();
     launcherOpen_ = true;
+    launcherOutput_ = barFor(activeOutput_);
     invalidate();
     executor_.spawn(findWindowCommands());
   }
@@ -1240,6 +1384,7 @@ private:
       return;
     }
     guideWanted_ = true;
+    guideOutput_ = barFor(activeOutput_);
     executor_.spawn(findGuide());
   }
 
@@ -1344,6 +1489,7 @@ private:
     }
     closeSurface();
     hintsWanted_ = true;
+    hintsOutput_ = barFor(activeOutput_);
     executor_.spawn(findHints());
   }
 
@@ -1949,6 +2095,7 @@ private:
       form_.clear();
     }
     shown_ = kind;
+    surfaceOutput_ = barFor(activeOutput_);
     ++surfaceRevision_;
     invalidate();
   }
@@ -1965,31 +2112,31 @@ private:
     invalidate();
   }
 
-  // The bar, with the surface showing declared on the element it hangs from. Closing the surface
-  // releases its window and tree, which takes the field history with it, including a secret
-  // field's undo snapshots.
-  ui::Element view() {
-    auto bar = model_.view(itemIcons());
-    if (notice_) {
+  // `output`'s bar, with the surfaces it opened declared on the elements they hang from, and the
+  // current window where it is on that output. Closing a surface releases its window and tree,
+  // which takes the field history with it, including a secret field's undo snapshots.
+  ui::Element view(uint32_t output) {
+    auto bar = model_.view(itemIcons(), output, barFor(currentOutput_) == output);
+    if (notice_ && noticeOutput_ == output) {
       if (auto *item = itemOf(*notice_)) {
         bar.popups.push_back(noticePopup(*item));
       }
     }
-    if (guide_ && !launcherOpen_) {
+    if (guide_ && !launcherOpen_ && guideOutput_ == output) {
       bar.popups.push_back(guidePopup());
     }
-    if (hints_) {
+    if (hints_ && hintsOutput_ == output) {
       bar.popups.push_back(hintsPopup());
     }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
-    if (launcherOpen_) {
+    if (launcherOpen_ && launcherOutput_ == output) {
       for (auto &child : bar.children) {
         if (child.key == "launcher") {
           child.popups.push_back(launcherPopup());
         }
       }
     }
-    if (!shown_) {
+    if (!shown_ || surfaceOutput_ != output) {
       return bar;
     }
     auto shown = surface(*shown_);
@@ -2025,12 +2172,12 @@ private:
     auto *item = itemOf(kind == Surface::Form ? form_.service : shownItem_);
     switch (kind) {
     case Surface::Workspaces:
-      content = model_.workspacesView();
+      content = model_.workspacesView(menuWorkspace_);
       width = std::max(Model::kWorkspacesWidth, ui::menuWidth(content, model_.measure));
       height = Model::kWorkspacesHeight;
       title = "Workspaces";
       id = "workspace-menu";
-      anchor = Model::workspaceKey(model_.shownWorkspace);
+      anchor = Model::workspaceKey(menuWorkspace_);
       break;
     case Surface::Rename:
       width = Model::kRenameWidth;
@@ -2144,10 +2291,28 @@ private:
   unsigned work_ = 0;
   base::Timer timer_;
 
-  // The workspace targets the bar's layout calls for and those the compositor last accepted, and
-  // whether a call is telling it.
-  std::vector<window::WorkspaceTarget> targetsWanted_, targetsSent_;
-  bool sendingTargets_ = false;
+  // Each bar's workspace targets, by output: what its layout calls for and what the compositor
+  // last accepted, and whether a call is telling it.
+  struct Targets {
+    std::vector<window::WorkspaceTarget> wanted, sent;
+    bool busy = false;
+  };
+  std::map<uint32_t, Targets> targets_;
+
+  // The output the home bar is on, and the other outputs' bars; the output whose bar was used last,
+  // which the surfaces it opens hang from; the output the current window is on, whose bar shows it;
+  // and the bar each popup is on.
+  uint32_t homeOutput_ = 0;
+  std::vector<std::unique_ptr<Bar>> others_;
+  uint32_t activeOutput_ = 0;
+  uint32_t currentOutput_ = 0;
+  uint32_t surfaceOutput_ = 0;
+  uint32_t launcherOutput_ = 0;
+  uint32_t guideOutput_ = 0;
+  uint32_t hintsOutput_ = 0;
+  uint32_t noticeOutput_ = 0;
+  // The workspace whose menu its button opened.
+  uint32_t menuWorkspace_ = 0;
 
   bool powerReached_ = false;
   std::shared_ptr<PowerConnection> power_;

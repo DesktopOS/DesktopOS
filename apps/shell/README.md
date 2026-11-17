@@ -247,11 +247,20 @@ a window of its own rather than one already open. See
 
 ## Compositor integration
 
-`createWindow(role=panel)` claims one undecorated desktop panel. The compositor
-reserves 29 logical units above tiled applications: the bar's 22-unit controls with 3 above
-and below, and the one-unit rule the shell draws along its bottom edge. Closing the panel releases the
-reservation. The first client may claim the role; restricting it to a desktop
-capability is future access-control work.
+`createWindow(role=panel)` claims one output's undecorated desktop panel, and the Shell opens a
+bar on every output in use: first on the built-in display, or on the first output in use, then on
+each other as `Compositor.outputs` reports it in use. A bar is kept once opened, since the
+compositor hides a panel while its output is not in use and shows it again after. The compositor
+reserves 29 logical units above tiled applications on that output: the bar's 22-unit controls
+with 3 above and below, and the one-unit rule the shell draws along its bottom edge. Closing the
+panel releases the reservation.
+
+Each bar shows the workspaces on its output, its shown one pressed, and tells the compositor where
+they are, so a window dropped on one goes there. The current window is on the bar of the output
+it is on (`Compositor.current`). The launcher, the guide to the keys, keyboard hints, and an item's
+menu, slider or dialog open on the bar that was used to ask for them, the compositor's own events
+reaching the current output's bar, and a notification on the current window's bar. The clock,
+Quick Launch and the bar items are on every bar.
 
 The panel uses the same frame leases and Skia drawing boundary as other clients.
 Its geometry does not require CPU pixel mappings in the compositor protocol.

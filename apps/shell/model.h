@@ -20,7 +20,7 @@ public:
 
   std::function<void()> launcher;
   std::function<void()> dismiss;
-  std::function<void()> workspaceMenu;
+  std::function<void(uint32_t)> workspaceMenu;
   std::function<void(uint32_t)> showWorkspace;
   std::function<void()> newWorkspace;
   std::function<void(uint32_t)> renameWorkspace;
@@ -34,12 +34,15 @@ public:
   std::function<void()> pinCurrent;
   std::function<void()> unpinCurrent;
 
-  // The compositor's workspaces in order, with how many windows each holds, and the identifier of
-  // the one shown. Empty until it answers, which keeps the workspace buttons off the bar.
+  // The compositor's workspaces in order, with how many windows each holds, the output each is on
+  // and whether that output shows it, and the identifier of the one the current output shows. Empty
+  // until it answers, which keeps the workspace buttons off the bar.
   struct Workspace {
     uint32_t identifier = 0;
     std::string name;
     uint32_t windows = 0;
+    uint32_t output = 0;
+    bool displayed = false;
   };
   std::vector<Workspace> workspaces;
   uint32_t shownWorkspace = 0;
@@ -146,19 +149,22 @@ public:
             ui::menuItem("new", "New Workspace", call(newWorkspace))};
   }
 
-  // A button for each workspace, in order. Pressing one shows it, and pressing the one shown opens
-  // its menu. See apps/shell/README.md#workspaces.
-  void workspaceButtons(std::vector<ui::Element> &children) {
+  // A button for each workspace on `output`, in order. Pressing one shows it, and pressing the one
+  // that output shows opens its menu. See apps/shell/README.md#workspaces.
+  void workspaceButtons(std::vector<ui::Element> &children, uint32_t output) {
     for (size_t index = 0; index < workspaces.size(); ++index) {
       const auto &workspace = workspaces[index];
-      auto shown = workspace.identifier == shownWorkspace;
+      if (workspace.output != output) {
+        continue;
+      }
+      auto shown = workspace.displayed;
       auto button = controls::workspace(workspaceKey(workspace.identifier), workspace.name, shown,
                                         workspace.windows == 0,
                                         {lifetime.token(),
-                                         [this, identifier = workspace.identifier] {
-                                           if (identifier == shownWorkspace) {
+                                         [this, identifier = workspace.identifier, shown] {
+                                           if (shown) {
                                              if (workspaceMenu) {
-                                               workspaceMenu();
+                                               workspaceMenu(identifier);
                                              }
                                            } else if (showWorkspace) {
                                              showWorkspace(identifier);
@@ -240,9 +246,11 @@ public:
     return clockWidth_ > 0 ? clockWidth_ : kClockWidth;
   }
 
-  // The bar: the workspaces, the launcher, Quick Launch and the current window at the left, and
-  // `items`, the icons of the items services publish, then the clock at the right.
-  ui::Element view(std::vector<ui::Element> items = {}) {
+  // The bar of `output`: its workspaces, the launcher, Quick Launch and, where it is on that
+  // output, the current window at the left, and `items`, the icons of the items services publish,
+  // then the clock at the right.
+  ui::Element view(std::vector<ui::Element> items = {}, uint32_t output = 0,
+                   bool showCurrent = true) {
     auto time = ui::label("clock", clockNow(), ui::LabelStyle::Tabular);
     time.tooltip = clockNow(true);
     time.width = clockWidth();
@@ -250,8 +258,10 @@ public:
     std::vector<ui::Element> children;
 
     // The workspaces first, then the launcher.
-    if (!workspaces.empty()) {
-      workspaceButtons(children);
+    auto any = std::ranges::any_of(
+        workspaces, [output](const Workspace &workspace) { return workspace.output == output; });
+    if (any) {
+      workspaceButtons(children, output);
       children.push_back(controls::divider("workspaces-end"));
     }
     // The launcher's icon, which Super+Space also answers; see apps/shell/launcher.md.
@@ -266,7 +276,7 @@ public:
 
     // The current window's icon and title, which opens its menu below the bar, as Super+M opens it
     // below the window's icon.
-    if (current.window) {
+    if (current.window && showCurrent) {
       children.push_back(controls::divider("current-start"));
       auto pinning =
           current.pinned
@@ -291,9 +301,9 @@ public:
     return ui::row("bar", std::move(children));
   }
 
-  // The menu the shown workspace's button opens: what its context menu offers, on the one shown.
-  ui::Element workspacesView() {
-    return ui::menu("workspaces", workspaceActions(shownWorkspace), {lifetime.token(), dismiss});
+  // The menu a shown workspace's button opens: what its context menu offers, on that workspace.
+  ui::Element workspacesView(uint32_t identifier) {
+    return ui::menu("workspaces", workspaceActions(identifier), {lifetime.token(), dismiss});
   }
 
   // The dialog Rename opens: the name, and Rename, the default, so Enter in the field renames.

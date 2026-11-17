@@ -991,10 +991,11 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   // Deliver the dismissal marker through the real Window channel, after popup cleanup could
   // already have happened, then verify both release-activated buttons and press-opened combos.
   shell::Model model;
-  model.workspaces = {{1, "Main"}};
+  model.workspaces = {{.identifier = 1, .name = "Main", .displayed = true}};
   model.shownWorkspace = 1;
   unsigned opened = 0;
-  model.launcher = model.workspaceMenu = [&] { ++opened; };
+  model.launcher = [&] { ++opened; };
+  model.workspaceMenu = [&](uint32_t) { ++opened; };
   // Two items whose icons open sliders, as brightness and volume do.
   std::vector<ui::Element> items;
   std::vector<std::unique_ptr<shell::Item>> published;

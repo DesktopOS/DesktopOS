@@ -4021,13 +4021,18 @@ int tests(const char *output) {
     // another workspace shows it, pressing the one shown opens its menu, and pressing the current
     // window asks for its menu.
     shell::Model model;
-    model.workspaces = {{1, "Main", 2}, {2, "Other", 0}};
+    model.workspaces = {
+        {1, "Main", 2, 0, true}, {2, "Other", 0, 0, false}, {3, "Elsewhere", 0, 1, true}};
     model.shownWorkspace = 1;
     model.current = {7, "A window", "Terminal", nullptr};
     uint32_t shown = 0;
     unsigned menus = 0, windowMenus = 0;
+    uint32_t menuOf = 0;
     model.showWorkspace = [&](uint32_t identifier) { shown = identifier; };
-    model.workspaceMenu = [&] { ++menus; };
+    model.workspaceMenu = [&](uint32_t identifier) {
+      ++menus;
+      menuOf = identifier;
+    };
     model.currentMenu = [&] { ++windowMenus; };
     ui::Tree tree;
     tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
@@ -4051,13 +4056,14 @@ int tests(const char *output) {
       auto [x, y] = middle(other);
       check(click(tree, x, y) && shown == 2 && menus == 0, "pressing a workspace shows it");
       std::tie(x, y) = middle(tree.find("workspace-1"));
-      check(click(tree, x, y) && menus == 1 && shown == 2,
+      check(click(tree, x, y) && menus == 1 && menuOf == 1 && shown == 2,
             "pressing the workspace shown opens its menu");
       std::tie(x, y) = middle(tree.find("current"));
       check(click(tree, x, y) && windowMenus == 1, "pressing the current window asks for its menu");
     }
     check(other && other->element.tooltip == "Other\nNo windows\nSuper+2",
           "a workspace's tooltip says how many windows it holds and its key");
+    check(!tree.find("workspace-3"), "a workspace on another output is on that output's bar");
 
     // Where a dragged window can be dropped to send it to a workspace: the whole height of the
     // panel along each button, from the bar's left edge, the two meeting between their buttons.
