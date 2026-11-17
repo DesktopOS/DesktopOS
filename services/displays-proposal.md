@@ -149,17 +149,20 @@ workspace carries them to whichever output it is on.
 
 ### Settings and state
 
-- `system.display.monitors` (new) holds per-display preferences by identity: scale, and later the
-  mode and refresh rate.
+- `system.display.monitors` holds per-display preferences by identity: scale, and later the mode
+  and refresh rate. Built in step 5, with each display's scale decided as
+  [windows.md](windows.md#coordinates-and-scaling) describes.
 - A display without a scale of its own takes one from its EDID's physical size where the EDID gives
   one: its pixels per inch over about 110, the density of a desktop monitor at 100%, rounded to the
   nearest of the scales Settings offers and never below 100%. A 27-inch 2560x1440 monitor
   (109 per inch) comes out at 100%, a 27-inch 3840x2160 one (163) at 150%. Otherwise it takes
-  `system.display.scale`, which also stays the built-in panel's scale, since that is what a person
-  has set for it.
-- QEMU's virtual displays report a size too, about 100 pixels per inch when no host window gives
-  one, so a headless run's displays come up at 100% where they are 200% now. Step 5 settles what
-  the headless runs and the goldens use.
+  `system.display.scale`, which stays the built-in panel's scale, since that is what a person has
+  set for it.
+- Decided in step 5: where no display is built in, the display engine's first output takes
+  `system.display.scale` too, as the screen a person uses first, unless it has a scale of its own.
+  So a desktop's one monitor follows the setting a person reaches for, and QEMU's first display
+  stays at 200% for the headless runs and the goldens, while its others, whose EDIDs say about 100
+  pixels per inch, come up at 100%.
 - The per-set records are state, not preferences, and go beside the workspaces in
   `/User/State/Compositor/Workspaces.json`, written by `WorkspaceFile` as it writes them now.
   Settings' displays page moves displays through a new `Compositor` call rather than the settings
@@ -208,13 +211,15 @@ on its own: a window is in the scene of the output its workspace is on, and that
 carry its commits and answer them, so one output's refreshes do not pace another's windows.
 `Workspaces` gives each workspace an output and keeps one shown on each, with the rule for an
 output going away and the records of the sets of displays, tested on the build machine. The arrow keys, Super+Alt and dragging cross
-output edges as [windows.md](windows.md#workspaces) describes. Still to come:
+output edges as [windows.md](windows.md#workspaces) describes. Each output has its own scale and
+caption face; its windows are laid out in its own pixels and placed for input in the space every
+output shares ([windows.md](windows.md#coordinates-and-scaling)). Still to come:
 
 - Placing outputs as a person arranges them. `Screen::arrangeOutputs` puts them side by side in the
   order they were lit; a class tested on the build machine would hold the arrangement.
-- `Compositor.outputs` reporting each output's logical size and scale for the shell and Settings;
-  it reports what is in use, its place, connector and identity, and `Compositor.workspaces` each
-  workspace's output.
+- Settings' displays page, from `Compositor.outputs`, which reports each output's connector,
+  identity, whether it is in use, its place and logical size, and its scale, and
+  `Compositor.workspaces` each workspace's output.
 
 On the CPU this is the work. Only the first output composes on the GPU, and the others on the CPU;
 the GPU for every output needs a swapchain per output, presents waited on per output, and direct
@@ -348,7 +353,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | L1. Detection and EDID on the laptop | Laptop | 1 |
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
-| 5. Scale per output and per-display settings | QEMU | 3 |
+| 5. Scale per output and per-display settings (done 2026-11-16) | QEMU | 3 |
 | 6. A panel per output, workspace buttons between panels, Settings' displays page | QEMU | 3 |
 | L2-L4. Lighting, the calculation, unplugging | Laptop | L0, L1, 4 |
 | L5-L6. The GPU path and sleeping | Laptop | L4 |

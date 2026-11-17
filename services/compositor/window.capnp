@@ -450,13 +450,19 @@ struct OutputUse {
   identity @3 :Text;
 
   # Whether it shows workspaces: lit, and for the built-in display, its lid open or no other
-  # display in use. Then where it is, in the pixels every output shares, and its size; otherwise
-  # all zero.
+  # display in use. Then where it is in the logical units every output shares, and its logical
+  # size; otherwise all zero.
   inUse @4 :Bool;
   x @5 :UInt32;
   y @6 :UInt32;
   width @7 :UInt32;
   height @8 :UInt32;
+
+  # How many of its pixels make a logical unit, in 120ths, which its windows are configured with:
+  # the system scale for the built-in display, or the first output where none is built in, and
+  # otherwise its own (system.display.monitors) or what its size gives. See services/windows.md,
+  # Coordinates and scaling.
+  scale @9 :UInt32;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See

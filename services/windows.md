@@ -327,19 +327,40 @@ the compositor resamples. The Terminal sizes its text again at the configured
 scale. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
 
-The output scale comes from the `system.display.scale` setting, which is a
-multiplier a person reads and writes: 2.0 is 200%, and the compositor converts it
-to the 120ths everything below it counts in. Its schema declares the default of
-2.0, so an install that ships no settings file composes at 200%. Change it with
-`Settings set system.display.scale 1.5`.
+Each output has a scale of its own, and a window takes the scale of the output it is
+on ([displays-proposal.md](displays-proposal.md#settings-and-state)). Scales are
+settings a person reads and writes as multipliers, 2.0 for 200%, which the
+compositor converts to the 120ths everything below it counts in
+([display-scale.h](compositor/display-scale.h)):
 
-The compositor follows the setting with a settings
+- The built-in display, or where none is built in its display engine's first output,
+  takes `system.display.scale`. Its schema declares the default of 2.0, so an install
+  that ships no settings file composes that display at 200%. Change it with
+  `Settings set system.display.scale 1.5`.
+- Any other display takes its own scale from `system.display.monitors`, by the identity
+  `Compositor.outputs` reports, where a person has set one.
+- Otherwise its EDID's size gives one: its pixels per inch along the diagonal over 110,
+  rounded to the nearest scale Settings offers and never below 100%. The laptop's
+  25-inch 2560x1440 monitor comes out at 100%, and so do QEMU's displays, whose EDIDs
+  say 100 pixels per inch, so a headless run's second output (`--outputs 2`) is at 100%
+  beside its first at 200%.
+- Without a size, the system scale.
+
+The space every output shares counts in pixels at the system scale: the seat keeps
+the pointer there, and windows' frames and content are placed there for input. An
+output at another scale covers its logical size there, so the pointer crosses the same
+logical distance on each, and an output's own pixels are converted to and from it at
+its edges. `Compositor.outputs` reports where each output sits in logical units, its
+logical size, and its scale.
+
+The compositor follows the settings with a settings
 [`Watcher`](../library/settings.md#following-changes) and applies a new value when
 it is saved, whether by the Settings command or window or by editing
 `/User/Settings/System/Display.json`. That includes a user file found once `/User`
-attaches after the compositor started. A new scale is applied to the whole output
-the way a new mode is: the logical screen changes size, and every window is laid
-out again and reconfigured with the new scale.
+attaches after the compositor started. A new scale is applied to an output the way a
+new mode is: its logical size changes, and its windows are laid out again and
+reconfigured with the new scale. A new system scale also changes the shared space, so
+every output is laid out again.
 
 A reconfigured window keeps showing the buffer it has until its client commits one
 for the new configuration. `Scene` draws that outdated buffer unscaled from the

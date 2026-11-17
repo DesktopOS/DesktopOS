@@ -8,7 +8,7 @@
     "scale": {
       "type": "number",
       "title": "Display scaling",
-      "description": "The size of text and interface elements. 2.0 draws every logical unit as two pixels.",
+      "description": "The size of text and interface elements on the built-in display, or on the first display where none is built in. 2.0 draws every logical unit as two pixels.",
       "minimum": 0.5,
       "maximum": 4.0,
       "default": 2.0,
@@ -16,6 +16,28 @@
       "x-ui-control": "dropdown",
       "x-ui-presets": [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4],
       "x-ui-enum-titles": ["100%", "125%", "150%", "175%", "200%", "250%", "300%", "400%"]
+    },
+    "monitors": {
+      "type": "object",
+      "title": "Displays",
+      "description": "Each display's own scale, by its identity as the compositor reports it. A display without one, other than the built-in display or the first output, takes the scale its size gives.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scale": {
+            "type": "number",
+            "title": "Display scaling",
+            "minimum": 0.5,
+            "maximum": 4.0,
+            "x-ui-unit": "x",
+            "x-ui-control": "dropdown",
+            "x-ui-presets": [1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4],
+            "x-ui-enum-titles": ["100%", "125%", "150%", "175%", "200%", "250%", "300%", "400%"]
+          }
+        }
+      },
+      "default": {}
     },
     "brightness": {
       "type": "number",

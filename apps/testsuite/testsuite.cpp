@@ -18736,6 +18736,41 @@ static int useOutputs() {
       co_return;
     }
 
+    // The first output takes system.display.scale, and the second the scale its EDID's size gives:
+    // QEMU says its displays have 100 pixels to the inch, which is 100%. Each is as large in
+    // logical units as its pixels at its scale.
+    {
+      desktop::settings::Diagnostic error;
+      auto display = desktop::settings::domain::open({}, "system.display", error);
+      const auto *wanted = display ? display->get("scale") : nullptr;
+      auto system = wanted && wanted->isNumber()
+                        ? static_cast<uint32_t>(std::lround(wanted->asNumber() * 120.0))
+                        : 0u;
+      auto request = compositor.outputsRequest();
+      request.setSince(0);
+      auto answer = co_await request.send();
+      auto outputs =
+          answer.ok() ? answer.results().getOutputs() : capnp::List<::OutputUse>::Reader();
+      if (outputs.size() < 2) {
+        fail("the compositor listed fewer than two outputs");
+      } else {
+        for (auto output : outputs) {
+          debugf("  output %u (%s) at %u,%u, %ux%u at a scale of %u/120.\n", output.getIdentifier(),
+                 output.getConnector().cStr(), output.getX(), output.getY(), output.getWidth(),
+                 output.getHeight(), output.getScale());
+        }
+        if (outputs[0].getScale() != system) {
+          fail("the first output is not at system.display.scale");
+        }
+        if (outputs[1].getScale() != 120) {
+          fail("the second output is not at the 100% its EDID's size gives");
+        }
+        if (outputs[1].getX() != outputs[0].getWidth()) {
+          fail("the second output is not beside the first in logical units");
+        }
+      }
+    }
+
     // A workspace with no windows and its default name would be deleted rather than moved.
     if (!(co_await rename(kept, "Kept by useOutputs")).ok()) {
       fail("the second output's workspace could not be renamed");

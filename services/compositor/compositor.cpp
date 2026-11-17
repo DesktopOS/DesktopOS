@@ -9,6 +9,7 @@
 #include "brightness.h"
 #include "buffers.h"
 #include "cursor-plane.h"
+#include "display-scale.h"
 #include "floating.h"
 #include "frame.h"
 #include "gestures.h"
@@ -99,8 +100,7 @@
 // printing from here could deadlock. It logs through the Logger like every other service.
 namespace {
 
-// The screen density in 120ths, used when settings are unavailable. virtio-gpu negotiates no EDID,
-// so the device reports its pixel count but not their physical size. 240 is two pixels per logical
+// The system scale in 120ths, used when settings are unavailable. 240 is two pixels per logical
 // unit, also the schema default; this constant is only a fallback for a broken install.
 constexpr uint32_t kFallbackScale = 240;
 
@@ -145,8 +145,21 @@ public:
     }
   }
 
-  // The screen density in 120ths.
+  // The system scale in 120ths: the built-in display's, and the first output's where none is
+  // built in. See services/windows.md, Coordinates and scaling.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
+
+  // The scale a person chose for the display with `identity` (Compositor.outputs' identity) in
+  // system.display.monitors, in 120ths, if they chose one.
+  std::optional<uint32_t> monitorScale(const std::string &identity) const {
+    const auto *monitors = store_ ? store_->get("monitors") : nullptr;
+    const auto *monitor = monitors && monitors->isObject() ? monitors->find(identity) : nullptr;
+    const auto *scale = monitor && monitor->isObject() ? monitor->find("scale") : nullptr;
+    if (!scale || !scale->isNumber()) {
+      return std::nullopt;
+    }
+    return scaleOf(scale);
+  }
 
   // The brightness as a percentage, or none when the settings could not be read, which leaves the
   // level firmware set.
@@ -157,14 +170,18 @@ public:
     return brightnessOf(store_->get("brightness"));
   }
 
-  // Calls `rescaled` with the new density whenever the saved scale changes, and `brightened` with
-  // the new percentage whenever the saved brightness does, until this is destroyed.
+  // Calls `rescaled` with the new system scale whenever the saved one changes, `remonitored`
+  // whenever the displays' own scales do, and `brightened` with the new percentage whenever the
+  // saved brightness does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void(double)> brightened) {
+              std::function<void()> remonitored, std::function<void(double)> brightened) {
     if (!store_) {
       return;
     }
 
+    store_->subscribe("monitors", [remonitored = std::move(remonitored)](
+                                      std::string_view, const desktop::settings::Value *,
+                                      const desktop::settings::Value *) { remonitored(); });
     store_->subscribe("scale",
                       [rescaled = std::move(rescaled)](
                           std::string_view, const desktop::settings::Value *,
@@ -1074,9 +1091,17 @@ public:
   // Handles a new size of the first output: windows are laid out again and notified.
   bool resize(uint32_t width, uint32_t height, uint32_t stride);
 
-  // Handles a new screen density, which works like a new mode: the logical screen size changes, and
-  // every window is laid out again and told its scale.
+  // Handles a new system scale, which works like a new mode: the outputs that follow it change
+  // logical size, the space every output shares counts its pixels at it, and every window is laid
+  // out again and told its scale.
   bool rescale(uint32_t scale);
+
+  // Where a display's own scale comes from, system.display.monitors, by its identity; and, once
+  // that changes, each output's scale decided again. See displayScale.
+  void chooseScales(std::function<std::optional<uint32_t>(const std::string &)> chosen) {
+    chosenScale_ = std::move(chosen);
+  }
+  void rescaleOutputs();
 
   // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
   // with the caption font and wallpaper it names. A caption family that will not open keeps the
@@ -1581,6 +1606,12 @@ private:
   Rectangle toOwn(const Output &output, const Rectangle &shared) const;
   Rectangle sharedArea(const Output &output) const;
 
+  // The scale an output's display is drawn at (displayScale), and a change of it applied: the
+  // output's caption face, scene and windows done again at the new scale.
+  uint32_t scaleFor(const Output &output) const;
+  void applyScale(Output &output, uint32_t scale);
+  std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
+
   // A point of the shared pixel space in logical units of an output's workspace area, whose origin
   // is below its panel.
   int32_t workspaceX(uint32_t key, int32_t x) const;
@@ -1759,6 +1790,7 @@ private:
     bool builtIn;
     bool inUse;
     Rectangle area;
+    uint32_t scale;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -1979,6 +2011,10 @@ private:
     std::string identity;
     std::string connector;
     bool builtIn = false;
+    // Whether it is its display engine's first output, which takes the system scale where none is
+    // built in, and the scale its EDID's size gives. See scaleFor().
+    bool first = false;
+    std::optional<uint32_t> sizeScale;
 
     // When it went dark, or zero while lit, whether its workspace shown held the focus then, and
     // the timer that ends kDarkHold. See holdDark().
@@ -4337,6 +4373,7 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setY(use.area.y);
       list[index].setWidth(use.area.width);
       list[index].setHeight(use.area.height);
+      list[index].setScale(use.scale);
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -4354,7 +4391,7 @@ void Screen::noticeOutputs() {
     }
     auto used = workspaces_.shownOn(key) != nullptr && (inUse(key) || key == primaryKey());
     uses.push_back({output.identifier, output.connector, output.identity, output.builtIn, used,
-                    used ? sharedArea(output) : Rectangle{}});
+                    used ? logicalArea(key) : Rectangle{}, output.scale});
   }
   if (uses == outputUses_) {
     return;
@@ -5827,13 +5864,45 @@ bool Screen::rescale(uint32_t scale) {
     return true;
   }
 
-  // Every output follows the system scale, for now.
+  // The shared space changes with it, so every output is done again, and those that follow it take
+  // it.
   scale_ = scale;
   for (auto &output : outputs_) {
-    output->scale = scale;
+    output->scale = scaleFor(*output);
   }
   retitle();
   return true;
+}
+
+uint32_t Screen::scaleFor(const Output &output) const {
+  desktop::compositor::DisplayFacts facts;
+  facts.builtIn = output.builtIn;
+  facts.first = output.first;
+  facts.fromSize = output.sizeScale;
+  if (chosenScale_ && !output.identity.empty()) {
+    facts.chosen = chosenScale_(output.identity);
+  }
+  return desktop::compositor::displayScale(facts, scale_);
+}
+
+void Screen::applyScale(Output &output, uint32_t scale) {
+  if (scale == output.scale) {
+    return;
+  }
+  desktop::base::logInfo("Output %u (%s) is at a scale of %u/120.", output.identifier,
+                         output.connector.c_str(), scale);
+  output.scale = scale;
+  output.title = openTitle(titleFamily_, appearance_.caption, scale);
+  if (output.active && output.surface) {
+    const auto &area = output.scene.output();
+    resize(output, area.width, area.height, output.stride);
+  }
+}
+
+void Screen::rescaleOutputs() {
+  for (auto &output : outputs_) {
+    applyScale(*output, scaleFor(*output));
+  }
 }
 
 bool Screen::restyle(const desktop::ui::Appearance &appearance) {
@@ -7972,6 +8041,18 @@ std::string identityOf(::OutputInfo::Reader described) {
   return identity;
 }
 
+// What a display's EDID says of its size gives its scale, at the mode it is lit at (scaleFromSize).
+std::optional<uint32_t> sizeScaleOf(::OutputInfo::Reader described) {
+  auto bytes = described.getEdid();
+  auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
+  if (!edid) {
+    return std::nullopt;
+  }
+  auto mode = described.getMode();
+  return desktop::compositor::scaleFromSize(mode.getWidth(), mode.getHeight(),
+                                            edid->widthMillimeters, edid->heightMillimeters);
+}
+
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
   executor_.spawn(follow(engine));
 }
@@ -7990,7 +8071,9 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       co_return;
     }
     generation = listed.results().getGeneration();
-    for (auto described : listed.results().getOutputs()) {
+    auto listing = listed.results().getOutputs();
+    auto lowest = listing.size() ? listing[0].getIdentifier() : 0;
+    for (auto described : listing) {
       auto identifier = described.getIdentifier();
       if (!described.getConnected() || !described.getModes().size()) {
         continue;
@@ -8002,6 +8085,8 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
+        known->first = identifier == lowest;
+        known->sizeScale = sizeScaleOf(described);
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
         if (auto identity = identityOf(described);
             identity != known->identity || builtIn != known->builtIn) {
@@ -8010,6 +8095,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
           arrange();
           wake();
         }
+        applyScale(*known, scaleFor(*known));
         noticeOutputs();
         continue;
       }
@@ -8019,7 +8105,9 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.identity = identityOf(described);
       output.connector = described.getConnector().cStr();
       output.builtIn = described.getBuiltIn();
-      output.scale = scale_;
+      output.first = identifier == lowest;
+      output.sizeScale = sizeScaleOf(described);
+      output.scale = scaleFor(output);
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
                                 described.getConnector().cStr());
@@ -8257,13 +8345,20 @@ int main(int, char *argv[], char *[]) {
   screen.probeBacklight();
 
   // A scale or brightness saved while this runs is applied immediately.
+  screen.chooseScales([&displaySettings](const std::string &identity) {
+    return displaySettings.monitorScale(identity);
+  });
   displaySettings.follow(
       executor,
       [&screen](uint32_t scale) {
         if (screen.rescale(scale)) {
-          desktop::base::logInfo("The screen is at a scale of %u/120.", scale);
+          desktop::base::logInfo("The system scale is %u/120.", scale);
           screen.wake();
         }
+      },
+      [&screen] {
+        screen.rescaleOutputs();
+        screen.wake();
       },
       [&screen](double percent) { screen.brighten(percent); });
 

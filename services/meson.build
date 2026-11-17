@@ -837,6 +837,18 @@ recovery_test = executable(
 )
 test('GPU recovery', recovery_test)
 
+# Each display's scale: from its EDID's size, and which of the settings decides it.
+display_scale_test = executable(
+  'display-scale-test',
+  files('compositor/display-scale_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('Display scales', display_scale_test)
+
 # The cursor the display draws: what is told to it and when.
 cursor_plane_test = executable(
   'cursor-plane-test',
