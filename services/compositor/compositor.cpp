@@ -5011,6 +5011,8 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
     desktop::base::logWarning("The saved workspaces were not used, since %s.", why.c_str());
     return;
   }
+  // The displays connected may have a saved place, read after they were arranged without one.
+  arrangeOutputs();
 
   for (auto &output : outputs_) {
     output->scene.settleWorkspace();
