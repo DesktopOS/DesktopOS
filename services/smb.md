@@ -118,7 +118,7 @@ share's maximal access):
   costs the connection nothing while nothing changes, and the handle is closed once nothing
   watches the directory. A listing the server answered from before a change this machine made
   there, as one a notification sets off can be, leaves that change as made: the name stays where
-  it was put, or gone.
+  it was put, or gone, and a length, time or mode set from here stays as set.
 
 ## Leases
 
@@ -204,7 +204,9 @@ synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a fil
 directory, renaming a directory with one listed inside it, a directory refusing removal while it
 holds a file, a file removed while open read
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
-and a time set reaching the server. After that:
+and a time set reaching the server and staying set here. The share's directory is watched from the
+renames on, as Files watches the folder it shows, so the listings its notifications set off run
+beside these changes. After that:
 
 - a file written and held open, neither synced nor closed, reads as written through `smb get`, whose
   open breaks the lease that let the writes wait here;

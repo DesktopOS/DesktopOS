@@ -187,10 +187,10 @@ private:
   // Forgets a name that is gone: where it was, what it was, what it owed and its lease.
   void forget(filesystem::Inode inode);
 
-  // Records that the format changed where an inode is, once the server has: made, renamed or
-  // removed it. A listing under way meanwhile may show the server as it was before, so list() keeps
-  // what the format did over what it shows.
-  void moved(filesystem::Inode inode);
+  // Records that the format changed an inode, once the server has: made, renamed or removed it, or
+  // set its length, time or mode. A listing under way meanwhile may show the server as it was
+  // before, so list() keeps what the format did over what it shows.
+  void recordChange(filesystem::Inode inode);
 
   // Opens with `open`, asking for the inode's lease, and again with a new key if the server
   // refuses that one.
@@ -240,10 +240,10 @@ private:
 
   std::unordered_map<filesystem::Inode, Node> nodes_;
 
-  // Counts the format's changes to where inodes are (moved()), and, while any listing is under way,
+  // Counts the format's changes to inodes (recordChange()), and, while any listing is under way,
   // the count at each inode's latest, which a listing compares with the count when it began.
-  uint64_t moves_ = 0;
-  std::unordered_map<filesystem::Inode, uint64_t> movedAt_;
+  uint64_t changes_ = 0;
+  std::unordered_map<filesystem::Inode, uint64_t> changedAt_;
   unsigned listingsUnderway_ = 0;
   std::unordered_map<filesystem::Inode, filesystem::Entry> entries_;
   std::unordered_map<std::string, filesystem::Inode> madeUp_;

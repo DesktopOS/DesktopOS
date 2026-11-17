@@ -9589,9 +9589,10 @@ static int useSmbMount() {
     unlink(copy.c_str());
   }
 
-  // The share's directory is watched through what follows, as Files watches the folder it shows:
-  // the listings each change sets off, which the server may answer from before a change made here
-  // after them, must not undo it.
+  // The share's directory is watched through what follows, up to the server restarting, as Files
+  // watches the folder it shows: the listings each change sets off, which the server may answer
+  // from before a change made here after them, must not undo it, whether to a name or to a file's
+  // length, time or mode.
   desktop::base::Executor watchedExecutor;
   auto watchedCalls = 0;
   auto watched = std::make_unique<desktop::vfs::PathWatch>(
@@ -9646,7 +9647,6 @@ static int useSmbMount() {
   check(!unlink((target + "/made/moved.txt").c_str()) && !rmdir((target + "/made").c_str()),
         "removing a file and its directory failed");
   check(listing("").find("made") == std::string::npos, "a removed directory is on the server");
-  watched.reset();
 
   // Removed while open: still read through what has it, and gone from the share once closed.
   {
@@ -9686,6 +9686,11 @@ static int useSmbMount() {
   // 2023-11-14 22:13 in UTC, a day later at most anywhere east of it.
   check(listing("").find("2023-11-1") != std::string::npos, "a time set did not reach the server");
   check(!unlink((target + "/large.bin").c_str()), "removing a large file failed");
+
+  // The watch ends once its coroutine sees it stopped and closes its channel, which only running
+  // its executor lets it do; until then the share goes on listening for it.
+  watched.reset();
+  watchedExecutor.drain();
 
   // The server restarting loses every connection to it, and the share is connected again for what
   // is asked of it next: its directory, listed again once a second old, and a file made in it.

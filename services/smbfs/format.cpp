@@ -139,10 +139,10 @@ filesystem::Inode ShareFormat::inodeOf(uint64_t fileId, filesystem::Inode parent
   return inode;
 }
 
-void ShareFormat::moved(filesystem::Inode inode) {
-  ++moves_;
+void ShareFormat::recordChange(filesystem::Inode inode) {
+  ++changes_;
   if (listingsUnderway_) {
-    movedAt_[inode] = moves_;
+    changedAt_[inode] = changes_;
   }
 }
 
@@ -184,14 +184,14 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     explicit Underway(ShareFormat &listing) : format(listing) { ++format.listingsUnderway_; }
     ~Underway() {
       if (!--format.listingsUnderway_) {
-        format.movedAt_.clear();
+        format.changedAt_.clear();
       }
     }
   } underway(*this);
-  auto began = moves_;
-  auto movedSince = [&](filesystem::Inode inode) {
-    auto at = movedAt_.find(inode);
-    return (at != movedAt_.end()) && (at->second > began);
+  auto began = changes_;
+  auto changedSince = [&](filesystem::Inode inode) {
+    auto at = changedAt_.find(inode);
+    return (at != changedAt_.end()) && (at->second > began);
   };
 
   smb::Open open;
@@ -227,8 +227,9 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
   into.clear();
   into.reserve(listed.size());
   std::unordered_set<filesystem::Inode> included;
-  // A name the format made, renamed or removed while the server listed is where the format put it,
-  // as the listing may show the server from before: under its name now, if it is still here.
+  // A name the format made, renamed, removed or changed the length, time or mode of while the
+  // server listed is as the format left it, since the listing may show the server from before:
+  // under its name now, if it is still here.
   auto keep = [&](filesystem::Inode inode) {
     auto node = nodes_.find(inode);
     if ((node != nodes_.end()) && (node->second.parent == directory) &&
@@ -241,7 +242,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     if (hidden(found.name)) {
       continue;
     }
-    if (auto inode = identify(found.fileId, directory, found.name); movedSince(inode)) {
+    if (auto inode = identify(found.fileId, directory, found.name); changedSince(inode)) {
       keep(inode);
       continue;
     }
@@ -270,7 +271,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     }
     into.push_back(known(entry.inode));
   }
-  for (const auto &[inode, at] : movedAt_) {
+  for (const auto &[inode, at] : changedAt_) {
     if (at > began) {
       keep(inode);
     }
@@ -535,6 +536,7 @@ base::Async<bool> ShareFormat::truncate(filesystem::Reader &, const filesystem::
     }
     entries_[file.inode].size = size;
     owed_[file.inode].length.reset();
+    recordChange(file.inode);
   }
   into = known(file.inode);
   co_return true;
@@ -603,6 +605,7 @@ base::Async<bool> ShareFormat::setMode(filesystem::Reader &, const filesystem::P
     co_return false;
   }
   entries_[target.inode].mode = modeOf(isDirectory, kept);
+  recordChange(target.inode);
   into = known(target.inode);
   co_return true;
 }
@@ -650,7 +653,7 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   uint64_t id = 0;
   (void)co_await tree_->identity(opened.id, id);
   auto inode = inodeOf(id, directory, name);
-  moved(inode);
+  recordChange(inode);
   if (open.lease) {
     auto &lease = leases_[inode];
     if (lease.key != smb::LeaseKey{}) {
@@ -710,7 +713,7 @@ base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode di
     co_return false;
   }
   forget(*inode);
-  moved(*inode);
+  recordChange(*inode);
   co_return true;
 }
 
@@ -735,7 +738,7 @@ base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode di
     co_return false;
   }
   nodes_[*inode] = Node{directory, hiddenName};
-  moved(*inode);
+  recordChange(*inode);
   removed_[*inode] = target;
   into = *inode;
   co_return true;
@@ -747,7 +750,7 @@ base::Async<bool> ShareFormat::release(filesystem::Reader &, filesystem::Inode o
   auto lease = leaseFor(orphan, false);
   removed_.erase(orphan);
   forget(orphan);
-  moved(orphan);
+  recordChange(orphan);
   if (path.empty()) {
     co_return true;
   }
@@ -808,10 +811,10 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
     } else {
       forget(*replaced);
     }
-    moved(*replaced);
+    recordChange(*replaced);
   }
   nodes_[*inode] = Node{into, to};
-  moved(*inode);
+  recordChange(*inode);
   renamed = known(*inode);
   co_return true;
 }
@@ -855,6 +858,7 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
       entry.size = owe.length.value_or(entry.size);
       entry.modified = owe.modified.value_or(entry.modified);
       owed_.erase(file);
+      recordChange(file);
     }
   }
   // Marked before the request, which other requests may run beside, changing the list; a write
