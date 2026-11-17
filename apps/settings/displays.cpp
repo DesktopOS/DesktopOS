@@ -246,8 +246,11 @@ bool DisplaysPage::writeDisplay(const ShownDisplay &display, std::string_view ke
                                 std::string &why) {
   Diagnostic error;
   auto store = domain::open({}, "system.display", error);
-  if (!store || !store->set(path::join({"displays", display.identity, std::string(key)}),
-                            std::move(value), error)) {
+  // Set in the store, then written to the user's file, which is what the compositor follows.
+  if (!store ||
+      !store->set(path::join({"displays", display.identity, std::string(key)}), std::move(value),
+                  error) ||
+      !store->save(error)) {
     why = error.format();
     return false;
   }

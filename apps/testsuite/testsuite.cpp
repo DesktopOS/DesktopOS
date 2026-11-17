@@ -131,6 +131,7 @@
 #include <service_registry.rpc.h>
 #include <set>
 #include <settings/json.h>
+#include <settings/path.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <signal.h>
@@ -18781,6 +18782,55 @@ static int useOutputs() {
           }
           panel.close();
         }
+      }
+    }
+
+    // A scale saved for the second display alone, as Settings' Display Arrangement page saves it,
+    // reaches that output and no other; removing it gives back what its EDID's size gives.
+    {
+      auto scaleOf = [&compositor](uint32_t index) -> desktop::base::Async<uint32_t> {
+        auto request = compositor.outputsRequest();
+        request.setSince(0);
+        auto answer = co_await request.send();
+        auto outputs =
+            answer.ok() ? answer.results().getOutputs() : capnp::List<::OutputUse>::Reader();
+        co_return index < outputs.size() ? outputs[index].getScale() : 0;
+      };
+      auto identityOf = [&compositor]() -> desktop::base::Async<std::string> {
+        auto request = compositor.outputsRequest();
+        request.setSince(0);
+        auto answer = co_await request.send();
+        auto outputs =
+            answer.ok() ? answer.results().getOutputs() : capnp::List<::OutputUse>::Reader();
+        co_return outputs.size() > 1 ? std::string(outputs[1].getIdentity().cStr()) : std::string();
+      };
+      auto identity = co_await identityOf();
+      auto save = [&identity](std::optional<double> scale) {
+        desktop::settings::Diagnostic error;
+        auto store = desktop::settings::domain::open({}, "system.display", error);
+        auto key = desktop::settings::path::join({"displays", identity, "scale"});
+        return store &&
+               (scale ? store->set(key, desktop::settings::Value(*scale), error)
+                      : store->remove(desktop::settings::path::join({"displays", identity}),
+                                      error)) &&
+               store->save(error);
+      };
+      auto settled = [&](uint32_t first, uint32_t second) -> desktop::base::Async<bool> {
+        for (int tries = 0; tries < 50; ++tries) {
+          if ((co_await scaleOf(0) == first) && (co_await scaleOf(1) == second)) {
+            co_return true;
+          }
+          usleep(100 * 1000);
+        }
+        co_return false;
+      };
+      if (identity.empty() || !save(2.0)) {
+        fail("a scale could not be saved for the second display");
+      } else if (!co_await settled(120, 240)) {
+        fail("the scale saved for the second display did not reach it alone");
+      }
+      if (!save(std::nullopt) || !co_await settled(120, 120)) {
+        fail("removing the second display's scale did not give back its EDID's");
       }
     }
 

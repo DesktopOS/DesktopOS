@@ -61,8 +61,8 @@ private:
   std::vector<ui::Element> view();
   void perform(Request request);
   base::Async<bool> run(Request request);
-  // Writes `value` as `key` of `display`'s entry in system.display.displays. False with `why` if
-  // it could not.
+  // Writes `value` as `key` of `display`'s entry in system.display.displays, saving it to the
+  // user's settings file. False with `why` if it could not.
   bool writeDisplay(const ShownDisplay &display, std::string_view key, Value value,
                     std::string &why);
 
