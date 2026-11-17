@@ -1,3 +1,4 @@
+#include "displays.h"
 #include "privacy.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
@@ -181,13 +182,15 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  // The Privacy page follows the domains; settings:privacy opens on it.
+  // The Privacy and Displays pages follow the domains; settings:privacy and settings:displays open
+  // on them.
   PrivacyPage privacy(executor);
+  DisplaysPage displays(executor);
   FormWindow application(executor, std::move(registry),
                          {.name = "Settings",
                           .smoke = smoke,
                           .domain = std::move(domain),
-                          .pages = {privacy.page()},
+                          .pages = {privacy.page(), displays.page()},
                           .applications = [] {
                             applications::Catalog catalog;
                             catalog.read();
@@ -198,6 +201,7 @@ int run(int argc, char **argv) {
                             return choices;
                           }});
   privacy.attach(application.host);
+  displays.attach(application.host);
   executor.spawn(application.start());
   executor.run();
   privacy.stop();

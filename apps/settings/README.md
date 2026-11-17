@@ -10,7 +10,7 @@ and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
 the window's left side names each domain, and the window shows the settings of the one selected
 there beside it; choosing another shows its settings instead. It also names the
-[Privacy](#privacy) page. Applications' domains are not shown: an
+[Privacy](#privacy) and [Display Arrangement](#display-arrangement) pages. Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
 
@@ -96,7 +96,7 @@ reading the domain through its registry rather than opening it a second time. Sc
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
-The list names the `system` domains and the Privacy page first, then the rest, each alphabetically
+The list names the `system` domains and the Privacy and Display Arrangement pages first, then the rest, each alphabetically
 by the title it shows, and the window opens on the first, or on the one `--domain` names, as in
 `Settings --domain system.display`, or a `settings:system.display`
 [intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
@@ -165,6 +165,25 @@ A map being edited keeps its entries when its domain changes elsewhere, with its
 controls refreshed as any others are; one nobody is editing is read again whole,
 so an entry another program adds appears. A map inside a map's entry is not
 edited in the window.
+
+## Display Arrangement
+
+The Display Arrangement page is listed with the domains, but is not one: the displays the
+compositor composes onto, as `Compositor.outputs` reports them ([displays.cpp](displays.cpp)).
+`Settings --domain displays`, or a `settings:displays` intent, opens on it. A picture shows each
+display in use where it sits beside the others, numbered and named by its EDID, or as the built-in
+display, or by its connector ([arrangement.h](arrangement.h)). Dragging one there and letting it go
+asks the compositor to put it there (`Compositor.placeOutput`), which moves it the least that has it
+touch another without overlapping, and lines it up with a neighbor within a few units
+([windows.md](../../services/windows.md#workspaces)); the picture then shows where it went. The
+compositor keeps that for the set of displays connected. Below the picture each display has its
+mode, its connector, whether it is built in or in use, and a Scale drop-down of the scales the
+Display page offers: the built-in display's, or the first output's where none is built in, is
+`system.display.scale`, and every other display's is its entry in `system.display.monitors`, by
+identity, which the Display page does not show. The page reads the displays each time it is chosen
+and after each change, waiting up to a second for the compositor to take a scale; a display
+plugged in while it is shown appears the next time. It acts at once, as the Privacy page does, and
+Settings declares `windows:displays` for it.
 
 ## Privacy
 

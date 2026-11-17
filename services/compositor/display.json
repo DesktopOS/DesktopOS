@@ -20,7 +20,8 @@
     "monitors": {
       "type": "object",
       "title": "Displays",
-      "description": "Each display's own scale, by its identity as the compositor reports it. A display without one, other than the built-in display or the first output, takes the scale its size gives.",
+      "description": "Each display's own scale, by its identity as the compositor reports it. A display without one, other than the built-in display or the first output, takes the scale its size gives. Settings' Display Arrangement page sets these by the displays connected.",
+      "x-ui-hidden": true,
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,

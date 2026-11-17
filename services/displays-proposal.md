@@ -214,13 +214,10 @@ carry its commits and answer them, so one output's refreshes do not pace another
 output going away and the records of the sets of displays, tested on the build machine. The arrow keys, Super+Alt and dragging cross
 output edges as [windows.md](windows.md#workspaces) describes. Each output has its own scale and
 caption face; its windows are laid out in its own pixels and placed for input in the space every
-output shares ([windows.md](windows.md#coordinates-and-scaling)). Still to come:
-
-- Placing outputs as a person arranges them. `Screen::arrangeOutputs` puts them side by side in the
-  order they were lit; a class tested on the build machine would hold the arrangement.
-- Settings' displays page, from `Compositor.outputs`, which reports each output's connector,
-  identity, whether it is in use, its place and logical size, and its scale, and
-  `Compositor.workspaces` each workspace's output.
+output shares ([windows.md](windows.md#coordinates-and-scaling)). Outputs sit where a person puts
+them on Settings' Display Arrangement page ([apps/settings/README.md](../apps/settings/README.md#display-arrangement)),
+through `Compositor.placeOutput`, which `arrangement::arrange` ([arrangement.h](compositor/arrangement.h))
+keeps touching and apart, and the record of the set of displays keeps.
 
 On the GPU, every output composes there once lit: one `GpuDevice` holds the Vulkan context and the
 window buffers, which every output samples in place, and each output has a `GpuBackend` of its
@@ -365,7 +362,7 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 3. Several outputs: arrangement, workspaces per output, pointer and keys across outputs (done 2026-11-16, with outputs placed in the order they were lit until step 5's settings) | QEMU, host tests | 2 |
 | 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings (done 2026-11-16) | QEMU | 3 |
-| 6. A panel per output (done 2026-11-16), workspace buttons between panels (done 2026-11-17), Settings' displays page | QEMU | 3 |
+| 6. A panel per output (done 2026-11-16), workspace buttons between panels and Settings' Display Arrangement page (done 2026-11-17) | QEMU | 3 |
 | L2-L4. Lighting (L2 lit the Dell on 2026-11-17), the calculation, unplugging | Laptop | L0, L1, 4 |
 | L5-L6. The GPU path (written 2026-11-17) and sleeping | Laptop | L4 |
 

@@ -403,7 +403,8 @@ message, and checks against it. Known cases:
   read another's windows or drive it. The [trusted path](#policy-and-the-trusted-path) depends on
   them. **Built** for what exists: the clipboard is the program's with focus, and the panel,
   overlays, closing every window, brightness and workspaces need `windows:desktop`
-  ([windows.md](services/windows.md#clipboard)). There is no capture or synthesized input; each
+  ([windows.md](services/windows.md#clipboard)); arranging the displays needs that or
+  `windows:displays`, which Settings declares and no bundle may. There is no capture or synthesized input; each
   would be a scope of its own. [Automation](library/automation/README.md), which reads and drives
   another window's controls in its own process rather than through the compositor's input, is
   one, `windows:automate`, which no bundle may declare, and it never reaches the trusted window or

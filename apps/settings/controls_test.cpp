@@ -1,4 +1,5 @@
 #include "../shell/model.h"
+#include "arrangement.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
@@ -3830,7 +3831,58 @@ void previewing() {
         "a window no one decodes for never opens");
 }
 
+// The Displays page's picture of the displays: dragging one reports where it was let go, in logical
+// units, and a press that does not move, or one beside the displays, reports nothing.
+void displayArrangement() {
+  std::vector<ShownDisplay> displays(2);
+  displays[0] = {0, "eDP", "panel", "", true, true, 0, 0, 1536, 864, 150, 1920, 1080};
+  displays[1] = {1, "DP-1", "dell", "DELL U2515H", false, true, 1536,
+                 0, 2560,   1440,   120,           2560,  1440};
+  std::vector<std::tuple<uint32_t, int32_t, int32_t>> placed;
+  ui::Tree tree;
+  tree.update(arrangement("arrangement", displays, [&](uint32_t identifier, int32_t x, int32_t y) {
+    placed.emplace_back(identifier, x, y);
+  }));
+  tree.layout(640, ArrangementControl::kHeight, 0);
+  const auto *node = tree.find("arrangement");
+  if (!node) {
+    check(false, "the arrangement is laid out");
+    return;
+  }
+  auto fit = ArrangementFit::of(displays, node->bounds);
+  auto panel = fit.rect(displays[0]);
+  auto monitor = fit.rect(displays[1]);
+  check(fit.factor > 0 && panel.x + panel.width == monitor.x && panel.y == monitor.y,
+        "the displays are drawn where they sit, side by side");
+  check(monitor.x + monitor.width <= node->bounds.width - ArrangementFit::kMargin + 1 &&
+            panel.x >= ArrangementFit::kMargin - 1,
+        "the displays fit inside the margin");
+  check(displays[0].title() == "Built-in display" && displays[1].title() == "DELL U2515H",
+        "a display is named by its EDID, or as the built-in display");
+
+  auto cx = monitor.x + monitor.width / 2;
+  auto cy = monitor.y + monitor.height / 2;
+  click(tree, cx, cy);
+  check(placed.empty(), "a press on a display that does not move places nothing");
+  click(tree, 2, 2);
+  check(placed.empty(), "a press beside the displays places nothing");
+
+  // Dragged to the left of the panel, by the panel's width and the monitor's.
+  auto by = -(panel.width + monitor.width);
+  tree.press(cx, cy);
+  tree.hover(cx + by, cy);
+  tree.release(cx + by, cy);
+  if (placed.size() != 1) {
+    check(false, "a display dragged and let go is placed");
+  } else {
+    auto [identifier, x, y] = placed[0];
+    check(identifier == 1 && std::abs(x - (1536 - 1536 - 2560)) <= 16 && y == 0,
+          "it is placed where it was let go, in logical units");
+  }
+}
+
 int tests(const char *output) {
+  displayArrangement();
   tables();
   tableOutlines();
   tableDrags();
