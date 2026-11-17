@@ -407,7 +407,7 @@ public:
 
   // What the Scene draws for `memory`, as it is now shown.
   Buffer sceneBuffer(const WindowMemory &memory) const {
-    auto drawn = buffers_.drawn(memory);
+    auto drawn = buffers_.drawn(memory, *scene_);
     Buffer buffer{std::move(drawn.image), showingScale_, std::move(drawn.keep), memory.translucent};
     buffer.scanout = memory.scanout;
     return buffer;

@@ -742,7 +742,8 @@ public:
 
   std::optional<desktop::compositor::WindowMemory>
   make(uint32_t width, uint32_t height, bool translucent, std::string &why) override;
-  desktop::compositor::Drawn drawn(const desktop::compositor::WindowMemory &memory) override;
+  desktop::compositor::Drawn drawn(const desktop::compositor::WindowMemory &memory,
+                                   const Scene &scene) override;
   std::optional<desktop::compositor::WindowMemory>
   attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
          std::string &why, desktop::SystemCallError &error) override;
@@ -3387,10 +3388,14 @@ void Screen::cursorChanged(bool image) {
     }
   }
 
-  // Input can damage the scene without moving what the display draws, and the Scene draws what the
-  // display does not.
-  if (!out().cursorPlane.on() || out().scene.dirty() || out().scene.animating()) {
-    wake();
+  // Input can damage a scene without moving what a display draws, and each Scene draws the cursor
+  // its display does not, which every output but the first does.
+  noticeCurrent();
+  for (auto &output : outputs_) {
+    if (output->active &&
+        (!output->cursorPlane.on() || output->scene.dirty() || output->scene.animating())) {
+      wake(*output);
+    }
   }
 }
 
@@ -6058,8 +6063,11 @@ std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, ui
   return rasterBuffers_.make(width, height, translucent, why);
 }
 
-desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory &memory) {
-  if (!onGpu()) {
+desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory &memory,
+                                         const Scene &scene) {
+  // Only the first output composes on the GPU. Every other draws its windows' pages on the CPU, and
+  // a buffer drawn on the GPU, which has none, shows nothing there.
+  if (!onGpu() || (&scene != &out().scene)) {
     memory.mirror.reset();
     return {memory.raster, memory.keep};
   }

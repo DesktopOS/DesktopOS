@@ -25,6 +25,9 @@ struct Scanout;
 // A copy of a buffer that the GPU composing now cannot sample; see Mirror below.
 struct Mirror;
 
+// What one output draws; see scene.h.
+class Scene;
+
 // The memory behind one window buffer: the pages its client maps and draws into, and the images
 // the Scene draws it with. See Window.acquire in window.capnp. A buffer the client drew on the GPU
 // (Window.attach) has neither pages nor a raster image, only a texture.
@@ -109,9 +112,10 @@ public:
   virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
                                            std::string &why) = 0;
 
-  // The image the Scene draws a buffer with, for the canvas it composes into now, as the buffer is
-  // shown: called each time it is, which is how a mirror learns its buffer has changed.
-  virtual Drawn drawn(const WindowMemory &memory) = 0;
+  // The image `scene` draws a buffer with, for the canvas it composes into now, as the buffer is
+  // shown: called each time it is, which is how a mirror learns its buffer has changed. Each output
+  // has a scene of its own and may compose on a CPU or a GPU, so the image follows the scene.
+  virtual Drawn drawn(const WindowMemory &memory, const Scene &scene) = 0;
 
   // A buffer of memory the client drew on the GPU, given by a channel to its GpuResource, or
   // nothing with `why` and the error Window.attach answers.
@@ -157,6 +161,8 @@ public:
     }
   }
 
-  Drawn drawn(const WindowMemory &memory) override { return {memory.raster, memory.keep}; }
+  Drawn drawn(const WindowMemory &memory, const Scene &) override {
+    return {memory.raster, memory.keep};
+  }
 };
 } // namespace desktop::compositor
