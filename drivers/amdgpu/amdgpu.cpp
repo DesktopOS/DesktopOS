@@ -1438,6 +1438,8 @@ private:
   // its interrupt, which presenting through Gpu relies on; see The display engine in the README.
   // True if the interrupt arrived.
   base::Async<bool> checkFlip() {
+    // Cleared first, so a status left from before cannot stand in for this flip's interrupt.
+    mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptClear);
     mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptEnable);
     auto high = read(kHubp0SurfaceAddressHigh);
     auto low = read(kHubp0SurfaceAddress);

@@ -166,13 +166,22 @@ void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
   if (underflowed()) {
     base::logError("Pipe %u underflowed before it was given to the Presenter.", instance_);
   }
-  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptEnable);
+  enableFlipInterrupt();
   lit_ = true;
 
   // A pipe lit afresh has the cursor's registers at their defaults.
   cursorProgrammed_ = false;
   programCursor();
   settled_.notify();
+}
+
+// Firmware's flips leave the status raised, and enabling the interrupt over it raises one at once:
+// the first pipe starts at bind, before the IH ring is up, which then lost that interrupt, and with
+// its status never cleared, no flip raised another on the laptop (2026-11-17). So the status is
+// cleared first, as the handler clears it.
+void Presenter::enableFlipInterrupt() {
+  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptClear);
+  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptEnable);
 }
 
 base::Async<bool> Presenter::stop() {
@@ -547,7 +556,7 @@ base::Async<bool> Presenter::suspend() {
 
 // Waking reset the pipe, so what it shows, deferred or not, is programmed whole as it unblanks.
 base::Async<bool> Presenter::resume() {
-  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptEnable);
+  enableFlipInterrupt();
   if (!deferred_) {
     deferred_ = Surface{shown_, programmed_};
   }

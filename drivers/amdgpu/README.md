@@ -113,8 +113,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     the pump timestamps, and on a timeout whether the fence was written and the IH's
     pointers and status. Entries other than those the checks wait for are logged, the
     first sixteen only.
-13. Once SDMA's traps have arrived, enables the first pipe's flip interrupt and flips
-    it to the surface it already shows, as amdgpu does when it first programs the
+13. Once SDMA's traps have arrived, clears the flip status firmware's flips left on the
+    first pipe, enables its flip interrupt and flips it to the surface it already shows, as amdgpu does when it first programs the
     plane, calling `logSync` first. Nothing on the screen changes; the flip waits for
     vertical sync. The driver logs whether the flip was pending after the write, when
     it completed (polled every millisecond) and when its interrupt (client DCE, source

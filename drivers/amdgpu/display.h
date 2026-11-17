@@ -188,6 +188,8 @@ private:
   };
 
   bool holds(const void *owner, uint64_t begin, uint64_t end) const;
+  // The pipe's flip interrupt on, after clearing any flip status it had.
+  void enableFlipInterrupt();
   // The first pipe's register `first` as this pipe's: its hub's, its timing generator's, its DPP's,
   // and the cursor update lock of the output pipe it feeds.
   Register hubp(const Register &first) const;
