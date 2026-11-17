@@ -10,6 +10,7 @@
 
 #include "dcn.h"
 
+#include <algorithm>
 #include <base/log.h>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,9 @@ constexpr size_t kImageLengthAt = 24;
 constexpr unsigned kFirmwareInfo = 4;
 constexpr unsigned kGpioPinTable = 12;
 constexpr unsigned kDisplayObjectInfo = 22;
+constexpr unsigned kIntegratedSystemInfo = 30;
+// atom_integrated_system_info_v1_11's umachannelnumber, which v1.12 keeps.
+constexpr size_t kUmaChannelNumberAt = 43;
 
 // display_object_info_table_v1_4 and _v1_5: the header, the supported devices and the number of
 // paths, then each path in 16 bytes, whose first three words are the connector, its record list's
@@ -126,6 +130,15 @@ std::optional<VideoBios> VideoBios::fromVfct(std::span<const uint8_t> vfct, uint
         auto bytes = bios.atom_.bytes(info->offset, info->size);
         bios.bootupEngineClock_ = le32(bytes, 8);
         bios.bootupMemoryClock_ = le32(bytes, 12);
+      }
+      // The APU's memory channels, as amdgpu_atomfirmware_get_vram_info counts them, one where
+      // the table says none.
+      if (auto info = bios.atom_.dataTable(kIntegratedSystemInfo);
+          info && (info->format == 1) && ((info->content == 11) || (info->content == 12))) {
+        if (auto bytes = bios.atom_.bytes(info->offset, info->size);
+            bytes.size() > kUmaChannelNumberAt) {
+          bios.memoryChannels_ = std::max<uint32_t>(bytes[kUmaChannelNumberAt], 1);
+        }
       }
       return bios;
     }

@@ -80,6 +80,12 @@ int main() {
   check("its V_BLANK_START_END matches", built.verticalBlank == 0x001c0454);
   check("its VCOUNT_INIT matches", (built.vcountInit << 15) == 0x022a0000);
 
+  // And back: the panel's mode from what firmware left in OTG 0, and the monitor's from OTG 1.
+  check("the panel's mode reads back from its registers",
+        timingOf(built, panel().pixelClockKhz) == panel());
+  check("the monitor's mode reads back from its registers",
+        timingOf(lit, monitor().pixelClockKhz) == monitor());
+
   // The AVI InfoFrame amdgpu wrote to DIG 1's first generic packet.
   auto frame = aviInfoFrame(monitor());
   constexpr uint32_t kPayload[8] = {0x80081e4f, 0, 0x000005ca, 0x00000aa1, 0, 0, 0, 0};

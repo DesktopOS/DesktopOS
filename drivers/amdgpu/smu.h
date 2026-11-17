@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace desktop::amdgpu {
 
@@ -73,6 +74,11 @@ struct ClockLimits {
   // Whether the fabric's and SoC's ranges come from the SMU's clock table rather than amdgpu's
   // built-in levels.
   bool fromTable = false;
+  // The data fabric's and display controller's levels from the clock table, in MHz, in its order,
+  // which is slowest first: what amdgpu's display core chooses the display's clocks among
+  // (calculateBandwidth). Empty where the table is not used.
+  std::vector<uint32_t> fabricLevels;
+  std::vector<uint32_t> displayControllerLevels;
 
   // The limits for `graphics`, GetMinGfxclkFrequency's and GetMaxGfxclkFrequency's answers, with
   // the fabric's and SoC's ranges from the SMU's clock table, which it copies to `table`, or from

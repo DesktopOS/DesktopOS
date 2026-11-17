@@ -110,11 +110,17 @@ public:
   uint32_t bootupEngineClock() const { return bootupEngineClock_; }
   uint32_t bootupMemoryClock() const { return bootupMemoryClock_; }
 
+  // How many channels the APU's memory has, from the integrated system information table, which
+  // amdgpu's display core sizes the memory's bandwidth by; zero if the table is missing or of a
+  // version this driver does not read.
+  uint32_t memoryChannels() const { return memoryChannels_; }
+
 private:
   explicit VideoBios(AtomBios atom) : atom_(std::move(atom)) {}
 
   AtomBios atom_;
   uint32_t bootupEngineClock_ = 0;
   uint32_t bootupMemoryClock_ = 0;
+  uint32_t memoryChannels_ = 0;
 };
 } // namespace desktop::amdgpu

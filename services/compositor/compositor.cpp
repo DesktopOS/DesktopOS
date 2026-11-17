@@ -8306,8 +8306,8 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
   wanted.setRefreshMillihertz(mode.getRefreshMillihertz());
   auto configured = co_await request.send();
   if (configured.status() == desktop::SystemCallError::kNoCall) {
-    // A driver that cannot light this output, or not at this mode, as the AMD driver lights a
-    // connector only at a mode it has a recorded schedule for.
+    // A driver that cannot light this output, or not at this mode, as the AMD driver cannot light
+    // a DisplayPort display or a mode its hub cannot fetch beside the panel's.
     desktop::base::logInfo("Output %u's driver cannot light it.", identifier);
     co_return false;
   }

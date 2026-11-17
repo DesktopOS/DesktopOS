@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "bandwidth.h"
 #include "dcn.h"
 #include "display.h"
 #include "heap.h"
@@ -24,41 +25,6 @@
 #include <vector>
 
 namespace desktop::amdgpu {
-
-// What the hub needs to fetch one pipe's mode in time while another pipe is lit, and what lit pipes
-// share, as amdgpu's display mode library computes them for every lit pipe together: how the pipe
-// requests and its delivery deadlines and time-to-urgent settings (hubp1_program_requestor's and
-// hubp1_program_deadline's registers), where the timing generator starts each frame's fetch (its
-// global sync), the hub's watermarks, and the display clocks. Recorded from what amdgpu wrote for
-// one combination of displays; working them out for any is laptop phase L3 (see Lighting a
-// connector in the README).
-struct Schedule {
-  struct Setting {
-    // The first pipe's register, written at the lit pipe's.
-    Register reg;
-    uint32_t value;
-  };
-
-  // The hub's registers, in the order hubp1_setup writes them.
-  std::vector<Setting> hub;
-  // OTG_VSTARTUP_PARAM, OTG_VUPDATE_PARAM and OTG_VREADY_PARAM, and the line of the timing
-  // generator's second vertical interrupt, which amdgpu places by them.
-  uint32_t vstartup = 0;
-  uint32_t vupdate = 0;
-  uint32_t vready = 0;
-  uint32_t verticalInterrupt2 = 0;
-  // Each watermark set's five, the same in all four sets, in DCHUB reference clocks.
-  uint32_t watermarks[kWatermarksPerSet] = {};
-  // The display clock and the display controller's deep sleep floor, in MHz, for every lit pipe.
-  uint32_t displayClockMhz = 0;
-  uint32_t deepSleepMhz = 0;
-};
-
-// The schedule amdgpu used for a display at `timing` beside the built-in panel at
-// `panelPixelClockKhz`, if one was recorded: so far only the laptop's panel with a 2560x1440
-// monitor at 241.5 MHz, from the console capture (The HDMI port in the README).
-std::optional<Schedule> recordedSchedule(const display::Timing &timing,
-                                         uint32_t panelPixelClockKhz);
 
 // One of the display engine's pipes past the first, lighting a connector's display over TMDS, as
 // HDMI through a DP++ adaptor such as the laptop's HDMI port: its timing generator, output pipe,
@@ -79,14 +45,16 @@ public:
   unsigned instance() const { return instance_; }
   bool lit() const { return lit_; }
 
-  // Lights `path`'s display at `timing` with `schedule`, scanning out the surface at GPU `surface`,
-  // whose rows are `pitch` pixels apart: the clocks and watermarks for both displays, the timing
-  // generator started black, the stream encoder set up for HDMI with an AVI InfoFrame, the PHY
-  // started, then under the timing generator's update lock the pipe's power, fetch, format and
-  // blending, and the picture shown. Logs whether frames are going out and whether the pipe
-  // underflowed. False, after logging what failed, if a step did; what it got to is put out again.
+  // Lights `path`'s display at `timing` with `schedule`, its pipe's part of `bandwidth`, scanning
+  // out the surface at GPU `surface`, whose rows are `pitch` pixels apart: `bandwidth`'s clocks and
+  // watermarks, the timing generator started black, the stream encoder set up for HDMI with an AVI
+  // InfoFrame, the PHY started, then under the timing generator's update lock the pipe's power,
+  // fetch, format and blending, and the picture shown. Logs whether frames are going out and
+  // whether the pipe underflowed. False, after logging what failed, if a step did; what it got to
+  // is put out again.
   base::Async<bool> light(const DisplayPath &path, const display::Timing &timing,
-                          const Schedule &schedule, uint64_t surface, uint32_t pitch);
+                          const Bandwidth &bandwidth, const Schedule &schedule, uint64_t surface,
+                          uint32_t pitch);
 
   // Puts the display out as amdgpu did when the monitor was unplugged: the picture blanked and the
   // pipe taken out of blending, its fetch stopped and its power gated, the stream muted and its
@@ -108,7 +76,8 @@ private:
   bool transmitter(uint8_t action, const char *what);
   bool pixelClock(uint32_t kilohertz, const char *what);
 
-  void setClocks(uint32_t displays, uint32_t displayClockMhz, uint32_t deepSleepMhz);
+  void setClocks(uint32_t displays, uint32_t fabricMhz, uint32_t displayControllerMhz,
+                 uint32_t displayClockMhz, uint32_t deepSleepMhz);
   void writeWatermarks(std::span<const uint32_t> values);
   base::Async<bool> powerDomains(bool on);
   base::Async<bool> startTiming(const Schedule &schedule);
@@ -131,16 +100,19 @@ private:
   std::vector<uint32_t> aloneWatermarks_;
 };
 
-// The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI, at a mode
-// with a recorded Schedule beside the panel, scanning out a surface from the frame buffer heap,
-// and the pipe's Presenter, which flips it to a client's buffer and shows its cursor. Pipes 2 and
-// 3, and DisplayPort displays, wait for the schedules to be worked out (L3).
+// The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI, at any
+// mode the hub can fetch beside the panel's (calculateBandwidth), scanning out a surface from the
+// frame buffer heap, and the pipe's Presenter, which flips it to a client's buffer and shows its
+// cursor. Pipes 2 and 3, and DisplayPort displays, are not lit yet (see Lighting a connector in
+// the README).
 class PipeLighting final : public ConnectorLighting {
 public:
-  // `panelPixelClockKhz` and `panelDisplayClockMhz` are the panel's (Panel). `bios` and `heap` must
-  // outlive it.
+  // `panelPixelClockKhz` and `panelDisplayClockMhz` are the panel's (Panel). `levels` are the
+  // clocks the bandwidth calculation chooses among, which may be filled in later. `bios`, `heap`
+  // and `levels` must outlive it.
   PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios &bios, CarveOutHeap &heap,
-               uint32_t panelPixelClockKhz, uint32_t panelDisplayClockMhz);
+               const ClockLevels &levels, uint32_t panelPixelClockKhz,
+               uint32_t panelDisplayClockMhz);
 
   base::Async<SystemCallError> light(const Connector &connector, const display::Timing &timing,
                                      Surface &surface) override;
@@ -151,9 +123,14 @@ public:
   Presenter &pipePresenter() { return presenter_; }
 
 private:
+  // The panel's mode and this display's together, each surface in `tiling`.
+  Bandwidth bandwidthFor(const display::Timing &timing, bool hdmi, SurfaceTiling tiling) const;
+
+  const Mmio &mmio_;
   Pipe pipe_;
   Presenter presenter_;
   CarveOutHeap &heap_;
+  const ClockLevels &levels_;
   uint32_t panelPixelClockKhz_;
   // The connector the pipe shows, by identifier, and the surface it scans out.
   uint32_t owner_ = 0;

@@ -185,6 +185,12 @@ ClockLimits ClockLimits::read(const Smu &smu, const CarveOutRange &table, ClockR
     limits.fabric = fabric;
     limits.soc = soc;
     limits.fromTable = true;
+    for (const auto &level : clocks.fabric) {
+      limits.fabricLevels.push_back(level.frequency);
+    }
+    for (const auto &level : clocks.dcef) {
+      limits.displayControllerLevels.push_back(level.frequency);
+    }
   }
   base::logInfo("The SMU's clock levels in MHz: fabric %s, SoC %s, memory %s, display controller "
                 "%s.",

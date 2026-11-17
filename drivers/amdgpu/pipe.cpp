@@ -19,55 +19,6 @@
 namespace desktop::amdgpu {
 namespace {
 
-// The hub's registers as amdgpu wrote them for the laptop's 2560x1440 monitor on pipe 1 beside the
-// panel on pipe 0, for a linear surface, in the console capture (run1-console, trace lines
-// 35966-36011), in hubp1_setup's order.
-const Schedule::Setting kMonitorHub[] = {
-    {{Block::kDce, 2, 0x05e0, "HUBPRET0_HUBPRET_CONTROL"}, 0x00e40000},
-    {{Block::kDce, 2, 0x059b, "HUBPREQ0_DCN_EXPANSION_MODE"}, 0x00000056},
-    {{Block::kDce, 2, 0x0564, "HUBP0_DCHUBP_REQ_SIZE_CONFIG"}, 0x055d1b00},
-    {{Block::kDce, 2, 0x0565, "HUBP0_DCHUBP_REQ_SIZE_CONFIG_C"}, 0x00000000},
-    {{Block::kDce, 2, 0x05b6, "HUBPREQ0_BLANK_OFFSET_0"}, 0x00260016},
-    {{Block::kDce, 2, 0x05b7, "HUBPREQ0_BLANK_OFFSET_1"}, 0x00001721},
-    {{Block::kDce, 2, 0x05b8, "HUBPREQ0_DST_DIMENSIONS"}, 0x00021c9f},
-    {{Block::kDce, 2, 0x05b9, "HUBPREQ0_DST_AFTER_SCALER"}, 0x00000019},
-    {{Block::kDce, 2, 0x05cc, "HUBPREQ0_REF_FREQ_TO_PIX_FREQ"}, 0x0001970e},
-    {{Block::kDce, 2, 0x05bd, "HUBPREQ0_VBLANK_PARAMETERS_1"}, 0x00000195},
-    {{Block::kDce, 2, 0x05c1, "HUBPREQ0_NOM_PARAMETERS_0"}, 0x00000200},
-    {{Block::kDce, 2, 0x05c2, "HUBPREQ0_NOM_PARAMETERS_1"}, 0x00010e4f},
-    {{Block::kDce, 2, 0x05c5, "HUBPREQ0_NOM_PARAMETERS_4"}, 0x00000020},
-    {{Block::kDce, 2, 0x05c6, "HUBPREQ0_NOM_PARAMETERS_5"}, 0x000010e4},
-    {{Block::kDce, 2, 0x05ca, "HUBPREQ0_PER_LINE_DELIVERY"}, 0x000001fc},
-    {{Block::kDce, 2, 0x05be, "HUBPREQ0_VBLANK_PARAMETERS_2"}, 0x00000000},
-    {{Block::kDce, 2, 0x05c3, "HUBPREQ0_NOM_PARAMETERS_2"}, 0x00000000},
-    {{Block::kDce, 2, 0x05c4, "HUBPREQ0_NOM_PARAMETERS_3"}, 0x00000000},
-    {{Block::kDce, 2, 0x05c7, "HUBPREQ0_NOM_PARAMETERS_6"}, 0x00000020},
-    {{Block::kDce, 2, 0x05c8, "HUBPREQ0_NOM_PARAMETERS_7"}, 0x00000000},
-    {{Block::kDce, 2, 0x059c, "HUBPREQ0_DCN_TTU_QOS_WM"}, 0x08720000},
-    {{Block::kDce, 2, 0x059e, "HUBPREQ0_DCN_SURF0_TTU_CNTL0"}, 0x080031a4},
-    {{Block::kDce, 2, 0x05a0, "HUBPREQ0_DCN_SURF1_TTU_CNTL0"}, 0x08000000},
-    {{Block::kDce, 2, 0x05a2, "HUBPREQ0_DCN_CUR0_TTU_CNTL0"}, 0x080032e1},
-    {{Block::kDce, 2, 0x0569, "HUBP0_HUBPREQ_DEBUG_DB"}, 0x00000100},
-    {{Block::kDce, 2, 0x05ba, "HUBPREQ0_PREFETCH_SETTINS"}, 0x2a080000},
-    {{Block::kDce, 2, 0x05bb, "HUBPREQ0_PREFETCH_SETTINS_C"}, 0x00080000},
-    {{Block::kDce, 2, 0x05bc, "HUBPREQ0_VBLANK_PARAMETERS_0"}, 0x00000301},
-    {{Block::kDce, 2, 0x05bf, "HUBPREQ0_VBLANK_PARAMETERS_3"}, 0x00000195},
-    {{Block::kDce, 2, 0x05c0, "HUBPREQ0_VBLANK_PARAMETERS_4"}, 0x00000195},
-    {{Block::kDce, 2, 0x05c9, "HUBPREQ0_PER_LINE_DELIVERY_PRE"}, 0x000001fc},
-    {{Block::kDce, 2, 0x059f, "HUBPREQ0_DCN_SURF0_TTU_CNTL1"}, 0x000031a4},
-    {{Block::kDce, 2, 0x05a1, "HUBPREQ0_DCN_SURF1_TTU_CNTL1"}, 0x00000000},
-    {{Block::kDce, 2, 0x05a3, "HUBPREQ0_DCN_CUR0_TTU_CNTL1"}, 0x000032e1},
-    {{Block::kDce, 2, 0x059d, "HUBPREQ0_DCN_GLOBAL_TTU_CNTL"}, 0xe00004c3},
-};
-
-// The panel's pixel clock the recording was made beside, and the monitor's timing.
-constexpr uint32_t kRecordedPanelClockKhz = 138'650;
-constexpr uint32_t kRecordedClockKhz = 241'500;
-constexpr uint32_t kRecordedWidth = 2560;
-constexpr uint32_t kRecordedHeight = 1440;
-constexpr uint32_t kRecordedHorizontalTotal = 2720;
-constexpr uint32_t kRecordedVerticalTotal = 1481;
-
 // hubbub1_program_watermarks' arbitration settings: saturation at 60 us of the 48 MHz reference
 // clock, and 68 requests outstanding to the data fabric at least.
 constexpr uint32_t kArbSatLevel = 0x00000b40;
@@ -123,34 +74,6 @@ constexpr uint32_t kDisablePointVblank = 3;
 constexpr uint32_t kDomainOn = 0;
 constexpr uint32_t kDomainGated = 2;
 } // namespace
-
-std::optional<Schedule> recordedSchedule(const display::Timing &timing,
-                                         uint32_t panelPixelClockKhz) {
-  if ((panelPixelClockKhz != kRecordedPanelClockKhz) ||
-      (timing.pixelClockKhz != kRecordedClockKhz) || (timing.width != kRecordedWidth) ||
-      (timing.height != kRecordedHeight) || (timing.horizontalTotal != kRecordedHorizontalTotal) ||
-      (timing.verticalTotal != kRecordedVerticalTotal) || timing.interlaced) {
-    return std::nullopt;
-  }
-  Schedule schedule;
-  schedule.hub.assign(std::begin(kMonitorHub), std::end(kMonitorHub));
-  schedule.vstartup = 0x0000000d;
-  schedule.vupdate = 0x00fe02a8;
-  schedule.vready = 0x00000154;
-  schedule.verticalInterrupt2 = 0x0000001a;
-  // urgent 6.937 us, PTE and meta urgent 14.937, self refresh enter 21.937 and exit 20.541, DRAM
-  // clock change 23.937, at 48 MHz: the DTN log's values once the monitor's plane was lit.
-  schedule.watermarks[0] = 0x14d;
-  schedule.watermarks[1] = 0x2cd;
-  schedule.watermarks[2] = 0x41d;
-  schedule.watermarks[3] = 0x3da;
-  schedule.watermarks[4] = 0x47d;
-  // The display and DPP clocks were 245.134 MHz, for which amdgpu asked the SMU for 246, and the
-  // display controller's deep sleep floor 16.603 MHz, which it asked for as 17.
-  schedule.displayClockMhz = displayClockFor(timing.pixelClockKhz);
-  schedule.deepSleepMhz = 17;
-  return schedule;
-}
 
 Pipe::Pipe(base::Executor &executor, const Mmio &mmio, VideoBios &bios, unsigned instance,
            uint32_t aloneDisplayClockMhz)
@@ -213,9 +136,10 @@ bool Pipe::pixelClock(uint32_t kilohertz, const char *what) {
   return atom(atom::kSetPixelClock, parameters, what);
 }
 
-// rv1_update_clocks: how many displays are lit, the floors amdgpu gave the panel (which the two
-// displays together did not raise), and the display clock through the second mailbox.
-void Pipe::setClocks(uint32_t displays, uint32_t displayClockMhz, uint32_t deepSleepMhz) {
+// rv1_update_clocks: how many displays are lit, the data fabric's and display controller's
+// floors and the deep sleep floor, and the display clock through the second mailbox.
+void Pipe::setClocks(uint32_t displays, uint32_t fabricMhz, uint32_t displayControllerMhz,
+                     uint32_t displayClockMhz, uint32_t deepSleepMhz) {
   Smu smu(mmio_);
   auto report = [](const char *what, const Smu::Answer &answer) {
     if (!answer.ok()) {
@@ -224,14 +148,16 @@ void Pipe::setClocks(uint32_t displays, uint32_t displayClockMhz, uint32_t deepS
     }
   };
   report("SetDisplayCount", smu.send(smu10::kSetDisplayCount, displays));
-  report("SetHardMinFclkByFreq", smu.send(smu10::kSetHardMinFclkByFreq, Panel::kMinFabricClock));
+  report("SetHardMinFclkByFreq", smu.send(smu10::kSetHardMinFclkByFreq, fabricMhz));
   report("SetHardMinDcefclkByFreq",
-         smu.send(smu10::kSetHardMinDcefclkByFreq, Panel::kMinDcefClock));
+         smu.send(smu10::kSetHardMinDcefclkByFreq, displayControllerMhz));
   report("SetMinDeepSleepDcefclk", smu.send(smu10::kSetMinDeepSleepDcefclk, deepSleepMhz));
   auto display = smu.sendDisplay(smu10::kSetDispclkFreq, displayClockMhz);
   report("SetDispclkFreq", display);
-  base::logInfo("Display clock %u MHz for %u display(s) (asked %u); DENTIST_DISPCLK_CNTL %08x.",
-                display.value, displays, displayClockMhz, mmio_.read(kDentistDispclkCntl));
+  base::logInfo("Display clock %u MHz for %u display(s) (asked %u), fabric at least %u MHz, "
+                "display controller %u MHz, deep sleep %u MHz; DENTIST_DISPCLK_CNTL %08x.",
+                display.value, displays, displayClockMhz, fabricMhz, displayControllerMhz,
+                deepSleepMhz, mmio_.read(kDentistDispclkCntl));
 }
 
 // hubbub1_program_watermarks, every set the same, then the change taken at once
@@ -450,7 +376,11 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
   mmio_.modify(hubp, kHubpVtgSelect | kHubpBlankEnable | kHubpTtuDisable,
                (instance_ << kHubpVtgSelectShift) | kHubpBlankEnable | kHubpTtuDisable);
   for (const auto &setting : schedule.hub) {
-    mmio_.write(place(setting.reg, kHubpStride), setting.value);
+    if (setting.mask == ~0u) {
+      mmio_.write(place(setting.reg, kHubpStride), setting.value);
+    } else {
+      mmio_.modify(place(setting.reg, kHubpStride), setting.mask, setting.value & setting.mask);
+    }
   }
 
   mmio_.write(place(kCnvc0FormatControl, kDppStride), kCnvcExpansionMode);
@@ -501,6 +431,7 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
   mmio_.write(place(kHubp0TilingConfig, kHubpStride), kTilingLinear);
   mmio_.write(place(kHubp0SurfacePitch, kHubpStride), pitch - 1);
   mmio_.write(place(kHubp0SurfaceConfig, kHubpStride), kSurfaceFormatArgb8888);
+  mmio_.modify(place(kHubpret0Control, kHubpStride), kCrossbarAlphaCbCrMask, kCrossbarArgb);
   mmio_.write(place(kHubp0FlipControl, kHubpStride), 0);
   mmio_.write(place(kHubp0SurfaceAddressHigh, kHubpStride), static_cast<uint32_t>(surface >> 32));
   mmio_.write(place(kHubp0SurfaceAddress, kHubpStride), static_cast<uint32_t>(surface));
@@ -554,7 +485,8 @@ base::Async<bool> Pipe::report() {
 }
 
 base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &timing,
-                              const Schedule &schedule, uint64_t surface, uint32_t pitch) {
+                              const Bandwidth &bandwidth, const Schedule &schedule,
+                              uint64_t surface, uint32_t pitch) {
   path_ = path;
   timing_ = timing;
   if (aloneWatermarks_.empty()) {
@@ -570,8 +502,10 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
                 static_cast<char>('A' + path.transmitter));
 
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
-  setClocks(2, schedule.displayClockMhz, schedule.deepSleepMhz);
-  std::vector<uint32_t> watermarks(std::begin(schedule.watermarks), std::end(schedule.watermarks));
+  setClocks(2, megahertzFor(bandwidth.fabricKhz), megahertzFor(bandwidth.displayControllerKhz),
+            megahertzFor(bandwidth.displayClockKhz), megahertzFor(bandwidth.deepSleepKhz));
+  std::vector<uint32_t> watermarks(std::begin(bandwidth.watermarks),
+                                   std::end(bandwidth.watermarks));
   watermarks.push_back(kArbSatLevel);
   watermarks.push_back((aloneWatermarks_[kWatermarksPerSet + 1] & ~kArbMinRequestsOutstandingMask) |
                        kArbMinRequestsOutstanding);
@@ -642,7 +576,8 @@ base::Async<bool> Pipe::putOut() {
                kOptcInputClockEnable | kOptcInputClockGateDisable, 0);
   pixelClock(0, "powering the monitor's PLL down");
 
-  setClocks(1, aloneDisplayClockMhz_, Panel::kMinDeepSleepDcefClock);
+  setClocks(1, Panel::kMinFabricClock, Panel::kMinDcefClock, aloneDisplayClockMhz_,
+            Panel::kMinDeepSleepDcefClock);
   writeWatermarks(aloneWatermarks_);
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
   lit_ = false;
@@ -650,10 +585,10 @@ base::Async<bool> Pipe::putOut() {
 }
 
 PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
-                           CarveOutHeap &heap, uint32_t panelPixelClockKhz,
-                           uint32_t panelDisplayClockMhz)
-    : pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz),
-      presenter_(executor, mmio, kLightingPipe), heap_(heap),
+                           CarveOutHeap &heap, const ClockLevels &levels,
+                           uint32_t panelPixelClockKhz, uint32_t panelDisplayClockMhz)
+    : mmio_(mmio), pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz),
+      presenter_(executor, mmio, kLightingPipe), heap_(heap), levels_(levels),
       panelPixelClockKhz_(panelPixelClockKhz) {
   // The cursor's images for as long as the driver runs, as the panel's. Without them the output
   // answers kNoCall for the cursor, and the compositor draws its own.
@@ -664,22 +599,76 @@ PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios
   }
 }
 
+// The panel's mode as firmware left it in the first timing generator, beside `timing`.
+Bandwidth PipeLighting::bandwidthFor(const display::Timing &timing, bool hdmi,
+                                     SurfaceTiling tiling) const {
+  TimingRegisters registers;
+  registers.horizontalTotal = mmio_.read(kOtg0HTotal);
+  registers.horizontalSync = mmio_.read(kOtg0HSyncA);
+  registers.horizontalBlank = mmio_.read(kOtg0HBlankStartEnd);
+  registers.horizontalSyncNegative = mmio_.read(kOtg0HSyncACntl);
+  registers.verticalTotal = mmio_.read(kOtg0VTotal);
+  registers.verticalSync = mmio_.read(kOtg0VSyncA);
+  registers.verticalBlank = mmio_.read(kOtg0VBlankStartEnd);
+  registers.verticalSyncNegative = mmio_.read(kOtg0VSyncACntl);
+  const FetchedDisplay displays[] = {
+      {timingOf(registers, panelPixelClockKhz_), false, tiling, 0},
+      {timing, hdmi, tiling, 0},
+  };
+  return calculateBandwidth(displays, levels_);
+}
+
 base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
                                                  const display::Timing &timing, Surface &surface) {
   if (pipe_.lit() && (owner_ != connector.identifier)) {
     co_return SystemCallError::kOutOfBounds;
   }
   auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
-  auto schedule = recordedSchedule(timing, panelPixelClockKhz_);
-  if (!tmds || !schedule) {
-    auto refresh = timing.refreshMillihertz();
-    base::logInfo("%s: nothing recorded to light %ux%u at %u.%03u Hz (%u kHz) %s with; only "
-                  "the laptop's recorded HDMI mode lights so far.",
+  auto refresh = timing.refreshMillihertz();
+  if (!tmds) {
+    base::logInfo("%s: not lighting %ux%u at %u.%03u Hz over DisplayPort; only HDMI lights so "
+                  "far.",
                   connector.name.c_str(), timing.width, timing.height, refresh / 1000,
-                  refresh % 1000, timing.pixelClockKhz,
-                  tmds ? "beside the panel" : "over DisplayPort");
+                  refresh % 1000);
     co_return SystemCallError::kNoCall;
   }
+
+  // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one: the hub
+  // gets the watermarks and clocks that cover either, and the pipe the deadlines of each.
+  auto linear = bandwidthFor(timing, true, SurfaceTiling::kLinear);
+  if (!linear.supported) {
+    base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz) beside the panel: %s.",
+                  connector.name.c_str(), timing.width, timing.height, refresh / 1000,
+                  refresh % 1000, timing.pixelClockKhz, linear.why.c_str());
+    co_return SystemCallError::kNoCall;
+  }
+  auto tiled = bandwidthFor(timing, true, SurfaceTiling::kTiled);
+  auto bandwidth = linear;
+  const auto &schedule = linear.pipes[1];
+  std::vector<Schedule::Setting> tiledDeadlines;
+  if (!tiled.supported) {
+    base::logWarning("%s: the hub cannot fetch tiled surfaces in time at this mode (%s); a tiled "
+                     "buffer is fetched to the linear surface's deadlines.",
+                     connector.name.c_str(), tiled.why.c_str());
+  } else if ((tiled.pipes[1].vstartup != schedule.vstartup) ||
+             (tiled.pipes[1].vupdate != schedule.vupdate) ||
+             (tiled.pipes[1].vready != schedule.vready)) {
+    bandwidth = covering(linear, tiled);
+    base::logWarning("%s: a tiled surface would start its fetch elsewhere in the frame; a tiled "
+                     "buffer is fetched to the linear surface's deadlines.",
+                     connector.name.c_str());
+  } else {
+    bandwidth = covering(linear, tiled);
+    tiledDeadlines = tiled.pipes[1].hub;
+  }
+  base::logInfo("%s: %ux%u at %u.%03u Hz beside the panel at voltage level %u: display clock "
+                "%u kHz, display controller %u kHz (deep sleep %u), fabric %u kHz; watermarks "
+                "%u/%u/%u/%u/%u ns.",
+                connector.name.c_str(), timing.width, timing.height, refresh / 1000, refresh % 1000,
+                bandwidth.voltageLevel, bandwidth.displayClockKhz, bandwidth.displayControllerKhz,
+                bandwidth.deepSleepKhz, bandwidth.fabricKhz, bandwidth.watermarkNs[0],
+                bandwidth.watermarkNs[1], bandwidth.watermarkNs[2], bandwidth.watermarkNs[3],
+                bandwidth.watermarkNs[4]);
   co_await putOut(connector);
 
   auto pitch = (timing.width + kPitchAlignment - 1) & ~(kPitchAlignment - 1);
@@ -697,12 +686,13 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   publish();
 
   owner_ = connector.identifier;
-  if (!co_await pipe_.light(connector.path, timing, *schedule, surface_->gpu, pitch)) {
+  if (!co_await pipe_.light(connector.path, timing, bandwidth, schedule, surface_->gpu, pitch)) {
     heap_.free(*surface_);
     surface_.reset();
     owner_ = 0;
     co_return SystemCallError::kUnexpected;
   }
+  presenter_.setDeadlines(schedule.hub, std::move(tiledDeadlines));
   presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
   surface.cpu = surface_->cpu;
   surface.pitch = pitch;

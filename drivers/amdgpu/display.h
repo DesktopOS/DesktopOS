@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "backlight.h"
+#include "bandwidth.h"
 #include "carveout.h"
 #include "connectors.h"
 #include "cursor.h"
@@ -116,8 +117,14 @@ public:
 
   // `format`'s layout for a surface `pitch` pixels to a row: the pipe's own, with the swizzle, the
   // tiling configuration and pitch amdgpu wrote for Hyprland's buffers in the laptop trace, and
-  // rows fetched 8 at a time, a 256-byte block's height. The pipe's delivery deadlines stay.
+  // rows fetched 8 at a time, a 256-byte block's height.
   SurfaceLayout tiled(const TiledFormat &format, uint32_t pitch) const;
+
+  // The hub's deadlines for each layout (Schedule::hub), given before start() for the layout the
+  // pipe was lit in and the other: a flip that changes the layout writes its deadlines with it,
+  // under the update lock. A pipe given none, as the first is, keeps the deadlines it was lit with
+  // whatever it shows, and a change of layout changes only how many rows it fetches at a time.
+  void setDeadlines(std::vector<Schedule::Setting> linear, std::vector<Schedule::Setting> tiled);
 
   // While blanked, or on the way to it, presenting is refused, as it is while the pipe is not lit.
   bool blanked() const { return blanked_; }
@@ -201,6 +208,7 @@ private:
   void lock();
   void unlock();
   void program(uint64_t address, const SurfaceLayout &layout);
+  void writeDeadlines(const std::vector<Schedule::Setting> &settings);
   bool underflowed();
 
   // The cursor's registers, whole or just where it is, each under the cursor's update lock. Before
@@ -216,6 +224,8 @@ private:
   SurfaceLayout linear_;
   // What the registers hold, which the pipe reads from the next vertical update.
   SurfaceLayout programmed_;
+  std::vector<Schedule::Setting> linearDeadlines_;
+  std::vector<Schedule::Setting> tiledDeadlines_;
   uint64_t underflows_ = 0;
   bool announcedTiled_ = false;
   uint64_t shown_ = 0;

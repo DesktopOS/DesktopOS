@@ -16086,8 +16086,8 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
     auto lit =
         co_await configure({{identifier, true, preferred.getWidth(), preferred.getHeight()}});
     if (lit.status() == desktop::SystemCallError::kNoCall) {
-      // A driver with nothing to light this display with, as the AMD driver has for a mode it
-      // has no recorded schedule for.
+      // A driver with nothing to light this display with, as the AMD driver has for a
+      // DisplayPort display or a mode its hub cannot fetch beside the panel's.
       debugf("  output %u's driver cannot light it.\n", identifier);
       continue;
     }

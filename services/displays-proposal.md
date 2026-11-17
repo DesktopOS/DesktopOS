@@ -200,8 +200,8 @@ and the Mesa display WSI ([wsi_display_desktop.c](../ports/mesa/wsi_display_desk
 that name. The compositor's identity for a display without a serial number adds the connector,
 as `identity()` leaves to its caller.
 
-Still ahead here: the AMD driver lights one connector at a time, at a recorded mode (L2); see the
-laptop phases below.
+Still ahead here: the AMD driver lights one connector at a time, over HDMI; see the laptop phases
+below.
 
 ## The compositor
 
@@ -284,7 +284,8 @@ reads the monitor's EDID over I2C on DDC line 2 rather than over AUX, so the pan
 does not apply. [The HDMI port](../drivers/amdgpu/README.md#the-hdmi-port) has what Linux did with
 it, from the L0 capture.
 
-The display engine has four pipes, of which the driver uses the first, in firmware's mode
+The display engine has four pipes. The panel keeps the first in firmware's mode, and the driver
+lights a connector's display on the second
 ([Limitations](../drivers/amdgpu/README.md#limitations)).
 
 ### What lighting it takes
@@ -302,9 +303,10 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 - TMDS rather than DisplayPort through the encoder and transmitter tables, an AVI infoframe, and a
   PLL rather than the DP DTO for the pixel clock;
 - display clocks and data fabric minimums for two pipes, and `SetDisplayCount` 2;
-- the pipes' delivery deadlines and the shared watermarks, computed for both displays together. The
-  panel now keeps firmware's. amdgpu computes them with DCN 1.0's bandwidth calculation and its
-  display mode library, MIT-licensed C that can be ported and checked against the trace's values.
+- the pipes' delivery deadlines and the shared watermarks, computed for both displays together
+  with amdgpu's own calculation for DCN 1.0
+  ([Working out a schedule](../drivers/amdgpu/README.md#working-out-a-schedule)). The panel's pipe
+  keeps firmware's deadlines.
 
 ### Laptop phases
 
@@ -336,16 +338,20 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
   compositor.
 - **L3, the calculation.** The bandwidth calculation and deadlines ported, checked on the build
   machine against the trace's values for both the panel's mode and the monitor's, so other monitors
-  and modes work.
+  and modes work. Written on 2026-11-17: amdgpu's calculation vendored unchanged and driven for the
+  panel and the monitor together, its results matching both captures' registers on the build
+  machine, and pipe 1 lit at any HDMI mode it supports, with the deadlines of each layout for its
+  `Presenter` ([Working out a schedule](../drivers/amdgpu/README.md#working-out-a-schedule)). Not
+  yet run on the laptop; a mode other than the Dell's is the thing to try.
 - **L4, unplugging.** Turning the output off on unplug and lighting it again on plug, end to end
   with the compositor's leave and arrive rules; written with L2.
 - **L5, the GPU path.** Flips, the cursor and blanking on the second pipe; the compositor composing
   on the GPU with two outputs; direct scanout on either. Written on 2026-11-17: a `Presenter` per
   pipe in the AMD driver, with pipe 1's flip interrupt, cursor and blanking, `GpuResource.present`
   naming its output, a Vulkan display per output, and a `GpuBackend` per output on one
-  `GpuDevice` in the compositor. Not yet run on the laptop. A tiled buffer on pipe 1 keeps the
-  recorded schedule's deadlines, which were worked out for a linear surface, so an underflow
-  there would point at them.
+  `GpuDevice` in the compositor. Run on the laptop on 2026-11-17: the monitor composed on the
+  GPU, its tiled frames flipped by pipe 1's interrupt with no underflow, once the first pipe's
+  flip interrupt was cleared before it was enabled.
 - **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the
   stored configuration (written with L2), and the lid closed with the monitor lit.
 - **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
@@ -363,8 +369,8 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
 | 4. Displays coming and going, per-set records, the lid (done 2026-11-16; the lid not yet tried on the laptop) | QEMU, host tests | 3 |
 | 5. Scale per output and per-display settings (done 2026-11-16) | QEMU | 3 |
 | 6. A panel per output (done 2026-11-16), workspace buttons between panels and Settings' Display Arrangement page (done 2026-11-17) | QEMU | 3 |
-| L2-L4. Lighting (L2 lit the Dell on 2026-11-17), the calculation, unplugging | Laptop | L0, L1, 4 |
-| L5-L6. The GPU path (written 2026-11-17) and sleeping | Laptop | L4 |
+| L2-L4. Lighting (L2 lit the Dell on 2026-11-17), the calculation (written 2026-11-17), unplugging | Laptop, host tests | L0, L1, 4 |
+| L5-L6. The GPU path (run on the laptop 2026-11-17) and sleeping | Laptop | L4 |
 
 ## Decisions
 

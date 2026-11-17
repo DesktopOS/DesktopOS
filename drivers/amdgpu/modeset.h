@@ -59,6 +59,30 @@ inline TimingRegisters timingRegisters(const display::Timing &timing) {
   return registers;
 }
 
+// The mode a timing generator holds, from its registers as timingRegisters lays them out, with
+// the pixel clock it runs at: how firmware lit the panel, for working out what it needs beside
+// another display. Each field holds 15 bits.
+inline display::Timing timingOf(const TimingRegisters &registers, uint32_t pixelClockKhz) {
+  constexpr uint32_t kField = 0x7fff;
+  auto low = [](uint32_t value) { return value & kField; };
+  auto high = [](uint32_t value) { return (value >> 16) & kField; };
+  display::Timing timing;
+  timing.pixelClockKhz = pixelClockKhz;
+  timing.horizontalTotal = low(registers.horizontalTotal) + 1;
+  timing.verticalTotal = low(registers.verticalTotal) + 1;
+  auto horizontalBlankStart = low(registers.horizontalBlank);
+  auto verticalBlankStart = low(registers.verticalBlank);
+  timing.width = horizontalBlankStart - high(registers.horizontalBlank);
+  timing.height = verticalBlankStart - high(registers.verticalBlank);
+  timing.horizontalSyncOffset = timing.horizontalTotal - horizontalBlankStart;
+  timing.verticalSyncOffset = timing.verticalTotal - verticalBlankStart;
+  timing.horizontalSyncWidth = high(registers.horizontalSync) - low(registers.horizontalSync);
+  timing.verticalSyncWidth = high(registers.verticalSync) - low(registers.verticalSync);
+  timing.horizontalSyncPositive = !(registers.horizontalSyncNegative & 1);
+  timing.verticalSyncPositive = !(registers.verticalSyncNegative & 1);
+  return timing;
+}
+
 // An HDMI AVI InfoFrame as set_avi_info_frame fills it for an RGB picture, laid out as
 // AFMT_GENERIC_HDR and AFMT_GENERIC_0 to _7 take it: the header bytes, then the checksum and
 // payload, four bytes a register, little-endian. It says the picture is RGB, underscanned, at its

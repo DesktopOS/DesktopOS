@@ -149,6 +149,7 @@ if arch == 'x86_64'
       'amdgpu/atom.cpp',
       'amdgpu/aux.cpp',
       'amdgpu/backlight.cpp',
+      'amdgpu/bandwidth.cpp',
       'amdgpu/compute.cpp',
       'amdgpu/connectors.cpp',
       'amdgpu/context.cpp',
@@ -175,11 +176,14 @@ if arch == 'x86_64'
       'firmware/firmware.cpp',
     ),
   }
+  # Linux's DCN 1.0 bandwidth calculation, which bandwidth.cpp drives (drivers/amdgpu/dml/README.md).
+  program_upstream_sources += {'AmdGpu': amdgpu_dml_sources}
+  program_extra_c_flags += {'AmdGpu': amdgpu_dml_flags + port_warning_flags}
   program_schemas += {
     'AmdGpu': ['device', 'display', 'gpu', 'acpi', 'power', 'gpio', 'service_registry', 'logger'],
   }
   program_libraries += {'AmdGpu': ['pci']}
-  program_extra_flags += {'AmdGpu': amdgpu_protocol_flags}
+  program_extra_flags += {'AmdGpu': amdgpu_protocol_flags + amdgpu_dml_flags}
   service_programs += ['AmdGpu']
   package_manifests += files('amdgpu/amdgpu.json')
 endif

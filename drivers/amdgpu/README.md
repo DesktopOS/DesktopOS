@@ -661,17 +661,18 @@ unplugging and plugging it back in were each seen.
 ## Lighting a connector
 
 `Display.configure` lights a connector's display through pipe 1, the second of the display
-engine's four, as amdgpu lit the laptop's HDMI monitor ([pipe.cpp](pipe.cpp)), and only where
-there is a recorded schedule for the mode (below); any other answers `kNoCall`. The output's
-framebuffer is a RAM pageset sized for 3840x2160 and costing memory only as it is written; `flush`
-copies into a surface from the frame buffer heap that the pipe scans out, linear 32-bit with rows
-on 64 pixels, as the panel's output copies into firmware's scanout. Once lit, the pipe's
-`Presenter` flips it to presented blobs, shows its cursor (whose deadlines the schedule sets) and
-blanks it as the panel's does, timing generator first.
+engine's four, as amdgpu lit the laptop's HDMI monitor ([pipe.cpp](pipe.cpp)), at any mode the hub
+can fetch beside the panel's ([Working out a schedule](#working-out-a-schedule)); a mode it cannot
+answers `kNoCall`. The output's framebuffer is a RAM pageset sized for 3840x2160 and costing memory
+only as it is written; `flush` copies into a surface from the frame buffer heap that the pipe scans
+out, linear 32-bit with rows on 64 pixels, as the panel's output copies into firmware's scanout.
+Once lit, the pipe's `Presenter` flips it to presented blobs, shows its cursor (whose deadlines the
+schedule sets) and blanks it as the panel's does, timing generator first.
 
 Lighting is amdgpu's sequence from the console capture (The HDMI port), with the pipe's instance of
-every block: the SMU told of two displays, the display clock raised for both (246 MHz) and the
-deep sleep floor to 17 MHz; the hub's watermarks for both; the timing generator's clocks, the
+every block: the SMU told of two displays, and given the data fabric's and display controller's
+floors, the display clock and the deep sleep floor the schedule asks for (for the laptop's monitor,
+the lowest levels, 246 MHz and 17 MHz); the hub's watermarks; the timing generator's clocks, the
 UNIPHY's PLL through the video BIOS's pixel clock table, the timing (worked out from the EDID as
 `optc1_program_timing` does) and the generator started black; the stream encoder (DIG 1) on it, the
 DIG in HDMI mode, the video BIOS's encoder setup, HDMI's General Control packet and an AVI InfoFrame
@@ -706,16 +707,55 @@ wrote the same registers with the same values, in the same order, as amdgpu's ca
 The `AMD GPU mode arithmetic` host test checks the timing and the InfoFrame against what amdgpu
 wrote for the monitor and the panel.
 
-The schedule, what amdgpu's display mode library worked out for the two displays together, is
-recorded (`recordedSchedule` in [pipe.cpp](pipe.cpp)): the hub's requests, deadlines and
-time-to-urgent settings for pipe 1, the timing generator's global sync, and the watermarks, from
-the console capture's commit and its DTN log, for the panel at 138.65 MHz beside a 2560x1440
-display at 241.5 MHz, so only the Dell's preferred mode lights. The panel's pipe keeps firmware's
-deadlines whatever is lit. Working the schedule out for any mode is laptop phase L3
-([displays-proposal.md](../../services/displays-proposal.md#laptop-phases)). Only pipe 1 is used, so
-one connector is lit at a time; a DisplayPort display, which needs link training over AUX, is not
-lit. On the laptop (2026-11-17) the Dell lit and showed the compositor's desktop drawn on the CPU;
-flips, the cursor and blanking through the pipe's `Presenter` are not yet tried there.
+Only pipe 1 is used, so one connector is lit at a time; a DisplayPort display, which needs link
+training over AUX, is not lit. On the laptop (2026-11-17) the Dell lit at its preferred mode, with
+the schedule amdgpu wrote for it, which is the one the calculation gives, and showed the
+compositor's desktop, drawn on the CPU and on the GPU, its tiled frames flipped onto pipe 1 with the
+cursor. Other modes are not yet tried there.
+
+## Working out a schedule
+
+What the hub needs to fetch every lit display in time is amdgpu's display mode calculation for
+DCN 1.0, vendored unchanged in [dml](dml/README.md) and driven by
+[bandwidth.cpp](bandwidth.cpp) as `dcn_validate_bandwidth` drives it, without the display core
+around it. `calculateBandwidth` takes each lit display's mode, whether it is sent as HDMI, and its
+surface's layout, and gives:
+
+- the lowest voltage level at which every display can be fetched, and at it the display and DPP
+  clocks, the display controller's clock and deep sleep floor, and the data fabric's, raised to
+  the level's as amdgpu raises it;
+- the hub's five watermarks, the same in all four sets as amdgpu gives them;
+- for each display's pipe, its request sizes, delivery deadlines and time-to-urgent settings as
+  the registers `hubp1_setup` and `hubp1_setup_interdependent` write, and the timing generator's
+  global sync (vertical startup, update and ready) and second vertical interrupt.
+
+The bounding box is amdgpu's (`dcn10_soc_defaults`, `dcn10_ip_defaults` and `dcn1_0_ip`), with the
+SMU's clock table's fabric and display controller levels in place of its defaults, as amdgpu's
+power play hands them over, and the memory's channels from the video BIOS's integrated system
+information (`VideoBios::memoryChannels`); the laptop's says one, and amdgpu's watermarks match only
+with one. Every surface is taken to be 32-bit and unscaled.
+
+Two things differ from amdgpu. A display alone is never split across two pipes: where the lowest
+level that can fetch the displays needs one split, or a DPP clock below the display clock, the
+next level is tried, and where none serves, the mode is refused. And where the chroma plane a
+surface lacks has no PTE groups, the two deadlines that divide by their count are written as 0,
+which is what that division converts to on x86, where amdgpu and this driver run, so the build
+machine computes the same.
+
+`PipeLighting` works the schedule out for the panel's mode, read back from the first timing
+generator (`timingOf` in [modeset.h](modeset.h)), beside the display being lit, twice: with both
+surfaces linear and with both tiled (`64K_S_X`). The hub gets the clocks and watermarks that cover
+both (`covering`), since either pipe's `Presenter` may flip to either layout; pipe 1 is lit with
+the linear deadlines, and its `Presenter` writes the tiled ones under the update lock with any flip
+that changes the layout (`Presenter::setDeadlines`), as amdgpu's full update writes them with the
+surface. The panel's pipe keeps the deadlines firmware gave it.
+
+The `AMD GPU display bandwidth` host test ([bandwidth_test.cpp](bandwidth_test.cpp)) checks the
+results against the two captures with both displays lit (The HDMI port): with the console's linear
+surfaces, every hub register amdgpu wrote for the monitor, its global sync, the clocks and the
+watermarks; under Hyprland, with tiled surfaces carrying DCC metadata, each pipe's request,
+deadline and TTU settings from the DTN log, the clocks and the watermarks. It also checks that the
+panel beside a 3840x2160 display at 30 and at 60 Hz is supported, the second at voltage level 1.
 
 ## Suspend and resume
 
@@ -1357,12 +1397,12 @@ backends; pipe and bank XOR bits 2 and 0), with DCC through a second, display-sh
 of the metadata that RADV retiles each frame. amdgpu split the screen across HUBP 0 and
 HUBP 3, each fetching a 960-pixel half, and changed a pipe's layout only inside the OTG
 master update lock. Between linear and tiled, the request size changed only in
-`SWATH_HEIGHT` (1 row to 8). This driver writes `DCHUBP_REQ_SIZE_CONFIG` 0x055d0303 for
-tiled surfaces where firmware left 0x055d0300, with firmware's delivery deadlines. Over the
-suite's tiled presents on 2026-09-30 (commit `e28c1cc9`), `HUBP_UNDERFLOW_STATUS` was never
-set. Those deadlines were computed for a linear surface fetched a row at a time, so if the
-top rows of a tiled frame ever underflow, the next step is the display mode library's
-values for this mode.
+`SWATH_HEIGHT` (1 row to 8). On the first pipe this driver writes `DCHUBP_REQ_SIZE_CONFIG`
+0x055d0303 for tiled surfaces where firmware left 0x055d0300, with firmware's delivery deadlines.
+Over the suite's tiled presents on 2026-09-30 (commit `e28c1cc9`), `HUBP_UNDERFLOW_STATUS` was never
+set. Those deadlines were computed for a linear surface fetched a row at a time. A pipe the driver
+lit itself is given the deadlines of each layout instead ([Working out a
+schedule](#working-out-a-schedule)).
 
 ### The hardware cursor
 
@@ -1514,14 +1554,14 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   the driver, which allocates them, so the client's page limit does not count them and
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
-- **Modes are recorded, not computed.** The panel keeps firmware's timing on the first pipe
-  (OTG 0 and HUBP 0), in firmware's mode, with firmware's delivery deadlines. A connector's
-  display lights on pipe 1 only at a mode whose deadlines and watermarks amdgpu's were recorded
-  for, which is the laptop's HDMI monitor's preferred mode, over TMDS only, and is shown through
-  the CPU or presented blobs; see [Lighting a connector](#lighting-a-connector). A tiled blob on
-  pipe 1 keeps the recorded schedule's deadlines, which amdgpu worked out for a linear surface.
-  Computing deadlines for any mode with amdgpu's display mode library, DCC, and splitting a
-  picture across two pipes as amdgpu does are planned in
+- **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps
+  firmware's timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode, with firmware's
+  delivery deadlines and global sync whatever else is lit, where amdgpu works them out again for
+  the displays together. A connector's display lights on pipe 1 only, over TMDS only, at a mode
+  whose schedule works out ([Working out a schedule](#working-out-a-schedule)); pipes 2 and 3 and
+  DisplayPort displays are not lit. The hub's watermarks and clocks cover linear and tiled
+  surfaces on every pipe at once rather than following what each shows, as amdgpu's do. No surface
+  is scaled, carries DCC, or is split across two pipes as amdgpu splits a display alone. See
   [displays-proposal.md](../../services/displays-proposal.md#laptop-phases).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a

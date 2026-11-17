@@ -223,13 +223,35 @@ void Presenter::lock() {
 
 void Presenter::unlock() { mmio_.write(otg(kOtg0MasterUpdateLock), 0); }
 
+void Presenter::setDeadlines(std::vector<Schedule::Setting> linear,
+                             std::vector<Schedule::Setting> tiled) {
+  linearDeadlines_ = std::move(linear);
+  tiledDeadlines_ = std::move(tiled);
+}
+
+void Presenter::writeDeadlines(const std::vector<Schedule::Setting> &settings) {
+  for (const auto &setting : settings) {
+    if (setting.mask == ~0u) {
+      mmio_.write(hubp(setting.reg), setting.value);
+    } else {
+      mmio_.modify(hubp(setting.reg), setting.mask, setting.value & setting.mask);
+    }
+  }
+}
+
 // Under the update lock, the registers hubp1_program_surface_config and hubp1_program_size write,
-// and the address, so the layout changes at the vertical update the flip happens at.
+// and the address, so the layout changes at the vertical update the flip happens at; and where
+// the layout changes, its deadlines, as amdgpu's full update writes hubp1_setup's registers with
+// the surface.
 void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
   mmio_.write(hubp(kHubp0AddrConfig), layout.addrConfig);
   mmio_.write(hubp(kHubp0TilingConfig), layout.tilingConfig);
   mmio_.write(hubp(kHubp0SurfacePitch), layout.pitch);
   mmio_.write(hubp(kHubp0RequestSizeConfig), layout.requestSize);
+  if ((layout.tiled() != programmed_.tiled()) && !linearDeadlines_.empty() &&
+      !tiledDeadlines_.empty()) {
+    writeDeadlines(layout.tiled() ? tiledDeadlines_ : linearDeadlines_);
+  }
   mmio_.write(hubp(kHubp0SurfaceAddressHigh), static_cast<uint32_t>(address >> 32));
   mmio_.write(hubp(kHubp0SurfaceAddress), static_cast<uint32_t>(address));
   programmed_ = layout;

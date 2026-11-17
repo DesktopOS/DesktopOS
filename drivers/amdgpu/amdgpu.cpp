@@ -1212,7 +1212,7 @@ private:
     if (lighting_ || !heap_ || !bios_ || !panel_ || !display_) {
       return;
     }
-    lighting_ = std::make_unique<PipeLighting>(executor_, mmio_, *bios_, *heap_,
+    lighting_ = std::make_unique<PipeLighting>(executor_, mmio_, *bios_, *heap_, clockLevels_,
                                                panel_->pixelClockKhz(), panel_->displayClockMhz());
     display_->attachLighting(*lighting_);
   }
@@ -1262,6 +1262,9 @@ private:
     base::logInfo("Video BIOS %s from VFCT, %zu bytes.", bios->atom().partNumber().c_str(),
                   bios->atom().size());
     bios_.emplace(std::move(*bios));
+    // amdgpu's display core takes two where the video BIOS gives none.
+    clockLevels_.channels = bios_->memoryChannels() ? bios_->memoryChannels() : 2;
+    base::logInfo("The video BIOS gives %u memory channel(s).", bios_->memoryChannels());
     std::string pathsWhy;
     displayPaths_ = bios_->displayPaths(mmio_, pathsWhy);
     if (displayPaths_.empty()) {
@@ -1419,6 +1422,8 @@ private:
     clockLimits_ =
         ClockLimits::read(smu, carveOut(work + kSmuTableOffset, kPspPage),
                           {minGraphicsClock_, maxGraphicsClock_}, Panel::kMinFabricClock);
+    clockLevels_.fabric = clockLimits_->fabricLevels;
+    clockLevels_.displayController = clockLimits_->displayControllerLevels;
     applyClockLimits("at bind");
   }
 
@@ -4230,6 +4235,10 @@ private:
   uint32_t maxGraphicsClock_ = 0;
   // The automatic level's floors and ceilings, from bind on; see startClockLimits.
   std::optional<ClockLimits> clockLimits_;
+  // What lighting a connector chooses the display's clocks among: the memory channels from the
+  // video BIOS, and the SMU's levels once startClockLimits has read them, amdgpu's built-in ones
+  // until then.
+  ClockLevels clockLevels_;
   std::optional<DeviceInfo> info_;
   std::unique_ptr<Device> gpu_;
   std::unique_ptr<NativeServer> server_;
