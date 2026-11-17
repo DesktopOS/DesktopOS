@@ -1,0 +1,69 @@
+Tests auto-connect-retry.patch through the adapter: a bonded peer the background scan hears,
+whose connection times out, is left alone, then connected to once the delay has passed and the
+restarted scan hears it again.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter_test.cc
++++ b/pw_bluetooth_sapphire/host/gap/adapter_test.cc
+@@ -836,6 +836,62 @@
+   RunUntilIdle();
+ 
+   // The peer SHOULD have been auto-connected.
++  ASSERT_TRUE(conn);
++  EXPECT_EQ(kPeerId, conn->peer_identifier());
++}
++
++// A bonded peer heard by the background scan whose connection fails is left
++// alone, then connected to when heard after the delay.
++TEST_F(AdapterTest, LeAutoConnectAgainAfterFailure) {
++  constexpr PeerId kPeerId(1234);
++
++  FakeController::Settings settings;
++  settings.ApplyLEOnlyDefaults();
++  test_device()->set_settings(settings);
++  InitializeAdapter([](bool) {});
++
++  auto fake_peer =
++      std::make_unique<FakePeer>(kTestAddr, dispatcher(), true, false);
++  fake_peer->set_force_pending_connect(true);
++  test_device()->AddPeer(std::move(fake_peer));
++
++  std::unique_ptr<bt::gap::LowEnergyConnectionHandle> conn;
++  adapter()->set_auto_connect_callback(
++      [&](auto conn_ref) { conn = std::move(conn_ref); });
++
++  sm::PairingData pdata;
++  pdata.peer_ltk = sm::LTK();
++  pdata.local_ltk = sm::LTK();
++  adapter()->peer_cache()->AddBondedPeer(
++      BondingData{.identifier = kPeerId,
++                  .address = kTestAddr,
++                  .name = std::nullopt,
++                  .device_class = {},
++                  .le_pairing_data = pdata,
++                  .bredr_link_key = std::nullopt,
++                  .bredr_services = {}});
++  auto* peer = adapter()->peer_cache()->FindById(kPeerId);
++  ASSERT_TRUE(peer);
++
++  std::unique_ptr<LowEnergyDiscoverySession> session;
++  adapter()->le()->StartDiscovery(
++      /*active=*/false, {}, [&session](auto cb_session) {
++        session = std::move(cb_session);
++      });
++  RunUntilIdle();
++  ASSERT_TRUE(session);
++
++  // Heard, the peer is connected to, and the attempt times out. The scan,
++  // started again once the attempt ends, hears it and leaves it alone.
++  RunFor(kLECreateConnectionTimeout);
++  EXPECT_FALSE(conn);
++  EXPECT_FALSE(peer->le()->should_auto_connect());
++
++  test_device()->FindPeer(kTestAddr)->set_force_pending_connect(false);
++  RunFor(LowEnergyConnectionManager::kAutoConnectRetryDelay -
++         std::chrono::milliseconds(1));
++  EXPECT_FALSE(conn);
++  RunFor(std::chrono::milliseconds(1));
+   ASSERT_TRUE(conn);
+   EXPECT_EQ(kPeerId, conn->peer_identifier());
+ }

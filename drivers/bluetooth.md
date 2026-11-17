@@ -211,6 +211,10 @@ otherwise keep objects built against the header it shadows.
   `accept-list-tests.patch` tests it, against Sapphire's fake controller, which
   `fake-controller-accept-list.patch` and `fake-controller-header.patch` give an accept list, and
   `accept-list-adapter-tests.patch` changes an adapter test that waited for the scan period.
+- `auto-connect-retry.patch`, with `low-energy-connection-manager-header.patch`, connects again
+  to a bonded peer whose connection failed, after a delay ([Reconnection](#reconnection)).
+  `auto-connect-retry-tests.patch` and `auto-connect-retry-adapter-tests.patch` test it, the
+  second through the background scan.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -428,6 +432,14 @@ Sapphire, whose passive scan reported every advertiser and dropped all but known
   which pauses the scan, and it starts again afterwards with the filter clear.
 - A controller that refuses the list, as one without room for every bonded peer would, scans
   unfiltered, as before, and restarts with the period.
+- A connection to a bonded peer that fails or times out, as one did when the laptop tried the
+  MX Master 3S while waking from a suspend and the mouse went back to sleep, makes Sapphire skip
+  that peer when it next advertises, so that a peer heard but out of reach is not tried without
+  end. Upstream, it stays skipped until something connects to it by hand, which nothing in the
+  system does. `auto-connect-retry.patch` has Sapphire connect to it again when it is next heard
+  2 s after the failure, the delay doubling with each failure in a row up to 64 s, and starts the
+  scan afresh then, since the scan reports each advertiser once and heard the peer while it was
+  skipped.
 - A peer that advertises from resolvable private addresses is not heard through the list, which
   would need the controller's resolving list too. Sapphire connects to a bonded peer at its
   identity address, so it could not reconnect to such a peer anyway ([Later](#later)). The MX
@@ -617,6 +629,9 @@ Still to try, each compared against the Linux trace of the same step:
 4. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
    Linux, the controller autosuspended against kept awake through its `power/control`, which
    bounds what [selective suspend](#power) could save.
+5. The mouse moved after a reconnection that failed while the laptop woke: the log should show
+   `auto-connecting again when heard` and the mouse connecting as soon as it is moved
+   ([Reconnection](#reconnection)).
 
 ## Data from Linux
 

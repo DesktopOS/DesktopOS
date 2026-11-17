@@ -196,9 +196,16 @@ sapphire_layer_sources = {
 # external/meson.build). Each patch says why at its top.
 sapphire_patches = {
   'gap/adapter.cc': files('patches/host-buffer-size.patch', 'patches/accept-list-adapter.patch'),
-  'gap/adapter_test.cc': files('patches/accept-list-adapter-tests.patch'),
+  'gap/adapter_test.cc': files(
+    'patches/accept-list-adapter-tests.patch',
+    'patches/auto-connect-retry-adapter-tests.patch',
+  ),
   'gap/low_energy_connection.cc': files('patches/connection-updates.patch'),
-  'gap/low_energy_connection_manager_test.cc': files('patches/connection-updates-tests.patch'),
+  'gap/low_energy_connection_manager.cc': files('patches/auto-connect-retry.patch'),
+  'gap/low_energy_connection_manager_test.cc': files(
+    'patches/connection-updates-tests.patch',
+    'patches/auto-connect-retry-tests.patch',
+  ),
   'gap/low_energy_discovery_manager.cc': files('patches/accept-list.patch'),
   'gap/low_energy_discovery_manager_test.cc': files('patches/accept-list-tests.patch'),
   'testing/fake_controller.cc': files('patches/fake-controller-accept-list.patch'),
@@ -230,6 +237,9 @@ endforeach
 sapphire_header_patches = {
   'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection.h': files(
     'patches/low-energy-connection-header.patch',
+  ),
+  'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection_manager.h': files(
+    'patches/low-energy-connection-manager-header.patch',
   ),
   'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h': files(
     'patches/low-energy-discovery-manager-header.patch',

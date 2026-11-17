@@ -1,0 +1,74 @@
+Tests of auto-connect-retry.patch: each failed auto-connection stops auto-connecting for a delay
+that doubles, a connection starts the delay over, and a disconnection asked for cancels it.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager_test.cc
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager_test.cc
+@@ -4504,7 +4504,68 @@
+             peer->le()->connection_state());
+   EXPECT_FALSE(peer->le()->should_auto_connect());
+ }
++
++TEST_F(LowEnergyConnectionManagerTest, FailedAutoConnectIsRetriedLater) {
++  auto* peer = peer_cache()->NewPeer(kAddress0, /*connectable=*/true);
++  EXPECT_TRUE(peer->MutLe().SetBondData(sm::PairingData{}));
++  auto fake_peer = std::make_unique<FakePeer>(kAddress0, dispatcher());
++  fake_peer->set_force_pending_connect(true);
++  test_device()->AddPeer(std::move(fake_peer));
++  FakePeer* peer_ref = test_device()->FindPeer(kAddress0);
++  ASSERT_TRUE(peer_ref);
++
++  ConnectionResult result = fit::ok(nullptr);
++  auto result_cb = [&result](auto res) { result = std::move(res); };
++  const LowEnergyConnectionOptions kAutoConnectOptions{.auto_connect = true};
++  auto fail_to_auto_connect = [&] {
++    result = fit::ok(nullptr);
++    conn_mgr()->Connect(peer->identifier(), result_cb, kAutoConnectOptions);
++    RunFor(kLECreateConnectionTimeout);
++    ASSERT_TRUE(result.is_error());
++    EXPECT_EQ(HostError::kTimedOut, result.error_value());
++    EXPECT_FALSE(peer->le()->should_auto_connect());
++  };
+ 
++  // Each failure stops auto-connecting for a delay that doubles.
++  auto delay = LowEnergyConnectionManager::kAutoConnectRetryDelay;
++  for (int failure = 0; failure < 3; ++failure) {
++    SCOPED_TRACE(failure);
++    fail_to_auto_connect();
++    RunFor(delay - std::chrono::milliseconds(1));
++    EXPECT_FALSE(peer->le()->should_auto_connect());
++    RunFor(std::chrono::milliseconds(1));
++    EXPECT_TRUE(peer->le()->should_auto_connect());
++    delay *= 2;
++  }
++
++  // A connection starts the delay over.
++  peer_ref->set_force_pending_connect(false);
++  std::unique_ptr<LowEnergyConnectionHandle> conn_handle;
++  conn_mgr()->Connect(
++      peer->identifier(),
++      [&conn_handle](auto res) {
++        ASSERT_EQ(fit::ok(), res);
++        conn_handle = std::move(res).value();
++      },
++      kAutoConnectOptions);
++  RunUntilIdle();
++  ASSERT_TRUE(conn_handle);
++  test_device()->Disconnect(peer->address());
++  RunUntilIdle();
++  EXPECT_TRUE(peer->le()->should_auto_connect());
++
++  peer_ref->set_force_pending_connect(true);
++  fail_to_auto_connect();
++  RunFor(LowEnergyConnectionManager::kAutoConnectRetryDelay);
++  EXPECT_TRUE(peer->le()->should_auto_connect());
++
++  // A peer disconnected on purpose stays skipped.
++  fail_to_auto_connect();
++  EXPECT_TRUE(conn_mgr()->Disconnect(peer->identifier()));
++  RunFor(LowEnergyConnectionManager::kAutoConnectRetryDelayMax);
++  EXPECT_FALSE(peer->le()->should_auto_connect());
++}
++
+ #ifndef NINSPECT
+ TEST_F(LowEnergyConnectionManagerTest, Inspect) {
+   inspect::Inspector inspector;

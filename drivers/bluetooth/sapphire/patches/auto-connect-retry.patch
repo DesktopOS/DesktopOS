@@ -1,0 +1,116 @@
+Auto-connects again to a bonded LE peer whose auto-connection failed. Sapphire stops
+auto-connecting to a peer whose connection attempt failed or timed out, until it next connects, so
+that a peer heard but out of reach is not tried without end. A bonded mouse that the host tries
+while it wakes, and that goes back to sleep before connecting, then never reconnects: its
+advertisements are ignored until something connects to it by hand. This sets auto-connect again
+after 2 s, doubling with each failure up to 64 s, and starts the scan afresh, by pausing and
+resuming discovery, since the scan reports each advertiser once and heard the peer while it was
+skipped. A connection starts the delay over, and a disconnection asked for cancels it.
+low-energy-connection-manager-header.patch adds the state.
+
+--- a/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager.cc
++++ b/pw_bluetooth_sapphire/host/gap/low_energy_connection_manager.cc
+@@ -18,6 +18,7 @@
+ #include <pw_assert/check.h>
+ #include <pw_preprocessor/compiler.h>
+ 
++#include <algorithm>
+ #include <optional>
+ #include <type_traits>
+ #include <utility>
+@@ -314,6 +315,10 @@
+     remote_connector_iter->second.connector->Cancel();
+   }
+ 
++  // A peer disconnected on purpose is not auto-connected again after a
++  // failure.
++  auto_connect_retries_.erase(peer_id);
++
+   auto request_iter = pending_requests_.find(peer_id);
+   if (request_iter != pending_requests_.end()) {
+     PW_CHECK(current_request_->request.peer_id() != peer_id);
+@@ -823,14 +828,17 @@
+     // A separate connection may have been established in the other direction
+     // while this connection was connecting, in which case the peer state should
+     // not be updated.
+-    if (!is_connected && is_auto_connect_attempt &&
++    if (peer && !is_connected && is_auto_connect_attempt &&
+         ShouldStopAlwaysAutoConnecting(err)) {
+       // We may see a peer's connectable advertisements, but fail to establish
+       // a connection to the peer (e.g. due to asymmetrical radio TX power).
+       // Unsetting the AutoConnect flag here prevents a loop of "see peer
+-      // device, attempt auto-connect, fail to establish connection".
++      // device, attempt auto-connect, fail to establish connection". It is set
++      // again after a delay, since a peer that failed once, such as a mouse
++      // that went back to sleep while a host woke, may connect when next heard.
+       peer->MutLe().set_auto_connect_behavior(
+           Peer::AutoConnectBehavior::kSkipUntilNextConnection);
++      RetryAutoConnectLater(peer_id);
+     }
+ 
+     const HostError host_error =
+@@ -845,6 +853,56 @@
+   InitializeConnection(std::move(result).value(), std::move(request));
+ }
+ 
++void LowEnergyConnectionManager::RetryAutoConnectLater(PeerId peer_id) {
++  AutoConnectRetry& retry = auto_connect_retries_[peer_id];
++  if (!retry.task) {
++    retry.task = std::make_unique<SmartTask>(dispatcher_);
++    retry.task->set_function([this, peer_id](pw::async::Context /*ctx*/,
++                                             pw::Status status) {
++      if (!status.ok()) {
++        return;
++      }
++      Peer* peer = peer_cache_->FindById(peer_id);
++      if (!peer || !peer->le() || !peer->le()->bonded() ||
++          peer->le()->should_auto_connect()) {
++        return;
++      }
++      bt_log(INFO,
++             "gap-le",
++             "auto-connecting again when heard (peer: %s)",
++             bt_str(peer_id));
++      peer->MutLe().set_auto_connect_behavior(
++          Peer::AutoConnectBehavior::kAlways);
++
++      // A scan reports each advertiser once, so the peer, heard while it was
++      // skipped, is heard again only by a scan started afresh, which pausing
++      // and resuming discovery does, as a connection attempt would.
++      if (discovery_manager_.is_alive()) {
++        LowEnergyDiscoveryManager::PauseToken pause =
++            discovery_manager_->PauseDiscovery();
++      }
++    });
++  }
++
++  auto delay = kAutoConnectRetryDelay;
++  for (int i = 0; i < retry.failures && delay < kAutoConnectRetryDelayMax;
++       ++i) {
++    delay *= 2;
++  }
++  delay = std::min(delay, kAutoConnectRetryDelayMax);
++  ++retry.failures;
++  retry.task->Cancel();
++  retry.task->PostAfter(delay);
++  bt_log(INFO,
++         "gap-le",
++         "auto-connect failed %d time(s); auto-connecting again in %llds "
++         "(peer: %s)",
++         retry.failures,
++         static_cast<long long>(
++             std::chrono::duration_cast<std::chrono::seconds>(delay).count()),
++         bt_str(peer_id));
++}
++
+ bool LowEnergyConnectionManager::InitializeConnection(
+     std::unique_ptr<internal::LowEnergyConnection> connection,
+     internal::LowEnergyConnectionRequest request) {
+@@ -885,6 +943,7 @@
+   auto [conn_iter, inserted] =
+       connections_.try_emplace(peer_id, std::move(connection));
+   PW_CHECK(inserted);
++  auto_connect_retries_.erase(peer_id);
+ 
+   // RegisterConnection() and UpdatePeerWithLink() synchronously notify
+   // PeerCache listeners, which may re-entrantly disconnect and destroy the

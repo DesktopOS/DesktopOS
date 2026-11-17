@@ -1,0 +1,55 @@
+The state auto-connect-retry.patch keeps: each bonded peer's failed auto-connections since it
+last connected, and the task that auto-connects it again, with the delays.
+
+--- a/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection_manager.h
++++ b/pw_bluetooth_sapphire/host/gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_connection_manager.h
+@@ -22,6 +22,7 @@
+ #include "pw_bluetooth_sapphire/internal/host/common/bounded_inspect_list_node.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/macros.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/metrics.h"
++#include "pw_bluetooth_sapphire/internal/host/common/smart_task.h"
+ #include "pw_bluetooth_sapphire/internal/host/common/windowed_inspect_numeric_property.h"
+ #include "pw_bluetooth_sapphire/internal/host/gap/adapter_state.h"
+ #include "pw_bluetooth_sapphire/internal/host/gap/gap.h"
+@@ -228,6 +229,14 @@
+   using DisconnectCallback = fit::function<void(hci_spec::ConnectionHandle)>;
+   void SetDisconnectCallbackForTesting(DisconnectCallback callback);
+ 
++  // How long after an auto-connection to a bonded peer fails it is
++  // auto-connected again. The delay doubles with each failure, up to the
++  // longest, until the peer next connects.
++  static constexpr pw::chrono::SystemClock::duration kAutoConnectRetryDelay =
++      std::chrono::seconds(2);
++  static constexpr pw::chrono::SystemClock::duration
++      kAutoConnectRetryDelayMax = std::chrono::seconds(64);
++
+   // Sets the timeout interval to be used on future connect requests. The
+   // default value is kLECreateConnectionTimeout.
+   void set_request_timeout_for_testing(
+@@ -371,6 +380,11 @@
+   // The general rules of validity around std::unordered_map::iterator apply to
+   // the returned value.
+   ConnectionMap::iterator FindConnection(hci_spec::ConnectionHandle handle);
++
++  // An auto-connection to |peer_id| failed in a way that stops auto-connecting
++  // to it: auto-connects it again after a delay that doubles with each such
++  // failure until it next connects.
++  void RetryAutoConnectLater(PeerId peer_id);
+ 
+   pw::async::Dispatcher& dispatcher_;
+ 
+@@ -415,6 +429,14 @@
+   // Callbacks used by unit tests to observe connection state events.
+   DisconnectCallback test_disconn_cb_;
+ 
++  // The bonded peers whose auto-connections failed since they last connected:
++  // how many times, and the task that auto-connects each again.
++  struct AutoConnectRetry {
++    int failures = 0;
++    std::unique_ptr<SmartTask> task;
++  };
++  std::unordered_map<PeerId, AutoConnectRetry> auto_connect_retries_;
++
+   // Outstanding connection requests based on remote peer ID.
+   std::unordered_map<PeerId, internal::LowEnergyConnectionRequest>
+       pending_requests_;
