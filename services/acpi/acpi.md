@@ -383,10 +383,18 @@ around it is in [services/power.md](../power.md#suspending).
 1. `AcpiGetSleepTypeData` reads `\_S3_`. Firmware without it does not offer the
    state, and the call fails with `kNoCall`.
 2. The wake devices are armed: every lid (`PNP0C0D`) and power and sleep button
-   device (`PNP0C0C`, `PNP0C0E`) whose `_PRW` names an event that can wake from S3.
-   Each event is set up with `AcpiSetupGpeForWake` and given its wake mask, and the
-   device is told with `_DSW(1, 3, 3)`, or `_PSW(1)` where there is no `_DSW`, as
-   Linux does. The event's runtime enable, which `AcpiUpdateAllGpes` gave it at
+   device (`PNP0C0C`, `PNP0C0E`) whose `_PRW` names an event that can wake from S3,
+   and a device for each PCI function in `wakers`, which its bus has armed to signal
+   a PME ([drivers/README.md](../../drivers/README.md#waking-the-machine)). A
+   function's device is found from a host bridge (`PNP0A08` or `PNP0A03`) with its
+   segment, by the `_ADR` of each bridge whose bus range, read from its
+   configuration space, holds the function's bus, and then of the function. The
+   deepest of those whose `_PRW` can wake from S3 is armed, since firmware often
+   gives a PCI Express function's event to its root port, as Linux looks for one; a
+   function with none is logged. Each event is set up with `AcpiSetupGpeForWake` and
+   given its wake mask, and the device is told with `_DSW(1, 3, 3)`, or `_PSW(1)`
+   where there is no `_DSW`, as Linux does. The power resources a `_PRW` lists are
+   not turned on. The event's runtime enable, which `AcpiUpdateAllGpes` gave it at
    startup, is kept, so the lid's notifications still arrive while awake.
 3. `AcpiEnterSleepStatePrep` runs `_PTS`.
 4. `AcpiEnterSleepState` disables every event but the wake ones, writes the sleep
@@ -406,7 +414,9 @@ A button the FADT declares a fixed event needs no arming: its enable bit stays s
 through the sleep, and the press that wakes the machine is cleared by
 `AcpiLeaveSleepState` rather than reported.
 
-The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid. On the HP
+The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid. Its
+namespace gives its xHCI and host bridge no `_PRW`, so a function asked to wake would
+only be logged, though PciBus asks for none: QEMU's xHCI cannot signal a PME from D3. On the HP
 EliteBook 745 G6 the DSDT has `\_S3_`, and Linux reported S0, S3, S4 and S5
 supported; whether its lid's `_PRW` wakes it has not been tried.
 

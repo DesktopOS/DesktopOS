@@ -1490,8 +1490,12 @@ public:
       }
     }
 
-    // Children before the buses they are on, as prepareToStop.
+    // Children before the buses they are on, as prepareToStop. Each answer about waking goes to
+    // the device's bus, which is asked after it; see DeviceProvider.suspend.
     std::vector<Bound *> suspended;
+    std::map<uint64_t, ::Wake> answers;
+    std::map<uint64_t, std::vector<uint64_t>> wakers;
+    std::map<uint64_t, std::vector<uint64_t>> quiet;
     uint32_t forced = 0;
     auto refused = false;
     for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
@@ -1500,9 +1504,23 @@ public:
         continue;
       }
 
-      auto response = co_await device.connect->suspendRequest().send();
+      auto request = device.connect->suspendRequest();
+      fillIds(request.initWakers(static_cast<unsigned>(wakers[device.deviceId].size())),
+              wakers[device.deviceId]);
+      fillIds(request.initQuiet(static_cast<unsigned>(quiet[device.deviceId].size())),
+              quiet[device.deviceId]);
+      auto response = co_await request.send();
       if (response.ok()) {
         suspended.push_back(&device);
+        auto wake = response.results().getWake();
+        answers[device.deviceId] = wake;
+        const auto *entry = pendingOf(device.deviceId);
+        auto *bus = entry ? busOf(*entry) : nullptr;
+        if (bus && (wake == ::Wake::WAKE)) {
+          wakers[bus->deviceId].push_back(device.deviceId);
+        } else if (bus && (wake == ::Wake::NEVER)) {
+          quiet[bus->deviceId].push_back(device.deviceId);
+        }
         continue;
       }
 
@@ -1527,9 +1545,16 @@ public:
 
     auto error = desktop::SystemCallError::kNoCall;
     if (!refused) {
-      desktop::base::logInfo("Suspended %llu device(s).",
-                             static_cast<unsigned long long>(suspended.size()));
-      auto slept = co_await firmware->suspendRequest().send();
+      auto functions = wakingFunctions(suspended, answers);
+      desktop::base::logInfo("Suspended %llu device(s); %zu PCI function(s) may wake the machine.",
+                             static_cast<unsigned long long>(suspended.size()), functions.size());
+      auto request = firmware->suspendRequest();
+      auto list = request.initWakers(static_cast<unsigned>(functions.size()));
+      for (unsigned i = 0; i < functions.size(); ++i) {
+        list[i].setSegment(functions[i].first);
+        list[i].setRequester(functions[i].second);
+      }
+      auto slept = co_await request.send();
       error = slept.status();
     }
 
@@ -1603,6 +1628,49 @@ private:
     firmware_ = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport_);
     firmwareTransport_->start();
     co_return firmware_.get();
+  }
+
+  const Pending *pendingOf(uint64_t id) const {
+    auto found = std::find_if(queue_.begin(), queue_.end(),
+                              [&](const auto &candidate) { return candidate.id == id; });
+    return (found == queue_.end()) ? nullptr : &*found;
+  }
+
+  static void fillIds(capnp::List<uint64_t>::Builder list, const std::vector<uint64_t> &ids) {
+    for (unsigned i = 0; i < ids.size(); ++i) {
+      list.set(i, ids[i]);
+    }
+  }
+
+  // The PCI functions a suspend leaves armed to wake the machine, by host bridge segment and
+  // requester: each that answered `wake` on a bus that did too, having set it to signal a PME. The
+  // firmware arms the event that signal reaches. The bus is the function's host bridge, whose
+  // entry carries the segment.
+  std::vector<std::pair<uint16_t, uint16_t>>
+  wakingFunctions(const std::vector<Bound *> &suspended,
+                  const std::map<uint64_t, ::Wake> &answers) {
+    auto woke = [&](uint64_t id) {
+      auto found = answers.find(id);
+      return (found != answers.end()) && (found->second == ::Wake::WAKE);
+    };
+
+    std::vector<std::pair<uint16_t, uint16_t>> functions;
+    for (const auto *device : suspended) {
+      const auto *entry = pendingOf(device->deviceId);
+      if (!entry || (entry->messageRequester > 0xffff) || !woke(device->deviceId)) {
+        continue;
+      }
+
+      const auto *bus = busOf(*entry);
+      const auto *bridge = bus ? pendingOf(bus->deviceId) : nullptr;
+      if (!bridge || !woke(bus->deviceId)) {
+        continue;
+      }
+
+      desktop::base::logDebug("%s may wake the machine.", device->name.c_str());
+      functions.emplace_back(bridge->pciSegment, static_cast<uint16_t>(entry->messageRequester));
+    }
+    return functions;
   }
 
   // The bound bus that published `device`, or null for a device the kernel's table described or

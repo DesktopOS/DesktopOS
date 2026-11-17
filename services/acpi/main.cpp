@@ -265,6 +265,9 @@ public:
     desktop::base::logInfo("Suspending the machine.");
 
     Suspend work;
+    for (auto waker : context.params().getWakers()) {
+      work.wakers.push_back({.segment = waker.getSegment(), .requester = waker.getRequester()});
+    }
     co_await OnAcpiThread(executor_, runSuspend, &work);
     if (work.error != desktop::SystemCallError::kSuccess) {
       desktop::base::logError("Suspending failed with %ld.", static_cast<long>(work.error));
@@ -518,6 +521,7 @@ private:
   };
 
   struct Suspend {
+    std::vector<desktop::acpi::PciFunction> wakers;
     desktop::SystemCallError error = desktop::SystemCallError::kUnexpected;
   };
 
@@ -606,7 +610,7 @@ private:
 
   static void runSuspend(void *state) {
     auto &work = *static_cast<Suspend *>(state);
-    work.error = desktop::acpi::suspend();
+    work.error = desktop::acpi::suspend(work.wakers);
     if (work.error == desktop::SystemCallError::kSuccess) {
       ++Wakes;
     }

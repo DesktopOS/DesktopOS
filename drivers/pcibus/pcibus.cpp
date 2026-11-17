@@ -75,9 +75,11 @@ constexpr size_t kCapabilities = 0x34;
 constexpr size_t kHeaderSize = 0x40;
 
 // The capability list, and the power management capability's control and status register (PCI Bus
-// Power Management Interface 1.2, 3.2.4): the power state in bits 0-1, and whether returning to D0
-// preserves configuration (No_Soft_Reset) in bit 3. Bit 15, PME_Status, clears when written as one,
-// so it is written as zero.
+// Power Management Interface 1.2, 3.2.4): the power state in bits 0-1, whether returning to D0
+// preserves configuration (No_Soft_Reset) in bit 3, and whether the function may signal a wake
+// (PME_En) in bit 8. Bit 15, PME_Status, clears when written as one, so it is written as zero
+// except to clear it. The capabilities register before it says, in bits 11-15, from which states
+// the function can signal (PME_Support, 3.2.3); bits 14 and 15 are D3hot and D3cold.
 constexpr uint16_t kStatusCapabilities = 1 << 4;
 constexpr uint8_t kCapabilityPowerManagement = 0x01;
 
@@ -106,7 +108,11 @@ constexpr uint16_t kPowerStateMask = 3;
 constexpr uint16_t kPowerStateD0 = 0;
 constexpr uint16_t kPowerStateD3Hot = 3;
 constexpr uint16_t kNoSoftReset = 1 << 3;
+constexpr uint16_t kPmeEnable = 1 << 8;
 constexpr uint16_t kPmeStatus = 1 << 15;
+constexpr size_t kPowerCapabilities = 2;
+constexpr uint16_t kPmeFromD3Hot = 1 << 14;
+constexpr uint16_t kPmeFromD3Cold = 1 << 15;
 
 // The wait the specification requires after moving a function into or out of D3hot before
 // accessing it (3.2.4, table 9), in microseconds.
@@ -359,7 +365,12 @@ public:
 
   // Records every bridge's and function's configuration before a suspend. The manager suspends a
   // bus after every device it published, so what is kept includes what their drivers enabled.
-  void suspend() {
+  //
+  // Then arms each of `wakers` to signal a wake, as Linux prepares a wake device to sleep: clears
+  // its PME_Status, sets PME_En, and moves it to D3hot, where it can signal from D3cold as well, as
+  // it will be once power is removed. A function that cannot signal from either is left as it is.
+  // The firmware arms the event the signal reaches. True if any was armed.
+  desktop::base::Async<bool> suspend(const std::vector<uint64_t> &wakers) {
     bridgeStates_.resize(bridges_.size());
     for (size_t index = 0; index < bridges_.size(); ++index) {
       save(bridges_[index], bridgeStates_[index]);
@@ -368,6 +379,37 @@ public:
     for (auto &[id, child] : children_) {
       save(child.located.space, child.saved);
     }
+
+    auto armed = false;
+    for (auto id : wakers) {
+      auto found = children_.find(id);
+      if ((found == children_.end()) || found->second.idle) {
+        continue;
+      }
+
+      auto &child = found->second;
+      auto space = child.located.space;
+      auto capability = powerCapability(space);
+      auto support = capability ? Configuration::read16(space, capability + kPowerCapabilities) : 0;
+      if (!(support & (kPmeFromD3Hot | kPmeFromD3Cold))) {
+        desktop::base::logWarning("%s cannot signal a wake from D3, so cannot wake the machine.",
+                                  child.name.c_str());
+        continue;
+      }
+
+      auto control = Configuration::read16(space, capability + kPowerControl);
+      Configuration::write16(space, capability + kPowerControl,
+                             (control & ~kPowerStateMask) | kPmeStatus | kPmeEnable |
+                                 ((support & kPmeFromD3Hot) ? kPowerStateD3Hot : kPowerStateD0));
+      child.armed = true;
+      armed = true;
+      desktop::base::logInfo("%s may wake the machine.", child.name.c_str());
+    }
+
+    if (armed) {
+      co_await pause(kD3HotDelay);
+    }
+    co_return armed;
   }
 
   // Writes back what suspend recorded, for firmware that did not: bridges first, outermost first,
@@ -375,6 +417,32 @@ public:
   // functions. A function powered down for having no driver goes back to D3hot, which waking left
   // it out of. The drivers then bring their own devices back.
   desktop::base::Async<bool> resume() {
+    // A function armed to wake is back in D0 already if the machine slept, since power was
+    // removed, but not if the suspend failed. Its PME_Status stays set if it woke the machine, and
+    // with it the signal, so it is cleared.
+    auto leftD3 = false;
+    for (auto &[id, child] : children_) {
+      if (!child.armed) {
+        continue;
+      }
+
+      child.armed = false;
+      auto space = child.located.space;
+      auto capability = powerCapability(space);
+      auto control = Configuration::read16(space, capability + kPowerControl);
+      leftD3 = leftD3 || ((control & kPowerStateMask) != kPowerStateD0);
+      if (control & kPmeStatus) {
+        desktop::base::logInfo("%s signaled a wake.", child.name.c_str());
+      }
+      Configuration::write16(space, capability + kPowerControl,
+                             (control & ~(kPowerStateMask | kPmeEnable)) | kPmeStatus |
+                                 kPowerStateD0);
+    }
+
+    if (leftD3) {
+      co_await pause(kD3HotDelay);
+    }
+
     size_t restored = 0;
     for (size_t index = 0; index < bridges_.size(); ++index) {
       restored += restore(bridges_[index], bridgeStates_[index]);
@@ -1111,6 +1179,9 @@ private:
     Located located;
     std::string name;
     bool idle = false;
+
+    // Set by suspend to signal a wake, until resume.
+    bool armed = false;
     uint32_t header[kHeaderSize / 4] = {};
     SavedState saved;
   };
@@ -1318,7 +1389,14 @@ private:
 };
 
 desktop::base::rpc::Handled Callers::suspend(SuspendContext context) {
-  bus_.suspend();
+  std::vector<uint64_t> wakers;
+  for (auto id : context.params().getWakers()) {
+    wakers.push_back(id);
+  }
+
+  if (co_await bus_.suspend(wakers)) {
+    context.results().setWake(::Wake::WAKE);
+  }
   context.reply();
   co_return;
 }

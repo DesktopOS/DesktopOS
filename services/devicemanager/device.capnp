@@ -167,6 +167,20 @@ interface DeviceManager {
   remove @3 (deviceId :UInt64) -> ();
 }
 
+# Whether a suspending device's input should wake the machine; see DeviceProvider.suspend.
+enum Wake {
+  # The device has no say, which a driver that implements nothing about waking answers.
+  indifferent @0;
+
+  # It should: a keyboard, or a bus that armed a link for one.
+  wake @1;
+
+  # It must not, even where its bus can only wake for a sibling that should along with it, as a
+  # USB device's interfaces share one remote wakeup. A pointer answers this, since a device wakes
+  # for any report and moving a mouse should not wake the machine.
+  never @2;
+}
+
 # The interface drivers implement to receive devices.
 #
 # A driver is an ordinary service: the Device Manager opens the name its manifest declares, the
@@ -258,7 +272,14 @@ interface DeviceProvider {
   #
   # The default, kNotFound, says the driver cannot bring its device back, and the manager refuses
   # the suspend. A driver whose device needs nothing still answers. See services/power.md.
-  suspend @5 () -> ();
+  #
+  # `wake` says whether the device's input should wake the machine, and the manager passes that to
+  # its bus: `wakers` are the children this device published that answered `wake`, and `quiet`
+  # those that answered `never`. A bus arms what it can for its wakers, without waking for a quiet
+  # child, and answers `wake` if it armed any, so its own bus arms the next link; it answers `never`
+  # if it left a waker unarmed only because of a quiet child sharing its wake. Every child has
+  # suspended before its bus is asked. See drivers/README.md#waking-the-machine.
+  suspend @5 (wakers :List(UInt64), quiet :List(UInt64)) -> (wake :Wake);
 
   # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring
   # it back to how suspend left it, from the state it kept, and carry on with what it held. A bus

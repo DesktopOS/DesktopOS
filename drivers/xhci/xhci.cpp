@@ -140,6 +140,9 @@ struct Device {
   uint8_t deviceSubclass = 0;
   uint8_t deviceProtocol = 0;
   uint8_t configuration = 0;
+
+  // Whether its configuration says it can signal a remote wakeup.
+  bool remoteWakeup = false;
   bool connected = true;
   bool hub = false;
   bool hubSuperSpeed = false;
@@ -208,6 +211,8 @@ constexpr uint8_t kRequestClearFeature = 1;
 constexpr uint8_t kRequestSetFeature = 3;
 constexpr uint8_t kRequestSetHubDepth = 12;
 constexpr uint16_t kFeatureEndpointHalt = 0;
+constexpr uint16_t kFeatureDeviceRemoteWakeup = 1;
+constexpr uint8_t kConfigurationRemoteWakeup = 1 << 5;
 constexpr uint8_t kDescriptorDevice = 1;
 constexpr uint8_t kDescriptorConfiguration = 2;
 constexpr uint8_t kDescriptorInterface = 4;
@@ -277,22 +282,129 @@ public:
       : executor_(executor), commandLock_(executor), resumed_(executor), settled_(executor),
         busCallers_(*this) {}
 
-  // Holds new transfers and commands, waits out the ones under way, and halts the controller. An
-  // interrupt endpoint's poll, or a patient transfer, stays pending, as it may for minutes on an
-  // idle device: resume queues it again, so the class driver waiting on it never sees the suspend.
-  // The class drivers were suspended first.
-  base::Async<bool> suspend() {
+  // Holds new transfers and commands, waits out the ones under way, arms what should wake the
+  // machine (see armWake), and halts the controller. An interrupt endpoint's poll, or a patient
+  // transfer, stays pending, as it may for minutes on an idle device: resume queues it again, so
+  // the class driver waiting on it never sees the suspend. The class drivers were suspended first.
+  // True if a device was armed to wake the machine.
+  base::Async<bool> suspend(const std::vector<uint64_t> &wakers,
+                            const std::vector<uint64_t> &quiet) {
     suspended_ = true;
     while (inFlight_) {
       co_await settled_;
     }
 
+    auto armed = co_await armWake(wakers, quiet);
     write32(operational_, kOperationalCommand,
             read32(operational_, kOperationalCommand) & ~(kCommandRun | kCommandInterruptEnable));
     if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
       base::logWarning("%s did not halt for the suspend.", name_.c_str());
     }
-    co_return true;
+    co_return armed;
+  }
+
+  // Arms each device with an interface in `wakers` and none in `quiet` to wake the machine: a
+  // device's interfaces share its one remote wakeup, so a keyboard sharing a device with a mouse
+  // would wake for the mouse. The device and each hub between it and its root port are told they
+  // may signal a remote wakeup (USB 2.0, 9.4.5), and the root port is suspended (U3), so that a
+  // wakeup the device signals moves the port to Resume, which a halted controller reports to the
+  // platform as a PME once its bus has enabled one. SuperSpeed links signal a function wake
+  // differently, and are not armed. True if any device was. Waking resets the controller, so
+  // resume undoes none of it.
+  base::Async<bool> armWake(const std::vector<uint64_t> &wakers,
+                            const std::vector<uint64_t> &quiet) {
+    auto named = [](const std::vector<uint64_t> &ids, const Device &device) {
+      return std::any_of(device.interfaces.begin(), device.interfaces.end(), [&](const auto &one) {
+        return std::find(ids.begin(), ids.end(), one.publication) != ids.end();
+      });
+    };
+
+    std::vector<unsigned> rootPorts;
+    std::vector<Device *> told;
+    for (auto &owned : devices_) {
+      auto &device = *owned;
+      if (!device.connected || !device.slot || !named(wakers, device)) {
+        continue;
+      }
+
+      std::vector<Device *> chain;
+      const char *why = nullptr;
+      if (named(quiet, device)) {
+        why = "another of its interfaces must not";
+      } else if (!device.remoteWakeup) {
+        why = "it cannot signal a remote wakeup";
+      }
+      for (auto *link = &device; link && !why; link = link->parent) {
+        if (link->speed >= 4) {
+          why = "only USB 2 links are armed";
+        } else if (link != &device && !link->remoteWakeup) {
+          why = "a hub before it cannot signal a remote wakeup";
+        }
+        chain.push_back(link);
+      }
+
+      if (why) {
+        base::logInfo("%s: USB %04x:%04x on root port %u will not wake the machine: %s.",
+                      name_.c_str(), device.vendor, device.product, device.rootPort, why);
+        continue;
+      }
+
+      auto armed = true;
+      for (auto *link : chain) {
+        if (std::find(told.begin(), told.end(), link) != told.end()) {
+          continue;
+        }
+
+        SetupPacket allow{0x00, kRequestSetFeature, kFeatureDeviceRemoteWakeup, 0, 0};
+        auto result = co_await controlTransfer(*link, allow, nullptr, true);
+        if (!result.ok) {
+          base::logWarning("%s: USB %04x:%04x refused remote wakeup: %s.", name_.c_str(),
+                           link->vendor, link->product, result.why().c_str());
+          armed = false;
+          break;
+        }
+        told.push_back(link);
+      }
+
+      if (!armed) {
+        continue;
+      }
+
+      base::logInfo("%s: USB %04x:%04x on root port %u may wake the machine.", name_.c_str(),
+                    device.vendor, device.product, device.rootPort);
+      if (std::find(rootPorts.begin(), rootPorts.end(), device.rootPort) == rootPorts.end()) {
+        rootPorts.push_back(device.rootPort);
+      }
+    }
+
+    // A USB 2 port enters U3 once its link has been idle for 3 ms (USB 2.0, 7.1.7.6).
+    for (auto number : rootPorts) {
+      auto status = port(number);
+      if (!(status & kPortEnabled) ||
+          (((status >> kPortLinkStateShift) & kPortLinkStateMask) != kLinkU0)) {
+        continue;
+      }
+      writePort(number, (status & kPortNeutral & ~(kPortLinkStateMask << kPortLinkStateShift)) |
+                            kPortLinkWriteStrobe | (kLinkU3 << kPortLinkStateShift));
+    }
+
+    auto armed = false;
+    for (auto number : rootPorts) {
+      for (uint64_t waited = 0;; waited += kSuspendPoll) {
+        if (((port(number) >> kPortLinkStateShift) & kPortLinkStateMask) == kLinkU3) {
+          armed = true;
+          break;
+        }
+        if (waited >= kSuspendDeadline) {
+          base::logWarning("%s: root port %u did not suspend (status %08x), so cannot wake the "
+                           "machine.",
+                           name_.c_str(), number, port(number));
+          break;
+        }
+        (void)co_await delay(kSuspendPoll);
+      }
+    }
+    co_return armed;
   }
 
   // Waking reset the controller and every device behind it, which lost its address and
@@ -604,7 +716,14 @@ private:
   static constexpr uint32_t kPortConnectChange = 1 << 17;
   static constexpr unsigned kPortLinkStateShift = 5;
   static constexpr uint32_t kPortLinkStateMask = 0xf;
+  static constexpr unsigned kLinkU0 = 0;
+  static constexpr unsigned kLinkU3 = 3;
   static constexpr unsigned kLinkInactive = 6;
+  static constexpr uint32_t kPortLinkWriteStrobe = 1 << 16;
+
+  // How often, and how long, armWake waits for a root port to reach U3, in microseconds.
+  static constexpr uint64_t kSuspendPoll = 1000;
+  static constexpr uint64_t kSuspendDeadline = 50000;
   static constexpr unsigned kLinkCompliance = 10;
   static constexpr uint32_t kPortWarmReset = 1u << 31;
   static constexpr uint32_t kPortChangeBits = 0x00fe0000;
@@ -1027,6 +1146,13 @@ private:
         if ((slot <= kMaximumSlots) && (dci < 32)) {
           auto endpoint = activeTransfers_[slot][dci];
           if (endpoint && endpoint->completion.active) {
+            // A poll that fails while suspending, as one to a device whose port armWake suspended
+            // may, stays pending, and resume queues it again.
+            if (suspended_ && endpoint->completion.waits && (code != kCompletionSuccess) &&
+                (code != kCompletionShort)) {
+              continue;
+            }
+
             auto pointer = event.parameter & ~uint64_t{0xf};
             auto residual = event.status & 0xffffff;
             if (code == kCompletionShort) {
@@ -1806,6 +1932,7 @@ private:
       co_return nullptr;
     }
     device->configuration = configuration[5];
+    device->remoteWakeup = (configuration[7] & kConfigurationRemoteWakeup) != 0;
 
     Interface *current = nullptr;
     Endpoint *previousEndpoint = nullptr;
@@ -2268,7 +2395,18 @@ private:
 };
 
 base::rpc::Handled BusCallers::suspend(SuspendContext context) {
-  (void)co_await controller_.suspend();
+  std::vector<uint64_t> wakers;
+  std::vector<uint64_t> quiet;
+  for (auto id : context.params().getWakers()) {
+    wakers.push_back(id);
+  }
+  for (auto id : context.params().getQuiet()) {
+    quiet.push_back(id);
+  }
+
+  if (co_await controller_.suspend(wakers, quiet)) {
+    context.results().setWake(::Wake::WAKE);
+  }
   context.reply();
   co_return;
 }

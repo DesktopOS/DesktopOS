@@ -240,14 +240,15 @@ ACPI_STATUS readDevice(ACPI_HANDLE object, UINT32, void *context, void **) {
   return AE_OK;
 }
 
-uint64_t evaluateInteger(ACPI_HANDLE object, const char *name) {
+} // namespace
+
+uint64_t evaluateInteger(void *object, const char *name) {
   ACPI_OBJECT value = {};
   ACPI_BUFFER buffer = {sizeof(value), &value};
-  auto status = AcpiEvaluateObjectTyped(object, const_cast<char *>(name), nullptr, &buffer,
-                                        ACPI_TYPE_INTEGER);
+  auto status = AcpiEvaluateObjectTyped(static_cast<ACPI_HANDLE>(object), const_cast<char *>(name),
+                                        nullptr, &buffer, ACPI_TYPE_INTEGER);
   return ACPI_SUCCESS(status) ? value.Integer.Value : 0;
 }
-} // namespace
 
 Device describeDevice(void *handle) {
   auto object = static_cast<ACPI_HANDLE>(handle);

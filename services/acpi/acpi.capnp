@@ -92,20 +92,29 @@ interface Acpi {
 
   # Suspends the machine to RAM (S3) and replies once it has woken, or failed to sleep.
   #
-  # Runs _PTS, arms the lid and any button devices to wake the machine, and has the kernel make the
-  # final register write, since the processors' state must be saved first; then _WAK. Watchers are
-  # told `resumed` afterwards. Devices are not prepared here: the Device Manager suspends them
-  # around this call. See services/power.md.
+  # Runs _PTS, arms the lid, any button devices and the PCI functions in `wakers` to wake the
+  # machine, and has the kernel make the final register write, since the processors' state must be
+  # saved first; then _WAK. Watchers are told `resumed` afterwards. Devices are not prepared here:
+  # the Device Manager suspends them around this call, and their buses have armed `wakers` to
+  # signal a wake (PME) by then. See services/power.md and services/acpi/acpi.md#suspending.
   #
   # kNoCall if the firmware does not offer S3, or the kernel has no way to enter it. Otherwise the
-  # kernel's error if the machine did not sleep.
-  suspend @10 () -> ();
+  # kernel's error if the machine did not sleep. A waker the namespace gives no wake event is
+  # logged and does not stop the suspend.
+  suspend @10 (wakers :List(PciFunction)) -> ();
 
   # The firmware's `instance`th table (from 1) with the four-character `signature`, such as "VFCT",
   # whole and with its header, in a pageset `size` bytes long, since a table can be larger than a
   # message. A GPU driver finds its video BIOS this way. kNotFound if there is no such table.
   table @11 (signature :Text, instance :UInt32)
       -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+}
+
+# A PCI function, by its host bridge's segment and its requester ID: bus in bits 8-15, device in
+# 3-7 and function in 0-2.
+struct PciFunction {
+  segment @0 :UInt16;
+  requester @1 :UInt16;
 }
 
 # One device on an I2C bus, from its _CRS.

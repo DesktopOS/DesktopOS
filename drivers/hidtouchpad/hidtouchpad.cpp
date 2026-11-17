@@ -241,7 +241,9 @@ public:
 
   // The device holds nothing this driver needs back but its input mode; its HID transport was
   // resumed first.
+  // As a mouse, a touchpad must not wake the machine; see HidPointer.
   base::rpc::Handled suspend(SuspendContext context) override {
+    context.results().setWake(::Wake::NEVER);
     context.reply();
     co_return;
   }

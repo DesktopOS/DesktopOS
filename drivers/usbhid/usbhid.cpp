@@ -165,8 +165,14 @@ public:
     co_return;
   }
 
-  // Nothing to do: Xhci holds the pending interrupt transfer across the suspend.
+  // Nothing to do: Xhci holds the pending interrupt transfer across the suspend. Whether the
+  // interface should wake the machine is its class driver's answer, which Xhci arms.
   base::rpc::Handled suspend(SuspendContext context) override {
+    if (context.params().getQuiet().size() != 0) {
+      context.results().setWake(::Wake::NEVER);
+    } else if (context.params().getWakers().size() != 0) {
+      context.results().setWake(::Wake::WAKE);
+    }
     context.reply();
     co_return;
   }

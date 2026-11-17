@@ -56,6 +56,23 @@ constexpr uint32_t kUsageNumLock = 0x53;
 constexpr uint32_t kUsageFirstModifier = 0xe0;
 constexpr uint32_t kUsageCount = 256;
 
+// Whether a HID device's report descriptor has a mouse, pointer or digitizer application beside
+// its keyboard.
+bool reportsPointer(const hid::ReportMap &reports) {
+  constexpr uint16_t kGenericDesktop = 0x01;
+  constexpr uint16_t kPointer = 0x01;
+  constexpr uint16_t kMouse = 0x02;
+  constexpr uint16_t kDigitizers = 0x0d;
+  for (const auto &application : reports.applications()) {
+    if (((application.usagePage == kGenericDesktop) &&
+         ((application.usage == kPointer) || (application.usage == kMouse))) ||
+        (application.usagePage == kDigitizers)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 ::Key translateUsage(uint32_t usage) {
   switch (usage) {
   case 0x04:
@@ -482,8 +499,12 @@ public:
 
   // A key held as the machine sleeps is released, since the keyboard's power-on state after
   // waking is every key up, and it reports nothing until one changes.
+  //
+  // A keypress should wake the machine, but a device that also reports a pointer would wake for
+  // that too, whatever moved it: such a keyboard answers as a pointer does.
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_);
+    context.results().setWake(reportsPointer(device_.reports) ? ::Wake::NEVER : ::Wake::WAKE);
     context.reply();
     co_return;
   }

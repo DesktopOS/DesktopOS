@@ -320,8 +320,11 @@ public:
 
   // A button held as the machine sleeps is released, since the device's power-on state after
   // waking is every button up, and it reports nothing until one changes.
+  // A pointer must not wake the machine: a device signals a wakeup for any report, so it would
+  // for a mouse being moved, not only clicked.
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_, 0);
+    context.results().setWake(::Wake::NEVER);
     context.reply();
     co_return;
   }

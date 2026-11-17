@@ -81,6 +81,10 @@ void setRootPointer(uint64_t address);
 // one, meaning it is not a device.
 Device describeDevice(void *handle);
 
+// Evaluates the integer `name` on a namespace object, such as _SEG; zero if it is absent or not an
+// integer, which is the default ACPI gives _SEG, _BBN and _ADR.
+uint64_t evaluateInteger(void *object, const char *name);
+
 // One battery, decoded from _BIF or _BIX and _BST. The fields and units are documented in
 // services/power/power.capnp, the form in which callers receive it.
 struct BatteryReading {
@@ -221,10 +225,18 @@ void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *st
 // that waits on it. Called once the service is idle, ending single-threaded bring-up.
 void startEventDelivery(base::Interrupt &line);
 
+// A PCI function by host bridge segment and requester ID (bus, device, function), as acpi.capnp's
+// PciFunction.
+struct PciFunction {
+  uint16_t segment;
+  uint16_t requester;
+};
+
 // Suspends the machine to RAM (S3) and returns once it is awake again, with what the kernel
-// answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. Runs on the
-// command thread, which holds the interpreter. See sleep.cpp.
-SystemCallError suspend();
+// answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. `wakers` are
+// PCI functions armed to signal a wake, whose events are armed with the lid's. Runs on the command
+// thread, which holds the interpreter. See sleep.cpp.
+SystemCallError suspend(const std::vector<PciFunction> &wakers);
 
 // AcpiOsEnterSleep's half for S3: gives the kernel the PM1 control values.
 uint32_t enterSuspend(uint32_t pm1aControl, uint32_t pm1bControl);

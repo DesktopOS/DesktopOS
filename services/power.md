@@ -107,9 +107,10 @@ Nothing is ended: programs keep running up to the sleep and carry on after it.
    device it suspended, in bind order, so a bus restores what its children need
    (PciBus their configuration, xHCI their addresses) before their drivers are
    asked.
-3. `Acpi.suspend` runs `_PTS`, arms the lid and any button devices to wake the
-   machine through their `_PRW` events, and has ACPICA enter S3, which hands the
-   final register write to the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
+3. `Acpi.suspend` runs `_PTS`, arms the lid, any button devices and the PCI
+   functions the devices' answers asked for to wake the machine through their
+   `_PRW` events, and has ACPICA enter S3, which hands the final register write to
+   the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
    and [kernel/suspend.md](../kernel/suspend.md).
 4. On waking the stage returns to `idle`, watchers are told `resumed`, and Power
    logs how long the machine slept and how many devices did not come back.
@@ -172,11 +173,14 @@ A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
 
 ### Waking
 
-The lid and the power button wake the machine. A lid is armed through its `_PRW`
-general purpose event, and a power button the FADT declares a fixed event wakes it
-through its enable bit, which stays set through the sleep; see
-[acpi/acpi.md](acpi/acpi.md#suspending). QEMU wakes a guest through QMP's
-`system_wakeup`.
+The lid, the power button and a USB keyboard wake the machine. A lid is armed
+through its `_PRW` general purpose event, and a power button the FADT declares a
+fixed event wakes it through its enable bit, which stays set through the sleep; see
+[acpi/acpi.md](acpi/acpi.md#suspending). A keyboard's driver asks to wake the
+machine when it suspends, and each bus on its way to the firmware arms the next
+link; mice and touchpads ask not to, so moving or clicking one wakes nothing. See
+[drivers/README.md](../drivers/README.md#waking-the-machine). QEMU wakes a guest
+through QMP's `system_wakeup`.
 
 ### The lid
 

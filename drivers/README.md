@@ -211,9 +211,9 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
 | RAM disk | Nothing | Nothing |
-| xHCI | Holds transfers and commands, waits out those under way, halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| xHCI | Holds transfers and commands, waits out those under way, arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
-| USB keyboard and pointer | Releases what is held | Sets report protocol and the idle rate again |
+| USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again |
 | i8042 | Takes the command lock, stops both ports | Initializes the controller again |
 | PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again |
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
@@ -241,6 +241,51 @@ playing stream across a suspend under QEMU 11.1.2, which returns the buffers it 
 before its reset on the new queues, so the test leaves it out. On the
 laptop a suspend to RAM wakes with the display, Ethernet, the PCI functions, sound and
 Wi-Fi back.
+
+## Waking the machine
+
+A USB keyboard wakes a suspended machine; a mouse or touchpad does not, whether moved
+or clicked. A USB device signals a remote wakeup for whatever it would report, and
+nothing in USB or HID lets the host choose which reports, so a mouse cannot be woken
+for clicks alone. Each answer to `DeviceProvider.suspend` says whether the device
+should wake the machine, and the Device Manager passes the answers to the device's bus,
+which is asked after its children ([device.capnp](../services/devicemanager/device.capnp)):
+
+- HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
+  pointer or digitizer application as well. HidPointer and HidTouchpad answer `never`.
+- UsbHid passes its one child's answer on.
+- xHCI arms each device with an interface that answered `wake` and none that answered
+  `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
+  keyboard and a mouse is not armed, even with only a keyboard paired. It sends
+  `SET_FEATURE(DEVICE_REMOTE_WAKEUP)` to the device and to each hub between it and its
+  root port, and suspends that root port (U3), so that the device's wakeup signal moves
+  the port to Resume, which the halted controller reports as a PME. It skips a device or
+  hub whose configuration does not offer remote wakeup, and any SuperSpeed link, which
+  signals a function wake differently. A wakeup signaled before the controller halts is
+  lost, and the machine sleeps until something else wakes it.
+- PciBus clears PME_Status on each function that answered `wake`, sets PME_En and
+  moves it to D3hot, where it can also signal from D3cold, as it will be once power is
+  removed; on resume it clears both bits and returns the function to D0 if the machine
+  did not sleep.
+- The Device Manager hands each PCI function both it and its bus answered `wake` for to
+  `Acpi.suspend`, which arms the general purpose event of the function's namespace
+  device, or of the nearest bridge above it that has one
+  ([acpi.md](../services/acpi/acpi.md#suspending)).
+
+Waking resets the controller, so the keypress that woke the machine is not reported,
+and the remote wakeup feature goes with the devices' reset. Other transports answer
+nothing, and their keyboards do not wake the machine: the laptop's PS/2 keyboard, HID
+over I2C and Bluetooth. Whether firmware keeps a USB port powered through S3 is the
+firmware's choice, and may be a setup option.
+
+The suite does not run this: x86-64's device sets have no USB keyboard, and the virt
+board cannot suspend. It was run once under QEMU 11.1.3 with `usb-kbd` and `usb-tablet`
+added to x86-64's virtio set (2026-11-17): xHCI armed the keyboard and suspended its
+port, and PciBus declined, since QEMU's xHCI cannot signal a PME from D3. With PciBus
+made to arm it anyway, the function reached `Acpi.suspend`, which found no `_PRW` for
+it or the host bridge in QEMU's namespace, and everything resumed. QEMU's xHCI moves a
+suspended port to Resume on a keypress but never wakes the guest, so the wake itself
+has not run.
 
 ## Authority and binding
 
