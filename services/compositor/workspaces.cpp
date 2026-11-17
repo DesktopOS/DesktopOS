@@ -244,7 +244,7 @@ Workspaces::Set Workspaces::connected() const {
         })) {
       return {};
     }
-    Held held{area.identity, {}, area.shown};
+    Held held{area.identity, {}, area.shown, area.at};
     for (const auto &workspace : workspaces_) {
       if (workspace.output == area.output) {
         held.workspaces.push_back(workspace.identifier);
@@ -289,6 +289,7 @@ void Workspaces::connect(std::optional<uint32_t> arriving) {
     found->used = ++connections_;
     for (const auto &held : found->displays) {
       auto area = std::ranges::find(areas_, held.identity, &Area::identity);
+      area->at = held.at;
       for (auto identifier : held.workspaces) {
         if (auto position = find(identifier); position < workspaces_.size()) {
           assign(workspaces_[position], *area);
@@ -326,6 +327,23 @@ void Workspaces::connect(std::optional<uint32_t> arriving) {
     current_ = areas_.front().output;
   }
   record();
+}
+
+std::optional<arrangement::Spot> Workspaces::placed(uint32_t output) const {
+  const auto *area = areaFor(output);
+  return area ? area->at : std::nullopt;
+}
+
+bool Workspaces::place(uint32_t output, arrangement::Spot at) {
+  auto *area = areaFor(output);
+  if (area == nullptr) {
+    return false;
+  }
+  if (area->at != at) {
+    area->at = at;
+    record();
+  }
+  return true;
 }
 
 std::vector<uint32_t> Workspaces::outputs() const {
@@ -781,6 +799,9 @@ settings::Value Workspaces::save() const {
       if (find(held.shown) < workspaces_.size()) {
         display.emplace_back("shown", Value(static_cast<int64_t>(held.shown)));
       }
+      if (held.at) {
+        display.emplace_back("at", Value(Value::Array{Value(held.at->x), Value(held.at->y)}));
+      }
       displays.push_back(Value(std::move(display)));
     }
     Value::Object saved;
@@ -931,6 +952,16 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
             return refuse("a display in a set shows something not a number");
           }
           kept.shown = *number;
+        }
+        // Where it sat, at least zero, as the arrangement leaves every corner.
+        if (const auto *at = display.find("at")) {
+          auto x = at->isArray() && (at->asArray().size() == 2) ? unsignedOf(&at->asArray()[0])
+                                                                : std::nullopt;
+          auto y = x ? unsignedOf(&at->asArray()[1]) : std::nullopt;
+          if (!y) {
+            return refuse("a display in a set sits somewhere not a pair of numbers");
+          }
+          kept.at = arrangement::Spot{*x, *y};
         }
         set.displays.push_back(std::move(kept));
       }

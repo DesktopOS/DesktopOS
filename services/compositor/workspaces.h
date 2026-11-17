@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "arrangement.h"
 #include "floating.h"
 #include "layout.h"
 #include <algorithm>
@@ -381,6 +382,13 @@ public:
   // How many sets of displays have records, for tests.
   size_t sets() const { return sets_.size(); }
 
+  // Where the display an output shows sits among the others, in logical units, as the set of
+  // displays connected now last had it: what place() kept, or, connecting a set again, what its
+  // record kept. Nothing for a display never placed. place() keeps it, in the record too, and is
+  // false for an unknown output. See services/displays-proposal.md, Displays coming and going.
+  std::optional<arrangement::Spot> placed(uint32_t output) const;
+  bool place(uint32_t output, arrangement::Spot at);
+
   // Counts every change to the names, order, outputs, shown workspaces or current output, from 1,
   // so a follower can wait for the next. Window placement does not count, but the caller can count
   // a change of its own, such as how many windows a workspace holds, with changed().
@@ -393,22 +401,25 @@ public:
   }
 
 private:
-  // An output, the display it shows, its area, and the identifier of the workspace it shows.
+  // An output, the display it shows, its area, the identifier of the workspace it shows, and
+  // where it sits, if it has been placed.
   struct Area {
     uint32_t output = 0;
     std::string identity;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t shown = 0;
+    std::optional<arrangement::Spot> at;
   };
 
-  // What a set of displays held: for each display, by identity, the workspaces on it in order and
-  // the one it showed. `used` counts when the set was last connected, so the stalest is forgotten
-  // first.
+  // What a set of displays held: for each display, by identity, the workspaces on it in order, the
+  // one it showed, and where it sat. `used` counts when the set was last connected, so the stalest
+  // is forgotten first.
   struct Held {
     std::string identity;
     std::vector<uint32_t> workspaces;
     uint32_t shown = 0;
+    std::optional<arrangement::Spot> at;
   };
   struct Set {
     std::vector<Held> displays;

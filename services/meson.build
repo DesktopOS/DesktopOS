@@ -849,6 +849,18 @@ display_scale_test = executable(
 )
 test('Display scales', display_scale_test)
 
+# Where displays sit beside each other.
+arrangement_test = executable(
+  'arrangement-test',
+  files('compositor/arrangement_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('Display arrangement', arrangement_test)
+
 # The cursor the display draws: what is told to it and when.
 cursor_plane_test = executable(
   'cursor-plane-test',

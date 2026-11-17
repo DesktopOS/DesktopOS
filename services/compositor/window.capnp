@@ -496,6 +496,12 @@ struct OutputUse {
   # otherwise its own (system.display.monitors) or what its size gives. See services/windows.md,
   # Coordinates and scaling.
   scale @9 :UInt32;
+
+  # The name its EDID gives the display, such as "DELL U2515H", or empty where it gives none, and
+  # while it is in use, its size in pixels, which are its mode's; otherwise zero.
+  name @10 :Text;
+  pixelWidth @11 :UInt32;
+  pixelHeight @12 :UInt32;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See
@@ -513,7 +519,8 @@ struct WorkspaceTarget {
 #
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
 # desktop does to the whole session: making the panel or an overlay with createWindow, closeAll,
-# setBrightness and changing workspaces. Without it those fail with kAccessDenied. `windows:trusted`
+# setBrightness and changing workspaces. Without it those fail with kAccessDenied.
+# `windows:displays` is what arranges the displays (placeOutput), as Settings does. `windows:trusted`
 # is what makes a trusted window, which only the Policy service is given, and `windows:automate`
 # what lists the windows and reaches their controls (windows and automate). Who a caller is comes
 # from its connection (Provider.connect), never from a message.
@@ -682,6 +689,16 @@ interface Compositor {
   # output not in use, and kAccessDenied without `windows:desktop`. See services/windows.md,
   # Workspaces.
   moveWorkspace @22 (workspace :UInt32, output :UInt32) -> ();
+
+  # Places an output in use with its top left corner at (x, y) in the logical units every output
+  # shares, as a person arranges the displays: moved the least it takes to touch another along an
+  # edge without overlapping any, lined up with a neighbor's edges or middle within a few units, the
+  # others staying where they are; then every output moves together so the least x and y are zero.
+  # Compositor.outputs then reports where each went. The record of the set of displays connected
+  # keeps it, so the same displays connected again sit as they did. kNotFound for an output not in
+  # use, and kAccessDenied without `windows:displays` or `windows:desktop`. See
+  # services/windows.md, Workspaces.
+  placeOutput @23 (output :UInt32, x :Int32, y :Int32) -> ();
 }
 
 interface Window {

@@ -12,9 +12,15 @@ lights at the display's preferred mode. Every other output with a display connec
 preferred mode too, whenever one is plugged in, and composed on the CPU. Each output in use shows a
 workspace of its own (see [Workspaces](#workspaces)), so windows are on every output, each on one.
 The primary output, where the panel is and where an output going away gives its workspaces, is the
-built-in display while it is in use, and otherwise the first in use. The outputs sit side by side
-in one space of pixels, the first at the left and each other to the right of the last, top edges
-level. A mouse or touchpad moves the pointer across them where two meet, and elsewhere it stops at
+built-in display while it is in use, and otherwise the first in use. The outputs sit in one space
+of pixels where a person put them (`Compositor.placeOutput`, which Settings' Display Arrangement
+page calls), each touching another along an edge and overlapping none (`arrangement::arrange` in
+[arrangement.h](compositor/arrangement.h), tested on the build machine). A display placed where it
+does not touch another, or over one, goes to the nearest place that touches and overlaps none, and
+within a few units of lining up with a neighbor's edges or middle, it lines up. Where each sat is
+kept in the record of the set of displays connected (see [Workspaces](#workspaces)), so the same
+displays connected again sit as they did; a display not seen with these goes to the right of the
+others, its top level with the primary's. A mouse or touchpad moves the pointer across them where two meet, and elsewhere it stops at
 the edge; an absolute pointing device, as QEMU's tablet is, reaches only the first
 (`Seat::extend`, tested on the build machine). The cursor is drawn on the output it is over, by the
 display engine only on the first. A display taken away puts its output out, and its workspaces go
@@ -1929,8 +1935,8 @@ it, and a trusted window cannot offer its controls to [automation](#automation).
 
 ## Limits
 
-With several outputs the compositor places them side by side in the order they were lit (see
-[Multiple displays](displays-proposal.md)). It has no subsurfaces. On the GPU path there are no overlay
+Displays are arranged with the pointer on Settings' Display Arrangement page only; the keyboard
+does not move them. It has no subsurfaces. On the GPU path there are no overlay
 planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 

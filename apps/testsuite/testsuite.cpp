@@ -18791,6 +18791,67 @@ static int useOutputs() {
       }
     }
 
+    // Placed as a person arranges the displays: to the left of the first, then far off to the right
+    // and a little down, which brings it back to touch the first, and back where it was.
+    {
+      struct Placed {
+        int64_t x, y, width;
+      };
+      auto where =
+          [&compositor](uint32_t identifier) -> desktop::base::Async<std::optional<Placed>> {
+        auto request = compositor.outputsRequest();
+        request.setSince(0);
+        auto answer = co_await request.send();
+        if (answer.ok()) {
+          for (auto output : answer.results().getOutputs()) {
+            if (output.getIdentifier() == identifier) {
+              co_return Placed{output.getX(), output.getY(), output.getWidth()};
+            }
+          }
+        }
+        co_return std::nullopt;
+      };
+      auto place = [&compositor](uint32_t identifier, int32_t x, int32_t y) {
+        auto request = compositor.placeOutputRequest();
+        request.setOutput(identifier);
+        request.setX(x);
+        request.setY(y);
+        return request.send();
+      };
+      auto firstAt = co_await where(first);
+      auto secondAt = co_await where(second);
+      if (!firstAt || !secondAt) {
+        fail("the outputs' places could not be read");
+      } else {
+        auto width = static_cast<int32_t>(secondAt->width);
+        auto left = (co_await place(second, -width, 0)).ok();
+        auto a = co_await where(first);
+        auto b = co_await where(second);
+        if (!left || !a || !b || a->x != width || b->x != 0 || a->y != 0 || b->y != 0) {
+          fail("an output placed to the left of the first is not there");
+        }
+        auto away = (co_await place(second, 100000, 37)).ok();
+        a = co_await where(first);
+        b = co_await where(second);
+        if (!away || !a || !b || a->x != 0 || b->x != static_cast<int64_t>(firstAt->width) ||
+            b->y != 37) {
+          fail("an output placed apart from the first is not brought to touch it");
+        }
+        if (!(co_await place(second, static_cast<int32_t>(secondAt->x),
+                             static_cast<int32_t>(secondAt->y)))
+                 .ok()) {
+          fail("the second output could not be placed back where it was");
+        }
+        b = co_await where(second);
+        if (!b || b->x != secondAt->x || b->y != secondAt->y) {
+          fail("the second output is not back where it was");
+        }
+        if ((co_await place(0xffff, 0, 0)).status() != desktop::SystemCallError::kNotFound) {
+          fail("placing an output there is not was not refused with kNotFound");
+        }
+      }
+    }
+
     // A workspace with no windows and its default name would be deleted rather than moved.
     if (!(co_await rename(kept, "Kept by useOutputs")).ok()) {
       fail("the second output's workspace could not be renamed");

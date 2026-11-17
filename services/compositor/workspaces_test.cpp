@@ -16,6 +16,7 @@
 namespace {
 
 using desktop::compositor::Rectangle;
+namespace arrangement = desktop::compositor::arrangement;
 using desktop::compositor::Workspaces;
 
 int failures = 0;
@@ -861,6 +862,10 @@ int main() {
     auto code = workspaces.at(1).identifier;
     auto mail = workspaces.at(2).identifier;
     check("two sets are recorded", workspaces.sets() == 2);
+    check("nothing is placed until it is", !workspaces.placed(1));
+    check("each display is placed",
+          workspaces.place(0, {0, 100}) && workspaces.place(1, {1000, 0}) &&
+              !workspaces.place(9, {0, 0}) && workspaces.placed(1) == arrangement::Spot{1000, 0});
 
     workspaces.remove(1, false);
     check("taken away, its workspaces go to the first",
@@ -874,6 +879,9 @@ int main() {
     check("with no new workspace", workspaces.count() == count);
     check("laid out for it again", workspaces.at(1).layout.areaOf(5) == Rectangle{0, 0, 800, 600});
     check("the first keeps showing its own", workspaces.shownOn(0) == &workspaces.at(0));
+    check("each sits where it was placed with these",
+          workspaces.placed(0) == arrangement::Spot{0, 100} &&
+              workspaces.placed(1) == arrangement::Spot{1000, 0});
 
     // A set not seen before keeps the workspaces where they are and gives the new display one.
     workspaces.add(2, "Projector", 640, 480);
@@ -904,6 +912,8 @@ int main() {
     check("and the monitor gets them back", restored.at(1).output == 1 &&
                                                 restored.at(2).output == 1 &&
                                                 restored.shownOn(1)->identifier == code);
+    check("and where each sat", restored.placed(0) == arrangement::Spot{0, 100} &&
+                                    restored.placed(1) == arrangement::Spot{1000, 0});
     check("with every set remembered", restored.sets() == workspaces.sets());
 
     // Another display on the same output is another set.

@@ -6,6 +6,7 @@
  *   Compositor
  *   Desktop Core Program
  **********************************************************/
+#include "arrangement.h"
 #include "brightness.h"
 #include "buffers.h"
 #include "cursor-plane.h"
@@ -1004,6 +1005,13 @@ public:
   // Moves the workspace the current output shows to the output beside it on `side`.
   void workspaceAcross(desktop::compositor::Side side);
 
+  // Places the output display/0 calls `identifier`, in use, with its top left corner at (x, y) in
+  // the logical units every output shares, as a person arranges displays: moved the least that has
+  // it touch another without overlapping, the others staying, and then all moved together so the
+  // least x and y are zero (arrangement::arrange). Every output's place is kept in the record of
+  // the set of displays connected. False for an output not in use.
+  bool placeOutput(uint32_t identifier, int32_t x, int32_t y);
+
   // Moves the workspace at `position` to the output display/0 calls `identifier`, keeping its
   // place in the order (Workspaces::move): one shown is shown there, with the focus following it.
   // True for the output it is on, which changes nothing; false for an unknown position or an
@@ -1833,10 +1841,13 @@ private:
     uint32_t identifier;
     std::string connector;
     std::string identity;
+    std::string name;
     bool builtIn;
     bool inUse;
     Rectangle area;
     uint32_t scale;
+    uint32_t pixelWidth;
+    uint32_t pixelHeight;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -2055,6 +2066,8 @@ private:
     std::string identity;
     std::string connector;
     bool builtIn = false;
+    // The name its EDID gives the display, such as "DELL U2515H", or empty.
+    std::string name;
     // Whether it is its display engine's first output, which takes the system scale where none is
     // built in, and the scale its EDID's size gives. See scaleFor().
     bool first = false;
@@ -4178,6 +4191,53 @@ void Screen::workspaceAcross(desktop::compositor::Side side) {
   }
 }
 
+bool Screen::placeOutput(uint32_t identifier, int32_t x, int32_t y) {
+  namespace arrangement = desktop::compositor::arrangement;
+  const auto *placing = outputFor(identifier);
+  if (!placing || !inUse(keyOf(*placing))) {
+    return false;
+  }
+  auto moving = keyOf(*placing);
+  // From logical units, rounded toward negative infinity, since a display can be dragged past the
+  // others' left or top.
+  auto shared = [this](int32_t logical) {
+    auto product = int64_t{logical} * scale_;
+    auto divisor = int64_t{desktop::compositor::kUnitScale};
+    return (product >= 0 ? product : product - divisor + 1) / divisor;
+  };
+
+  // The others where they are, then this one where it is wanted, so it is the one that gives way.
+  std::vector<uint32_t> keys;
+  std::vector<arrangement::Display> displays;
+  for (uint32_t key = 0; key < outputs_.size(); ++key) {
+    if (inUse(key) && key != moving) {
+      auto area = sharedArea(outputAt(key));
+      keys.push_back(key);
+      displays.push_back({area.width, area.height, arrangement::Spot{area.x, area.y}});
+    }
+  }
+  auto area = sharedArea(*placing);
+  keys.push_back(moving);
+  displays.push_back({area.width, area.height, arrangement::Spot{shared(x), shared(y)}});
+
+  // Lined up with another's edges or middle within a few units, as a person dragging means to.
+  constexpr uint32_t kSnap = 16;
+  auto spots = arrangement::arrange(displays, desktop::compositor::pixelsFor(kSnap, scale_));
+  for (size_t index = 0; index < keys.size(); ++index) {
+    workspaces_.place(
+        keys[index],
+        {desktop::compositor::logicalFor(static_cast<uint32_t>(spots[index].x), scale_),
+         desktop::compositor::logicalFor(static_cast<uint32_t>(spots[index].y), scale_)});
+  }
+  desktop::base::logInfo("Output %u (%s) is placed at %lld,%lld.", identifier,
+                         placing->connector.c_str(), static_cast<long long>(spots.back().x),
+                         static_cast<long long>(spots.back().y));
+  arrangeOutputs();
+  arrange();
+  wake();
+  return true;
+}
+
 bool Screen::moveWorkspace(size_t position, uint32_t identifier) {
   const auto *output = outputFor(identifier);
   if ((position >= workspaces_.count()) || !output || !inUse(keyOf(*output))) {
@@ -4471,6 +4531,7 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setIdentifier(use.identifier);
       list[index].setConnector(use.connector.c_str());
       list[index].setIdentity(use.identity.c_str());
+      list[index].setName(use.name.c_str());
       list[index].setBuiltIn(use.builtIn);
       list[index].setInUse(use.inUse);
       list[index].setX(use.area.x);
@@ -4478,6 +4539,8 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setWidth(use.area.width);
       list[index].setHeight(use.area.height);
       list[index].setScale(use.scale);
+      list[index].setPixelWidth(use.pixelWidth);
+      list[index].setPixelHeight(use.pixelHeight);
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -4494,8 +4557,10 @@ void Screen::noticeOutputs() {
       continue;
     }
     auto used = workspaces_.shownOn(key) != nullptr && (inUse(key) || key == primaryKey());
-    uses.push_back({output.identifier, output.connector, output.identity, output.builtIn, used,
-                    used ? logicalArea(key) : Rectangle{}, output.scale});
+    const auto &size = output.scene.output();
+    uses.push_back({output.identifier, output.connector, output.identity, output.name,
+                    output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
+                    used ? size.width : 0, used ? size.height : 0});
   }
   if (uses == outputUses_) {
     return;
@@ -5883,19 +5948,38 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   return true;
 }
 
+// The primary output first, then the others in the order they were lit, each where the record of
+// the set of displays put it, in the pixels the outputs share. One placed nowhere, as a display not
+// seen with these before, goes to the right of the others, its top level with theirs.
 void Screen::arrangeOutputs() {
-  std::vector<Rectangle> areas;
-  uint32_t right = 0;
+  namespace arrangement = desktop::compositor::arrangement;
+  std::vector<uint32_t> keys;
+  if (primaryKey() < outputs_.size() && inUse(primaryKey())) {
+    keys.push_back(primaryKey());
+  }
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
-    auto *output = outputs_[key].get();
-    if (!inUse(key)) {
-      continue;
+    if (inUse(key) && key != primaryKey()) {
+      keys.push_back(key);
     }
-    output->x = primary(*output) ? 0 : right;
-    output->y = 0;
-    auto area = sharedArea(*output);
-    right = std::max(right, area.x + area.width);
-    areas.push_back(area);
+  }
+  std::vector<arrangement::Display> displays;
+  for (auto key : keys) {
+    auto area = sharedArea(outputAt(key));
+    std::optional<arrangement::Spot> wanted;
+    if (auto at = workspaces_.placed(key)) {
+      wanted =
+          arrangement::Spot{desktop::compositor::pixelsFor(static_cast<uint32_t>(at->x), scale_),
+                            desktop::compositor::pixelsFor(static_cast<uint32_t>(at->y), scale_)};
+    }
+    displays.push_back({area.width, area.height, wanted});
+  }
+  auto spots = arrangement::arrange(displays);
+  std::vector<Rectangle> areas;
+  for (size_t index = 0; index < keys.size(); ++index) {
+    auto &output = outputAt(keys[index]);
+    output.x = static_cast<uint32_t>(spots[index].x);
+    output.y = static_cast<uint32_t>(spots[index].y);
+    areas.push_back(sharedArea(output));
   }
   seat_.extend(std::move(areas));
   if (seat_.placed() && !seat_.relativeOwner()) {
@@ -7248,9 +7332,10 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    uint64_t session, bool desktop, bool trusted, bool automate)
+                    uint64_t session, bool desktop, bool trusted, bool automate, bool displays)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        session_(session), desktop_(desktop), trusted_(trusted), automate_(automate) {}
+        session_(session), desktop_(desktop), trusted_(trusted), automate_(automate),
+        displays_(displays) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -7444,6 +7529,23 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled placeOutput(PlaceOutputContext context) override {
+    if (!displays_ && !desktop_) {
+      desktop::base::logWarning("%s may not place the displays: it was not given "
+                                "windows:displays.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto parameters = context.params();
+    if (!screen_.placeOutput(parameters.getOutput(), parameters.getX(), parameters.getY())) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled moveWorkspace(MoveWorkspaceContext context) override {
     if (!allowed(context, "change workspaces")) {
       co_return;
@@ -7604,13 +7706,15 @@ private:
   DisplaySettings &settings_;
 
   // The program this connection is for, as the Loader named it, and whether its manifest gave it
-  // `windows:desktop`, `windows:trusted` and `windows:automate`. See Provider.connect.
+  // `windows:desktop`, `windows:trusted`, `windows:automate` and `windows:displays`. See
+  // Provider.connect.
   std::string application_;
   // The program's session, as the Loader names it to its services.
   uint64_t session_ = 0;
   bool desktop_;
   bool trusted_;
   bool automate_;
+  bool displays_;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -7682,11 +7786,13 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "trusted"; });
     auto automate =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "automate"; });
+    auto displays =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "displays"; });
 
     Caller caller;
-    caller.service =
-        std::make_unique<CompositorService>(screen_, settings_, parameters.getApplication().cStr(),
-                                            parameters.getSession(), desktop, trusted, automate);
+    caller.service = std::make_unique<CompositorService>(
+        screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(), desktop,
+        trusted, automate, displays);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();
@@ -8275,6 +8381,13 @@ std::string identityOf(::OutputInfo::Reader described) {
   return identity;
 }
 
+// The name a display's EDID gives it, or empty.
+std::string nameOf(::OutputInfo::Reader described) {
+  auto bytes = described.getEdid();
+  auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
+  return edid ? edid->name : std::string();
+}
+
 // What a display's EDID says of its size gives its scale, at the mode it is lit at (scaleFromSize).
 std::optional<uint32_t> sizeScaleOf(::OutputInfo::Reader described) {
   auto bytes = described.getEdid();
@@ -8319,6 +8432,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       if (auto *known = outputFor(identifier)) {
         // Another display on a lit output is another set of displays.
         known->connector = described.getConnector().cStr();
+        known->name = nameOf(described);
         known->first = identifier == lowest;
         known->sizeScale = sizeScaleOf(described);
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
@@ -8338,6 +8452,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.identifier = identifier;
       output.identity = identityOf(described);
       output.connector = described.getConnector().cStr();
+      output.name = nameOf(described);
       output.builtIn = described.getBuiltIn();
       output.first = identifier == lowest;
       output.sizeScale = sizeScaleOf(described);
