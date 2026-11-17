@@ -649,28 +649,20 @@ base::Async<bool> Pipe::putOut() {
   co_return true;
 }
 
-// optc1_set_blank: black from the start of the next frame, or the picture again.
-base::Async<bool> Pipe::blank(bool blanked) {
-  if (!lit_) {
-    co_return true;
-  }
-  auto blank = place(kOtg0BlankControl, kOtgStride);
-  mmio_.modify(blank, kOtgBlankDataEnable | kOtgBlankDeMode, blanked ? kOtgBlankDataEnable : 0);
-  if (!co_await until(
-          [this, blank, blanked] {
-            return ((mmio_.read(blank) & kOtgCurrentBlankState) != 0) == blanked;
-          },
-          kBlankTimeout, std::chrono::microseconds(1000))) {
-    base::logWarning("Timing generator %u did not %s (%08x).", instance_,
-                     blanked ? "blank" : "unblank", mmio_.read(blank));
-  }
-  co_return true;
-}
 PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
                            CarveOutHeap &heap, uint32_t panelPixelClockKhz,
                            uint32_t panelDisplayClockMhz)
-    : pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz), heap_(heap),
-      panelPixelClockKhz_(panelPixelClockKhz) {}
+    : pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz),
+      presenter_(executor, mmio, kLightingPipe), heap_(heap),
+      panelPixelClockKhz_(panelPixelClockKhz) {
+  // The cursor's images for as long as the driver runs, as the panel's. Without them the output
+  // answers kNoCall for the cursor, and the compositor draws its own.
+  if (auto memory = heap_.allocate(Presenter::kCursorMemory, kCursorBytes)) {
+    presenter_.giveCursorMemory(*memory);
+  } else {
+    base::logWarning("No frame buffer memory for pipe %u's cursor images.", kLightingPipe);
+  }
+}
 
 base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
                                                  const display::Timing &timing, Surface &surface) {
@@ -708,8 +700,10 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   if (!co_await pipe_.light(connector.path, timing, *schedule, surface_->gpu, pitch)) {
     heap_.free(*surface_);
     surface_.reset();
+    owner_ = 0;
     co_return SystemCallError::kUnexpected;
   }
+  presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
   surface.cpu = surface_->cpu;
   surface.pitch = pitch;
   co_return SystemCallError::kSuccess;
@@ -719,6 +713,7 @@ base::Async<bool> PipeLighting::putOut(const Connector &connector) {
   if (owner_ != connector.identifier) {
     co_return true;
   }
+  co_await presenter_.stop();
   co_await pipe_.putOut();
   if (surface_) {
     heap_.free(*surface_);
@@ -728,10 +723,7 @@ base::Async<bool> PipeLighting::putOut(const Connector &connector) {
   co_return true;
 }
 
-base::Async<bool> PipeLighting::blank(const Connector &connector, bool blanked) {
-  if (owner_ == connector.identifier) {
-    co_await pipe_.blank(blanked);
-  }
-  co_return true;
+Presenter *PipeLighting::presenter(const Connector &connector) {
+  return ((owner_ == connector.identifier) && presenter_.lit()) ? &presenter_ : nullptr;
 }
 } // namespace desktop::amdgpu

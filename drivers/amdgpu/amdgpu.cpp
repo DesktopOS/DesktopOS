@@ -325,6 +325,7 @@ constexpr uint8_t kClientUtcl2 = 0x1b;
 constexpr uint8_t kSourceVmFault = 0;
 // The first pipe's flip completing (irqsrcs_dcn_1_0.h): client DCE, source HUBP0_FLIP_INTERRUPT.
 constexpr uint8_t kClientDce = 0x04;
+// The first pipe's flip interrupt; each later pipe's is the next source.
 constexpr uint8_t kSourceHubp0Flip = 0x4f;
 // How long the flip check waits for the flip to complete: several frames at 60 Hz.
 constexpr auto kFlipTimeout = std::chrono::milliseconds(100);
@@ -1174,7 +1175,9 @@ private:
     if (!scanout) {
       return false;
     }
-    presenter_ = std::make_unique<Presenter>(executor_, mmio_, *scanout);
+    presenter_ = std::make_unique<Presenter>(executor_, mmio_, 0);
+    // The DP DTO's phase is the pixel clock in Hz, as panel.cpp reads it.
+    presenter_->start(*scanout, mmio_.read(kDpDto0Phase) / 1000);
     backlight_ = Backlight::take(mmio_);
     panelOutput_ =
         std::make_unique<PanelOutput>(*presenter_, carveOut_ + (scanout->address - memory.gpu),
@@ -2068,12 +2071,15 @@ private:
             connectors_->acknowledge(entry.data[0]);
             executor_.spawn(hotPlug(entry.data[0]));
           }
-        } else if ((entry.client == kClientDce) && (entry.source == kSourceHubp0Flip)) {
+        } else if ((entry.client == kClientDce) && (entry.source >= kSourceHubp0Flip) &&
+                   (entry.source <= kSourceHubp0Flip + 1)) {
           // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
           counted = &flips_;
-          mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptClear);
-          if (presenter_) {
-            presenter_->flipped();
+          unsigned pipe = entry.source - kSourceHubp0Flip;
+          mmio_.modify(at(kHubp0FlipInterrupt, pipe, kHubpStride), 0, kFlipInterruptClear);
+          if (auto *presenter =
+                  pipe ? (lighting_ ? &lighting_->pipePresenter() : nullptr) : presenter_.get()) {
+            presenter->flipped();
           }
         } else if (((entry.client == kClientUtcl2) || (entry.client == kClientVmc)) &&
                    (entry.source == kSourceVmFault)) {
@@ -4061,8 +4067,7 @@ private:
       }
     }
     gpu_.reset(new Device{executor_, *info_, *gfxHub_, &*hub_, *heap_, gfxVmids_, kContextLimits,
-                          access_, carveOutPages_, frameBuffer().physical, rings,
-                          presenter_.get()});
+                          access_, carveOutPages_, frameBuffer().physical, rings, display_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
     server_->onPowerReport([this] { return powerReport(); });
     server_->onPowerSample(

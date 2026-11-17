@@ -860,9 +860,11 @@ void NativeContext::release(uint32_t resourceId) {
     co_await native.waitForIssued(issued);
     // The display may be reading it too, and a presentation completes only once it has stopped.
     const auto &buffer = *object->buffer;
-    if ((buffer.heap() == Buffer::Heap::kVram) && native.device_.presenter) {
-      co_await native.device_.presenter->release(native.context_.get(), buffer.gpu(),
-                                                 buffer.gpu() + buffer.size());
+    if ((buffer.heap() == Buffer::Heap::kVram) && native.device_.display) {
+      for (auto *presenter : native.device_.display->presenters()) {
+        co_await presenter->release(native.context_.get(), buffer.gpu(),
+                                    buffer.gpu() + buffer.size());
+      }
     }
     native.free(*object);
     --native.freeing_;
@@ -874,8 +876,10 @@ void NativeContext::release(uint32_t resourceId) {
 base::Async<bool> NativeContext::close() {
   closing_ = true;
   // Nothing the context presented stays on the screen once its memory goes.
-  if (device_.presenter) {
-    co_await device_.presenter->release(context_.get());
+  if (device_.display) {
+    for (auto *presenter : device_.display->presenters()) {
+      co_await presenter->release(context_.get());
+    }
   }
   std::array<uint32_t, kTimelines> issued{};
   for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {

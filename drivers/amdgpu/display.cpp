@@ -62,6 +62,15 @@ constexpr uint32_t kHubpDumpLast = 0x05cc;
 
 uint32_t field(uint32_t value, unsigned shift, uint32_t mask) { return (value >> shift) & mask; }
 
+// Whether Output.setCursor's picture fits a pipe's cursor, with its hot spot inside it.
+template <typename Parameters> bool cursorFits(const Parameters &parameters) {
+  auto width = parameters.getWidth();
+  auto height = parameters.getHeight();
+  return width && height && (width <= kCursorSide) && (height <= kCursorSide) &&
+         (parameters.getPixels().size() == size_t{width} * height * 4) &&
+         (parameters.getHotspotX() < width) && (parameters.getHotspotY() < height);
+}
+
 void dumpHubp(const Mmio &mmio) {
   base::logInfo("The first pipe as firmware left it, from DCE register %x:", kHubpDumpFirst);
   std::string line;
@@ -126,20 +135,58 @@ std::optional<Scanout> Scanout::read(const Mmio &mmio, uint64_t base, uint64_t s
   return std::nullopt;
 }
 
-Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
-    : executor_(executor), mmio_(mmio), mode_(mode), shown_(mode.address) {
-  linear_ = {mmio.read(kHubp0AddrConfig), mmio.read(kHubp0TilingConfig),
-             mmio.read(kHubp0SurfacePitch), mmio.read(kHubp0RequestSizeConfig)};
+Presenter::Presenter(base::Executor &executor, const Mmio &mmio, unsigned instance)
+    : executor_(executor), mmio_(mmio), instance_(instance) {}
+
+Register Presenter::hubp(const Register &first) const { return at(first, instance_, kHubpStride); }
+Register Presenter::otg(const Register &first) const { return at(first, instance_, kOtgStride); }
+Register Presenter::dpp(const Register &first) const { return at(first, instance_, kDppStride); }
+
+// The MPC's CUR<n>_VUPDATE_LOCK_SET0, by the output pipe the pipe feeds, which is its own.
+Register Presenter::cursorLock() const { return at(kCursor0VupdateLock, instance_, 1); }
+
+void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
+  mode_ = mode;
+  linear_ = {mmio_.read(hubp(kHubp0AddrConfig)), mmio_.read(hubp(kHubp0TilingConfig)),
+             mmio_.read(hubp(kHubp0SurfacePitch)), mmio_.read(hubp(kHubp0RequestSizeConfig))};
   programmed_ = linear_;
-  // The DP DTO's phase is the pixel clock in Hz, as panel.cpp reads it.
-  pixelClockKhz_ = mmio.read(kDpDto0Phase) / 1000;
-  auto frame = uint64_t{(mmio.read(kOtg0HTotal) & kOtgTotalMask) + 1} *
-               ((mmio.read(kOtg0VTotal) & kOtgTotalMask) + 1);
+  shown_ = mode.address;
+  shownTiled_ = false;
+  shownOwner_ = nullptr;
+  pending_.reset();
+  deferred_.reset();
+  blanked_ = false;
+  pixelClockKhz_ = pixelClockKhz;
+  auto frame = uint64_t{(mmio_.read(otg(kOtg0HTotal)) & kOtgTotalMask) + 1} *
+               ((mmio_.read(otg(kOtg0VTotal)) & kOtgTotalMask) + 1);
   refreshMillihertz_ = static_cast<uint32_t>(uint64_t{pixelClockKhz_} * 1'000'000 / frame);
-  dumpHubp(mmio);
-  if (underflowed()) {
-    base::logError("The first pipe underflowed before the driver started.");
+  if (instance_ == 0) {
+    dumpHubp(mmio_);
   }
+  if (underflowed()) {
+    base::logError("Pipe %u underflowed before it was given to the Presenter.", instance_);
+  }
+  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptEnable);
+  lit_ = true;
+
+  // A pipe lit afresh has the cursor's registers at their defaults.
+  cursorProgrammed_ = false;
+  programCursor();
+  settled_.notify();
+}
+
+base::Async<bool> Presenter::stop() {
+  if (!lit_) {
+    co_return true;
+  }
+  co_await showSurface();
+  while (pending_ || changing_) {
+    co_await settled_;
+  }
+  lit_ = false;
+  cursorProgrammed_ = false;
+  settled_.notify();
+  co_return true;
 }
 
 SurfaceLayout Presenter::tiled(const TiledFormat &format, uint32_t pitch) const {
@@ -154,35 +201,36 @@ SurfaceLayout Presenter::tiled(const TiledFormat &format, uint32_t pitch) const 
 // optc1_lock: what is written until unlock() takes effect together, at the vertical update after
 // it.
 void Presenter::lock() {
-  mmio_.write(kOtg0GlobalControl0, 0);
-  mmio_.write(kOtg0MasterUpdateLock, kOtgUpdateLock);
+  mmio_.write(otg(kOtg0GlobalControl0), instance_ << kOtgMasterUpdateLockSelectShift);
+  mmio_.write(otg(kOtg0MasterUpdateLock), kOtgUpdateLock);
   auto deadline = std::chrono::steady_clock::now() + kUpdateLockTimeout;
-  while (!(mmio_.read(kOtg0MasterUpdateLock) & kOtgUpdateLockStatus)) {
+  while (!(mmio_.read(otg(kOtg0MasterUpdateLock)) & kOtgUpdateLockStatus)) {
     if (std::chrono::steady_clock::now() >= deadline) {
-      base::logWarning("The timing generator did not confirm its update lock.");
+      base::logWarning("Timing generator %u did not confirm its update lock.", instance_);
       break;
     }
   }
 }
 
-void Presenter::unlock() { mmio_.write(kOtg0MasterUpdateLock, 0); }
+void Presenter::unlock() { mmio_.write(otg(kOtg0MasterUpdateLock), 0); }
 
 // Under the update lock, the registers hubp1_program_surface_config and hubp1_program_size write,
 // and the address, so the layout changes at the vertical update the flip happens at.
 void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
-  mmio_.write(kHubp0AddrConfig, layout.addrConfig);
-  mmio_.write(kHubp0TilingConfig, layout.tilingConfig);
-  mmio_.write(kHubp0SurfacePitch, layout.pitch);
-  mmio_.write(kHubp0RequestSizeConfig, layout.requestSize);
-  mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
-  mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+  mmio_.write(hubp(kHubp0AddrConfig), layout.addrConfig);
+  mmio_.write(hubp(kHubp0TilingConfig), layout.tilingConfig);
+  mmio_.write(hubp(kHubp0SurfacePitch), layout.pitch);
+  mmio_.write(hubp(kHubp0RequestSizeConfig), layout.requestSize);
+  mmio_.write(hubp(kHubp0SurfaceAddressHigh), static_cast<uint32_t>(address >> 32));
+  mmio_.write(hubp(kHubp0SurfaceAddress), static_cast<uint32_t>(address));
   programmed_ = layout;
 
   if (layout.tiled() && !announcedTiled_) {
     announcedTiled_ = true;
-    base::logInfo("The first pipe scans out a tiled surface: tiling %08x, address %08x, pitch "
-                  "%08x, request size %08x.",
-                  layout.tilingConfig, layout.addrConfig, layout.pitch, layout.requestSize);
+    base::logInfo("Pipe %u scans out a tiled surface: tiling %08x, address %08x, pitch %08x, "
+                  "request size %08x.",
+                  instance_, layout.tilingConfig, layout.addrConfig, layout.pitch,
+                  layout.requestSize);
   }
 }
 
@@ -190,11 +238,11 @@ void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
 // this was last asked, and the underflow is one to log. The status covers everything fetched
 // since it was cleared, so it is checked as each flip completes and at each step of a blank.
 bool Presenter::underflowed() {
-  auto control = mmio_.read(kHubp0Cntl);
+  auto control = mmio_.read(hubp(kHubp0Cntl));
   if (!(control & kHubpUnderflowStatus)) {
     return false;
   }
-  mmio_.write(kHubp0Cntl, control | kHubpUnderflowClear);
+  mmio_.write(hubp(kHubp0Cntl), control | kHubpUnderflowClear);
   ++underflows_;
   return (underflows_ <= kUnderflowsLogged) || !(underflows_ % kUnderflowLogInterval);
 }
@@ -212,6 +260,12 @@ base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout,
   while (pending_ || changing_) {
     co_await settled_;
   }
+  if (!lit_) {
+    if (done) {
+      done();
+    }
+    co_return false;
+  }
   if (blanked_) {
     deferred_ = Surface{address, layout};
     shown_ = address;
@@ -224,8 +278,8 @@ base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout,
   }
   pending_ = Flip{address, layout.tiled(), owner, std::move(done)};
   if (layout == programmed_) {
-    mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
-    mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+    mmio_.write(hubp(kHubp0SurfaceAddressHigh), static_cast<uint32_t>(address >> 32));
+    mmio_.write(hubp(kHubp0SurfaceAddress), static_cast<uint32_t>(address));
   } else {
     lock();
     program(address, layout);
@@ -236,7 +290,7 @@ base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout,
 }
 
 base::Async<bool> Presenter::showSurface() {
-  if (pending_ ? (pending_->address == mode_.address) : (shown_ == mode_.address)) {
+  if (!lit_ || (pending_ ? (pending_->address == mode_.address) : (shown_ == mode_.address))) {
     co_return true;
   }
   co_return co_await show(mode_.address, linear_, nullptr, {});
@@ -260,11 +314,11 @@ void Presenter::flipped() {
   auto flip = std::move(*pending_);
   pending_.reset();
   if (underflowed()) {
-    base::logError("The first pipe underflowed showing GPU %llx, a %s surface, or flipping from it "
-                   "to GPU %llx, a %s one; %llu underflows so far.",
-                   static_cast<unsigned long long>(shown_), shownTiled_ ? "tiled" : "linear",
-                   static_cast<unsigned long long>(flip.address), flip.tiled ? "tiled" : "linear",
-                   static_cast<unsigned long long>(underflows_));
+    base::logError("Pipe %u underflowed showing GPU %llx, a %s surface, or flipping from it to "
+                   "GPU %llx, a %s one; %llu underflows so far.",
+                   instance_, static_cast<unsigned long long>(shown_),
+                   shownTiled_ ? "tiled" : "linear", static_cast<unsigned long long>(flip.address),
+                   flip.tiled ? "tiled" : "linear", static_cast<unsigned long long>(underflows_));
   }
   ++flips_;
   shown_ = flip.address;
@@ -289,8 +343,8 @@ base::Task Presenter::watch(uint64_t generation) {
     if (!pending_ || (flips_ != generation)) {
       co_return;
     }
-    if (!(mmio_.read(kHubp0FlipControl) & kFlipPending)) {
-      base::logWarning("A flip to GPU %llx completed without its interrupt.",
+    if (!(mmio_.read(hubp(kHubp0FlipControl)) & kFlipPending)) {
+      base::logWarning("Pipe %u's flip to GPU %llx completed without its interrupt.", instance_,
                        static_cast<unsigned long long>(pending_->address));
       flipped();
       co_return;
@@ -301,33 +355,36 @@ base::Task Presenter::watch(uint64_t generation) {
 // mpc1_cursor_lock's CUR0_VUPDATE_LOCK_SET0, held around everything a change writes so it takes
 // effect at one vertical update, as dcn10_cursor_lock does.
 void Presenter::programCursor() {
-  if (!cursorImage_) {
+  if (!cursorImage_ || !lit_) {
     return;
   }
   auto address = cursorMemory_.gpu + kCursorBytes * cursorSlot_;
-  mmio_.write(kCursor0VupdateLock, 1);
-  mmio_.write(kCursor0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
-  mmio_.write(kCursor0SurfaceAddress, static_cast<uint32_t>(address));
+  mmio_.write(cursorLock(), 1);
+  mmio_.write(hubp(kCursor0SurfaceAddressHigh), static_cast<uint32_t>(address >> 32));
+  mmio_.write(hubp(kCursor0SurfaceAddress), static_cast<uint32_t>(address));
   if (!cursorProgrammed_) {
     cursorProgrammed_ = true;
-    mmio_.write(kCursor0Size, kCursorSize);
-    mmio_.write(kCursor0Control, kCursorControl);
-    mmio_.write(kHubp0CursorSettings, kCursorSettings);
-    mmio_.modify(kCnvcCursor0Control, kCursorColorModeMask, kCursorColorMode);
+    mmio_.write(hubp(kCursor0Size), kCursorSize);
+    mmio_.write(hubp(kCursor0Control), kCursorControl);
+    mmio_.write(hubp(kHubp0CursorSettings), kCursorSettings);
+    mmio_.modify(dpp(kCnvcCursor0Control), kCursorColorModeMask, kCursorColorMode);
 
     // Under the timing generator's lock, as amdgpu's mode set wrote them, since they are the
-    // pipe's delivery deadlines.
-    lock();
-    mmio_.write(kHubp0CursorTtuCntl0, kCursorTtuCntl0);
-    mmio_.write(kHubp0CursorTtuCntl1, kCursorTtuCntl1);
-    unlock();
+    // pipe's delivery deadlines. Firmware lit the panel without them; a pipe this driver lit has
+    // its own from its Schedule.
+    if (instance_ == 0) {
+      lock();
+      mmio_.write(kHubp0CursorTtuCntl0, kCursorTtuCntl0);
+      mmio_.write(kHubp0CursorTtuCntl1, kCursorTtuCntl1);
+      unlock();
+    }
   }
-  mmio_.write(kCursor0VupdateLock, 0);
+  mmio_.write(cursorLock(), 0);
 
   placeCursorRegisters();
   if (!cursorAnnounced_) {
     cursorAnnounced_ = true;
-    base::logInfo("Showing the cursor with the display engine, from GPU %llx.",
+    base::logInfo("Showing the cursor with pipe %u, from GPU %llx.", instance_,
                   static_cast<unsigned long long>(address));
   }
 }
@@ -342,13 +399,13 @@ void Presenter::placeCursorRegisters() {
                             cursorY_ - static_cast<int32_t>(cursorHotspotY_), cursorWidth_,
                             cursorHeight_, mode_.width, mode_.height, pixelClockKhz_);
   auto enable = (cursorVisible_ && placed.visible && !blanked_) ? kCursorEnable : 0u;
-  mmio_.write(kCursor0VupdateLock, 1);
-  mmio_.modify(kCursor0Control, kCursorEnable, enable);
-  mmio_.write(kCursor0Position, placed.position);
-  mmio_.write(kCursor0HotSpot, placed.hotspot);
-  mmio_.write(kCursor0DstOffset, placed.destination);
-  mmio_.modify(kCnvcCursor0Control, kCursorEnable, enable);
-  mmio_.write(kCursor0VupdateLock, 0);
+  mmio_.write(cursorLock(), 1);
+  mmio_.modify(hubp(kCursor0Control), kCursorEnable, enable);
+  mmio_.write(hubp(kCursor0Position), placed.position);
+  mmio_.write(hubp(kCursor0HotSpot), placed.hotspot);
+  mmio_.write(hubp(kCursor0DstOffset), placed.destination);
+  mmio_.modify(dpp(kCnvcCursor0Control), kCursorEnable, enable);
+  mmio_.write(cursorLock(), 0);
 }
 
 // The picture goes into the image the pipe is not reading and takes over at the next vertical
@@ -413,16 +470,16 @@ base::Async<bool> Presenter::blank(bool blanked) {
   while (pending_ || changing_ || suspended_) {
     co_await settled_;
   }
-  if (blanked == blanked_) {
+  if ((blanked == blanked_) || !lit_) {
     co_return true;
   }
   changing_ = true;
   blanked_ = blanked;
   auto logUnderflow = [&](const char *when) {
     if (underflowed()) {
-      base::logError("The first pipe underflowed %s, showing GPU %llx, a %s surface; %llu "
-                     "underflows so far.",
-                     when, static_cast<unsigned long long>(shown_),
+      base::logError("Pipe %u underflowed %s, showing GPU %llx, a %s surface; %llu underflows "
+                     "so far.",
+                     instance_, when, static_cast<unsigned long long>(shown_),
                      shownTiled_ ? "tiled" : "linear",
                      static_cast<unsigned long long>(underflows_));
     }
@@ -430,16 +487,18 @@ base::Async<bool> Presenter::blank(bool blanked) {
 
   if (blanked) {
     logUnderflow("before blanking");
-    mmio_.write(kOtg0BlackColor, 0);
-    mmio_.modify(kOtg0BlankControl, kOtgBlankDataEnable | kOtgBlankDeMode, kOtgBlankDataEnable);
-    if (!co_await until([this] { return mmio_.read(kOtg0BlankControl) & kOtgCurrentBlankState; })) {
-      base::logWarning("The timing generator did not blank its output.");
+    mmio_.write(otg(kOtg0BlackColor), 0);
+    mmio_.modify(otg(kOtg0BlankControl), kOtgBlankDataEnable | kOtgBlankDeMode,
+                 kOtgBlankDataEnable);
+    if (!co_await until(
+            [this] { return mmio_.read(otg(kOtg0BlankControl)) & kOtgCurrentBlankState; })) {
+      base::logWarning("Timing generator %u did not blank its output.", instance_);
     }
     placeCursorRegisters();
-    mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable,
+    mmio_.modify(hubp(kHubp0Cntl), kHubpBlankEnable | kHubpTtuDisable,
                  kHubpBlankEnable | kHubpTtuDisable);
     auto deadline = std::chrono::steady_clock::now() + kBlankDrain;
-    while (!(mmio_.read(kHubp0Cntl) & kHubpNoOutstandingRequest) &&
+    while (!(mmio_.read(hubp(kHubp0Cntl)) & kHubpNoOutstandingRequest) &&
            (std::chrono::steady_clock::now() < deadline)) {
     }
   } else {
@@ -450,20 +509,21 @@ base::Async<bool> Presenter::blank(bool blanked) {
       program(deferred_->address, deferred_->layout);
       deferred_.reset();
     }
-    mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable, 0);
+    mmio_.modify(hubp(kHubp0Cntl), kHubpBlankEnable | kHubpTtuDisable, 0);
     unlock();
     placeCursorRegisters();
-    auto start = mmio_.read(kOtg0FrameCount);
+    auto start = mmio_.read(otg(kOtg0FrameCount));
     if (!co_await until([this, start] {
-          return ((mmio_.read(kOtg0FrameCount) - start) & kOtgFrameCountMask) >= kUnblankFrames;
+          return ((mmio_.read(otg(kOtg0FrameCount)) - start) & kOtgFrameCountMask) >=
+                 kUnblankFrames;
         })) {
-      base::logWarning("The timing generator's frame count did not advance.");
+      base::logWarning("Timing generator %u's frame count did not advance.", instance_);
     }
     logUnderflow("restarting behind the blanked output");
-    mmio_.modify(kOtg0BlankControl, kOtgBlankDataEnable | kOtgBlankDeMode, 0);
+    mmio_.modify(otg(kOtg0BlankControl), kOtgBlankDataEnable | kOtgBlankDeMode, 0);
     if (!co_await until(
-            [this] { return !(mmio_.read(kOtg0BlankControl) & kOtgCurrentBlankState); })) {
-      base::logWarning("The timing generator did not unblank its output.");
+            [this] { return !(mmio_.read(otg(kOtg0BlankControl)) & kOtgCurrentBlankState); })) {
+      base::logWarning("Timing generator %u did not unblank its output.", instance_);
     }
     logUnderflow("unblanking");
   }
@@ -487,7 +547,7 @@ base::Async<bool> Presenter::suspend() {
 
 // Waking reset the pipe, so what it shows, deferred or not, is programmed whole as it unblanks.
 base::Async<bool> Presenter::resume() {
-  mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptEnable);
+  mmio_.modify(hubp(kHubp0FlipInterrupt), 0, kFlipInterruptEnable);
   if (!deferred_) {
     deferred_ = Surface{shown_, programmed_};
   }
@@ -653,18 +713,13 @@ base::rpc::Handled PanelOutput::setCursor(SetCursorContext context) {
     co_return;
   }
   auto parameters = context.params();
-  auto width = parameters.getWidth();
-  auto height = parameters.getHeight();
-  auto hotspotX = parameters.getHotspotX();
-  auto hotspotY = parameters.getHotspotY();
-  auto pixels = parameters.getPixels();
-  if (!width || !height || (width > kCursorSide) || (height > kCursorSide) ||
-      (pixels.size() != size_t{width} * height * 4) || (hotspotX >= width) ||
-      (hotspotY >= height)) {
+  if (!cursorFits(parameters)) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
-  co_await presenter_.setCursor(pixels.begin(), width, height, hotspotX, hotspotY);
+  co_await presenter_.setCursor(parameters.getPixels().begin(), parameters.getWidth(),
+                                parameters.getHeight(), parameters.getHotspotX(),
+                                parameters.getHotspotY());
   context.reply();
 }
 
@@ -696,15 +751,28 @@ void ConnectorOutput::modeChanged() {
 }
 
 void ConnectorOutput::show(uint32_t width, uint32_t height,
-                           const ConnectorLighting::Surface *surface) {
+                           const ConnectorLighting::Surface *surface, Presenter *presenter) {
   auto changed = (width != width_) || (height != height_);
   width_ = width;
   height_ = height;
   surface_.reset();
+  presenter_ = presenter;
   if (surface) {
     surface_ = *surface;
     copy(0, 0, width_, height_);
     completeWrites();
+  }
+  // The pipe starts on the CPU surface, and a pipe lights unblanked.
+  showing_.framebufferShown();
+  blanked_ = false;
+  if (presenter_) {
+    presenter_->onShown([this](const void *owner) {
+      if (owner) {
+        showing_.imageShown(owner);
+      } else {
+        showing_.framebufferShown();
+      }
+    });
   }
   if (changed) {
     modeChanged();
@@ -713,6 +781,7 @@ void ConnectorOutput::show(uint32_t width, uint32_t height,
 
 void ConnectorOutput::putOut() {
   surface_.reset();
+  presenter_ = nullptr;
   blanked_ = false;
   if (width_ || height_) {
     width_ = 0;
@@ -759,14 +828,23 @@ void ConnectorOutput::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t heig
   }
 }
 
+// As the panel's output flushes: a client's buffer gives way to the CPU surface at the next
+// vertical sync, and the reply does not wait for it.
 base::rpc::Handled ConnectorOutput::flush(FlushContext context) {
-  for (auto rectangle : context.params().getRectangles()) {
+  auto rectangles = context.params().getRectangles();
+  if (rectangles.size() == 0) {
+    context.reply();
+    co_return;
+  }
+  for (auto rectangle : rectangles) {
     copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
   }
   completeWrites();
+  if (auto *presenter = this->presenter()) {
+    co_await presenter->showSurface();
+  }
   showing_.flushed(context.replyTarget().server);
   context.reply();
-  co_return;
 }
 
 base::rpc::Handled ConnectorOutput::watch(WatchContext context) {
@@ -781,15 +859,14 @@ base::rpc::Handled ConnectorOutput::watch(WatchContext context) {
 // The whole framebuffer is copied before unblanking, since a caller need not flush while dark.
 base::rpc::Handled ConnectorOutput::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
-  if (lit() && (blanked != blanked_)) {
+  auto *presenter = this->presenter();
+  if (presenter && (blanked != blanked_)) {
     blanked_ = blanked;
     if (!blanked) {
       copy(0, 0, width_, height_);
       completeWrites();
     }
-    if (onBlank_) {
-      co_await onBlank_(blanked);
-    }
+    co_await presenter->blank(blanked);
   }
   context.reply();
 }
@@ -809,15 +886,33 @@ base::rpc::Handled ConnectorOutput::setBrightness(SetBrightnessContext context) 
   co_return;
 }
 
-// The pipe's cursor is not set up; the compositor draws its own.
+// The pipe's cursor while it is lit, as the panel's; while dark, the compositor draws none.
 base::rpc::Handled ConnectorOutput::setCursor(SetCursorContext context) {
-  context.fail(SystemCallError::kNoCall);
-  co_return;
+  auto *presenter = this->presenter();
+  if (!presenter || !presenter->hasCursor()) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  auto parameters = context.params();
+  if (!cursorFits(parameters)) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  co_await presenter->setCursor(parameters.getPixels().begin(), parameters.getWidth(),
+                                parameters.getHeight(), parameters.getHotspotX(),
+                                parameters.getHotspotY());
+  context.reply();
 }
 
 base::rpc::Handled ConnectorOutput::moveCursor(MoveCursorContext context) {
-  context.fail(SystemCallError::kNoCall);
-  co_return;
+  auto *presenter = this->presenter();
+  if (!presenter || !presenter->hasCursor()) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  auto parameters = context.params();
+  co_await presenter->moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
+  context.reply();
 }
 
 void ConnectorOutput::forget(const base::rpc::Server &caller) {
@@ -864,7 +959,6 @@ void AmdDisplay::attach(const Connectors &connectors) {
     auto *output = lit.output.get();
     lit.channels = std::make_unique<display::OutputChannels>(
         [output](const base::rpc::Server &caller) { output->forget(caller); });
-    output->onBlank([this, index](bool blanked) { return blank(index, blanked); });
     connectorOutputs_.push_back(std::move(lit));
   }
   changed();
@@ -877,11 +971,25 @@ void AmdDisplay::attachLighting(ConnectorLighting &lighting) {
 
 void AmdDisplay::changed() { executor_.spawn(reconcile()); }
 
-base::Async<bool> AmdDisplay::blank(size_t index, bool blanked) {
-  if (lighting_ && !suspended_) {
-    co_await lighting_->blank(connectors_->all()[index], blanked);
+Presenter *AmdDisplay::presenterFor(uint32_t identifier) {
+  if (identifier == 0) {
+    return &presenter_;
   }
-  co_return true;
+  if (identifier > connectorOutputs_.size()) {
+    return nullptr;
+  }
+  auto *presenter = connectorOutputs_[identifier - 1].output->presenter();
+  return (presenter && presenter->lit()) ? presenter : nullptr;
+}
+
+std::vector<Presenter *> AmdDisplay::presenters() {
+  std::vector<Presenter *> all{&presenter_};
+  for (const auto &lit : connectorOutputs_) {
+    if (auto *presenter = lit.output->presenter()) {
+      all.push_back(presenter);
+    }
+  }
+  return all;
 }
 
 base::Async<bool> AmdDisplay::acquire() {
@@ -927,7 +1035,7 @@ base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timi
   }
   lit.timing = timing;
   lit.edid = connector.edid;
-  lit.output->show(timing.width, timing.height, &surface);
+  lit.output->show(timing.width, timing.height, &surface, lighting_->presenter(connector));
   co_return SystemCallError::kSuccess;
 }
 
@@ -950,7 +1058,7 @@ base::Async<bool> AmdDisplay::suspend() {
     auto &lit = connectorOutputs_[index];
     if (lit.output->lit()) {
       co_await lighting_->putOut(connectors_->all()[index]);
-      lit.output->show(lit.output->width(), lit.output->height(), nullptr);
+      lit.output->show(lit.output->width(), lit.output->height(), nullptr, nullptr);
       sleeping_.push_back(index);
     }
   }

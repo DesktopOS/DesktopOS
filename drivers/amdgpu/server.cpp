@@ -75,8 +75,11 @@ public:
   // Who made the context.
   const Client &client() const { return client_; }
 
-  // What the display shows, which the context's buffers can be presented to.
-  Presenter *presenter() { return server_.device_.presenter; }
+  // What shows the display's output `output` while it is lit, which the context's buffers can be
+  // presented to.
+  Presenter *presenter(uint32_t output) {
+    return server_.device_.display ? server_.device_.display->presenterFor(output) : nullptr;
+  }
   Device &device() { return server_.device_; }
 
   const DeviceInfo &info() const { return server_.device_.info; }
@@ -229,14 +232,15 @@ public:
     context.reply();
   }
 
-  // Flips the display to this buffer; see The display engine in the README. It must be frame
-  // buffer memory holding the display's mode: its size and 32-bit pixels, either linear with
-  // firmware's pitch from an offset the display engine can start at, or in the tiled layout
+  // Flips the panel's pipe to this buffer; see The display engine in the README. It must be frame
+  // buffer memory holding the panel's mode: its size and 32-bit pixels, either linear with the
+  // pipe's pitch from an offset the display engine can start at, or in the tiled layout
   // TiledFormat names, whole 64 KB blocks from a block boundary. The completion is on
   // kPresentTimeline, and is reached when the buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
     auto *native = owner_.native();
-    auto *presenter = owner_.presenter();
+    auto request = context.params();
+    auto *presenter = owner_.presenter(0);
     if (closed_ || !native) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -245,11 +249,14 @@ public:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
-    auto request = context.params();
     auto format = request.getFormat();
     auto offset = uint64_t{request.getOffset()};
-    if (!presenter || !object_ || (object_->buffer->heap() != Buffer::Heap::kVram) ||
+    if (!object_ || (object_->buffer->heap() != Buffer::Heap::kVram) ||
         (owner_.timelines_ <= kPresentTimeline)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!presenter) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -296,11 +303,17 @@ public:
     auto shown = std::make_shared<Shown>(owner_.executor());
     auto &vm = native->vm();
     auto sequence = vm.nextSequence(kPresentTimeline);
-    co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm, [&vm, sequence, shown] {
-      vm.complete(kPresentTimeline, sequence);
-      shown->done = true;
-      shown->waiters.notify();
-    });
+    auto flipped = co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm,
+                                            [&vm, sequence, shown] {
+                                              vm.complete(kPresentTimeline, sequence);
+                                              shown->done = true;
+                                              shown->waiters.notify();
+                                            });
+    // The output was put out meanwhile.
+    if (!flipped) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
     while (wait && !shown->done) {
       co_await shown->waiters;
     }
@@ -529,7 +542,7 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   context.results().setApertureSize(std::min(device_.limits.vram, device_.heap.size()));
   context.results().setBlobAlignment(kBlobAlignment);
   context.results().setMaxTimelines(kTimelines);
-  if (device_.presenter) {
+  if (device_.display) {
     context.results().initPresentModifiers(1).set(
         0, TiledFormat(device_.info.facts().gbAddrConfig).modifier);
   }

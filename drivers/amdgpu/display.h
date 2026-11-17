@@ -33,9 +33,9 @@
 
 namespace desktop::amdgpu {
 
-// What the first pipe scans out, as firmware left it: a linear 32-bit surface at a GPU address in
-// the frame buffer. The mode, one pipe and one format stay as firmware set them; see Limitations
-// in the README.
+// What a pipe scans out when no client's buffer is shown: a linear 32-bit surface at a GPU address
+// in the frame buffer, which the CPU draws. The first pipe's is firmware's, at firmware's mode and
+// format; see Limitations in the README.
 struct Scanout {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -50,8 +50,8 @@ struct Scanout {
   size_t bytes() const { return size_t{pitch} * height * 4; }
 };
 
-// How the first pipe reads a surface: the registers that describe its layout. Changing them takes
-// the timing generator's update lock, so they change with the address at one vertical update.
+// How a pipe reads a surface: the registers that describe its layout. Changing them takes the
+// timing generator's update lock, so they change with the address at one vertical update.
 struct SurfaceLayout {
   uint32_t addrConfig = 0;
   uint32_t tilingConfig = 0;
@@ -62,7 +62,7 @@ struct SurfaceLayout {
   bool operator==(const SurfaceLayout &) const = default;
 };
 
-// GFX9's 64K_S_X layout, the one tiled layout the first pipe takes, for a GPU whose
+// GFX9's 64K_S_X layout, the one tiled layout a pipe takes, for a GPU whose
 // GB_ADDR_CONFIG is `gbAddrConfig`: its DRM format modifier, with the pipe and bank XOR bits
 // amdgpu_dm's add_gfx9_modifiers and Mesa's ac_get_supported_modifiers both derive, and the
 // display's ADDR_CONFIG for it, as fill_gfx9_tiling_info_from_modifier and hubp1_program_tiling
@@ -78,41 +78,59 @@ struct TiledFormat {
   static constexpr uint64_t kBlockBytes = 64 * 1024;
 };
 
-// What the first pipe shows: the CPU surface Display draws into, or a buffer a client presented.
-// One flip is in flight at a time. It is written, the pipe takes it at the next vertical sync, and
-// it completes when the flip interrupt arrives, which calls flipped(). A buffer the pipe has
-// flipped away from is no longer read. Blanking waits for the flip in flight, and while blanked
-// the pipe reads nothing, so a flip completes at once and is written when the pipe is unblanked.
-// See The display engine in the README.
+// What one pipe shows: the CPU surface its output draws into, or a buffer a client presented. The
+// first pipe's starts on the panel's surface as firmware left it and runs for the driver's life; a
+// later pipe's starts once a Pipe has lit it and stops before it is put out. One flip is in flight
+// at a time. It is written, the pipe takes it at the next vertical sync, and it completes when the
+// flip interrupt arrives, which calls flipped(). A buffer the pipe has flipped away from is no
+// longer read. Blanking waits for the flip in flight, and while blanked the pipe reads nothing, so
+// a flip completes at once and is written when the pipe is unblanked. See The display engine in
+// the README.
 class Presenter {
 public:
-  // The pipe starts showing `mode`'s surface, which is the CPU surface, in firmware's layout.
-  Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode);
+  // Pipe `instance`'s, which shows nothing of its own until start().
+  Presenter(base::Executor &executor, const Mmio &mmio, unsigned instance);
+
+  unsigned instance() const { return instance_; }
+
+  // The pipe now shows `mode`'s surface, the CPU surface, in the layout its registers hold, with
+  // its timing generator at `pixelClockKhz`; its flip interrupt is enabled, and the cursor the
+  // pipe last had is shown again. Presenting is taken from here on.
+  void start(Scanout mode, uint32_t pixelClockKhz);
+
+  // Before the pipe is put out: back to the CPU surface once any flip in flight has completed, so
+  // nothing of a client's is read any more, and presenting refused until start(). Always true.
+  base::Async<bool> stop();
+
+  // Between start() and stop().
+  bool lit() const { return lit_; }
 
   const Scanout &mode() const { return mode_; }
 
-  // How many times a second firmware's timing shows a frame, in thousandths of a hertz.
+  // How many times a second the pipe's timing shows a frame, in thousandths of a hertz.
   uint32_t refreshMillihertz() const { return refreshMillihertz_; }
 
-  // Firmware's layout, which the CPU surface and linear buffers of its pitch are shown in.
+  // The layout the pipe was started in, which the CPU surface and linear buffers of its pitch are
+  // shown in.
   const SurfaceLayout &linear() const { return linear_; }
 
-  // `format`'s layout for a surface `pitch` pixels to a row: firmware's, with the swizzle, the
+  // `format`'s layout for a surface `pitch` pixels to a row: the pipe's own, with the swizzle, the
   // tiling configuration and pitch amdgpu wrote for Hyprland's buffers in the laptop trace, and
-  // rows fetched 8 at a time, a 256-byte block's height. Firmware's delivery deadlines stay.
+  // rows fetched 8 at a time, a 256-byte block's height. The pipe's delivery deadlines stay.
   SurfaceLayout tiled(const TiledFormat &format, uint32_t pitch) const;
 
-  // While blanked, or on the way to it, presenting is refused.
+  // While blanked, or on the way to it, presenting is refused, as it is while the pipe is not lit.
   bool blanked() const { return blanked_; }
 
   // Output.blank, once any flip in flight has completed, in amdgpu's order: blanking has the
   // timing generator send black from the start of a frame, then stops the pipe fetching;
   // unblanking restarts the fetch behind the black, lets a whole frame through, and only then
-  // lets the pipe's pixels out again. Returns once the panel shows the change. Always true.
+  // lets the pipe's pixels out again. Returns once the display shows the change. Always true.
   base::Async<bool> blank(bool blanked);
 
   // Flips to `address` once any flip in flight has completed, and returns once it is written.
-  // `done` runs when it completes. `owner` names whose buffer it is, for release(). Always true.
+  // `done` runs when it completes. `owner` names whose buffer it is, for release(). False, with
+  // `done` run at once, if the pipe stopped meanwhile.
   base::Async<bool> show(uint64_t address, const SurfaceLayout &layout, const void *owner,
                          std::function<void()> done);
 
@@ -126,8 +144,9 @@ public:
   // The flip interrupt arrived: the flip in flight, if any, has completed.
   void flipped();
 
-  // Before a suspend, once nothing is in flight: the pipe blanked as for Output.blank, then held
-  // until resume. Meanwhile a flip is taken as while blanked, and blank waits. Always true.
+  // The first pipe's, before a suspend, once nothing is in flight: the pipe blanked as for
+  // Output.blank, then held until resume. Meanwhile a flip is taken as while blanked, and blank
+  // waits. A later pipe is put out instead. Always true.
   base::Async<bool> suspend();
 
   // After the display engine was lit again with the pipe blanked and its registers lost: the flip
@@ -169,6 +188,12 @@ private:
   };
 
   bool holds(const void *owner, uint64_t begin, uint64_t end) const;
+  // The first pipe's register `first` as this pipe's: its hub's, its timing generator's, its DPP's,
+  // and the cursor update lock of the output pipe it feeds.
+  Register hubp(const Register &first) const;
+  Register otg(const Register &first) const;
+  Register dpp(const Register &first) const;
+  Register cursorLock() const;
   base::Task watch(uint64_t generation);
   base::Async<bool> until(std::function<bool()> reached);
   void lock();
@@ -183,13 +208,15 @@ private:
 
   base::Executor &executor_;
   const Mmio &mmio_;
+  unsigned instance_;
+  bool lit_ = false;
   Scanout mode_;
   SurfaceLayout linear_;
   // What the registers hold, which the pipe reads from the next vertical update.
   SurfaceLayout programmed_;
   uint64_t underflows_ = 0;
   bool announcedTiled_ = false;
-  uint64_t shown_;
+  uint64_t shown_ = 0;
   bool shownTiled_ = false;
   const void *shownOwner_ = nullptr;
   std::optional<Flip> pending_;
@@ -281,21 +308,23 @@ public:
   virtual base::Async<SystemCallError> light(const Connector &connector,
                                              const display::Timing &timing, Surface &surface) = 0;
 
-  // Puts `connector`'s display out and lets its surface go. Always true.
+  // Puts `connector`'s display out and lets its surface go, after its pipe's Presenter has
+  // stopped. Always true.
   virtual base::Async<bool> putOut(const Connector &connector) = 0;
 
-  // Output.blank for `connector`'s lit display. Always true.
-  virtual base::Async<bool> blank(const Connector &connector, bool blanked) = 0;
+  // What shows `connector`'s display while it is lit, or null.
+  virtual Presenter *presenter(const Connector &connector) = 0;
 
 protected:
   ~ConnectorLighting() = default;
 };
 
 // A connector's output: dark until the display lights it, then CPU drawing to a RAM pageset that
-// flush copies into the surface its pipe scans out, as the panel's output does. The framebuffer is
-// sized for the largest mode an output may be lit at, kMaxWidth by kMaxHeight, and costs memory
-// only as it is written. While dark, frame still answers, flush shows nothing, and the mode is
-// zero; blank says to blank or unblank the display through `onBlank`.
+// flush copies into the surface its pipe scans out, flipping back to it if a client's buffer is
+// shown, as the panel's output does; blanking and the cursor are its pipe's Presenter's. The
+// framebuffer is sized for the largest mode an output may be lit at, kMaxWidth by kMaxHeight, and
+// costs memory only as it is written. While dark, frame still answers, flush shows nothing, and
+// the mode is zero.
 class ConnectorOutput final : public rpc::Output::Service {
 public:
   static constexpr uint32_t kMaxWidth = 3840;
@@ -303,10 +332,11 @@ public:
 
   ConnectorOutput();
 
-  // Shows `width` by `height` from `surface`, copying the whole framebuffer there, or with no
-  // surface, keeps the mode while nothing is shown, as while the machine sleeps. Either changes
-  // the mode's generation only if the mode changed.
-  void show(uint32_t width, uint32_t height, const ConnectorLighting::Surface *surface);
+  // Shows `width` by `height` from `surface`, copying the whole framebuffer there, through
+  // `presenter`, or with no surface, keeps the mode while nothing is shown, as while the machine
+  // sleeps. Either changes the mode's generation only if the mode changed.
+  void show(uint32_t width, uint32_t height, const ConnectorLighting::Surface *surface,
+            Presenter *presenter);
 
   // Dark: the mode zero, nothing shown.
   void putOut();
@@ -315,7 +345,8 @@ public:
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
-  void onBlank(std::function<base::Async<bool>(bool)> blank) { onBlank_ = std::move(blank); }
+  // What shows the display while it is lit, or null.
+  Presenter *presenter() const { return surface_ ? presenter_ : nullptr; }
 
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
@@ -342,8 +373,8 @@ private:
   uint32_t height_ = 0;
   uint32_t generation_ = 1;
   std::optional<ConnectorLighting::Surface> surface_;
+  Presenter *presenter_ = nullptr;
   bool blanked_ = false;
-  std::function<base::Async<bool>(bool)> onBlank_;
   std::vector<WatchContext> watchers_;
   display::Showing showing_;
 };
@@ -376,6 +407,15 @@ public:
   // there, and put out if not. Always true.
   base::Async<bool> resume();
 
+  // What shows output `identifier` while it is lit, which GpuResource.present flips: the panel's
+  // pipe for output 0, and for a connector's output the pipe lighting it. Null while it is not lit,
+  // and for an output the display does not have, which has() tells apart.
+  Presenter *presenterFor(uint32_t identifier);
+  bool has(uint32_t identifier) const { return identifier <= connectorOutputs_.size(); }
+
+  // Every pipe's Presenter, lit or not, so a buffer about to be freed can be taken off each.
+  std::vector<Presenter *> presenters();
+
   base::rpc::Handled outputs(OutputsContext context) override;
   base::rpc::Handled output(OutputContext context) override;
   base::rpc::Handled configure(ConfigureContext context) override;
@@ -400,7 +440,6 @@ private:
   void release();
   base::Async<SystemCallError> light(size_t index, const display::Timing &timing);
   base::Async<bool> putOut(size_t index);
-  base::Async<bool> blank(size_t index, bool blanked);
 
   base::Executor &executor_;
   Presenter &presenter_;

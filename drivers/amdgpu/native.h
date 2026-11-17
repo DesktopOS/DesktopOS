@@ -27,7 +27,7 @@
 
 namespace desktop::amdgpu {
 
-class Presenter;
+class AmdDisplay;
 
 // What every client's context shares: the device's description, the memory contexts are made from,
 // the kernel rings that run their work, and the display they present to.
@@ -49,8 +49,9 @@ struct Device {
   // By timeline: the graphics ring at kGraphicsTimeline, the compute queue at kComputeTimeline,
   // and the video engine's rings from kVideoDecodeTimeline if it serves clients; null elsewhere.
   std::array<Submitter *, kTimelines> rings{};
-  // What the display shows. A buffer leaves the screen before its memory is freed.
-  Presenter *presenter = nullptr;
+  // What the display shows on each output. A buffer leaves every screen before its memory is
+  // freed.
+  AmdDisplay *display = nullptr;
   // Woken whenever a ring retires submissions, or a context is lost.
   base::Waiters retired{executor};
   // Set while the device is suspended or being reset: whatever would touch it (a context made or

@@ -94,10 +94,6 @@ public:
   // watermarks back to what the panel alone was given. Always true.
   base::Async<bool> putOut();
 
-  // Output.blank: the timing generator sends black from the next frame, or the picture again.
-  // Always true.
-  base::Async<bool> blank(bool blanked);
-
 private:
   Register place(const Register &first, uint32_t stride) const {
     return at(first, instance_, stride);
@@ -136,8 +132,9 @@ private:
 };
 
 // The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI, at a mode
-// with a recorded Schedule beside the panel, scanning out a surface from the frame buffer heap.
-// Pipes 2 and 3, and DisplayPort displays, wait for the schedules to be worked out (L3).
+// with a recorded Schedule beside the panel, scanning out a surface from the frame buffer heap,
+// and the pipe's Presenter, which flips it to a client's buffer and shows its cursor. Pipes 2 and
+// 3, and DisplayPort displays, wait for the schedules to be worked out (L3).
 class PipeLighting final : public ConnectorLighting {
 public:
   // `panelPixelClockKhz` and `panelDisplayClockMhz` are the panel's (Panel). `bios` and `heap` must
@@ -148,10 +145,14 @@ public:
   base::Async<SystemCallError> light(const Connector &connector, const display::Timing &timing,
                                      Surface &surface) override;
   base::Async<bool> putOut(const Connector &connector) override;
-  base::Async<bool> blank(const Connector &connector, bool blanked) override;
+  Presenter *presenter(const Connector &connector) override;
+
+  // The pipe's Presenter, whose flip interrupt the driver passes on.
+  Presenter &pipePresenter() { return presenter_; }
 
 private:
   Pipe pipe_;
+  Presenter presenter_;
   CarveOutHeap &heap_;
   uint32_t panelPixelClockKhz_;
   // The connector the pipe shows, by identifier, and the surface it scans out.
