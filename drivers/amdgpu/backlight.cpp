@@ -74,6 +74,21 @@ std::optional<Backlight> Backlight::take(const Mmio &mmio) {
   return backlight;
 }
 
+std::optional<Backlight> Backlight::start(const Mmio &mmio) {
+  if (auto taken = take(mmio)) {
+    return taken;
+  }
+  // dce_panel_cntl_hw_init's values for a PWM the video BIOS did not set up: a period of 4000 with
+  // 12 integer bits, the whole of it active.
+  constexpr uint32_t kDefaultControl = 0x8000fa00;
+  constexpr uint32_t kDefaultPeriodControl = 0x000c0fa0;
+  base::logInfo("Starting the panel backlight's PWM.");
+  mmio.write(kBlPwmCntl, kDefaultControl);
+  mmio.write(kBlPwmPeriodCntl, kDefaultPeriodControl);
+  mmio.modify(kBlPwmGroupLock, kBlGroupLock, 0);
+  return take(mmio);
+}
+
 void Backlight::set(uint16_t level) {
   level_ = level;
   if (lit_ && !suspended_) {

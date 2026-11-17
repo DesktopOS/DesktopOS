@@ -70,11 +70,15 @@ public:
   // anything changed.
   bool interrupted(unsigned pin);
 
-  // The connector, by its identifier, whose display firmware lit on the first timing generator:
-  // its UNIPHY's DIG enabled and fed by a front end on that generator, as when a laptop starts
-  // with its lid closed and firmware lights a monitor rather than the panel. None if firmware lit
-  // none of these.
-  std::optional<uint32_t> litOnFirstPipe() const;
+  // The connector, by its identifier, whose display firmware lit on the first timing generator,
+  // and the front end feeding it: its UNIPHY's DIG enabled and fed by a front end on that
+  // generator, as when a laptop starts with its lid closed and firmware lights a monitor rather
+  // than the panel. None if firmware lit none of these.
+  struct FirstPipe {
+    uint32_t identifier = 0;
+    unsigned frontEnd = 0;
+  };
+  std::optional<FirstPipe> litOnFirstPipe() const;
 
 private:
   bool read(Connector &connector);

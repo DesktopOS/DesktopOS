@@ -291,6 +291,9 @@ constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30
 // (AMDGPU_VBIOS_VGA_ALLOCATION, kept on Raven by amdgpu_gmc_get_vbios_allocations).
 constexpr uint64_t kVgaAllocation = 9ull << 20;
 
+// The panel's rows, where the driver lights it, start on 64 pixels, as a connector's do (pipe.cpp).
+constexpr size_t kPanelPitchAlignment = 64;
+
 // The kernel interface queue, where amdgpu puts it on this chip (the second MEC's second pipe) with
 // the doorbell amdgpu gives it (AMDGPU_DOORBELL64_KIQ), and its memory.
 constexpr uint32_t kKiqMe = 2;
@@ -715,7 +718,7 @@ public:
   // Before a suspend: clients' work finished and held, the panel switched off as amdgpu does
   // before a suspend, and the engines stopped. Refused if the panel could not be brought back.
   base::Async<bool> suspendDevice() override {
-    if (!panel_) {
+    if (!panel_ || panel_->dark()) {
       base::logWarning("Refusing to suspend %s: the display could not be lit again (%s).",
                        name_.c_str(), panelWhy_.c_str());
       co_return false;
@@ -980,7 +983,7 @@ private:
       stopServing("it cannot be reset");
       co_return false;
     }
-    if (!panel_) {
+    if (!panel_ || panel_->dark()) {
       base::logError("%s needs a reset (%s), but could not light the display after one (%s).",
                      name_.c_str(), why.c_str(), panelWhy_.c_str());
       stopServing("it cannot be reset");
@@ -1212,11 +1215,11 @@ private:
     }
   }
 
-  // Lights the connectors' displays, once the heap, the video BIOS and the panel are all there,
+  // Lights the connectors' displays, once the heap, the video BIOS and the lit panel are all there,
   // which the panel's clocks are taken from. Without them the display answers kNoCall for lighting
   // one.
   void startLighting() {
-    if (lighting_ || !heap_ || !bios_ || !panel_ || !display_) {
+    if (lighting_ || !heap_ || !bios_ || !panel_ || panel_->dark() || !display_) {
       return;
     }
     lighting_ = std::make_unique<PipeLighting>(executor_, mmio_, *bios_, *heap_, clockLevels_,
@@ -1282,6 +1285,10 @@ private:
     if (!panel_) {
       base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
       co_return false;
+    }
+    if (panel_->dark()) {
+      panelWhy_ = "firmware left the panel dark, and it has not been lit since";
+      co_return true;
     }
     if (display_ && !panel_->edid().empty()) {
       display_->panelEdid(panel_->edid());
@@ -1371,6 +1378,87 @@ private:
     }
     takeFirmwareClock();
     startClockLimits();
+    co_await lightDarkPanel();
+  }
+
+  // Starting with a laptop's lid closed: the panel firmware left dark lit on the first pipe in
+  // place of the monitor firmware lit there, which is then a connector's display like any other,
+  // lit on a pipe of its own once the display is configured. The panel is lit in its EDID's mode
+  // (Panel::wake) from firmware's scanout, black until the compositor draws, with the schedule
+  // the calculation gives it alone; the monitor is put out first. Nothing changes if the panel
+  // cannot be read, its mode cannot be fetched, or its surface does not fit in firmware's. False
+  // unless the panel lit. See Starting with the lid closed in the README.
+  base::Async<bool> lightDarkPanel() {
+    auto shown = display_ ? display_->firmwareShown() : std::nullopt;
+    auto first = connectors_ ? connectors_->litOnFirstPipe() : std::nullopt;
+    if (!panel_ || !panel_->dark() || !shown || !first || (first->identifier != *shown) ||
+        !presenter_ || !panelOutput_ || !bios_ || !carveOut_) {
+      co_return false;
+    }
+    const auto &connector = connectors_->all()[*shown - 1];
+    base::logInfo("Lighting the panel firmware left dark on the first pipe, in place of %s's "
+                  "display.",
+                  connector.name.c_str());
+    if (!co_await panel_->wake()) {
+      panelWhy_ = "firmware left the panel dark, and it could not be lit";
+      co_return false;
+    }
+    const auto &mode = panel_->mode();
+    auto firmware = presenter_->mode();
+    auto pitch = static_cast<uint32_t>(alignUp(mode.width, kPanelPitchAlignment));
+    if (size_t{pitch} * mode.height * 4 > firmware.bytes()) {
+      base::logError("Not lighting the dark panel: its %ux%u surface does not fit in firmware's "
+                     "%ux%u.",
+                     mode.width, mode.height, firmware.width, firmware.height);
+      co_await panel_->powerOff();
+      panelWhy_ = "firmware left the panel dark, and it could not be lit";
+      co_return false;
+    }
+    const FetchedDisplay alone[] = {{mode, false, SurfaceTiling::kLinear, 0}};
+    auto plan = planPipe(alone, 0, clockLevels_);
+    if (!plan.bandwidth.supported) {
+      base::logError("Not lighting the dark panel: the hub cannot fetch its mode (%s).",
+                     plan.bandwidth.why.c_str());
+      co_await panel_->powerOff();
+      panelWhy_ = "firmware left the panel dark, and it could not be lit";
+      co_return false;
+    }
+    if (!plan.linearOnly.empty()) {
+      base::logWarning("The panel: %s; a tiled buffer is fetched to the linear surface's "
+                       "deadlines.",
+                       plan.linearOnly.c_str());
+    }
+
+    co_await presenter_->stop();
+    auto lit = false;
+    {
+      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz());
+      co_await pipe.putOutFirmware(connector.path, first->frontEnd, presenter_->pixelClockKhz());
+      lit =
+          co_await pipe.lightPanel(*panel_, plan.bandwidth, plan.schedule, firmware.address, pitch);
+    }
+    auto memory = frameBuffer();
+    presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines));
+    presenter_->start({mode.width, mode.height, pitch, firmware.address}, mode.pixelClockKhz);
+    if (!backlight_) {
+      backlight_ = Backlight::start(mmio_);
+    }
+    panelOutput_->showPanel(carveOut_ + (firmware.address - memory.gpu),
+                            backlight_ ? &*backlight_ : nullptr);
+    if (lit) {
+      co_await panel_->lightBacklight(true);
+      panelWhy_.clear();
+    } else {
+      panelWhy_ = "the panel firmware left dark did not light";
+    }
+    if (!panel_->edid().empty()) {
+      display_->panelEdid(panel_->edid());
+    }
+    startLighting();
+    display_->panelShown();
+    base::logInfo("The first pipe shows the panel%s; %s's display is a connector's again.",
+                  lit ? "" : ", which did not light", connector.name.c_str());
+    co_return lit;
   }
 
   // The display connectors besides the panel's, from the video BIOS's paths, given to the display
@@ -1404,13 +1492,13 @@ private:
     if (display_) {
       display_->attach(*connectors_);
       // Starting with a laptop's lid closed, firmware lights a monitor on the first pipe and
-      // leaves the panel dark.
-      if (auto shown = connectors_->litOnFirstPipe(); shown && !panel_) {
-        const auto &connector = connectors_->all()[*shown - 1];
-        base::logWarning("Firmware lit %s's display on the first pipe, not the panel, which "
-                         "stays dark; output 0 is %s's display.",
+      // leaves the panel dark, which lightDarkPanel lights there in its place once it can.
+      if (auto shown = connectors_->litOnFirstPipe(); shown && (!panel_ || panel_->dark())) {
+        const auto &connector = connectors_->all()[shown->identifier - 1];
+        base::logWarning("Firmware lit %s's display on the first pipe, not the panel, which is "
+                         "dark; output 0 is %s's display.",
                          connector.name.c_str(), connector.name.c_str());
-        display_->firmwareShows(*shown);
+        display_->firmwareShows(shown->identifier);
       }
     }
   }

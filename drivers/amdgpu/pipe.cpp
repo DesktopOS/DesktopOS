@@ -28,12 +28,14 @@ constexpr uint32_t kArbMinRequestsOutstandingMask = 0x01ff0000;
 
 // What amdgpu's commits gave the pipe besides the schedule: the output pipe's bit depth reduction
 // (none, with spatial dithering's random parts set up as opp1_program_fmt leaves them) and its
-// clamp and dynamic expansion for 8-bit RGB, the line buffer's format and partitions for an
-// unscaled picture, and the color blocks' bypasses and identity output matrix.
+// clamp and dynamic expansion for 8-bit RGB, which opp1_set_dyn_expansion gives HDMI and
+// DisplayPort but not eDP, the line buffer's format and partitions for an unscaled picture, and
+// the color blocks' bypasses and identity output matrix.
 constexpr uint32_t kFmtBitDepth = 0x0000c900;
 constexpr uint32_t kFmtBitDepthMask = 0x0000ffff;
 constexpr uint32_t kFmtClamp = 0x00000001;
 constexpr uint32_t kFmtDynamicExpansion = 0x00000011;
+constexpr uint32_t kFmtNoDynamicExpansion = 0;
 constexpr uint32_t kLbDataFormat = 0x00001003;
 constexpr uint32_t kLbMemoryCtrl = 0x00003f01;
 constexpr uint32_t kMpccBlend = 0xffff0022;
@@ -88,7 +90,7 @@ constexpr uint32_t kDomainGated = 2;
 Pipe::Pipe(base::Executor &executor, const Mmio &mmio, VideoBios &bios, unsigned instance,
            uint32_t aloneDisplayClockMhz)
     : executor_(executor), mmio_(mmio), bios_(bios), instance_(instance),
-      aloneDisplayClockMhz_(aloneDisplayClockMhz) {}
+      aloneDisplayClockMhz_(aloneDisplayClockMhz), frontEnd_(instance) {}
 
 base::Async<bool> Pipe::sleep(std::chrono::microseconds time) {
   if (time.count() > 0) {
@@ -219,8 +221,8 @@ void Pipe::unlock() { mmio_.write(place(kOtg0MasterUpdateLock, kOtgStride), 0); 
 
 // optc1_tg_init, as dcn10_init_hw runs it on every timing generator, then
 // dcn10_enable_stream_timing: the output pipe's format, the timing generator's clocks, the pixel
-// clock, the timing (optc1_program_timing), and the generator started sending black
-// (optc1_enable_crtc).
+// clock (the UNIPHY's PLL, or for the panel, the DP DTO), the timing (optc1_program_timing), and
+// the generator started sending black (optc1_enable_crtc).
 base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
   auto doubleBuffer = place(kOtg0DoubleBufferControl, kOtgStride);
   mmio_.modify(doubleBuffer, kOtgRangeTimingUpdateMode | kOtgBlankDataDoubleBuffer,
@@ -233,7 +235,8 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
   }
   mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask, kFmtBitDepth);
   mmio_.write(place(kFmt0ClampCntl, kOppStride), kFmtClamp);
-  mmio_.write(place(kFmt0DynamicExpCntl, kOppStride), kFmtDynamicExpansion);
+  mmio_.write(place(kFmt0DynamicExpCntl, kOppStride),
+              panel_ ? kFmtNoDynamicExpansion : kFmtDynamicExpansion);
 
   auto inputClock = place(kOdm0InputClockControl, kOdmStride);
   auto otgClock = place(kOtg0ClockControl, kOtgStride);
@@ -248,7 +251,8 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
     base::logWarning("Timing generator %u's clocks did not come on (%08x %08x).", instance_,
                      mmio_.read(inputClock), mmio_.read(otgClock));
   }
-  if (!pixelClock(timing_.pixelClockKhz, "the monitor's pixel clock")) {
+  if (panel_ ? !panel_->setPixelClock()
+             : !pixelClock(timing_.pixelClockKhz, "the monitor's pixel clock")) {
     co_return false;
   }
 
@@ -386,7 +390,7 @@ bool Pipe::startStream() {
                kHdmiGeneric0Send | kHdmiGeneric0Cont | (0x3fu << kHdmiGeneric0LineShift),
                kHdmiGeneric0Send | kHdmiGeneric0Cont | (kInfoFrameLine << kHdmiGeneric0LineShift));
 
-  auto connected = (1u << instance_) << kDigFeSourceSelectShift;
+  auto connected = (1u << frontEnd_) << kDigFeSourceSelectShift;
   if (!setUpSink()) {
     return false;
   }
@@ -528,11 +532,7 @@ base::Async<bool> Pipe::report() {
   co_return true;
 }
 
-base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &timing,
-                              const Bandwidth &bandwidth, const Schedule &schedule,
-                              uint64_t surface, uint32_t pitch) {
-  path_ = path;
-  timing_ = timing;
+void Pipe::budget(const Bandwidth &bandwidth) {
   if (aloneWatermarks_.empty()) {
     for (unsigned index = 0; index < kWatermarksPerSet; ++index) {
       aloneWatermarks_.push_back(mmio_.read(at(kDchubbubWatermarkA, index, 1)));
@@ -540,20 +540,30 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
     aloneWatermarks_.push_back(mmio_.read(kDchubbubArbSatLevel));
     aloneWatermarks_.push_back(mmio_.read(kDchubbubArbDfReqOutstand));
   }
-  auto refresh = timing.refreshMillihertz();
-  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as HDMI.", instance_,
-                timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
-                static_cast<char>('A' + path.transmitter));
-
-  mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
-  setClocks(2, megahertzFor(bandwidth.fabricKhz), megahertzFor(bandwidth.displayControllerKhz),
-            megahertzFor(bandwidth.displayClockKhz), megahertzFor(bandwidth.deepSleepKhz));
+  setClocks(static_cast<uint32_t>(bandwidth.pipes.size()), megahertzFor(bandwidth.fabricKhz),
+            megahertzFor(bandwidth.displayControllerKhz), megahertzFor(bandwidth.displayClockKhz),
+            megahertzFor(bandwidth.deepSleepKhz));
   std::vector<uint32_t> watermarks(std::begin(bandwidth.watermarks),
                                    std::end(bandwidth.watermarks));
   watermarks.push_back(kArbSatLevel);
   watermarks.push_back((aloneWatermarks_[kWatermarksPerSet + 1] & ~kArbMinRequestsOutstandingMask) |
                        kArbMinRequestsOutstanding);
   writeWatermarks(watermarks);
+}
+
+base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &timing,
+                              const Bandwidth &bandwidth, const Schedule &schedule,
+                              uint64_t surface, uint32_t pitch) {
+  path_ = path;
+  timing_ = timing;
+  frontEnd_ = instance_;
+  auto refresh = timing.refreshMillihertz();
+  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as HDMI.", instance_,
+                timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
+                static_cast<char>('A' + path.transmitter));
+
+  mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
+  budget(bandwidth);
 
   lit_ = true;
   auto ok = co_await startTiming(schedule);
@@ -570,6 +580,55 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &ti
   co_return true;
 }
 
+base::Async<bool> Pipe::lightPanel(Panel &panel, const Bandwidth &bandwidth,
+                                   const Schedule &schedule, uint64_t surface, uint32_t pitch) {
+  path_ = panel.path();
+  timing_ = panel.mode();
+  frontEnd_ = instance_;
+  panel_ = &panel;
+  auto refresh = timing_.refreshMillihertz();
+  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as eDP.", instance_,
+                timing_.width, timing_.height, refresh / 1000, refresh % 1000,
+                timing_.pixelClockKhz, static_cast<char>('A' + path_.transmitter));
+
+  mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
+  budget(bandwidth);
+  lit_ = true;
+  auto timed = co_await startTiming(schedule);
+  auto streamed = timed && co_await panel.startStream();
+  auto shown = timed && co_await showPlane(schedule, surface, pitch);
+  mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
+  panel_ = nullptr;
+  if (!timed || !streamed || !shown) {
+    base::logError("Pipe %u did not light the panel: %s.", instance_,
+                   !timed      ? "its timing did not start"
+                   : !streamed ? "its link did not come up"
+                               : "its plane was not shown");
+  }
+  co_await report();
+  co_return timed && streamed && shown;
+}
+
+base::Async<bool> Pipe::putOutFirmware(const DisplayPath &path, unsigned frontEnd,
+                                       uint32_t pixelClockKhz) {
+  path_ = path;
+  frontEnd_ = frontEnd;
+  timing_ = {};
+  timing_.pixelClockKhz = pixelClockKhz;
+  lit_ = true;
+  linked_ = true;
+  base::logInfo("Putting out the display firmware lit on pipe %u through UNIPHY %c and DIG %u.",
+                instance_, static_cast<char>('A' + path.transmitter), frontEnd);
+  mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
+  co_await blankPlane();
+  co_await stopStream();
+  co_await stopTiming();
+  mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
+  lit_ = false;
+  frontEnd_ = instance_;
+  co_return true;
+}
+
 // As core_link_disable_stream stops an HDMI link: AVMUTE sent until the sink has seen it, the DIG
 // let go of its front end, then the PHY off (disable_link_output).
 base::Async<bool> Pipe::stopLink() {
@@ -579,7 +638,7 @@ base::Async<bool> Pipe::stopLink() {
   linked_ = false;
   mmio_.modify(dig(kHdmiGc), 0, kHdmiGcAvmute);
   co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(kAvmuteSettle));
-  mmio_.modify(link(kDigBeCntl), (1u << instance_) << kDigFeSourceSelectShift, 0);
+  mmio_.modify(link(kDigBeCntl), (1u << frontEnd_) << kDigFeSourceSelectShift, 0);
   transmitter(atom::kActionDisable, "stopping the monitor's PHY");
   base::logInfo("Pipe %u's link is off, so its display can sleep.", instance_);
   co_return true;
@@ -591,7 +650,7 @@ bool Pipe::startLink() {
   if (!lit_ || linked_) {
     return true;
   }
-  auto connected = (1u << instance_) << kDigFeSourceSelectShift;
+  auto connected = (1u << frontEnd_) << kDigFeSourceSelectShift;
   auto backEnd = link(kDigBeCntl);
   // A sink that slept may have forgotten its SCDC configuration.
   (void)setUpSink();
@@ -612,9 +671,24 @@ base::Async<bool> Pipe::putOut() {
   }
   base::logInfo("Putting pipe %u out.", instance_);
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
+  co_await blankPlane();
+  // Once the frame has gone, the pipe's clocks off and its power gated.
+  mmio_.modify(place(kHubp0ClkCntl, kHubpStride), kHubpClockEnable, 0);
+  mmio_.modify(place(kDppTop0Control, kDppStride), kDppClockEnable, 0);
+  co_await powerDomains(false);
+  co_await stopStream();
+  co_await stopTiming();
+  setClocks(1, Panel::kMinFabricClock, Panel::kMinDcefClock, aloneDisplayClockMhz_,
+            Panel::kMinDeepSleepDcefClock);
+  writeWatermarks(aloneWatermarks_);
+  mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
+  lit_ = false;
+  co_return true;
+}
 
-  // dcn10_plane_atomic_disconnect and _disable: black at the next frame, the MPCC out of the output
-  // pipe, the fetch blanked, and once the frame has gone, the pipe's clocks off and power gated.
+// dcn10_plane_atomic_disconnect: black at the next frame, the MPCC out of the output pipe and the
+// fetch blanked, and the frame waited out.
+base::Async<bool> Pipe::blankPlane() {
   auto blank = place(kOtg0BlankControl, kOtgStride);
   lock();
   mmio_.write(place(kOtg0BlackColor, kOtgStride), 0);
@@ -629,18 +703,21 @@ base::Async<bool> Pipe::putOut() {
                       kBlankTimeout, std::chrono::microseconds(1000))) {
     base::logWarning("Timing generator %u did not blank (%08x).", instance_, mmio_.read(blank));
   }
-  mmio_.modify(place(kHubp0ClkCntl, kHubpStride), kHubpClockEnable, 0);
-  mmio_.modify(place(kDppTop0Control, kDppStride), kDppClockEnable, 0);
-  co_await powerDomains(false);
+  co_return true;
+}
 
-  // core_link_disable_stream for HDMI: the link stopped, if a blank had not stopped it, then the
-  // packets.
+// core_link_disable_stream for HDMI: the link stopped, if a blank had not stopped it, then the
+// packets.
+base::Async<bool> Pipe::stopStream() {
   co_await stopLink();
   for (const auto &reg : kHdmiGenericPacketControl) {
     mmio_.write(dig(reg), 0);
   }
+  co_return true;
+}
 
-  // optc1_disable_crtc, then the generator's clocks and the PHY's PLL off.
+// optc1_disable_crtc, then the generator's clocks and the PHY's PLL off.
+base::Async<bool> Pipe::stopTiming() {
   mmio_.modify(place(kOtg0Control, kOtgStride), kOtgDisablePointCntl | kOtgMasterEnable,
                kDisablePointVblank << kOtgDisablePointCntlShift);
   mmio_.modify(place(kVtg0Control, kVtgStride), kVtg0Enable, 0);
@@ -653,12 +730,6 @@ base::Async<bool> Pipe::putOut() {
   mmio_.modify(place(kOdm0InputClockControl, kOdmStride),
                kOptcInputClockEnable | kOptcInputClockGateDisable, 0);
   pixelClock(0, "powering the monitor's PLL down");
-
-  setClocks(1, Panel::kMinFabricClock, Panel::kMinDcefClock, aloneDisplayClockMhz_,
-            Panel::kMinDeepSleepDcefClock);
-  writeWatermarks(aloneWatermarks_);
-  mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
-  lit_ = false;
   co_return true;
 }
 
@@ -677,9 +748,40 @@ PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios
   }
 }
 
-// The panel's mode as firmware left it in the first timing generator, beside `timing`.
-Bandwidth PipeLighting::bandwidthFor(const display::Timing &timing, bool hdmi,
-                                     SurfaceTiling tiling) const {
+PipePlan planPipe(std::span<const FetchedDisplay> displays, size_t index,
+                  const ClockLevels &levels) {
+  PipePlan plan;
+  plan.bandwidth = calculateBandwidth(displays, levels);
+  if (!plan.bandwidth.supported) {
+    return plan;
+  }
+  plan.schedule = plan.bandwidth.pipes[index];
+  std::vector<FetchedDisplay> tiledDisplays(displays.begin(), displays.end());
+  for (auto &display : tiledDisplays) {
+    display.tiling = SurfaceTiling::kTiled;
+  }
+  auto tiled = calculateBandwidth(tiledDisplays, levels);
+  if (!tiled.supported) {
+    plan.linearOnly =
+        "the hub cannot fetch tiled surfaces in time at this mode (" + tiled.why + ")";
+    return plan;
+  }
+  const auto &tiledSchedule = tiled.pipes[index];
+  plan.bandwidth = covering(plan.bandwidth, tiled);
+  if ((tiledSchedule.vstartup != plan.schedule.vstartup) ||
+      (tiledSchedule.vupdate != plan.schedule.vupdate) ||
+      (tiledSchedule.vready != plan.schedule.vready)) {
+    plan.linearOnly = "a tiled surface would start its fetch elsewhere in the frame";
+  } else {
+    plan.tiledDeadlines = tiledSchedule.hub;
+  }
+  return plan;
+}
+
+// The panel's mode as it is lit in the first timing generator, beside `timing`, each in a linear
+// surface.
+std::vector<FetchedDisplay> PipeLighting::displaysWith(const display::Timing &timing,
+                                                       bool hdmi) const {
   TimingRegisters registers;
   registers.horizontalTotal = mmio_.read(kOtg0HTotal);
   registers.horizontalSync = mmio_.read(kOtg0HSyncA);
@@ -689,11 +791,10 @@ Bandwidth PipeLighting::bandwidthFor(const display::Timing &timing, bool hdmi,
   registers.verticalSync = mmio_.read(kOtg0VSyncA);
   registers.verticalBlank = mmio_.read(kOtg0VBlankStartEnd);
   registers.verticalSyncNegative = mmio_.read(kOtg0VSyncACntl);
-  const FetchedDisplay displays[] = {
-      {timingOf(registers, panelPixelClockKhz_), false, tiling, 0},
-      {timing, hdmi, tiling, 0},
+  return {
+      {timingOf(registers, panelPixelClockKhz_), false, SurfaceTiling::kLinear, 0},
+      {timing, hdmi, SurfaceTiling::kLinear, 0},
   };
-  return calculateBandwidth(displays, levels_);
 }
 
 base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
@@ -711,33 +812,19 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
     co_return SystemCallError::kNoCall;
   }
 
-  // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one: the hub
-  // gets the watermarks and clocks that cover either, and the pipe the deadlines of each.
-  auto linear = bandwidthFor(timing, true, SurfaceTiling::kLinear);
-  if (!linear.supported) {
+  // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one.
+  auto plan = planPipe(displaysWith(timing, true), kLightingPipe, levels_);
+  const auto &bandwidth = plan.bandwidth;
+  const auto &schedule = plan.schedule;
+  if (!bandwidth.supported) {
     base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz) beside the panel: %s.",
                   connector.name.c_str(), timing.width, timing.height, refresh / 1000,
-                  refresh % 1000, timing.pixelClockKhz, linear.why.c_str());
+                  refresh % 1000, timing.pixelClockKhz, bandwidth.why.c_str());
     co_return SystemCallError::kNoCall;
   }
-  auto tiled = bandwidthFor(timing, true, SurfaceTiling::kTiled);
-  auto bandwidth = linear;
-  const auto &schedule = linear.pipes[1];
-  std::vector<Schedule::Setting> tiledDeadlines;
-  if (!tiled.supported) {
-    base::logWarning("%s: the hub cannot fetch tiled surfaces in time at this mode (%s); a tiled "
-                     "buffer is fetched to the linear surface's deadlines.",
-                     connector.name.c_str(), tiled.why.c_str());
-  } else if ((tiled.pipes[1].vstartup != schedule.vstartup) ||
-             (tiled.pipes[1].vupdate != schedule.vupdate) ||
-             (tiled.pipes[1].vready != schedule.vready)) {
-    bandwidth = covering(linear, tiled);
-    base::logWarning("%s: a tiled surface would start its fetch elsewhere in the frame; a tiled "
-                     "buffer is fetched to the linear surface's deadlines.",
-                     connector.name.c_str());
-  } else {
-    bandwidth = covering(linear, tiled);
-    tiledDeadlines = tiled.pipes[1].hub;
+  if (!plan.linearOnly.empty()) {
+    base::logWarning("%s: %s; a tiled buffer is fetched to the linear surface's deadlines.",
+                     connector.name.c_str(), plan.linearOnly.c_str());
   }
   base::logInfo("%s: %ux%u at %u.%03u Hz beside the panel at voltage level %u: display clock "
                 "%u kHz, display controller %u kHz (deep sleep %u), fabric %u kHz; watermarks "
@@ -770,7 +857,7 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
     owner_ = 0;
     co_return SystemCallError::kUnexpected;
   }
-  presenter_.setDeadlines(schedule.hub, std::move(tiledDeadlines));
+  presenter_.setDeadlines(schedule.hub, std::move(plan.tiledDeadlines));
   presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
   surface.cpu = surface_->cpu;
   surface.pitch = pitch;

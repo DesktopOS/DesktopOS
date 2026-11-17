@@ -27,6 +27,10 @@ public:
   // period, as when the display is not a built-in panel.
   static std::optional<Backlight> take(const Mmio &mmio);
 
+  // take(), or where firmware left the PWM off, as when it left the panel dark, the PWM started at
+  // the period dce_panel_cntl_hw_init gives it then, at full brightness. None if it would not run.
+  static std::optional<Backlight> start(const Mmio &mmio);
+
   uint16_t level() const { return level_; }
 
   // Sets the level, shown at once unless the backlight is off.

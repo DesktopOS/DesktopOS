@@ -86,6 +86,18 @@ int main() {
   check("the monitor's mode reads back from its registers",
         timingOf(lit, monitor().pixelClockKhz) == monitor());
 
+  // What amdgpu wrote to the first DP stream encoder for the panel in the laptop trace.
+  auto stream = dpStreamAttributes(panel());
+  check("the panel's DP_PIXEL_FORMAT matches", stream.pixelFormat == 0x01000000);
+  check("its DP_MSA_COLORIMETRY matches", stream.colorimetry == 0x20000000);
+  check("its DP_MSA_MISC matches", stream.misc == 0);
+  check("its DP_MSA_TIMING_PARAM1 matches", stream.timing[0] == 0x08200457);
+  check("its DP_MSA_TIMING_PARAM2 matches", stream.timing[1] == 0x0070001c);
+  check("its DP_MSA_TIMING_PARAM3 matches", stream.timing[2] == 0x80208005);
+  check("its DP_MSA_TIMING_PARAM4 matches", stream.timing[3] == 0x07800438);
+  check("two lanes at HBR carry the panel", dpLinkCarries(0x0a, 2, panel()));
+  check("one lane at RBR does not", !dpLinkCarries(0x06, 1, panel()));
+
   // The AVI InfoFrame amdgpu wrote to DIG 1's first generic packet.
   auto frame = aviInfoFrame(monitor());
   constexpr uint32_t kPayload[8] = {0x80081e4f, 0, 0x000005ca, 0x00000aa1, 0, 0, 0, 0};

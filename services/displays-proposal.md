@@ -349,6 +349,11 @@ clock through the SMU, the pipe's front end, and the stream. What is new:
   flip interrupt was cleared before it was enabled.
 - **L6, sleeping.** Suspend and resume with the monitor lit, setting its mode again from the
   stored configuration (written with L2), and the lid closed with the monitor lit.
+- **L7, starting with the lid closed.** Firmware lights the monitor on the first pipe and leaves
+  the panel dark. The panel's EDID read over AUX, run on the laptop on 2026-11-17; then the panel
+  lit on the first pipe in its EDID's mode in the monitor's place, and the monitor lit on pipe 1,
+  written on 2026-11-17 and not yet run on the laptop
+  ([Starting with the lid closed](../drivers/amdgpu/README.md#starting-with-the-lid-closed)).
 - **Later.** HDMI audio (the GPU's HDA function and the encoder's audio endpoint), and DisplayPort
   over USB-C, which reuses the panel's link training but needs the port's alternate mode entered.
 

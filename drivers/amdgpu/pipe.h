@@ -22,22 +22,26 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace desktop::amdgpu {
 
-// One of the display engine's pipes past the first, lighting a connector's display over TMDS, as
-// HDMI through a DP++ adaptor such as the laptop's HDMI port: its timing generator, output pipe,
-// blending, DPP and hub, each the pipe's instance, the DIG of the same instance as its stream
-// encoder, and the connector's UNIPHY. The sequences are amdgpu's display core's as the laptop's
-// console capture recorded them; where amdgpu calls the video BIOS (the PHY's PLL, the stream
-// encoder's setup, the transmitter), this does too, with parameters checked against the capture by
-// replaying the laptop's own video BIOS (see Lighting a connector in the README). The pipe scans
-// out a linear 32-bit surface the caller owns. The first pipe and the panel are the Presenter's and
-// the Panel's; this touches only what the two share, the display clocks and the hub's watermarks.
+class Panel;
+
+// One of the display engine's pipes, lighting a connector's display over TMDS, as HDMI through a
+// DP++ adaptor such as the laptop's HDMI port: its timing generator, output pipe, blending, DPP and
+// hub, each the pipe's instance, the DIG of the same instance as its stream encoder, and the
+// connector's UNIPHY. The sequences are amdgpu's display core's as the laptop's console capture
+// recorded them; where amdgpu calls the video BIOS (the PHY's PLL, the stream encoder's setup, the
+// transmitter), this does too, with parameters checked against the capture by replaying the
+// laptop's own video BIOS (see Lighting a connector in the README). The pipe scans out a linear
+// 32-bit surface the caller owns. Connectors are lit on the pipes past the first; the first is the
+// panel's, which the Presenter and the Panel keep once lit, and which this lights only where
+// firmware left the panel dark (lightPanel).
 class Pipe {
 public:
-  // `instance` is 1, 2 or 3. While only the panel is lit, the display clock it needs is
+  // `instance` is 0 to 3. While only the panel is lit, the display clock it needs is
   // `aloneDisplayClockMhz`. `bios` must outlive it.
   Pipe(base::Executor &executor, const Mmio &mmio, VideoBios &bios, unsigned instance,
        uint32_t aloneDisplayClockMhz);
@@ -56,6 +60,21 @@ public:
                           const Bandwidth &bandwidth, const Schedule &schedule, uint64_t surface,
                           uint32_t pitch);
 
+  // The first pipe's, where firmware left `panel` dark and lit a monitor there: the display
+  // firmware lit through `path`'s UNIPHY over TMDS, fed by front end `frontEnd` at
+  // `pixelClockKhz`, put out as putOut does, leaving the pipe's hub and DPP powered, the hub's
+  // watermarks and the clocks alone, for lightPanel. Always true.
+  base::Async<bool> putOutFirmware(const DisplayPath &path, unsigned frontEnd,
+                                   uint32_t pixelClockKhz);
+
+  // The first pipe's: `panel`, which wake() has read, lit in its mode as light lights a connector's
+  // display, with the DP DTO for its pixel clock, its output formatted for eDP, and the panel's
+  // own stream and link (Panel::startStream) in place of HDMI's; the plane is shown even if the
+  // link did not train, so the pipe holds the panel's whole mode. False, after logging, if a step
+  // failed; nothing is put out, since the panel keeps the pipe either way.
+  base::Async<bool> lightPanel(Panel &panel, const Bandwidth &bandwidth, const Schedule &schedule,
+                               uint64_t surface, uint32_t pitch);
+
   // Puts the display out as amdgpu did when the monitor was unplugged: the picture blanked and the
   // pipe taken out of blending, its fetch stopped and its power gated, the stream muted and its
   // packets stopped, the PHY and its PLL off, the timing generator stopped, then the clocks and
@@ -72,7 +91,7 @@ private:
   Register place(const Register &first, uint32_t stride) const {
     return at(first, instance_, stride);
   }
-  Register dig(const Register &first) const { return at(first, instance_, kDigStride); }
+  Register dig(const Register &first) const { return at(first, frontEnd_, kDigStride); }
   Register link(const Register &first) const { return at(first, path_.transmitter, kDigStride); }
 
   base::Async<bool> sleep(std::chrono::microseconds time);
@@ -85,11 +104,18 @@ private:
   void setClocks(uint32_t displays, uint32_t fabricMhz, uint32_t displayControllerMhz,
                  uint32_t displayClockMhz, uint32_t deepSleepMhz);
   void writeWatermarks(std::span<const uint32_t> values);
+  // `bandwidth`'s clocks and watermarks, the hub's arbitration as amdgpu sets it.
+  void budget(const Bandwidth &bandwidth);
   base::Async<bool> powerDomains(bool on);
   base::Async<bool> startTiming(const Schedule &schedule);
   bool setUpSink();
   bool startStream();
   base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch);
+  // putOut's parts: the picture black and out of blending, and its fetch stopped; the stream and
+  // its link stopped; the timing generator stopped and its clocks off.
+  base::Async<bool> blankPlane();
+  base::Async<bool> stopStream();
+  base::Async<bool> stopTiming();
   void lock();
   void unlock();
   base::Async<bool> report();
@@ -100,7 +126,11 @@ private:
   unsigned instance_;
   uint32_t aloneDisplayClockMhz_;
   DisplayPath path_;
+  // The stream encoder's DIG: the pipe's own, but firmware's where it lit the display.
+  unsigned frontEnd_;
   display::Timing timing_;
+  // The panel lightPanel is lighting, whose pixel clock is the DP DTO and whose stream is DP.
+  Panel *panel_ = nullptr;
   bool lit_ = false;
   // Whether the PHY sends the stream: from lighting until stopLink or putOut.
   bool linked_ = false;
@@ -108,6 +138,24 @@ private:
   // putting the display out goes back to.
   std::vector<uint32_t> aloneWatermarks_;
 };
+
+// How a pipe is lit beside the other displays when its Presenter may flip it between a linear
+// surface and a tiled one: the bandwidth that covers either, so the hub's watermarks and clocks
+// suit both; the pipe's schedule for a linear surface, which it is lit with; and its deadlines for
+// a tiled one, where they differ from the linear ones only in the hub's registers
+// (Presenter::setDeadlines). Otherwise a tiled surface is fetched to the linear one's deadlines,
+// and `linearOnly` says why.
+struct PipePlan {
+  Bandwidth bandwidth;
+  Schedule schedule;
+  std::vector<Schedule::Setting> tiledDeadlines;
+  std::string linearOnly;
+};
+
+// The plan for the pipe at `index` among `displays`, each given with a linear surface. Unsupported,
+// with the bandwidth's `why`, where they cannot all be fetched in time even so.
+PipePlan planPipe(std::span<const FetchedDisplay> displays, size_t index,
+                  const ClockLevels &levels);
 
 // The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI, at any
 // mode the hub can fetch beside the panel's (calculateBandwidth), scanning out a surface from the
@@ -133,8 +181,8 @@ public:
   Presenter &pipePresenter() { return presenter_; }
 
 private:
-  // The panel's mode and this display's together, each surface in `tiling`.
-  Bandwidth bandwidthFor(const display::Timing &timing, bool hdmi, SurfaceTiling tiling) const;
+  // The panel's mode and this display's together.
+  std::vector<FetchedDisplay> displaysWith(const display::Timing &timing, bool hdmi) const;
 
   const Mmio &mmio_;
   Pipe pipe_;

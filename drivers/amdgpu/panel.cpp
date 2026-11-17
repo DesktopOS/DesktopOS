@@ -33,6 +33,7 @@ constexpr unsigned kPipes = 4;
 
 // The DPCD (drm_dp.h).
 constexpr uint32_t kDpcdReceiverCapabilities = 0x000;
+constexpr size_t kMaxLinkRate = 1;
 constexpr size_t kMaxLaneCount = 2;
 constexpr size_t kMaxDownspread = 3;
 constexpr size_t kEdpConfigurationCap = 0x0d;
@@ -113,6 +114,21 @@ constexpr uint32_t kScramblerBsCount = 0x1ff;
 
 // PGFSM_PWR_STATUS reads zero when the domain is on.
 constexpr uint32_t kDomainOn = 0;
+
+// A stream encoder's front end with its symbol clock on, as a lit panel's has it.
+constexpr uint32_t kDigSymclkFeOn = 0x01000000;
+// The connect filter amdgpu's link encoder sets on a hot plug pin (as Connectors sets it).
+constexpr uint32_t kHpdToggleFilterCount = 0x00000008;
+// The deep sleep DTO's modulo, which firmware sets to the DP reference clock in Hz as amdgpu does,
+// whatever it lit; and amdgpu's DP reference clock on DCN 1.0, in case neither DTO has it.
+constexpr Register kDccgDsDtoModulo{Block::kDce, 1, 0x0054, "DCCG_DS_DTO_MODULO"};
+constexpr uint32_t kDefaultDpReferenceHz = 600'000'000;
+
+// The link rates and lane counts training takes.
+bool trainable(uint8_t rate, uint8_t lanes) {
+  return ((rate == 0x06) || (rate == 0x0a) || (rate == 0x14)) &&
+         ((lanes == 1) || (lanes == 2) || (lanes == 4));
+}
 } // namespace
 
 Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios &bios, DisplayPath path)
@@ -158,11 +174,24 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
   std::unique_ptr<Panel> panel(new Panel(executor, mmio, bios, *path));
   auto &self = *panel;
 
+  // A panel firmware left dark, which a Pipe lights once wake() has read it.
+  auto backEnd = mmio.read(self.link(kDigBeCntl));
+  if (!(mmio.read(self.link(kDigBeEnCntl)) & kDigEnable)) {
+    self.dark_ = true;
+    base::logInfo("Built-in panel: connector %04x on UNIPHY %c (encoder %04x), hot plug pin %u, "
+                  "AUX channel %u; video BIOS %s. Firmware left it dark: DIG %08x, panel power "
+                  "sequencer %08x (state %08x), hot plug %08x (control %08x).",
+                  path->connector, 'A' + path->transmitter, path->encoder, path->hpd + 1, path->aux,
+                  self.bios_.atom().partNumber().c_str(), backEnd, mmio.read(kPwrseqCntl),
+                  mmio.read(kPwrseqState), mmio.read(self.hpd(kHpdIntStatus)),
+                  mmio.read(self.hpd(kHpdControl)));
+    return panel;
+  }
+
   // How firmware drives the panel: its DIG enabled, fed by one front end, which takes the first
   // timing generator, whose pixel clock is a DP DTO.
-  auto backEnd = mmio.read(self.link(kDigBeCntl));
   auto frontEnds = (backEnd & kDigFeSourceSelect) >> kDigFeSourceSelectShift;
-  if (!(mmio.read(self.link(kDigBeEnCntl)) & kDigEnable) || (std::popcount(frontEnds) != 1)) {
+  if (std::popcount(frontEnds) != 1) {
     why = "firmware did not leave the panel's DIG enabled with one front end";
     return nullptr;
   }
@@ -180,6 +209,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
   auto phase = mmio.read(kDpDto0Phase);
   auto modulo = mmio.read(kDpDto0Modulo);
   self.pixelClockKhz_ = phase / 1000;
+  self.dpReferenceHz_ = modulo;
   self.dprefclkMhz_ = (modulo + 999999) / 1000000;
   self.displayClockMhz_ = displayClockFor(self.pixelClockKhz_);
   self.dentist_ = mmio.read(kDentistDispclkCntl);
@@ -220,8 +250,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
                 "DENTIST_DISPCLK_CNTL %08x; source panel mode %08x.",
                 self.pixelClockKhz_, self.dprefclkMhz_, self.displayClockMhz_, self.dentist_,
                 mmio.read(self.link(kDpDphyInternalCtrl)));
-  if (((self.link_.rate != 0x06) && (self.link_.rate != 0x0a) && (self.link_.rate != 0x14)) ||
-      ((self.link_.lanes != 1) && (self.link_.lanes != 2) && (self.link_.lanes != 4))) {
+  if (!trainable(self.link_.rate, self.link_.lanes)) {
     why = "firmware's link is not one this driver can train";
     return nullptr;
   }
@@ -258,6 +287,126 @@ std::vector<uint8_t> Panel::readEdid() {
     }
   }
   return edid;
+}
+
+base::Async<bool> Panel::wake() {
+  logState("before waking the dark panel");
+  base::logInfo(
+      "  The panel's AUX channel %08x (PHY %08x %08x), hot plug control %08x (filter %08x); "
+      "DP DTO %08x over %08x, deep sleep DTO modulo %08x.",
+      mmio_.read(aux(kAuxControl)), mmio_.read(aux(kAuxState[0])), mmio_.read(aux(kAuxState[1])),
+      mmio_.read(hpd(kHpdControl)), mmio_.read(hpd(kHpdToggleFilter)), mmio_.read(kDpDto0Phase),
+      mmio_.read(kDpDto0Modulo), mmio_.read(kDccgDsDtoModulo));
+
+  // dcn10_link_encoder_hw_init, as powerUp runs it, with the hot plug pin switched on as amdgpu's
+  // link encoder enables it.
+  if (!transmitter(atom::kActionInit, atom::kModeDp, kAllLanes, 0, "initializing the PHY")) {
+    co_return false;
+  }
+  mmio_.modify(aux(kAuxControl), kAuxHpdSelect | kAuxLsReadEnable, path_.hpd << kAuxHpdSelectShift);
+  mmio_.modify(aux(kAuxDphyRxControl0), kAuxRxReceiveWindow, 0);
+  if (!(mmio_.read(hpd(kHpdControl)) & kHpdEnable)) {
+    base::logInfo("The panel's hot plug pin %u was off; switching it on.", path_.hpd + 1);
+    mmio_.modify(hpd(kHpdControl), 0, kHpdEnable);
+  }
+  mmio_.write(hpd(kHpdToggleFilter), kHpdToggleFilterCount);
+  mmio_.modify(link(kDigBeCntl), kDigHpdSelect, path_.hpd << kDigHpdSelectShift);
+  if (!co_await powerPanel(true)) {
+    co_return false;
+  }
+
+  // What the sink offers, and what it says of itself.
+  const char *why = nullptr;
+  uint8_t edpRevision = 0;
+  if (!readDpcd(kDpcdReceiverCapabilities, capabilities_, "its capabilities") ||
+      !readDpcd(kDpcdEdpRevision, std::span(&edpRevision, 1), "its eDP revision")) {
+    why = "its DPCD could not be read";
+  }
+  edpRevision_ = edpRevision;
+  const auto &caps = capabilities_;
+  link_.rate = caps[kMaxLinkRate];
+  link_.lanes = caps[kMaxLaneCount] & kLaneCountMask;
+  link_.enhancedFraming = caps[kMaxLaneCount] & kEnhancedFraming;
+  link_.downspread = 0;
+  link_.edpConfiguration = 0;
+  std::optional<display::Edid> edid;
+  if (!why) {
+    edid_ = readEdid();
+    edid = display::parseEdid(edid_);
+    if (!edid) {
+      why = "its EDID could not be read";
+    } else if (edid->timings.empty() || edid->timings.front().interlaced) {
+      why = "its EDID gives no mode to light it at";
+    } else if (!trainable(link_.rate, link_.lanes)) {
+      why = "its link is not one this driver can train";
+    } else if (!dpLinkCarries(link_.rate, link_.lanes, edid->timings.front())) {
+      why = "its link cannot carry its mode";
+    }
+  }
+  base::logInfo(
+      "  DPCD %x.%x, eDP revision %x, at most %u lanes at %x (downspread %x, TPS3 %s, eDP "
+      "configuration %02x, training interval %02x); EDID %s.",
+      caps[0] >> 4, caps[0] & 0xf, edpRevision_, link_.lanes, link_.rate, caps[kMaxDownspread],
+      (caps[kMaxLaneCount] & kTps3Supported) ? "yes" : "no", caps[kEdpConfigurationCap],
+      caps[kTrainingAuxReadInterval], edid ? edid->name.c_str() : "unread");
+  if (why) {
+    base::logError("Not lighting the dark panel: %s.", why);
+    edid_.clear();
+    co_await powerPanel(false);
+    co_return false;
+  }
+  mode_ = edid->timings.front();
+
+  // The clocks: the mode's, and the DP reference clock firmware set, which the first DP DTO's
+  // modulo holds if firmware used it, and the deep sleep DTO's otherwise.
+  pixelClockKhz_ = mode_.pixelClockKhz;
+  displayClockMhz_ = displayClockFor(pixelClockKhz_);
+  const char *reference = "the first DP DTO's modulo";
+  dpReferenceHz_ = mmio_.read(kDpDto0Modulo);
+  if (!dpReferenceHz_) {
+    reference = "the deep sleep DTO's modulo";
+    dpReferenceHz_ = mmio_.read(kDccgDsDtoModulo);
+  }
+  if (!dpReferenceHz_) {
+    reference = "amdgpu's default";
+    dpReferenceHz_ = kDefaultDpReferenceHz;
+  }
+  dprefclkMhz_ = (dpReferenceHz_ + 999999) / 1000000;
+  dentist_ = mmio_.read(kDentistDispclkCntl);
+  auto refresh = mode_.refreshMillihertz();
+  base::logInfo(
+      "  Lighting it at %ux%u at %u.%03u Hz, %u kHz (display clock %u MHz), over %u lanes "
+      "at %x%s; DP reference %u Hz from %s.",
+      mode_.width, mode_.height, refresh / 1000, refresh % 1000, pixelClockKhz_, displayClockMhz_,
+      link_.lanes, link_.rate, link_.enhancedFraming ? " with enhanced framing" : "",
+      dpReferenceHz_, reference);
+  co_return true;
+}
+
+bool Panel::setPixelClock() {
+  mmio_.write(kDpDto0Modulo, dpReferenceHz_);
+  uint32_t parameters[4] = {pixelClockKhz_ * 10,
+                            uint32_t{atom::kPllDpDto} | (uint32_t{path_.encoder & 0xffu} << 8) |
+                                (uint32_t{atom::kModeDp} << 16),
+                            0};
+  return atom(atom::kSetPixelClock, parameters, "the pixel clock");
+}
+
+base::Async<bool> Panel::startStream() {
+  dark_ = false;
+  // enc1_setup_stereo_sync and the source: the first front end on the first timing generator.
+  frontEnd_ = 0;
+  frontEndControl_ = kDigSymclkFeOn | kDigStereosyncGate;
+  auto attributes = dpStreamAttributes(mode_);
+  const uint32_t values[] = {
+      attributes.pixelFormat, attributes.colorimetry, attributes.misc,      attributes.timing[0],
+      attributes.timing[1],   attributes.timing[2],   attributes.timing[3], 0};
+  static_assert(std::size(values) == std::size(kStreamState));
+  stream_.clear();
+  for (size_t index = 0; index < std::size(values); ++index) {
+    stream_.push_back({stream(kStreamState[index]), values[index]});
+  }
+  co_return co_await enableStream();
 }
 
 bool Panel::atom(unsigned table, std::span<uint32_t> parameters, const char *what) {
@@ -823,11 +972,7 @@ base::Async<bool> Panel::powerUp() {
     base::logWarning("The timing generator's clocks did not come on (%08x %08x).",
                      mmio_.read(kOdm0InputClockControl), mmio_.read(kOtg0ClockControl));
   }
-  uint32_t pixelClock[4] = {pixelClockKhz_ * 10,
-                            uint32_t{atom::kPllDpDto} | (uint32_t{path_.encoder & 0xffu} << 8) |
-                                (uint32_t{atom::kModeDp} << 16),
-                            0};
-  if (!atom(atom::kSetPixelClock, pixelClock, "the pixel clock")) {
+  if (!setPixelClock()) {
     co_return false;
   }
   restore(timing_);
@@ -838,10 +983,30 @@ base::Async<bool> Panel::powerUp() {
   mmio_.modify(kOtg0Control, kOtgDisablePointCntl | kOtgMasterEnable,
                (kDisablePointVblank << kOtgDisablePointCntlShift) | kOtgMasterEnable);
 
-  // core_link_enable_stream: the front end on the timing generator, the stream's attributes, the
-  // DIG in DP mode, then the link. The transmitter's enable table rewrites DIG_BE_CNTL, so as
-  // dce110_enable_stream does, the back end is connected to the front end (and its hot plug pin
-  // chosen again) once the link is up.
+  if (!co_await enableStream()) {
+    co_return false;
+  }
+
+  // The first pipe's fetch, blending and color, under the timing generator's update lock as
+  // dcn10_program_pipe writes them, with the pipe blanked: the caller programs the surface and
+  // unblanks.
+  mmio_.write(kOtg0GlobalControl0, 0);
+  mmio_.write(kOtg0MasterUpdateLock, kOtgUpdateLock);
+  restore(plane_);
+  mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable, kHubpBlankEnable | kHubpTtuDisable);
+  mmio_.write(kOtg0MasterUpdateLock, 0);
+
+  // The display is a driver's again (bios_set_scratch_acc_mode_change).
+  mmio_.modify(kBiosScratch6, 0, kBiosAcceleratedMode);
+  logState("with the panel lit");
+  co_return true;
+}
+
+// core_link_enable_stream: the front end on the timing generator, the stream's attributes, the DIG
+// in DP mode, then the link. The transmitter's enable table rewrites DIG_BE_CNTL, so as
+// dce110_enable_stream does, the back end is connected to the front end (and its hot plug pin
+// chosen again) once the link is up.
+base::Async<bool> Panel::enableStream() {
   mmio_.write(stream(kDigFeCntl), frontEndControl_ & ~kDigStart);
   restore(stream_);
   mmio_.modify(link(kDigBeCntl), kDigMode, 0);
@@ -869,19 +1034,6 @@ base::Async<bool> Panel::powerUp() {
   mmio_.modify(stream(kDpSteerFifo), kDpSteerFifoReset, 0);
   usleep(100);
   mmio_.modify(stream(kDpVidStreamCntl), 0, kDpVidStreamEnable);
-
-  // The first pipe's fetch, blending and color, under the timing generator's update lock as
-  // dcn10_program_pipe writes them, with the pipe blanked: the caller programs the surface and
-  // unblanks.
-  mmio_.write(kOtg0GlobalControl0, 0);
-  mmio_.write(kOtg0MasterUpdateLock, kOtgUpdateLock);
-  restore(plane_);
-  mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable, kHubpBlankEnable | kHubpTtuDisable);
-  mmio_.write(kOtg0MasterUpdateLock, 0);
-
-  // The display is a driver's again (bios_set_scratch_acc_mode_change).
-  mmio_.modify(kBiosScratch6, 0, kBiosAcceleratedMode);
-  logState("with the panel lit");
   co_return true;
 }
 } // namespace desktop::amdgpu

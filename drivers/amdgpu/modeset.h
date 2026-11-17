@@ -10,10 +10,10 @@
 #include <cstdint>
 #include <display/edid.h>
 
-// What a timing generator and an HDMI stream encoder are given for a mode, worked out from the
-// display's timing as amdgpu's display core does, and the display clock a pipe needs for it.
-// Arithmetic only, so it is tested on the build machine against what amdgpu wrote for the laptop's
-// panel and HDMI monitor (modeset_test.cpp). See Lighting a connector in the README.
+// What a timing generator and an HDMI or DisplayPort stream encoder are given for a mode, worked
+// out from the display's timing as amdgpu's display core does, and the display clock a pipe needs
+// for it. Arithmetic only, so it is tested on the build machine against what amdgpu wrote for the
+// laptop's panel and HDMI monitor (modeset_test.cpp). See Lighting a connector in the README.
 namespace desktop::amdgpu {
 
 // DCN 1.0's display clock in MHz for a pixel clock, as amdgpu's display mode library sizes it for
@@ -81,6 +81,41 @@ inline display::Timing timingOf(const TimingRegisters &registers, uint32_t pixel
   timing.horizontalSyncPositive = !(registers.horizontalSyncNegative & 1);
   timing.verticalSyncPositive = !(registers.verticalSyncNegative & 1);
   return timing;
+}
+
+// A DisplayPort stream encoder's main stream attributes for an RGB picture at 8 bits a color, as
+// enc1_stream_encoder_dp_set_stream_attribute writes them: DP_PIXEL_FORMAT, DP_MSA_COLORIMETRY
+// (MISC0: 8 bits a color, RGB, unsynchronized clocks, as amdgpu's overwrite leaves it),
+// DP_MSA_MISC, then DP_MSA_TIMING_PARAM1 to 4: the totals, where the active picture starts counted
+// from the start of sync, each sync's width and polarity (set for negative), and the active size.
+struct StreamAttributes {
+  uint32_t pixelFormat = 0;
+  uint32_t colorimetry = 0;
+  uint32_t misc = 0;
+  uint32_t timing[4] = {};
+};
+
+inline StreamAttributes dpStreamAttributes(const display::Timing &timing) {
+  constexpr uint32_t kComponentDepth8 = 1u << 24;
+  constexpr uint32_t kMisc0Depth8 = 0x20u << 24;
+  auto horizontalStart = timing.horizontalTotal - timing.width - timing.horizontalSyncOffset;
+  auto verticalStart = timing.verticalTotal - timing.height - timing.verticalSyncOffset;
+  StreamAttributes attributes;
+  attributes.pixelFormat = kComponentDepth8;
+  attributes.colorimetry = kMisc0Depth8;
+  attributes.timing[0] = (timing.horizontalTotal << 16) | timing.verticalTotal;
+  attributes.timing[1] = (horizontalStart << 16) | verticalStart;
+  attributes.timing[2] = (uint32_t{!timing.horizontalSyncPositive} << 31) |
+                         (timing.horizontalSyncWidth << 16) |
+                         (uint32_t{!timing.verticalSyncPositive} << 15) | timing.verticalSyncWidth;
+  attributes.timing[3] = (timing.width << 16) | timing.height;
+  return attributes;
+}
+
+// Whether a DisplayPort link of `lanes` at `rate` (LINK_BW_SET, in 0.27 Gbps units) carries
+// `timing` at 24 bits a pixel: each lane takes a byte a symbol, at 27 MHz a unit of rate.
+inline bool dpLinkCarries(uint8_t rate, uint8_t lanes, const display::Timing &timing) {
+  return uint64_t{timing.pixelClockKhz} * 3 <= uint64_t{rate} * 27'000 * lanes;
 }
 
 // An HDMI AVI InfoFrame as set_avi_info_frame fills it for an RGB picture, laid out as

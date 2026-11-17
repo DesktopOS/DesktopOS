@@ -337,7 +337,8 @@ void tiledSurfaces() {
 }
 
 // Modes no capture covers, which should be supported on a pipe each: the panel beside 4K monitors
-// at 30 and 60 Hz, the second needing a higher voltage level than one display alone would.
+// at 30 and 60 Hz, the second needing a higher voltage level than one display alone would, and the
+// panel alone.
 void otherModes() {
   display::Timing uhd30;
   uhd30.pixelClockKhz = 297'000;
@@ -368,6 +369,22 @@ void otherModes() {
             bandwidth.dppClockKhz == bandwidth.displayClockKhz);
       check(std::string("the panel beside ") + name + " has two pipes",
             bandwidth.pipes.size() == 2);
+    }
+  }
+
+  // The panel alone, as the driver lights it after starting with the lid closed, in either
+  // layout: no capture has it, since amdgpu splits a display alone across two pipes.
+  for (auto tiling : {SurfaceTiling::kLinear, SurfaceTiling::kTiled}) {
+    const FetchedDisplay alone[] = {{panel(), false, tiling, 0}};
+    auto bandwidth = calculateBandwidth(alone, laptop());
+    auto layout = std::string(tiling == SurfaceTiling::kLinear ? "linear" : "tiled");
+    check("the panel alone, " + layout + ", is supported: " + bandwidth.why, bandwidth.supported);
+    if (bandwidth.supported) {
+      check("the panel alone, " + layout + ", is at the lowest voltage level",
+            bandwidth.voltageLevel == 0);
+      check("the panel alone, " + layout + ", has one pipe", bandwidth.pipes.size() == 1);
+      check("the panel alone, " + layout + ", has a display clock past its pixel clock",
+            bandwidth.displayClockKhz > panel().pixelClockKhz);
     }
   }
 

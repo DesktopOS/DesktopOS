@@ -604,7 +604,9 @@ base::Async<bool> Presenter::resume() {
 
 PanelOutput::PanelOutput(Presenter &presenter, volatile uint8_t *scanout, Backlight *backlight)
     : presenter_(presenter), mode_(presenter.mode()), scanout_(scanout), backlight_(backlight) {
-  frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
+  auto pixels = std::max(size_t{mode_.width} * mode_.height,
+                         size_t{ConnectorOutput::kMaxWidth} * ConnectorOutput::kMaxHeight);
+  frameSize_ = (pixels * 4 + kPageSize - 1) & ~(kPageSize - 1);
   presenter_.onShown([this](const void *owner) {
     if (owner) {
       showing_.imageShown(owner);
@@ -633,8 +635,32 @@ template <typename Context> void PanelOutput::answer(Context &context) const {
   context.results().setWidth(mode_.width);
   context.results().setHeight(mode_.height);
   context.results().setStride(mode_.width * 4);
-  context.results().setGeneration(1);
+  context.results().setGeneration(generation_);
   context.reply();
+}
+
+void PanelOutput::showPanel(volatile uint8_t *scanout, Backlight *backlight) {
+  const auto &mode = presenter_.mode();
+  auto changed = (mode.width != mode_.width) || (mode.height != mode_.height);
+  mode_ = mode;
+  scanout_ = scanout;
+  backlight_ = backlight;
+  if (size_t{mode_.width} * mode_.height * 4 > frameSize_) {
+    base::logError("The panel's %ux%u mode does not fit its output's framebuffer.", mode_.width,
+                   mode_.height);
+    mode_.width = 0;
+    mode_.height = 0;
+  }
+  std::fill_n(pixels_, size_t{mode_.width} * mode_.height, 0u);
+  copy(0, 0, mode_.width, mode_.height);
+  completeWrites();
+  showing_.framebufferShown();
+  if (changed) {
+    ++generation_;
+    for (auto &context : std::exchange(watchers_, {})) {
+      answer(context);
+    }
+  }
 }
 
 base::rpc::Handled PanelOutput::mode(ModeContext context) {
@@ -693,7 +719,7 @@ base::rpc::Handled PanelOutput::showing(ShowingContext context) {
 }
 
 base::rpc::Handled PanelOutput::watch(WatchContext context) {
-  if (context.params().getSince() != 1) {
+  if (context.params().getSince() != generation_) {
     answer(context);
   } else {
     watchers_.push_back(std::move(context));
@@ -1230,6 +1256,11 @@ void AmdDisplay::firmwareShows(uint32_t identifier) {
   changed();
 }
 
+void AmdDisplay::panelShown() {
+  firmwareShown_.reset();
+  changed();
+}
+
 base::rpc::Handled AmdDisplay::outputs(OutputsContext context) {
   if (context.params().getSince() == generation_) {
     waiting_.push_back(std::move(context));
@@ -1256,7 +1287,7 @@ base::rpc::Handled AmdDisplay::output(OutputContext context) {
   co_return;
 }
 
-// The panel stays lit at firmware's mode; a connector's output is lit at one of its display's
+// Output 0 stays lit at the mode it was lit in; a connector's output is lit at one of its display's
 // modes, or put out, through the driver's ConnectorLighting. Every setting is checked before
 // anything changes; if lighting one fails, those this call lit are put out again.
 base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {

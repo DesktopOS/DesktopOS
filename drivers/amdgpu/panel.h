@@ -17,6 +17,7 @@
 #include <base/executor.h>
 #include <chrono>
 #include <cstdint>
+#include <display/edid.h>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -26,14 +27,19 @@
 
 namespace desktop::amdgpu {
 
-// The built-in eDP panel firmware lit, and what it takes to switch it off before a suspend and
-// light it again from nothing after waking, which removes the display engine's power and its every
-// setting. The sequences are amdgpu's display core's for this one case: the panel, its link and
-// stream on the first timing generator and pipe, in firmware's mode. Where that code calls the
-// video BIOS (panel power, the PHY, the pixel clock, the engine's golden settings) this does too,
-// through the same command tables; link training, the AUX channel and the stream are amdgpu's own
-// register sequences. The mode itself is not computed: the pipe's settings are recorded as they
-// stand before the panel goes off and written back after. See Waking the display in the README.
+// The built-in eDP panel, and what it takes to switch it off before a suspend and light it again
+// from nothing after waking, which removes the display engine's power and its every setting. The
+// sequences are amdgpu's display core's for this one case: the panel, its link and stream on the
+// first timing generator and pipe. Where that code calls the video BIOS (panel power, the PHY, the
+// pixel clock, the engine's golden settings) this does too, through the same command tables; link
+// training, the AUX channel and the stream are amdgpu's own register sequences. Waking does not
+// compute the mode: the pipe's settings are recorded as they stand before the panel goes off and
+// written back after. See Waking the display in the README.
+//
+// Firmware lights the panel, except when the machine starts with a laptop's lid closed and a
+// monitor connected, when it lights the monitor on the first pipe instead and leaves the panel
+// dark. A Pipe then lights the panel there in its EDID's mode, with wake() and startStream() for
+// the panel's part (Starting with the lid closed in the README).
 class Panel {
 public:
   // The data fabric clock amdgpu's display core asked the SMU for as its floor for this panel on
@@ -43,12 +49,41 @@ public:
 
   // What the panel needs, learned while firmware's picture is up: where the board wired it (from
   // the video BIOS), how firmware drives it (the DIG, its front end, the pixel clock), and the
-  // sink's capabilities and the link firmware trained (from its DPCD over AUX). Null, with `why`
-  // set, if anything is missing or unlike what the sequences assume; the driver then refuses to
-  // suspend.
-  // `bios` must outlive it.
+  // sink's capabilities and the link firmware trained (from its DPCD over AUX). Where firmware
+  // left the panel's DIG off, the panel is dark(), and only where it is wired is known. Null, with
+  // `why` set, if anything is missing or unlike what the sequences assume; the driver then refuses
+  // to suspend. `bios` must outlive it.
   static std::unique_ptr<Panel> attach(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
                                        std::string &why);
+
+  // Firmware left the panel dark, and no Pipe has lit it since.
+  bool dark() const { return dark_; }
+
+  // A dark panel made ready to light, as amdgpu's link encoder and link detection make it: the
+  // PHY's INIT, the AUX channel's and DIG's hot plug pin, the pin switched on if firmware left it
+  // off, then the panel's power on, its DPCD's capabilities and eDP revision, and its EDID. Its
+  // mode is the EDID's preferred timing, and its link the most lanes at the fastest rate the sink
+  // takes, as amdgpu trains an eDP panel, without downspread, as firmware trains the laptop's.
+  // False, after logging why and with the panel's power off again, if it did not answer, its EDID
+  // gives no mode, or the link cannot carry the mode.
+  base::Async<bool> wake();
+
+  // The mode wake() chose for a dark panel.
+  const display::Timing &mode() const { return mode_; }
+
+  // The panel's power off again, where wake() powered it but it is not lit after all. Always true.
+  base::Async<bool> powerOff() { return powerPanel(false); }
+
+  // For a Pipe lighting a dark panel on the first pipe, once its timing generator runs: the first
+  // DP DTO at the panel's pixel clock, through the video BIOS's pixel clock table, over the DP
+  // reference clock firmware set. False, after logging, if the table failed.
+  bool setPixelClock();
+
+  // For a Pipe lighting a dark panel on the first pipe, between its timing and its plane: the first
+  // stream encoder on the first timing generator with the mode's attributes, the link trained and
+  // the stream unblanked, as powerUp starts them. The panel is not dark() from here, whether or
+  // not it worked, since the pipe holds its mode. False, after logging, if the link did not train.
+  base::Async<bool> startStream();
 
   // Records the pipe's configuration, then switches the panel off as amdgpu's display core does
   // when it drops the stream: the backlight off behind black, the stream stopped at the next
@@ -83,7 +118,8 @@ public:
   // first extension, or empty where it could not be read.
   const std::vector<uint8_t> &edid() const { return edid_; }
 
-  // The panel's pixel clock, which firmware set, and the display clock that suffices for it alone.
+  // The panel's pixel clock, which firmware or wake() set, and the display clock that suffices for
+  // it alone.
   uint32_t pixelClockKhz() const { return pixelClockKhz_; }
   uint32_t displayClockMhz() const { return displayClockMhz_; }
 
@@ -138,6 +174,9 @@ private:
 
   bool panelPowered() const;
   base::Async<bool> powerPanel(bool on);
+  // core_link_enable_stream from the front end on: the front end and the stream's attributes
+  // written, the DIG in DP mode, the panel powered, the link trained and the stream unblanked.
+  base::Async<bool> enableStream();
   base::Async<bool> trainLink();
   base::Async<bool> trainOnce();
   void setTrainingPattern(uint32_t pattern);
@@ -152,8 +191,10 @@ private:
   AuxChannel aux_;
   std::vector<uint8_t> edid_;
   // The DIG front end, and so the DP stream encoder, that firmware connected to the first timing
-  // generator.
+  // generator, or the first, which a Pipe lights a dark panel through.
   unsigned frontEnd_ = 0;
+  bool dark_ = false;
+  display::Timing mode_;
   // From the sink's DPCD: its revision, its eDP revision, capabilities 000h-00Fh.
   std::array<uint8_t, 16> capabilities_{};
   uint8_t edpRevision_ = 0;
@@ -163,9 +204,11 @@ private:
   // The first timing generator's pixel clock, from the DP DTO firmware programmed.
   uint32_t pixelClockKhz_ = 0;
   uint32_t displayClockMhz_ = 0;
+  // The DP reference clock, which the DTO's modulo holds in Hz.
+  uint32_t dpReferenceHz_ = 0;
   uint32_t dprefclkMhz_ = 0;
   uint32_t dentist_ = 0;
-  // What powerDown recorded.
+  // What powerDown recorded; for a dark panel, startStream's front end and stream attributes.
   std::vector<Saved> clocks_;
   std::vector<Saved> hub_;
   std::vector<Saved> timing_;

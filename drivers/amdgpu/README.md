@@ -663,9 +663,9 @@ panel, which it leaves dark. The driver tells this by the connector whose UNIPHY
 and fed from the first timing generator (`Connectors::litOnFirstPipe`) where the panel's is not:
 output 0 is then that display, described by its connector and EDID and not as built in, with the
 pixel clock of the EDID's timing that matches the timing generator's totals, since its clock is
-the PHY's PLL rather than the DP DTO; and the connector's own output is not offered besides. The
-panel stays dark until the next boot with the lid open, nothing is lit on the other pipes, and
-the driver refuses to suspend, since `Panel::attach` needs the panel firmware lit.
+the PHY's PLL rather than the DP DTO; and the connector's own output is not offered besides. At
+the end of bring-up the driver lights the panel there in the monitor's place, and the monitor is a
+connector's display like any other ([Starting with the lid closed](#starting-with-the-lid-closed)).
 
 The `displays` command lists what the driver reports. The reads poll the I2C engine with short
 sleeps on the driver's one thread, which holds everything else it does for about 30 ms a display.
@@ -736,13 +736,54 @@ wrote the same registers with the same values, in the same order, as amdgpu's ca
 | The PLL powered down: no clock or timing generator, `FORCE_PROG_PPLL` | hotplug, 32111-32195 | 12 `00000000 01000015 000000ff` |
 
 The `AMD GPU mode arithmetic` host test checks the timing and the InfoFrame against what amdgpu
-wrote for the monitor and the panel.
+wrote for the monitor and the panel, and the panel's DisplayPort stream attributes
+([Starting with the lid closed](#starting-with-the-lid-closed)).
 
 Only pipe 1 is used, so one connector is lit at a time; a DisplayPort display, which needs link
 training over AUX, is not lit. On the laptop (2026-11-17) the Dell lit at its preferred mode, with
 the schedule amdgpu wrote for it, which is the one the calculation gives, and showed the
 compositor's desktop, drawn on the CPU and on the GPU, its tiled frames flipped onto pipe 1 with the
 cursor. Other modes are not yet tried there.
+
+## Starting with the lid closed
+
+Where firmware left the panel dark and lit a monitor on the first pipe
+([The other connectors](#the-other-connectors)), `Panel::attach` takes the panel as dark, knowing
+only where the board wired it, and the driver refuses to suspend or reset while it stays so. Once
+bring-up has the interrupts and the SMU's clock limits, the driver (`lightDarkPanel` in
+[amdgpu.cpp](amdgpu.cpp)):
+
+1. Wakes the panel (`Panel::wake` in [panel.cpp](panel.cpp)): the PHY's `INIT`, the AUX channel's
+   and DIG's hot plug pin, the pin switched on if firmware left it off, the panel's power on and
+   its hot plug detect awaited, then over AUX its DPCD's capabilities, its eDP revision and its
+   EDID. Its mode is the EDID's preferred timing, and its link the most lanes at the fastest rate
+   the sink takes, as amdgpu trains an eDP panel, with enhanced framing where the sink has it and
+   without downspread, as firmware trains the laptop's. The DP reference clock is the first DP
+   DTO's modulo where firmware set it, and the deep sleep DTO's otherwise, which amdgpu sets to the
+   same.
+2. Works out the panel's schedule alone, linear and tiled, as for a connector's display
+   ([Working out a schedule](#working-out-a-schedule)).
+3. Stops the first pipe's `Presenter` and puts the monitor out as unplugging does, through the DIG
+   firmware fed it from (`Pipe::putOutFirmware`), but with the pipe's hub and DPP left powered:
+   their system aperture, which only firmware sets, is what every pipe copies.
+4. Lights the panel on the first pipe as a connector's display is lit (`Pipe::lightPanel`), with
+   the panel's parts in place of HDMI's: the DP DTO for the pixel clock, through the video BIOS's
+   pixel clock table; the output formatted without dynamic expansion, which
+   `opp1_set_dyn_expansion` does not give eDP; and the stream as waking starts it (steps 8 and 9 of
+   [Waking the display](#waking-the-display)), the first front end on the first timing generator
+   with the attributes `enc1_stream_encoder_dp_set_stream_attribute` writes for the mode
+   (`dpStreamAttributes` in [modeset.h](modeset.h)). The surface is firmware's scanout, which the
+   panel's must fit in.
+5. Starts the `Presenter` there with both layouts' deadlines, starts the backlight's PWM with the
+   period `dce_panel_cntl_hw_init` gives it where firmware left it off, switches the backlight on,
+   and describes output 0 as the panel again, with its EDID. The monitor's connector then offers
+   its own output, which the compositor lights on pipe 1, and the compositor asks the first output
+   for its brightness again, since it shows another display.
+
+Nothing changes if the panel does not answer, its EDID gives no mode its link carries, the hub
+cannot fetch the mode, or the surface does not fit: the panel is switched off again and the monitor
+stays output 0. Once lit, the panel is suspended and woken as if firmware had lit it. This has not
+yet run on the laptop.
 
 ## Working out a schedule
 
@@ -779,7 +820,8 @@ surfaces linear and with both tiled (`64K_S_X`). The hub gets the clocks and wat
 both (`covering`), since either pipe's `Presenter` may flip to either layout; pipe 1 is lit with
 the linear deadlines, and its `Presenter` writes the tiled ones under the update lock with any flip
 that changes the layout (`Presenter::setDeadlines`), as amdgpu's full update writes them with the
-surface. The panel's pipe keeps the deadlines firmware gave it.
+surface (`planPipe` in [pipe.cpp](pipe.cpp)). The panel's pipe keeps the deadlines it was lit
+with: firmware's, or after starting with the lid closed, the panel's alone, for each layout.
 
 The `AMD GPU display bandwidth` host test ([bandwidth_test.cpp](bandwidth_test.cpp)) checks the
 results against the two captures with both displays lit (The HDMI port): with the console's linear
@@ -830,6 +872,9 @@ again ([panel.cpp](panel.cpp)):
 - over the panel's AUX channel ([aux.cpp](aux.cpp), amdgpu's `dce_aux.c` on DCN 1.0), the
   sink's capabilities, its eDP revision, and the link firmware trained: its rate, lanes,
   enhanced framing, downspread and eDP configuration.
+
+Where firmware left the path's DIG off, the panel is dark and the rest waits for the driver to
+light it ([Starting with the lid closed](#starting-with-the-lid-closed)).
 
 Then, over I2C on the same AUX channel, it reads the panel's EDID at address 0x50, its base block
 and first extension, as Linux's `drm_dp_i2c_xfer` does: each message opened by a bare address
@@ -899,8 +944,8 @@ unblanks, unless the pipe was blanked before the suspend; the backlight enable c
 once the sink says it is ready (eDP 1.2's `SINK_STATUS`), and the PWM is written back
 at its level.
 
-Link training is `dp_perform_8b_10b_link_training`'s at firmware's rate, lanes, framing
-and downspread, with no fallback to a slower link: clock recovery on TPS1 from swing and
+Link training is `dp_perform_8b_10b_link_training`'s at the rate, lanes, framing and
+downspread the panel was lit with (firmware's, or `Panel::wake`'s), with no fallback to a slower link: clock recovery on TPS1 from swing and
 pre-emphasis 0, following the sink's requests at the highest any lane asks for, then
 channel equalization on TPS2, or TPS3 if the sink has it, each lane's drive set through
 the transmitter table's `SETUP_VSEMPH` as amdgpu does. Up to four attempts, each after
@@ -920,8 +965,8 @@ in the laptop's trace ([dcn.h](dcn.h)): the display clocks' gating and dividers,
 hub, the timing generator and output formatting, the stream's attributes, and the pipe's
 fetch, deadlines, color, scaler and blending. Registers written in sequence or with side
 effects (enables, locks, blanks, the surface and its address, interrupts) are not in the
-record; the sequence writes them. The record is firmware's mode as the driver shows it,
-which is the only mode the panel has.
+record; the sequence writes them. The record is the mode the panel was lit in, firmware's or,
+after starting with the lid closed, its EDID's.
 
 The trace is of a fast boot, in which amdgpu leaves alone what firmware set, so a register
 firmware sets and amdgpu never rewrites is missing from it. A suspend that kept power
@@ -1593,20 +1638,21 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   the driver, which allocates them, so the client's page limit does not count them and
   out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
   make the client pay; the driver does not call it.
-- **The panel lights only if firmware lit it.** After starting with the lid closed, the panel
-  stays dark until the next boot, a display firmware lit on the first pipe takes its place as
-  output 0, and suspend is refused ([The other connectors](#the-other-connectors)).
-- **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps
-  firmware's timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode, with firmware's
-  delivery deadlines and global sync whatever else is lit, where amdgpu works them out again for
-  the displays together. A connector's display lights on pipe 1 only, over TMDS only, at a mode
+- **The panel is lit from nothing only in a monitor's place.** After starting with the lid
+  closed, the driver lights the panel on the first pipe in its EDID's mode where firmware lit a
+  monitor there ([Starting with the lid closed](#starting-with-the-lid-closed)), which has not yet
+  run on the laptop. Waking writes back what was recorded rather than lighting the panel that way.
+- **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps its
+  timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode or its EDID's, with the
+  delivery deadlines and global sync it was lit with whatever else is lit, where amdgpu works them
+  out again for the displays together. A connector's display lights on pipe 1 only, over TMDS only, at a mode
   whose schedule works out ([Working out a schedule](#working-out-a-schedule)); pipes 2 and 3 and
   DisplayPort displays are not lit. The hub's watermarks and clocks cover linear and tiled
   surfaces on every pipe at once rather than following what each shows, as amdgpu's do. No surface
   is scaled, carries DCC, or is split across two pipes as amdgpu splits a display alone. See
   [displays-proposal.md](../../services/displays-proposal.md#laptop-phases).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
-  the mode firmware set, at the link firmware trained, with no fallback to a slower link; a
+  the mode it was lit in, at the link it trained, with no fallback to a slower link; a
   machine without one refuses to suspend. A connector's display lit before is lit again
   afterwards ([Lighting a connector](#lighting-a-connector)), which is not yet tried. On the laptop a suspend to RAM (production build,
   2026-10-08) woke with the desktop shown and working, in about 200 ms of the driver's

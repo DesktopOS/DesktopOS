@@ -178,7 +178,7 @@ void Connectors::restore() {
   }
 }
 
-std::optional<uint32_t> Connectors::litOnFirstPipe() const {
+std::optional<Connectors::FirstPipe> Connectors::litOnFirstPipe() const {
   for (const auto &connector : connectors_) {
     auto transmitter = connector.path.transmitter;
     if (!(mmio_.read(at(kDigBeEnCntl, transmitter, kDigStride)) & kDigEnable)) {
@@ -189,7 +189,7 @@ std::optional<uint32_t> Connectors::litOnFirstPipe() const {
     for (unsigned frontEnd = 0; frontEnds; ++frontEnd, frontEnds >>= 1) {
       if ((frontEnds & 1) &&
           ((mmio_.read(at(kDigFeCntl, frontEnd, kDigStride)) & kDigSourceSelect) == 0)) {
-        return connector.identifier;
+        return FirstPipe{connector.identifier, frontEnd};
       }
     }
   }

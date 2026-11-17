@@ -35,8 +35,9 @@
 namespace desktop::amdgpu {
 
 // What a pipe scans out when no client's buffer is shown: a linear 32-bit surface at a GPU address
-// in the frame buffer, which the CPU draws. The first pipe's is firmware's, at firmware's mode and
-// format; see Limitations in the README.
+// in the frame buffer, which the CPU draws. The first pipe's is firmware's, in firmware's format,
+// at firmware's mode or, after starting with the lid closed, the panel's; see Limitations in the
+// README.
 struct Scanout {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -80,8 +81,9 @@ struct TiledFormat {
 };
 
 // What one pipe shows: the CPU surface its output draws into, or a buffer a client presented. The
-// first pipe's starts on the panel's surface as firmware left it and runs for the driver's life; a
-// later pipe's starts once a Pipe has lit it and stops before it is put out. One flip is in flight
+// first pipe's starts on the surface firmware left and runs for the driver's life, restarting once
+// on the panel's where the driver lights the panel firmware left dark; a later pipe's starts once
+// a Pipe has lit it and stops before it is put out. One flip is in flight
 // at a time. It is written, the pipe takes it at the next vertical sync, and it completes when the
 // flip interrupt arrives, which calls flipped(). A buffer the pipe has flipped away from is no
 // longer read. Blanking waits for the flip in flight, and while blanked the pipe reads nothing, so
@@ -112,8 +114,10 @@ public:
 
   const Scanout &mode() const { return mode_; }
 
-  // How many times a second the pipe's timing shows a frame, in thousandths of a hertz.
+  // How many times a second the pipe's timing shows a frame, in thousandths of a hertz, and the
+  // pixel clock it runs at.
   uint32_t refreshMillihertz() const { return refreshMillihertz_; }
+  uint32_t pixelClockKhz() const { return pixelClockKhz_; }
 
   // The layout the pipe was started in, which the CPU surface and linear buffers of its pitch are
   // shown in.
@@ -266,10 +270,12 @@ private:
   uint32_t refreshMillihertz_ = 0;
 };
 
-// The panel firmware lit, as an output. CPU drawing goes to a RAM pageset and flush copies it into
-// the scanout, as FirmwareFb does, flipping back to it if a client's buffer is shown; blank is the
-// Presenter's, with the backlight switched off behind it. Without a `backlight` the brightness
-// calls answer kNoCall.
+// The first pipe's display, the panel firmware lit, as an output. CPU drawing goes to a RAM
+// pageset and flush copies it into the scanout, as FirmwareFb does, flipping back to it if a
+// client's buffer is shown; blank is the Presenter's, with the backlight switched off behind it.
+// Without a `backlight` the brightness calls answer kNoCall. The pageset is sized for firmware's
+// mode or 3840x2160, whichever is larger, and costs memory only as it is written, so the pipe can
+// change to another display's mode within it (showPanel).
 class PanelOutput final : public rpc::Output::Service {
 public:
   // `scanout` is the CPU's write-combining view of the surface `presenter` starts showing.
@@ -294,12 +300,19 @@ public:
   // output's: its brightness calls answer kNoCall.
   void dropBacklight() { backlight_ = nullptr; }
 
+  // The first pipe shows the panel again, at the Presenter's mode from `scanout`, as when the
+  // driver lights the panel firmware left dark in place of the monitor firmware lit there: black
+  // until a caller draws, its brightness `backlight`'s, and a caller watching the mode hears of it
+  // if it changed.
+  void showPanel(volatile uint8_t *scanout, Backlight *backlight);
+
 private:
   template <typename Context> void answer(Context &context) const;
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 
   Presenter &presenter_;
   Scanout mode_;
+  uint32_t generation_ = 1;
   volatile uint8_t *scanout_;
   Backlight *backlight_;
   base::Pageset frame_;
@@ -409,8 +422,9 @@ private:
   display::Showing showing_;
 };
 
-// Display for the panel firmware lit, output 0, at firmware's mode, and the connectors besides it,
-// which it reports with what is plugged into them, and lights through the driver's
+// Display for the first pipe's display, output 0, at the mode it was lit in: the panel, or the
+// monitor firmware lit in its place until the driver lights the panel there. And the connectors
+// besides it, which it reports with what is plugged into them, and lights through the driver's
 // ConnectorLighting once it has one. A connector's display that goes away puts its output out. The
 // GPU is reached through accelerator, which hands callers to `gpu`.
 class AmdDisplay final : public rpc::Display::Service {
@@ -437,6 +451,10 @@ public:
   // The panel's EDID, which output 0 is described with while it shows the panel.
   void panelEdid(std::vector<uint8_t> edid);
   std::optional<uint32_t> firmwareShown() const { return firmwareShown_; }
+
+  // The driver lit the panel on the first pipe in place of the display firmware lit there: output
+  // 0 is the panel again, and that display's connector offers its own output.
+  void panelShown();
 
   // Before a suspend: every lit connector's display put out, each output keeping its mode. Calls to
   // configure wait until resume. Always true.
