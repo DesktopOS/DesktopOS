@@ -61,6 +61,25 @@ commands' keys come in: the Terminal's come before the program it runs, since th
 takes are the Terminal's own, while a standard request goes to its find bar first when that has
 text to act on.
 
+### Standard ids
+
+Some input asks for a command by its id rather than by keys, and runs it if the window has an
+enabled command with that id ([`Input::unclaimedCommand`](../../user-include/ui/input.h)):
+
+| Id | Asked for by |
+|---|---|
+| `back` | The pointer's back button, a mouse's rear side button, as it comes up; a touchpad's fingers lifting from a swipe toward what is on the left |
+| `forward` | The forward button as it comes up; a swipe the other way |
+
+A swipe is a two-finger scroll, from its `began` to its `ended`
+([services/windows.md](../../services/windows.md#scrolling)), that went at least three detents
+across, about 9 mm of finger travel, and at least twice as far across as down. The direction is
+the scrolling's, so natural scrolling turns it around with everything else that scrolls: with it,
+fingers moving right go back, as content following them shows what was to the left. Nothing in a
+tree scrolls across, so no control takes a swipe first; one that comes to scroll across will have
+to claim the scrolling it uses. Coasting after the fingers lift adds nothing. Files' Back and
+Forward have these ids, as does anything else with history to go through.
+
 ### Chords
 
 A [`Chord`](../../user-include/ui/commands.h) is one key with the modifiers held: a key that does not
@@ -129,6 +148,8 @@ them back and runs one.
 
 ## Limitations
 
+- A swipe shows nothing as it goes, and acts only as the fingers lift; it cannot be watched coming
+  or taken back.
 - A command has one chord. Files' Backspace, which goes up outside a text field as Up does, is a
   key of the browser's own (`ui::files::Shortcuts`) rather than a second chord of Up.
 - Commands are a flat list: an application's menu has no submenus.

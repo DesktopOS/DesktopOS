@@ -419,10 +419,13 @@ void Seat::releaseKeyboard(std::vector<Delivery> &into) {
 }
 
 Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
-                      int32_t scrollVertical, int32_t scrollHorizontal,
-                      std::vector<Delivery> &into) {
+                      int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into,
+                      ScrollPhase scrollPhase) {
   Gesture gesture;
   bool dismissedPopup = false;
+  // A phase that ends a scroll is news without any distance.
+  bool scrolls = scrollVertical || scrollHorizontal || scrollPhase == ScrollPhase::kEnded ||
+                 scrollPhase == ScrollPhase::kMomentumEnded;
   if (button && button < 32) {
     auto bit = uint32_t{1} << button;
     if (action == kPress) {
@@ -452,11 +455,12 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       event.action = action;
       into.push_back({relativeOwner_, event});
     }
-    if (scrollVertical || scrollHorizontal) {
+    if (scrolls) {
       event = {};
       event.kind = Input::kScroll;
       event.scrollVertical = scrollVertical;
       event.scrollHorizontal = scrollHorizontal;
+      event.scrollPhase = scrollPhase;
       into.push_back({relativeOwner_, event});
     }
     return gesture;
@@ -486,7 +490,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   // rather than the pointer, and the release drops it there.
   if (drag_.source) {
     retarget(x_ != was || y_ != wasY, into);
-    if ((scrollVertical || scrollHorizontal) && drag_.target) {
+    if (scrolls && drag_.target) {
       if (const auto *placement = placementOf(drag_.target)) {
         Event event;
         event.kind = Input::kScroll;
@@ -495,6 +499,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
         localTo(*placement, event.x, event.y);
         event.scrollVertical = scrollVertical;
         event.scrollHorizontal = scrollHorizontal;
+        event.scrollPhase = scrollPhase;
         into.push_back({drag_.target, event});
       }
     }
@@ -695,6 +700,27 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     grab_ = Part::kNone;
   }
 
+  // The rest of a touchpad's scroll goes where it began, and none of it anywhere else: a window
+  // that has gone hears no more of it.
+  if (scrolls && scrollPhase != ScrollPhase::kWheel && scrollPhase != ScrollPhase::kBegan &&
+      scrolling_ && scrolling_ != over_) {
+    if (const auto *latched = placementOf(scrolling_)) {
+      Event event;
+      event.kind = Input::kScroll;
+      event.x = x_;
+      event.y = y_;
+      localTo(*latched, event.x, event.y);
+      event.scrollVertical = scrollVertical;
+      event.scrollHorizontal = scrollHorizontal;
+      event.scrollPhase = scrollPhase;
+      into.push_back({scrolling_, event});
+    }
+    if (scrollPhase == ScrollPhase::kMomentumEnded) {
+      scrolling_ = 0;
+    }
+    scrolls = false;
+  }
+
   const auto *placement = over_ ? placementOf(over_) : nullptr;
   if (placement == nullptr) {
     return gesture;
@@ -724,14 +750,20 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     into.push_back({over_, event});
   }
 
-  if (scrollVertical || scrollHorizontal) {
+  if (scrolls) {
     Event event;
     event.kind = Input::kScroll;
     event.x = localX;
     event.y = localY;
     event.scrollVertical = scrollVertical;
     event.scrollHorizontal = scrollHorizontal;
+    event.scrollPhase = scrollPhase;
     into.push_back({over_, event});
+    if (scrollPhase == ScrollPhase::kBegan) {
+      scrolling_ = over_;
+    } else if (scrollPhase == ScrollPhase::kMomentumEnded) {
+      scrolling_ = 0;
+    }
   }
 
   return gesture;

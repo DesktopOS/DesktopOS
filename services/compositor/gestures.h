@@ -21,6 +21,18 @@ namespace desktop::compositor {
 // touchpad can scroll by less than one. See window.capnp's InputEvent.
 constexpr int32_t kScrollDetent = 120;
 
+// Where a scroll is in the gesture that made it, as window.capnp's ScrollPhase, by ordinal. A
+// wheel's has none. Fingers on a touchpad begin, change and end, and then any coasting a flick left
+// is momentum, and its end, which follows every end, the coasting's or at once, closes the gesture.
+enum class ScrollPhase : uint8_t {
+  kWheel,
+  kBegan,
+  kChanged,
+  kEnded,
+  kMomentum,
+  kMomentumEnded,
+};
+
 // A touchpad's surface, as Touchpad.describe gives it.
 struct TouchSurface {
   uint32_t width = 0;
@@ -54,6 +66,14 @@ struct GestureOutput {
   int32_t dy = 0;
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
+
+  // The phase of the scrolling above, when there is any: began, changed or momentum.
+  ScrollPhase scrollPhase = ScrollPhase::kWheel;
+
+  // The fingers that were scrolling stopped (kEnded), and the gesture, with any coasting, is over
+  // (kMomentumEnded): the phases to report after the scrolling above, in order, with no distance.
+  std::vector<ScrollPhase> scrollEnds;
+
   std::vector<std::pair<uint16_t, uint8_t>> buttons;
 
   // One workspace step: -1 for the previous, +1 for the next, zero for none. A leftward
@@ -61,7 +81,8 @@ struct GestureOutput {
   int32_t workspace = 0;
 
   bool empty() const {
-    return !dx && !dy && !scrollVertical && !scrollHorizontal && buttons.empty() && !workspace;
+    return !dx && !dy && !scrollVertical && !scrollHorizontal && scrollEnds.empty() &&
+           buttons.empty() && !workspace;
   }
 };
 
@@ -96,7 +117,8 @@ public:
   void configure(const GestureSettings &settings) { settings_ = settings; }
 
   // Scrolling that continues after a two-finger flick, slowing to a stop. While `coasting()`, the
-  // caller calls `coast` with its own clock every frame or so; a new touch ends it.
+  // caller calls `coast` with its own clock every frame or so; a new touch ends it. The step that
+  // stops it reports the gesture's end, as does the frame of a touch that interrupts it.
   bool coasting() const { return coasting_; }
   GestureOutput coast(uint64_t now);
 
@@ -123,6 +145,7 @@ private:
   double millimetersY(int32_t y) const;
   void move(double dx, double dy, uint64_t time, GestureOutput &output);
   void scroll(double dx, double dy, GestureOutput &output);
+  void endScroll(bool coasts, GestureOutput &output);
   void endTouch(uint64_t time, GestureOutput &output);
   double tapTravel() const;
   uint16_t buttonFor(unsigned fingers) const;
@@ -149,6 +172,10 @@ private:
   double farthest_ = 0;
   bool clicked_ = false;
   bool scrolled_ = false;
+
+  // A scroll has begun and its fingers have not stopped: the next scroll changes it rather than
+  // beginning another.
+  bool scrolling_ = false;
 
   // Two fingers' movement before it has gone far enough to be a scroll rather than a tap's
   // unsteadiness. Scrolling starts with all of it, so none is lost.

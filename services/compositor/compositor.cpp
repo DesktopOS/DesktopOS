@@ -1187,8 +1187,12 @@ public:
 
   // One report from each device. Only this program moves the cursor: a driver reports what its
   // device said, and the compositor computes where that puts the pointer.
-  void pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
-               int32_t scrollVertical, int32_t scrollHorizontal);
+  //
+  // A touchpad's scrolling is in a phase of its gesture (seat.h's Seat::pointer); a wheel's is not.
+  void
+  pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
+          int32_t scrollVertical, int32_t scrollHorizontal,
+          desktop::compositor::ScrollPhase scrollPhase = desktop::compositor::ScrollPhase::kWheel);
   void key(uint16_t code, uint8_t action);
 
   // When the device input being handled reached the machine, or zero between reports: what the
@@ -3534,7 +3538,8 @@ bool Screen::passTrusted(const desktop::compositor::Event &event) {
 }
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
-                     int32_t scrollVertical, int32_t scrollHorizontal) {
+                     int32_t scrollVertical, int32_t scrollHorizontal,
+                     desktop::compositor::ScrollPhase scrollPhase) {
   // Pointer interaction uses the destination's granted geometry, so make it stationary first.
   if (button || scrollVertical || scrollHorizontal) {
     for (auto &output : outputs_) {
@@ -3553,8 +3558,8 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // for that menu, pressed, closes it rather than opening it again. See Compositor.currentMenu.
   auto before = seat_.focus();
   std::vector<Delivery> deliveries;
-  auto gesture =
-      seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
+  auto gesture = seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal,
+                               deliveries, scrollPhase);
   deliver(deliveries);
 
   // A drag's icon follows the pointer, and goes when the release ends it, its items to the window
@@ -7676,7 +7681,10 @@ void applyGesture(const desktop::compositor::GestureOutput &output, Screen &scre
   if (output.dx || output.dy || output.scrollVertical || output.scrollHorizontal) {
     auto motion = (output.dx || output.dy) ? ::Motion::RELATIVE : ::Motion::NONE;
     screen.pointer(static_cast<uint8_t>(motion), output.dx, output.dy, 0, 0, output.scrollVertical,
-                   output.scrollHorizontal);
+                   output.scrollHorizontal, output.scrollPhase);
+  }
+  for (auto phase : output.scrollEnds) {
+    screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, 0, 0, 0, 0, phase);
   }
   for (const auto &[button, action] : output.buttons) {
     screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, button, action, 0, 0);

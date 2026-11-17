@@ -1524,6 +1524,7 @@ private:
       built.setY(event.y);
       built.setScrollVertical(event.scrollVertical);
       built.setScrollHorizontal(event.scrollHorizontal);
+      built.setScrollPhase(static_cast<::ScrollPhase>(event.scrollPhase));
       built.setDx(event.dx);
       built.setDy(event.dy);
       built.setCaptured(event.captured);

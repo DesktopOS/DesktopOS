@@ -35,6 +35,10 @@ Super+M, lists and its keys run:
 | Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 
+A mouse's side buttons and a two-finger swipe across a touchpad also go back and forward
+([standard ids](../../library/ui/commands.md#standard-ids)), as they do in the file dialogs the
+Open service shows.
+
 In the address bar, Super+X, C and V, Delete and Space edit its text instead, and the table's context
 menu offers the same as Preview, Cut, Copy, Paste and Delete with their keys. Escape closes the
 preview window, which never has the keyboard itself. The Settings window shows the

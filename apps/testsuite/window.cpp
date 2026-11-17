@@ -1059,6 +1059,68 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
              "the next click opens the combo popup normally");
   tree.cancel();
 
+  // The pointer's side buttons, as they come up, and a touchpad's swipe across, as its fingers
+  // lift, ask for the window's back and forward commands; the swipe's phases cross the Window
+  // protocol to say where it begins and ends.
+  {
+    auto asked = [&](compositor::Event event) -> base::Async<std::string> {
+      // Away from every control, so nothing in the tree takes the scrolling.
+      event.x = -100;
+      event.y = -100;
+      test.service.post(event);
+      std::vector<window::Event> delivered;
+      test.check(co_await test.window.input(delivered) && delivered.size() == 1,
+                 "read navigation input");
+      std::string id;
+      for (const auto &carried : delivered) {
+        test.check(carried.scrollPhase == static_cast<window::ScrollPhase>(event.scrollPhase),
+                   "a scroll's phase survives Window protocol delivery");
+        input.accept(tree, carried);
+        id = input.unclaimedCommand();
+      }
+      co_return id;
+    };
+    auto button = [&](::Button which, ::ButtonAction action) {
+      compositor::Event event;
+      event.kind = compositor::Input::kButton;
+      event.code = static_cast<uint16_t>(which);
+      event.action = static_cast<uint8_t>(action);
+      return event;
+    };
+    test.check((co_await asked(button(::Button::BACK, ::ButtonAction::PRESS))).empty(),
+               "the back button asks for nothing as it goes down");
+    test.check(co_await asked(button(::Button::BACK, ::ButtonAction::RELEASE)) == "back",
+               "and goes back as it comes up");
+    (void)co_await asked(button(::Button::FORWARD, ::ButtonAction::PRESS));
+    test.check(co_await asked(button(::Button::FORWARD, ::ButtonAction::RELEASE)) == "forward",
+               "the forward button goes forward");
+
+    auto swipe = [&](int32_t across, int32_t down) -> base::Async<std::string> {
+      using compositor::ScrollPhase;
+      std::string id;
+      for (auto phase : {ScrollPhase::kBegan, ScrollPhase::kChanged, ScrollPhase::kEnded,
+                         ScrollPhase::kMomentumEnded}) {
+        compositor::Event event;
+        event.kind = compositor::Input::kScroll;
+        event.scrollPhase = phase;
+        if (phase == ScrollPhase::kBegan || phase == ScrollPhase::kChanged) {
+          event.scrollHorizontal = across / 2;
+          event.scrollVertical = down / 2;
+        }
+        auto heard = co_await asked(event);
+        if (!heard.empty()) {
+          test.check(phase == ScrollPhase::kEnded, "a swipe acts as its fingers lift");
+          id = heard;
+        }
+      }
+      co_return id;
+    };
+    test.check(co_await swipe(-480, 0) == "back", "a swipe toward what is on the left goes back");
+    test.check(co_await swipe(480, 60) == "forward", "and one the other way forward");
+    test.check((co_await swipe(-200, 0)).empty(), "a short one does nothing");
+    test.check((co_await swipe(-480, -400)).empty(), "nor does one that is mostly down");
+  }
+
   for (bool focused : {true, false}) {
     compositor::Event event;
     event.kind = focused ? compositor::Input::kFocused : compositor::Input::kUnfocused;

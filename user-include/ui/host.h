@@ -55,8 +55,9 @@ public:
     std::function<bool(const window::Event &)> intercept;
 
     // The window's commands, the owner's, which must outlive the host. The host refreshes them with
-    // every rebuild of the declaration, runs the one a key no control took is bound to, and the
-    // one a standard request with no text to act on is, and rebuilds after any of them runs,
+    // every rebuild of the declaration, runs the one a key no control took is bound to, the one a
+    // standard request with no text to act on is, and the one a side button or swipe asks for by
+    // id (library/ui/commands.md#standard-ids), and rebuilds after any of them runs,
     // wherever it was asked from. It tells the compositor of them as they change, for the launcher
     // and the guide to the keys, and runs the one a `command` event names. See
     // library/ui/commands.md.

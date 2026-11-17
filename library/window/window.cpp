@@ -948,6 +948,7 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.buttonAction = static_cast<uint8_t>(event.getButtonAction());
     carried.scrollVertical = event.getScrollVertical();
     carried.scrollHorizontal = event.getScrollHorizontal();
+    carried.scrollPhase = static_cast<ScrollPhase>(event.getScrollPhase());
     carried.dx = event.getDx();
     carried.dy = event.getDy();
     carried.captured = event.getCaptured();

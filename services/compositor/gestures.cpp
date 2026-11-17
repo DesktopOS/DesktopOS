@@ -146,7 +146,11 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   }
 
   if (fingers) {
-    coasting_ = false;
+    // A finger landing stops coasting, which ends the gesture it belonged to.
+    if (coasting_) {
+      coasting_ = false;
+      output.scrollEnds.push_back(ScrollPhase::kMomentumEnded);
+    }
     if (!touching_) {
       touching_ = true;
       touchStart_ = frame.time;
@@ -243,8 +247,13 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
     }
   }
 
+  if (output.scrollVertical || output.scrollHorizontal) {
+    output.scrollPhase = scrolling_ ? ScrollPhase::kChanged : ScrollPhase::kBegan;
+    scrolling_ = true;
+  }
+
   // Two fingers becoming fewer ends a scroll; one moving fast enough keeps going.
-  if (!swiping_ && (lastFingers_ == 2) && (fingers < 2) && scrolled_ && !buttonDown_ &&
+  if (!swiping_ && (lastFingers_ == 2) && (fingers < 2) && scrolling_ && !buttonDown_ &&
       (scrollHistory_.size() >= 2)) {
     auto span = (scrollHistory_.back().time - scrollHistory_.front().time) / 1e6;
     if (span > 0) {
@@ -273,6 +282,11 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       output.buttons.emplace_back(pressed_, kRelease);
     }
     buttonDown_ = frame.button;
+  }
+
+  // The scroll stops with its two fingers: as one lifts, a third lands or the pad is pressed.
+  if (scrolling_ && (fingers != 2 || swiping_ || buttonDown_)) {
+    endScroll(coasting_, output);
   }
 
   if (!fingers && touching_) {
@@ -332,6 +346,14 @@ void Gestures::scroll(double dx, double dy, GestureOutput &output) {
   output.scrollHorizontal += horizontal;
 }
 
+void Gestures::endScroll(bool coasts, GestureOutput &output) {
+  scrolling_ = false;
+  output.scrollEnds.push_back(ScrollPhase::kEnded);
+  if (!coasts) {
+    output.scrollEnds.push_back(ScrollPhase::kMomentumEnded);
+  }
+}
+
 GestureOutput Gestures::coast(uint64_t now) {
   GestureOutput output;
   if (!coasting_) {
@@ -349,11 +371,15 @@ GestureOutput Gestures::coast(uint64_t now) {
   auto decay = std::exp(-interval / kCoastTimeConstant);
   auto travel = kCoastTimeConstant * (1 - decay);
   scroll(coastX_ * travel, coastY_ * travel, output);
+  if (output.scrollVertical || output.scrollHorizontal) {
+    output.scrollPhase = ScrollPhase::kMomentum;
+  }
   coastX_ *= decay;
   coastY_ *= decay;
 
   if (std::hypot(coastX_, coastY_) < kCoastStopSpeed) {
     coasting_ = false;
+    output.scrollEnds.push_back(ScrollPhase::kMomentumEnded);
   }
   return output;
 }

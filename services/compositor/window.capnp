@@ -148,6 +148,34 @@ enum InputKind {
   hints @31;
 }
 
+# Where a scroll is in the gesture that made it, for `scroll` events.
+#
+# A wheel turns in detents with no beginning or end. Two fingers on a touchpad begin a scroll, move
+# it and lift; a flick then leaves the content coasting, slowing to a stop, until it stops or a
+# finger lands. The compositor coasts, so a client moves content by each event's distance in every
+# phase. A client that acts on a gesture as a whole, as a horizontal swipe going back or forward
+# does, reads where it begins and ends. See services/windows.md, Input.
+enum ScrollPhase {
+  # A wheel's scrolling, which is in no gesture.
+  wheel @0;
+
+  # The first scroll of a touchpad's fingers, with the distance they moved.
+  began @1;
+
+  # Fingers that began a scroll moved it further.
+  changed @2;
+
+  # The fingers stopped scrolling: they lifted, or another landed or pressed the pad. No distance.
+  ended @3;
+
+  # The content coasting after the fingers flicked it, with the distance it moved.
+  momentum @4;
+
+  # The gesture is over, any coasting with it. Follows every `ended`, at once when nothing coasts,
+  # and closes the gesture. No distance.
+  momentumEnded @5;
+}
+
 # One input event.
 #
 # Flat rather than a union, like PointerEvent: callers switch on the kind and read two fields, which
@@ -179,8 +207,12 @@ struct InputEvent {
   # so a client that moves content by the distance scrolls smoothly, and one that acts in steps
   # (a list a row at a time) adds them up to 120 before it does. The unit is Windows' WHEEL_DELTA
   # and Wayland's value120.
+  #
+  # Every event of a touchpad's gesture goes to the window it began in, until `momentumEnded`,
+  # wherever the pointer goes meanwhile.
   scrollVertical @7 :Int32;
   scrollHorizontal @8 :Int32;
+  scrollPhase @19 :ScrollPhase;
   # Relative device counts, positive right/down. No cursor speed, bounds or output scale.
   dx @9 :Int32;
   dy @10 :Int32;

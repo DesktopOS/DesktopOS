@@ -1368,8 +1368,9 @@ each batch it reports, since the Seat scales a position by the range of the devi
 
 A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.capnp)), and
 [gestures.h](compositor/gestures.h) turns them into pointer reports and workspace steps. Windows
-receive its pointer input as from a mouse with a wheel; workspace swipes are compositor commands.
-It is tested on the build machine. What it does:
+receive its pointer input as from a mouse with a wheel, but for the phases of its
+[scrolling](#scrolling); workspace swipes are compositor commands. It is tested on the build
+machine. What it does:
 
 - One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
   millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
@@ -1397,11 +1398,29 @@ It is tested on the build machine. What it does:
   that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
   pointing into scrolling nor a left click into a right one.
 
+### Scrolling
+
 Windows receive scrolling in 120ths of a detent ([window.capnp](compositor/window.capnp)'s
 `InputEvent`): a mouse wheel's notch is 120, and a touchpad sends what its fingers moved, so
 content scrolls smoothly. The native controls move a scroll region by that distance and step
 lists and sliders once a whole row or detent has added up; see
 [library/ui/README.md](../library/ui/README.md).
+
+Each scroll event also carries its `ScrollPhase`. A wheel's is `wheel`. A touchpad's two fingers
+send `began` with the first distance they scroll, `changed` as they go on, and `ended`, with no
+distance, once they stop: one lifts, a third lands or the pad is pressed. Coasting after a flick is
+`momentum`, and `momentumEnded`, with no distance, closes the gesture, as coasting stops, as a
+finger landing stops it, or at once after `ended` when nothing coasts. Every event of a gesture
+goes to the window it began over, until `momentumEnded`, though the pointer moves to another
+meanwhile ([seat.h](compositor/seat.h)'s `Seat::pointer`, tested on the build machine). The
+compositor does the coasting, so a window moves content by every event's distance alike; the phases
+are for what acts on a gesture as a whole. A two-finger swipe across goes back or forward in the
+native toolkit ([commands.md](../library/ui/commands.md#standard-ids)) and in Chromium, which turns
+the phases into its own scroll phases and navigates when a page is scrolled past its edge.
+
+A mouse's side buttons are the pointer's `back` and `forward` buttons
+([pointer.capnp](../drivers/pointer.capnp)), which reach windows as any other button does and
+focus them as a right press does.
 
 ### Mouse and touchpad settings
 

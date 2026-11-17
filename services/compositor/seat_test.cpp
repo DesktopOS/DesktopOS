@@ -670,6 +670,40 @@ int main() {
     checkValue("carrying how far it turned", out[0].event.scrollVertical, -2);
   }
 
+  // A touchpad's scroll stays with the window it began over, its ends included, though the pointer
+  // moves to another meanwhile; the next one goes where the pointer is.
+  {
+    using desktop::compositor::ScrollPhase;
+    Seat seat;
+    seat.attach(100, 100, 120);
+    seat.axes(true, 100, 100);
+    std::vector<Delivery> out;
+    seat.place({Placement{1, {0, 0, 50, 100}, {0, 0, 50, 100}, 120},
+                Placement{2, {50, 0, 50, 100}, {50, 0, 50, 100}, 120}},
+               out);
+    seat.pointer(kAbsolute, 20, 20, 0, 0, 0, 0, out);
+    out.clear();
+
+    seat.pointer(kNone, 0, 0, 0, 0, 30, 0, out, ScrollPhase::kBegan);
+    checkDelivery("a scroll begins where the pointer is", out, 0, 1, Input::kScroll);
+    check("in its phase", out[0].event.scrollPhase == ScrollPhase::kBegan);
+    seat.pointer(kNone, 0, 0, 0, 0, 0, 0, out, ScrollPhase::kEnded);
+    checkDelivery("its end has no distance but is delivered", out, 1, 1, Input::kScroll);
+
+    out.clear();
+    seat.pointer(kAbsolute, 80, 20, 0, 0, 0, 0, out);
+    out.clear();
+    seat.pointer(kNone, 0, 0, 0, 0, 12, 0, out, ScrollPhase::kMomentum);
+    checkDelivery("coasting stays with the window it began in", out, 0, 1, Input::kScroll);
+    checkValue("at the pointer in that window's units", out[0].event.x, 80);
+    seat.pointer(kNone, 0, 0, 0, 0, 0, 0, out, ScrollPhase::kMomentumEnded);
+    checkDelivery("and so does the gesture's end", out, 1, 1, Input::kScroll);
+
+    out.clear();
+    seat.pointer(kNone, 0, 0, 0, 0, 0, 0, out, ScrollPhase::kMomentumEnded);
+    checkDelivery("after which scrolling is the pointer's again", out, 0, 2, Input::kScroll);
+  }
+
   // A decorated window presents two rectangles to the pointer: the frame decides which window is
   // under it, and only the content delivers events to the client.
   {

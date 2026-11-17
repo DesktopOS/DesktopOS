@@ -740,6 +740,12 @@ base::Task WindowHost::input() {
           co_return;
         }
       }
+      if (auto id = input_.unclaimedCommand(); !id.empty() && options_.commands) {
+        options_.commands->run(id);
+        if (!running_) {
+          co_return;
+        }
+      }
       edited();
       syncOverlay();
       if (auto out = tree_.takeDrag()) {

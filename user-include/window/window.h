@@ -147,6 +147,18 @@ enum class Input {
   kHints,
 };
 
+// Where a scroll is in the gesture that made it. Matches window.capnp's ScrollPhase, which says
+// what each means: a wheel's scrolling has none, and a touchpad's begins, changes and ends, then
+// coasts and ends again, which closes the gesture.
+enum class ScrollPhase : uint8_t {
+  kWheel,
+  kBegan,
+  kChanged,
+  kEnded,
+  kMomentum,
+  kMomentumEnded,
+};
+
 // Pointer positions are in this window's logical units; relative motion is in device counts.
 //
 // `key` and `button` are the ordinals of the enums in drivers/keyboard.capnp and
@@ -163,6 +175,7 @@ struct Event {
   // In 120ths of a wheel detent; see window.capnp's InputEvent.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
+  ScrollPhase scrollPhase = ScrollPhase::kWheel;
   // kRelativeMotion: positive right/down, unaffected by desktop mouse speed or output scale.
   int32_t dx = 0;
   int32_t dy = 0;

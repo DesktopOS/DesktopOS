@@ -9,6 +9,10 @@
 
 namespace desktop::ui {
 namespace {
+// How far a touchpad's fingers must scroll across for a swipe to go back or forward, in 120ths of a
+// detent: three detents, about 9 mm of travel at the compositor's 3 mm a detent.
+constexpr int32_t kSwipeDistance = 3 * 120;
+
 // The keys that do not type, by their framework names.
 std::optional<Key> keyOf(::Key physical) {
   switch (physical) {
@@ -201,6 +205,7 @@ bool CommandExport::accept(const window::Event &event) {
 
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
   unclaimed_.reset();
+  unclaimedCommand_ = {};
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
     // Losing the focus or the input ends clipboard work. Regaining the focus does not: a window
@@ -305,6 +310,16 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   if (event.kind == window::Input::kLeave) {
     return tree.unhover();
   }
+  // The side buttons go back and forward as they come up, as browsers have them.
+  if (event.kind == window::Input::kButton &&
+      (event.button == static_cast<uint16_t>(::Button::BACK) ||
+       event.button == static_cast<uint16_t>(::Button::FORWARD))) {
+    if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::RELEASE)) {
+      unclaimedCommand_ =
+          event.button == static_cast<uint16_t>(::Button::BACK) ? "back" : "forward";
+    }
+    return false;
+  }
   // The right button is a secondary press, as for a text field's context menu. It ends a run of
   // left clicks.
   if (event.kind == window::Input::kButton &&
@@ -342,8 +357,30 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       return tree.release(event.x, event.y);
     }
   }
-  // Scrolling arrives in 120ths of a detent; see window.capnp.
+  // Scrolling arrives in 120ths of a detent; see window.capnp. Nothing in the tree scrolls across,
+  // so a touchpad's fingers moving mostly across and far enough go back, to what is on the left,
+  // or forward, as they lift; coasting after them goes nowhere. Natural scrolling turns the
+  // direction around with everything else that scrolls.
   if (event.kind == window::Input::kScroll) {
+    using window::ScrollPhase;
+    if (event.scrollPhase == ScrollPhase::kBegan) {
+      swipe_.emplace(0, 0);
+    }
+    if (swipe_ &&
+        (event.scrollPhase == ScrollPhase::kBegan || event.scrollPhase == ScrollPhase::kChanged)) {
+      swipe_->first += event.scrollHorizontal;
+      swipe_->second += event.scrollVertical;
+    }
+    if (swipe_ && event.scrollPhase == ScrollPhase::kEnded) {
+      auto [across, down] = *swipe_;
+      swipe_.reset();
+      if (std::abs(across) >= kSwipeDistance && std::abs(across) >= 2 * std::abs(down)) {
+        unclaimedCommand_ = across < 0 ? "back" : "forward";
+      }
+    }
+    if (!event.scrollVertical) {
+      return false;
+    }
     return tree.wheel(event.x, event.y, -float(event.scrollVertical) * kWheelDetent / 120);
   }
   if (event.kind != window::Input::kKey) {

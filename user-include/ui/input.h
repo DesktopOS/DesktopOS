@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 #include <string>
+#include <string_view>
 #include <ui/commands.h>
 #include <ui/controls.h>
 #include <utility>
@@ -20,6 +21,12 @@ public:
   // commands (library/ui/commands.md#keys): a key press or repeat no control took, or a standard
   // request, Super and its key, with no text to act on. Empty for any other event.
   const std::optional<ChordPress> &unclaimed() const { return unclaimed_; }
+
+  // The id of the standard command the event accept last took asks for, for the window's commands
+  // to run if it has one (library/ui/commands.md#standard-ids): "back" or "forward" when the
+  // pointer's side button of that name came up, or when a touchpad's fingers lifted from a swipe
+  // across, which nothing in the tree scrolls. Empty for any other event.
+  std::string_view unclaimedCommand() const { return unclaimedCommand_; }
   // The owning input coroutine services clipboard work after each event. The answer reports
   // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
   // Tree and Window alive until the call completes or drains.
@@ -72,6 +79,10 @@ private:
   bool leftShift_ = false, rightShift_ = false;
   bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;
   std::optional<ChordPress> unclaimed_;
+  std::string_view unclaimedCommand_;
+  // How far a touchpad's scroll has gone across and down since its fingers began it, in 120ths of
+  // a detent, while they are still on it.
+  std::optional<std::pair<int32_t, int32_t>> swipe_;
 };
 
 // The chords a window's input makes, for a program that draws itself and has no tree to offer them

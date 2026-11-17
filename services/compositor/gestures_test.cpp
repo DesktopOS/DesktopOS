@@ -10,6 +10,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 using namespace desktop::compositor;
 
@@ -42,11 +43,39 @@ struct Run {
   GestureOutput total;
   std::vector<int32_t> workspaces;
 
+  // The scroll phases reported, a run of changes or of momentum as one.
+  std::vector<ScrollPhase> phases;
+
   explicit Run(GestureSettings settings = {}) : gestures(kSurface, settings) {}
+
+  void note(const GestureOutput &output) {
+    if (output.scrollVertical || output.scrollHorizontal) {
+      assert(output.scrollPhase != ScrollPhase::kWheel);
+      if (phases.empty() || phases.back() != output.scrollPhase ||
+          output.scrollPhase == ScrollPhase::kBegan) {
+        phases.push_back(output.scrollPhase);
+      }
+    }
+    phases.insert(phases.end(), output.scrollEnds.begin(), output.scrollEnds.end());
+  }
+
+  // Coasts until it stops, returning how far it scrolled.
+  int32_t coast() {
+    int32_t coasted = 0;
+    uint64_t now = 5000000;
+    for (int step = 0; step < 1000 && gestures.coasting(); ++step) {
+      now += 16000;
+      auto output = gestures.coast(now);
+      note(output);
+      coasted += output.scrollVertical;
+    }
+    return coasted;
+  }
 
   void feed(std::vector<TouchContact> contacts, bool button = false) {
     time += kInterval;
     auto output = gestures.frame({.time = time, .contacts = std::move(contacts), .button = button});
+    note(output);
     total.dx += output.dx;
     total.dy += output.dy;
     total.scrollVertical += output.scrollVertical;
@@ -398,12 +427,7 @@ void testCoasting() {
   run.feed({finger(1, 40, 25, false), finger(2, 60, 25, false)});
   assert(run.gestures.coasting());
 
-  int32_t coasted = 0;
-  uint64_t now = 5000000;
-  for (int step = 0; step < 1000 && run.gestures.coasting(); ++step) {
-    now += 16000;
-    coasted += run.gestures.coast(now).scrollVertical;
-  }
+  auto coasted = run.coast();
   assert(!run.gestures.coasting());
   assert(coasted > 0);
   assert(scrolled > 0);
@@ -417,6 +441,59 @@ void testCoasting() {
   assert(again.gestures.coasting());
   again.feed({finger(3, 50, 30)});
   assert(!again.gestures.coasting());
+}
+
+// A touch scroll begins, changes and ends, and its gesture ends after its coasting, or at once when
+// there is none: every scroll that begins comes to both ends exactly once.
+void testScrollPhases() {
+  using enum ScrollPhase;
+  Run slow;
+  for (int step = 0; step <= 20; ++step) {
+    slow.feed({finger(1, 40, 10 + step * 0.15), finger(2, 60, 10 + step * 0.15)});
+  }
+  slow.feed({finger(1, 40, 13, false), finger(2, 60, 13, false)});
+  assert(!slow.gestures.coasting());
+  assert((slow.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded}));
+
+  Run flick;
+  for (int step = 0; step <= 10; ++step) {
+    flick.feed({finger(1, 40, 10 + step * 1.5), finger(2, 60, 10 + step * 1.5)});
+  }
+  flick.feed({});
+  assert((flick.phases == std::vector{kBegan, kChanged, kEnded}));
+  flick.coast();
+  assert((flick.phases == std::vector{kBegan, kChanged, kEnded, kMomentum, kMomentumEnded}));
+
+  // A finger landing while it coasts ends the gesture.
+  Run stopped;
+  for (int step = 0; step <= 10; ++step) {
+    stopped.feed({finger(1, 40, 10 + step * 1.5), finger(2, 60, 10 + step * 1.5)});
+  }
+  stopped.feed({});
+  stopped.feed({finger(3, 50, 30)});
+  assert((stopped.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded}));
+
+  // A third finger landing stops the scroll as lifting one does, without coasting, and a second
+  // scroll in the same touch begins again.
+  Run third;
+  for (int step = 0; step <= 10; ++step) {
+    third.feed({finger(1, 40, 10 + step * 0.3), finger(2, 60, 10 + step * 0.3)});
+  }
+  third.feed({finger(1, 40, 13), finger(2, 60, 13), finger(3, 80, 20)});
+  assert((third.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded}));
+
+  Run again;
+  for (int step = 0; step <= 20; ++step) {
+    again.feed({finger(1, 40, 10 + step * 0.15), finger(2, 60, 10 + step * 0.15)});
+  }
+  again.feed({finger(2, 60, 13)});
+  for (int step = 0; step <= 20; ++step) {
+    again.feed({finger(2, 60, 13 + step * 0.15), finger(4, 40, 13 + step * 0.15)});
+  }
+  again.feed({});
+  assert(!again.gestures.coasting());
+  assert((again.phases == std::vector{kBegan, kChanged, kEnded, kMomentumEnded, kBegan, kChanged,
+                                      kEnded, kMomentumEnded}));
 }
 
 // Pressing a clickpad with one finger is a left click, with two a right click, and the release
@@ -548,6 +625,7 @@ int main() {
   testSmoothScroll();
   testScrollLiftsOneByOne();
   testCoasting();
+  testScrollPhases();
   testClicks();
   testClickDrag();
   testRestingThumb();

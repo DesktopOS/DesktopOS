@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "gestures.h"
 #include "scene.h"
 #include <cstdint>
 #include <string>
@@ -97,9 +98,11 @@ struct Event {
   // including autorepeat, which a line editor treats differently from a press.
   uint8_t action = 0;
 
-  // In 120ths of a wheel detent, as window.capnp delivers them.
+  // In 120ths of a wheel detent, as window.capnp delivers them, and where the scroll is in the
+  // gesture that made it.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
+  ScrollPhase scrollPhase = ScrollPhase::kWheel;
   // Used by kRelativeMotion, and kCaptureChanged and kKeyboardCaptureChanged; see
   // services/windows.md.
   int32_t dx = 0;
@@ -292,8 +295,13 @@ public:
   //
   // The return value is the report's effect on a frame, and `into` its effect on clients. A report
   // affects one or the other, never both, since a window's chrome is not part of the client.
+  //
+  // Scrolling is in a phase of a touchpad's gesture, or a wheel's, which has none. A phase that
+  // ends a scroll carries no distance and is delivered all the same. A gesture's scrolling goes to
+  // the window it began over until its momentum ends, wherever the pointer goes meanwhile.
   Gesture pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
-                  int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into);
+                  int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into,
+                  ScrollPhase scrollPhase = ScrollPhase::kWheel);
 
   // One key and the text it types, delivered to the focused window, or dropped if none is focused.
   void key(uint16_t code, uint8_t action, std::string_view text, std::vector<Delivery> &into);
@@ -445,6 +453,9 @@ private:
   uint32_t suppressedButtons_ = 0;
   uint32_t over_ = 0;
   Pointing pointing_;
+
+  // The window a touchpad's scroll began over, which hears the rest of its gesture.
+  uint32_t scrolling_ = 0;
 
   // Border widths and button positions, which follow the output scale.
   Frame chrome_{kUnitScale};
