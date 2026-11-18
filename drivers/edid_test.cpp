@@ -126,6 +126,17 @@ int main() {
   auto alone = parseEdid(base);
   check("a base block alone parses", alone && (alone->timings.size() == 1));
 
+  // The Dell's EDID 1.3 says it takes YCbCr 4:2:2 in its CTA extension only; EDID 1.4 says so in
+  // the base block's feature byte.
+  check("the Dell takes YCbCr 4:2:2", dell && dell->ycbcr422);
+  check("its base block alone does not say so", alone && !alone->ycbcr422);
+  auto fourteen = base;
+  fourteen[19] = 4;
+  fourteen[24] = 0x10;
+  fixChecksum(fourteen, 0);
+  auto featured = parseEdid(fourteen);
+  check("an EDID 1.4 feature byte says YCbCr 4:2:2", featured && featured->ycbcr422);
+
   // An extension whose checksum fails is passed over, not the whole EDID.
   auto damaged = kDell;
   damaged[200] ^= 0xff;

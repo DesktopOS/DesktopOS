@@ -101,6 +101,10 @@ struct Edid {
   // past 340 MHz needs.
   uint32_t maxTmdsKhz = 0;
   bool scdc = false;
+  // Whether a digital display takes YCbCr 4:2:2 besides RGB, as Linux's drm_add_display_info reads
+  // it from EDID 1.3 on: a CTA-861 extension of revision 2 or later says so in its fourth byte, or
+  // from EDID 1.4 the base block's feature support byte does.
+  bool ycbcr422 = false;
   EdidAudio audio;
 
   bool hasSerial() const { return serialNumber || !serialText.empty(); }
@@ -334,6 +338,16 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
     }
   }
 
+  constexpr size_t kVersion = 18;
+  constexpr size_t kRevision = 19;
+  constexpr size_t kVideoInput = 20;
+  constexpr size_t kFeatures = 24;
+  constexpr uint8_t kDigital = 0x80;
+  constexpr uint8_t kFeatureYcbcr422 = 0x10;
+  constexpr uint8_t kCtaYcbcr422 = 0x10;
+  auto digital = (base[kVersion] == 1) && (base[kRevision] >= 3) && (base[kVideoInput] & kDigital);
+  result.ycbcr422 = digital && (base[kRevision] >= 4) && (base[kFeatures] & kFeatureYcbcr422);
+
   auto extensions = base[126];
   for (size_t index = 1; index <= extensions; ++index) {
     if (bytes.size() < (index + 1) * kBlock) {
@@ -344,6 +358,9 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
       ctaTimings(block, result.timings);
       ctaHdmi(block, result.maxTmdsKhz, result.scdc);
       ctaAudio(block, result.audio);
+      if (digital && (block[0] == kCtaExtension) && (block[1] >= 2) && (block[3] & kCtaYcbcr422)) {
+        result.ycbcr422 = true;
+      }
     }
   }
 
