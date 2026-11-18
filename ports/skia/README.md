@@ -2,7 +2,8 @@
 
 The source submodule is pinned to `0b978b43fcffe6c749ebf18ad3e1ebbe447987dd`
 (upstream `chrome/m157`). Its BSD license is in
-[external/skia/LICENSE](../../external/skia/LICENSE). No upstream files are patched.
+[external/skia/LICENSE](../../external/skia/LICENSE). A few upstream files are built from patched
+copies, which leaves the submodule as upstream has it ([Patches](#patches)).
 Initialize it with `git submodule update --init --depth 1 external/skia`.
 
 [meson.build](meson.build) reads the pinned checkout's exported GN source lists
@@ -58,6 +59,26 @@ Skia is the selected general drawing dependency for the DesktopOS-owned native
 UI framework; the framework's applications, the Terminal and the compositor draw with
 it. Applications built in this tree use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
+
+## Patches
+
+[patched](patched) mirrors the source tree: each `<file>.patch` there changes the upstream `<file>`
+at the same path, beginning with what it changes and why, and the `meson.build` beside it lists the
+files of its directory that are patched. The build makes a patched copy with the build machine's
+`patch` and builds it in place of the original, and its copies of the tree are searched for
+headers before `external/skia`, so a patched header replaces upstream's everywhere. A patch that
+no longer applies to an updated submodule fails the build.
+
+Graphite's Vulkan render passes ([VulkanRenderPass.cpp.patch](patched/src/gpu/graphite/vk/VulkanRenderPass.cpp.patch)
+and the two `VulkanFramebuffer` patches beside it): upstream gives every render pass's color
+attachment as an input attachment too, in the general layout, so that pipelines that read the
+destination share render passes with those that do not. Mesa's render pass code makes such an
+attachment a feedback loop, which RADV never keeps compressed, so Graphite drew nothing with DCC on
+the AMD GPU, and each render pass began by decompressing its target. With the patches only a
+render pass that reads its destination has the input attachment, and its key says so, so a
+pipeline used in both kinds of render pass is made twice, and a texture's cached framebuffer serves
+only the kind it was made for. The AMD display scans compressed targets out as they are
+([Compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)).
 
 ## SVG
 

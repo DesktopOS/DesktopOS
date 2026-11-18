@@ -1,0 +1,66 @@
+Remember whether a framebuffer's render pass reads the dst as an input attachment
+
+Part of the change VulkanRenderPass.cpp.patch describes: only a render pass that reads the
+destination has the input attachment, so it is not compatible with one that does not, and a
+framebuffer made for one cannot be used with the other. A texture's cached framebuffer is reused
+only for a render pass of the kind it was made for.
+
+--- a/src/gpu/graphite/vk/VulkanFramebuffer.cpp
++++ b/src/gpu/graphite/vk/VulkanFramebuffer.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "src/gpu/graphite/vk/VulkanFramebuffer.h"
+ 
++#include "src/gpu/graphite/RenderPassDesc.h"
+ #include "src/gpu/graphite/vk/VulkanGraphiteUtils.h"
+ #include "src/gpu/graphite/vk/VulkanSharedContext.h"
+ #include "src/gpu/graphite/vk/VulkanTexture.h"
+@@ -37,6 +38,7 @@
+     }
+ 
+     bool loadMSAAFromResolve = RenderPassDescWillLoadMSAAFromResolve(renderPassDesc);
++    bool readsDst = renderPassDesc.fDstReadStrategy == DstReadStrategy::kReadFromInput;
+ 
+     return sk_sp<VulkanFramebuffer>(new VulkanFramebuffer(context,
+                                                           framebuffer,
+@@ -44,7 +46,8 @@
+                                                            SkTo<int>(framebufferInfo.height)},
+                                                           std::move(msaaTexture),
+                                                           std::move(depthStencilTexture),
+-                                                          loadMSAAFromResolve));
++                                                          loadMSAAFromResolve,
++                                                          readsDst));
+ }
+ 
+ VulkanFramebuffer::VulkanFramebuffer(const VulkanSharedContext* context,
+@@ -52,7 +55,8 @@
+                                      SkISize dimensions,
+                                      sk_sp<VulkanTexture> msaaTexture,
+                                      sk_sp<VulkanTexture> depthStencilTexture,
+-                                     bool loadMSAAFromResolve)
++                                     bool loadMSAAFromResolve,
++                                     bool readsDst)
+         : Resource(context,
+                    Ownership::kOwned,
+                    /*gpuMemorySize=*/0)
+@@ -60,7 +64,8 @@
+         , fDimensions(dimensions)
+         , fMsaaTexture(std::move(msaaTexture))
+         , fDepthStencilTexture(std::move(depthStencilTexture))
+-        , fLoadMSAAFromResolve(loadMSAAFromResolve) {}
++        , fLoadMSAAFromResolve(loadMSAAFromResolve)
++        , fReadsDst(readsDst) {}
+ 
+ bool VulkanFramebuffer::compatible(const RenderPassDesc& renderPassDesc,
+                                    const VulkanTexture* msaaTexture,
+@@ -75,8 +80,9 @@
+     };
+ 
+     bool loadMSAAFromResolve = RenderPassDescWillLoadMSAAFromResolve(renderPassDesc);
++    bool readsDst = renderPassDesc.fDstReadStrategy == DstReadStrategy::kReadFromInput;
+ 
+-    return fLoadMSAAFromResolve == loadMSAAFromResolve &&
++    return fLoadMSAAFromResolve == loadMSAAFromResolve && fReadsDst == readsDst &&
+            compatibleTextures(msaaTexture, fMsaaTexture.get()) &&
+            compatibleTextures(depthStencilTexture, fDepthStencilTexture.get());
+ }

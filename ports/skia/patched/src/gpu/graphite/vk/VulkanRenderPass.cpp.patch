@@ -1,0 +1,245 @@
+Give a render pass its color attachment as an input attachment only when it reads it
+
+Graphite gives every Vulkan render pass's color attachment as an input attachment too, in the
+general layout with a self-dependency, so that pipelines that read the destination share render
+passes with those that do not. Mesa's common render pass code makes such an attachment a feedback
+loop, which RADV never keeps DCC-compressed, so every Graphite draw on an AMD GPU was uncompressed
+and each render pass began by decompressing its target. A render pass now has the input
+attachment, the general layout and the self-dependency only when a draw in it reads the
+destination (its DstReadStrategy), and its key says which, so pipelines are made for each kind;
+the framebuffers cached for each kind are told apart too (VulkanFramebuffer.cpp.patch).
+
+--- a/src/gpu/graphite/vk/VulkanRenderPass.cpp
++++ b/src/gpu/graphite/vk/VulkanRenderPass.cpp
+@@ -27,13 +27,23 @@
+ static constexpr uint32_t kResolveLoadOpOffset = kColorStoreOpOffset + 1;
+ static constexpr uint32_t kResolveStoreOpOffset = kResolveLoadOpOffset + 2;
+ static constexpr uint32_t kMSRTTOffset = kResolveStoreOpOffset + 1;
++static constexpr uint32_t kReadsDstOffset = kMSRTTOffset + 1;
+ 
+ static constexpr uint32_t kFormatMask = 0xFF;
+ static constexpr uint32_t kSampleCountMask = 0x7;
+ static constexpr uint32_t kLoadOpMask = 0x3;
+ static constexpr uint32_t kStoreOpMask = 0x1;
+ static constexpr uint32_t kMSRTTMask = 0x1;
++static constexpr uint32_t kReadsDstMask = 0x1;
+ 
++// Whether a render pass reads its color attachment as an input attachment, which only a pass with a
++// draw that reads the dst does. Only such a pass has the input attachment, the general layout and
++// the self-dependency that reading needs: a driver may keep the color attachment uncompressed while
++// it is both read and written, as RADV does with every layout it takes for that.
++static bool reads_dst_as_input(const RenderPassDesc& renderPassDesc) {
++    return renderPassDesc.fDstReadStrategy == DstReadStrategy::kReadFromInput;
++}
++
+ uint32_t VulkanRenderPass::GetRenderPassKey(const RenderPassDesc& originalRenderPassDesc,
+                                             bool compatibleForPipelineKey) {
+     const RenderPassDesc renderPassDesc =
+@@ -76,6 +86,7 @@
+     // Color store op (S): StoreOp, fits in 1 bit
+     // Whether multisampled data s loaded from resolve attachment: fits in 1 bit
+     // Whether rendering multisampled->single-sampled (MSRTSS): fits in 1 bit
++    // Whether the dst is read as an input attachment (R): fits in 1 bit
+     //
+     // Note that technically, renderable color formats can fit in 5 bits and depth/stencil formats
+     // in 3 bits if more packing is needed.
+@@ -93,12 +104,15 @@
+     // hard to pack things.  Including the color and resolve's load and store ops obviates the need
+     // to store a "load MSAA from resolve" bit.  The format of the key is thus:
+     //
+-    //       LSB                                                         MSB
+-    //       +----+-----+---+---+---+------------+------------+--------+---+
+-    //       | CF | DSF | M | L | S | L(resolve) | S(resolve) | MSRTSS | 0 |
+-    //       +----+-----+---+---+---+------------+------------+--------+---+
+-    //  bits   8     8    3   2   1       2            1           1     6
++    //       LSB                                                             MSB
++    //       +----+-----+---+---+---+------------+------------+--------+---+---+
++    //       | CF | DSF | M | L | S | L(resolve) | S(resolve) | MSRTSS | R | 0 |
++    //       +----+-----+---+---+---+------------+------------+--------+---+---+
++    //  bits   8     8    3   2   1       2            1           1     1   5
+     //
++    // The dst read bit is part of the key for pipelines too: a render pass with the input
++    // attachment is not compatible with one without it.
++    //
+     static_assert(static_cast<uint32_t>(TextureFormat::kLast) < (1 << 8));
+     static_assert(static_cast<uint32_t>(LoadOp::kLast) < (1 << 2));
+     static_assert(static_cast<uint32_t>(StoreOp::kLast) < (1 << 1));
+@@ -111,7 +125,8 @@
+             (static_cast<uint32_t>(color.fStoreOp) << kColorStoreOpOffset) |
+             (static_cast<uint32_t>(resolve.fLoadOp) << kResolveLoadOpOffset) |
+             (static_cast<uint32_t>(resolve.fStoreOp) << kResolveStoreOpOffset) |
+-            (static_cast<uint32_t>(isMultisampledRenderToSingleSampled) << kMSRTTOffset);
++            (static_cast<uint32_t>(isMultisampledRenderToSingleSampled) << kMSRTTOffset) |
++            (static_cast<uint32_t>(reads_dst_as_input(renderPassDesc)) << kReadsDstOffset);
+ 
+     return key;
+ }
+@@ -131,6 +146,7 @@
+     const LoadOp resolveLoadOp = SkTo<LoadOp>((key >> kResolveLoadOpOffset) & kLoadOpMask);
+     const StoreOp resolveStoreOp = SkTo<StoreOp>((key >> kResolveStoreOpOffset) & kStoreOpMask);
+     const bool isMultisampledRenderToSingleSampled = SkTo<bool>((key >> kMSRTTOffset) & kMSRTTMask);
++    const bool readsDst = SkTo<bool>((key >> kReadsDstOffset) & kReadsDstMask);
+ 
+     // Relationship between render pass sample count, attachment's sample counts and resolve
+     // attachments:
+@@ -163,7 +179,7 @@
+     }
+     renderPassDesc->fSampleCount = sampleCount;
+     renderPassDesc->fWriteSwizzle = writeSwizzle;
+-    renderPassDesc->fDstReadStrategy = dstReadStrategy;
++    renderPassDesc->fDstReadStrategy = readsDst ? dstReadStrategy : DstReadStrategy::kNoneRequired;
+ }
+ 
+ namespace {
+@@ -220,14 +236,11 @@
+     SkASSERT(!needLoadMSAAFromResolveSubpass || resolve.fFormat != TextureFormat::kUnsupported);
+ 
+     // If reading from the dst as an input attachment, we must use VK_IMAGE_LAYOUT_GENERAL
+-    // for the color attachment description. Use a general image layout for all renderpasses to
+-    // support this.
+-    //
+-    // As long as the initial/final layouts are VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, the
+-    // choice of the VK_IMAGE_LAYOUT_GENERAL for the subpass layout is efficient; the few GPUs
+-    // that treat VK_IMAGE_LAYOUT_GENERAL differently recognize this pattern and keep the
+-    // internal layout optimal.
+-    colorRef.layout = VK_IMAGE_LAYOUT_GENERAL;
++    // for the color attachment description. Only a render pass that reads the dst uses it: a
++    // driver may decompress the attachment to read and write it at once, as RADV does on every
++    // GPU, where the color attachment layout keeps it compressed.
++    colorRef.layout = reads_dst_as_input(renderPassDesc) ? VK_IMAGE_LAYOUT_GENERAL
++                                                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+     colorRef.attachment = descs.size();
+     AttachmentDescription& vkColorAttachDesc = descs.push_back();
+     setup_vk_attachment_description(&vkColorAttachDesc,
+@@ -277,20 +290,22 @@
+ void populate_subpass_dependencies(const VulkanSharedContext* context,
+                                    SubpassDependencyArray& deps,
+                                    bool needLoadMSAAFromResolveSubpass,
++                                   bool readsDst,
+                                    const SubpassDependency& defaultSubpassDependency) {
+     const int mainSubpassIdx = needLoadMSAAFromResolveSubpass ? 1 : 0;
+ 
+-    // Adding a single subpass self-dependency for color attachments is basically free, so apply
+-    // one to every RenderPass which has an input attachment on the main subpass. This is useful
+-    // because it means that as we perform draw calls, if we encounter a draw that uses a blend
+-    // operation requiring a dst read, we can avoid having to switch RenderPasses.
++    // A subpass self-dependency for the color attachment, which a draw that reads the dst as an
++    // input attachment, or that blends with a non-coherent advanced blend equation, needs for a
++    // barrier within the subpass. A RenderPass that reads the dst has one; where advanced blends
++    // are non-coherent, every RenderPass does, since its desc does not say whether a draw blends
++    // that way.
+ 
+     const bool hasRasterizationOrderColorAttachmentAccess =
+             context->vulkanCaps().supportsRasterizationOrderColorAttachmentAccess();
+     const bool hasNonCoherentAdvancedBlend = context->vulkanCaps().blendEquationSupport() ==
+                                              Caps::BlendEquationSupport::kAdvancedNoncoherent;
+ 
+-    if (!hasRasterizationOrderColorAttachmentAccess || hasNonCoherentAdvancedBlend) {
++    if ((readsDst && !hasRasterizationOrderColorAttachmentAccess) || hasNonCoherentAdvancedBlend) {
+         SubpassDependency& selfDependency = deps.push_back();
+         selfDependency = defaultSubpassDependency;
+         selfDependency.srcSubpass = mainSubpassIdx;
+@@ -301,7 +316,7 @@
+         selfDependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+         selfDependency.dstAccessMask = 0;
+ 
+-        if (!hasRasterizationOrderColorAttachmentAccess) {
++        if (readsDst && !hasRasterizationOrderColorAttachmentAccess) {
+             selfDependency.dstStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+             selfDependency.dstAccessMask |= VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+         }
+@@ -328,16 +343,17 @@
+ template <typename SubpassDescription, typename AttachmentReference>
+ void populate_main_subpass_desc(const VulkanCaps& caps,
+                                 SubpassDescription& mainSubpassDesc,
++                                bool readsDst,
+                                 const AttachmentReference& colorRef,
+                                 const AttachmentReference& resolveRef,
+                                 const AttachmentReference& depthStencilRef) {
+     mainSubpassDesc.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+-    // In the main subpass, the input attachment is the color attachment.  We could have excluded
+-    // this attachment if unused, but always assigning it to be the color attachment even when
+-    // unused allows for compatible-only renderpasses to be shared for pipelines that do read from
+-    // the dst and those that do not.
+-    mainSubpassDesc.inputAttachmentCount = 1;
+-    mainSubpassDesc.pInputAttachments = &colorRef;
++    // In the main subpass of a render pass that reads the dst, the input attachment is the color
++    // attachment. Other render passes have none, so that the color attachment is only written;
++    // pipelines are then keyed by whether their render pass reads the dst, since the two kinds are
++    // not compatible.
++    mainSubpassDesc.inputAttachmentCount = readsDst ? 1 : 0;
++    mainSubpassDesc.pInputAttachments = readsDst ? &colorRef : nullptr;
+     mainSubpassDesc.colorAttachmentCount = 1;
+     mainSubpassDesc.pColorAttachments = &colorRef;
+     mainSubpassDesc.pResolveAttachments = &resolveRef;
+@@ -346,6 +362,7 @@
+ 
+ void populate_subpass_descs(const VulkanCaps& caps,
+                             skia_private::TArray<VkSubpassDescription>& descs,
++                            bool readsDst,
+                             const VkAttachmentReference& colorRef,
+                             const VkAttachmentReference& resolveRef,
+                             const VkAttachmentReference& resolveLoadInputRef,
+@@ -363,7 +380,8 @@
+ 
+     VkSubpassDescription& mainSubpassDesc = descs.push_back();
+     mainSubpassDesc = {};
+-    populate_main_subpass_desc(caps, mainSubpassDesc, colorRef, resolveRef, depthStencilRef);
++    populate_main_subpass_desc(
++            caps, mainSubpassDesc, readsDst, colorRef, resolveRef, depthStencilRef);
+ 
+     if (caps.supportsRasterizationOrderColorAttachmentAccess()) {
+         for (VkSubpassDescription& desc : descs) {
+@@ -380,6 +398,7 @@
+             RenderPassDescWillLoadMSAAFromResolve(renderPassDesc);
+     const bool isMultisampledRenderToSingleSampled =
+             RenderPassDescWillImplicitlyLoadMSAA(renderPassDesc);
++    const bool readsDst = reads_dst_as_input(renderPassDesc);
+ 
+     VkResult result;
+     VkRenderPass renderPass = VK_NULL_HANDLE;
+@@ -416,12 +435,16 @@
+                                  defaultAttachmentDescription);
+         SkASSERT(resolveLoadInputRef.attachment == VK_ATTACHMENT_UNUSED);
+ 
+-        // Assemble subpass information before creating the renderpass. Each renderpass has at least
+-        // one subpass dependency (self-dependency for reading the dst texture).
++        // Assemble subpass information before creating the renderpass, with a self-dependency for
++        // reading the dst texture where the renderpass does.
+         VkSubpassDescription2 mainSubpassDesc = {};
+         mainSubpassDesc.sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2;
+-        populate_main_subpass_desc(
+-                context->vulkanCaps(), mainSubpassDesc, colorRef, resolveRef, depthStencilRef);
++        populate_main_subpass_desc(context->vulkanCaps(),
++                                   mainSubpassDesc,
++                                   readsDst,
++                                   colorRef,
++                                   resolveRef,
++                                   depthStencilRef);
+ 
+         // Enable multisampled render to single-sampled with the render pass's sample count.
+         VkMultisampledRenderToSingleSampledInfoEXT msrtss = {};
+@@ -446,6 +469,7 @@
+         populate_subpass_dependencies(context,
+                                       dependencies,
+                                       /*needLoadMSAAFromResolveSubpass=*/false,
++                                      readsDst,
+                                       defaultSubpassDependency);
+ 
+         // Create VkRenderPass
+@@ -484,6 +508,7 @@
+         skia_private::STArray<2, VkSubpassDescription> subpassDescs;
+         populate_subpass_descs(context->vulkanCaps(),
+                                subpassDescs,
++                               readsDst,
+                                colorRef,
+                                resolveRef,
+                                resolveLoadInputRef,
+@@ -492,6 +517,7 @@
+         populate_subpass_dependencies(context,
+                                       dependencies,
+                                       needLoadMSAAFromResolveSubpass,
++                                      readsDst,
+                                       /*defaultSubpassDependency=*/VkSubpassDependency{});
+ 
+         // Create VkRenderPass

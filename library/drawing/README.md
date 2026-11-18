@@ -116,6 +116,12 @@ Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `read
 inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
 tests and measurement. The context is not thread-safe.
 
+Graphite renders into a target the driver may compress, as RADV compresses with DCC, except in a
+render pass with a draw that reads what is beneath it, such as a multiply blend, which reads the
+target as an input attachment. Upstream gave every render pass that input attachment, which kept
+RADV from compressing any; the [Skia port's patch](../../ports/skia/README.md#patches) limits it
+to the passes that read.
+
 ### Shared images
 
 `VulkanContext::makeSharedImage` makes a [`drawing::VulkanSharedImage`](../../user-include/drawing/vulkan.h):

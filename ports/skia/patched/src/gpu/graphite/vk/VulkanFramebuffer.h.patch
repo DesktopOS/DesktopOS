@@ -1,0 +1,43 @@
+Remember whether a framebuffer's render pass reads the dst as an input attachment
+
+Part of the change VulkanRenderPass.cpp.patch describes: only a render pass that reads the
+destination has the input attachment, so it is not compatible with one that does not, and a
+framebuffer made for one cannot be used with the other. A texture's cached framebuffer is reused
+only for a render pass of the kind it was made for.
+
+--- a/src/gpu/graphite/vk/VulkanFramebuffer.h
++++ b/src/gpu/graphite/vk/VulkanFramebuffer.h
+@@ -31,10 +31,11 @@
+     VkFramebuffer framebuffer() const { return fFramebuffer; }
+     SkISize dimensions() const { return fDimensions; }
+ 
+-    // We only check compatibility with the msaa and depthStencil textures. We assume the caller
+-    // has already made sure that the single sample color or resolve attachments match the
+-    // framebuffer. We currently also assume that we will always use the same attachment view of
+-    // the textures each time.
++    // We only check compatibility with the msaa and depthStencil textures, and with whether the
++    // render pass loads MSAA from resolve or reads the dst as an input attachment, either of which
++    // changes its structure. We assume the caller has already made sure that the single sample
++    // color or resolve attachments match the framebuffer. We currently also assume that we will
++    // always use the same attachment view of the textures each time.
+     bool compatible(const RenderPassDesc& renderPassDesc,
+                     const VulkanTexture* msaaTexture,
+                     const VulkanTexture* depthStencilTexture);
+@@ -47,7 +48,8 @@
+                       SkISize dimensions,
+                       sk_sp<VulkanTexture> msaaTexture,
+                       sk_sp<VulkanTexture> depthStencilTexture,
+-                      bool loadMSAAFromResolve);
++                      bool loadMSAAFromResolve,
++                      bool readsDst);
+     void freeGpuData() override;
+ 
+     VkFramebuffer fFramebuffer;
+@@ -57,6 +59,7 @@
+     sk_sp<VulkanTexture> fMsaaTexture;
+     sk_sp<VulkanTexture> fDepthStencilTexture;
+     bool fLoadMSAAFromResolve;
++    bool fReadsDst;
+ };
+ } // namespace skgpu::graphite
+ 

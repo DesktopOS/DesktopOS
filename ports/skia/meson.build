@@ -11,7 +11,7 @@ skia_source_lists = files(
   '../../external/skia/gn/gpu.gni',
   '../../external/skia/gn/graphite.gni',
 )
-skia_sources = files(
+skia_upstream_sources = files(
   run_command(
     find_program('python3'),
     files('../../tools/skia-sources.py'),
@@ -20,6 +20,22 @@ skia_sources = files(
     check: true,
   ).stdout().strip().split('\n'),
 )
+# Upstream files built from patched copies in place of the originals: patched/ mirrors
+# external/skia, and its build is searched for headers first. See README.md, Patches.
+skia_patch_program = find_program('patch')
+skia_patched_root = meson.current_build_dir() / 'patched'
+skia_patched_sources = []
+subdir('patched/src/gpu/graphite/vk')
+skia_patched_paths = []
+foreach patched : skia_patched_sources
+  skia_patched_paths += patched.full_path().replace(skia_patched_root, '')
+endforeach
+skia_sources = skia_patched_sources
+foreach source : skia_upstream_sources
+  if source.full_path().replace(skia_root, '') not in skia_patched_paths
+    skia_sources += source
+  endif
+endforeach
 # The same raster implementation and pixel order on host and target. Baseline
 # SIMD remains enabled (NEON / SSE2); higher x86 dispatch is added separately.
 skia_public_flags = [
@@ -137,7 +153,7 @@ skia_text_flags = harfbuzz_include + icu_public_flags + freetype_include + [
 
 # Skia's Vulkan memory allocator is AMD's VMA, at the revision Skia's DEPS pins. Its headers are
 # private to the Skia build; clients reach it through ports/skia/vulkan.cpp.
-skia_flags = ['-std=c++20', '-O3'] + skia_public_flags + [
+skia_flags = ['-std=c++20', '-O3', '-I' + skia_patched_root] + skia_public_flags + [
   '-I' + skia_root / 'src' / 'gpu' / 'vk' / 'vulkanmemoryallocator',
   '-I' + src_root / 'external' / 'vulkanmemoryallocator' / 'include',
 ]
