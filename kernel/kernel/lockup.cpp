@@ -49,7 +49,8 @@ constexpr unsigned kStaleWatches = 2;
 
 // How long the hardware watchdog waits for the next pet before resetting the machine, unless
 // watchdog= says otherwise. Long enough that the checks above find a lockup first and say what it
-// was, and a panic's report stays on the screen for a while before the reset.
+// was, and a panic's report, on a screen that shows it (watchdog.md), stays there a while before
+// the reset.
 //
 // Never less than the longest the thread can go between pets plus the longest a soft lockup takes
 // to find, with margin: a soft lockup on the processor holding the timer queue's next look stops

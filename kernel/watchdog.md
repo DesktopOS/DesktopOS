@@ -3,9 +3,10 @@
 Two watchdogs keep a stuck machine from staying stuck. The lockup watchdog, in
 the kernel, notices a processor that has stopped scheduling and panics, saying
 which and where. The machine's hardware watchdog resets a machine that has
-stopped altogether, including one that panicked. On the PC the
-[kept log](boot.md#the-kept-log) carries the last boot's text across that reset,
-so after it `logview -p` shows the panic or the last lines before the hang.
+stopped altogether, including one that panicked. On a PC whose memory survives
+that reset, the [kept log](boot.md#the-kept-log) carries the last boot's text
+across it, so after it `logview -p` shows the panic or the last lines before the
+hang.
 
 [`kernel/lockup.cpp`](kernel/lockup.cpp) is the lockup watchdog and
 [`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) the PC's hardware one.
@@ -65,8 +66,18 @@ Two gaps remain:
 
 The watchdog thread also pets the machine's hardware watchdog, which resets the
 machine if it goes sixty seconds without. So it resets a machine whose watchdog
-thread cannot run, whatever the reason, and one that panicked: a panic's report
-stays on the screen until then, and the kept log keeps it for the next boot.
+thread cannot run, whatever the reason, and one that panicked, whose report the
+kept log keeps for the next boot where memory survives the reset.
+
+A panic draws its report into the framebuffer firmware handed the loader
+([console.cpp](kernel/console.cpp)), so it is on the screen until the reset only
+while the display shows that framebuffer. A display driver that scans out
+buffers of its own, as the [AMD GPU driver](../drivers/amdgpu/README.md#the-display-engine)
+does once it presents and on any pipe other than the panel's, leaves the report
+where nothing shows it, and the screen keeps the last frame the display was
+given. On the EliteBook 745 G6, whose memory does not survive a reset either, a
+panic and a machine that stopped without one then look the same: a frozen
+picture, a reset a minute later, and a `Last reset:` that names the watchdog.
 
 `watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
 never less than 45, longer than the thread's longest interval plus the time a
