@@ -1512,6 +1512,9 @@ void images() {
   auto small = drawn(ui::image("small", picture(16, 8), "Small"), kRed);
   check(small.left == 24 && small.right == 40 && small.top == 28 && small.bottom == 36,
         "a small one is drawn at its own size in the middle, not enlarged");
+  auto fit = drawn(ui::image("fit", picture(16, 8), "Fit", ui::ImageSize::Fit), kRed);
+  check(fit.left == 0 && fit.right == 64 && fit.top == 16 && fit.bottom == 48,
+        "one drawn to fit grows to fill its room, keeping its proportions, centered");
   check(drawn(ui::image("none", nullptr, "None"), kRed).pixels == 0, "none draws nothing");
 
   ui::Tree measured;

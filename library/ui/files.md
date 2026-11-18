@@ -222,7 +222,7 @@ titled with its name. Its owner answers its keys through its own window
 if it changed, by its size or its modified time.
 
 A file is shown as the picture it holds, a pixel of it to a device pixel (an
-[image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
+[image](README.md#images) of `ImageSize::Fit`, which a window made larger than it grows), over a status line giving its size in pixels,
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
 it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
@@ -246,11 +246,12 @@ as the selection moves, placed beside the browser again. Where what it shows wou
 screen, as the compositor's [configuration](../../services/windows.md#window-and-buffer-lifetime)
 says it would not, the window is as large as the screen allows: a picture smaller, keeping its
 proportions, and text wrapped at the width there is room for, scrolling. The compositor makes it
-no smaller than a frame can be, so a tiny picture or a line of text is centered or leaves room
-below it. Once a
-person resizes it by its frame, it keeps the size they gave it, the picture made smaller to fit and
-text wrapping and scrolling within it, until it is closed; opened again, it sizes itself to what it
-shows once more. A person moving it leaves it where they put it.
+no smaller than a frame can be, so a tiny picture grows to fill it, and a line of text, or what
+the helper drew to a size of its own (a specimen, a page, a document's own picture), is centered
+or leaves room below it. Once a person resizes it by its frame, it keeps the size they gave it until
+it is closed: a picture or an animation is made smaller or larger to fit, keeping its proportions,
+from the pixels the helper decoded, at most 2048 across and down; what the helper drew to a size of its own is only made smaller; and text wraps and
+scrolls within it. Opened again, it sizes itself to what it shows once more. A person moving it leaves it where they put it.
 
 The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
 most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives

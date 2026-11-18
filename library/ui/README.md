@@ -576,12 +576,14 @@ an `SkImage`, as a decoded file is, rather than one of the framework's icons. It
 as the room it is given allows, keeping its proportions, centered in it, and on whole device
 pixels, but never at more than one of its pixels to a logical unit, so a small picture keeps its
 size rather than blurring, or with `ImageSize::Pixel` to a device pixel, so it shows exactly the
-pixels it has, as a [preview](files.md#previews) does; the tree's scale (`Tree::scale`) says how
-many device pixels a unit is. Drawn a pixel to a device pixel, it is copied unfiltered; otherwise it
-is smoothed, through mipmaps where it is drawn much smaller. Its content length is that largest
-size, so it fills only when declared to, and a column gives it the height its width leaves room
-for. It
-takes no input, and an accessibility provider sees it as an icon that does nothing, named by its
+pixels it has; the tree's scale (`Tree::scale`) says how many device pixels a unit is. With
+`ImageSize::Fit` it is a pixel to a device pixel at most only in how it measures: it is drawn as
+large as its room allows, larger than its pixels too, as a [preview](files.md#previews) draws a
+photo, though only where the room is a unit or more larger than it both ways, so a room rounded up
+to whole units around it leaves it sharp. Drawn a pixel to a device pixel, it is copied unfiltered;
+otherwise it is smoothed, through mipmaps where it is drawn much smaller. Its content length is
+that largest size, a pixel to a device pixel for `Fit`, so it fills only when declared to, and a
+column gives it the height its width leaves room for. It takes no input, and an accessibility provider sees it as an icon that does nothing, named by its
 `name`. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
 does not.
 

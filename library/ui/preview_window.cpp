@@ -350,9 +350,13 @@ Element PreviewWindow::text() {
 }
 
 // A picture, a pixel to a device pixel, over a status line saying what it is: its size and format,
-// a font's name, or which of a document's pages it is, with buttons going to the others.
+// a font's name, or which of a document's pages it is, with buttons going to the others. A picture
+// or an animation, in a window larger than it, grows to fill it; what the helper drew to a size of
+// its own, which would only blur, does not.
 Element PreviewWindow::pictured(const Lifetime &owner) {
-  auto picture = image("picture", preview_.image, title(), ImageSize::Pixel);
+  auto photo = preview_.kind == Preview::Kind::Picture || preview_.kind == Preview::Kind::Animation;
+  auto picture =
+      image("picture", preview_.image, title(), photo ? ImageSize::Fit : ImageSize::Pixel);
   picture.width = fill();
   picture.height = fill();
   auto room = column("room", {std::move(picture)});
