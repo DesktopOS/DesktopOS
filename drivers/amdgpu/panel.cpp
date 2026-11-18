@@ -13,6 +13,7 @@
 #include "smu.h"
 
 #include <algorithm>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/timer.h>
 #include <bit>
@@ -551,6 +552,9 @@ bool Panel::initializeChip(bool always) {
 }
 
 void Panel::gateClocks(const Mmio &mmio) {
+  if (base::commandLineOption("displaycg") == "0") {
+    return;
+  }
   if (mmio.read(kDcfclkCntl) & kDcfclkGateDisable) {
     base::logInfo("Letting the display controller's clock gate, which firmware left running.");
     mmio.modify(kDcfclkCntl, kDcfclkGateDisable, 0);

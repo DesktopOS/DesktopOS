@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <drm-uapi/drm_fourcc.h>
 #include <exception>
@@ -32,6 +33,13 @@ constexpr uint32_t kFormatB8G8R8X8 = 2;
 // not established; 256 bytes is a conservative choice, and the buffers in the laptop's Linux trace
 // were aligned far more.
 constexpr uint64_t kSurfaceAlignment = 256;
+
+// displaydcc=0 on the boot line: the display neither offers nor accepts the compressed layout, so
+// every surface it scans out is tiled or linear. See README.md#compressed-surfaces.
+bool compressedScanout() {
+  static const bool allowed = base::commandLineOption("displaydcc") != "0";
+  return allowed;
+}
 
 // A token's fields: the context in the top 24 bits, the timeline in the next 8, the sequence in the
 // low 32.
@@ -270,7 +278,7 @@ public:
     auto metaPitch = request.getMetaPitch();
     const auto &facts = owner_.info().facts();
     TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
-    auto compressed = modifier == tiled.compressedModifier;
+    auto compressed = compressedScanout() && (modifier == tiled.compressedModifier);
     auto gpu = object_->buffer->gpu();
     auto size = object_->buffer->size();
     auto layout = presenter->linear();
@@ -565,9 +573,13 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   if (device_.display) {
     const auto &facts = device_.info.facts();
     TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
-    auto modifiers = context.results().initPresentModifiers(2);
-    modifiers.set(0, tiled.compressedModifier);
-    modifiers.set(1, tiled.modifier);
+    if (compressedScanout()) {
+      auto modifiers = context.results().initPresentModifiers(2);
+      modifiers.set(0, tiled.compressedModifier);
+      modifiers.set(1, tiled.modifier);
+    } else {
+      context.results().initPresentModifiers(1).set(0, tiled.modifier);
+    }
   }
   context.reply();
   co_return;

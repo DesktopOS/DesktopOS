@@ -101,7 +101,8 @@ public:
   bool initializeChip(bool always = false);
 
   // Lets the display controller's clock gate while idle, as amdgpu's dcn10_init_hw does ("enable
-  // all DCN clock gating"), where firmware leaves it running: at bind, and by restoreEngine.
+  // all DCN clock gating"), where firmware leaves it running: at bind, and by restoreEngine. Not
+  // with displaycg=0 on the boot line, which leaves it as firmware did.
   static void gateClocks(const Mmio &mmio);
 
   // Sets the display engine up again, from the state waking leaves (and, for a check, from the

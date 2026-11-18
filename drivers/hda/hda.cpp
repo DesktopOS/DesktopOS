@@ -13,6 +13,7 @@
 #include <audio.rpc.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -1019,7 +1020,8 @@ base::Task watchPins(BoundDevice &device) {
 }
 // Until the codec has been heard to send an unsolicited response, which only a display's change
 // prompts, its pins are read every two seconds as well, so a codec that sends none still follows
-// its displays. Linux's driver learns of changes from the GPU's driver instead.
+// its displays. Linux's driver learns of changes from the GPU's driver instead. hdmipoll=0 on the
+// boot line leaves it to unsolicited responses and the reads at discovery.
 base::Task pollPins(BoundDevice &device) {
   try {
     while (!device.dead && !device.heard) {
@@ -1466,7 +1468,9 @@ public:
     executor_.spawn(watchdog(*bound));
     if (bound->hdmi) {
       executor_.spawn(watchPins(*bound));
-      executor_.spawn(pollPins(*bound));
+      if (base::commandLineOption("hdmipoll") != "0") {
+        executor_.spawn(pollPins(*bound));
+      }
     } else {
       executor_.spawn(watchJack(*bound));
     }

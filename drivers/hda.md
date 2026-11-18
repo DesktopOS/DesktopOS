@@ -64,7 +64,7 @@ jack is polled; each one has every pin read again. Linux's driver learns of disp
 GPU's driver instead, so until the codec has sent one, which only a display's change prompts,
 its pins are also read every two seconds. Each change is logged with what found it (`at
 discovery`, `polling` or `an unsolicited response`), and the first unsolicited response ends
-the polling. The controller takes unsolicited responses into its response ring only with
+the polling; `hdmipoll=0` on the boot line leaves it out. The controller takes unsolicited responses into its response ring only with
 `GCTL`'s UNSOL bit, which the driver sets as Linux's `azx_init_chip` does. Whether the laptop's
 codec sends one when a display comes or goes is untried. A session sets up its pin's converter as
 Linux prepares an HDMI stream: digital output on for PCM, two channels in the first two

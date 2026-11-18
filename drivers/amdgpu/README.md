@@ -1148,7 +1148,8 @@ hub's view of the frame buffer and its arbitration, and the system aperture, rec
 the panel goes off in the order amdgpu's display core first writes each register in the
 laptop's trace ([dcn.h](dcn.h)). Of those, the display controller's clock gating
 (`DCFCLK_CNTL`'s gate disable), which firmware leaves off, is then turned on as amdgpu's
-`dcn10_init_hw` turns it on, and at bind too (`Panel::gateClocks`). The pipe itself, its timing,
+`dcn10_init_hw` turns it on, and at bind too (`Panel::gateClocks`), unless `displaycg=0` on the
+boot line leaves it as firmware did. The pipe itself, its timing,
 stream and plane, is worked out
 from the panel's mode each time, as a connector's is; the mode is firmware's, read from the
 first timing generator when the panel is attached, or its EDID's after starting with the lid
@@ -1697,7 +1698,9 @@ as it is. On the laptop on 2026-11-17 (production build `1650a28ce986`), RADV ma
 swapchain images in the compressed layout, they were presented at 60 Hz, and the screen looked
 right; that run's log was not checked for underflows. Drawing into them cost about a tenth less
 GPU time than into tiled images without DCC (see [the drawing
-library](../../library/drawing/README.md#presenting)).
+library](../../library/drawing/README.md#presenting)). `displaydcc=0` on the boot line offers only
+the tiled layout and refuses a compressed present, so nothing the display scans out is
+compressed.
 
 ### The hardware cursor
 
