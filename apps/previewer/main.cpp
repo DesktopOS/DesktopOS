@@ -520,7 +520,8 @@ public:
     opened_ = true;
     if (width != 0 && height != 0) {
       auto scale = request.getScale();
-      Asked asked{width, height, std::isfinite(scale) ? std::clamp(scale, 0.25f, 8.0f) : 1.0f};
+      Asked asked{width, height, std::isfinite(scale) ? std::clamp(scale, 0.25f, 8.0f) : 1.0f,
+                  request.getFill(), request.getPage()};
       status = shown_.open(request.getPath().cStr(), asked, answer, pages);
     }
     answer.setStatus(status);

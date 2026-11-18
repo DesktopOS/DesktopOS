@@ -61,6 +61,10 @@ struct Preview {
   // The pixels, upright and no larger than asked for, while Decoded.
   sk_sp<SkImage> image;
 
+  // It has no size in pixels of its own, so it is drawn as sharply at any size: an SVG, a font's
+  // specimen or a document's page.
+  bool scalable = false;
+
   // Or the text, while Decoded: UTF-8, as far as it is, with a newline ending each line, and
   // whether it is only the start of the file, which held more than kLargestPreviewText bytes.
   std::string text;
@@ -100,6 +104,19 @@ struct Playback {
   bool unavailable = false; // It could not play: there is no audio output.
 };
 
+// How a file is to be decoded: to no more than `width` by `height` pixels, or, for 0, as many as
+// the screen the window is on has; what has no size in pixels of its own drawn at its own size, or
+// with `fill` as large as fits that, as for a window a person has made that size; and a document's
+// page `page` drawn first. With `settle`, the owner waits for a moment first, and decodes only if
+// the window still wants it (PreviewWindow::wants), since it is asked as a person resizes the
+// window and each step of their drag asks again.
+struct Decoding {
+  uint32_t width = 0, height = 0;
+  bool fill = false;
+  uint32_t page = 0;
+  bool settle = false;
+};
+
 // What a person asks of what a preview shows, which the owner passes on to what shows it.
 struct Asking {
   enum class Kind : uint8_t {
@@ -116,10 +133,10 @@ struct Asking {
 class Export PreviewWindow {
 public:
   struct Options {
-    // Decodes the picture at `path` to no more than `width` by `height` pixels, or reads the text
-    // it holds, and calls decoded() with the same `request`, now or later. Without it, nothing is
-    // previewed and the window never opens. An owner that has stopped need not answer.
-    std::function<void(std::string path, uint32_t width, uint32_t height, uint64_t request)> decode;
+    // Decodes the picture at `path` as `decoding` says, or reads the text it holds, and calls
+    // decoded() with the same `request`, now or later. Without it, nothing is previewed and the
+    // window never opens. An owner that has stopped need not answer.
+    std::function<void(std::string path, Decoding decoding, uint64_t request)> decode;
 
     // Ends the decode under way, or the helper kept for the file shown (an animation, a document
     // or a playing recording), as the window closing or showing another file makes it unwanted.
@@ -132,10 +149,8 @@ public:
     std::function<void(uint64_t request, Asking asking)> ask;
   };
 
-  // The size it shows a file's card at, in logical units, and the most pixels across and down a
-  // picture is decoded at.
+  // The size it shows a file's card at, in logical units.
   static constexpr float kCardWidth = 360, kCardHeight = 280;
-  static constexpr uint32_t kPixels = 2048;
   static constexpr const char *kPopup = "preview";
 
   explicit PreviewWindow(Options options);
@@ -160,8 +175,12 @@ public:
   // unless it is the same file, unchanged.
   void follow(const Item *item);
 
-  // A decode decode() was asked for. One for a request since superseded is ignored.
+  // A decode decode() was asked for. One for a request since superseded is ignored, and one that
+  // only redraws what is shown at a new size leaves it shown if it fails.
   void decoded(uint64_t request, Preview preview);
+
+  // Whether `request` is the decode it waits for, which a later one supersedes.
+  bool wants(uint64_t request) const { return request != 0 && request == pending_; }
 
   // An animation's next frame, for the decode `request` answered, shown in place of the last. One
   // for a request no longer shown is ignored.
@@ -195,7 +214,10 @@ public:
   // The size its window is given within `room`, for what it shows: a picture a pixel to a device
   // pixel, or text whole without wrapping, with the status line below either, as large as the
   // room allows, keeping a picture's proportions; or a card. What it showed before, while what it
-  // is to show next decodes. The compositor makes a window no smaller than its frame can be.
+  // is to show next decodes. The compositor makes a window no smaller than its frame can be. Once a
+  // person has resized it (Room::resized), files are decoded for the size they gave it, and what
+  // is shown is decoded again when that size would show it at more pixels than it has, or draw
+  // what is scalable at another size.
   Size size(const Room &room);
 
   // Preview, on Space, for the owner's commands: opens the window showing the browser's selection,
@@ -215,6 +237,11 @@ public:
 private:
   // Lets go of the helper decoding for the window or kept for what it shows, if any.
   void release();
+  // How the file shown is to be decoded, and asks for what is shown to be decoded again at the size
+  // a person has given the window, where that would show it better.
+  Decoding decoding(bool settle) const;
+  void redecode();
+  void redraw(Decoding decoding);
   Element card();
   Element text();
   Element pictured(const Lifetime &owner);
@@ -245,5 +272,13 @@ private:
 
   // The size last given, kept while the next decodes.
   std::optional<Size> sized_;
+
+  // The size of its content a person gave it, in logical units, and device pixels to a unit there,
+  // until it closes; and whether the decode waited for only redraws what is shown at that size.
+  std::optional<Size> given_;
+  float scale_ = 1;
+  bool redrawing_ = false;
+  // The pixels across and down the last decode asked for, 0 for the screen's.
+  Size asked_;
 };
 } // namespace desktop::ui::files

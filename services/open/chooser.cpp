@@ -24,9 +24,9 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
           },
           "/Home",
           {.decode =
-               [this](std::string path, uint32_t width, uint32_t height, uint64_t asked) {
+               [this](std::string path, ui::files::Decoding decoding, uint64_t asked) {
                  ui::files::decode(previewer_, host, dialog_.preview(), lifetime_, std::move(path),
-                                   width, height, asked);
+                                   decoding, asked);
                },
            .stop = [this] { previewer_.stop(); },
            .ask =

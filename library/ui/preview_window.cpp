@@ -87,8 +87,61 @@ void PreviewWindow::show(const Item *item) {
   release();
   if (item_ && !item_->folder) {
     pending_ = ++requests_;
-    options_.decode(item_->path, kPixels, kPixels, pending_);
+    auto decoding = this->decoding(false);
+    asked_ = {static_cast<float>(decoding.width), static_cast<float>(decoding.height)};
+    options_.decode(item_->path, decoding, pending_);
   }
+}
+
+// For the size a person gave the window, where they have: its content's pixels but for the status
+// line, with what is scalable drawn to fill them. Otherwise as many as the screen has.
+Decoding PreviewWindow::decoding(bool settle) const {
+  Decoding decoding;
+  decoding.settle = settle;
+  decoding.page = turning_.value_or(preview_.page);
+  if (given_) {
+    decoding.width = static_cast<uint32_t>(std::max(1.0f, std::floor(given_->width * scale_)));
+    decoding.height = static_cast<uint32_t>(
+        std::max(1.0f, std::floor(std::max(0.0f, given_->height - kStatusBarHeight) * scale_)));
+    decoding.fill = true;
+  }
+  return decoding;
+}
+
+// What is shown again, at the size a person has given the window, where that shows it better: a
+// picture decoded smaller than it is, which the window would show larger than it was decoded, or
+// anything scalable that would be drawn at another size. What it shows stays until the answer
+// comes, and if that fails.
+void PreviewWindow::redecode() {
+  if (!given_ || !item_ || item_->folder || preview_.status != Preview::Status::Decoded ||
+      !preview_.image || preview_.kind == Preview::Kind::Sound) {
+    return;
+  }
+  // A file still decoding for the first time is looked at again once it answers.
+  if (pending_ && !redrawing_) {
+    return;
+  }
+  auto decoding = this->decoding(true);
+  auto width = static_cast<float>(preview_.image->width());
+  auto height = static_cast<float>(preview_.image->height());
+  auto grows = std::min(static_cast<float>(decoding.width) / width,
+                        static_cast<float>(decoding.height) / height);
+  // By two pixels or more along its longer side, so rounding never asks again.
+  auto changes = std::abs(grows - 1) * std::max(width, height) >= 2;
+  auto smaller = preview_.image->width() < static_cast<int>(preview_.width) ||
+                 preview_.image->height() < static_cast<int>(preview_.height);
+  if (!changes || (!preview_.scalable && (grows < 1 || !smaller))) {
+    return;
+  }
+  redraw(decoding);
+}
+
+// Asks for what is shown to be decoded again, superseding any such decode already asked for.
+void PreviewWindow::redraw(Decoding decoding) {
+  redrawing_ = true;
+  pending_ = ++requests_;
+  asked_ = {static_cast<float>(decoding.width), static_cast<float>(decoding.height)};
+  options_.decode(item_->path, decoding, pending_);
 }
 
 void PreviewWindow::release() {
@@ -99,6 +152,7 @@ void PreviewWindow::release() {
   }
   pending_ = 0;
   answered_ = 0;
+  redrawing_ = false;
 }
 
 void PreviewWindow::close() {
@@ -114,6 +168,7 @@ void PreviewWindow::close() {
   seconds_.set(0);
   document_.reset();
   sized_.reset();
+  given_.reset();
   release();
 }
 
@@ -142,13 +197,33 @@ void PreviewWindow::decoded(uint64_t request, Preview preview) {
     return;
   }
   pending_ = 0;
+  auto redrawn = std::exchange(redrawing_, false);
+  if (redrawn && preview.status != Preview::Status::Decoded) {
+    // What was shown stays, though its helper, which a new decode ends, is gone.
+    answered_ = 0;
+    turning_.reset();
+    return;
+  }
+  // A page turned to while it was drawn again is asked of the new helper.
+  auto turning = redrawn ? turning_ : std::nullopt;
   answered_ = request;
   preview_ = std::move(preview);
+  turning_.reset();
   if (preview_.status == Preview::Status::Decoded && !preview_.image && !preview_.text.empty()) {
     document_ = std::make_shared<editor::Document>(preview_.text);
     widths_ = editor::widths(*document_, textOptions().tabWidth);
     widest_ = widths_.empty() ? 0 : *std::max_element(widths_.begin(), widths_.end());
     wrappedColumns_ = 0;
+  }
+  if (turning && *turning != preview_.page && preview_.kind == Preview::Kind::Document &&
+      options_.ask) {
+    turning_ = turning;
+    options_.ask(answered_, {.kind = Asking::Kind::Page, .page = *turning});
+  }
+  // The window was resized again while this decoded.
+  auto now = decoding(false);
+  if (now.width != asked_.width || now.height != asked_.height) {
+    redecode();
   }
 }
 
@@ -183,6 +258,11 @@ void PreviewWindow::turn(int pages) {
     return;
   }
   turning_ = static_cast<uint32_t>(to);
+  // While the page shown is being drawn again, the helper drawing it is to draw this one instead.
+  if (redrawing_) {
+    redraw(decoding(false));
+    return;
+  }
   options_.ask(answered_, {.kind = Asking::Kind::Page, .page = *turning_});
 }
 
@@ -209,6 +289,16 @@ void PreviewWindow::playOrPause() {
 }
 
 Size PreviewWindow::size(const Room &room) {
+  // The size a person gave it, which what it shows is decoded for from now on.
+  if (room.resized && room.given.width > 0 && room.given.height > 0) {
+    auto scale = room.scale > 0 ? room.scale : 1.0f;
+    if (!given_ || given_->width != room.given.width || given_->height != room.given.height ||
+        scale_ != scale) {
+      given_ = room.given;
+      scale_ = scale;
+      redecode();
+    }
+  }
   // In whole units, held to the room.
   auto held = [&room](float width, float height) {
     return Size{std::ceil(std::min(width, room.width)), std::ceil(std::min(height, room.height))};
@@ -350,13 +440,12 @@ Element PreviewWindow::text() {
 }
 
 // A picture, a pixel to a device pixel, over a status line saying what it is: its size and format,
-// a font's name, or which of a document's pages it is, with buttons going to the others. A picture
-// or an animation, in a window larger than it, grows to fill it; what the helper drew to a size of
-// its own, which would only blur, does not.
+// a font's name, or which of a document's pages it is, with buttons going to the others. In a
+// window a person has made larger than it, it grows to fill it until it is decoded again at that
+// size.
 Element PreviewWindow::pictured(const Lifetime &owner) {
-  auto photo = preview_.kind == Preview::Kind::Picture || preview_.kind == Preview::Kind::Animation;
   auto picture =
-      image("picture", preview_.image, title(), photo ? ImageSize::Fit : ImageSize::Pixel);
+      image("picture", preview_.image, title(), given_ ? ImageSize::Fit : ImageSize::Pixel);
   picture.width = fill();
   picture.height = fill();
   auto room = column("room", {std::move(picture)});

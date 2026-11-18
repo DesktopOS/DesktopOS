@@ -11,7 +11,8 @@ namespace desktop::ui {
 // How large a picture may be drawn: at most one of its pixels to a logical unit, so it looks the
 // size it would on a display at the unit scale, or to a device pixel, so it shows exactly the
 // pixels it has; or as large as the room allows, larger than its pixels where there is more room
-// than they fill, as a preview does, though its content length is still a pixel to a device pixel.
+// than they fill, as a preview a person has resized does, though its content length is still a
+// pixel to a device pixel.
 enum class ImageSize : uint8_t { Unit, Pixel, Fit };
 
 // A picture drawn as large as the room it is given allows, keeping its proportions and centered in

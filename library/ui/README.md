@@ -578,8 +578,8 @@ pixels, but never at more than one of its pixels to a logical unit, so a small p
 size rather than blurring, or with `ImageSize::Pixel` to a device pixel, so it shows exactly the
 pixels it has; the tree's scale (`Tree::scale`) says how many device pixels a unit is. With
 `ImageSize::Fit` it is a pixel to a device pixel at most only in how it measures: it is drawn as
-large as its room allows, larger than its pixels too, as a [preview](files.md#previews) draws a
-photo, though only where the room is a unit or more larger than it both ways, so a room rounded up
+large as its room allows, larger than its pixels too, as a [preview](files.md#previews) a person has
+resized draws what it shows until it is decoded again at that size, though only where the room is a unit or more larger than it both ways, so a room rounded up
 to whole units around it leaves it sharp. Drawn a pixel to a device pixel, it is copied unfiltered;
 otherwise it is smoothed, through mipmaps where it is drawn much smaller. Its content length is
 that largest size, a pixel to a device pixel for `Fit`, so it fills only when declared to, and a
@@ -778,7 +778,9 @@ it may take (`Room`), the most content a floating window may have on the screen,
 own [configuration](../../services/windows.md#window-and-buffer-lifetime) gives it, with the
 screen's scale and the fixed-width cell, and the dialog is given each new size at once. Once a
 person resizes it by its frame, it keeps their size until it closes, so it is sized to what it shows
-again only when it is next opened. A preview sizes itself so.
+again only when it is next opened. Until then the room says it was resized and gives the size its
+content has (`Room::resized`, `Room::given`), and each change to it rebuilds the declaration, so
+what the dialog shows can follow the size a person gives it. A preview sizes itself so.
 
 The host opens a popup when a declaration first includes it, once its window has presented a
 frame to place it by, and gives it a window host of its own that draws with the same fonts and

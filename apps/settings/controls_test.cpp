@@ -3529,17 +3529,15 @@ void previewing() {
   namespace files = ui::files;
   struct Asked {
     std::string path;
-    uint32_t width = 0, height = 0;
+    files::Decoding decoding;
     uint64_t request = 0;
   };
   std::vector<Asked> asked;
   int stopped = 0;
   std::vector<std::pair<uint64_t, files::Asking>> askings;
   files::PreviewWindow window(
-      {.decode =
-           [&](std::string path, uint32_t width, uint32_t height, uint64_t request) {
-             asked.push_back({std::move(path), width, height, request});
-           },
+      {.decode = [&](std::string path, files::Decoding decoding,
+                     uint64_t request) { asked.push_back({std::move(path), decoding, request}); },
        .stop = [&] { ++stopped; },
        .ask = [&](uint64_t request,
                   files::Asking asking) { askings.emplace_back(request, asking); }});
@@ -3556,10 +3554,14 @@ void previewing() {
   ui::Lifetime owner;
   // A screen with room for a window 1600 by 1000, at the unit scale.
   ui::Room room{1600, 1000, 1, {8, 16}};
-  // What the window declares, laid out as its host would, at the size it asks for.
+  // What the window declares, laid out as its host would, at the size it asks for, or the size a
+  // person gave it.
   auto declared = [&](ui::Tree &tree) {
     auto popup = window.popup(owner);
     auto size = popup.fit(room);
+    if (room.resized) {
+      size = room.given;
+    }
     tree.update(std::move(popup.content));
     tree.scale(room.scale);
     tree.layout(size.width, size.height, 0);
@@ -3587,9 +3589,9 @@ void previewing() {
         "with one, it is there while the table has focus");
   command.run();
   check(window.shown() && asked.size() == 1 && asked[0].path == "/Pictures/photo.png" &&
-            asked[0].width == files::PreviewWindow::kPixels &&
-            asked[0].height == files::PreviewWindow::kPixels,
-        "it opens and asks for the selected file at the window's pixels");
+            asked[0].decoding.width == 0 && asked[0].decoding.height == 0 &&
+            !asked[0].decoding.fill && !asked[0].decoding.settle,
+        "it opens and asks for the selected file at as many pixels as the screen has");
 
   check(!window.ready(), "its window waits to open until it has something to show");
 
@@ -3853,6 +3855,91 @@ void previewing() {
   command.run();
   check(!window.shown() && !window.item(), "and closes it");
   check(stopped == before + 1, "stopping the helper kept for what it showed, which may be playing");
+
+  // Once a person resizes it, files are decoded for the size they gave it, and what is shown again
+  // where that would show it better, once they stop.
+  browser.select("photo.png");
+  window.show(browser.selection());
+  window.decoded(asked.back().request,
+                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  declared(tree);
+  count = asked.size();
+  room.resized = true;
+  room.given = {1200, 600 + ui::kStatusBarHeight};
+  declared(tree);
+  check(asked.size() == count + 1 && asked.back().path == "/Pictures/photo.png" &&
+            asked.back().decoding.width == 1200 && asked.back().decoding.height == 600 &&
+            asked.back().decoding.fill && asked.back().decoding.settle,
+        "made larger than the picture was decoded, it asks for it again at that size");
+  check(window.preview().image && window.preview().image->width() == 800 && tree.find("picture"),
+        "showing what it has meanwhile");
+  room.given = {1400, 700 + ui::kStatusBarHeight};
+  declared(tree);
+  auto settled = asked.back().request;
+  check(asked.size() == count + 2 && !window.wants(asked[count].request) && window.wants(settled),
+        "each step of a resize supersedes the last");
+  SkBitmap larger;
+  larger.allocN32Pixels(1400, 700);
+  larger.eraseColor(SK_ColorRED);
+  larger.setImmutable();
+  window.decoded(settled, {files::Preview::Status::Decoded, "PNG", 1600, 800, larger.asImage()});
+  room.given = {1000, 500 + ui::kStatusBarHeight};
+  declared(tree);
+  check(window.preview().image->width() == 1400 && asked.size() == count + 2,
+        "made smaller, a picture is not decoded again");
+  room.given = {2000, 1000 + ui::kStatusBarHeight};
+  declared(tree);
+  check(asked.size() == count + 3, "made larger still, it is");
+  window.decoded(asked.back().request,
+                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  declared(tree);
+  check(asked.size() == count + 3, "but never past its own size");
+
+  browser.select("notes.txt");
+  window.follow(browser.selection());
+  browser.select("photo.png");
+  window.follow(browser.selection());
+  check(asked.back().decoding.width == 2000 && asked.back().decoding.height == 1000 &&
+            asked.back().decoding.fill && !asked.back().decoding.settle,
+        "another file is decoded for the size given, at once");
+
+  // A document's page is drawn again at each size, staying on its page.
+  auto paged = asked.back().request;
+  SkBitmap page;
+  page.allocN32Pixels(1000, 1000);
+  page.eraseColor(SK_ColorWHITE);
+  page.setImmutable();
+  window.decoded(paged, {.status = files::Preview::Status::Decoded,
+                         .format = "PDF",
+                         .width = 612,
+                         .height = 612,
+                         .image = page.asImage(),
+                         .scalable = true,
+                         .kind = files::Preview::Kind::Document,
+                         .pages = 3});
+  window.turn(1);
+  window.paged(paged, 1, page.asImage());
+  count = asked.size();
+  room.given = {800, 800 + ui::kStatusBarHeight};
+  declared(tree);
+  check(asked.size() == count + 1 && asked.back().decoding.page == 1 &&
+            asked.back().decoding.width == 800 && asked.back().decoding.fill,
+        "a page made smaller is drawn again at that size, on the page shown");
+  auto turnings = askings.size();
+  window.turn(1);
+  check(askings.size() == turnings && asked.size() == count + 2 &&
+            asked.back().decoding.page == 2 && !asked.back().decoding.settle,
+        "a page turned to meanwhile is the one drawn again");
+  window.decoded(asked.back().request, {.status = files::Preview::Status::Failed});
+  check(window.preview().image && window.preview().page == 1,
+        "and if that fails, what was shown stays");
+
+  window.close();
+  room = {1600, 1000, 1, {8, 16}};
+  window.show(browser.selection());
+  check(asked.back().decoding.width == 0 && !asked.back().decoding.fill,
+        "closed and opened again, it decodes for the screen once more");
+  window.close();
 
   files::PreviewWindow without({});
   without.show(browser.selection());

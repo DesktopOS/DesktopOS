@@ -97,6 +97,7 @@ Document::~Document() {
   asked_ = asked;
   answer.setKind(::PreviewKind::DOCUMENT);
   answer.setFormat("PDF");
+  answer.setScalable(true);
   auto *document = FPDF_LoadMemDocument64(contents_->data(), contents_->size(), nullptr);
   if (!document) {
     auto error = FPDF_GetLastError();
@@ -119,12 +120,14 @@ Document::~Document() {
     answer.setTitle(text.substr(0, 200));
   }
 
+  auto first = static_cast<int>(std::min(asked.page, static_cast<uint32_t>(pages_ - 1)));
+  answer.setPage(static_cast<uint32_t>(first));
   FS_SIZEF size{};
-  if (FPDF_GetPageSizeByIndexF(document, 0, &size)) {
+  if (FPDF_GetPageSizeByIndexF(document, first, &size)) {
     answer.setWidth(static_cast<uint32_t>(std::lround(size.width)));
     answer.setHeight(static_cast<uint32_t>(std::lround(size.height)));
   }
-  auto status = draw(0, pages);
+  auto status = draw(first, pages);
   if (status == ::PreviewStatus::DECODED) {
     setPixels(answer.initPixels(), given_);
   }
@@ -144,7 +147,7 @@ Document::~Document() {
 }
 
 // Draws page `index` on white, a point to kUnitsPerPoint units at the scale asked for, or smaller
-// to fit the size asked for, keeping its proportions.
+// to fit the size asked for, or as large as fits it when asked to fill it, keeping its proportions.
 ::PreviewStatus Document::draw(int index, Pages &pages) {
   auto *document = static_cast<FPDF_DOCUMENT>(document_);
   FS_SIZEF size{};
@@ -152,9 +155,7 @@ Document::~Document() {
       !(size.height > 0)) {
     return ::PreviewStatus::FAILED;
   }
-  auto scale =
-      std::min({kUnitsPerPoint * asked_.scale, static_cast<float>(asked_.width) / size.width,
-                static_cast<float>(asked_.height) / size.height});
+  auto scale = asked_.drawn(size.width, size.height, kUnitsPerPoint * asked_.scale);
   auto across = std::clamp(static_cast<int>(std::lround(size.width * scale)), 1,
                            static_cast<int>(asked_.width));
   auto down = std::clamp(static_cast<int>(std::lround(size.height * scale)), 1,

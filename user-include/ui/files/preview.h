@@ -50,9 +50,11 @@ public:
 
   // Decodes the picture at `path`, an absolute path, to no more than `width` by `height` pixels,
   // keeping its proportions, or reads the text it holds, drawing what has no size in pixels of its
-  // own at `scale` pixels to a logical unit. Ends the file shown before, if there is one, whose
-  // decode, if it is under way, answers Stopped.
-  base::Async<Preview> decode(std::string path, uint32_t width, uint32_t height, float scale = 1);
+  // own at `scale` pixels to a logical unit, or with `fill` as large as fits, and a document's page
+  // `page` first. Ends the file shown before, if there is one, whose decode, if it is under way,
+  // answers Stopped.
+  base::Async<Preview> decode(std::string path, uint32_t width, uint32_t height, float scale = 1,
+                              bool fill = false, uint32_t page = 0);
 
   // The next frame of the animation the last decode answered, once it is due to be shown, the
   // first frame having been due when that decode answered; or null once the animation has ended,
@@ -81,6 +83,8 @@ public:
   // Ends the file shown: its helper, and any decode or frame under way, which answers promptly.
   void stop();
 
+  base::Executor &executor() { return executor_; }
+
 private:
   struct Running;
   base::Executor &executor_;
@@ -88,15 +92,18 @@ private:
   uint64_t generation_ = 0;
 };
 
-// Decodes `path` with `previewer` as a host's asynchronous work, at the scale of the host's window,
-// and gives what it answers to the window's decoded() unless `owner` has been canceled, drawing it
-// when it arrives; then gives an animation's frames to the window's frame() as each is due, or
-// plays a recording and gives where it has got to to the window's played(), until the previewer
-// moves on. For PreviewWindow::Options::decode, with the previewer's stop() for its
-// stop.
+// How long a decode asked to settle waits, for a person resizing the window to stop.
+inline constexpr uint64_t kSettle = 250000; // microseconds
+
+// Decodes `path` with `previewer` as a host's asynchronous work, as `decoding` says, at the scale
+// of the host's window and as many pixels as its screen has for 0, and gives what it answers to the
+// window's decoded() unless `owner` has been canceled, drawing it when it arrives; then gives an
+// animation's frames to the window's frame() as each is due, or plays a recording and gives where
+// it has got to to the window's played(), until the previewer moves on. One asked to settle waits
+// kSettle first, and decodes only if the window still wants it. For
+// PreviewWindow::Options::decode, with the previewer's stop() for its stop.
 Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
-                   const Lifetime &owner, std::string path, uint32_t width, uint32_t height,
-                   uint64_t request);
+                   const Lifetime &owner, std::string path, Decoding decoding, uint64_t request);
 
 // Does what a person asked of what the decode `request` answered with `previewer`, as a host's
 // asynchronous work, and gives the answer to the window unless `owner` has been canceled: a page to

@@ -243,6 +243,7 @@ bool isFont(const SkData &contents) {
     return ::PreviewStatus::UNKNOWN;
   }
   answer.setKind(::PreviewKind::FONT);
+  answer.setScalable(true);
   answer.setFormat(tag == "ttcf"   ? "font collection"
                    : tag == "OTTO" ? "OpenType font"
                                    : "TrueType font");
@@ -251,7 +252,8 @@ bool isFont(const SkData &contents) {
   auto title = std::string(family.c_str()) + " " + styleOf(typeface->fontStyle());
   answer.setTitle(title.substr(0, 200));
 
-  // Laid out in logical units, and drawn at the scale asked for, or smaller to fit.
+  // Laid out in logical units, and drawn at the scale asked for, or smaller to fit, or as large as
+  // fits when asked to fill.
   SkFont measuring(typeface, 12);
   auto lines = linesFor(measuring);
   float height = kMargin;
@@ -263,8 +265,7 @@ bool isFont(const SkData &contents) {
     height += metrics.fDescent - metrics.fAscent + kGap;
   }
   height += kMargin - kGap;
-  auto scale = std::min({asked.scale, static_cast<float>(asked.width) / kWidth,
-                         static_cast<float>(asked.height) / height});
+  auto scale = asked.drawn(kWidth, height, asked.scale);
   auto across = std::max(1, static_cast<int>(std::lround(kWidth * scale)));
   auto down = std::max(1, static_cast<int>(std::lround(height * scale)));
   answer.setWidth(static_cast<uint32_t>(across));

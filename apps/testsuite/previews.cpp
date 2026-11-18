@@ -350,6 +350,9 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(preview.image && preview.image->width() == 1280 &&
                    near(colorAt(preview, 0, 0), SK_ColorWHITE) && inked(preview) > 1000,
                "and shows a specimen of it, at the scale asked for");
+  preview = co_await previewer.decode("/Desktop/Fonts/Cousine-Regular.ttf", 1000, 10000, 1, true);
+  checks.check(preview.scalable && preview.image && preview.image->width() == 1000,
+               "or filling the size asked for, as a window a person resized asks");
   preview = co_await previewer.decode("/Desktop/Fonts/NotoSansArabic.ttf", 2048, 2048, 1);
   checks.check(preview.kind == Kind::Font && preview.image && preview.image->width() == 640 &&
                    inked(preview) > 500,
@@ -378,6 +381,13 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(pageTwo && near(colorAt(secondPage, 0.5f, 0.5f), SK_ColorBLUE),
                "and another page when asked for it");
   checks.check(!(co_await previewer.page(2)), "but not a page it does not have");
+  preview = co_await previewer.decode(shapes, 600, 600, 1, true, 1);
+  checks.check(preview.status == Status::Decoded && preview.scalable && preview.page == 1 &&
+                   sized(preview, 600, 300) && near(colorAt(preview, 0.5f, 0.5f), SK_ColorBLUE),
+               "a page asked for first is drawn first, filling the size asked for");
+  preview = co_await previewer.decode(shapes, 600, 600, 1, false, 7);
+  checks.check(preview.page == 1 && near(colorAt(preview, 0.5f, 0.5f), SK_ColorBLUE),
+               "and one it does not have, its last");
   preview = co_await previewer.decode(words, 2048, 2048, 2);
   checks.check(preview.status == Status::Decoded && sized(preview, 533, 267) &&
                    inked(preview) > 100,
@@ -399,6 +409,10 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                "one giving only a view box at the view box's");
   preview = co_await previewer.decode(folder + "/words.svg", 2048, 2048, 1);
   checks.check(preview.format == "SVG" && inked(preview) > 50, "and its text is drawn");
+  preview = co_await previewer.decode(folder + "/halves.svg", 300, 300, 1, true);
+  checks.check(preview.scalable && sized(preview, 300, 150) &&
+                   near(colorAt(preview, 0.9f, 0.5f), SK_ColorBLUE),
+               "an SVG asked to fill is drawn as large as fits");
   preview = co_await previewer.decode(folder + "/page.xml", 2048, 2048, 1);
   checks.check(preview.status == Status::Decoded && preview.kind == Kind::Text,
                "XML that is not SVG is text");

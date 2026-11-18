@@ -748,9 +748,9 @@ private:
   ui::files::Browser browser_;
   ui::files::PreviewWindow preview_{
       {.decode =
-           [this](std::string path, uint32_t width, uint32_t height, uint64_t request) {
-             ui::files::decode(previewer_, host, preview_, lifetime_, std::move(path), width,
-                               height, request);
+           [this](std::string path, ui::files::Decoding decoding, uint64_t request) {
+             ui::files::decode(previewer_, host, preview_, lifetime_, std::move(path), decoding,
+                               request);
            },
        .stop = [this] { previewer_.stop(); },
        .ask =

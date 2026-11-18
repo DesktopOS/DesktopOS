@@ -77,8 +77,11 @@ interface Preview {
   # first of it in `contents`: a picture's pixels, an animation's first frame, or the start of the
   # text. Pixels are no more than `width` by `height`, a larger picture made smaller to fit, keeping
   # its proportions. `scale` is how many pixels the preview shows to a logical unit, which says how
-  # finely to draw what has no size in pixels of its own. Called once, first.
-  open @0 (path :Text, width :UInt32, height :UInt32, scale :Float32) -> (
+  # finely to draw what has no size in pixels of its own: at its own size at that scale, or with
+  # `fill`, as large as fits `width` by `height`, as for a window a person has made that size. A
+  # document draws page `page` first, or its last for a page it does not have. Called once, first.
+  open @0 (path :Text, width :UInt32, height :UInt32, scale :Float32, fill :Bool,
+           page :UInt32) -> (
     status :PreviewStatus,
     kind :PreviewKind,
 
@@ -122,7 +125,14 @@ interface Preview {
     text :UInt32,
     partial :Bool,
 
-    contents :UInt32 $Rpc.handle(pageset));
+    contents :UInt32 $Rpc.handle(pageset),
+
+    # It has no size in pixels of its own, so it draws as sharply at any size: an SVG, a font's
+    # specimen or a document's page.
+    scalable :Bool,
+
+    # Which of a document's pages the pixels are, counting from zero.
+    page :UInt32);
 
   # The animation's next frame, after the one last given, in new pages, at the size `open` gave the
   # first at; after the last frame, the first again, for as many times as the animation repeats.
@@ -135,7 +145,7 @@ interface Preview {
     contents :UInt32 $Rpc.handle(pageset));
 
   # The document's page `index`, counting from zero, drawn as `open` drew the first: on white, at
-  # the scale it gave, no larger than the size it gave. Answers `failed` for a page the document does
+  # the scale it gave, or filling the size it gave, and no larger than that size. Answers `failed` for a page the document does
   # not have, or a file that is not a document.
   page @2 (index :UInt32) -> (
     status :PreviewStatus,

@@ -72,11 +72,15 @@ struct Cell {
 
 // What a dialog sized to what it shows may take (Popup::fit): the most content a floating window
 // may have on the screen, in logical units, unbounded until the compositor has said; device pixels
-// to a logical unit; and the fixed-width face's cell.
+// to a logical unit; and the fixed-width face's cell. Once a person has resized the dialog by its
+// frame, which it then keeps until it closes, `resized` says so and `given` is the size of its
+// content now, in logical units.
 struct Room {
   float width = kUnbounded, height = kUnbounded;
   float scale = 1;
   Cell cell;
+  bool resized = false;
+  Size given;
 };
 
 // The room a container offers a child: a range for each axis.

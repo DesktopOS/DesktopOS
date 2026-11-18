@@ -42,6 +42,9 @@ bool printable(std::string_view text) {
 // The most of a title shown, in bytes.
 constexpr size_t kLongestTitle = 200;
 
+// The pixels decoded for a window whose screen the compositor has not yet described.
+constexpr uint32_t kUnknownScreenWidth = 3840, kUnknownScreenHeight = 2160;
+
 Preview::Status statusOf(::PreviewStatus status) {
   switch (status) {
   case ::PreviewStatus::DECODED:
@@ -272,7 +275,7 @@ base::Task watch(base::Executor &executor, std::shared_ptr<void> held, base::Tim
 } // namespace
 
 base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_t height,
-                                       float scale) {
+                                       float scale, bool fill, uint32_t page) {
   stop();
   auto generation = generation_;
   Preview preview;
@@ -355,6 +358,8 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   open.setWidth(width);
   open.setHeight(height);
   open.setScale(scale > 0 ? scale : 1);
+  open.setFill(fill);
+  open.setPage(page);
   running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
   auto answered = co_await open.send();
   running->settled();
@@ -384,9 +389,13 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
     preview.height = answer.getHeight();
     preview.status = statusOf(answer.getStatus());
     preview.kind = kindOf(answer.getKind());
+    preview.scalable = answer.getScalable();
     if (preview.kind == Preview::Kind::Document) {
       preview.pages = answer.getPages();
       running->pages = preview.pages;
+      if (answer.getPage() < preview.pages) {
+        preview.page = answer.getPage();
+      }
     }
     if (preview.kind == Preview::Kind::Sound) {
       preview.artist = answer.getArtist().cStr();
@@ -586,13 +595,23 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
 
 namespace {
 base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWindow *window,
-                             std::weak_ptr<bool> token, std::string path, uint32_t width,
-                             uint32_t height, float scale, uint64_t request) {
+                             std::weak_ptr<bool> token, std::string path, Decoding decoding,
+                             float scale, uint64_t request) {
   auto alive = [&token] {
     auto held = token.lock();
     return held && *held;
   };
-  auto preview = co_await previewer.decode(std::move(path), width, height, scale);
+  if (decoding.settle) {
+    // Each step of a resize asks again, superseding this, so only the last decodes.
+    auto timer = base::Timer::create();
+    timer.set(base::deadlineAfter(std::chrono::microseconds(kSettle)));
+    (void)co_await base::Awaitable(previewer.executor(), timer.handle());
+    if (!alive() || !window->wants(request)) {
+      co_return true;
+    }
+  }
+  auto preview = co_await previewer.decode(std::move(path), decoding.width, decoding.height, scale,
+                                           decoding.fill, decoding.page);
   if (!alive()) {
     co_return true;
   }
@@ -672,13 +691,23 @@ void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Li
 }
 
 void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
-            std::string path, uint32_t width, uint32_t height, uint64_t request) {
-  auto configured = host.window().configuration().scale;
-  auto scale = static_cast<float>(configured ? configured : window::kUnitScale) /
-               static_cast<float>(window::kUnitScale);
+            std::string path, Decoding decoding, uint64_t request) {
+  const auto &configuration = host.window().configuration();
+  auto configured = configuration.scale ? configuration.scale : window::kUnitScale;
+  auto scale = static_cast<float>(configured) / static_cast<float>(window::kUnitScale);
+  // As many pixels as the screen has, as the most a window there may show, or a 4K screen's before
+  // the compositor has said.
+  if (decoding.width == 0 || decoding.height == 0) {
+    decoding.width = configuration.largestWidth
+                         ? window::pixelsFor(configuration.largestWidth, configured)
+                         : kUnknownScreenWidth;
+    decoding.height = configuration.largestHeight
+                          ? window::pixelsFor(configuration.largestHeight, configured)
+                          : kUnknownScreenHeight;
+  }
   host.perform([&previewer, host = &host, window = &window, token = owner.token(),
-                path = std::move(path), width, height, scale, request] {
-    return decodeInto(previewer, host, window, token, path, width, height, scale, request);
+                path = std::move(path), decoding, scale, request] {
+    return decodeInto(previewer, host, window, token, path, decoding, scale, request);
   });
 }
 

@@ -22,7 +22,8 @@
 #include "previewer.h"
 
 // An SVG file is drawn by Skia's SVG renderer as a picture at its own size, a CSS pixel to a
-// logical unit, at the scale asked for. See library/ui/files.md#svg.
+// logical unit, at the scale asked for, or as large as fits when asked to fill. See
+// library/ui/files.md#svg.
 namespace desktop::ui::files::previewer {
 namespace {
 
@@ -59,6 +60,7 @@ bool isSvg(const SkData &contents) {
   }
   answer.setKind(::PreviewKind::PICTURE);
   answer.setFormat("SVG");
+  answer.setScalable(true);
   auto size = dom->containerSize();
   if (size.isEmpty()) {
     // A size given only in percentages: its view box's, or CSS's default.
@@ -73,8 +75,7 @@ bool isSvg(const SkData &contents) {
   answer.setWidth(static_cast<uint32_t>(std::lround(std::min(size.width(), 1e6f))));
   answer.setHeight(static_cast<uint32_t>(std::lround(std::min(size.height(), 1e6f))));
 
-  auto scale = std::min({asked.scale, static_cast<float>(asked.width) / size.width(),
-                         static_cast<float>(asked.height) / size.height()});
+  auto scale = asked.drawn(size.width(), size.height(), asked.scale);
   auto across = std::clamp(static_cast<int>(std::lround(size.width() * scale)), 1,
                            static_cast<int>(asked.width));
   auto down = std::clamp(static_cast<int>(std::lround(size.height() * scale)), 1,

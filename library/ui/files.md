@@ -222,7 +222,7 @@ titled with its name. Its owner answers its keys through its own window
 if it changed, by its size or its modified time.
 
 A file is shown as the picture it holds, a pixel of it to a device pixel (an
-[image](README.md#images) of `ImageSize::Fit`, which a window made larger than it grows), over a status line giving its size in pixels,
+[image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
 it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
@@ -246,19 +246,32 @@ as the selection moves, placed beside the browser again. Where what it shows wou
 screen, as the compositor's [configuration](../../services/windows.md#window-and-buffer-lifetime)
 says it would not, the window is as large as the screen allows: a picture smaller, keeping its
 proportions, and text wrapped at the width there is room for, scrolling. The compositor makes it
-no smaller than a frame can be, so a tiny picture grows to fill it, and a line of text, or what
-the helper drew to a size of its own (a specimen, a page, a document's own picture), is centered
-or leaves room below it. Once a person resizes it by its frame, it keeps the size they gave it until
-it is closed: a picture or an animation is made smaller or larger to fit, keeping its proportions,
-from the pixels the helper decoded, at most 2048 across and down; what the helper drew to a size of its own is only made smaller; and text wraps and
-scrolls within it. Opened again, it sizes itself to what it shows once more. A person moving it leaves it where they put it.
+no smaller than a frame can be, so a tiny picture or a line of text is centered or leaves room
+below it. A person moving it leaves it where they put it.
 
-The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), at
-most 2048 pixels across and down, so a larger picture is shown at that size, and the owner gives
-the answer back (`decoded`), an animation's later frames one at a time (`frame`), the pages a
+Once a person resizes it by its frame, which its [room](README.md#declared-popups) says
+(`Room::resized` and `Room::given`), it keeps the size they gave it until it is closed, whichever
+file it shows, and shows what it can at that size: text wraps and scrolls within it, and a picture,
+an animation, a page or a specimen is made smaller or larger to fit, keeping its proportions
+(`ImageSize::Fit`). Each file shown from then on is decoded for that size, the window's content
+but for the status line in device pixels, and anything scalable, an SVG, a page or a specimen, is
+drawn to fill it rather than at its own size (`Decoding::fill`). What is shown is decoded again
+as the size changes where that shows it better (`PreviewWindow::redecode`): anything scalable that
+would be drawn two pixels or more larger or smaller, on the page it shows, and a picture decoded
+smaller than it is that would be shown larger than it was decoded, never past its own size. Since
+each step of a person's drag asks again, the owner waits a quarter of a second first
+(`Decoding::settle`, `kSettle`), and decodes only if no later step has asked since. Until the new
+answer comes the window goes on showing what it had, made larger or smaller, and keeps it if that
+answer fails; an animation decoded again starts from its first frame. A picture a document carries
+of itself is only ever as large as it is. Opened again, the window sizes itself to what it shows
+once more.
+
+The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), for
+the size a person gave it or otherwise for as many pixels as the screen has, so a picture larger
+than that is shown at that size, and the owner gives the answer back (`decoded`), an animation's later frames one at a time (`frame`), the pages a
 person turns to, which it asks for through `Options::ask` (`paged`), and where a recording has got
 to (`played`), so the window runs in the `declarative controls` host test, which checks its sizes,
-pages and recordings too. An answer for a file no longer shown is dropped, and a folder, or the window
+pages and recordings too, and its decoding again as a person resizes it. An answer for a file no longer shown is dropped, and a folder, or the window
 closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
 file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
 
@@ -327,7 +340,8 @@ A file beginning, after any XML declaration, doctype or comments, with markup th
 element in its first four kilobytes is drawn by Skia's SVG renderer
 ([svg.cpp](../../apps/previewer/svg.cpp), [the port](../../ports/skia/README.md#svg)) as a picture,
 format `SVG`: at the size its `width` and `height` give, a CSS pixel to a logical unit, at the scale
-`open` gives, or smaller to fit what was asked for. One sized in percentages, or not at all, is drawn
+`open` gives, or smaller to fit what was asked for, or with `fill` as large as fits it. One sized in
+percentages, or not at all, is drawn
 at its view box's size, or at CSS's default of 300 by 150 without one. Its text is drawn in the
 system's fonts with Skia's primitive shaper, which shapes no complex scripts. Nothing it links to,
 an image or a font in another file, is loaded. Markup that does not parse as an SVG is shown as
@@ -338,7 +352,7 @@ text, as other XML is.
 A file no picture decoder takes that begins as a TrueType or OpenType font, or a collection of
 them, is shown as a specimen of the font ([font.cpp](../../apps/previewer/font.cpp)), its first face
 for a collection, drawn by the helper as a picture on white: 640 logical units across at the scale
-`open` gives, or smaller to fit what was asked for. A font with Latin letters shows its alphabet,
+`open` gives, or smaller to fit what was asked for, or with `fill` as large as fits it. A font with Latin letters shows its alphabet,
 capitals and small letters, its digits and some punctuation, where it has them all, and then "The
 quick brown fox jumps over the lazy dog" at 12, 18, 24, 36, 48 and 72 units, each cut off at the
 right margin. A font without them shows, at those sizes, the first sentence of a list in Greek,
@@ -356,8 +370,10 @@ system's FreeType is built without, is shown as a file.
 A file holding a PDF (`%PDF-` within its first kilobyte) is shown a page at a time, each drawn by
 [PDFium](../../ports/pdfium/README.md) in the helper ([pdf.cpp](../../apps/previewer/pdf.cpp)), on
 white, a point to 4/3 of a logical unit at the scale `open` gives, as a page shows on the web at
-100%, or smaller to fit what was asked for. `open` answers the first page, the number of pages and
-the title the document's information gives, and `page` draws any other, which
+100%, or smaller to fit what was asked for, or with `fill` as large as fits it. `open` answers the
+page it was asked to draw first (`page`, the first unless the window is drawing the page it shows
+again at a new size, and the last for one past it), the number of pages and the title the
+document's information gives, and `page` draws any other, which
 `Previewer::page` asks for. The window shows the page as it shows a picture, with its status line
 saying which page it is, `Page 2 of 12, PDF, 1.2 MB`, after buttons going to the page before and
 the page after (`PreviewWindow::turn`), each enabled while there is one. They ask the owner through
@@ -449,8 +465,10 @@ status line giving the format, how many entries there are and the file's length:
 The suite's `usePreviews` decodes a PNG at its own size and smaller, a JPEG reduced and one its
 EXIF orientation turns, a BMP and an animated AVIF, plays an animated GIF that repeats, checking
 each frame's color and that they keep to their durations, and one that ends after its last frame,
-shows specimens of a Latin font, an Arabic one and an emoji one, draws two pages of a PDF, its
-text in a font it does not embed and one locked by a password, draws an SVG with a size, one with only a view box and one with text, checks XML that is not
+shows specimens of a Latin font, one filling the size asked for, an Arabic one and an emoji one,
+draws two pages of a PDF, one asked to be drawn first and filling the size asked for, its text in a
+font it does not embed and one locked by a password, draws an SVG with a size, one with only a view
+box, one with text and one filling the size asked for, checks XML that is not
 SVG is text, shows the thumbnails a Word and an OpenDocument text carry, an EPUB's cover and a comic's first page,
 says what an Excel workbook without one is, lists a Zip, a 7-Zip and tar archives in gzip, bzip2, xz and Zstandard, written by libarchive, and
 one too long to list whole, opens a recording in each format it plays, made by [recordings.cpp](../../apps/testsuite/recordings.cpp) (FLAC in verbatim frames, MP3
@@ -466,5 +484,7 @@ a decode another overtakes.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.
-- A preview shows pictures, the first frame of one that moves, and text; anything else shows its
-  page, name, size and time, with nothing of what a document holds. There are no thumbnails.
+- A preview of a document other than a PDF shows only the picture it carries, if any, never its
+  text. The browser shows no thumbnails.
+- A preview never shows a picture at more than its screen's pixels, nor a picture a document carries
+  at more than its own, so zooming in is not possible.

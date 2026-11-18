@@ -339,15 +339,25 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
   }
 
   for (auto &entry : declared) {
+    auto shown = std::find_if(sessions_.begin(), sessions_.end(), [&](const auto &session) {
+      return !session->closing && !session->overlay && session->popup.id == entry.popup.id;
+    });
     if (entry.popup.kind == PopupKind::Dialog && entry.popup.fit) {
-      auto size = entry.popup.fit(room);
+      // A dialog a person has resized hears the size they gave it, which it keeps.
+      auto fitting = room;
+      if (shown != sessions_.end() && !(*shown)->opening) {
+        const auto &configuration = (*shown)->host->window().configuration();
+        if (configuration.resized && configuration.width && configuration.height) {
+          fitting.resized = true;
+          fitting.given = {static_cast<float>(configuration.width),
+                           static_cast<float>(configuration.height)};
+        }
+      }
+      auto size = entry.popup.fit(fitting);
       entry.popup.width = size.width;
       entry.popup.height = size.height;
     }
     auto content = std::move(entry.popup.content);
-    auto shown = std::find_if(sessions_.begin(), sessions_.end(), [&](const auto &session) {
-      return !session->closing && !session->overlay && session->popup.id == entry.popup.id;
-    });
     if (shown != sessions_.end()) {
       auto &session = **shown;
       session.anchor = std::move(entry.anchor);

@@ -10,6 +10,7 @@
 #include "include/core/SkData.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkRefCnt.h"
+#include <algorithm>
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/pageset.h>
@@ -40,11 +41,22 @@ inline constexpr uint64_t kLargestPixels = 64ull << 20;
 // The largest size a program may ask for, across or down.
 inline constexpr uint32_t kLargestSide = 16384;
 
-// What open() was asked for: the most pixels across and down, and how many pixels the preview shows
-// to a logical unit.
+// What open() was asked for: the most pixels across and down, how many pixels the preview shows to
+// a logical unit, whether what has no size in pixels of its own is drawn as large as fits rather
+// than at its own size at that scale, and the page of a document drawn first.
 struct Asked {
   uint32_t width = 0, height = 0;
   float scale = 1;
+  bool fill = false;
+  uint32_t page = 0;
+
+  // How many pixels to a unit something `across` by `down` units is drawn at, `perUnit` being as
+  // many as its own size is: as large as fits the size asked for with `fill`, and otherwise its
+  // own size, or smaller to fit.
+  float drawn(float across, float down, float perUnit) const {
+    auto fits = std::min(static_cast<float>(width) / across, static_cast<float>(height) / down);
+    return fill ? fits : std::min(perUnit, fits);
+  }
 };
 
 // Pages to hold what is given, mapped into this process to be written.
@@ -84,7 +96,8 @@ bool isFont(const SkData &contents);
 ::PreviewStatus showFont(sk_sp<SkData> contents, const Asked &asked,
                          ::Preview::OpenResults::Builder answer, Pages &pages);
 // Whether `contents` begin as an SVG picture, and draws one into pages as a picture at its own size
-// at the scale asked for, or smaller to fit, saying what it is in `answer`; see svg.cpp.
+// at the scale asked for, or smaller to fit, or as large as fits when asked to fill, saying what it
+// is in `answer`; see svg.cpp.
 bool isSvg(const SkData &contents);
 ::PreviewStatus showSvg(sk_sp<SkData> contents, const Asked &asked,
                         ::Preview::OpenResults::Builder answer, Pages &pages);
@@ -112,8 +125,8 @@ public:
   Document(const Document &) = delete;
   Document &operator=(const Document &) = delete;
 
-  // Opens the document `contents` hold and draws its first page into pages, saying what it is in
-  // `answer`.
+  // Opens the document `contents` hold and draws the page asked for, or its last, into pages,
+  // saying what it is in `answer`.
   ::PreviewStatus open(sk_sp<SkData> contents, const Asked &asked,
                        ::Preview::OpenResults::Builder answer, Pages &pages);
 
