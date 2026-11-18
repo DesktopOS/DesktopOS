@@ -75,8 +75,8 @@ On the HP EliteBook 745 G6, `\_SB_.I2CA` (bus 0) holds the Synaptics touchpad
 `\_SB_.I2CA.TPAD` (`SYNA308D`, compatible `PNP0C50`) at address 0x2c and 400 kHz. Its
 interrupt is pin 18 of `\_SB_.GPIO` (`AMDI0030`), level-triggered and active low. Its pointing
 stick is a separate PS/2 device: Linux finds an active-multiplexing 8042 with the stick on one
-auxiliary port and the touchpad's PS/2 interface on another. [I8042](i8042/i8042.cpp) does not
-multiplex, so both arrive merged on its one auxiliary port.
+auxiliary port and the touchpad's PS/2 interface on another. [I8042](i8042/i8042.cpp) multiplexes
+the same way ([Multiplexing](README.md#multiplexing)).
 
 ## HID over I2C
 
@@ -232,6 +232,3 @@ The compositor interprets contacts as pointer input and workspace swipes; see
 Each remaining step can be tested on the laptop on its own.
 
 **Pinch gestures in the compositor.** Interpret changes in finger separation as zoom requests.
-
-**An active-multiplexing 8042.** I8042 publishing one port per multiplexed device, so the
-pointing stick is its own pointer and the touchpad's PS/2 interface is not merged with it.

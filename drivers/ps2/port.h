@@ -31,7 +31,6 @@ constexpr uint8_t kSetScanCodeSet = 0xf0;
 constexpr uint8_t kIdentify = 0xf2;
 constexpr uint8_t kSetSampleRate = 0xf3;
 constexpr uint8_t kEnableReporting = 0xf4;
-constexpr uint8_t kSetDefaults = 0xf6;
 constexpr uint8_t kReset = 0xff;
 
 // How long a reset is given to answer, in milliseconds: its acknowledgement and then its self test,

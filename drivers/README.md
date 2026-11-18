@@ -239,7 +239,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again |
-| i8042 | Takes the command lock, stops both ports | Initializes the controller again |
+| i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off | Initializes the controller again, multiplexing as before |
 | PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again |
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
@@ -852,7 +852,9 @@ The 8042 is the PC's other input path, available before any bus is enumerated;
 laptop keyboards and touchpads are usually behind one. It uses three programs, split
 as AHCI's two are. `I8042` owns the registers, both interrupt lines and command
 sequencing, and publishes one child per port that passed its interface test, as
-`ps2:port1` and `ps2:port2` with a shared `ps2:port`. `Ps2Keyboard` and `Ps2Mouse`
+`ps2:port1` and `ps2:port2` with a shared `ps2:port`, or with
+[multiplexing](#multiplexing) the keyboard's port and four auxiliary ports,
+`ps2:aux0` to `ps2:aux3`. `Ps2Keyboard` and `Ps2Mouse`
 both claim `ps2:port`, send Identify, and decline the other's devices: a keyboard
 replies 0xab and a pointer 0x00, 0x03 or 0x04. Ports are untyped, so the device's
 reply, not the port number, decides.
@@ -866,9 +868,11 @@ bind declines for lack of the other.
 stream of unprompted bytes. A command waits up to a second, or as long as it asks,
 up to five; a reset asks for four, as Linux's libps2 gives one, since the device runs
 its self test before replying. A command waits out its whole time when fewer bytes
-arrive than it asked for, so drivers request exactly the number their command returns. Bytes are routed to a port by the status
-register's auxiliary bit rather than by which interrupt fired, so one drain serves
-both lines and a command can distinguish its reply from the other device's reports.
+arrive than it asked for, so drivers request exactly the number their command
+returns. Bytes are routed to a port by the status register's auxiliary bit, and its
+source bits while multiplexing, rather than by which interrupt fired, so one drain
+serves both lines and a command can distinguish its reply from another device's
+reports.
 
 Translation stays enabled: the keyboard is set to scan code set 2 and the
 controller translates it to set 1, which `Ps2Keyboard` decodes. A make code for a
@@ -876,19 +880,38 @@ key already down is reported as a repeat, since PS/2 keyboards generate their ow
 typematic repeat, distinguishable from a new press only by the absence of an
 intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence, then
 the side buttons with the five-button one, reports relative motion, and
-resynchronizes on the always-set bit of a packet's first byte. Its setup starts from
-Set Defaults rather than a reset. A step that fails starts the setup again after 0.5,
-1 and then 2 s, the last time from a reset, and each failure is logged with the
-command and what answered it. A device that announces a reset of its own (0xaa then
-0x00 where a packet would start) is set up again, as Linux's psmouse does, unless
-the announcement came within 250 ms of a setup, whose own reset it may echo.
+resynchronizes on the always-set bit of a packet's first byte. A setup step that
+fails starts the setup again from the reset after 0.5 and then 1 s, and each failure
+is logged with the command and what answered it. A device that announces a reset of
+its own (0xaa then 0x00 where a packet would start) is set up again, as Linux's
+psmouse does, unless the announcement came within 250 ms of a setup, whose own reset
+it may echo.
 
-These are for an 8042 that merges several pointing devices onto its auxiliary
-port, as the HP EliteBook 745 G6's does with its pointing stick and its touchpad's
-PS/2 side ([The AMD MP2](i2c.md#the-amd-mp2)): a command reaches both. Devices start
-alongside one another, so the touchpad's HID-over-I2C side can be reset while the
-stick is set up. On that laptop a reset sent then was acknowledged, and then
-nothing came back for three seconds (2026-11-18).
+### Multiplexing
+
+A controller that offers active PS/2 multiplexing has four auxiliary ports in place
+of one, and `I8042` puts it in that mode, as Linux does, after the controller's self
+test: it loops 0xf0, 0x56 and 0xa4 through the auxiliary port (command 0xd3), and a
+multiplexer echoes the first two and answers the third with its version. A command
+to auxiliary port n is prefixed with 0x90 + n, each port is enabled the same way,
+and a byte from one carries the port's number in status bits 6 and 7 and an error
+in bit 2. The specification has a port with no device answer a command with an
+error at once, so its command fails without waiting. All four are published. Before a suspend and when the
+machine stops, the controller is put back in the merged mode with the matching
+handshake (0xf0, 0xf6, 0xa5), as Linux leaves it for firmware; resuming detects
+multiplexing again, and a command after a stop that did not happen turns it back on.
+`i8042mux=0` on the boot command line keeps the merged mode. QEMU's 8042 does not
+multiplex, so the suite runs only the merged mode.
+
+Without it, the controller merges every device on its auxiliary port into one. On
+the HP EliteBook 745 G6, whose controller multiplexes (version 1.1 under Linux),
+those are the pointing stick and the touchpad's PS/2 side
+([The AMD MP2](i2c.md#the-amd-mp2)), and a command reached both: merged, the stick
+never answered Set Defaults, and a reset sent while the touchpad's HID-over-I2C side
+was being reset was acknowledged and then nothing came back for three seconds
+(2026-11-18). Multiplexed, the touchpad's PS/2 side is a port of its own, which
+`Ps2Mouse` binds as a pointer too; it is expected to stay silent while the touchpad
+reports over I2C.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and

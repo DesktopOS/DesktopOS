@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -39,6 +40,11 @@
 // is found by asking the device, and keyboards and pointers are different device classes. So this
 // owns the registers, both interrupt lines and command sequencing, and publishes one child per
 // working port for the drivers in drivers/ps2 to claim.
+//
+// A controller that offers active multiplexing has four auxiliary ports in place of one, and is put
+// in that mode, as Linux puts it: a laptop's pointing stick and its touchpad's PS/2 side are then
+// separate devices rather than merged by the controller, which answers some commands to the merged
+// port late or not at all. See drivers/README.md#multiplexing.
 namespace desktop::i8042 {
 namespace {
 
@@ -57,6 +63,12 @@ constexpr uint8_t kStatusInputFull = 1u << 1;
 // report the other device sent meanwhile.
 constexpr uint8_t kStatusAuxiliary = 1u << 5;
 
+// While multiplexing, for a byte from an auxiliary port: which of the four sent it, in the two bits
+// that otherwise report timeout and parity errors, and whether the byte reports an error instead of
+// carrying data, in the bit that otherwise records the power-on test.
+constexpr unsigned kStatusSourceShift = 6;
+constexpr uint8_t kStatusMultiplexError = 1u << 2;
+
 // Controller commands, written to the command port.
 constexpr uint8_t kReadConfiguration = 0x20;
 constexpr uint8_t kWriteConfiguration = 0x60;
@@ -70,6 +82,24 @@ constexpr uint8_t kEnableKeyboard = 0xae;
 
 // Addresses the byte that follows to the second port instead of the first.
 constexpr uint8_t kWriteAuxiliary = 0xd4;
+
+// Puts the byte that follows in the output buffer as though the auxiliary port had sent it, which
+// the multiplexing handshake uses.
+constexpr uint8_t kLoopAuxiliary = 0xd3;
+
+// While multiplexing: addresses what follows to auxiliary port 0 to 3, the byte written next to the
+// data port or the controller command written next to the command port, such as kEnableAuxiliary.
+constexpr uint8_t kMultiplexPrefix = 0x90;
+
+// The handshake that turns multiplexing on, and the one that turns it off: three bytes looped
+// through the auxiliary port, of which a multiplexing controller echoes the first two and answers
+// the third with its version. A version of 0xac is what USB legacy emulation answers, not a
+// multiplexer's. From Linux's i8042_set_mux_mode, following the Active PS/2 Multiplexing
+// specification.
+constexpr uint8_t kMultiplexOn[] = {0xf0, 0x56, 0xa4};
+constexpr uint8_t kMultiplexOff[] = {0xf0, 0xf6, 0xa5};
+constexpr uint8_t kLegacyEmulationVersion = 0xac;
+constexpr unsigned kMultiplexedPorts = 4;
 
 // Configuration byte. The two disable bits stop a port's clock, as the enable and disable commands
 // above do; both are written, since some controllers honor only one.
@@ -109,7 +139,8 @@ constexpr size_t kStreamCapacity = 1024;
 constexpr uint32_t kReadBatch = 64;
 constexpr uint32_t kResponseLimit = 8;
 
-constexpr unsigned kPortCount = 2;
+// The keyboard's port, then the auxiliary port, or the four auxiliary ports while multiplexing.
+constexpr unsigned kPortCount = 1 + kMultiplexedPorts;
 
 uint8_t status() { return base::readPort8(kCommandPort); }
 
@@ -143,15 +174,14 @@ bool writeData(uint8_t byte) {
   return true;
 }
 
-// One byte from the output buffer, or false if none is waiting. `auxiliary` says which port sent
-// it.
-bool readByte(uint8_t &byte, bool &auxiliary) {
-  auto current = status();
-  if (!(current & kStatusOutputFull)) {
+// One byte from the output buffer, or false if none is waiting. `from` is the status register as it
+// was when the byte was read, which says which port sent it.
+bool readByte(uint8_t &byte, uint8_t &from) {
+  from = status();
+  if (!(from & kStatusOutputFull)) {
     return false;
   }
 
-  auxiliary = (current & kStatusAuxiliary) != 0;
   byte = base::readPort8(kDataPort);
   return true;
 }
@@ -208,6 +238,8 @@ public:
     }
   }
 
+  bool multiplexed() const { return multiplexed_; }
+
   // Initializes the controller and creates each present port's stream. False if the controller did
   // not respond, meaning the device should be declined.
   bool start() {
@@ -236,12 +268,17 @@ public:
     }
 
     suspendHeld_.emplace(co_await commandLock_.lock());
-    writeCommand(kDisableKeyboard);
-    writeCommand(kDisableAuxiliary);
-    flush();
-    uint8_t configuration = 0;
-    if (readConfiguration(configuration)) {
-      writeConfiguration(quieted(configuration));
+    handBack();
+    co_return true;
+  }
+
+  // The machine is stopping: the controller goes back to the mode firmware expects, as Linux leaves
+  // it, since a restart may not reset it. The stop can fail, so a later command brings it back.
+  base::Async<bool> prepareToStop() {
+    auto held = co_await commandLock_.lock();
+    if (multiplexed_ && !handedBack_) {
+      handBack();
+      handedBack_ = true;
     }
     co_return true;
   }
@@ -253,12 +290,25 @@ public:
       co_return true;
     }
 
-    auto started = initialize();
-    if (!started) {
-      base::logError("The PS/2 controller did not start again after waking.");
-    }
+    auto started = restore();
     suspendHeld_.reset();
     co_return started;
+  }
+
+  // Initializes the controller again with the ports it was published with. False if it did not
+  // start or no longer multiplexes as it did.
+  bool restore() {
+    auto was = multiplexed_;
+    auto started = initialize();
+    if (!started) {
+      base::logError("The PS/2 controller did not start again.");
+    } else if (multiplexed_ != was) {
+      base::logError("The PS/2 controller %s multiplexing.",
+                     was ? "no longer offers" : "now offers");
+      started = false;
+    }
+    handedBack_ = false;
+    return started;
   }
 
   // Initializes the controller: both ports quiet, the controller and each port tested, then each
@@ -305,14 +355,32 @@ public:
     }
 
     ports_[0].present = commandResult(kTestKeyboard, result) && !result;
-    ports_[1].present = dual && commandResult(kTestAuxiliary, result) && !result;
+    auto auxiliary = dual && commandResult(kTestAuxiliary, result) && !result;
     base::logDebug("PS/2 interface tests: first port %s, second port %s.",
-                   ports_[0].present ? "present" : "absent",
-                   ports_[1].present ? "present" : "absent");
+                   ports_[0].present ? "present" : "absent", auxiliary ? "present" : "absent");
 
-    if (!ports_[0].present && !ports_[1].present) {
+    if (!ports_[0].present && !auxiliary) {
       base::logError("Neither PS/2 port passed its interface test.");
       return false;
+    }
+
+    // Multiplexing, unless the boot command line says not to. The self test above ended any the
+    // controller was in. Each multiplexed port is published whether or not a device is behind it,
+    // as Linux registers each: a command to an empty one is answered with an error at once.
+    multiplexed_ = false;
+    uint8_t version = 0;
+    if (auxiliary && (base::commandLineOption("i8042mux").value_or("") != "0") &&
+        setMultiplexing(true, version)) {
+      multiplexed_ = true;
+      if (!versionReported_) {
+        versionReported_ = true;
+        base::logInfo("The PS/2 controller multiplexes four auxiliary ports, version %u.%u.",
+                      version >> 4, version & 0xfu);
+      }
+    }
+
+    for (unsigned index = 1; index < kPortCount; ++index) {
+      ports_[index].present = multiplexed_ || ((index == 1) && auxiliary);
     }
 
     auto running = static_cast<uint8_t>(quiet | kConfigTranslate);
@@ -321,9 +389,20 @@ public:
           static_cast<uint8_t>((running & ~kConfigKeyboardDisabled) | kConfigKeyboardInterrupt);
     }
 
-    if (ports_[1].present) {
+    if (auxiliary) {
       running =
           static_cast<uint8_t>((running & ~kConfigAuxiliaryDisabled) | kConfigAuxiliaryInterrupt);
+    }
+
+    // Each multiplexed port is enabled on its own before the auxiliary clock is let run, as Linux
+    // orders it.
+    if (multiplexed_) {
+      for (unsigned index = 0; index < kMultiplexedPorts; ++index) {
+        if (!writeCommand(static_cast<uint8_t>(kMultiplexPrefix + index)) ||
+            !writeCommand(kEnableAuxiliary)) {
+          return false;
+        }
+      }
     }
 
     if (!writeConfiguration(running)) {
@@ -334,7 +413,7 @@ public:
       return false;
     }
 
-    if (ports_[1].present && !writeCommand(kEnableAuxiliary)) {
+    if (auxiliary && !multiplexed_ && !writeCommand(kEnableAuxiliary)) {
       return false;
     }
 
@@ -346,10 +425,10 @@ public:
   // command's reply and the other device's report can be in the same buffer.
   void drain() {
     uint8_t byte = 0;
-    auto auxiliary = false;
+    uint8_t from = 0;
     unsigned read = 0;
-    for (; (read < kDrainLimit) && readByte(byte, auxiliary); ++read) {
-      deliver(auxiliary ? 1u : 0u, byte);
+    for (; (read < kDrainLimit) && readByte(byte, from); ++read) {
+      route(from, byte);
     }
     if (read == kDrainLimit && !drainLimitReported_) {
       drainLimitReported_ = true;
@@ -370,12 +449,21 @@ public:
     // sent rather than taken as the reply.
     drain();
 
+    // Multiplexing again after preparing for a stop that did not happen.
+    if (handedBack_ && !restore()) {
+      co_return SystemCallError::kUnexpected;
+    }
+
     port.response.clear();
     port.collecting = true;
+    commanding_ = index;
 
-    auto addressed = (index == 0) || writeCommand(kWriteAuxiliary);
+    auto addressed = (index == 0) ||
+                     writeCommand(multiplexed_ ? static_cast<uint8_t>(kMultiplexPrefix + index - 1)
+                                               : kWriteAuxiliary);
     if (!addressed || !writeData(byte)) {
       port.collecting = false;
+      commanding_.reset();
       co_return SystemCallError::kTimedOut;
     }
 
@@ -401,6 +489,7 @@ public:
 
     drain();
     port.collecting = false;
+    commanding_.reset();
     answer = std::move(port.response);
     port.response.clear();
 
@@ -417,6 +506,41 @@ public:
   }
 
 private:
+  // Delivers a byte read with status `from` to the port that sent it.
+  //
+  // While multiplexing, a byte reporting an error is a timeout or parity error when it is 0xfc to
+  // 0xff, given to a command collecting from that port as 0xfe, a refusal, so the command fails at
+  // once; one arriving otherwise has no one to tell and is dropped. Some controllers report an
+  // error with data left intact and the port unclear, as Linux's i8042 notes, so another byte is
+  // taken to be from the port a command is collecting from, if any.
+  void route(uint8_t from, uint8_t byte) {
+    if (!(from & kStatusAuxiliary)) {
+      deliver(0, byte);
+      return;
+    }
+
+    if (!multiplexed_) {
+      deliver(1, byte);
+      return;
+    }
+
+    unsigned index = 1 + ((from >> kStatusSourceShift) & 3u);
+    if (from & kStatusMultiplexError) {
+      if (byte >= 0xfc) {
+        if (ports_[index].collecting) {
+          deliver(index, 0xfe);
+        }
+        return;
+      }
+
+      if (commanding_) {
+        index = *commanding_;
+      }
+    }
+
+    deliver(index, byte);
+  }
+
   void deliver(unsigned index, uint8_t byte) {
     if (index >= kPortCount) {
       return;
@@ -445,25 +569,81 @@ private:
 
   void flush() {
     uint8_t byte = 0;
-    auto auxiliary = false;
-    for (unsigned read = 0; (read < kDrainLimit) && readByte(byte, auxiliary); ++read) {
+    uint8_t from = 0;
+    for (unsigned read = 0; (read < kDrainLimit) && readByte(byte, from); ++read) {
     }
   }
 
-  bool commandResult(uint8_t command, uint8_t &result) {
+  // Quiets the controller for firmware: both ports stopped with their interrupts off, then
+  // multiplexing off, in Linux's order. With the command lock held.
+  void handBack() {
+    // A bare disable addresses no multiplexed port, so the configuration byte stops them.
+    writeCommand(kDisableKeyboard);
+    if (!multiplexed_) {
+      writeCommand(kDisableAuxiliary);
+    }
+    flush();
+    uint8_t configuration = 0;
+    if (readConfiguration(configuration)) {
+      writeConfiguration(quieted(configuration));
+    }
+    if (multiplexed_) {
+      uint8_t version = 0;
+      if (!setMultiplexing(false, version)) {
+        base::logWarning("The PS/2 controller did not stop multiplexing.");
+      }
+      flush();
+    }
+  }
+
+  // Runs the handshake that turns multiplexing on or off, and gives the version the controller
+  // answers with. False if the controller does not multiplex. Run with the auxiliary port's
+  // interrupt off, since the looped bytes arrive as though it had sent them.
+  bool setMultiplexing(bool on, uint8_t &version) {
+    flush();
+    const auto &sequence = on ? kMultiplexOn : kMultiplexOff;
+    uint8_t answer = 0;
+    for (unsigned step = 0; step < 3; ++step) {
+      if (!writeCommand(kLoopAuxiliary) || !writeData(sequence[step]) || !result(answer)) {
+        return false;
+      }
+
+      auto echoed = answer == sequence[step];
+      if ((step < 2) != echoed) {
+        return false;
+      }
+    }
+
+    if (answer == kLegacyEmulationVersion) {
+      return false;
+    }
+
+    version = answer;
+    return true;
+  }
+
+  bool commandResult(uint8_t command, uint8_t &value) {
     if (!writeCommand(command)) {
       return false;
     }
 
+    if (!result(value)) {
+      base::logError("PS/2 controller command 0x%02x got no reply after %u polls.", command,
+                     kBusyPolls);
+      return false;
+    }
+    return true;
+  }
+
+  // The byte the controller puts in its output buffer in answer to a command. False if none came.
+  static bool result(uint8_t &value) {
     for (unsigned poll = 0; poll < kBusyPolls; ++poll) {
       if (status() & kStatusOutputFull) {
-        result = base::readPort8(kDataPort);
+        value = base::readPort8(kDataPort);
         return true;
       }
     }
 
-    base::logError("PS/2 controller command 0x%02x got no reply after %u polls.", command,
-                   kBusyPolls);
     return false;
   }
 
@@ -488,6 +668,14 @@ private:
   base::AsyncMutex commandLock_;
   Port ports_[kPortCount];
   bool running_ = false;
+  bool multiplexed_ = false;
+  bool versionReported_ = false;
+
+  // Multiplexing was turned off for a stop that has not happened yet.
+  bool handedBack_ = false;
+
+  // The port a command is collecting from.
+  std::optional<unsigned> commanding_;
 
   // The command lock, held from suspend to resume.
   std::optional<base::AsyncMutex::Guard> suspendHeld_;
@@ -616,6 +804,12 @@ public:
 
   base::rpc::Handled suspend(SuspendContext context) override {
     (void)co_await controller_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
+    (void)co_await controller_.prepareToStop();
     context.reply();
     co_return;
   }
@@ -778,12 +972,16 @@ private:
                                                              *services_[index]);
         port.server->start();
 
+        // The keyboard's port and the auxiliary port are port1 and port2, as firmware numbers
+        // them; multiplexed auxiliary ports are aux0 to aux3, as the specification numbers them.
+        auto suffix = (index && controller_.multiplexed()) ? "aux" + std::to_string(index - 1)
+                                                           : "port" + std::to_string(index + 1);
         auto request = manager.publishRequest();
         request.setParent(node_);
-        auto childName = std::string("i8042/port") + std::to_string(index + 1);
+        auto childName = "i8042/" + suffix;
         request.setName(capnp::Text::Reader(childName.data(), childName.size()));
 
-        auto specific = "ps2:port" + std::to_string(index + 1);
+        auto specific = "ps2:" + suffix;
         auto names = request.initIdentifiers(2);
         names.set(0, capnp::Text::Reader(specific.data(), specific.size()));
         names.set(1, capnp::Text::Reader("ps2:port", 8));
