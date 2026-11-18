@@ -734,11 +734,16 @@ device behind it has. The code is `suspendDevice` and its neighbors in
 - **Remote wakeup.** A root port whose device signals moves to Resume and reports a
   port status change. Xhci drives the resume for 40 ms, Linux's `USB_RESUME_TIMEOUT`
   (the specification's minimum is 20 ms), moves the link to U0, and gives the
-  device 10 ms to recover. A suspended hub passes a wakeup from behind it upstream as
-  its own, and once resumed reports the port it came from through its status change
-  endpoint, having timed that port's resume itself. Either way the stopped endpoints
-  are rung again and the waiting transfers go on, so a class driver sees only a
-  late answer.
+  device 10 ms to recover. A hub times a port's resume itself. An awake hub reports
+  the port through its status change endpoint, which the controller polls at the
+  hub's interval, as rarely as every 256 ms for a high-speed hub. A suspended hub
+  passes the wakeup upstream as its own, and has finished the port's resume when its
+  own is over, so once the hub runs, Xhci reads each of its ports with a device
+  suspended rather than wait for that poll, as Linux's `hub_activate` does. Either
+  way the stopped endpoints are rung again and the waiting transfers go on, so a
+  class driver sees only a late answer. With `Xhci=debug` in `log=`, each wake's line
+  says when it was noticed and when the device ran again, on the monotonic clock in
+  microseconds.
 - **Resuming for a transfer.** Any other transfer or request resumes the device
   first, and every hub before it, the root port's resume driven as above and a hub
   port's by clearing `PORT_SUSPEND`. A waiting transfer started on a suspended
@@ -751,8 +756,9 @@ device behind it has. The code is `suspendDevice` and its neighbors in
   [armWake](#waking-the-machine) then tells the ones that should.
 
 SuperSpeed links are not suspended: they signal a function wake differently. A
-resume costs at least 50 ms before the device's first transfer, and about twice that
-behind a hub that suspended too. Only the Bluetooth driver's USB transport allows
+resume costs at least 50 ms before the device's first transfer, somewhat more behind
+a hub that suspended too, and up to the hub's interval more behind one that is awake.
+Only the Bluetooth driver's USB transport allows
 suspend ([bluetooth.md](bluetooth.md#power)), which QEMU cannot run, so the suite does
 not test it. QEMU's xHCI and hub carry suspend, resume and remote wakeup, and on
 2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1 showed:
@@ -760,8 +766,9 @@ not test it. QEMU's xHCI and hub carry suspend, resume and remote wakeup, and on
 - On aarch64's hardware set with its tablet moved behind a `usb-hub`, the keyboard,
   the tablet and then the hub suspending once idle, each device suspending before
   its driver bound and resuming in 53 to 64 ms for the driver's first request, a key
-  press waking the keyboard's root port, and moving the tablet waking the hub and
-  then the tablet behind it, the key and the motion arriving.
+  press waking the keyboard's root port in 51 ms, and moving the tablet waking the
+  hub, which ran again after 58 ms, and the tablet behind it, read at once and
+  running 15 ms after that, the key and the motion arriving.
 - On x86-64's `useSuspend`, with the same devices added, the keyboard and tablet
   resumed before the machine suspended, the keyboard armed to wake it, all four
   devices restored after waking, and suspended again once idle.

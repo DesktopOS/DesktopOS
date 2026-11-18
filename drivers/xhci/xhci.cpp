@@ -2613,18 +2613,53 @@ private:
 
   // A suspended device's port showed it signaling a remote wakeup, or a hub said the port resumed.
   base::Task deviceSignaled(Device &device) {
+    auto noticed = base::MonotonicClock::now();
     auto held = co_await powerLock_.lock();
     if (!device.connected || !device.asleep) {
       co_return;
     }
+    if (!(co_await resumeSignaled(device, noticed)) || !device.hub) {
+      co_return;
+    }
+
+    // A suspended hub passes a wakeup from a port behind it upstream as its own, and has finished
+    // that port's resume by the time its own is over. So its ports with a device suspended are read
+    // now, as Linux's hub_activate does, rather than at the hub's next status poll, which a
+    // high-speed hub may make only every 256 ms. One still suspended did not signal, or is not
+    // done, and the status poll reports it when it is.
+    auto resumed = base::MonotonicClock::now();
+    for (size_t index = 0; index < devices_.size(); ++index) {
+      auto &child = *devices_[index];
+      if (child.connected && child.asleep && (child.parent == &device)) {
+        (void)co_await resumeSignaled(child, resumed);
+      }
+    }
+  }
+
+  // Resumes a device whose port shows it signaled, which was noticed at `noticed`. False if it
+  // did not signal, or did not resume.
+  base::Async<bool> resumeSignaled(Device &device, base::Deadline noticed) {
     auto resumed = co_await resumePort(device, true);
     if (resumed == Resumed::kFailed) {
       (void)co_await resumeFailed(device);
-    } else if (resumed == Resumed::kYes) {
-      finishResume(device);
-      base::logDebug("%s: USB %04x:%04x on %s woke the bus.", name_.c_str(), device.vendor,
-                     device.product, where(device).c_str());
     }
+    if (resumed != Resumed::kYes) {
+      co_return false;
+    }
+
+    // The times are the monotonic clock's in microseconds, as the Bluetooth driver's HCI dump
+    // gives them, to compare with when a woken device's first packet arrived.
+    finishResume(device);
+    auto microseconds = [](base::Deadline time) {
+      return static_cast<unsigned long long>(
+          std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count());
+    };
+    auto now = base::MonotonicClock::now();
+    base::logDebug("%s: USB %04x:%04x on %s woke the bus: noticed at %llu us, running again at "
+                   "%llu us.",
+                   name_.c_str(), device.vendor, device.product, where(device).c_str(),
+                   microseconds(noticed), microseconds(now));
+    co_return true;
   }
 
   enum class Resumed { kYes, kNotSignaled, kFailed };

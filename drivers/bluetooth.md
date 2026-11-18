@@ -477,14 +477,21 @@ What Bluetooth costs the laptop, from its HCI dump of 2026-11-14 ([On the laptop
 An idle USB controller is suspended. The transport keeps a read pending on the event endpoint and
 on the bulk IN endpoint for as long as it has the controller, so while the controller runs, the xHCI
 polls it through the internal hub every millisecond, the event endpoint's interval. So the transport
-[allows selective suspend](README.md#selective-suspend), as the laptop's Linux loads btusb with
-`enable_autosuspend=Y`: once nothing has crossed the bus for 2 s, Xhci suspends the controller, its
-reads still pending and its remote wakeup enabled, and then the internal hub, once the fingerprint
-reader beside it, which no driver takes, has suspended too. The controller wakes the bus when it has
-an event or ACL data, and a command or ACL data to send resumes it. Its cost is a resume, at least
-50 ms of USB 2.0 signaling and recovery, and about twice that through the suspended hub, before the
-first report from a mouse that has been still. It has not run on the laptop yet
-([On the laptop](#on-the-laptop)), and what it saves is unmeasured.
+[allows selective suspend](README.md#selective-suspend): once nothing has crossed the bus for 2 s,
+Xhci suspends the controller, its reads still pending and its remote wakeup enabled, and then the
+internal hub, once the fingerprint reader beside it, which no driver takes, has suspended too. The
+controller wakes the bus when it has an event or ACL data, and a command or ACL data to send resumes
+it.
+
+That costs a resume before the first report from a mouse that has been still, which on the laptop
+on 2026-11-18 was a noticeable lag. Linux there has none: it loads btusb with
+`enable_autosuspend=Y`, but btusb refuses an autosuspend while the controller has a connection
+(`btusb_suspend`), so a connected mouse never waits for one. The HCI dump of those wakes showed the
+controller handing over four to six reports at once, whether or not the hub had suspended. What
+the lag was made of is not measured: the resume's own 50 ms, the hub's, or the wait for an awake
+hub's status poll. Xhci reads a resuming hub's ports at once, and its wake lines give times to
+compare with the dump's ([On the laptop](#on-the-laptop)). Whether the transport should, as btusb
+does, keep the controller running while it has a connection waits on that.
 
 ### Pairing
 
@@ -634,10 +641,9 @@ Still to try, each compared against the Linux trace of the same step:
    whether the mouse keeps a bond per channel for one address.
 2. The wheel in whole notches.
 3. Wi-Fi under load with the mouse in use.
-4. [Selective suspend](#power): the log, with `log=info,Xhci=debug`, showing the controller, the
-   fingerprint reader and then the hub suspending 2 s after the mouse is still, and the controller
-   waking the bus when the mouse moves; and, with `bthci=1` as well, how long after Xhci's
-   `woke the bus` line the first report arrives.
+4. [Selective suspend](#power), with `log=info,Xhci=debug bthci=1`: whether the mouse still lags
+   after being still, and how long after Xhci's `noticed at` time the first report arrives,
+   through a suspended hub and through an awake one.
 5. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
    Linux, the controller autosuspended against kept awake through its `power/control`, to compare
    with what selective suspend saves here.

@@ -117,9 +117,10 @@ base::Async<bool> UsbController::open() {
     co_return false;
   }
 
-  // As Linux's btusb allows with enable_autosuspend: once nothing has crossed the bus for a while,
-  // the controller is suspended, its reads left waiting, and wakes the bus when it has an event or
-  // ACL data for them. A command or ACL data to send resumes it first. Refused, it keeps running.
+  // Once nothing has crossed the bus for a while, the controller is suspended, its reads left
+  // waiting, and wakes the bus when it has an event or ACL data for them. A command or ACL data to
+  // send resumes it first. Refused, it keeps running. Linux's btusb allows this too, with
+  // enable_autosuspend, but not while the controller has a connection; see bluetooth.md's Power.
   auto allow = usb_->allowSuspendRequest();
   allow.setAllowed(true);
   if (!(co_await allow.send()).ok()) {
