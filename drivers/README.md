@@ -875,7 +875,16 @@ key already down is reported as a repeat, since PS/2 keyboards generate their ow
 typematic repeat, distinguishable from a new press only by the absence of an
 intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence, then
 the side buttons with the five-button one, reports relative motion, and
-resynchronizes on the always-set bit of a packet's first byte.
+resynchronizes on the always-set bit of a packet's first byte. A setup step that
+fails starts the setup again from the reset, three times at most, and each failure
+is logged with the command and what answered it. A device that announces a reset of
+its own (0xaa then 0x00 where a packet would start) is set up again, as Linux's
+psmouse does, unless the announcement came within 250 ms of a setup, whose own
+reset it may echo. Both are for an 8042 that merges several pointing devices onto
+its auxiliary port, as the HP EliteBook 745 G6's does with its pointing stick and
+its touchpad's PS/2 side ([The AMD MP2](i2c.md#the-amd-mp2)), where the touchpad's
+HID-over-I2C side may be reset while the stick is set up. That this disturbs the
+port is suspected, not seen.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and
@@ -884,8 +893,8 @@ SysRq), Scroll Lock, Pause (and Break), laptop
 [volume and mute keys](../services/windows.md#volume-keys). Pause sends no break code, so its
 press is reported with a release at once. Keyboard LEDs are unsupported, so Num Lock
 and Caps Lock are only keys. The first press of each code with no key is logged
-at info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`
-and horizontal scrolling are unsupported.
+at info, so a laptop's own keys can be identified from a log. Keyboard hot plug,
+`Resend` and horizontal scrolling are unsupported.
 The virt board has no 8042 and no I/O space.
 
 ## AHCI and SATA

@@ -73,6 +73,10 @@ public:
   const std::string &name() const { return name_; }
   bool online() const { return online_; }
 
+  // How the last command that failed did, such as "0xff was answered 0xfe" or "0xf4 timed out",
+  // for a driver to say why its device did not start.
+  const std::string &failure() const { return failure_; }
+
   // The port is gone, or this driver is being detached. Ends a pending read.
   void detach();
 
@@ -80,6 +84,7 @@ private:
   base::Executor &executor_;
   std::string name_;
   bool online_ = false;
+  std::string failure_;
 
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Ps2Port::Client> port_;

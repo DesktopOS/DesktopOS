@@ -9,6 +9,7 @@
 #include "port.h"
 
 #include <base/log.h>
+#include <cstdio>
 #include <utility>
 
 namespace desktop::ps2 {
@@ -43,6 +44,10 @@ base::Async<bool> Port::reset(uint32_t responses) {
   }
 
   if (answer.empty() || (answer.front() != kSelfTestPassed)) {
+    char text[64];
+    snprintf(text, sizeof(text), "the self test answered 0x%02x",
+             answer.empty() ? 0u : static_cast<unsigned>(answer.front()));
+    failure_ = answer.empty() ? "the reset was acknowledged without a self test result" : text;
     base::logError("%s did not pass its self test.", name_.c_str());
     co_return false;
   }
@@ -61,17 +66,27 @@ base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<ui
   request.setByte(byte);
   request.setResponses(responses + 1);
 
+  char text[64];
   auto response = co_await request.send();
   if (!response.ok()) {
     if (response.status() == SystemCallError::kCanceled) {
       online_ = false;
     }
 
+    snprintf(text, sizeof(text), "0x%02x failed with %ld", byte,
+             static_cast<long>(response.status()));
+    failure_ = text;
     co_return false;
   }
 
   auto bytes = response.results().getResponse();
   if (!bytes.size() || (bytes[0] != kAcknowledge)) {
+    if (bytes.size()) {
+      snprintf(text, sizeof(text), "0x%02x was answered 0x%02x", byte, bytes[0]);
+    } else {
+      snprintf(text, sizeof(text), "0x%02x was not answered", byte);
+    }
+    failure_ = text;
     co_return false;
   }
 

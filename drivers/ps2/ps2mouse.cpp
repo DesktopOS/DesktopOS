@@ -9,11 +9,13 @@
 #include "port.h"
 
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <base/waiters.h>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -43,6 +45,20 @@ constexpr uint8_t kFiveButtonIdentity = 0x04;
 
 // The Reset reply after its acknowledgement: the self test result and the device's identity.
 constexpr uint32_t kResetResponses = 2;
+
+// How many times a device identified as a pointer is set up before it is given up on. A reply can
+// be spoiled by traffic from elsewhere on the port: on an 8042 that merges several pointing devices
+// onto its auxiliary port, as the HP EliteBook 745 G6's does, the touchpad's PS/2 side is there
+// too, and its HID-over-I2C side may be reset while the stick is being set up. That this disturbs
+// the port is suspected, not seen.
+constexpr unsigned kStartAttempts = 3;
+
+// A device that resets itself, as one does when it is plugged in or its power returns, announces it
+// unprompted with its self test result and identity, kSelfTestPassed then this. It is then not
+// reporting, so it is set up again. One announced within this long after a setup finished is taken
+// to be an echo of that setup's own reset rather than a new one.
+constexpr uint8_t kResetIdentity = 0x00;
+constexpr uint64_t kAnnouncementGrace = 250 * 1000;
 
 // The magic sample-rate sequences. Setting the first three rates in order asks a pointer whether it
 // has a wheel; one with a wheel then answers Identify with three instead of zero, and one without
@@ -106,7 +122,8 @@ struct BufferedEvent {
 };
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : port(executor), ready(executor) {}
+  explicit BoundDevice(base::Executor &executor)
+      : port(executor), ready(executor), setting(executor) {}
 
   Port port;
   bool wheel = false;
@@ -125,6 +142,14 @@ struct BoundDevice {
 
   // The buttons held, as kButtonBits has them.
   uint8_t buttons = 0;
+
+  // Held while the device is being set up, which bind, resume and a reset the device announces can
+  // each ask for, so that their commands are not interleaved.
+  base::AsyncMutex setting;
+
+  // When the last setup finished, in microseconds on the monotonic clock, as the stream's times
+  // are.
+  uint64_t configured = 0;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Pointer::Server>> callers;
@@ -216,6 +241,16 @@ void accept(BoundDevice &device) {
   }
 }
 
+void releaseHeld(BoundDevice &device);
+base::Async<bool> start(BoundDevice &device);
+
+// Microseconds on the monotonic clock, as the stream's times are.
+uint64_t now() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                   base::MonotonicClock::now().time_since_epoch())
+                                   .count());
+}
+
 base::Task pump(BoundDevice &device) {
   for (;;) {
     auto received = co_await device.port.read(kStreamBatch);
@@ -224,6 +259,7 @@ base::Task pump(BoundDevice &device) {
     }
 
     auto before = device.events.size();
+    auto announced = false;
     for (size_t at = 0; at < received.bytes.size(); ++at) {
       auto byte = received.bytes[at];
       // Resynchronization, which only this marker bit allows. A stream starting mid-packet (as a
@@ -231,6 +267,19 @@ base::Task pump(BoundDevice &device) {
       // first byte arrives.
       if (!device.filled && !(byte & kPacketAlways)) {
         continue;
+      }
+
+      // The device announcing a reset of its own. Its first byte has the marker bit, so it begins
+      // a packet, and a packet beginning with these two is taken as the announcement, as Linux's
+      // psmouse takes it, although a real one could: the right button held, no sideways motion,
+      // and an overflowing movement toward the user. What follows it in the batch predates the
+      // setup and is dropped. A byte not yet stamped arrived just now.
+      auto arrived = received.times[at] ? received.times[at] : now();
+      if ((device.filled == 1) && (device.packet[0] == kSelfTestPassed) &&
+          (byte == kResetIdentity) && (arrived > device.configured + kAnnouncementGrace)) {
+        device.filled = 0;
+        announced = true;
+        break;
       }
 
       if (!device.filled) {
@@ -245,6 +294,15 @@ base::Task pump(BoundDevice &device) {
 
     if (device.events.size() != before) {
       signalEvents(device);
+    }
+
+    if (announced) {
+      base::logInfo("%s reset itself; setting it up again.", device.port.name().c_str());
+      releaseHeld(device);
+      if (!(co_await start(device))) {
+        base::logError("%s did not start again after resetting itself.",
+                       device.port.name().c_str());
+      }
     }
   }
 }
@@ -287,7 +345,7 @@ template <size_t N> base::Async<uint8_t> knock(BoundDevice &device, const uint8_
 // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
 // it restores defaults and would undo everything after it; reporting comes last since a reporting
 // device can interleave packets with replies to later commands.
-base::Async<bool> start(BoundDevice &device) {
+base::Async<bool> configure(BoundDevice &device) {
   if (!(co_await device.port.reset(kResetResponses))) {
     co_return false;
   }
@@ -309,6 +367,29 @@ base::Async<bool> start(BoundDevice &device) {
   }
 
   co_return co_await device.port.command(kEnableReporting);
+}
+
+// Sets the device up, starting again from its reset if a step fails, kStartAttempts times at most.
+base::Async<bool> start(BoundDevice &device) {
+  auto held = co_await device.setting.lock();
+  for (unsigned attempt = 1; attempt <= kStartAttempts; ++attempt) {
+    if (co_await configure(device)) {
+      device.configured = now();
+      if (attempt > 1) {
+        base::logInfo("%s started on attempt %u.", device.port.name().c_str(), attempt);
+      }
+      co_return true;
+    }
+
+    if (!device.port.online()) {
+      co_return false;
+    }
+
+    base::logWarning("%s did not start on attempt %u: %s.", device.port.name().c_str(), attempt,
+                     device.port.failure().c_str());
+  }
+
+  co_return false;
 }
 
 } // namespace
@@ -445,6 +526,7 @@ public:
     }
 
     if (!(co_await start(*device))) {
+      base::logError("%s is a pointer that did not start.", name.c_str());
       device->port.detach();
       context.fail(SystemCallError::kNotFound);
       co_return;
