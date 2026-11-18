@@ -151,7 +151,13 @@ interface DeviceManager {
               # describe them, and some legacy devices are reachable no other way.
               ports           :List(PortRange),
               # The bus-specific channel the class driver will use.
-              transport       :UInt32 $Rpc.handle(channel))
+              transport       :UInt32 $Rpc.handle(channel),
+              # A device this bus published earlier that this one depends on beyond the bus, or
+              # zero: it is offered to drivers once its supplier has been, resumed once its supplier
+              # has resumed, and suspended and prepared to stop before it. Another bus's device is
+              # refused with kInvalid. PciBus names a GPU for the HD audio function beside it; see
+              # drivers/README.md#starting-devices.
+              supplier        :UInt64)
           -> (deviceId :UInt64);
 
   # Called once by a bus that has published everything.
@@ -284,7 +290,8 @@ interface DeviceProvider {
   # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring
   # it back to how suspend left it, from the state it kept, and carry on with what it held. A bus
   # restores what its children need from it first, such as their PCI configuration, since the
-  # manager asks a bus before the devices it published. Only sent after a successful suspend.
+  # manager asks a device only once its bus, and its supplier if it has one, have answered, and
+  # asks the others meanwhile. Only sent after a successful suspend.
   #
   # A failure is logged and the device left as it is; the other devices are still resumed.
   resume @6 () -> ();
@@ -328,8 +335,9 @@ interface DeviceRegistry {
   # all devices.
   describe @4 (class :Text) -> (devices :List(DeviceSummary));
 
-  # Sends DeviceProvider.prepareToStop to every bound device, most recently bound first so a bus's
-  # children are prepared before the bus, and replies once all have answered. `prepared` counts the
+  # Sends DeviceProvider.prepareToStop to every bound device, one at a time, most recently bound
+  # first except that a device always goes before its bus and its supplier, and replies once all
+  # have answered. `prepared` counts the
   # devices whose drivers did something. The Power service calls this after flushing the volumes.
   #
   # Needs the scope `suspend`. A device prepared by mistake is brought back by its next request.
@@ -337,9 +345,9 @@ interface DeviceRegistry {
 
   # Suspends the machine to RAM, and replies once it has woken.
   #
-  # Sends DeviceProvider.suspend to every bound device, most recently bound first, as prepareToStop
-  # does; then Acpi.suspend through firmware/0; then DeviceProvider.resume to each device it
-  # suspended, in the opposite order. The whole of it is here, rather than the Power service
+  # Sends DeviceProvider.suspend to every bound device in the order prepareToStop does; then
+  # Acpi.suspend through firmware/0; then DeviceProvider.resume to each device it suspended, each as
+  # soon as its bus and its supplier have resumed, alongside the others. The whole of it is here, rather than the Power service
   # calling the firmware itself, because this service is in the boot archive: while the disks are
   # suspended, any program paging code in from a volume waits for them, and the program waking
   # them must not be one of those.

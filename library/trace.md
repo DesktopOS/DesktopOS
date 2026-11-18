@@ -33,6 +33,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
 | `sample` | What each busy processor is running, with its stack, a thousand times a second; see [Sampling](#sampling) |
 | `messages` | Permits recording RPC messages with their payloads, for the flows of a program traced for them; see [Messages](#messages) |
+| `device` | The Device Manager starting, suspending and resuming each device, a span apiece; see [Starting devices](../drivers/README.md#starting-devices) |
 
 The [boot command line](commandline.md) overrides configuration, including an empty
 `trace=` to disable it. The Loader sets its own mask, calls `traceControl` for the

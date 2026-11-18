@@ -26,8 +26,10 @@
 #include <base/rpc/server.h>
 #include <base/system.h>
 #include <base/system/debug.h>
+#include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <device.capnp.h>
@@ -40,6 +42,7 @@
 #include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -124,6 +127,11 @@ struct Driver {
   // replaced.
   uint64_t opened = 0;
 
+  // Held from opening the driver's name through the answer to one bind, so a driver is offered one
+  // device at a time while other drivers are offered theirs. Waiters take it in the order they
+  // arrive. Held indirectly, since the list of drivers can move.
+  std::unique_ptr<desktop::base::AsyncMutex> binding;
+
   bool mayPresent(std::string_view presented) const {
     return std::find(presents.begin(), presents.end(), presented) != presents.end();
   }
@@ -161,6 +169,10 @@ struct Pending {
 
   // The isolation group its bus put it in, zero for none; see reportGroups.
   uint32_t isolationGroup = 0;
+
+  // A device its bus published before it that it depends on, or zero: it starts once its supplier
+  // has, resumes once its supplier has, and suspends before it. See DeviceManager.publish.
+  uint64_t supplier = 0;
   std::shared_ptr<desktop::base::Channel> childTransport;
 
   // The wired line, claimed on the first offer and held until a driver takes the device, so each
@@ -176,6 +188,9 @@ struct Pending {
   std::vector<size_t> tried;
   bool taken = false;
   bool removed = false;
+
+  // Whether a binding pass is offering it to drivers now. What depends on it waits until it is not.
+  bool starting = false;
 
   // Whether its bus was asked to power it down for having no driver, and whether it did. Asked
   // once, after the rescan, since before then a driver on the installed volume may still take it.
@@ -242,6 +257,31 @@ struct Bound {
   bool reachesMemory = false;
   bool translated = false;
   bool reported = false;
+};
+// One span in the `device` trace category, over one device's start, suspend or resume, named for
+// the work and the device. Asynchronous, since the devices' spans overlap on the manager's one
+// thread. See library/trace.md.
+class DeviceSpan {
+public:
+  DeviceSpan(const char *work, const std::string &device) {
+    if (desktop::base::traceEnabled(desktop::TraceCategory::kDevice)) {
+      name_ = std::string(work) + " " + device;
+      span_ = desktop::base::traceAsyncBegin(desktop::TraceCategory::kDevice, name_.c_str());
+    }
+  }
+
+  ~DeviceSpan() {
+    if (span_) {
+      desktop::base::traceAsyncEnd(desktop::TraceCategory::kDevice, name_.c_str(), span_);
+    }
+  }
+
+  DeviceSpan(const DeviceSpan &) = delete;
+  DeviceSpan &operator=(const DeviceSpan &) = delete;
+
+private:
+  std::string name_;
+  uint64_t span_ = 0;
 };
 } // namespace
 
@@ -317,7 +357,7 @@ public:
 
   Manager(desktop::base::Executor &executor, desktop::SystemHandle system,
           desktop::base::Channel registry)
-      : executor_(executor), bindingLock_(executor), system_(system),
+      : executor_(executor), bindingLock_(executor), bindingChanged_(executor), system_(system),
         registryTransport_(executor, std::move(registry),
                            desktop::rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
@@ -516,6 +556,7 @@ public:
     desktop::base::logInfo("%s drives%s as %s%s, %s.", driver.service.c_str(), drives.c_str(),
                            driver.deviceClass.c_str(), driver.bus ? ", and drives a bus" : "",
                            driver.inArchive ? "out of the boot archive" : "off the system volume");
+    driver.binding = std::make_unique<desktop::base::AsyncMutex>(executor_);
     drivers_.push_back(std::move(driver));
     return true;
   }
@@ -571,368 +612,464 @@ public:
     }
   }
 
-  // Try matching drivers in device-identifier order. Index the pending list and reread it because a
-  // bus can publish children while bind is suspended. bootOnly excludes images unavailable until
-  // the system volume mounts. The later pass includes them; Pending::tried prevents repeating
-  // earlier allocations and bind attempts.
+  // One binding pass: what it may offer, and what it has done. Shared by the pass and the starts it
+  // spawns, which all end before the pass does.
+  struct Pass {
+    // Only drivers whose programs are in the boot archive; see Driver::inArchive.
+    bool bootOnly = false;
+
+    // Whether the walk is for the firmware framebuffer, which follows everything else so that a
+    // display driver takes the display first.
+    bool firmware = false;
+
+    size_t bound = 0;
+    size_t starting = 0;
+  };
+
+  // What one offer of a device to one driver came to.
+  enum class Offer {
+    kTaken,
+    kDeclined,
+
+    // The driver ended before answering, so the offer does not count: it is not recorded as tried,
+    // and a later pass offers the device to the driver's program started again.
+    kRetry,
+  };
+
+  // Offers every device to the drivers that claim it, starting each device as soon as what it
+  // depends on has started, alongside the others, and returns how many were bound. bootOnly
+  // excludes images unavailable until the system volume mounts. The later pass includes them;
+  // Pending::tried prevents repeating earlier allocations and bind attempts.
+  //
+  // A device depends on the bus that published it and on the supplier its bus named, and waits
+  // while either is being started, so the bound list has each after both. A driver is offered one
+  // device at a time; see Driver::binding. See drivers/README.md#enumeration-and-matching.
   desktop::base::Async<size_t> bindPass(bool bootOnly) {
     // A rescan and a publication must not offer the same device to different drivers concurrently.
-    // Publication handlers remain runnable while this pass awaits driver replies or enumeration.
+    // Publication handlers remain runnable while this pass awaits its starts or enumeration.
     auto held = co_await bindingLock_.lock();
-    size_t count = 0;
+    Pass pass;
+    pass.bootOnly = bootOnly;
     size_t at = 0;
-    bool firmwarePass = false;
 
     for (;;) {
+      // Indexed and reread, since buses publish into the list while the starts run.
       for (; at < queue_.size(); ++at) {
-        // Copied, since publishing during the awaits below can reallocate the vector.
-        auto device = queue_[at];
-        if (device.taken || device.removed) {
+        auto &device = queue_[at];
+        if (device.taken || device.removed || device.starting || !nextDriver(device, pass, {})) {
           continue;
         }
 
-        const bool firmware = std::find(device.identifiers.begin(), device.identifiers.end(),
-                                        "firmware:framebuffer") != device.identifiers.end();
-        if (firmware != firmwarePass)
-          continue;
-        if (firmware && std::any_of(bound_.begin(), bound_.end(), [](const auto &bound) {
-              return bound->active && bound->deviceClass == "display";
-            }))
-          continue;
-
-        auto taken = false;
-
-        for (const auto &identifier : device.identifiers) {
-          for (size_t which = 0; !taken && (which < drivers_.size()); ++which) {
-            auto &driver = drivers_[which];
-            if (!driver.claims(identifier)) {
-              continue;
-            }
-
-            if (!firmware && driver.deviceClass == "display" &&
-                std::any_of(queue_.begin(), queue_.end(), [](const auto &pending) {
-                  return pending.taken && pending.framebuffer.width;
-                }))
-              continue;
-
-            if (bootOnly && !driver.inArchive) {
-              continue;
-            }
-
-            if (device.wasOffered(which)) {
-              continue;
-            }
-
-            // Its bus powered it down for having no driver; a driver installed since gets it as
-            // the bus found it. Waking it may reset it, which stops what an ended driver left it
-            // doing.
-            if (queue_[at].idled) {
-              queue_[at].idled = false;
-              if (co_await wakeOnBus(device)) {
-                releaseRetired(at, device, "its bus reset it waking it");
-              }
-            }
-
-            device.tried.push_back(which);
-            queue_[at].tried.push_back(which);
-
-            // Opened once per driver, not per device. The Loader starts the program if it is not
-            // running, which is how drivers are started.
-            if (!driver.provider) {
-              auto request = registry_.openRequest();
-              request.setName(driver.service);
-
-              auto response = co_await request.send();
-              if (!response.ok()) {
-                desktop::base::logError("Opening %s failed with %ld.", driver.service.c_str(),
-                                        static_cast<long>(response.status()));
-                continue;
-              }
-
-              driver.transport = std::make_unique<desktop::base::rpc::Client>(
-                  executor_, response.handles.service.take(),
-                  desktop::rpc::DriverProvider::kInterfaceId);
-              driver.provider =
-                  std::make_unique<desktop::rpc::DriverProvider::Client>(*driver.transport);
-              driver.transport->start();
-              executor_.spawn(watchDriver(which, ++driver.opened));
-            }
-
-            // Everything the driver will receive is prepared before contacting it. A device whose
-            // registers or interrupt cannot be created cannot be offered, and is reported against
-            // the device rather than looking like a driver refusal.
-            desktop::base::Pageset registers;
-            desktop::base::Interrupt line;
-            desktop::base::Device kernelDevice;
-            desktop::base::Device access;
-            bool translated = false;
-            desktop::base::Pageset dma;
-            desktop::base::Channel manager;
-            desktop::base::Channel childTransport;
-            uint64_t offset = 0;
-            uint64_t dmaAddress = 0;
-
-            try {
-              // A pageset starts on a page boundary but a device need not. The virt board packs
-              // eight virtio-mmio transports into one page, so seven of every eight start partway
-              // through, and a driver given a pageset without an offset would read the registers of
-              // another transport on the same page.
-              if (!device.registers.empty() && device.registers[0].size) {
-                auto address = device.registers[0].address;
-                auto page = address & ~uint64_t{kPageSize - 1};
-                offset = address - page;
-                registers = desktop::base::PagesetRef::createPhysical(
-                    system_, static_cast<uintptr_t>(page),
-                    static_cast<size_t>(offset + device.registers[0].size));
-              }
-
-              if (device.hasInterrupt) {
-                if (!device.line) {
-                  device.line = std::make_shared<desktop::base::Interrupt>(
-                      desktop::base::InterruptRef::create(system_, device.interruptNumber,
-                                                          device.interruptFlags));
-                  queue_[at].line = device.line;
-                }
-
-                line = device.line->duplicate(desktop::InterruptRights::kAll);
-              }
-
-              kernelDevice = createDevice(device);
-              access = kernelDevice.duplicate(desktop::DeviceRights::kObserve);
-              translated = (kernelDevice.info().device.flags & desktop::kDeviceTranslated) != 0;
-
-              if (driver.dmaSize) {
-                // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
-                // above it, and nothing here knows which devices those are: a controller's
-                // addressing width is read from its registers later, by a driver that already has
-                // the memory. A pool is at most 4 MB and there are only a few, so bounding all of
-                // them is cheaper than a single truncated transfer.
-                //
-                // Falls back to unbounded if that fails, for a board with all its RAM above 4 GB.
-                // A driver that cannot address its pool then refuses to bind and reports why.
-                try {
-                  dma =
-                      kernelDevice.allocateContiguous(driver.dmaSize, kDmaAddressLimit, dmaAddress);
-                } catch (const std::exception &) {
-                  dma = kernelDevice.allocateContiguous(driver.dmaSize, 0, dmaAddress);
-                }
-              }
-
-              if (device.childTransport) {
-                childTransport = device.childTransport->duplicate(desktop::ChannelRights::kAll);
-              }
-            } catch (const std::exception &thrown) {
-              desktop::base::logError("%s could not be prepared: %s.", device.name.c_str(),
-                                      thrown.what());
-              continue;
-            }
-
-            // Every driver gets one: it is how a device with multiple register windows, such as any
-            // PCI function, reaches the others. Only a declared bus may publish on it, which the
-            // channel enforces.
-            manager = openDeviceChannel(device, driver.bus);
-            auto enumerated = conversations_.back()->device->enumeratedFlag();
-
-            auto request = driver.provider->bindRequest();
-            auto description = request.initDevice();
-            description.setNode(device.node);
-            description.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
-
-            auto framebuffer = description.initFramebuffer();
-            framebuffer.setWidth(device.framebuffer.width);
-            framebuffer.setHeight(device.framebuffer.height);
-            framebuffer.setStride(device.framebuffer.stride);
-            framebuffer.setBytesPerPixel(device.framebuffer.bytesPerPixel);
-            framebuffer.setRedMask(device.framebuffer.redMask);
-            framebuffer.setGreenMask(device.framebuffer.greenMask);
-            framebuffer.setBlueMask(device.framebuffer.blueMask);
-            framebuffer.setReservedMask(device.framebuffer.reservedMask);
-
-            auto names =
-                description.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
-            for (unsigned i = 0; i < device.identifiers.size(); ++i) {
-              names.set(i, capnp::Text::Reader(device.identifiers[i].data(),
-                                               device.identifiers[i].size()));
-            }
-
-            if (!device.registers.empty()) {
-              description.setRegisterAddress(device.registers[0].address);
-              description.setRegisterSize(device.registers[0].size);
-            }
-
-            auto describedRegisters =
-                description.initRegisters(static_cast<unsigned>(device.registers.size()));
-            for (unsigned i = 0; i < device.registers.size(); ++i) {
-              describedRegisters[i].setAddress(device.registers[i].address);
-              describedRegisters[i].setSize(device.registers[i].size);
-              describedRegisters[i].setBusAddress(device.registers[i].busAddress);
-            }
-
-            auto describedPorts = description.initPorts(static_cast<unsigned>(device.ports.size()));
-            for (unsigned i = 0; i < device.ports.size(); ++i) {
-              describedPorts[i].setBase(device.ports[i].base);
-              describedPorts[i].setCount(device.ports[i].count);
-            }
-
-            description.setRegisterOffset(offset);
-            description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
-            description.setDmaAddress(dmaAddress);
-            description.setDmaSize(driver.dmaSize);
-            description.setPciSegment(device.pciSegment);
-            description.setPciStartBus(device.pciStartBus);
-
-            request.handles.registers = std::move(registers);
-            request.handles.interrupt = std::move(line);
-            request.handles.dma = std::move(dma);
-            request.handles.manager = std::move(manager);
-            request.handles.transport = std::move(childTransport);
-            request.handles.access = std::move(kernelDevice);
-
-            // Count before the request: a driver may report enumeration complete before this
-            // coroutine resumes from its successful bind response.
-            if (driver.bus) {
-              ++enumerating_;
-            }
-
-            // Before binding a display driver, since the kernel has been drawing diagnostics into
-            // the firmware framebuffer since boot and the two must not share a scanout. This is the
-            // only place that knows the display is changing hands. A panic still draws; see
-            // common-include/base/system/debug.h.
-            if (driver.deviceClass == "display") {
-              desktop::base::debugConsoleRelease();
-            }
-
-            desktop::base::logDebug("Binding %s to %s.", driver.service.c_str(),
-                                    device.name.c_str());
-            auto response = co_await request.send();
-            if (!response.ok()) {
-              if (driver.bus) {
-                busFinished();
-              }
-
-              // A driver that ended while this was offered never answered it, so the offer does not
-              // count: its program started again is offered the device too. See driverEnded.
-              if ((response.status() == desktop::SystemCallError::kPeerClosed) ||
-                  (response.status() == desktop::SystemCallError::kCanceled)) {
-                std::erase(queue_[at].tried, which);
-                continue;
-              }
-
-              // Declining is normal, not a failure: every virtio-mmio transport on the virt board
-              // has the same compatible string, and most slots are empty.
-              if (response.status() != desktop::SystemCallError::kNotFound) {
-                desktop::base::logDebug("%s declined %s: %ld.", driver.service.c_str(),
-                                        device.name.c_str(), static_cast<long>(response.status()));
-              }
-
-              continue;
-            }
-
-            auto bound = std::make_unique<Bound>();
-            bound->deviceId = device.id;
-            bound->deviceClass = driver.deviceClass;
-            bound->driver = driver.service;
-            bound->access = std::move(access);
-            bound->reachesMemory =
-                (device.messageRequester != desktop::kNoRequester) || (driver.dmaSize != 0);
-            bound->translated = translated;
-            if (driver.bus) {
-              bound->enumerated = std::move(enumerated);
-            }
-            bound->name =
-                driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
-            bound->transport = std::make_unique<desktop::base::rpc::Client>(
-                executor_, response.handles.provider.take(),
-                desktop::rpc::DeviceProvider::kInterfaceId);
-            bound->connect =
-                std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
-            bound->transport->start();
-
-            for (auto presented : response.results().getPresents()) {
-              std::string presentedClass = presented.cStr();
-              auto repeated = std::any_of(
-                  bound->presented.begin(), bound->presented.end(),
-                  [&](const auto &earlier) { return earlier.deviceClass == presentedClass; });
-              if (!driver.mayPresent(presentedClass) || repeated) {
-                desktop::base::logError("%s presented %s as %s, which its manifest does not "
-                                        "present or it already did.",
-                                        driver.service.c_str(), bound->name.c_str(),
-                                        presentedClass.c_str());
-                continue;
-              }
-              bound->presented.push_back(
-                  {presentedClass + "/" + std::to_string(nextClassIndex_[presentedClass]++),
-                   presentedClass});
-              desktop::base::logDebug("%s presents %s as %s too.", bound->name.c_str(),
-                                      presentedClass.c_str(), bound->presented.back().name.c_str());
-            }
-
-            // Logs the pool address too, since the 4 GB bound is only observable here: a machine
-            // with all its memory below 4 GB satisfies it trivially, so only a boot with memory
-            // above that checks it.
-            desktop::base::logDebug("%s took %s as %s, DMA at %llx.", driver.service.c_str(),
-                                    device.name.c_str(), bound->name.c_str(),
-                                    static_cast<unsigned long long>(dmaAddress));
-
-            if (queue_[at].removed) {
-              bound->active = false;
-              bound->accepting = false;
-            }
-
-            bound_.push_back(std::move(bound));
-            queue_[at].taken = true;
-            queue_[at].line.reset();
-
-            // Only a reset stops what an ended driver left the device doing. Until a driver says
-            // it reset the device, the memory the ended one had stays where the device may write.
-            if (response.results().getReset()) {
-              releaseRetired(at, device, (driver.service + " reset it").c_str());
-            } else if (!queue_[at].retired.empty()) {
-              desktop::base::logDebug("%s did not reset %s, so the memory %zu ended driver(s) "
-                                      "left it is still kept.",
-                                      driver.service.c_str(), device.name.c_str(),
-                                      queue_[at].retired.size());
-            }
-            taken = true;
-            ++count;
-
-            if (queue_[at].removed) {
-              executor_.spawn(detachAfterCrossedBind(*bound_.back()));
-            } else {
-              membershipChanged();
-            }
-          }
-
-          if (taken) {
-            break;
-          }
-        }
+        device.starting = true;
+        ++pass.starting;
+        executor_.spawn(start(at, pass));
       }
 
       // Reaching the end of the list does not mean enumeration is complete while a bus is still
       // enumerating. A bus answers its bind before publishing anything, so its children arrive
-      // after this walk passed it, and on the PC every disk is one of those children. So wait for
-      // the buses to finish, then walk what they added.
+      // after the walk passed it, and on the PC every disk is one of those children. So wait for
+      // the starts and the buses to finish, walking whatever is published meanwhile.
       //
       // This terminates because each device binds once and there are finitely many: a bus behind a
-      // bus raises the count again on the walk following its parent's completion, and that walk
-      // only covers newly published children.
-      if (!enumerating_) {
-        if (!bootOnly && !firmwarePass) {
-          firmwarePass = true;
+      // bus raises the count again while its parent's children are walked.
+      if (!pass.starting && !enumerating_) {
+        if (!bootOnly && !pass.firmware) {
+          pass.firmware = true;
           at = 0;
           continue;
         }
         break;
       }
 
-      auto signal = desktop::base::Channel::create();
-      enumerationWaiters_.push_back(std::move(signal.first));
-      desktop::base::logDebug("Waiting for %zu bus enumeration(s).", enumerating_);
-      (void)co_await desktop::base::Awaitable(executor_, signal.second.handle());
+      if (!pass.starting) {
+        desktop::base::logDebug("Waiting for %zu bus enumeration(s).", enumerating_);
+      }
+      co_await bindingChanged_;
     }
 
-    co_return count;
+    flushSpans();
+    co_return pass.bound;
+  }
+
+  // Writes out the device spans recorded so far. The manager waits idle between passes and
+  // suspends, so its records would otherwise wait for a buffer that rarely fills.
+  static void flushSpans() {
+    if (desktop::base::traceEnabled(desktop::TraceCategory::kDevice)) {
+      desktop::base::traceFlush();
+    }
+  }
+
+  // The next driver to offer `device` in `pass`: of those that claim its identifiers, most specific
+  // identifier first, the first it has not been offered and the pass may use. `skipped` are those
+  // its start offered without the offer counting, which it does not offer again.
+  std::optional<size_t> nextDriver(const Pending &device, const Pass &pass,
+                                   const std::vector<size_t> &skipped) const {
+    const bool firmware = std::find(device.identifiers.begin(), device.identifiers.end(),
+                                    "firmware:framebuffer") != device.identifiers.end();
+    if (firmware != pass.firmware) {
+      return std::nullopt;
+    }
+    if (firmware && std::any_of(bound_.begin(), bound_.end(), [](const auto &bound) {
+          return bound->active && bound->deviceClass == "display";
+        })) {
+      return std::nullopt;
+    }
+
+    for (const auto &identifier : device.identifiers) {
+      for (size_t which = 0; which < drivers_.size(); ++which) {
+        const auto &driver = drivers_[which];
+        if (!driver.claims(identifier)) {
+          continue;
+        }
+
+        if (!firmware && driver.deviceClass == "display" &&
+            std::any_of(queue_.begin(), queue_.end(), [](const auto &pending) {
+              return pending.taken && pending.framebuffer.width;
+            })) {
+          continue;
+        }
+
+        if ((pass.bootOnly && !driver.inArchive) || device.wasOffered(which) ||
+            (std::find(skipped.begin(), skipped.end(), which) != skipped.end())) {
+          continue;
+        }
+
+        return which;
+      }
+    }
+
+    return std::nullopt;
+  }
+
+  // Whether what the device at `at` depends on is being started: the bus that published it, or the
+  // supplier its bus named.
+  bool dependencyStarting(size_t at) const {
+    auto starting = [&](uint64_t id) {
+      const auto *entry = pendingOf(id);
+      return entry && entry->starting;
+    };
+
+    const auto &device = queue_[at];
+    auto bus = publishedBy_.find(device.publisher);
+    return (device.publisher && (bus != publishedBy_.end()) && starting(bus->second)) ||
+           (device.supplier && starting(device.supplier));
+  }
+
+  // Starts the device at `at` in `pass`: once what it depends on has started, offers it to each
+  // driver that claims it in turn, until one takes it. Its span opens once the first driver is
+  // free, so it includes waiting for a later one busy with another device.
+  desktop::base::Task start(size_t at, Pass &pass) {
+    while (dependencyStarting(at)) {
+      co_await bindingChanged_;
+    }
+
+    std::optional<DeviceSpan> span;
+    std::vector<size_t> skipped;
+    for (;;) {
+      if (queue_[at].taken || queue_[at].removed) {
+        break;
+      }
+
+      auto which = nextDriver(queue_[at], pass, skipped);
+      if (!which) {
+        break;
+      }
+
+      auto held = co_await drivers_[*which].binding->lock();
+      if (!span) {
+        span.emplace("start", queue_[at].name);
+      }
+
+      auto offered = co_await offer(at, *which);
+      if (offered == Offer::kTaken) {
+        ++pass.bound;
+        break;
+      }
+      if (offered == Offer::kRetry) {
+        skipped.push_back(*which);
+      }
+    }
+
+    span.reset();
+    queue_[at].starting = false;
+    --pass.starting;
+    bindingChanged_.notify();
+    co_return;
+  }
+
+  // Offers the device at `at` to driver `which`, with that driver's binding lock held.
+  desktop::base::Async<Offer> offer(size_t at, size_t which) {
+    // Copied, since publishing during the awaits below can reallocate the list. Drivers are added
+    // only under the binding lock, which the pass holds, so the reference stays good.
+    auto device = queue_[at];
+    auto &driver = drivers_[which];
+
+    // Its bus powered it down for having no driver; a driver installed since gets it as
+    // the bus found it. Waking it may reset it, which stops what an ended driver left it
+    // doing.
+    if (queue_[at].idled) {
+      queue_[at].idled = false;
+      if (co_await wakeOnBus(device)) {
+        releaseRetired(at, device, "its bus reset it waking it");
+      }
+    }
+
+    device.tried.push_back(which);
+    queue_[at].tried.push_back(which);
+
+    // Opened once per driver, not per device. The Loader starts the program if it is not
+    // running, which is how drivers are started.
+    if (!driver.provider) {
+      auto request = registry_.openRequest();
+      request.setName(driver.service);
+
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        desktop::base::logError("Opening %s failed with %ld.", driver.service.c_str(),
+                                static_cast<long>(response.status()));
+        co_return Offer::kDeclined;
+      }
+
+      driver.transport = std::make_unique<desktop::base::rpc::Client>(
+          executor_, response.handles.service.take(), desktop::rpc::DriverProvider::kInterfaceId);
+      driver.provider = std::make_unique<desktop::rpc::DriverProvider::Client>(*driver.transport);
+      driver.transport->start();
+      executor_.spawn(watchDriver(which, ++driver.opened));
+    }
+
+    // Everything the driver will receive is prepared before contacting it. A device whose
+    // registers or interrupt cannot be created cannot be offered, and is reported against
+    // the device rather than looking like a driver refusal.
+    desktop::base::Pageset registers;
+    desktop::base::Interrupt line;
+    desktop::base::Device kernelDevice;
+    desktop::base::Device access;
+    bool translated = false;
+    desktop::base::Pageset dma;
+    desktop::base::Channel manager;
+    desktop::base::Channel childTransport;
+    uint64_t offset = 0;
+    uint64_t dmaAddress = 0;
+
+    try {
+      // A pageset starts on a page boundary but a device need not. The virt board packs
+      // eight virtio-mmio transports into one page, so seven of every eight start partway
+      // through, and a driver given a pageset without an offset would read the registers of
+      // another transport on the same page.
+      if (!device.registers.empty() && device.registers[0].size) {
+        auto address = device.registers[0].address;
+        auto page = address & ~uint64_t{kPageSize - 1};
+        offset = address - page;
+        registers = desktop::base::PagesetRef::createPhysical(
+            system_, static_cast<uintptr_t>(page),
+            static_cast<size_t>(offset + device.registers[0].size));
+      }
+
+      if (device.hasInterrupt) {
+        if (!device.line) {
+          device.line =
+              std::make_shared<desktop::base::Interrupt>(desktop::base::InterruptRef::create(
+                  system_, device.interruptNumber, device.interruptFlags));
+          queue_[at].line = device.line;
+        }
+
+        line = device.line->duplicate(desktop::InterruptRights::kAll);
+      }
+
+      kernelDevice = createDevice(device);
+      access = kernelDevice.duplicate(desktop::DeviceRights::kObserve);
+      translated = (kernelDevice.info().device.flags & desktop::kDeviceTranslated) != 0;
+
+      if (driver.dmaSize) {
+        // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
+        // above it, and nothing here knows which devices those are: a controller's
+        // addressing width is read from its registers later, by a driver that already has
+        // the memory. A pool is at most 4 MB and there are only a few, so bounding all of
+        // them is cheaper than a single truncated transfer.
+        //
+        // Falls back to unbounded if that fails, for a board with all its RAM above 4 GB.
+        // A driver that cannot address its pool then refuses to bind and reports why.
+        try {
+          dma = kernelDevice.allocateContiguous(driver.dmaSize, kDmaAddressLimit, dmaAddress);
+        } catch (const std::exception &) {
+          dma = kernelDevice.allocateContiguous(driver.dmaSize, 0, dmaAddress);
+        }
+      }
+
+      if (device.childTransport) {
+        childTransport = device.childTransport->duplicate(desktop::ChannelRights::kAll);
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("%s could not be prepared: %s.", device.name.c_str(), thrown.what());
+      co_return Offer::kDeclined;
+    }
+
+    // Every driver gets one: it is how a device with multiple register windows, such as any
+    // PCI function, reaches the others. Only a declared bus may publish on it, which the
+    // channel enforces.
+    manager = openDeviceChannel(device, driver.bus);
+    auto enumerated = conversations_.back()->device->enumeratedFlag();
+
+    auto request = driver.provider->bindRequest();
+    auto description = request.initDevice();
+    description.setNode(device.node);
+    description.setName(capnp::Text::Reader(device.name.data(), device.name.size()));
+
+    auto framebuffer = description.initFramebuffer();
+    framebuffer.setWidth(device.framebuffer.width);
+    framebuffer.setHeight(device.framebuffer.height);
+    framebuffer.setStride(device.framebuffer.stride);
+    framebuffer.setBytesPerPixel(device.framebuffer.bytesPerPixel);
+    framebuffer.setRedMask(device.framebuffer.redMask);
+    framebuffer.setGreenMask(device.framebuffer.greenMask);
+    framebuffer.setBlueMask(device.framebuffer.blueMask);
+    framebuffer.setReservedMask(device.framebuffer.reservedMask);
+
+    auto names = description.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
+    for (unsigned i = 0; i < device.identifiers.size(); ++i) {
+      names.set(i, capnp::Text::Reader(device.identifiers[i].data(), device.identifiers[i].size()));
+    }
+
+    if (!device.registers.empty()) {
+      description.setRegisterAddress(device.registers[0].address);
+      description.setRegisterSize(device.registers[0].size);
+    }
+
+    auto describedRegisters =
+        description.initRegisters(static_cast<unsigned>(device.registers.size()));
+    for (unsigned i = 0; i < device.registers.size(); ++i) {
+      describedRegisters[i].setAddress(device.registers[i].address);
+      describedRegisters[i].setSize(device.registers[i].size);
+      describedRegisters[i].setBusAddress(device.registers[i].busAddress);
+    }
+
+    auto describedPorts = description.initPorts(static_cast<unsigned>(device.ports.size()));
+    for (unsigned i = 0; i < device.ports.size(); ++i) {
+      describedPorts[i].setBase(device.ports[i].base);
+      describedPorts[i].setCount(device.ports[i].count);
+    }
+
+    description.setRegisterOffset(offset);
+    description.setInterruptNumber(device.hasInterrupt ? device.interruptNumber : 0);
+    description.setDmaAddress(dmaAddress);
+    description.setDmaSize(driver.dmaSize);
+    description.setPciSegment(device.pciSegment);
+    description.setPciStartBus(device.pciStartBus);
+
+    request.handles.registers = std::move(registers);
+    request.handles.interrupt = std::move(line);
+    request.handles.dma = std::move(dma);
+    request.handles.manager = std::move(manager);
+    request.handles.transport = std::move(childTransport);
+    request.handles.access = std::move(kernelDevice);
+
+    // Count before the request: a driver may report enumeration complete before this
+    // coroutine resumes from its successful bind response.
+    if (driver.bus) {
+      ++enumerating_;
+    }
+
+    // Before binding a display driver, since the kernel has been drawing diagnostics into
+    // the firmware framebuffer since boot and the two must not share a scanout. This is the
+    // only place that knows the display is changing hands. A panic still draws; see
+    // common-include/base/system/debug.h.
+    if (driver.deviceClass == "display") {
+      desktop::base::debugConsoleRelease();
+    }
+
+    desktop::base::logDebug("Binding %s to %s.", driver.service.c_str(), device.name.c_str());
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      if (driver.bus) {
+        busFinished();
+      }
+
+      // A driver that ended while this was offered never answered it, so the offer does not
+      // count: its program started again is offered the device too. See driverEnded.
+      if ((response.status() == desktop::SystemCallError::kPeerClosed) ||
+          (response.status() == desktop::SystemCallError::kCanceled)) {
+        std::erase(queue_[at].tried, which);
+        co_return Offer::kRetry;
+      }
+
+      // Declining is normal, not a failure: every virtio-mmio transport on the virt board
+      // has the same compatible string, and most slots are empty.
+      if (response.status() != desktop::SystemCallError::kNotFound) {
+        desktop::base::logDebug("%s declined %s: %ld.", driver.service.c_str(), device.name.c_str(),
+                                static_cast<long>(response.status()));
+      }
+
+      co_return Offer::kDeclined;
+    }
+
+    auto bound = std::make_unique<Bound>();
+    bound->deviceId = device.id;
+    bound->deviceClass = driver.deviceClass;
+    bound->driver = driver.service;
+    bound->access = std::move(access);
+    bound->reachesMemory =
+        (device.messageRequester != desktop::kNoRequester) || (driver.dmaSize != 0);
+    bound->translated = translated;
+    if (driver.bus) {
+      bound->enumerated = std::move(enumerated);
+    }
+    bound->name = driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
+    bound->transport = std::make_unique<desktop::base::rpc::Client>(
+        executor_, response.handles.provider.take(), desktop::rpc::DeviceProvider::kInterfaceId);
+    bound->connect = std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
+    bound->transport->start();
+
+    for (auto presented : response.results().getPresents()) {
+      std::string presentedClass = presented.cStr();
+      auto repeated =
+          std::any_of(bound->presented.begin(), bound->presented.end(),
+                      [&](const auto &earlier) { return earlier.deviceClass == presentedClass; });
+      if (!driver.mayPresent(presentedClass) || repeated) {
+        desktop::base::logError("%s presented %s as %s, which its manifest does not "
+                                "present or it already did.",
+                                driver.service.c_str(), bound->name.c_str(),
+                                presentedClass.c_str());
+        continue;
+      }
+      bound->presented.push_back(
+          {presentedClass + "/" + std::to_string(nextClassIndex_[presentedClass]++),
+           presentedClass});
+      desktop::base::logDebug("%s presents %s as %s too.", bound->name.c_str(),
+                              presentedClass.c_str(), bound->presented.back().name.c_str());
+    }
+
+    // Logs the pool address too, since the 4 GB bound is only observable here: a machine
+    // with all its memory below 4 GB satisfies it trivially, so only a boot with memory
+    // above that checks it.
+    desktop::base::logDebug("%s took %s as %s, DMA at %llx.", driver.service.c_str(),
+                            device.name.c_str(), bound->name.c_str(),
+                            static_cast<unsigned long long>(dmaAddress));
+
+    if (queue_[at].removed) {
+      bound->active = false;
+      bound->accepting = false;
+    }
+
+    bound_.push_back(std::move(bound));
+    queue_[at].taken = true;
+    queue_[at].line.reset();
+
+    // Only a reset stops what an ended driver left the device doing. Until a driver says
+    // it reset the device, the memory the ended one had stays where the device may write.
+    if (response.results().getReset()) {
+      releaseRetired(at, device, (driver.service + " reset it").c_str());
+    } else if (!queue_[at].retired.empty()) {
+      desktop::base::logDebug("%s did not reset %s, so the memory %zu ended driver(s) "
+                              "left it is still kept.",
+                              driver.service.c_str(), device.name.c_str(),
+                              queue_[at].retired.size());
+    }
+    if (queue_[at].removed) {
+      executor_.spawn(detachAfterCrossedBind(*bound_.back()));
+    } else {
+      membershipChanged();
+    }
+    co_return Offer::kTaken;
   }
 
   // The pass for the archive's drivers, ending the first of main's two turns on this executor. No
@@ -1009,11 +1146,18 @@ public:
     co_return;
   }
 
+  // Whether `publisher` published device `id`, which a device it publishes may then name as its
+  // supplier.
+  bool published(uint64_t publisher, uint64_t id) const {
+    const auto *device = pendingOf(id);
+    return device && publisher && (device->publisher == publisher) && !device->removed;
+  }
+
   // A bus driver reporting a device on its bus.
   //
   // It joins the same list as everything else and is matched against the same manifests by the same
-  // rule. The loop above walks the list by index, so a device published while it runs is picked up
-  // later without special handling.
+  // rule. A binding pass walks the list by index, so a device published while one runs is started
+  // by it, as soon as its bus has been.
   uint64_t add(Pending device, uint64_t publisher) {
     device.id = nextDeviceId_++;
     device.publisher = publisher;
@@ -1027,6 +1171,7 @@ public:
 
     desktop::base::logInfo("A bus published %s:%s.", device.name.c_str(), identifiers.c_str());
     queue_.push_back(std::move(device));
+    bindingChanged_.notify();
 
     if (bootComplete_ && !bindScheduled_) {
       bindScheduled_ = true;
@@ -1233,11 +1378,8 @@ public:
       --enumerating_;
     }
 
-    // Closing the manager's ends wakes the pass, which decides whether this was the last bus when
-    // it runs.
-    if (!enumerating_) {
-      enumerationWaiters_.clear();
-    }
+    // The pass decides whether this was the last bus when it runs.
+    bindingChanged_.notify();
   }
 
   // The manager's end of one driver's connection about one device; see Conversation.
@@ -1435,12 +1577,7 @@ public:
   desktop::base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
     // A snapshot, since a device can be bound or removed while this waits. Bound entries are held
     // indirectly and never erased, so the pointers survive the awaits.
-    std::vector<Bound *> devices;
-    for (auto &device : bound_) {
-      if (device->active && device->connect) {
-        devices.push_back(device.get());
-      }
-    }
+    auto devices = dependencyOrder();
 
     uint32_t prepared = 0;
     for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
@@ -1483,15 +1620,12 @@ public:
       co_return;
     }
 
-    std::vector<Bound *> devices;
-    for (auto &device : bound_) {
-      if (device->active && device->connect) {
-        devices.push_back(device.get());
-      }
-    }
+    auto devices = dependencyOrder();
 
-    // Children before the buses they are on, as prepareToStop. Each answer about waking goes to
-    // the device's bus, which is asked after it; see DeviceProvider.suspend.
+    // Children before the buses they are on and consumers before their suppliers, one at a time,
+    // as prepareToStop: a driver loaded from a volume is bound after the disk drivers and so
+    // suspended before them, and must be, since its code may page in from a disk. Each answer about
+    // waking goes to the device's bus, which is asked after it; see DeviceProvider.suspend.
     std::vector<Bound *> suspended;
     std::map<uint64_t, ::Wake> answers;
     std::map<uint64_t, std::vector<uint64_t>> wakers;
@@ -1509,7 +1643,9 @@ public:
               wakers[device.deviceId]);
       fillIds(request.initQuiet(static_cast<unsigned>(quiet[device.deviceId].size())),
               quiet[device.deviceId]);
+      std::optional<DeviceSpan> span(std::in_place, "suspend", traceName(device));
       auto response = co_await request.send();
+      span.reset();
       if (response.ok()) {
         suspended.push_back(&device);
         auto wake = response.results().getWake();
@@ -1558,24 +1694,8 @@ public:
       error = slept.status();
     }
 
-    // Buses before the children they published, so a child's bus state is back before its driver
-    // is asked.
-    uint32_t failed = 0;
-    for (auto at = suspended.rbegin(); at != suspended.rend(); ++at) {
-      // A bus resumed before it may have removed it, as a USB controller does with a device that
-      // did not come back.
-      auto &device = **at;
-      if (!device.active || !device.connect) {
-        continue;
-      }
-
-      auto response = co_await device.connect->resumeRequest().send();
-      if (!response.ok()) {
-        desktop::base::logError("Resuming %s failed with %ld.", device.name.c_str(),
-                                static_cast<long>(response.status()));
-        ++failed;
-      }
-    }
+    auto failed = co_await resumeAll(suspended);
+    flushSpans();
 
     suspending_ = false;
     if (error != desktop::SystemCallError::kSuccess) {
@@ -1685,6 +1805,119 @@ private:
       return bound->active && bound->connect && (bound->deviceId == busId->second);
     });
     return (bus == bound_.end()) ? nullptr : bus->get();
+  }
+
+  // The active bound record of device `id`, or null.
+  Bound *boundOf(uint64_t id) {
+    auto found = std::find_if(bound_.begin(), bound_.end(), [&](const auto &bound) {
+      return bound->active && bound->connect && (bound->deviceId == id);
+    });
+    return (found == bound_.end()) ? nullptr : found->get();
+  }
+
+  // What a bound device depends on: the bound bus that published it, and the supplier its bus
+  // named, where bound. A device starts and resumes after these, and suspends before them.
+  std::vector<Bound *> dependenciesOf(const Bound &device) {
+    std::vector<Bound *> dependencies;
+    const auto *entry = pendingOf(device.deviceId);
+    if (!entry) {
+      return dependencies;
+    }
+
+    if (auto *bus = busOf(*entry)) {
+      dependencies.push_back(bus);
+    }
+    if (auto *supplier = entry->supplier ? boundOf(entry->supplier) : nullptr) {
+      dependencies.push_back(supplier);
+    }
+    return dependencies;
+  }
+
+  // The active bound devices, each after what it depends on. Binding passes bind in that order, so
+  // this is bind order but for a bus or supplier bound again after its driver ended.
+  std::vector<Bound *> dependencyOrder() {
+    std::vector<Bound *> ordered;
+    std::set<const Bound *> placed;
+    auto place = [&](auto &self, Bound *device) -> void {
+      if (!placed.insert(device).second) {
+        return;
+      }
+
+      for (auto *dependency : dependenciesOf(*device)) {
+        self(self, dependency);
+      }
+      ordered.push_back(device);
+    };
+
+    for (auto &device : bound_) {
+      if (device->active && device->connect) {
+        place(place, device.get());
+      }
+    }
+    return ordered;
+  }
+
+  // A device's name in trace spans: the name it was found or published under, which the log uses
+  // too.
+  std::string traceName(const Bound &device) const {
+    const auto *entry = pendingOf(device.deviceId);
+    return entry ? entry->name : device.name;
+  }
+
+  // The devices a suspend is resuming: those not yet resumed, which what depends on them waits for.
+  struct Resuming {
+    explicit Resuming(desktop::base::Executor &executor) : changed(executor) {}
+
+    std::set<const Bound *> waiting;
+    uint32_t failed = 0;
+    desktop::base::Waiters changed;
+  };
+
+  // Resumes every device in `suspended`, each as soon as what it depends on has resumed, alongside
+  // the others, and returns how many failed. A bus restores what its children need from it first,
+  // such as their PCI configuration, and a supplier is back before what depends on it.
+  desktop::base::Async<uint32_t> resumeAll(const std::vector<Bound *> &suspended) {
+    Resuming resuming(executor_);
+    for (auto *device : suspended) {
+      resuming.waiting.insert(device);
+    }
+
+    // Each device's dependencies are read now, before a bus resuming removes anything.
+    for (auto *device : suspended) {
+      executor_.spawn(resumeOne(*device, dependenciesOf(*device), resuming));
+    }
+
+    while (!resuming.waiting.empty()) {
+      co_await resuming.changed;
+    }
+    co_return resuming.failed;
+  }
+
+  desktop::base::Task resumeOne(Bound &device, std::vector<Bound *> after, Resuming &resuming) {
+    auto pending = [&] {
+      return std::any_of(after.begin(), after.end(), [&](const Bound *dependency) {
+        return resuming.waiting.count(dependency);
+      });
+    };
+    while (pending()) {
+      co_await resuming.changed;
+    }
+
+    // A bus resumed before it may have removed it, as a USB controller does with a device that did
+    // not come back.
+    if (device.active && device.connect) {
+      DeviceSpan span("resume", traceName(device));
+      auto response = co_await device.connect->resumeRequest().send();
+      if (!response.ok()) {
+        desktop::base::logError("Resuming %s failed with %ld.", device.name.c_str(),
+                                static_cast<long>(response.status()));
+        ++resuming.failed;
+      }
+    }
+
+    resuming.waiting.erase(&device);
+    resuming.changed.notify();
+    co_return;
   }
 
   // Logs a bus's refusal other than kNotFound, which says only that it does not do what was asked.
@@ -1850,6 +2083,10 @@ private:
 
   desktop::base::Executor &executor_;
   desktop::base::AsyncMutex bindingLock_;
+
+  // Told whenever a binding pass may have something new to do: a device published, a bus done
+  // enumerating, or a start finished, which releases the pass and whatever depends on that device.
+  desktop::base::Waiters bindingChanged_;
   desktop::SystemHandle system_;
   desktop::base::rpc::Client registryTransport_;
   desktop::rpc::ServiceRegistry::Client registry_;
@@ -1877,10 +2114,8 @@ private:
   // device with no driver is idled. See idleUnbound.
   bool rescanned_ = false;
 
-  // Buses bound in this pass that have not yet reported enumeration complete, and the ends whose
-  // closing wakes a pass waiting for the last of them.
+  // Buses bound in this pass that have not yet reported enumeration complete.
   size_t enumerating_ = 0;
-  std::vector<desktop::base::Channel> enumerationWaiters_;
 
   // A suspend in progress, and the firmware device it goes through.
   bool suspending_ = false;
@@ -1930,6 +2165,18 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     co_return;
   }
 
+  // A supplier is a device this bus published, so a bus cannot order its children after another
+  // bus's.
+  auto supplier = context.params().getSupplier();
+  if (supplier && !manager_.published(publisher_, supplier)) {
+    desktop::base::logError("%s named device %llu, which it did not publish, as %s's supplier.",
+                            device_.name.c_str(), static_cast<unsigned long long>(supplier),
+                            context.params().getName().cStr());
+    context.fail(desktop::SystemCallError::kInvalid);
+    co_return;
+  }
+
+  published.supplier = supplier;
   published.messageRequester = requester;
   published.isolationGroup = context.params().getIsolationGroup();
   published.pciSegment = context.params().getPciSegment();

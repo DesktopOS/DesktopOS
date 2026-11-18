@@ -47,7 +47,21 @@ KIND_THREAD = 14
 # The last kind trace_record.h defines; a record of a later one arrived damaged.
 LAST_KIND = KIND_THREAD
 
-CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample", "messages"]
+CATEGORIES = [
+    "app",
+    "loader",
+    "rpc",
+    "sched",
+    "pager",
+    "compress",
+    "block",
+    "fs",
+    "ui",
+    "power",
+    "sample",
+    "messages",
+    "device",
+]
 
 # kMaxTraceValues: the most values a record carries.
 MAX_VALUES = 64

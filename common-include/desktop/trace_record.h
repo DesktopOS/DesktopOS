@@ -142,6 +142,10 @@ enum class TraceCategory : uint8_t {
   // permits a process to record. See library/trace.md#messages.
   kMessages,
 
+  // The Device Manager's work on each device: starting it, and suspending and resuming it, one span
+  // per device. See library/trace.md.
+  kDevice,
+
   kCount
 };
 
@@ -154,9 +158,9 @@ inline constexpr uint64_t kTraceAllCategories =
     (uint64_t{1} << static_cast<unsigned>(TraceCategory::kCount)) - 1;
 
 // Category names as spelled in DESKTOP_TRACE and the host tool's output, indexed by TraceCategory.
-inline constexpr const char *kTraceCategoryNames[] = {"app",   "loader",   "rpc",    "sched",
-                                                      "pager", "compress", "block",  "fs",
-                                                      "ui",    "power",    "sample", "messages"};
+inline constexpr const char *kTraceCategoryNames[] = {
+    "app", "loader", "rpc",   "sched",  "pager",    "compress", "block",
+    "fs",  "ui",     "power", "sample", "messages", "device"};
 
 static_assert(sizeof(kTraceCategoryNames) / sizeof(kTraceCategoryNames[0]) ==
                   static_cast<size_t>(TraceCategory::kCount),

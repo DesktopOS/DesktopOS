@@ -83,6 +83,30 @@ driver may therefore find arrivals counted during an earlier driver's probe, whi
 acknowledging before reading the device's work discards. Bus publication and
 enumeration-complete handlers remain runnable while the active binding pass waits.
 
+### Starting devices
+
+Within a pass, devices start alongside one another. Each is offered to its drivers
+in turn, as above, as soon as the bus that published it, and its supplier if its bus
+named one, have been offered theirs; a device published while a pass runs is started
+by that pass. A driver is sent one `bind` at a time, in the order its devices reached
+it, so no driver handles two binds at once, and devices one driver takes are named in
+the order they were found. Devices of one class taken by different drivers are named
+in the order their binds finish, which can differ from one boot to the next.
+
+A supplier is a device its bus published earlier that the device depends on beyond
+the bus (`supplier` in `DeviceManager.publish`, [device.capnp](../services/devicemanager/device.capnp)).
+It is started before the device, resumed before it and suspended after it. PciBus
+names a GPU's function 0 as the supplier of an HD audio function beside it, whose
+codec is part of the display engine the GPU's driver brings up, as Linux links the two
+(`quirk_gpu_hda`).
+
+With the `device` [trace category](../library/trace.md), each device's start is an
+asynchronous span named `start` and the device's name. It opens once the first
+driver it is offered to is free and closes after its last offer, so it includes a
+wait for a later driver busy with another device, and the time the Loader takes to
+start a driver's program. Suspends and resumes are spans of their own, `suspend` and
+`resume` with the device's name.
+
 A device no hardware describes is named on the boot command line:
 `software=wirelesssim` makes the manager offer `software:wirelesssim`, with no
 registers, interrupt or ports, to whichever driver's manifest claims that identifier.
@@ -183,8 +207,9 @@ x86-64 function in one temporary build (2026-10-01).
 
 Suspending to RAM removes power from every device; [services/power.md](../services/power.md#suspending)
 has the sequence. The Device Manager sends `DeviceProvider.suspend` to every bound
-device, children before their buses, and `DeviceProvider.resume` after waking, buses
-before their children. The contract is in
+device one at a time, children before their buses and devices before their
+[suppliers](#starting-devices), and `DeviceProvider.resume` after waking to each as
+soon as its bus and supplier have resumed, alongside the others. The contract is in
 [device.capnp](../services/devicemanager/device.capnp): suspend finishes or holds the
 work in progress, stops the device's DMA and interrupts and keeps what resume needs;
 until resume, requests are held, not failed; resume brings the device back to how

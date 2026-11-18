@@ -26,6 +26,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -564,12 +565,19 @@ private:
     assign(located, resources);
     auto groups = desktop::pcibus::isolationGroups(topology_);
 
+    // The manager's IDs for what was published, by position in `located`, for naming suppliers.
+    std::vector<uint64_t> published(located.size(), 0);
     for (size_t i = 0; i < located.size(); ++i) {
       auto request = manager_->publishRequest();
       auto name = describe(request, located[i].function, resources[i]);
 
       // Numbered from one, since zero is no group.
       request.setIsolationGroup(static_cast<uint32_t>(groups[located[i].node]) + 1);
+
+      auto supplier = supplierOf(located, i);
+      if (supplier && published[*supplier]) {
+        request.setSupplier(published[*supplier]);
+      }
 
       auto response = co_await request.send();
       if (!response.ok()) {
@@ -578,7 +586,8 @@ private:
         continue;
       }
 
-      children_[response.results().getDeviceId()] = {located[i], name};
+      published[i] = response.results().getDeviceId();
+      children_[published[i]] = {located[i], name};
       ++published_;
     }
 
@@ -595,6 +604,32 @@ private:
     }
 
     co_return;
+  }
+
+  // The function in `located` that function `at` depends on beyond the bus, if any: function 0 of
+  // the same device when `at` is an HD audio function and function 0 a display controller, whose
+  // driver brings up the display engine the audio function's codec belongs to. Linux links the two
+  // the same way (quirk_gpu_hda in drivers/pci/quirks.c). Discovery is depth first, so function 0
+  // comes earlier and has been published by the time `at` is.
+  static std::optional<size_t> supplierOf(const std::vector<Located> &located, size_t at) {
+    constexpr uint8_t kClassMultimedia = 0x04;
+    constexpr uint8_t kSubclassHdAudio = 0x03;
+    constexpr uint8_t kClassDisplay = 0x03;
+
+    const auto &audio = located[at].function;
+    if ((audio.function == 0) || (audio.classCode != kClassMultimedia) ||
+        (audio.subclass != kSubclassHdAudio)) {
+      return std::nullopt;
+    }
+
+    for (size_t i = 0; i < at; ++i) {
+      const auto &candidate = located[i].function;
+      if ((candidate.bus == audio.bus) && (candidate.device == audio.device) &&
+          (candidate.function == 0) && (candidate.classCode == kClassDisplay)) {
+        return i;
+      }
+    }
+    return std::nullopt;
   }
 
   // Every function on the root bus and the buses behind its bridges, depth first. Reads

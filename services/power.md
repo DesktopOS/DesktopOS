@@ -102,11 +102,12 @@ Nothing is ended: programs keep running up to the sleep and carry on after it.
    nothing written.
 2. `DeviceRegistry.suspend` in [device.capnp](devicemanager/device.capnp) does
    the rest: the Device Manager sends `DeviceProvider.suspend` to every bound
-   device, most recently bound first so a bus's children go before it; then
-   `Acpi.suspend` through `firmware/0`; then `DeviceProvider.resume` to each
-   device it suspended, in bind order, so a bus restores what its children need
-   (PciBus their configuration, xHCI their addresses) before their drivers are
-   asked.
+   device one at a time, most recently bound first, with each device before its bus
+   and its [supplier](../drivers/README.md#starting-devices); then `Acpi.suspend`
+   through `firmware/0`; then `DeviceProvider.resume` to each device it suspended
+   as soon as its bus and supplier have resumed, alongside the others, so a bus
+   restores what its children need (PciBus their configuration, xHCI their
+   addresses) before their drivers are asked.
 3. `Acpi.suspend` runs `_PTS`, arms the lid, any button devices and the PCI
    functions the devices' answers asked for to wake the machine through their
    `_PRW` events, and has ACPICA enter S3, which hands the final register write to
@@ -122,8 +123,11 @@ not yet run on the way back would be paged from a suspended disk by the very
 process that has to wake it. Every program on the path from the devices
 suspending to the devices resuming (the manager, the Acpi service, PciBus and the
 disk drivers) is in the archive, and buses are bound before the drivers behind
-them, so a driver loaded from a volume is suspended before its disk and resumed
-after it.
+them, so a driver loaded from a volume is suspended before its disk. Suspends go
+one at a time for that reason: a driver loaded from a volume, suspending alongside
+its disk, could wait forever for code on a disk that has already stopped. Resumes
+go alongside one another, since such a driver resuming before its disk only waits
+for it.
 
 **A driver holds requests while suspended rather than failing them.** A request
 that arrives between suspend and resume waits and is answered after waking, as
