@@ -188,7 +188,7 @@ snapshot() {
       echo \"name: \$(cat $aux/name)\"
       for range in 0x000:256 0x100:16 0x200:16 0x600:1 0x2200:16; do
         echo \"== \${range%%:*}\"
-        dd if=/dev/$name bs=1 skip=\$((\${range%%:*})) count=\${range##*:} status=none | xxd
+        dd if=/dev/$name bs=1 skip=\$((\${range%%:*})) count=\${range##*:} status=none | od -An -tx1 -v
       done"
   done
 
