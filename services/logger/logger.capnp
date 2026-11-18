@@ -87,8 +87,9 @@ interface Logger {
 
   # Takes up to 48 KB of what the kernel's trace buffers hold, as whole lines in the form
   # traceFlushKernel writes to the log, and removes it from them. `first` first records the name of
-  # every live process and the objects each has placed, which a sample is read by. An empty result
-  # means nothing is left, once recording has stopped. Given `logger:read`, as the log is, since the
+  # every live process and named thread, and the objects each process has placed, which a sample is
+  # read by. An empty result means nothing is left, once recording has stopped; while it goes on, a
+  # result well under 48 KB means the read took all the buffers held when it began. Given `logger:read`, as the log is, since the
   # same lines reach it through traceFlushKernel. What `sample` uses; see
   # library/trace.md#sampling-a-running-system.
   readTrace @8 (first :Bool) -> (data :Data);

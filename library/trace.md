@@ -504,9 +504,10 @@ driver's defaults. Exceptions still use the unwind tables
   JIT code, such as V8's, has no image to name it.
 - **Capacity.** Samples share the kernel's 1 MiB per-processor buffers, which drain only on
   request. At the size measured below a buffer holds about fourteen thousand samples,
-  fourteen seconds of a busy processor, so a trace started at boot of a long workload
-  drops the later samples and says so. Trace the work alone where possible, with
-  `traceControl` around it, `--tests`, or `sample`.
+  fourteen seconds of a busy processor, and less with `sched` recorded as well, so a trace
+  started at boot of a long workload drops the later records and counts them. Trace the
+  work alone where possible, with `traceControl` around it, `--tests`, or `sample`, which
+  reads the buffers as it records.
 
 ### Costs
 
@@ -537,12 +538,14 @@ sample -t 5 -o busy.trace
 ```
 
 It switches the kernel's `sample` category on with `traceControl` for that many seconds,
-ten at most, then back to what it was, and reads what the buffers hold through the
+ten at most, then back to what it was. It reads what the buffers hold through the
 Logger's `readTrace`, which asks the kernel with `traceReadKernel` and needs the right to
-read the log: `sample` declares `logger:read`. The first read records the name of every
-live process and named thread, and the objects each process has placed, as
-`traceFlushKernel` does. Records already buffered when it starts, from a boot that traced,
-are read and dropped first.
+read the log (`sample` declares `logger:read`), each second while recording, so that no
+processor's buffer fills, and once more at the end. The first read and the last record the
+name of every live process and named thread, and the objects each process has placed, as
+`traceFlushKernel` does, so a thread that lived only between them is shown by number.
+Records already buffered when it starts, from a boot that traced, are read and dropped
+first.
 `-c` names other kernel categories, `sched` among them; what programs record themselves
 never reaches the kernel's buffers, so is not captured. The file is the `TRACE` lines a
 flush would have written, which the build machine reports on as on any log, naming

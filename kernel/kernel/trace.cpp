@@ -96,9 +96,10 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
   return at;
 }
 
-// Appends one record. The caller has already raised the level, so nothing on this processor can
-// interrupt into the same buffer.
-void append(Buffer &into, TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
+// Appends one record, or returns false if the buffer has no room for it, which the caller counts.
+// The caller has already raised the level, so nothing on this processor can interrupt into the same
+// buffer.
+bool append(Buffer &into, TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
             uint64_t argument, uint64_t timestamp, const uint64_t *values = nullptr,
             size_t count = 0) {
   size_t nameLength = name ? strlen(name) : 0;
@@ -115,8 +116,7 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
 
   auto span = traceRecordSpan(nameLength, dataLength);
   if ((into.used + span) > kBufferBytes) {
-    ++into.dropped;
-    return;
+    return false;
   }
 
   auto *record = reinterpret_cast<TraceRecord *>(into.bytes + into.used);
@@ -143,6 +143,16 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
   auto written = nameLength + dataLength;
   memset(into_ + written, 0, span - sizeof(TraceRecord) - written);
   into.used += span;
+  return true;
+}
+
+// Reports the records dropped since the last report, once the buffer has room to say so. Until then
+// the count goes on growing, and a report that does not fit is not itself counted.
+void reportDrops(Buffer &held, TraceCategory category, uint64_t timestamp) {
+  if (held.dropped &&
+      append(held, TraceKind::kDrop, category, "dropped", 0, held.dropped, timestamp)) {
+    held.dropped = 0;
+  }
 }
 
 // The end of a block starting at `at`: as many whole records as fit, never a partial one.
@@ -203,11 +213,7 @@ void swap(void *) {
   held.used = 0;
 
   // Losses are reported in the next records, which need room to be; this is the first room.
-  if (held.dropped) {
-    auto lost = held.dropped;
-    held.dropped = 0;
-    append(held, TraceKind::kDrop, TraceCategory::kSched, "dropped", 0, lost, 0);
-  }
+  reportDrops(held, TraceCategory::kSched, 0);
 }
 
 // Hands `sink` each line of what the processors have recorded, oldest first for each, until it
@@ -294,16 +300,15 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
   // Once per buffer, so the host shows the track by name rather than number.
   if (!held.named) {
     held.named = true;
-    append(held, TraceKind::kProcess, category, "Kernel", 0, 0, timestamp);
+    if (!append(held, TraceKind::kProcess, category, "Kernel", 0, 0, timestamp)) {
+      ++held.dropped;
+    }
   }
 
-  if (held.dropped) {
-    auto lost = held.dropped;
-    held.dropped = 0;
-    append(held, TraceKind::kDrop, category, "dropped", 0, lost, timestamp);
+  reportDrops(held, category, timestamp);
+  if (!append(held, kind, category, name, thread, argument, timestamp, values, count)) {
+    ++held.dropped;
   }
-
-  append(held, kind, category, name, thread, argument, timestamp, values, count);
 }
 
 SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {

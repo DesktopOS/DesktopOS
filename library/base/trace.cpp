@@ -323,10 +323,13 @@ Buffer *prepare(TraceCategory category, uint64_t now) {
     reserve(held, now, TraceKind::kProcess, category, tag ? tag : "?", ProcessId);
   }
 
+  // A report that does not fit keeps the count for the next, without counting itself.
   if (held->dropped) {
     auto lost = held->dropped;
     held->dropped = 0;
-    reserve(held, now, TraceKind::kDrop, category, "dropped", lost);
+    if (!reserve(held, now, TraceKind::kDrop, category, "dropped", lost)) {
+      held->dropped = lost;
+    }
   }
 
   return held;

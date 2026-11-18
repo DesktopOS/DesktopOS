@@ -6,6 +6,7 @@
  *   sample
  *   Desktop Tracing Utility
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/process.h>
@@ -30,9 +31,18 @@
 // rather than the log. See library/trace.md#sampling-a-running-system.
 namespace {
 
-// The kernel's buffers hold about fourteen seconds of one busy processor's samples.
 constexpr double kDefaultSeconds = 5;
 constexpr double kMostSeconds = 10;
+
+// How often the buffers are read while recording. Each processor's holds 1 MiB, which a busy one
+// recording scheduling as well as samples can fill in a few seconds; records it cannot hold are
+// lost.
+constexpr double kDrainSeconds = 1;
+
+// The Logger answers a read with up to 48 KB of whole lines. One under half that took everything
+// the buffers held when it began, so a read while recording goes on stops there rather than chasing
+// what is recorded meanwhile.
+constexpr size_t kPartial = 24 * 1024;
 
 // The categories the kernel records itself, the only ones its buffers hold.
 constexpr uint64_t kKernelCategories =
@@ -69,10 +79,12 @@ struct Capture {
   int result = 0;
 };
 
-// Takes what the kernel's buffers hold until it is all taken, writing it to the capture's file, or
-// to nowhere when `output` is null.
+// Takes what the kernel's buffers hold, writing it to the capture's file, or to nowhere when
+// `output` is null: until it is all taken once recording has stopped, or while it goes on
+// (`going`), until a read takes less than kPartial. `first` has the kernel name the processes and
+// threads alive first.
 desktop::base::Async<bool> drain(desktop::rpc::Logger::Client &logger, bool first, FILE *output,
-                                 size_t &bytes) {
+                                 size_t &bytes, bool going = false) {
   for (;;) {
     auto request = logger.readTraceRequest();
     request.setFirst(first);
@@ -94,6 +106,9 @@ desktop::base::Async<bool> drain(desktop::rpc::Logger::Client &logger, bool firs
       co_return false;
     }
     bytes += data.size();
+    if (going && (data.size() < kPartial)) {
+      co_return true;
+    }
   }
 }
 
@@ -134,13 +149,24 @@ desktop::base::Task capture(desktop::base::Executor &executor, Capture &into) {
   }
 
   if (ok) {
-    timespec wait{static_cast<time_t>(into.seconds),
-                  static_cast<long>((into.seconds - static_cast<time_t>(into.seconds)) * 1e9)};
-    while (nanosleep(&wait, &wait) && (errno == EINTR)) {
+    // Read each second as well as at the end, so no processor's buffer fills. The first read also
+    // names what is alive then, which the last cannot name if it has ended.
+    auto first = true;
+    for (auto left = into.seconds; ok && (left > 0);) {
+      auto slice = std::min(left, kDrainSeconds);
+      timespec wait{static_cast<time_t>(slice),
+                    static_cast<long>((slice - static_cast<time_t>(slice)) * 1e9)};
+      while (nanosleep(&wait, &wait) && (errno == EINTR)) {
+      }
+      left -= slice;
+      if (left > 0) {
+        ok = co_await drain(logger, first, into.output, into.bytes, true);
+        first = false;
+      }
     }
 
     (void)desktop::base::traceControl(previous, nullptr);
-    ok = co_await drain(logger, true, into.output, into.bytes);
+    ok = ok && co_await drain(logger, true, into.output, into.bytes);
   }
 
   into.result = ok ? 0 : 1;
