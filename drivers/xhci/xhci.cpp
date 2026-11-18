@@ -2341,13 +2341,13 @@ private:
 
   // Selective suspend (USB 2.0, 7.1.7.6 and 11.9). A USB 2 device suspends once nothing has moved
   // on it for kIdleDelay, which is Linux's autosuspend delay, if every interface a driver holds
-  // allows it; a hub once every device behind it has, as long. Waiting transfers stay pending, the
-  // device or hub told it may signal a remote wakeup, which ends the suspend from its side: a root
-  // port reports Resume through a port status change, and an awake hub reports a port that resumed
-  // through its status change endpoint. Any other transfer resumes the device, and every hub before
-  // it, from the host's side. Only USB 2 is suspended, since SuperSpeed signals a function wake
-  // differently. Suspends and resumes run one at a time, under powerLock_; a device that is awake
-  // has every hub before it awake.
+  // allows it; a hub as soon as the last device behind it does (see suspendDevice). Waiting
+  // transfers stay pending, the device or hub told it may signal a remote wakeup, which ends the
+  // suspend from its side: a root port reports Resume through a port status change, and an awake
+  // hub reports a port that resumed through its status change endpoint. Any other transfer resumes
+  // the device, and every hub before it, from the host's side. Only USB 2 is suspended, since
+  // SuperSpeed signals a function wake differently. Suspends and resumes run one at a time, under
+  // powerLock_; a device that is awake has every hub before it awake.
   static constexpr auto kIdleDelay = std::chrono::seconds(2);
   static constexpr auto kIdleSlack = std::chrono::milliseconds(250);
 
@@ -2532,8 +2532,15 @@ private:
     base::logDebug("%s: suspended USB %04x:%04x on %s%s.", name_.c_str(), device.vendor,
                    device.product, where(device).c_str(),
                    device.wakeEnabled ? ", which may signal a remote wakeup" : "");
-    if (device.parent) {
-      device.parent->active = base::MonotonicClock::now();
+
+    // A hub whose last running device this was suspends with it, as Linux's do (hub_probe gives
+    // them no autosuspend delay). Awake with everything behind it suspended, it could report a
+    // wakeup from behind it only at its next status poll, which may be 256 ms away, where once
+    // suspended it passes the wakeup straight up. A hub that wakes with its devices still suspended
+    // waits kIdleDelay as any device does, giving its status poll time to report one that had not
+    // finished resuming when its ports were read.
+    if (device.parent && canSleep(*device.parent)) {
+      (void)co_await suspendDevice(*device.parent);
     }
     co_return true;
   }

@@ -721,8 +721,10 @@ controller stops polling it. A device is idle once no transfer but a waiting one
 long. It suspends only if every interface a driver holds allows it, through
 [`UsbDevice.allowSuspend`](usb.capnp): an interface no driver has called for more
 than `info`, or whose driver ended, allows it, so a device no driver takes, as the
-laptop's fingerprint reader, suspends. A hub suspends two seconds after every
-device behind it has. The code is `suspendDevice` and its neighbors in
+laptop's fingerprint reader, suspends. A hub suspends as soon as the last device
+behind it does, as Linux's do: awake, it would report a wakeup from behind it only at
+its next status poll (see below), where suspended it passes the wakeup straight up.
+A hub that wakes with devices behind it still suspended waits the two seconds. The code is `suspendDevice` and its neighbors in
 [xhci.cpp](xhci/xhci.cpp).
 
 - **Suspending.** A device with a waiting transfer pending, or a hub, is told it may
@@ -757,7 +759,8 @@ device behind it has. The code is `suspendDevice` and its neighbors in
 
 SuperSpeed links are not suspended: they signal a function wake differently. A
 resume costs at least 50 ms before the device's first transfer, somewhat more behind
-a hub that suspended too, and up to the hub's interval more behind one that is awake.
+a hub that suspended too, and up to the hub's interval more behind one that is awake,
+as one is for two seconds after it woke with devices behind it still suspended.
 Only the Bluetooth driver's USB transport allows
 suspend ([bluetooth.md](bluetooth.md#power)), which QEMU cannot run, so the suite does
 not test it. QEMU's xHCI and hub carry suspend, resume and remote wakeup, and on

@@ -486,12 +486,15 @@ it.
 That costs a resume before the first report from a mouse that has been still, which on the laptop
 on 2026-11-18 was a noticeable lag. Linux there has none: it loads btusb with
 `enable_autosuspend=Y`, but btusb refuses an autosuspend while the controller has a connection
-(`btusb_suspend`), so a connected mouse never waits for one. The HCI dump of those wakes showed the
-controller handing over four to six reports at once, whether or not the hub had suspended. What
-the lag was made of is not measured: the resume's own 50 ms, the hub's, or the wait for an awake
-hub's status poll. Xhci reads a resuming hub's ports at once, and its wake lines give times to
-compare with the dump's ([On the laptop](#on-the-laptop)). Whether the transport should, as btusb
-does, keep the controller running while it has a connection waits on that.
+(`btusb_suspend`), so a connected mouse never waits for one. In a later laptop log that day, with
+the hub's ports read as soon as the hub resumed, the controller ran again 61 to 64 ms after its
+wakeup reached Xhci through the suspended hub, and handed over four queued reports within a
+millisecond. Through a hub still awake it took 11 to 12 ms from when Xhci heard of it, which was at
+the hub's next status poll, a wait the log cannot show; that happened when the mouse moved 2 to 4 s
+after stopping, while hubs suspended 2 s after their last device. So a hub suspends along with its last
+device ([Selective suspend](README.md#selective-suspend)). Whether the transport should, as btusb
+does, keep the controller running while it has a connection waits on how the lag feels, and on what
+that would cost in power, which is unmeasured.
 
 ### Pairing
 
