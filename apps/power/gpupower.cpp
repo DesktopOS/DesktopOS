@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <base/process.h>
 #include <base/stats.h>
+#include <ctype.h>
 #include <gpu/native.h>
 #include <map>
 #include <stdio.h>
@@ -22,12 +23,15 @@
 namespace {
 
 constexpr unsigned kSamplesPerSecond = 10;
-// More programs than these are not told apart.
-constexpr size_t kMostIdle = 64;
-constexpr size_t kMostWork = 32;
+// More rings and programs than these are not told apart.
+constexpr size_t kMostRings = 8;
+constexpr size_t kMostIdle = 128;
+constexpr size_t kMostWork = 64;
 // Where each of desktop_gpu_ring_idle's lengths ends, as printed.
 constexpr const char *kLengthNames[DESKTOP_GPU_IDLE_LENGTHS] = {
     "under 0.1 ms", "0.5", "1", "2", "5", "10", "20", "longer"};
+// The ring the per-second lines describe in full, as the driver names it.
+constexpr const char *kGraphicsRing = "graphics ring";
 
 // A program as the driver names it, without its directory, or "the driver" for its own work.
 std::string programName(const char *application) {
@@ -38,13 +42,13 @@ std::string programName(const char *application) {
   return slash && slash[1] ? slash + 1 : application;
 }
 
-// One sample: the driver's, with its ring accounting by program.
-struct Reading {
-  desktop_gpu_power_reading sample = {};
+// One ring's accounting in a sample, by program.
+struct Ring {
+  desktop_gpu_ring_state state = {};
   std::map<std::pair<std::string, std::string>, desktop_gpu_ring_idle> idle;
   std::map<std::string, desktop_gpu_ring_work> work;
 
-  // The stretches the ring sat empty, in all.
+  // The stretches it sat empty, and the work it ran, in all.
   uint64_t idleMicroseconds() const {
     uint64_t total = 0;
     for (const auto &[programs, times] : idle) {
@@ -59,12 +63,54 @@ struct Reading {
     }
     return total;
   }
+  uint64_t workMicroseconds() const {
+    uint64_t total = 0;
+    for (const auto &[application, times] : work) {
+      total += times.microseconds;
+    }
+    return total;
+  }
+  uint64_t submissions() const {
+    uint64_t total = 0;
+    for (const auto &[application, times] : work) {
+      total += times.submissions;
+    }
+    return total;
+  }
 };
 
+// One sample: the driver's, with each ring's accounting, in the driver's order.
+struct Reading {
+  desktop_gpu_power_reading sample = {};
+  std::vector<Ring> rings;
+  // When it was taken, in microseconds on the monotonic clock.
+  uint64_t taken = 0;
+
+  // The ring the driver calls `name`, or an empty one if it has none.
+  const Ring &ring(const char *name) const {
+    static const Ring none;
+    for (const auto &each : rings) {
+      if (!strcmp(each.state.name, name)) {
+        return each;
+      }
+    }
+    return none;
+  }
+};
+
+uint64_t monotonicMicroseconds() {
+  timespec now = {};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return static_cast<uint64_t>(now.tv_sec) * 1000000 + static_cast<uint64_t>(now.tv_nsec) / 1000;
+}
+
 bool read(desktop_gpu *gpu, Reading &reading) {
+  std::vector<desktop_gpu_ring_state> rings(kMostRings);
   std::vector<desktop_gpu_ring_idle> idle(kMostIdle);
   std::vector<desktop_gpu_ring_work> work(kMostWork);
   reading = {};
+  reading.sample.rings = rings.data();
+  reading.sample.ring_capacity = rings.size();
   reading.sample.idle = idle.data();
   reading.sample.idle_capacity = idle.size();
   reading.sample.work = work.data();
@@ -72,22 +118,56 @@ bool read(desktop_gpu *gpu, Reading &reading) {
   if (desktop_gpu_power_sample(gpu, &reading.sample) < 0) {
     return false;
   }
+  reading.taken = monotonicMicroseconds();
+  for (size_t index = 0; index < std::min(reading.sample.ring_count, rings.size()); ++index) {
+    reading.rings.push_back({rings[index], {}, {}});
+  }
   for (size_t index = 0; index < std::min(reading.sample.idle_count, idle.size()); ++index) {
-    reading.idle[{idle[index].before, idle[index].after}] = idle[index];
+    if (idle[index].ring < reading.rings.size()) {
+      reading.rings[idle[index].ring].idle[{idle[index].before, idle[index].after}] = idle[index];
+    }
   }
   for (size_t index = 0; index < std::min(reading.sample.work_count, work.size()); ++index) {
-    reading.work[work[index].application] = work[index];
+    if (work[index].ring < reading.rings.size()) {
+      reading.rings[work[index].ring].work[work[index].application] = work[index];
+    }
   }
+  reading.sample.rings = nullptr;
   reading.sample.idle = nullptr;
   reading.sample.work = nullptr;
   return true;
 }
 
-// The ring's idle time between two readings: what ended between them, less what of it came before
+// A ring's idle time between two readings: what ended between them, less what of it came before
 // the first, plus what of a stretch still going came before the second.
-uint64_t idleBetween(const Reading &first, const Reading &second) {
+uint64_t idleBetween(const Ring &first, const Ring &second) {
   auto ended = second.idleMicroseconds() - first.idleMicroseconds();
-  return ended - std::min(ended, first.sample.idle_now) + second.sample.idle_now;
+  return ended - std::min(ended, first.state.idle_now) + second.state.idle_now;
+}
+
+// What the rings other than the graphics ring ran between two readings, as "; video decode ring:
+// 60 submissions, mean 10.52 ms, busy 63%", for each that ran anything.
+std::string otherRings(const Reading &first, const Reading &second) {
+  std::string text;
+  auto elapsed = second.taken - first.taken;
+  for (const auto &ring : second.rings) {
+    if (!strcmp(ring.state.name, kGraphicsRing)) {
+      continue;
+    }
+    const auto &before = first.ring(ring.state.name);
+    auto submissions = ring.submissions() - before.submissions();
+    if (!submissions) {
+      continue;
+    }
+    auto microseconds = ring.workMicroseconds() - before.workMicroseconds();
+    char part[160];
+    snprintf(part, sizeof(part), "; %s: %llu submissions, mean %.2f ms, busy %llu%%",
+             ring.state.name, static_cast<unsigned long long>(submissions),
+             static_cast<double>(microseconds) / 1000.0 / static_cast<double>(submissions),
+             static_cast<unsigned long long>(elapsed ? microseconds * 100 / elapsed : 0));
+    text += part;
+  }
+  return text;
 }
 
 // The clocks and load over a stretch of samples.
@@ -103,7 +183,7 @@ struct Summary {
   unsigned queued = 0;
   unsigned queuedMost = 0;
 
-  void add(const desktop_gpu_power_reading &sample) {
+  void add(const desktop_gpu_power_reading &sample, uint32_t pending) {
     ++count;
     graphicsLow = std::min(graphicsLow, sample.graphics_mhz);
     graphicsHigh = std::max(graphicsHigh, sample.graphics_mhz);
@@ -116,8 +196,8 @@ struct Summary {
       ++busyCount;
     }
     on += sample.graphics_on ? 1 : 0;
-    queued += sample.pending ? 1 : 0;
-    queuedMost = std::max(queuedMost, sample.pending);
+    queued += pending ? 1 : 0;
+    queuedMost = std::max(queuedMost, pending);
   }
 
   // "graphics 200-428 MHz (mean 348), fabric 400-1200 MHz (mean 610), busy 94%, on 100%, queued
@@ -167,10 +247,20 @@ void sleepMilliseconds(long milliseconds) {
   nanosleep(&duration, nullptr);
 }
 
-// The idle stretches and work that ended between two readings, by program.
-void printRing(const Reading &first, const Reading &last) {
-  printf("Graphics ring empty, by the program whose work ran last and the one whose submission "
-         "ended it:\n");
+// The idle stretches and work of one ring that ended between two readings, by program, if it ran
+// anything, which it returns.
+bool printRing(const Ring &first, const Ring &last) {
+  if (last.submissions() == first.submissions()) {
+    return false;
+  }
+  std::string name = last.state.name;
+  auto title = name;
+  if (!title.empty()) {
+    title[0] = static_cast<char>(toupper(static_cast<unsigned char>(title[0])));
+  }
+
+  printf("%s empty, by the program whose work ran last and the one whose submission ended it:\n",
+         title.c_str());
   auto any = false;
   for (const auto &[programs, times] : last.idle) {
     auto found = first.idle.find(programs);
@@ -196,8 +286,7 @@ void printRing(const Reading &first, const Reading &last) {
     printf("  never\n");
   }
 
-  printf("Work on the graphics ring, from reaching its head to completing:\n");
-  any = false;
+  printf("Work on the %s, from reaching its head to completing:\n", name.c_str());
   for (const auto &[application, times] : last.work) {
     auto found = first.work.find(application);
     auto submissions =
@@ -205,7 +294,6 @@ void printRing(const Reading &first, const Reading &last) {
     if (!submissions) {
       continue;
     }
-    any = true;
     auto microseconds =
         times.microseconds - (found != first.work.end() ? found->second.microseconds : 0);
     printf("  %s: %llu submissions, mean %.2f ms, %llu ms in all\n",
@@ -213,13 +301,11 @@ void printRing(const Reading &first, const Reading &last) {
            static_cast<double>(microseconds) / 1000.0 / static_cast<double>(submissions),
            static_cast<unsigned long long>(microseconds / 1000));
   }
-  if (!any) {
-    printf("  none\n");
-  }
+  return true;
 }
 
 // Samples ten times a second for `seconds`, printing a line each second, and then how the clocks
-// were spread and what the graphics ring did, by program.
+// were spread and what each ring that ran anything did, by program.
 int watch(desktop_gpu *gpu, unsigned seconds) {
   Reading first;
   if (!read(gpu, first)) {
@@ -243,8 +329,9 @@ int watch(desktop_gpu *gpu, unsigned seconds) {
         fprintf(stderr, "gpupower: the driver gave no sample.\n");
         return 1;
       }
-      part.add(reading.sample);
-      whole.add(reading.sample);
+      auto pending = reading.ring(kGraphicsRing).state.pending;
+      part.add(reading.sample, pending);
+      whole.add(reading.sample, pending);
       ++graphics[(reading.sample.graphics_mhz + 50) / 100 * 100];
       ++fabric[reading.sample.fabric_mhz];
     }
@@ -255,18 +342,22 @@ int watch(desktop_gpu *gpu, unsigned seconds) {
       watts = power(lastEnergy, energy);
       lastEnergy = energy;
     }
-    printf("%3u s: %s, idle %llu ms in %llu stretches%s\n", second + 1, part.describe().c_str(),
-           static_cast<unsigned long long>(idleBetween(previous, reading) / 1000),
-           static_cast<unsigned long long>(reading.idleCount() - previous.idleCount()),
-           watts.c_str());
+    const auto &ring = reading.ring(kGraphicsRing);
+    const auto &before = previous.ring(kGraphicsRing);
+    printf("%3u s: %s, idle %llu ms in %llu stretches%s%s\n", second + 1, part.describe().c_str(),
+           static_cast<unsigned long long>(idleBetween(before, ring) / 1000),
+           static_cast<unsigned long long>(ring.idleCount() - before.idleCount()), watts.c_str(),
+           otherRings(previous, reading).c_str());
     fflush(stdout);
     previous = reading;
   }
 
-  printf("All:   %s, idle %llu ms in %llu stretches%s\n", whole.describe().c_str(),
-         static_cast<unsigned long long>(idleBetween(first, previous) / 1000),
-         static_cast<unsigned long long>(previous.idleCount() - first.idleCount()),
-         counted ? power(start, lastEnergy).c_str() : "");
+  const auto &ring = previous.ring(kGraphicsRing);
+  const auto &before = first.ring(kGraphicsRing);
+  printf("All:   %s, idle %llu ms in %llu stretches%s%s\n", whole.describe().c_str(),
+         static_cast<unsigned long long>(idleBetween(before, ring) / 1000),
+         static_cast<unsigned long long>(ring.idleCount() - before.idleCount()),
+         counted ? power(start, lastEnergy).c_str() : "", otherRings(first, previous).c_str());
   printf("Graphics clock, to the nearest 100 MHz:");
   for (auto [clock, count] : graphics) {
     printf(" %u: %u%%", clock, count * 100 / whole.count);
@@ -276,7 +367,13 @@ int watch(desktop_gpu *gpu, unsigned seconds) {
     printf(" %u: %u%%", clock, count * 100 / whole.count);
   }
   printf("\n");
-  printRing(first, previous);
+  auto ran = false;
+  for (const auto &each : previous.rings) {
+    ran = printRing(first.ring(each.state.name), each) || ran;
+  }
+  if (!ran) {
+    printf("No ring ran any work.\n");
+  }
   return 0;
 }
 } // namespace

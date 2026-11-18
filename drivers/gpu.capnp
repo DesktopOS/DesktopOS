@@ -49,21 +49,31 @@ interface Gpu {
   # person to read: `gpupower` prints them. Fails where the driver has nothing to report.
   powerReport @3 () -> (report :Text);
 
-  # The device's clocks and load now, and what its graphics ring has done since the driver started,
-  # for `gpupower watch`, which samples this and differences the counts. Clocks are in MHz, zero
-  # where unknown. `busy` is the percent of recent time the graphics engine was busy, as the GPU's
-  # own firmware reports it, or -1. `graphicsOn` is whether the engine is powered, and `pending`
-  # how many submissions its ring holds. `idleNow` is how long the ring has been empty, in
-  # microseconds, zero while it holds work, since the work of `idleAfter` finished; a stretch is
-  # counted in `idle` only once it ends. Fails where the driver has none.
+  # The device's clocks and load now, and what each ring clients' work runs on has done since the
+  # driver started, for `gpupower watch`, which samples this and differences the counts. Clocks are
+  # in MHz, zero where unknown. `busy` is the percent of recent time the graphics engine was busy,
+  # as the GPU's own firmware reports it, or -1. `graphicsOn` is whether the engine is powered.
+  # Fails where the driver has none.
   powerSample @4 () -> (graphicsClock :UInt32, fabricClock :UInt32, busy :Int8, graphicsOn :Bool,
-                        pending :UInt32, idleNow :UInt64, idleAfter :Text,
-                        idle :List(GpuRingIdle), work :List(GpuRingWork));
+                        rings :List(GpuRingSample));
 }
 
-# How long a GPU's graphics ring sat empty between the work of one program, `before`, and the next
-# submission, `after`'s, since the driver started. A program is named as the driver knows the
-# maker of its context: the application, or empty for the driver's own work.
+# What one of a GPU's rings has done since the driver started. `pending` is how many submissions
+# it holds. `idleNow` is how long it has been empty, in microseconds, zero while it holds work,
+# since the work of `idleAfter` finished; a stretch is counted in `idle` only once it ends.
+struct GpuRingSample {
+  # What the driver calls the ring, such as "graphics ring" or "video decode ring".
+  name @0 :Text;
+  pending @1 :UInt32;
+  idleNow @2 :UInt64;
+  idleAfter @3 :Text;
+  idle @4 :List(GpuRingIdle);
+  work @5 :List(GpuRingWork);
+}
+
+# How long a ring sat empty between the work of one program, `before`, and the next submission,
+# `after`'s, since the driver started. A program is named as the driver knows the maker of its
+# context: the application, or empty for the driver's own work.
 struct GpuRingIdle {
   before @0 :Text;
   after @1 :Text;
@@ -73,8 +83,8 @@ struct GpuRingIdle {
   lengths @4 :List(UInt64);
 }
 
-# How long one program's submissions held a GPU's graphics ring since the driver started, each
-# from reaching the head of the ring to retiring, which is when the driver learns it completed.
+# How long one program's submissions held a ring since the driver started, each from reaching the
+# head of the ring to retiring, which is when the driver learns it completed.
 struct GpuRingWork {
   application @0 :Text;
   submissions @1 :UInt64;

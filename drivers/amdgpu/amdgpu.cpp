@@ -218,6 +218,8 @@ constexpr uint32_t kComputeInvalidationEngine = 1;
 // engine 0 (on the laptop: "ring vcn_dec uses VM inv eng 1 on hub 8", then 4 and 5).
 constexpr unsigned kVideoRings = 1 + Vcn::kEncodeRings;
 constexpr uint32_t kVideoInvalidationEngines[kVideoRings] = {1, 4, 5};
+constexpr const char *kVideoRingNames[kVideoRings] = {
+    "video decode ring", "first video encode ring", "second video encode ring"};
 static_assert(kVideoDecodeTimeline + kVideoRings == kPresentTimeline);
 
 // How long the video engine's rings must be idle before it is powered down (VCN_IDLE_TIMEOUT).
@@ -1321,18 +1323,27 @@ private:
     co_await resume(false);
   }
 
-  // The kernel rings clients' work runs on, once started.
-  std::vector<Submitter *> submitters() {
-    std::vector<Submitter *> all;
-    for (auto *submitter : {&gfxSubmitter_, &computeSubmitter_}) {
-      if (*submitter) {
-        all.push_back(&**submitter);
+  // The kernel rings clients' work runs on, once started, with what the log and Gpu.powerSample
+  // call each.
+  std::vector<std::pair<const char *, Submitter *>> rings() {
+    std::vector<std::pair<const char *, Submitter *>> all;
+    if (gfxSubmitter_) {
+      all.emplace_back("graphics ring", &*gfxSubmitter_);
+    }
+    if (computeSubmitter_) {
+      all.emplace_back("compute queue", &*computeSubmitter_);
+    }
+    for (unsigned index = 0; index < kVideoRings; ++index) {
+      if (videoSubmitters_[index]) {
+        all.emplace_back(kVideoRingNames[index], &*videoSubmitters_[index]);
       }
     }
-    for (auto &submitter : videoSubmitters_) {
-      if (submitter) {
-        all.push_back(&*submitter);
-      }
+    return all;
+  }
+  std::vector<Submitter *> submitters() {
+    std::vector<Submitter *> all;
+    for (auto [name, submitter] : rings()) {
+      all.push_back(submitter);
     }
     return all;
   }
@@ -2878,8 +2889,8 @@ private:
     return std::min(answer.value, uint32_t{100});
   }
 
-  // Gpu.powerSample's answer: the clocks and load now, and the graphics ring's accounting.
-  void powerSample(::Gpu::PowerSampleResults::Builder results) const {
+  // Gpu.powerSample's answer: the clocks and load now, and each ring's accounting.
+  void powerSample(::Gpu::PowerSampleResults::Builder results) {
     Smu smu(mmio_);
     auto graphics = smu.send(smu10::kGetGfxclkFrequency);
     auto fabric = smu.send(smu10::kGetFclkFrequency);
@@ -2888,45 +2899,48 @@ private:
     results.setFabricClock(fabric.ok() ? fabric.value : 0);
     results.setBusy(busy ? static_cast<int8_t>(*busy) : int8_t{-1});
     results.setGraphicsOn(gfxOff_ ? gfxOff_->state().engineOn : true);
-    if (!gfxSubmitter_) {
-      return;
-    }
 
-    const auto &ring = *gfxSubmitter_;
-    results.setPending(static_cast<uint32_t>(ring.pending()));
-    if (auto now = ring.idleNow()) {
-      results.setIdleNow(static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(now->since).count()));
-      results.setIdleAfter(now->after->c_str());
-    }
+    auto all = rings();
+    auto list = results.initRings(static_cast<unsigned>(all.size()));
+    for (unsigned at = 0; at < list.size(); ++at) {
+      const auto &[name, ring] = all[at];
+      auto into = list[at];
+      into.setName(name);
+      into.setPending(static_cast<uint32_t>(ring->pending()));
+      if (auto now = ring->idleNow()) {
+        into.setIdleNow(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(now->since).count()));
+        into.setIdleAfter(now->after->c_str());
+      }
 
-    size_t pairs = 0;
-    for (const auto &[before, afters] : ring.idle()) {
-      pairs += afters.size();
-    }
-    auto idle = results.initIdle(static_cast<unsigned>(pairs));
-    unsigned index = 0;
-    for (const auto &[before, afters] : ring.idle()) {
-      for (const auto &[after, times] : afters) {
-        auto entry = idle[index++];
-        entry.setBefore(before.c_str());
-        entry.setAfter(after.c_str());
-        entry.setCount(times.count);
-        entry.setMicroseconds(times.microseconds);
-        auto lengths = entry.initLengths(static_cast<unsigned>(times.lengths.size()));
-        for (unsigned bucket = 0; bucket < lengths.size(); ++bucket) {
-          lengths.set(bucket, times.lengths[bucket]);
+      size_t pairs = 0;
+      for (const auto &[before, afters] : ring->idle()) {
+        pairs += afters.size();
+      }
+      auto idle = into.initIdle(static_cast<unsigned>(pairs));
+      unsigned index = 0;
+      for (const auto &[before, afters] : ring->idle()) {
+        for (const auto &[after, times] : afters) {
+          auto entry = idle[index++];
+          entry.setBefore(before.c_str());
+          entry.setAfter(after.c_str());
+          entry.setCount(times.count);
+          entry.setMicroseconds(times.microseconds);
+          auto lengths = entry.initLengths(static_cast<unsigned>(times.lengths.size()));
+          for (unsigned bucket = 0; bucket < lengths.size(); ++bucket) {
+            lengths.set(bucket, times.lengths[bucket]);
+          }
         }
       }
-    }
 
-    auto work = results.initWork(static_cast<unsigned>(ring.work().size()));
-    index = 0;
-    for (const auto &[application, times] : ring.work()) {
-      auto entry = work[index++];
-      entry.setApplication(application.c_str());
-      entry.setSubmissions(times.submissions);
-      entry.setMicroseconds(times.microseconds);
+      auto work = into.initWork(static_cast<unsigned>(ring->work().size()));
+      index = 0;
+      for (const auto &[application, times] : ring->work()) {
+        auto entry = work[index++];
+        entry.setApplication(application.c_str());
+        entry.setSubmissions(times.submissions);
+        entry.setMicroseconds(times.microseconds);
+      }
     }
   }
 
@@ -3571,8 +3585,6 @@ private:
       auto all = submitters();
       return std::any_of(all.begin(), all.end(), [](Submitter *s) { return s->pending() != 0; });
     };
-    static const char *const kVideoRingNames[] = {"video decode ring", "first video encode ring",
-                                                  "second video encode ring"};
     while (busy()) {
       timer.setAfter(std::chrono::microseconds(kOverdueCheckMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
@@ -3590,14 +3602,7 @@ private:
         }
       }
 
-      std::vector<std::pair<const char *, Submitter *>> rings = {
-          {"graphics ring", &*gfxSubmitter_}, {"compute queue", &*computeSubmitter_}};
-      for (unsigned index = 0; index < kVideoRings; ++index) {
-        if (videoSubmitters_[index]) {
-          rings.emplace_back(kVideoRingNames[index], &*videoSubmitters_[index]);
-        }
-      }
-      for (auto [ring, submitter] : rings) {
+      for (auto [ring, submitter] : rings()) {
         if (resetAsked_ || resetting_ || submitter->held()) {
           break;
         }

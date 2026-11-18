@@ -326,33 +326,48 @@ desktop::base::Task powerSample(desktop_gpu &gpu, desktop_gpu_power_reading &sam
     sample.fabric_mhz = results.getFabricClock();
     sample.busy = results.getBusy();
     sample.graphics_on = results.getGraphicsOn() ? 1 : 0;
-    sample.pending = results.getPending();
-    sample.idle_now = results.getIdleNow();
-    copyName(sample.idle_after, results.getIdleAfter());
 
-    auto idle = results.getIdle();
-    sample.idle_count = idle.size();
-    for (size_t index = 0; index < std::min(sample.idle_count, sample.idle_capacity); ++index) {
-      auto &into = sample.idle[index];
-      auto from = idle[static_cast<unsigned>(index)];
-      copyName(into.before, from.getBefore());
-      copyName(into.after, from.getAfter());
-      into.count = from.getCount();
-      into.microseconds = from.getMicroseconds();
-      auto lengths = from.getLengths();
-      for (size_t bucket = 0; bucket < DESKTOP_GPU_IDLE_LENGTHS; ++bucket) {
-        into.lengths[bucket] = bucket < lengths.size() ? lengths[static_cast<unsigned>(bucket)] : 0;
+    auto rings = results.getRings();
+    sample.ring_count = rings.size();
+    sample.idle_count = 0;
+    sample.work_count = 0;
+    for (uint32_t ring = 0; ring < rings.size(); ++ring) {
+      auto from = rings[ring];
+      if (ring < sample.ring_capacity) {
+        auto &into = sample.rings[ring];
+        copyName(into.name, from.getName());
+        into.pending = from.getPending();
+        into.idle_now = from.getIdleNow();
+        copyName(into.idle_after, from.getIdleAfter());
       }
-    }
 
-    auto work = results.getWork();
-    sample.work_count = work.size();
-    for (size_t index = 0; index < std::min(sample.work_count, sample.work_capacity); ++index) {
-      auto &into = sample.work[index];
-      auto from = work[static_cast<unsigned>(index)];
-      copyName(into.application, from.getApplication());
-      into.submissions = from.getSubmissions();
-      into.microseconds = from.getMicroseconds();
+      for (auto idle : from.getIdle()) {
+        if (sample.idle_count < sample.idle_capacity) {
+          auto &into = sample.idle[sample.idle_count];
+          into.ring = ring;
+          copyName(into.before, idle.getBefore());
+          copyName(into.after, idle.getAfter());
+          into.count = idle.getCount();
+          into.microseconds = idle.getMicroseconds();
+          auto lengths = idle.getLengths();
+          for (size_t bucket = 0; bucket < DESKTOP_GPU_IDLE_LENGTHS; ++bucket) {
+            into.lengths[bucket] =
+                bucket < lengths.size() ? lengths[static_cast<unsigned>(bucket)] : 0;
+          }
+        }
+        ++sample.idle_count;
+      }
+
+      for (auto work : from.getWork()) {
+        if (sample.work_count < sample.work_capacity) {
+          auto &into = sample.work[sample.work_count];
+          into.ring = ring;
+          copyName(into.application, work.getApplication());
+          into.submissions = work.getSubmissions();
+          into.microseconds = work.getMicroseconds();
+        }
+        ++sample.work_count;
+      }
     }
   }
   done.signal();
@@ -912,8 +927,8 @@ int desktop_gpu_power_report(desktop_gpu *gpu, char *report, size_t capacity) {
 }
 
 int desktop_gpu_power_sample(desktop_gpu *gpu, desktop_gpu_power_reading *sample) {
-  if (!gpu || !sample || (sample->idle_capacity && !sample->idle) ||
-      (sample->work_capacity && !sample->work)) {
+  if (!gpu || !sample || (sample->ring_capacity && !sample->rings) ||
+      (sample->idle_capacity && !sample->idle) || (sample->work_capacity && !sample->work)) {
     return -1;
   }
   bool okay = false;

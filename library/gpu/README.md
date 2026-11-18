@@ -21,7 +21,7 @@ way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
 `desktop_gpu_power_report` gives a driver's account of what is powered and how it is clocked, as
 a few lines of text for a person, which [gpupower](../../apps/power/gpupower.cpp) prints; a driver
 with nothing to report gives none. `desktop_gpu_power_sample` gives the same driver's clocks and
-load as numbers, with counts of what its graphics ring has done since it started, which
+load as numbers, with counts of what each of its rings has done since it started, which
 `gpupower watch` samples ten times a second and differences; see
 [the AMD driver](../../drivers/amdgpu/README.md#watching-the-gpu).
 
