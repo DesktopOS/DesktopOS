@@ -76,6 +76,26 @@ struct DisplayPath {
   static constexpr uint8_t kDisplayPort = 0x13;
   static constexpr uint8_t kEdp = 0x14;
   uint8_t type() const { return static_cast<uint8_t>(connector & 0xff); }
+
+  // The encoder's capability record (atom_encoder_caps_record), where the table has one: whether
+  // the board qualified DisplayPort's HBR2 and HBR3 on this path, and whether its connector is
+  // USB-C.
+  std::optional<uint32_t> encoderCaps;
+  static constexpr uint32_t kHbr2Enabled = 0x02;
+  static constexpr uint32_t kHbr3Enabled = 0x08;
+  static constexpr uint32_t kUsbC = 0x100;
+  bool usbC() const { return encoderCaps && (*encoderCaps & kUsbC); }
+
+  // The fastest DisplayPort link rate the path takes (LINK_BW_SET), as dcn10_link_encoder_construct
+  // and dcn10_link_encoder_get_max_link_cap work it out: HBR3 where the record does not say
+  // otherwise, since DCN 1.0's encoders take it, and otherwise HBR3 or HBR2 where the record
+  // enables it, and HBR.
+  uint8_t maxLinkRate() const {
+    if (!encoderCaps) {
+      return 0x1e;
+    }
+    return (*encoderCaps & kHbr3Enabled) ? 0x1e : (*encoderCaps & kHbr2Enabled) ? 0x14 : 0x0a;
+  }
 };
 
 // The video BIOS of an APU, which the system firmware hands to the operating system in ACPI's VFCT

@@ -1082,9 +1082,20 @@ std::vector<display::Timing> offeredTimings(const Connector &connector) {
     }
     return (timing.pixelClockKhz <= kTmdsUnscrambledKhz) || edid->scdc;
   };
+  // Over DisplayPort, what the link carries at 24 bits a pixel, and what a branch device's HDMI or
+  // DVI port passes, where it says.
+  auto link = connector.maxLink();
+  auto linkCarries = [&connector, &link](const display::Timing &timing) {
+    if (!connector.sink) {
+      return true;
+    }
+    return link && link->carries(timing) &&
+           (!connector.sink->tmdsLimitKhz ||
+            (timing.pixelClockKhz <= connector.sink->tmdsLimitKhz));
+  };
   for (const auto &timing : edid->timings) {
     auto passes = (!connector.adaptor || (timing.pixelClockKhz <= connector.adaptor->maxTmdsKhz)) &&
-                  sinkTakes(timing);
+                  sinkTakes(timing) && linkCarries(timing);
     auto fits = (timing.width <= ConnectorOutput::kMaxWidth) &&
                 (timing.height <= ConnectorOutput::kMaxHeight);
     auto again = std::ranges::any_of(offered, [&timing](const display::Timing &earlier) {

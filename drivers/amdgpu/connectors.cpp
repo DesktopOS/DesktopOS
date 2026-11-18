@@ -8,6 +8,7 @@
  **********************************************************/
 #include "connectors.h"
 
+#include "aux.h"
 #include "dcn.h"
 #include "ddc.h"
 
@@ -29,6 +30,11 @@ constexpr useconds_t kEdidRetry = 100'000;
 // its periods.
 constexpr uint32_t kToggleFilter = 0x00000008;
 
+// wake_up_aux_channel: a sink whose AUX channel slept, after being told to go to D3, takes up to a
+// millisecond to answer, so it is asked up to ten times.
+constexpr unsigned kAuxWakeAttempts = 10;
+constexpr useconds_t kAuxWakeRetry = 1'000;
+
 std::vector<uint8_t> readEdid(DdcLine &ddc, DdcLine::Result &result) {
   std::vector<uint8_t> edid(kEdidBlock);
   result = ddc.read(kEdidAddress, 0, edid);
@@ -47,6 +53,41 @@ std::vector<uint8_t> readEdid(DdcLine &ddc, DdcLine::Result &result) {
     }
   }
   return edid;
+}
+
+// The same blocks over I2C on a DisplayPort display's AUX channel.
+std::vector<uint8_t> readEdid(AuxChannel &aux) {
+  std::vector<uint8_t> edid(kEdidBlock);
+  auto ok = aux.readI2c(kEdidAddress, 0, edid);
+  if (!ok) {
+    usleep(kEdidRetry);
+    ok = aux.readI2c(kEdidAddress, 0, edid);
+  }
+  if (!ok) {
+    return {};
+  }
+  if (edid[126]) {
+    edid.resize(2 * kEdidBlock);
+    if (!aux.readI2c(kEdidAddress, kEdidBlock, std::span(edid).subspan(kEdidBlock))) {
+      edid.resize(kEdidBlock);
+    }
+  }
+  return edid;
+}
+
+// As "DisplayPort (DPCD 1.2, 4 lanes at HBR2, enhanced framing), through a branch device to HDMI
+// up to 300 MHz".
+std::string describeSink(const DisplayPortSink &sink) {
+  static constexpr const char *kDownstream[] = {"DisplayPort", "VGA", "HDMI or DVI", "another"};
+  auto text = "DisplayPort (" + sink.capabilities.describe() + ")";
+  if (sink.capabilities.branch()) {
+    text += ", through a branch device to ";
+    text += kDownstream[sink.capabilities.downstreamType()];
+    if (sink.tmdsLimitKhz) {
+      text += " up to " + std::to_string(sink.tmdsLimitKhz / 1000) + " MHz";
+    }
+  }
+  return text;
 }
 
 std::string summarize(std::span<const uint8_t> bytes) {
@@ -100,8 +141,67 @@ Connectors::Connectors(const Mmio &mmio, std::span<const DisplayPath> paths,
     }
     mmio_.write(at(kHpdToggleFilter, path.hpd, kHpdStride), kToggleFilter);
     connector.hpdControl = mmio_.read(control);
+    initializeAux(connector);
     connectors_.push_back(std::move(connector));
   }
+}
+
+void Connectors::initializeAux(const Connector &connector) {
+  if (connector.path.type() != DisplayPath::kDisplayPort) {
+    return;
+  }
+  auto aux = connector.path.aux;
+  mmio_.modify(at(kAuxControl, aux, kAuxStride), kAuxHpdSelect | kAuxLsReadEnable,
+               connector.path.hpd << kAuxHpdSelectShift);
+  mmio_.modify(at(kAuxDphyRxControl0, aux, kAuxStride), kAuxRxReceiveWindow, 0);
+}
+
+std::optional<DisplayPortSink> Connectors::readSink(const Connector &connector,
+                                                    std::vector<uint8_t> &edid, std::string &why) {
+  AuxChannel aux(mmio_, connector.path.aux);
+  auto failed = [&aux, &why](const char *what) {
+    why = std::string(what) + ": " + AuxChannel::describe(aux.last());
+    return std::nullopt;
+  };
+
+  // wake_up_aux_channel, then retrieve_link_cap's reads.
+  uint8_t power = 0;
+  auto awake = false;
+  for (unsigned attempt = 0; (attempt < kAuxWakeAttempts) && !awake; ++attempt) {
+    awake = aux.read(dp::dpcd::kSetPower, std::span(&power, 1)) && (power != dp::dpcd::kPowerD3);
+    if (!awake) {
+      usleep(kAuxWakeRetry);
+    }
+  }
+  uint8_t first[dp::Capabilities::kSize] = {};
+  if (!aux.read(dp::dpcd::kReceiverCapabilities, first)) {
+    return failed("its DPCD did not answer");
+  }
+  uint8_t extended[dp::Capabilities::kSize] = {};
+  auto hasExtended = (first[0x0e] & 0x80) && aux.read(dp::dpcd::kExtendedCapabilities, extended);
+  DisplayPortSink sink;
+  sink.capabilities = dp::Capabilities::from(first, hasExtended ? std::span<const uint8_t>(extended)
+                                                                : std::span<const uint8_t>());
+  uint8_t count = 0;
+  if (aux.read(dp::dpcd::kSinkCount, std::span(&count, 1))) {
+    // SINK_COUNT's low six bits, and its seventh in the top bit.
+    sink.sinkCount = (count & 0x3fu) | ((count & 0x80u) >> 1);
+  }
+  if (sink.capabilities.branch() && sink.capabilities.detailedDownstream()) {
+    uint8_t port[4] = {};
+    if (aux.read(dp::dpcd::kDownstreamPort0, port)) {
+      sink.tmdsLimitKhz = dp::downstreamTmdsLimitKhz(port);
+    }
+  }
+
+  // A branch device with nothing behind it has no EDID to give.
+  if (!sink.capabilities.branch() || sink.sinkCount) {
+    edid = readEdid(aux);
+    if (edid.empty()) {
+      why = std::string("its EDID could not be read: ") + AuxChannel::describe(aux.last());
+    }
+  }
+  return sink;
 }
 
 bool Connectors::read(Connector &connector) {
@@ -110,9 +210,11 @@ bool Connectors::read(Connector &connector) {
     auto changed = connector.connected;
     if (changed) {
       base::logInfo("%s: the display was taken away.", connector.name.c_str());
+      ++connector.changes;
     }
     connector.connected = false;
     connector.adaptor.reset();
+    connector.sink.reset();
     connector.edid.clear();
     return changed;
   }
@@ -126,31 +228,49 @@ bool Connectors::read(Connector &connector) {
     }
   }
 
-  // A DisplayPort connector without an adaptor has a DisplayPort display, whose EDID is read over
-  // AUX, which this driver does not do for any but the panel.
+  // A DisplayPort connector without an adaptor has a DisplayPort display, whose DPCD and EDID are
+  // read over AUX.
   std::vector<uint8_t> edid;
+  std::optional<DisplayPortSink> sink;
   auto result = DdcLine::Result::kOk;
+  std::string why;
   if ((connector.path.type() != DisplayPath::kDisplayPort) || adaptor) {
     edid = readEdid(ddc, result);
+    if (edid.empty()) {
+      why = DdcLine::describe(result);
+    }
+  } else {
+    initializeAux(connector);
+    sink = readSink(connector, edid, why);
   }
 
-  auto changed = !connector.connected || (adaptor != connector.adaptor) || (edid != connector.edid);
+  auto changed = !connector.connected || (adaptor != connector.adaptor) ||
+                 (sink != connector.sink) || (edid != connector.edid);
   connector.connected = true;
   connector.adaptor = adaptor;
+  connector.sink = sink;
   connector.edid = std::move(edid);
   if (!changed) {
     return false;
   }
+  ++connector.changes;
 
-  auto through = adaptor ? " through " + adaptor->describe() : std::string();
+  auto through = adaptor ? " through " + adaptor->describe()
+                 : sink  ? " over " + describeSink(*sink)
+                         : std::string();
   if (!connector.edid.empty()) {
     base::logInfo("%s: %s%s.", connector.name.c_str(), summarize(connector.edid).c_str(),
                   through.c_str());
-  } else if ((connector.path.type() == DisplayPath::kDisplayPort) && !adaptor) {
-    base::logInfo("%s: a DisplayPort display, whose EDID is not read yet.", connector.name.c_str());
+  } else if (sink && sink->capabilities.branch() && !sink->sinkCount) {
+    base::logInfo("%s: %s, with no display behind it.", connector.name.c_str(),
+                  describeSink(*sink).c_str());
+  } else if ((connector.path.type() == DisplayPath::kDisplayPort) && !adaptor && !sink) {
+    base::logInfo("%s: something whose hot plug detect is high, but no dual-mode adaptor or "
+                  "DisplayPort sink answered (%s).",
+                  connector.name.c_str(), why.c_str());
   } else {
     base::logInfo("%s: a display whose EDID could not be read: %s%s.", connector.name.c_str(),
-                  DdcLine::describe(result), through.c_str());
+                  why.c_str(), through.c_str());
   }
   return true;
 }
@@ -175,6 +295,7 @@ void Connectors::restore() {
   for (const auto &connector : connectors_) {
     mmio_.write(at(kHpdControl, connector.path.hpd, kHpdStride), connector.hpdControl);
     mmio_.write(at(kHpdToggleFilter, connector.path.hpd, kHpdStride), kToggleFilter);
+    initializeAux(connector);
   }
 }
 

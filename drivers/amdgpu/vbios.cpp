@@ -38,10 +38,12 @@ constexpr size_t kUmaChannelNumberAt = 43;
 
 // display_object_info_table_v1_4 and _v1_5: the header, the supported devices and the number of
 // paths, then each path in 16 bytes, whose first three words are the connector, its record list's
-// offset from the table's start, and the encoder.
+// offset from the table's start, and the encoder. Version 1.4's fifth word is the offset of the
+// encoder's record list, which 1.5 does not have.
 constexpr size_t kPathCountAt = 6;
 constexpr size_t kFirstPathAt = 8;
 constexpr size_t kPathSize = 16;
+constexpr size_t kEncoderRecordsAt = 8;
 
 // ObjectID.h.
 constexpr uint16_t kObjectIdMask = 0x00ff;
@@ -55,6 +57,7 @@ constexpr uint8_t kEncoderUniphy3 = 0x25;
 // atom_common_record_header's types, and the end of a record list.
 constexpr uint8_t kI2cRecord = 1;
 constexpr uint8_t kHpdRecord = 2;
+constexpr uint8_t kEncoderCapRecord = 20;
 constexpr uint8_t kLastRecord = 0xff;
 
 // atom_gpio_pin_assignment: the pin's data register as a dword index, its bit, and its ID.
@@ -239,6 +242,19 @@ std::vector<DisplayPath> VideoBios::displayPaths(const Mmio &mmio, std::string &
     }
     path.hpd = *hpd;
     path.aux = *aux;
+
+    // atom_encoder_caps_record, as get_encoder_cap_record finds it.
+    if (objects->content == 4) {
+      for (size_t record = le16(table, at + kEncoderRecordsAt);
+           record && (record + 2 <= table.size()) && (table[record] != kLastRecord) &&
+           table[record + 1];
+           record += table[record + 1]) {
+        if ((table[record] == kEncoderCapRecord) && (record + 6 <= table.size())) {
+          path.encoderCaps = le32(table, record + 2);
+          break;
+        }
+      }
+    }
     found.push_back(path);
   }
   return found;

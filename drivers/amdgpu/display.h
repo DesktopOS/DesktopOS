@@ -544,6 +544,7 @@ private:
 
 // The modes a connector's display can be lit at, as Display.outputs lists them: the detailed
 // timings its EDID gives, preferred first, without interlaced ones, ones faster than the adaptor in
-// front of it passes, or another of the same size and refresh rate.
+// front of it passes or, for a DisplayPort display, than its link carries, or another of the same
+// size and refresh rate.
 std::vector<display::Timing> offeredTimings(const Connector &connector);
 } // namespace desktop::amdgpu

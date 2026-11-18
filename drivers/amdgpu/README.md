@@ -631,10 +631,14 @@ read 2.48 W before the check and 2.43 W 15 s after it.
 
 Besides the panel, the video BIOS's display object table names the connectors the board wired
 (`VideoBios::displayPaths` in [vbios.cpp](vbios.cpp)); on the laptop, three DisplayPort paths, the
-first of them the HDMI port (see [The HDMI port](#the-hdmi-port)). Once the video BIOS is read,
-the driver logs each with its UNIPHY, hot plug pin and DDC line, switches its hot plug pin on if
-firmware left it off, and gives it amdgpu's connect filter; it also warns if firmware left a timing
-generator other than the first running. The display reports each connector as an output after
+first of them the HDMI port (see [The HDMI port](#the-hdmi-port)). Where the table is version 1.4,
+each path's encoder may have a capability record, which says whether the board qualified
+DisplayPort's HBR2 and HBR3 rates on it and whether its connector is USB-C; without one, a path
+takes up to HBR3, as amdgpu's DCN 1.0 link encoder does. Once the video BIOS is read, the driver
+logs each with its UNIPHY, hot plug pin, DDC line and encoder capabilities, switches its hot plug
+pin on if firmware left it off, gives it amdgpu's connect filter, and points its AUX channel at
+its hot plug pin (`dcn10_aux_initialize`); it also warns if firmware left a timing generator other
+than the first running. The display reports each connector as an output after
 the panel's, numbered from 1 and named as Linux names them, `DP-1` for the HDMI port
 ([connectors.cpp](connectors.cpp)).
 
@@ -652,14 +656,14 @@ I2C engine ([ddc.cpp](ddc.cpp)), in the register sequence amdgpu used in the lap
 DisplayPort connector's dual-mode adaptor identification, the 32 bytes at address 0x40
 ([dualmode.h](dualmode.h), checked by the `DisplayPort dual-mode adaptors` host test), then the
 EDID's base block and first extension at 0x50, each read tried again once after 100 ms if it
-fails. A DisplayPort connector with no adaptor has a DisplayPort display, whose EDID comes over AUX,
-which the driver reads for no display but the panel, so it reports the display without one. Each
-change is logged, as `DP-1: DELL U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at
-59.950 Hz through Parade PS8209, a type 2 HDMI adaptor passing up to 600 MHz.`, and the display's
-generation moves. A connected display's modes are its EDID's detailed timings, preferred first,
-without interlaced ones, those faster than its adaptor passes, those larger than 3840x2160, or,
-over TMDS, those faster than its EDID's HDMI vendor blocks say it takes and those past 340 MHz
-where the HDMI Forum's block does not say it has SCDC (`offeredTimings` in
+fails. A DisplayPort connector with no adaptor has a DisplayPort display, read over its AUX
+channel ([DisplayPort displays](#displayport-displays)). Each change is logged, as `DP-1: DELL
+U2515H (DEL-D070-...), 553x311 mm, preferring 2560x1440 at 59.950 Hz through Parade PS8209, a type
+2 HDMI adaptor passing up to 600 MHz.`, and the display's generation moves. A connected display's
+modes are its EDID's detailed timings, preferred first, without interlaced ones, those faster than
+its adaptor passes, those larger than 3840x2160, over TMDS, those faster than its EDID's HDMI
+vendor blocks say it takes and those past 340 MHz where the HDMI Forum's block does not say it has
+SCDC, and over DisplayPort, those its link does not carry (`offeredTimings` in
 [display.cpp](display.cpp)).
 
 Starting with a laptop's lid closed, firmware lights a monitor on the first pipe instead of the
@@ -676,6 +680,29 @@ sleeps on the driver's one thread, which holds everything else it does for about
 EDID blocks past the first extension, which need the E-DDC segment pointer, are not read. On the
 laptop on 2026-11-16, the Dell U2515H on the HDMI port was listed with its EDID and modes, and
 unplugging and plugging it back in were each seen.
+
+## DisplayPort displays
+
+A DisplayPort display is read over the connector's AUX channel, through the same engine the panel's
+uses ([aux.cpp](aux.cpp)), as amdgpu's `retrieve_link_cap` reads it: `SET_POWER` asked up to ten
+times a millisecond apart, since a sink told to sleep takes that long to answer
+(`wake_up_aux_channel`); the receiver capability field at 000h, with DisplayPort 1.3's extended
+field at 2200h in its place where 00Eh says there is one, since a DisplayPort 1.4 sink says HBR2
+in the first for older sources and its fastest rate in the second; `SINK_COUNT`; for a branch
+device that describes its downstream ports, the first port's limit on the TMDS clock it sends;
+and the EDID's base block and first extension over I2C at 0x50, unless a branch device has no
+display behind it. The arithmetic is in [dpcd.h](dpcd.h), checked by the `DisplayPort link choices`
+host test ([dpcd_test.cpp](dpcd_test.cpp)). A display's link is at most its DPCD's lanes at the
+slower of its DPCD's rate and the path's (The other connectors), and its modes are those that link
+carries at 24 bits a pixel and a branch device's port passes. Such a display is logged as `DP-2:
+... over DisplayPort (DPCD 1.2, 4 lanes at HBR2, enhanced framing, TPS3)`.
+
+A laptop's USB-C port carries DisplayPort in its alternate mode. The driver takes the port's power
+delivery controller, which firmware runs, to agree the mode with the display or dock, set the
+port's lanes and raise the path's hot plug pin on its own, as amdgpu takes it to on DCN 1.0, so
+the port is a DisplayPort connector like any other; the driver does not talk to the controller.
+This is untested on the laptop. A dock or adaptor that keeps two of the four lanes for USB leaves
+two lanes for DisplayPort, though the display behind it says four.
 
 ## Lighting a connector
 

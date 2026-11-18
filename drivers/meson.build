@@ -393,6 +393,18 @@ amdgpu_dualmode_test = executable(
 )
 test('DisplayPort dual-mode adaptors', amdgpu_dualmode_test)
 
+# DisplayPort sinks' capabilities and the links chosen and fallen back to for them.
+amdgpu_dpcd_test = executable(
+  'amdgpu-dpcd-test',
+  files('amdgpu/dpcd_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('DisplayPort link choices', amdgpu_dpcd_test)
+
 # EDIDs, read by display drivers and the compositor: a real monitor's and edited copies of it.
 edid_test = executable(
   'edid-test',

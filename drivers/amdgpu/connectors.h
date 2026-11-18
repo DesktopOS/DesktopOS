@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "dpcd.h"
 #include "dualmode.h"
 #include "registers.h"
 #include "vbios.h"
@@ -20,6 +21,20 @@
 
 namespace desktop::amdgpu {
 
+// A DisplayPort display, or the branch device in front of one, as its DPCD describes it over the
+// connector's AUX channel: its receiver capabilities, how many displays a branch device has
+// behind it, and the TMDS clock a branch device's HDMI or DVI port is limited to, if it says.
+struct DisplayPortSink {
+  dp::Capabilities capabilities;
+  unsigned sinkCount = 0;
+  uint32_t tmdsLimitKhz = 0;
+
+  bool operator==(const DisplayPortSink &other) const {
+    return (capabilities.bytes == other.capabilities.bytes) && (sinkCount == other.sinkCount) &&
+           (tmdsLimitKhz == other.tmdsLimitKhz);
+  }
+};
+
 // One display connector other than the panel's, and what is plugged into it.
 struct Connector {
   DisplayPath path;
@@ -29,10 +44,26 @@ struct Connector {
   std::string name;
 
   // Whether the hot plug pin says something is connected, the adaptor the connector goes through,
-  // if any, and the connected display's EDID, if it could be read.
+  // if any, a DisplayPort display's DPCD, and the connected display's EDID, if it could be read.
+  // A DisplayPort connector has a DisplayPort display where no dual-mode adaptor answers on its
+  // DDC line and a sink answers on its AUX channel.
   bool connected = false;
   std::optional<DualModeAdaptor> adaptor;
+  std::optional<DisplayPortSink> sink;
   std::vector<uint8_t> edid;
+
+  // Moves on each time what is connected changes, so what was learned of a display by training its
+  // link can be kept until then.
+  uint32_t changes = 0;
+
+  // The fastest link the connector and its DisplayPort display both take, before training says
+  // otherwise. Nothing without such a display.
+  std::optional<dp::Link> maxLink() const {
+    if (!sink) {
+      return std::nullopt;
+    }
+    return dp::limit(sink->capabilities.max(), path.maxLinkRate());
+  }
 
   // The pin's settings as firmware left them, which waking loses.
   uint32_t hpdControl = 0;
@@ -40,7 +71,8 @@ struct Connector {
 
 // The display connectors besides the panel's, from the video BIOS: each one's hot plug pin read
 // and its interrupt armed for the next change, and what is plugged in identified through its DDC
-// line. Nothing here lights them. See The HDMI port in the README.
+// line, or a DisplayPort display through its AUX channel. Nothing here lights them. See The other
+// connectors in the README.
 class Connectors {
 public:
   // The paths other than `panel`'s pin, in order, with their pins enabled as amdgpu enables them.
@@ -52,7 +84,8 @@ public:
   // changed. Holds the thread while it reads EDIDs, about 30 ms a display.
   bool detect();
 
-  // After waking or a reset, which lose the pins' settings: each put back. A pin reads as
+  // After waking or a reset, which lose the pins' and AUX channels' settings: each put back. A pin
+  // reads as
   // connected only once it has been high for its connection timer since it was enabled, and a
   // display that stayed plugged in raises no interrupt, so the caller waits kSettle before
   // detect.
@@ -83,6 +116,14 @@ public:
 private:
   bool read(Connector &connector);
   void arm(const Connector &connector);
+  // dcn10_aux_initialize: the connector's AUX channel follows its hot plug pin, with the widest
+  // receive window.
+  void initializeAux(const Connector &connector);
+  // A DisplayPort display's DPCD and EDID over the connector's AUX channel, the EDID left empty
+  // where it could not be read or a branch device has no display behind it. Nothing if no sink
+  // answers, with `why` saying what failed.
+  std::optional<DisplayPortSink> readSink(const Connector &connector, std::vector<uint8_t> &edid,
+                                          std::string &why);
 
   const Mmio &mmio_;
   std::vector<Connector> connectors_;

@@ -1518,9 +1518,16 @@ private:
     }
     connectors_.emplace(mmio_, displayPaths_, panelPin);
     for (const auto &connector : connectors_->all()) {
-      base::logInfo("Display connector %s: UNIPHY %c, hot plug pin %u, DDC line %u.",
+      char caps[48] = "no encoder capability record";
+      if (connector.path.encoderCaps) {
+        snprintf(caps, sizeof(caps), "encoder capabilities %08x%s", *connector.path.encoderCaps,
+                 connector.path.usbC() ? " (USB-C)" : "");
+      }
+      base::logInfo("Display connector %s: UNIPHY %c, hot plug pin %u, DDC line %u; %s; "
+                    "DisplayPort up to %s.",
                     connector.name.c_str(), static_cast<char>('A' + connector.path.transmitter),
-                    connector.path.hpd + 1, connector.path.aux + 1);
+                    connector.path.hpd + 1, connector.path.aux + 1, caps,
+                    dp::Link{connector.path.maxLinkRate(), 4}.describe().c_str());
     }
     if (display_) {
       display_->attach(*connectors_);
