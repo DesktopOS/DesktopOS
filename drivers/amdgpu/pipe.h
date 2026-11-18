@@ -157,16 +157,19 @@ private:
 };
 
 // How a pipe is lit beside the other displays when its Presenter may flip it between a linear
-// surface and a tiled one: the bandwidth that covers either, so the hub's watermarks and clocks
-// suit both; the pipe's schedule for a linear surface, which it is lit with; and its deadlines for
-// a tiled one, where they differ from the linear ones only in the hub's registers
-// (Presenter::setDeadlines). Otherwise a tiled surface is fetched to the linear one's deadlines,
-// and `linearOnly` says why.
+// surface, a tiled one and a compressed one: the bandwidth that covers each, so the hub's
+// watermarks and clocks suit all three; the pipe's schedule for a linear surface, which it is lit
+// with; and its deadlines for the other two, where they differ from the linear ones only in the
+// hub's registers (Presenter::setDeadlines). A compressed surface's metadata is taken to have the
+// pitch addrlib gives it at the display's width. Where a layout has no deadlines of its own, it is
+// fetched to those of the layout before it, and `tiledWhy` or `compressedWhy` says why.
 struct PipePlan {
   Bandwidth bandwidth;
   Schedule schedule;
   std::vector<Schedule::Setting> tiledDeadlines;
-  std::string linearOnly;
+  std::vector<Schedule::Setting> compressedDeadlines;
+  std::string tiledWhy;
+  std::string compressedWhy;
 };
 
 // The plan for the pipe at `index` among `displays`, each given with a linear surface. Unsupported,

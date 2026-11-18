@@ -234,9 +234,10 @@ public:
 
   // Flips an output's pipe to this buffer; see The display engine in the README. It must be frame
   // buffer memory holding the output's mode: its size and 32-bit pixels, either linear with the
-  // pipe's pitch from an offset the display engine can start at, or in the tiled layout
-  // TiledFormat names, whole 64 KB blocks from a block boundary. The completion is on
-  // kPresentTimeline, and is reached when the buffer is on the screen.
+  // pipe's pitch from an offset the display engine can start at, or in one of the layouts
+  // TiledFormat names, whole 64 KB blocks from a block boundary. A compressed one's metadata is in
+  // the same memory, from a block boundary, with the pitch a surface of the mode's width has. The
+  // completion is on kPresentTimeline, and is reached when the buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
     auto *native = owner_.native();
     auto request = context.params();
@@ -265,16 +266,23 @@ public:
     const auto &mode = presenter->mode();
     auto stride = request.getStride();
     auto modifier = request.getModifier();
-    TiledFormat tiled(owner_.info().facts().gbAddrConfig);
+    auto metaOffset = uint64_t{request.getMetaOffset()};
+    auto metaPitch = request.getMetaPitch();
+    const auto &facts = owner_.info().facts();
+    TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
+    auto compressed = modifier == tiled.compressedModifier;
+    auto gpu = object_->buffer->gpu();
+    auto size = object_->buffer->size();
     auto layout = presenter->linear();
     auto alignment = kSurfaceAlignment;
     auto bytes = uint64_t{mode.bytes()};
     auto sized = stride == mode.pitch * 4;
-    if (modifier == tiled.modifier) {
+    if ((modifier == tiled.modifier) || compressed) {
       auto pitch = stride / 4;
       auto rows = (uint64_t{mode.height} + TiledFormat::kBlockPixels - 1) /
                   TiledFormat::kBlockPixels * TiledFormat::kBlockPixels;
-      layout = presenter->tiled(tiled, pitch);
+      layout = compressed ? presenter->compressed(tiled, pitch, metaPitch)
+                          : presenter->tiled(tiled, pitch);
       alignment = TiledFormat::kBlockBytes;
       bytes = uint64_t{stride} * rows;
       sized = !(stride % 4) && (pitch >= mode.width) && (pitch <= kSurfacePitchMask + 1) &&
@@ -282,13 +290,18 @@ public:
     } else if (modifier != DRM_FORMAT_MOD_LINEAR) {
       sized = false;
     }
-    if (request.getMetaOffset() || request.getMetaPitch()) {
+    // The metadata the display reads, which only a compressed layout has: in this memory, from a
+    // block boundary, its pitch the one the deadlines were worked out for, and all of it inside.
+    if (compressed) {
+      sized = sized && (metaPitch == TiledFormat::metaPitch(mode.width)) &&
+              !((gpu + metaOffset) % TiledFormat::kBlockBytes) && (metaOffset <= size) &&
+              (TiledFormat::metaBytes(metaPitch, mode.height) <= size - metaOffset);
+    } else if (metaOffset || metaPitch) {
       sized = false;
     }
     if (!sized || (request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
         ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8)) ||
-        ((object_->buffer->gpu() + offset) % alignment) || (offset > object_->buffer->size()) ||
-        (bytes > object_->buffer->size() - offset)) {
+        ((gpu + offset) % alignment) || (offset > size) || (bytes > size - offset)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -308,12 +321,12 @@ public:
     auto shown = std::make_shared<Shown>(owner_.executor());
     auto &vm = native->vm();
     auto sequence = vm.nextSequence(kPresentTimeline);
-    auto flipped = co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm,
-                                            [&vm, sequence, shown] {
-                                              vm.complete(kPresentTimeline, sequence);
-                                              shown->done = true;
-                                              shown->waiters.notify();
-                                            });
+    Presenter::Surface surface{gpu + offset, compressed ? gpu + metaOffset : 0, layout};
+    auto flipped = co_await presenter->show(surface, &vm, [&vm, sequence, shown] {
+      vm.complete(kPresentTimeline, sequence);
+      shown->done = true;
+      shown->waiters.notify();
+    });
     // The output was put out meanwhile.
     if (!flipped) {
       context.fail(SystemCallError::kNotReady);
@@ -547,9 +560,14 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   context.results().setApertureSize(std::min(device_.limits.vram, device_.heap.size()));
   context.results().setBlobAlignment(kBlobAlignment);
   context.results().setMaxTimelines(kTimelines);
+  // The compressed layout first, as Linux offers it: DCC is meant to save memory traffic in drawing
+  // and in scanning out, which has not been measured here.
   if (device_.display) {
-    context.results().initPresentModifiers(1).set(
-        0, TiledFormat(device_.info.facts().gbAddrConfig).modifier);
+    const auto &facts = device_.info.facts();
+    TiledFormat tiled(facts.gbAddrConfig, facts.externalRevision);
+    auto modifiers = context.results().initPresentModifiers(2);
+    modifiers.set(0, tiled.compressedModifier);
+    modifiers.set(1, tiled.modifier);
   }
   context.reply();
   co_return;

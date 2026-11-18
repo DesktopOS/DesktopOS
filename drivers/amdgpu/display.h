@@ -13,6 +13,7 @@
 #include "connectors.h"
 #include "cursor.h"
 #include "registers.h"
+#include "surfaces.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -57,27 +58,17 @@ struct Scanout {
 struct SurfaceLayout {
   uint32_t addrConfig = 0;
   uint32_t tilingConfig = 0;
-  uint32_t pitch = 0;       // SURFACE_PITCH as written.
+  uint32_t pitch = 0;       // SURFACE_PITCH as written, the metadata's pitch with the surface's.
   uint32_t requestSize = 0; // DCHUBP_REQ_SIZE_CONFIG.
+  uint32_t control = 0;     // DCSURF_SURFACE_CONTROL: whether the pipe reads DCC metadata.
 
-  bool tiled() const { return tilingConfig & kTilingSwModeMask; }
+  SurfaceTiling tiling() const {
+    if (!(tilingConfig & kTilingSwModeMask)) {
+      return SurfaceTiling::kLinear;
+    }
+    return (control & kSurfaceDccEnable) ? SurfaceTiling::kCompressed : SurfaceTiling::kTiled;
+  }
   bool operator==(const SurfaceLayout &) const = default;
-};
-
-// GFX9's 64K_S_X layout, the one tiled layout a pipe takes, for a GPU whose
-// GB_ADDR_CONFIG is `gbAddrConfig`: its DRM format modifier, with the pipe and bank XOR bits
-// amdgpu_dm's add_gfx9_modifiers and Mesa's ac_get_supported_modifiers both derive, and the
-// display's ADDR_CONFIG for it, as fill_gfx9_tiling_info_from_modifier and hubp1_program_tiling
-// derive that. No DCC. See The display engine in the README.
-struct TiledFormat {
-  uint64_t modifier = 0;
-  uint32_t addrConfig = 0;
-
-  explicit TiledFormat(uint32_t gbAddrConfig);
-
-  // 64 KB blocks of 128x128 pixels at 32 bits: a surface is whole blocks, and starts on one.
-  static constexpr uint32_t kBlockPixels = 128;
-  static constexpr uint64_t kBlockBytes = 64 * 1024;
 };
 
 // What one pipe shows: the CPU surface its output draws into, or a buffer a client presented. The
@@ -123,16 +114,25 @@ public:
   // shown in.
   const SurfaceLayout &linear() const { return linear_; }
 
-  // `format`'s layout for a surface `pitch` pixels to a row: the pipe's own, with the swizzle, the
-  // tiling configuration and pitch amdgpu wrote for Hyprland's buffers in the laptop trace, and
-  // rows fetched 8 at a time, a 256-byte block's height.
+  // `format`'s tiled layout for a surface `pitch` pixels to a row: the pipe's own, with the
+  // swizzle, the tiling configuration and pitch amdgpu wrote for Hyprland's buffers in the laptop
+  // trace, and rows fetched 8 at a time, a 256-byte block's height.
   SurfaceLayout tiled(const TiledFormat &format, uint32_t pitch) const;
 
+  // `format`'s compressed layout for such a surface whose metadata is `metaPitch` pixels to a row:
+  // the tiled one, with the metadata's pitch and DCC on in independent 64-byte blocks, as amdgpu
+  // wrote them for Hyprland's buffers in the laptop's hotplug trace.
+  SurfaceLayout compressed(const TiledFormat &format, uint32_t pitch, uint32_t metaPitch) const;
+
   // The hub's deadlines for each layout (Schedule::hub), given before start() for the layout the
-  // pipe was lit in and the other: a flip that changes the layout writes its deadlines with it,
-  // under the update lock. A pipe given none, as the first is, keeps the deadlines it was lit with
-  // whatever it shows, and a change of layout changes only how many rows it fetches at a time.
-  void setDeadlines(std::vector<Schedule::Setting> linear, std::vector<Schedule::Setting> tiled);
+  // pipe was lit in and the others: a flip that changes the layout writes its deadlines with it,
+  // under the update lock. A layout given none is fetched to those of the one before it, a
+  // compressed surface to the tiled one's and a tiled one to the linear one's. A pipe given none at
+  // all, as the first is when firmware lit it, keeps the deadlines it was lit with whatever it
+  // shows, and a change of layout changes only how many rows it fetches at a time and whether it
+  // reads metadata.
+  void setDeadlines(std::vector<Schedule::Setting> linear, std::vector<Schedule::Setting> tiled,
+                    std::vector<Schedule::Setting> compressed);
 
   // While blanked, or on the way to it, presenting is refused, as it is while the pipe is not lit.
   bool blanked() const { return blanked_; }
@@ -143,11 +143,18 @@ public:
   // lets the pipe's pixels out again. Returns once the display shows the change. Always true.
   base::Async<bool> blank(bool blanked);
 
-  // Flips to `address` once any flip in flight has completed, and returns once it is written.
+  // What a flip shows: a surface at a GPU address, in a layout, and for a compressed one the GPU
+  // address of the metadata the pipe reads.
+  struct Surface {
+    uint64_t address = 0;
+    uint64_t metadata = 0;
+    SurfaceLayout layout;
+  };
+
+  // Flips to `surface` once any flip in flight has completed, and returns once it is written.
   // `done` runs when it completes. `owner` names whose buffer it is, for release(). False, with
   // `done` run at once, if the pipe stopped meanwhile.
-  base::Async<bool> show(uint64_t address, const SurfaceLayout &layout, const void *owner,
-                         std::function<void()> done);
+  base::Async<bool> show(const Surface &surface, const void *owner, std::function<void()> done);
 
   // Flips back to the CPU surface unless it is shown or on its way. Always true.
   base::Async<bool> showSurface();
@@ -196,18 +203,21 @@ public:
 
 private:
   struct Flip {
-    uint64_t address;
-    bool tiled;
+    Surface surface;
     const void *owner;
     std::function<void()> done;
   };
 
-  struct Surface {
-    uint64_t address;
-    SurfaceLayout layout;
-  };
-
   bool holds(const void *owner, uint64_t begin, uint64_t end) const;
+  // The pipe's linear layout as its registers hold it, without DCC.
+  SurfaceLayout readLinear() const;
+  // A tiled layout from the linear one, with metadata `metaPitch` pixels to a row if that is not
+  // zero.
+  SurfaceLayout fromLinear(uint32_t addrConfig, uint32_t pitch, uint32_t metaPitch) const;
+  // `layout` made again from the linear one, after the linear one changed, as across a suspend.
+  SurfaceLayout relayout(const SurfaceLayout &layout) const;
+  // The deadlines a surface in `tiling` is fetched to, or null to keep the registers' own.
+  const std::vector<Schedule::Setting> *deadlinesFor(SurfaceTiling tiling) const;
   // The pipe's flip interrupt on, after clearing any flip status it had.
   void enableFlipInterrupt();
   // The first pipe's register `first` as this pipe's: its hub's, its timing generator's, its DPP's,
@@ -220,7 +230,8 @@ private:
   base::Async<bool> until(std::function<bool()> reached);
   void lock();
   void unlock();
-  void program(uint64_t address, const SurfaceLayout &layout);
+  void program(const Surface &surface);
+  void writeAddress(const Surface &surface);
   void writeDeadlines(const std::vector<Schedule::Setting> &settings);
   bool underflowed();
 
@@ -239,10 +250,13 @@ private:
   SurfaceLayout programmed_;
   std::vector<Schedule::Setting> linearDeadlines_;
   std::vector<Schedule::Setting> tiledDeadlines_;
+  std::vector<Schedule::Setting> compressedDeadlines_;
   uint64_t underflows_ = 0;
-  bool announcedTiled_ = false;
+  // The layouts the log has said the pipe scans out, a bit for each SurfaceTiling.
+  unsigned announced_ = 0;
   uint64_t shown_ = 0;
-  bool shownTiled_ = false;
+  uint64_t shownMetadata_ = 0;
+  SurfaceTiling shownTiling_ = SurfaceTiling::kLinear;
   const void *shownOwner_ = nullptr;
   std::optional<Flip> pending_;
   uint64_t flips_ = 0;

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <tuple>
 
 using namespace desktop;
 using namespace desktop::amdgpu;
@@ -290,10 +291,10 @@ void linearSurfaces() {
 
 // The Hyprland capture (run2-hyprland/session): both displays lit on 64K_S_X surfaces with DCC
 // metadata, whose pitches the DRM state gives, checked against the DTN log.
-void tiledSurfaces() {
+void compressedSurfaces() {
   const FetchedDisplay displays[] = {
-      {panel(), false, SurfaceTiling::kTiled, 2048},
-      {monitor(), true, SurfaceTiling::kTiled, 2560},
+      {panel(), false, SurfaceTiling::kCompressed, 2048},
+      {monitor(), true, SurfaceTiling::kCompressed, 2560},
   };
   auto bandwidth = calculateBandwidth(displays, laptop());
   check("the Hyprland capture's displays are supported: " + bandwidth.why, bandwidth.supported);
@@ -372,12 +373,15 @@ void otherModes() {
     }
   }
 
-  // The panel alone, as the driver lights it after starting with the lid closed, in either
-  // layout: no capture has it, since amdgpu splits a display alone across two pipes.
-  for (auto tiling : {SurfaceTiling::kLinear, SurfaceTiling::kTiled}) {
-    const FetchedDisplay alone[] = {{panel(), false, tiling, 0}};
+  // The panel alone, as the driver lights it after starting with the lid closed, in each layout:
+  // no capture has it, since amdgpu splits a display alone across two pipes.
+  for (auto [tiling, name, metaPitch] :
+       {std::tuple{SurfaceTiling::kLinear, "linear", 0u},
+        std::tuple{SurfaceTiling::kTiled, "tiled", 0u},
+        std::tuple{SurfaceTiling::kCompressed, "compressed", 2048u}}) {
+    const FetchedDisplay alone[] = {{panel(), false, tiling, metaPitch}};
     auto bandwidth = calculateBandwidth(alone, laptop());
-    auto layout = std::string(tiling == SurfaceTiling::kLinear ? "linear" : "tiled");
+    auto layout = std::string(name);
     check("the panel alone, " + layout + ", is supported: " + bandwidth.why, bandwidth.supported);
     if (bandwidth.supported) {
       check("the panel alone, " + layout + ", is at the lowest voltage level",
@@ -397,7 +401,7 @@ void otherModes() {
 
 int main() {
   linearSurfaces();
-  tiledSurfaces();
+  compressedSurfaces();
   otherModes();
   if (failures) {
     printf("%d failed\n", failures);

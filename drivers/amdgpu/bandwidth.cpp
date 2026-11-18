@@ -274,7 +274,7 @@ void describePlane(dcn_bw_internal_vars &v, int k, const FetchedDisplay &display
   v.dcc_enable[k] = dcn_bw_yes;
   v.source_pixel_format[k] = dcn_bw_rgb_sub_32;
   v.source_surface_mode[k] =
-      display.tiling == SurfaceTiling::kTiled ? dcn_bw_sw_64_kb_s_x : dcn_bw_sw_linear;
+      display.tiling == SurfaceTiling::kLinear ? dcn_bw_sw_linear : dcn_bw_sw_64_kb_s_x;
   v.lb_bit_per_pixel[k] = 30;
   v.override_hta_ps[k] = 1;
   v.override_vta_ps[k] = 1;
@@ -303,7 +303,7 @@ display_e2e_pipe_params_st describePipe(const dcn_bw_internal_vars &v, int k,
   src.dcc_rate = 1;
   src.meta_pitch = display.metaPitch;
   src.source_scan = dm_horz;
-  auto tiled = display.tiling == SurfaceTiling::kTiled;
+  auto tiled = display.tiling != SurfaceTiling::kLinear;
   src.sw_mode = tiled ? dm_sw_64kb_s_x : dm_sw_linear;
   src.viewport_width = timing.width;
   src.viewport_height = timing.height;

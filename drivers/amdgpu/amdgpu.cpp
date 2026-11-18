@@ -1456,17 +1456,24 @@ private:
     co_return lit;
   }
 
-  // What the hub needs to fetch the panel alone in its mode, linear and tiled (planPipe), logged.
+  // What the hub needs to fetch the panel alone in its mode, in each layout (planPipe), logged.
   PipePlan panelPlan() {
     const FetchedDisplay alone[] = {{panel_->mode(), false, SurfaceTiling::kLinear, 0}};
     auto plan = planPipe(alone, 0, clockLevels_);
     if (!plan.bandwidth.supported) {
       base::logError("Not lighting the panel: the hub cannot fetch its mode (%s).",
                      plan.bandwidth.why.c_str());
-    } else if (!plan.linearOnly.empty()) {
+      return plan;
+    }
+    if (!plan.tiledWhy.empty()) {
       base::logWarning("The panel: %s; a tiled buffer is fetched to the linear surface's "
                        "deadlines.",
-                       plan.linearOnly.c_str());
+                       plan.tiledWhy.c_str());
+    }
+    if (!plan.compressedWhy.empty()) {
+      base::logWarning("The panel: %s; a compressed buffer is fetched to an uncompressed "
+                       "surface's deadlines.",
+                       plan.compressedWhy.c_str());
     }
     return plan;
   }
@@ -1481,7 +1488,8 @@ private:
       lit = co_await pipe.lightPanel(*panel_, plan.bandwidth, plan.schedule, surface.address,
                                      surface.pitch, show);
     }
-    presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines));
+    presenter_->setDeadlines(plan.schedule.hub, std::move(plan.tiledDeadlines),
+                             std::move(plan.compressedDeadlines));
     co_return lit;
   }
 

@@ -157,8 +157,10 @@ is lit at with a plane of its own, `B8G8R8A8` formats and FIFO presentation. A s
 presents on the output its surface's mode belongs to. Swapchain images are frame buffer memory made through Mesa's DRM image
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on
-the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the driver's
-[display engine notes](../../drivers/amdgpu/README.md#the-display-engine)).
+the laptop is the AMD driver's compressed layout, GFX9's `64K_S_X` with DCC (see the driver's
+[notes on compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)). RADV draws
+with metadata of its own and copies it into the shape the display reads as the image moves to the
+present layout, which every present must come from.
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
 dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
 display's GPU, since RADV drew it through the `gpu` device, which cannot present (see

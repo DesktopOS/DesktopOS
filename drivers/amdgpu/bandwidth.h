@@ -25,14 +25,14 @@
 // See Working out a schedule in the README.
 namespace desktop::amdgpu {
 
-// How a display's 32-bit surface lies in memory: rows one after another, or GFX9's 64K_S_X tiles,
-// the one tiled layout a pipe takes (TiledFormat).
-enum class SurfaceTiling { kLinear, kTiled };
+// How a display's 32-bit surface lies in memory: rows one after another, GFX9's 64K_S_X tiles, or
+// those tiles carrying DCC whose metadata the display reads (TiledFormat in surfaces.h).
+enum class SurfaceTiling { kLinear, kTiled, kCompressed };
 
 // A display the hub fetches for: its mode, whether the stream is HDMI (or DisplayPort), and the
-// layout of the surface it scans out, unscaled at the mode's size. `metaPitch` is the pitch of the
-// surface's DCC metadata where it has some, as amdgpu's dcc.meta_pitch; the surfaces this driver
-// shows have none.
+// layout of the surface it scans out, unscaled at the mode's size. `metaPitch` is the pitch of a
+// compressed surface's DCC metadata, in pixels, as amdgpu's dcc.meta_pitch
+// (TiledFormat::metaPitch), and zero for the others.
 struct FetchedDisplay {
   display::Timing timing;
   bool hdmi = false;

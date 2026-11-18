@@ -333,6 +333,18 @@ amdgpu_cursor_test = executable(
 )
 test('AMD GPU hardware cursor', amdgpu_cursor_test)
 
+# The AMD GPU's scan-out layouts, checked against what amdgpu and Mesa used on the laptop.
+amdgpu_surfaces_test = executable(
+  'amdgpu-surfaces-test',
+  files('amdgpu/surfaces_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'external' / 'mesa' / 'include',
+  ] + first_party_warning_flags,
+)
+test('AMD GPU scan-out layouts', amdgpu_surfaces_test)
+
 # The AMD GPU's timing generator and AVI InfoFrame arithmetic, checked against the laptop's traces.
 amdgpu_modeset_test = executable(
   'amdgpu-modeset-test',

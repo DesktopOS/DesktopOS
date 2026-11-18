@@ -663,7 +663,8 @@ kept until a later present replaces it. Composing again redraws each swapchain i
 since none holds what the screen showed meanwhile.
 
 The AMD driver shows only frame buffer memory in the display's layouts, linear at the pipe's
-pitch or the GPU's tiled one; see [The display engine](../drivers/amdgpu/README.md). It says so
+pitch or one of the GPU's tiled ones, compressed or not; see [The display
+engine](../drivers/amdgpu/README.md#the-display-engine). It says so
 only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
 composed again in full, and the log says so once per window. The log also says the first time
 a window is shown as it is, as `Showing Chromium's fullscreen window on the display as it is.`;

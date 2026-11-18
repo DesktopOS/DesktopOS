@@ -658,6 +658,8 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   desktop_gpu_resource *imports[2] = {};
   Bo tiled;
   desktop_gpu_resource *tiledImport = nullptr;
+  Bo compressed;
+  desktop_gpu_resource *compressedImport = nullptr;
   const uint32_t colors[2] = {0x00c00000, 0x000000c0};
   if (check(makeBuffer(client, context, 1, AMDGPU_GEM_DOMAIN_VRAM, buffers[0], size) &&
                 makeBuffer(client, context, 2, AMDGPU_GEM_DOMAIN_VRAM, buffers[1], size),
@@ -725,12 +727,20 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     base::logInfo("amdgpu presentation: %zu flips on timeline %u, us from each to the next:%s.",
                   intervals.size(), timeline, list.c_str());
 
-    // The tiled layout the GPU offers: 64 KB tiles of 128x128 pixels, which a solid color fills
-    // the same whatever the order of pixels within them.
+    // The layouts the GPU offers: 64 KB tiles of 128x128 pixels, which a solid color fills the
+    // same whatever the order of pixels within them, and the same tiles with DCC
+    // (drivers/amdgpu/surfaces.h), told apart by the modifier's DCC bit (AMD_FMT_MOD_DCC_SHIFT).
+    constexpr uint64_t kModifierDcc = uint64_t{1} << 13;
+    uint64_t tiledModifier = 0;
+    uint64_t compressedModifier = 0;
+    for (size_t index = 0; index < shown.present_modifier_count; ++index) {
+      auto modifier = shown.present_modifiers[index];
+      (modifier & kModifierDcc ? compressedModifier : tiledModifier) = modifier;
+    }
     constexpr uint32_t kTile = 128;
     uint32_t tiledStride = (width + kTile - 1) / kTile * kTile * 4;
     uint64_t tiledSize = uint64_t{tiledStride} * ((height + kTile - 1) / kTile * kTile);
-    if (check(shown.present_modifier_count > 0, "the display's GPU offers no tiled layout") &&
+    if (check(tiledModifier != 0, "the display's GPU offers no tiled layout") &&
         check(makeBuffer(client, context, 3, AMDGPU_GEM_DOMAIN_VRAM, tiled, tiledSize, 65536),
               "GEM_NEW and createBlob did not make the tiled buffer") &&
         check(tiledImport = showable(tiled),
@@ -741,7 +751,7 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
       }
       std::atomic_thread_fence(std::memory_order_seq_cst);
 
-      auto modifier = shown.present_modifiers[0];
+      auto modifier = tiledModifier;
       desktop_gpu_presentation ragged{
           width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, tiledStride + 4, 0, 0, modifier};
       check(desktop_gpu_resource_present(tiledImport, &ragged, &timeline, &completion) != 0,
@@ -762,6 +772,65 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
                     "us after presenting it.",
                     static_cast<unsigned long long>(modifier), static_cast<long long>(waited));
     }
+
+    // The compressed layout, with its metadata after the pixels, from the next 64 KB tile, where
+    // Mesa puts it: one byte of 0xff, DCC's uncompressed code, for each 256 bytes of pixels, in
+    // rows of whole 512-pixel blocks. The display then reads the pixels as they are.
+    constexpr uint32_t kMetaBlock = 512;
+    uint32_t metaPitch = (width + kMetaBlock - 1) / kMetaBlock * kMetaBlock;
+    uint64_t metaSize =
+        uint64_t{metaPitch} * ((height + kMetaBlock - 1) / kMetaBlock * kMetaBlock) / 64;
+    uint64_t compressedSize = tiledSize + ((metaSize + 65535) & ~uint64_t{65535});
+    if (check(compressedModifier != 0, "the display's GPU offers no compressed layout") &&
+        check(makeBuffer(client, context, 4, AMDGPU_GEM_DOMAIN_VRAM, compressed, compressedSize,
+                         65536),
+              "GEM_NEW and createBlob did not make the compressed buffer") &&
+        check(compressedImport = showable(compressed),
+              "the compressed buffer could not be imported through the display's GPU")) {
+      auto *pixels = reinterpret_cast<volatile uint32_t *>(compressed.cpu);
+      for (uint64_t pixel = 0; pixel < tiledSize / 4; ++pixel) {
+        pixels[pixel] = 0x00c0c000;
+      }
+      for (uint64_t word = tiledSize / 4; word < compressedSize / 4; ++word) {
+        pixels[word] = 0xffffffff;
+      }
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+
+      desktop_gpu_presentation presentation{
+          .width = width,
+          .height = height,
+          .format = DESKTOP_GPU_FORMAT_B8G8R8X8,
+          .stride = tiledStride,
+          .offset = 0,
+          .flags = DESKTOP_GPU_PRESENT_WAIT,
+          .modifier = compressedModifier,
+          .output = 0,
+          .meta_offset = static_cast<uint32_t>(tiledSize),
+          .meta_pitch = metaPitch,
+      };
+      auto narrow = presentation;
+      narrow.meta_pitch = metaPitch - kMetaBlock;
+      check(desktop_gpu_resource_present(compressedImport, &narrow, &timeline, &completion) != 0,
+            "a compressed buffer with metadata narrower than the mode was presented");
+      auto bare = presentation;
+      bare.meta_offset = 0;
+      bare.meta_pitch = 0;
+      check(desktop_gpu_resource_present(compressedImport, &bare, &timeline, &completion) != 0,
+            "a compressed buffer without metadata was presented");
+
+      auto start = Clock::now();
+      check(desktop_gpu_resource_present(compressedImport, &presentation, &timeline, &completion) ==
+                0,
+            "a compressed buffer could not be presented");
+      auto waited =
+          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+      check(desktop_gpu_completed(context, timeline, completion) > 0,
+            "a waited compressed presentation returned before it completed");
+      base::logInfo("amdgpu presentation: a compressed buffer (modifier %016llx) was on the screen "
+                    "%lld us after presenting it.",
+                    static_cast<unsigned long long>(compressedModifier),
+                    static_cast<long long>(waited));
+    }
   }
 
   // Closing the imports leaves the buffers, which are still the context's. Destroying a buffer on
@@ -774,9 +843,13 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   if (tiledImport) {
     desktop_gpu_resource_destroy(tiledImport);
   }
+  if (compressedImport) {
+    desktop_gpu_resource_destroy(compressedImport);
+  }
   desktop_gpu_resource_destroy(buffers[0].resource);
   desktop_gpu_resource_destroy(buffers[1].resource);
   desktop_gpu_resource_destroy(tiled.resource);
+  desktop_gpu_resource_destroy(compressed.resource);
   client.stop();
   desktop_gpu_context_destroy(context);
   desktop_gpu_close(display);

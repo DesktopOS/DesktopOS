@@ -887,32 +887,41 @@ PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios
 
 PipePlan planPipe(std::span<const FetchedDisplay> displays, size_t index,
                   const ClockLevels &levels) {
-  PipePlan plan;
-  plan.bandwidth = calculateBandwidth(displays, levels);
-  if (!plan.bandwidth.supported) {
-    return plan;
+  PipePlan result;
+  result.bandwidth = calculateBandwidth(displays, levels);
+  if (!result.bandwidth.supported) {
+    return result;
   }
-  plan.schedule = plan.bandwidth.pipes[index];
-  std::vector<FetchedDisplay> tiledDisplays(displays.begin(), displays.end());
-  for (auto &display : tiledDisplays) {
-    display.tiling = SurfaceTiling::kTiled;
-  }
-  auto tiled = calculateBandwidth(tiledDisplays, levels);
-  if (!tiled.supported) {
-    plan.linearOnly =
-        "the hub cannot fetch tiled surfaces in time at this mode (" + tiled.why + ")";
-    return plan;
-  }
-  const auto &tiledSchedule = tiled.pipes[index];
-  plan.bandwidth = covering(plan.bandwidth, tiled);
-  if ((tiledSchedule.vstartup != plan.schedule.vstartup) ||
-      (tiledSchedule.vupdate != plan.schedule.vupdate) ||
-      (tiledSchedule.vready != plan.schedule.vready)) {
-    plan.linearOnly = "a tiled surface would start its fetch elsewhere in the frame";
-  } else {
-    plan.tiledDeadlines = tiledSchedule.hub;
-  }
-  return plan;
+  result.schedule = result.bandwidth.pipes[index];
+
+  // Every display in `tiling`, a compressed one with the metadata a surface of its width has.
+  auto add = [&](SurfaceTiling tiling, std::vector<Schedule::Setting> &deadlines,
+                 std::string &why) {
+    std::vector<FetchedDisplay> changed(displays.begin(), displays.end());
+    for (auto &display : changed) {
+      display.tiling = tiling;
+      display.metaPitch =
+          (tiling == SurfaceTiling::kCompressed) ? TiledFormat::metaPitch(display.timing.width) : 0;
+    }
+    auto name = std::string(tiling == SurfaceTiling::kCompressed ? "compressed" : "tiled");
+    auto other = calculateBandwidth(changed, levels);
+    if (!other.supported) {
+      why = "the hub cannot fetch " + name + " surfaces in time at this mode (" + other.why + ")";
+      return;
+    }
+    const auto &schedule = other.pipes[index];
+    result.bandwidth = covering(result.bandwidth, other);
+    if ((schedule.vstartup != result.schedule.vstartup) ||
+        (schedule.vupdate != result.schedule.vupdate) ||
+        (schedule.vready != result.schedule.vready)) {
+      why = "a " + name + " surface would start its fetch elsewhere in the frame";
+    } else {
+      deadlines = schedule.hub;
+    }
+  };
+  add(SurfaceTiling::kTiled, result.tiledDeadlines, result.tiledWhy);
+  add(SurfaceTiling::kCompressed, result.compressedDeadlines, result.compressedWhy);
+  return result;
 }
 
 // The panel's mode as it is lit in the first timing generator, beside `timing`, each in a linear
@@ -959,9 +968,14 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
                   refresh % 1000, timing.pixelClockKhz, bandwidth.why.c_str());
     co_return SystemCallError::kNoCall;
   }
-  if (!plan.linearOnly.empty()) {
+  if (!plan.tiledWhy.empty()) {
     base::logWarning("%s: %s; a tiled buffer is fetched to the linear surface's deadlines.",
-                     connector.name.c_str(), plan.linearOnly.c_str());
+                     connector.name.c_str(), plan.tiledWhy.c_str());
+  }
+  if (!plan.compressedWhy.empty()) {
+    base::logWarning("%s: %s; a compressed buffer is fetched to an uncompressed surface's "
+                     "deadlines.",
+                     connector.name.c_str(), plan.compressedWhy.c_str());
   }
   base::logInfo("%s: %ux%u at %u.%03u Hz beside the panel at voltage level %u: display clock "
                 "%u kHz, display controller %u kHz (deep sleep %u), fabric %u kHz; watermarks "
@@ -1001,7 +1015,8 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
     owner_ = 0;
     co_return SystemCallError::kUnexpected;
   }
-  presenter_.setDeadlines(schedule.hub, std::move(plan.tiledDeadlines));
+  presenter_.setDeadlines(schedule.hub, std::move(plan.tiledDeadlines),
+                          std::move(plan.compressedDeadlines));
   presenter_.start({timing.width, timing.height, pitch, surface_->gpu}, timing.pixelClockKhz);
   surface.cpu = surface_->cpu;
   surface.pitch = pitch;

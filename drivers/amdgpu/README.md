@@ -288,10 +288,14 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     0 and pipe 1 for a lit connector's (see [Lighting a connector](#lighting-a-connector)),
     to a frame buffer blob that holds that output's mode (its size, 32-bit B8G8R8X8 or
     B8G8R8A8) at the next vertical sync: linear with the pipe's pitch from a 256-byte-aligned
-    offset, or in GFX9's `64K_S_X` layout, the one DRM format modifier `capabilities` offers,
-    in whole 64 KB tiles from a tile boundary. An output not lit answers `kNotReady`. A
+    offset, or in one of the two layouts `capabilities` offers ([surfaces.h](surfaces.h)), in
+    whole 64 KB tiles from a tile boundary. They are GFX9's `64K_S_X` tiles, compressed with DCC
+    or not; a compressed blob holds the metadata the display reads too, which the present names,
+    from a tile boundary, with the pitch a surface of the mode's width has (the width in whole
+    512-pixel blocks). An output not lit answers `kNotReady`. A
     present in a layout the pipe does not have writes the pipe's layout registers and the
-    address under its timing generator's update lock, so both change at one vertical update,
+    address under its timing generator's update lock, so both change at one vertical update, as
+    does every flip of a compressed surface, whose metadata's address goes with its own,
     and every flip checks the pipe's underflow status, logging an underflow. See
     [The display engine](#the-display-engine). Each pipe has a `Presenter` of its own
     ([display.cpp](display.cpp)), with that pipe's instance of every register: the panel's
@@ -858,18 +862,21 @@ which is what that division converts to on x86, where amdgpu and this driver run
 machine computes the same.
 
 `PipeLighting` works the schedule out for the panel's mode, read back from the first timing
-generator (`timingOf` in [modeset.h](modeset.h)), beside the display being lit, twice: with both
-surfaces linear and with both tiled (`64K_S_X`). The hub gets the clocks and watermarks that cover
-both (`covering`), since either pipe's `Presenter` may flip to either layout; pipe 1 is lit with
-the linear deadlines, and its `Presenter` writes the tiled ones under the update lock with any flip
-that changes the layout (`Presenter::setDeadlines`), as amdgpu's full update writes them with the
-surface (`planPipe` in [pipe.cpp](pipe.cpp)). The panel's pipe keeps the deadlines it was lit
-with: firmware's, or after starting with the lid closed, the panel's alone, for each layout.
+generator (`timingOf` in [modeset.h](modeset.h)), beside the display being lit, three times: with
+both surfaces linear, both tiled (`64K_S_X`), and both compressed, with the metadata pitch each
+display's width gives. Like amdgpu's, the calculation takes every 32-bit surface to be one that may
+carry DCC, so the compressed deadlines differ from the tiled ones only where the metadata's size
+enters. The hub gets the clocks and watermarks that cover all three (`covering`), since either
+pipe's `Presenter` may flip to any layout; pipe 1 is lit with the linear deadlines, and its
+`Presenter` writes another layout's under the update lock with any flip that changes to it
+(`Presenter::setDeadlines`), as amdgpu's full update writes them with the surface (`planPipe` in
+[pipe.cpp](pipe.cpp)). The panel's pipe keeps the deadlines it was lit with: firmware's, or after
+starting with the lid closed, the panel's alone, for each layout.
 
 The `AMD GPU display bandwidth` host test ([bandwidth_test.cpp](bandwidth_test.cpp)) checks the
 results against the two captures with both displays lit (The HDMI port): with the console's linear
 surfaces, every hub register amdgpu wrote for the monitor, its global sync, the clocks and the
-watermarks; under Hyprland, with tiled surfaces carrying DCC metadata, each pipe's request,
+watermarks; under Hyprland, with compressed surfaces, each pipe's request,
 deadline and TTU settings from the DTN log, the clocks and the watermarks. It also checks that the
 panel beside a 3840x2160 display at 30 and at 60 Hz is supported, the second at voltage level 1.
 
@@ -987,7 +994,8 @@ of the cached state), in this order:
     bypassed scaler and color, its blending and the surface, with the pipe left blanked.
 
 The Presenter then takes the linear layout the pipe was lit in as its own, programs the
-surface it shows in it, or in the tiled layout made from it with the tiled deadlines,
+surface it shows in it, or in the tiled or compressed layout made from it with that layout's
+deadlines,
 enables the flip interrupt and unblanks, unless the pipe was blanked before the suspend;
 the backlight enable comes on once the sink says it is ready (eDP 1.2's `SINK_STATUS`),
 and the PWM is written back at its level.
@@ -1527,6 +1535,37 @@ set. Those deadlines were computed for a linear surface fetched a row at a time.
 lit itself is given the deadlines of each layout instead ([Working out a
 schedule](#working-out-a-schedule)).
 
+### Compressed surfaces
+
+Under Hyprland, in the HDMI captures' DRM state and hotplug trace ([The HDMI
+port](#the-hdmi-port)), both displays' framebuffers had the modifier `0x0200000440417901`:
+`64K_S_X` with DCC in independent 64-byte blocks of at most 64 bytes, retiled for the display, for
+the GPU's two render backends and four pipes, and without constant encoding, which Picasso lacks. Each was one buffer of three
+planes: the pixels, the metadata the display reads (a pitch of 2048 pixels for the panel's 1920,
+at `0x870000`, right after the 1152 tiled rows) and the metadata RADV draws with (also 2048, at
+`0x880000`). Mesa reported `use_display_dcc_with_retile_blit = 1` on the laptop: with two render
+backends, the display cannot read the metadata in the shape the GPU writes it, so RADV copies it
+into the display's shape as an image moves to the present layout (`radv_retile_dcc`). The
+display's metadata is aligned to neither pipes nor render backends, so addrlib makes its blocks
+4 KB, each covering 512x512 pixels, and its pitch is the width in whole blocks. For each flip of
+such a surface amdgpu wrote, under the timing generator's update lock:
+
+| Register (DCE segment 2) | Written | Meaning |
+| --- | --- | --- |
+| `HUBPREQ0_DCSURF_SURFACE_CONTROL` (0x58d) | 0x606 | DCC on in independent 64-byte blocks, for the primary and secondary surfaces |
+| `HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH` (0x586) | 0xf4 | Then the low word |
+| `HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS` (0x585) | 0x73870000 | The surface's address and the metadata plane's offset |
+
+and then the surface's address, high word first, as for any flip. A full update also wrote
+`DCSURF_SURFACE_PITCH` 0x07ff077f, the metadata's pitch and the surface's, each less one. This
+driver writes the same: [surfaces.h](surfaces.h) makes the modifier and the register values, and
+its `AMD GPU scan-out layouts` host test checks them against the captures. As with tiled surfaces,
+the request size fetches 8 rows at a time, and the first pipe, where firmware lit it, keeps
+firmware's deadlines. The schedule's compressed deadlines are amdgpu's for these surfaces
+([Working out a schedule](#working-out-a-schedule)). The suite's `amdgpu presentation` test shows
+a compressed buffer whose metadata says every block is uncompressed, which the display then reads
+as it is. Not yet run on the laptop.
+
 ### The hardware cursor
 
 DCN 1.0 draws a cursor per pipe. `Presenter::setCursor` and `moveCursor` write its registers in
@@ -1694,9 +1733,11 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   delivery deadlines and global sync it was lit with whatever else is lit, where amdgpu works them
   out again for the displays together. A connector's display lights on pipe 1 only, over TMDS only, at a mode
   whose schedule works out ([Working out a schedule](#working-out-a-schedule)); pipes 2 and 3 and
-  DisplayPort displays are not lit. The hub's watermarks and clocks cover linear and tiled
-  surfaces on every pipe at once rather than following what each shows, as amdgpu's do. No surface
-  is scaled, carries DCC, or is split across two pipes as amdgpu splits a display alone. See
+  DisplayPort displays are not lit. The hub's watermarks and clocks cover linear, tiled and
+  compressed surfaces on every pipe at once rather than following what each shows, as amdgpu's
+  do, and a panel firmware lit fetches tiled and compressed surfaces to firmware's deadlines for
+  its linear one. No surface is scaled or split across two pipes as amdgpu splits a display
+  alone. See
   [Multiple displays](../../services/displays.md#limitations).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode it was lit in, at the link it trained, with no fallback to a slower link; a

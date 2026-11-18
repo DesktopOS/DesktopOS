@@ -233,10 +233,24 @@ inline constexpr uint32_t kHubpUnderflowClear = 0x80000000;
 inline constexpr Register kHubp0SurfacePitch{Block::kDce, 2, 0x057b,
                                              "HUBPREQ0_DCSURF_SURFACE_PITCH"};
 inline constexpr uint32_t kSurfacePitchMask = 0x00003fff;
+// The pitch of the DCC metadata the pipe reads, less one, in pixels of the surface.
+inline constexpr unsigned kMetaPitchShift = 16;
+inline constexpr uint32_t kMetaPitchMask = 0x3fff0000;
 inline constexpr Register kHubp0SurfaceAddress{Block::kDce, 2, 0x057d,
                                                "HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS"};
 inline constexpr Register kHubp0SurfaceAddressHigh{Block::kDce, 2, 0x057e,
                                                    "HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH"};
+// Where a compressed surface's DCC metadata is, latched with the surface's address.
+inline constexpr Register kHubp0MetaAddress{Block::kDce, 2, 0x0585,
+                                            "HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS"};
+inline constexpr Register kHubp0MetaAddressHigh{
+    Block::kDce, 2, 0x0586, "HUBPREQ0_DCSURF_PRIMARY_META_SURFACE_ADDRESS_HIGH"};
+// Whether the pipe reads DCC metadata: the primary and secondary surfaces' DCC enables, each with
+// its 64-byte independent blocks, as hubp1_dcc_control writes them for a surface that has some.
+inline constexpr Register kHubp0SurfaceControl{Block::kDce, 2, 0x058d,
+                                               "HUBPREQ0_DCSURF_SURFACE_CONTROL"};
+inline constexpr uint32_t kSurfaceDccEnable = 0x00000002;
+inline constexpr uint32_t kSurfaceDcc = 0x00000606;
 inline constexpr Register kHubp0FlipControl{Block::kDce, 2, 0x058e, "HUBPREQ0_DCSURF_FLIP_CONTROL"};
 inline constexpr uint32_t kFlipImmediate = 0x00000002;
 inline constexpr uint32_t kFlipPending = 0x80000000;
