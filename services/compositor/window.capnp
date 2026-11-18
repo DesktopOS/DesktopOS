@@ -366,6 +366,10 @@ struct CompositionPass {
   # services/windows.md, Backends.
   marginMicroseconds @7 :UInt32;
   missedRefresh @8 :Bool;
+
+  # When the pass began, in microseconds on the monotonic clock, so a reader can tell how often
+  # passes ran and line them up with a trace.
+  began @9 :UInt64;
 }
 
 # One form of what the clipboard holds: its format, a MIME type such as "text/plain", and its
@@ -582,9 +586,12 @@ interface Compositor {
   # Provided here because window channels belong to their clients, so nothing else could send this.
   closeAll @1 () -> (windows :UInt32);
 
-  # The recent composition passes after `since`, oldest first, from a record of the last 1024.
-  # Passes older than that are gone, which a gap in the sequence shows.
-  passes @2 (since :UInt64) -> (passes :List(CompositionPass));
+  # One output's recent composition passes after `since`, oldest first, from a record of its last
+  # 1024. Passes older than that are gone, which a gap in the sequence shows. Each output numbers
+  # its own. `output` is an identifier Compositor.outputs gives, and the default, which no output
+  # has, means the primary output, which redraw draws. kNotFound for an output the compositor has
+  # not composed onto.
+  passes @2 (since :UInt64, output :UInt32 = 4294967295) -> (passes :List(CompositionPass));
 
   # Redraws the whole of the primary output, the panel's, and answers once the pass that drew it
   # has presented it. For measuring a full-screen pass; see services/windows.md, Measuring

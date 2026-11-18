@@ -1997,13 +1997,23 @@ visual timing and cost there have not been checked.
 
 ### Measuring composition
 
-The Compositor records its last 1024 composition passes that drew something: how long
-drawing the damage took (recording it, on the GPU), how long presenting it took (the
-pass's one `Output.flush` round trip on the CPU, and until the image was on the screen on
-the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
-to draw it. `Compositor.passes(since)`
-returns those after a sequence number. `Compositor.redraw` damages the whole screen and
-answers once the pass that drew it has presented it.
+The Compositor records each output's last 1024 composition passes that drew something: when
+each began, how long drawing the damage took (recording it, on the GPU), how long presenting it
+took (the pass's one `Output.flush` round trip on the CPU, and until the image was on the screen
+on the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took to
+draw it. `Compositor.passes(since, output)` returns an output's after a sequence number, which
+each output counts on its own, and the primary output's unless `output` names another.
+`Compositor.redraw` damages the whole screen and answers once the pass that drew it has
+presented it.
+
+`passes [-o output] [seconds]` ([passes.cpp](../apps/displays/passes.cpp)) watches them on the
+machine, for ten seconds unless told otherwise: the outputs, then a line a second with how many
+passes ran, how many showed a buffer as it is or missed their refresh, and their recording, GPU
+and presenting times, then the spread of each over the whole watch and of the time between
+passes' starts. A pass that drew nothing is not recorded, so a window whose commits change
+nothing on the screen, such as a tab the compositor holds back behind another (see
+[Layout and decorations](#layout-and-decorations)), makes no lines; `hey` lists which windows
+it counts as hidden.
 
 The suite's `measureComposition`, which runs only when the boot command line has
 `measure=composition` (`tools/run.py test <arch> --command-line measure=composition`), opens a window and commits 60 frames each of three

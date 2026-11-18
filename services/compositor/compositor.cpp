@@ -1314,6 +1314,8 @@ public:
   // One recorded composition pass. See Compositor.passes.
   struct Pass {
     uint64_t sequence = 0;
+    // When it began, on the monotonic clock in microseconds.
+    uint64_t began = 0;
     uint32_t composite = 0; // Microseconds.
     uint32_t present = 0;   // Microseconds.
     uint32_t rectangles = 0;
@@ -1326,8 +1328,10 @@ public:
     bool missed = false;
   };
 
-  // The recorded passes after `since`, oldest first.
-  std::vector<Pass> passesSince(uint64_t since) const;
+  // The recorded passes of the output with this identifier after `since`, oldest first, or of the
+  // primary output for kPrimaryOutput. Nothing for an output the compositor has not composed onto.
+  static constexpr uint32_t kPrimaryOutput = UINT32_MAX;
+  std::optional<std::vector<Pass>> passesSince(uint32_t identifier, uint64_t since);
 
   // Damages the whole screen, and answers `context` once a pass has presented it.
   void redraw(desktop::rpc::Compositor::RedrawContext context);
@@ -6662,9 +6666,13 @@ desktop::base::Task Screen::paceTo(Output &output, uint64_t start) {
   }
 }
 
-std::vector<Screen::Pass> Screen::passesSince(uint64_t since) const {
+std::optional<std::vector<Screen::Pass>> Screen::passesSince(uint32_t identifier, uint64_t since) {
+  auto *output = (identifier == kPrimaryOutput) ? &outputAt(primaryKey()) : outputFor(identifier);
+  if (!output) {
+    return std::nullopt;
+  }
   std::vector<Pass> found;
-  for (const auto &pass : out().passes) {
+  for (const auto &pass : output->passes) {
     if (pass.sequence > since) {
       found.push_back(pass);
     }
@@ -6762,13 +6770,16 @@ desktop::base::Task Screen::present(Output &output) {
       rectangles = output.scene.composite(*output.surface->getCanvas());
     }
     auto composited = monotonicNow();
-    Pass pass{output.nextPass++, static_cast<uint32_t>(composited - began), 0,
-              static_cast<uint32_t>(rectangles.size()), 0};
+    Pass pass{.sequence = output.nextPass++,
+              .began = began,
+              .composite = static_cast<uint32_t>(composited - began),
+              .rectangles = static_cast<uint32_t>(rectangles.size())};
     for (const auto &rectangle : rectangles) {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
     pass.scannedOut = direct != nullptr;
-    pass.margin = static_cast<uint32_t>(output.pacing.margin());
+    // Only a pass on the GPU is aimed at a refresh (Pacing).
+    pass.margin = gpu ? static_cast<uint32_t>(output.pacing.margin()) : 0;
     auto drew = !rectangles.empty() || direct;
 
     // The trusted window takes input only once it has been on the screen a while, counted from the
@@ -7567,12 +7578,18 @@ public:
   }
 
   desktop::base::rpc::Handled passes(PassesContext context) override {
-    auto found = screen_.passesSince(context.params().getSince());
-    auto list = context.results().initPasses(static_cast<unsigned>(found.size()));
+    auto params = context.params();
+    auto found = screen_.passesSince(params.getOutput(), params.getSince());
+    if (!found) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    auto list = context.results().initPasses(static_cast<unsigned>(found->size()));
     for (unsigned index = 0; index < list.size(); ++index) {
-      const auto &pass = found[index];
+      const auto &pass = (*found)[index];
       auto entry = list[index];
       entry.setSequence(pass.sequence);
+      entry.setBegan(pass.began);
       entry.setCompositeMicroseconds(pass.composite);
       entry.setPresentMicroseconds(pass.present);
       entry.setRectangles(pass.rectangles);

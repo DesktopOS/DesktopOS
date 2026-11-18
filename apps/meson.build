@@ -482,6 +482,12 @@ program_schemas += {'displays': ['device', 'display', 'service_registry', 'logge
 app_programs += ['displays']
 package_manifests += files('displays/displays.json')
 
+# The compositor's composition passes on an output; see services/windows.md, Measuring composition.
+program_sources += {'passes': files('displays/passes.cpp')}
+program_schemas += {'passes': ['window', 'keyboard', 'pointer', 'service_registry', 'logger']}
+app_programs += ['passes']
+package_manifests += files('displays/passes.json')
+
 # What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
 program_sources += {'gpupower': files('power/gpupower.cpp')}
 program_schemas += {'gpupower': ['stats', 'service_registry', 'terminal', 'logger']}
