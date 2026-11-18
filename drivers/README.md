@@ -863,9 +863,10 @@ and `acpi:PNP0F13` only the second port's. Either may be offered first, so neith
 bind declines for lack of the other.
 
 [Ps2Port](ps2.capnp) is the transport: send one byte and receive the reply, plus a
-stream of unprompted bytes. A command waits up to a second, long enough for a reset
-(the device runs its self test before replying), so drivers request exactly the
-number of bytes their command returns. Bytes are routed to a port by the status
+stream of unprompted bytes. A command waits up to a second, or as long as it asks,
+up to five; a reset asks for four, as Linux's libps2 gives one, since the device runs
+its self test before replying. A command waits out its whole time when fewer bytes
+arrive than it asked for, so drivers request exactly the number their command returns. Bytes are routed to a port by the status
 register's auxiliary bit rather than by which interrupt fired, so one drain serves
 both lines and a command can distinguish its reply from the other device's reports.
 
@@ -875,16 +876,19 @@ key already down is reported as a repeat, since PS/2 keyboards generate their ow
 typematic repeat, distinguishable from a new press only by the absence of an
 intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence, then
 the side buttons with the five-button one, reports relative motion, and
-resynchronizes on the always-set bit of a packet's first byte. A setup step that
-fails starts the setup again from the reset, three times at most, and each failure
-is logged with the command and what answered it. A device that announces a reset of
-its own (0xaa then 0x00 where a packet would start) is set up again, as Linux's
-psmouse does, unless the announcement came within 250 ms of a setup, whose own
-reset it may echo. Both are for an 8042 that merges several pointing devices onto
-its auxiliary port, as the HP EliteBook 745 G6's does with its pointing stick and
-its touchpad's PS/2 side ([The AMD MP2](i2c.md#the-amd-mp2)), where the touchpad's
-HID-over-I2C side may be reset while the stick is set up. That this disturbs the
-port is suspected, not seen.
+resynchronizes on the always-set bit of a packet's first byte. Its setup starts from
+Set Defaults rather than a reset. A step that fails starts the setup again after 0.5,
+1 and then 2 s, the last time from a reset, and each failure is logged with the
+command and what answered it. A device that announces a reset of its own (0xaa then
+0x00 where a packet would start) is set up again, as Linux's psmouse does, unless
+the announcement came within 250 ms of a setup, whose own reset it may echo.
+
+These are for an 8042 that merges several pointing devices onto its auxiliary
+port, as the HP EliteBook 745 G6's does with its pointing stick and its touchpad's
+PS/2 side ([The AMD MP2](i2c.md#the-amd-mp2)): a command reaches both. Devices start
+alongside one another, so the touchpad's HID-over-I2C side can be reset while the
+stick is set up. On that laptop a reset sent then was acknowledged, and then
+nothing came back for three seconds (2026-11-18).
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and

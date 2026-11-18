@@ -39,7 +39,7 @@ base::Async<bool> Port::open(std::string name, base::Channel transport, uint32_t
 
 base::Async<bool> Port::reset(uint32_t responses) {
   std::vector<uint8_t> answer;
-  if (!(co_await command(kReset, responses, &answer))) {
+  if (!(co_await command(kReset, responses, &answer, kResetWait))) {
     co_return false;
   }
 
@@ -55,7 +55,8 @@ base::Async<bool> Port::reset(uint32_t responses) {
   co_return true;
 }
 
-base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<uint8_t> *answer) {
+base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<uint8_t> *answer,
+                                uint32_t wait) {
   if (!online_) {
     co_return false;
   }
@@ -65,6 +66,7 @@ base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<ui
   auto request = port_->commandRequest();
   request.setByte(byte);
   request.setResponses(responses + 1);
+  request.setWait(wait);
 
   char text[64];
   auto response = co_await request.send();

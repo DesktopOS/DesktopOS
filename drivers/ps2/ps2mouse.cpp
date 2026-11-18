@@ -14,6 +14,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/waiters.h>
 #include <chrono>
 #include <cstdint>
@@ -46,12 +47,17 @@ constexpr uint8_t kFiveButtonIdentity = 0x04;
 // The Reset reply after its acknowledgement: the self test result and the device's identity.
 constexpr uint32_t kResetResponses = 2;
 
-// How many times a device identified as a pointer is set up before it is given up on. A reply can
-// be spoiled by traffic from elsewhere on the port: on an 8042 that merges several pointing devices
-// onto its auxiliary port, as the HP EliteBook 745 G6's does, the touchpad's PS/2 side is there
-// too, and its HID-over-I2C side may be reset while the stick is being set up. That this disturbs
-// the port is suspected, not seen.
-constexpr unsigned kStartAttempts = 3;
+// How many times a device identified as a pointer is set up before it is given up on, and how long
+// the first retry waits, in milliseconds; each later one waits twice as long as the last.
+//
+// The setup restores the device's defaults with Set Defaults rather than a reset, and only the last
+// attempt resets it. On an 8042 that merges several pointing devices onto its auxiliary port, as
+// the HP EliteBook 745 G6's does, a command reaches the touchpad's PS/2 side as well as the stick.
+// On that laptop, a reset sent while the touchpad's HID-over-I2C side was being reset was
+// acknowledged, then neither self test result nor anything else came back for three seconds, and
+// the stick never moved (2026-11-18). Set Defaults has no self test to wait for.
+constexpr unsigned kStartAttempts = 4;
+constexpr uint64_t kFirstRetryDelay = 500;
 
 // A device that resets itself, as one does when it is plugged in or its power returns, announces it
 // unprompted with its self test result and identity, kSelfTestPassed then this. It is then not
@@ -342,11 +348,12 @@ template <size_t N> base::Async<uint8_t> knock(BoundDevice &device, const uint8_
   co_return identity.front();
 }
 
-// Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
-// it restores defaults and would undo everything after it; reporting comes last since a reporting
-// device can interleave packets with replies to later commands.
-base::Async<bool> configure(BoundDevice &device) {
-  if (!(co_await device.port.reset(kResetResponses))) {
+// Defaults, then the wheel, then the other settings, then enable reporting. Defaults come first,
+// by a reset if `reset`, since they would undo everything after them; reporting comes last since a
+// reporting device can interleave packets with replies to later commands.
+base::Async<bool> configure(BoundDevice &device, bool reset) {
+  if (reset ? !(co_await device.port.reset(kResetResponses))
+            : !(co_await device.port.command(kSetDefaults))) {
     co_return false;
   }
 
@@ -369,11 +376,20 @@ base::Async<bool> configure(BoundDevice &device) {
   co_return co_await device.port.command(kEnableReporting);
 }
 
-// Sets the device up, starting again from its reset if a step fails, kStartAttempts times at most.
+// Sets the device up, starting again from its defaults after a pause if a step fails,
+// kStartAttempts times at most, the last time from a reset.
 base::Async<bool> start(BoundDevice &device) {
   auto held = co_await device.setting.lock();
+  auto delay = kFirstRetryDelay;
   for (unsigned attempt = 1; attempt <= kStartAttempts; ++attempt) {
-    if (co_await configure(device)) {
+    if (attempt > 1) {
+      auto timer = base::Timer::create();
+      timer.setAfter(std::chrono::milliseconds(delay));
+      (void)co_await base::Awaitable(device.port.executor(), timer.handle());
+      delay *= 2;
+    }
+
+    if (co_await configure(device, attempt == kStartAttempts)) {
       device.configured = now();
       if (attempt > 1) {
         base::logInfo("%s started on attempt %u.", device.port.name().c_str(), attempt);

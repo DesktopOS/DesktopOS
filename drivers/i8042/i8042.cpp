@@ -90,9 +90,9 @@ constexpr uint8_t kSelfTestPassed = 0x55;
 constexpr unsigned kBusyPolls = 100000;
 constexpr unsigned kDrainLimit = 4096;
 
-// How long a command waits for its reply. Most replies arrive within a millisecond, but a reset
-// runs the device's self test first, which takes most of half a second for a keyboard, so the limit
-// is one second.
+// How long a command waits for its reply, unless it asks for another wait, and the longest it may
+// ask for. Most replies arrive within a millisecond; a reset runs the device's self test first, and
+// asks for longer (see ps2.capnp).
 //
 // Polled frequently at first and then less often. A reply that is coming should be seen promptly,
 // while a command asking for more bytes than the device sends (how a driver tests which kind of
@@ -101,6 +101,7 @@ constexpr uint64_t kPollInterval = 1000;
 constexpr uint64_t kBriefWait = 20 * 1000;
 constexpr uint64_t kSlowPollInterval = 20 * 1000;
 constexpr uint64_t kResponseTimeout = 1000 * 1000;
+constexpr uint64_t kLongestResponseTimeout = 5000 * 1000;
 
 // Reports buffered for a driver that is not reading. A keyboard sends at most three bytes per key
 // and a mouse four per packet, so this holds thousands of either.
@@ -357,7 +358,7 @@ public:
   }
 
   base::Async<SystemCallError> command(unsigned index, uint8_t byte, uint32_t responses,
-                                       std::vector<uint8_t> &answer) {
+                                       uint64_t timeout, std::vector<uint8_t> &answer) {
     auto held = co_await commandLock_.lock();
     if (!running_) {
       co_return SystemCallError::kCanceled;
@@ -385,7 +386,7 @@ public:
     uint64_t waited = 0;
     while (port.response.size() < responses) {
       drain();
-      if ((port.response.size() >= responses) || (waited >= kResponseTimeout)) {
+      if ((port.response.size() >= responses) || (waited >= timeout)) {
         break;
       }
 
@@ -530,9 +531,15 @@ public:
       responses = kResponseLimit;
     }
 
+    uint64_t timeout = context.params().getWait() * uint64_t{1000};
+    if (!timeout) {
+      timeout = kResponseTimeout;
+    }
+    timeout = std::min(timeout, kLongestResponseTimeout);
+
     std::vector<uint8_t> answer;
-    auto status =
-        co_await controller_.command(index_, context.params().getByte(), responses, answer);
+    auto status = co_await controller_.command(index_, context.params().getByte(), responses,
+                                               timeout, answer);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;

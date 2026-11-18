@@ -31,7 +31,12 @@ constexpr uint8_t kSetScanCodeSet = 0xf0;
 constexpr uint8_t kIdentify = 0xf2;
 constexpr uint8_t kSetSampleRate = 0xf3;
 constexpr uint8_t kEnableReporting = 0xf4;
+constexpr uint8_t kSetDefaults = 0xf6;
 constexpr uint8_t kReset = 0xff;
+
+// How long a reset is given to answer, in milliseconds: its acknowledgement and then its self test,
+// as long as Linux's libps2 gives one.
+constexpr uint32_t kResetWait = 4000;
 
 // The keyboard and mouse drivers share everything except byte interpretation: each takes one port
 // from the Device Manager, resets its device, identifies it, and reads bytes until the controller
@@ -56,9 +61,10 @@ public:
   base::Async<bool> reset(uint32_t responses);
 
   // Sends one byte and returns whether the device acknowledged it. `answer`, if given, receives up
-  // to `responses` further bytes.
+  // to `responses` further bytes. `wait` is in milliseconds, zero for the controller's usual
+  // second.
   base::Async<bool> command(uint8_t byte, uint32_t responses = 0,
-                            std::vector<uint8_t> *answer = nullptr);
+                            std::vector<uint8_t> *answer = nullptr, uint32_t wait = 0);
 
   // Bytes the device sent unprompted, and when the interrupt that brought each arrived.
   struct Received {
@@ -71,6 +77,7 @@ public:
   base::Async<Received> read(uint32_t count);
 
   const std::string &name() const { return name_; }
+  base::Executor &executor() const { return executor_; }
   bool online() const { return online_; }
 
   // How the last command that failed did, such as "0xff was answered 0xfe" or "0xf4 timed out",

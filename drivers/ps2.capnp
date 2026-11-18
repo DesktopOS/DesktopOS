@@ -13,17 +13,18 @@ interface Ps2Port {
   # One byte rather than a sequence, since the device acknowledges each byte before the next may be
   # sent, and which bytes form a command is the class driver's knowledge.
   #
-  # The controller waits up to a second for the requested bytes and returns what arrived, long
-  # enough for a reset: a device runs its self test before replying, most of half a second for a
-  # keyboard. Asking for more bytes than a command returns therefore costs that second, so drivers
-  # ask for exactly what their command sends; this is why Identify, whose reply length varies, is
-  # what each driver uses to test whether the device is its kind. No bytes at all returns kTimedOut.
+  # The controller waits up to `wait` milliseconds for the requested bytes, or a second if it is
+  # zero, and at most five, and returns what arrived. A reset is given longer, since the device runs
+  # its self test before replying: Port::reset waits four seconds, as Linux's libps2 does. Asking
+  # for more bytes than a command returns therefore costs the whole wait, so drivers ask for exactly
+  # what their command sends; this is why Identify, whose reply length varies, is what each driver
+  # uses to test whether the device is its kind. No bytes at all returns kTimedOut.
   #
   # A byte the device sends unprompted while this waits cannot be distinguished from the reply.
   # Drivers therefore configure their device before enabling reporting, as every command sequence
   # here does; the controller does separate the two ports, so a command to one never consumes the
   # other's reports.
-  command @0 (byte :UInt8, responses :UInt32) -> (response :Data);
+  command @0 (byte :UInt8, responses :UInt32, wait :UInt32) -> (response :Data);
 
   # Up to `count` bytes the device sent unprompted. Reads consume one FIFO in arrival order and stay
   # pending while it is empty, like Keyboard.read and Pointer.read.
