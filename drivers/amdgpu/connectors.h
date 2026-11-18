@@ -12,6 +12,7 @@
 #include "registers.h"
 #include "vbios.h"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -65,8 +66,11 @@ struct Connector {
     return dp::limit(sink->capabilities.max(), path.maxLinkRate());
   }
 
-  // The pin's settings as firmware left them, which waking loses.
+  // The pin's settings as firmware left them, which waking loses, and for a DisplayPort connector
+  // its AUX channel's PHY settings (kAuxState), which nothing here works out and which the panel's
+  // are written back for too.
   uint32_t hpdControl = 0;
+  std::array<uint32_t, 2> auxState{};
 };
 
 // The display connectors besides the panel's, from the video BIOS: each one's hot plug pin read

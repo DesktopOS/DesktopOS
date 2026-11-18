@@ -638,7 +638,9 @@ takes up to HBR3, as amdgpu's DCN 1.0 link encoder does. Once the video BIOS is 
 logs each with its UNIPHY, hot plug pin, DDC line and encoder capabilities, switches its hot plug
 pin on if firmware left it off, gives it amdgpu's connect filter, and points its AUX channel at
 its hot plug pin (`dcn10_aux_initialize`); it also warns if firmware left a timing generator other
-than the first running. The display reports each connector as an output after
+than the first running. A DisplayPort connector's AUX PHY settings (`AUX_DPHY_TX_REF_CONTROL` and
+`AUX_DPHY_TX_CONTROL`), which amdgpu does not write, are recorded as firmware left them and
+written back with the rest after waking or a reset, as the panel's are. The display reports each connector as an output after
 the panel's, numbered from 1 and named as Linux names them, `DP-1` for the HDMI port
 ([connectors.cpp](connectors.cpp)).
 

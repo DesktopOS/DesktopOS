@@ -141,6 +141,9 @@ Connectors::Connectors(const Mmio &mmio, std::span<const DisplayPath> paths,
     }
     mmio_.write(at(kHpdToggleFilter, path.hpd, kHpdStride), kToggleFilter);
     connector.hpdControl = mmio_.read(control);
+    for (size_t index = 0; index < connector.auxState.size(); ++index) {
+      connector.auxState[index] = mmio_.read(at(kAuxState[index], path.aux, kAuxStride));
+    }
     initializeAux(connector);
     connectors_.push_back(std::move(connector));
   }
@@ -151,6 +154,9 @@ void Connectors::initializeAux(const Connector &connector) {
     return;
   }
   auto aux = connector.path.aux;
+  for (size_t index = 0; index < connector.auxState.size(); ++index) {
+    mmio_.write(at(kAuxState[index], aux, kAuxStride), connector.auxState[index]);
+  }
   mmio_.modify(at(kAuxControl, aux, kAuxStride), kAuxHpdSelect | kAuxLsReadEnable,
                connector.path.hpd << kAuxHpdSelectShift);
   mmio_.modify(at(kAuxDphyRxControl0, aux, kAuxStride), kAuxRxReceiveWindow, 0);

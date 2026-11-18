@@ -1525,10 +1525,11 @@ private:
                  connector.path.usbC() ? " (USB-C)" : "");
       }
       base::logInfo("Display connector %s: UNIPHY %c, hot plug pin %u, DDC line %u; %s; "
-                    "DisplayPort up to %s.",
+                    "DisplayPort up to %s; AUX PHY %08x %08x.",
                     connector.name.c_str(), static_cast<char>('A' + connector.path.transmitter),
                     connector.path.hpd + 1, connector.path.aux + 1, caps,
-                    dp::Link{connector.path.maxLinkRate(), 4}.describe().c_str());
+                    dp::Link{connector.path.maxLinkRate(), 4}.describe().c_str(),
+                    connector.auxState[0], connector.auxState[1]);
     }
     if (display_) {
       display_->attach(*connectors_);
