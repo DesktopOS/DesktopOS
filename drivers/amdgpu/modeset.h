@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "dpcd.h"
+
 #include <cstdint>
 #include <display/edid.h>
 
@@ -83,11 +85,12 @@ inline display::Timing timingOf(const TimingRegisters &registers, uint32_t pixel
   return timing;
 }
 
-// A DisplayPort stream encoder's main stream attributes for an RGB picture at 8 bits a color, as
-// enc1_stream_encoder_dp_set_stream_attribute writes them: DP_PIXEL_FORMAT, DP_MSA_COLORIMETRY
-// (MISC0: 8 bits a color, RGB, unsynchronized clocks, as amdgpu's overwrite leaves it),
-// DP_MSA_MISC, then DP_MSA_TIMING_PARAM1 to 4: the totals, where the active picture starts counted
-// from the start of sync, each sync's width and polarity (set for negative), and the active size.
+// A DisplayPort stream encoder's main stream attributes for a picture at 8 bits a component, as
+// enc1_stream_encoder_dp_set_stream_attribute writes them: DP_PIXEL_FORMAT (the encoding and the
+// depth), DP_MSA_COLORIMETRY (MISC0: 8 bits a color with unsynchronized clocks, and for YCbCr 4:2:2
+// BT.709's colorimetry, as amdgpu's overwrite leaves it), DP_MSA_MISC, then DP_MSA_TIMING_PARAM1 to
+// 4: the totals, where the active picture starts counted from the start of sync, each sync's width
+// and polarity (set for negative), and the active size.
 struct StreamAttributes {
   uint32_t pixelFormat = 0;
   uint32_t colorimetry = 0;
@@ -95,14 +98,19 @@ struct StreamAttributes {
   uint32_t timing[4] = {};
 };
 
-inline StreamAttributes dpStreamAttributes(const display::Timing &timing) {
+inline StreamAttributes dpStreamAttributes(const display::Timing &timing,
+                                           dp::Encoding encoding = dp::Encoding::kRgb) {
   constexpr uint32_t kComponentDepth8 = 1u << 24;
+  constexpr uint32_t kPixelEncodingYcbcr422 = 1;
   constexpr uint32_t kMisc0Depth8 = 0x20u << 24;
+  // MISC0's YCbCr 4:2:2 (bits 2:1 at 1), YCbCr (bit 3) and BT.709 (bit 4).
+  constexpr uint32_t kMisc0Ycbcr422Bt709 = 0x1au << 24;
+  auto ycbcr422 = encoding == dp::Encoding::kYcbcr422;
   auto horizontalStart = timing.horizontalTotal - timing.width - timing.horizontalSyncOffset;
   auto verticalStart = timing.verticalTotal - timing.height - timing.verticalSyncOffset;
   StreamAttributes attributes;
-  attributes.pixelFormat = kComponentDepth8;
-  attributes.colorimetry = kMisc0Depth8;
+  attributes.pixelFormat = kComponentDepth8 | (ycbcr422 ? kPixelEncodingYcbcr422 : 0);
+  attributes.colorimetry = kMisc0Depth8 | (ycbcr422 ? kMisc0Ycbcr422Bt709 : 0);
   attributes.timing[0] = (timing.horizontalTotal << 16) | timing.verticalTotal;
   attributes.timing[1] = (horizontalStart << 16) | verticalStart;
   attributes.timing[2] = (uint32_t{!timing.horizontalSyncPositive} << 31) |
@@ -110,12 +118,6 @@ inline StreamAttributes dpStreamAttributes(const display::Timing &timing) {
                          (uint32_t{!timing.verticalSyncPositive} << 15) | timing.verticalSyncWidth;
   attributes.timing[3] = (timing.width << 16) | timing.height;
   return attributes;
-}
-
-// Whether a DisplayPort link of `lanes` at `rate` (LINK_BW_SET, in 0.27 Gbps units) carries
-// `timing` at 24 bits a pixel: each lane takes a byte a symbol, at 27 MHz a unit of rate.
-inline bool dpLinkCarries(uint8_t rate, uint8_t lanes, const display::Timing &timing) {
-  return uint64_t{timing.pixelClockKhz} * 3 <= uint64_t{rate} * 27'000 * lanes;
 }
 
 // An HDMI AVI InfoFrame as set_avi_info_frame fills it for an RGB picture, laid out as

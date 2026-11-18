@@ -299,7 +299,7 @@ base::Async<bool> Panel::wake() {
       why = "its EDID gives no mode to light it at";
     } else if (!dp::trainable({link_.rate, link_.lanes})) {
       why = "its link is not one this driver can train";
-    } else if (!dpLinkCarries(link_.rate, link_.lanes, edid->timings.front())) {
+    } else if (!dp::Link{link_.rate, link_.lanes}.carries(edid->timings.front())) {
       why = "its link cannot carry its mode";
     }
   }

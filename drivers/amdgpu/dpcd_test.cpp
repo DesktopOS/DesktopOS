@@ -103,6 +103,17 @@ int main() {
           dp::leastCarrying({dp::kHbr3, 4}, mode(533'250)) == dp::Link{dp::kHbr2, 4});
     check("nothing over two lanes at HBR2 carries 3840x2160 at 60 Hz",
           !dp::leastCarrying({dp::kHbr2, 2}, mode(533'250)));
+    check("4:2:2 halves the chroma: two lanes at HBR2 carry 3840x2160 at 60 Hz in it",
+          dp::Link{dp::kHbr2, 2}.carries(mode(533'250), 16));
+    auto rgb = dp::streamFor({dp::kHbr2, 2}, mode(262'750), true);
+    check("3840x2160 at 30 Hz goes in RGB over two lanes at HBR2",
+          rgb && (rgb->encoding == dp::Encoding::kRgb) && (rgb->link == dp::Link{dp::kHbr2, 2}));
+    auto subsampled = dp::streamFor({dp::kHbr2, 2}, mode(533'250), true);
+    check("3840x2160 at 60 Hz falls back to YCbCr 4:2:2 there, as amdgpu sent it",
+          subsampled && (subsampled->encoding == dp::Encoding::kYcbcr422) &&
+              (subsampled->link == dp::Link{dp::kHbr2, 2}));
+    check("but not for a display that does not take 4:2:2",
+          !dp::streamFor({dp::kHbr2, 2}, mode(533'250), false));
     check("a source's limit", dp::limit({dp::kHbr3, 4}, dp::kHbr2) == dp::Link{dp::kHbr2, 4});
     check("a sink's odd rate and lane count come down to ones training takes",
           dp::limit({0x0c, 3}, dp::kHbr3) == dp::Link{dp::kHbr, 2});

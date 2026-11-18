@@ -747,7 +747,22 @@ the display out does the same before the pipe's timing goes, and leaves the DP D
 `dce110_clock_source_power_down` does. Where firmware lit a DisplayPort display on the first pipe
 when the machine started with the lid closed, putting it out for the panel goes the same way, the
 DIG's mode saying which. After lighting, the driver logs the DTO's registers and the sink's lane
-status. None of this has run on the laptop yet.
+status. On the laptop on 2026-11-18, a Lenovo T32p-20 on the USB-C port (DP-3, UNIPHY D) trained at
+two lanes at HBR2, as under Linux, and lit at 3840x2160 and 30 Hz in RGB, with its link's lanes
+locked and aligned, and lit again after being unplugged and plugged back in.
+
+Where no link within the one that trained carries a mode in RGB, a display whose EDID says it takes
+YCbCr 4:2:2 is sent that instead, at 8 bits a component and 16 a pixel, as amdgpu's
+`create_validate_stream_for_sink` falls back to it for a DisplayPort link that lacks the bandwidth
+(`dp::streamFor` in [dpcd.h](dpcd.h)): the output pipe's encoding set to 4:2:2 with subsampling mode
+2 and its dithering's RGB randomness off (`opp1_set_pixel_encoding`), the DPP's output matrix
+amdgpu's BT.709 limited-range one, and the stream encoder's `DP_PIXEL_FORMAT` and MISC0 saying so.
+Those are the values amdgpu wrote on 2026-11-18 for a Lenovo T32p-20 on the laptop's USB-C port,
+which says it takes two lanes at HBR2 there: 3840x2160 at 60 Hz
+(533.25 MHz) needs 1600 MB/s in RGB and 1067 MB/s in 4:2:2, and the link carries 1080 MB/s. The
+modes offered are those that fit either way. amdgpu tries RGB at 6 bits a color before 4:2:2 and
+then YCbCr 4:2:0 for a mode the EDID allows in it; neither is done here. Sending 4:2:2 is untried
+on the laptop.
 
 ### Short pulses
 
@@ -771,7 +786,8 @@ A laptop's USB-C port carries DisplayPort in its alternate mode. The driver take
 delivery controller, which firmware runs, to agree the mode with the display or dock, set the
 port's lanes and raise the path's hot plug pin on its own, as amdgpu takes it to on DCN 1.0, so
 the port is a DisplayPort connector like any other; the driver does not talk to the controller.
-This is untested on the laptop. A dock or adaptor that keeps two of the four lanes for USB leaves
+On the laptop that held (2026-11-18): the video BIOS marks UNIPHY C and D (DP-2 and DP-3) as USB-C,
+and a monitor on the USB-C port appeared on DP-3, with the same two lanes the monitor gives Linux. A dock or adaptor that keeps two of the four lanes for USB leaves
 two lanes for DisplayPort, though the display behind it says four.
 
 ## Lighting a connector
@@ -1853,7 +1869,7 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   alone. See
   [Multiple displays](../../services/displays.md#limitations).
 - **DisplayPort without sound, several streams or repeaters.** A DisplayPort display is lit as one
-  stream at 24 bits a pixel, with no audio, no Multi-Stream Transport (a sink that takes it is
+  stream in RGB at 24 bits a pixel, or YCbCr 4:2:2 where RGB does not fit, with no audio, no Multi-Stream Transport (a sink that takes it is
   put in single-stream mode), and no repeaters trained in non-transparent mode; DSC and DisplayPort
   2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
   assumes four lanes, so a link at HBR3 (810 MHz) can run at a level whose PHY clock is 800 MHz.

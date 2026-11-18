@@ -27,12 +27,18 @@ constexpr uint32_t kArbMinRequestsOutstanding = 0x00440000;
 constexpr uint32_t kArbMinRequestsOutstandingMask = 0x01ff0000;
 
 // What amdgpu's commits gave the pipe besides the schedule: the output pipe's bit depth reduction
-// (none, with spatial dithering's random parts set up as opp1_program_fmt leaves them) and its
-// clamp and dynamic expansion for 8-bit RGB, which opp1_set_dyn_expansion gives HDMI and
-// DisplayPort but not eDP, the line buffer's format and partitions for an unscaled picture, and
-// the color blocks' bypasses and identity output matrix.
+// (none, with spatial dithering's random parts set up as opp1_program_fmt leaves them, its RGB
+// randomness off for YCbCr), its pixel encoding (opp1_set_pixel_encoding: YCbCr 4:2:2 with
+// subsampling mode 2), and its clamp and dynamic expansion for 8 bits a component, which
+// opp1_set_dyn_expansion gives HDMI and DisplayPort but not eDP, the line buffer's format and
+// partitions for an unscaled picture, and the color blocks' bypasses and the output matrix: the
+// identity for RGB, and for YCbCr 4:2:2 amdgpu's BT.709 limited-range one (output_csc_matrix's
+// COLOR_SPACE_YCBCR709_TYPE), as the 2026-11-18 USB-C capture has them.
 constexpr uint32_t kFmtBitDepth = 0x0000c900;
+constexpr uint32_t kFmtBitDepthYcbcr = 0x00008900;
 constexpr uint32_t kFmtBitDepthMask = 0x0000ffff;
+constexpr uint32_t kFmtPixelEncodingMask = 0x003f0000;
+constexpr uint32_t kFmtYcbcr422 = 0x00090000;
 constexpr uint32_t kFmtClamp = 0x00000001;
 constexpr uint32_t kFmtDynamicExpansion = 0x00000011;
 constexpr uint32_t kFmtNoDynamicExpansion = 0;
@@ -41,6 +47,8 @@ constexpr uint32_t kLbMemoryCtrl = 0x00003f01;
 constexpr uint32_t kMpccBlend = 0xffff0022;
 constexpr uint32_t kBnsIdentity = 0x20000000;
 constexpr uint32_t kOcscIdentity[] = {0x00002000, 0, 0x20000000, 0, 0, 0x00002000};
+constexpr uint32_t kOcscYcbcr709[] = {0xf3450e04, 0x1004feb7, 0x139905d3,
+                                      0x020101fa, 0xf533fcca, 0x10040e04};
 constexpr uint32_t kOcscMode = 0x00000004;
 constexpr uint32_t kHdrMultIdentity = 0x0001f000;
 constexpr uint32_t kCmoutRounding = 0x00000008;
@@ -261,11 +269,14 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
                kOtgRangeTimingUpdateAfterLock | kOtgBlankDataDoubleBuffer);
   mmio_.modify(place(kOdm0InputGlobalControl, kOdmStride), 0, kOptcUnderflowClear);
 
+  auto ycbcr = encoding_ == dp::Encoding::kYcbcr422;
   mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask, 0);
+  mmio_.modify(place(kFmt0Control, kOppStride), kFmtPixelEncodingMask, ycbcr ? kFmtYcbcr422 : 0);
   for (const auto *seed : {&kFmt0DitherRandRSeed, &kFmt0DitherRandGSeed, &kFmt0DitherRandBSeed}) {
     mmio_.write(place(*seed, kOppStride), 0);
   }
-  mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask, kFmtBitDepth);
+  mmio_.modify(place(kFmt0BitDepthControl, kOppStride), kFmtBitDepthMask,
+               ycbcr ? kFmtBitDepthYcbcr : kFmtBitDepth);
   mmio_.write(place(kFmt0ClampCntl, kOppStride), kFmtClamp);
   mmio_.write(place(kFmt0DynamicExpCntl, kOppStride),
               panel_ ? kFmtNoDynamicExpansion : kFmtDynamicExpansion);
@@ -452,7 +463,7 @@ base::Async<bool> Pipe::startDpStream() {
   if (!link.initialize()) {
     co_return false;
   }
-  link.setStreamAttributes(frontEnd_, instance_, timing_);
+  link.setStreamAttributes(frontEnd_, instance_, timing_, encoding_);
   if (!co_await link.train(*dpSettings_, kTrainingAttempts)) {
     co_return false;
   }
@@ -659,7 +670,9 @@ base::Async<bool> Pipe::showPlane(const Schedule &schedule, uint64_t surface, ui
 
   mmio_.write(place(kCm0GamutRemapControl, kDppStride), 0);
   for (unsigned index = 0; index < 6; ++index) {
-    mmio_.write(at(place(kCm0OcscC11C12, kDppStride), index, 1), kOcscIdentity[index]);
+    mmio_.write(at(place(kCm0OcscC11C12, kDppStride), index, 1),
+                (encoding_ == dp::Encoding::kYcbcr422) ? kOcscYcbcr709[index]
+                                                       : kOcscIdentity[index]);
   }
   mmio_.write(place(kCm0OcscControl, kDppStride), kOcscMode);
 
@@ -756,13 +769,15 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const std::string &name,
                               const display::Timing &timing, const Bandwidth &bandwidth,
                               const Schedule &schedule, uint64_t surface, uint32_t pitch,
                               const std::optional<SinkAudio> &audio,
-                              const std::optional<DisplayPortLink::Settings> &dp) {
+                              const std::optional<DisplayPortLink::Settings> &dp,
+                              dp::Encoding encoding) {
   path_ = path;
   timing_ = timing;
   frontEnd_ = path.transmitter;
   audible_ = false;
   dp_.reset();
   dpSettings_ = dp;
+  encoding_ = dp ? encoding : dp::Encoding::kRgb;
   if (dp) {
     dp_.emplace(executor_, mmio_, bios_, path, name);
   }
@@ -770,7 +785,10 @@ base::Async<bool> Pipe::light(const DisplayPath &path, const std::string &name,
   base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as %s.", instance_,
                 timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
                 static_cast<char>('A' + path.transmitter),
-                dp ? ("DisplayPort, " + dp->link.describe()).c_str() : "HDMI");
+                dp ? ("DisplayPort, " + dp->link.describe() +
+                      ((encoding_ == dp::Encoding::kYcbcr422) ? ", in YCbCr 4:2:2" : ""))
+                         .c_str()
+                   : "HDMI");
 
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
   budget(bandwidth);
@@ -800,6 +818,7 @@ base::Async<bool> Pipe::lightPanel(Panel &panel, const Bandwidth &bandwidth,
   timing_ = panel.mode();
   frontEnd_ = instance_;
   panel_ = &panel;
+  encoding_ = dp::Encoding::kRgb;
   auto refresh = timing_.refreshMillihertz();
   base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as eDP.", instance_,
                 timing_.width, timing_.height, refresh / 1000, refresh % 1000,
@@ -1086,11 +1105,14 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
   auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
   auto refresh = timing.refreshMillihertz();
   // A DisplayPort display at the slowest link that carries the mode, within what training found,
-  // as decide_dp_link_settings chooses it.
+  // as decide_dp_link_settings chooses it, in RGB or, where that does not fit and the display
+  // takes it, YCbCr 4:2:2 (dp::streamFor).
   std::optional<DisplayPortLink::Settings> dp;
+  auto encoding = dp::Encoding::kRgb;
   if (!tmds) {
     auto within = link ? link : connector.maxLink();
-    auto chosen = within ? dp::leastCarrying(*within, timing) : std::nullopt;
+    auto edid = display::parseEdid(connector.edid);
+    auto chosen = within ? dp::streamFor(*within, timing, edid && edid->ycbcr422) : std::nullopt;
     if (!connector.sink || !chosen) {
       base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz): %s.", connector.name.c_str(),
                     timing.width, timing.height, refresh / 1000, refresh % 1000,
@@ -1099,7 +1121,8 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
                                     : "its link does not carry it");
       co_return SystemCallError::kNoCall;
     }
-    dp = settingsFor(connector, *chosen);
+    dp = settingsFor(connector, chosen->link);
+    encoding = chosen->encoding;
   }
 
   // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one.
@@ -1153,7 +1176,7 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
     audio = sinkAudio(*edid);
   }
   if (!co_await pipe_.light(connector.path, connector.name, timing, bandwidth, schedule,
-                            surface_->gpu, pitch, audio, dp)) {
+                            surface_->gpu, pitch, audio, dp, encoding)) {
     heap_.free(*surface_);
     surface_.reset();
     owner_ = 0;

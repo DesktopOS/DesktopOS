@@ -95,8 +95,29 @@ int main() {
   check("its DP_MSA_TIMING_PARAM2 matches", stream.timing[1] == 0x0070001c);
   check("its DP_MSA_TIMING_PARAM3 matches", stream.timing[2] == 0x80208005);
   check("its DP_MSA_TIMING_PARAM4 matches", stream.timing[3] == 0x07800438);
-  check("two lanes at HBR carry the panel", dpLinkCarries(0x0a, 2, panel()));
-  check("one lane at RBR does not", !dpLinkCarries(0x06, 1, panel()));
+  // What amdgpu wrote to DP3's stream encoder for a Lenovo T32p-20 on the USB-C port at 3840x2160
+  // and 60 Hz, in YCbCr 4:2:2 over two lanes at HBR2 (the 2026-11-18 capture's hotplug trace).
+  display::Timing lenovo;
+  lenovo.pixelClockKhz = 533'250;
+  lenovo.width = 3840;
+  lenovo.height = 2160;
+  lenovo.horizontalTotal = 4000;
+  lenovo.verticalTotal = 2222;
+  lenovo.horizontalSyncOffset = 48;
+  lenovo.horizontalSyncWidth = 32;
+  lenovo.verticalSyncOffset = 3;
+  lenovo.verticalSyncWidth = 5;
+  lenovo.horizontalSyncPositive = true;
+  auto subsampled = dpStreamAttributes(lenovo, dp::Encoding::kYcbcr422);
+  check("the Lenovo's DP_PIXEL_FORMAT matches", subsampled.pixelFormat == 0x01000001);
+  check("its DP_MSA_COLORIMETRY matches", subsampled.colorimetry == 0x3a000000);
+  check("its DP_MSA_MISC matches", subsampled.misc == 0);
+  check("its DP_MSA_TIMING_PARAM1 matches", subsampled.timing[0] == 0x0fa008ae);
+  check("its DP_MSA_TIMING_PARAM2 matches", subsampled.timing[1] == 0x0070003b);
+  check("its DP_MSA_TIMING_PARAM3 matches", subsampled.timing[2] == 0x00208005);
+  check("its DP_MSA_TIMING_PARAM4 matches", subsampled.timing[3] == 0x0f000870);
+  check("two lanes at HBR carry the panel", dp::Link{dp::kHbr, 2}.carries(panel()));
+  check("one lane at RBR does not", !dp::Link{dp::kRbr, 1}.carries(panel()));
 
   // The AVI InfoFrame amdgpu wrote to DIG 1's first generic packet.
   auto frame = aviInfoFrame(monitor());

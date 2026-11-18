@@ -59,15 +59,17 @@ public:
   // apart: `bandwidth`'s clocks and watermarks, a display that takes `audio` given its sound's
   // description and the packets to carry it, the timing generator started black, then over TMDS
   // the stream encoder set up for HDMI with an AVI InfoFrame, the PHY started and the sound let
-  // through, or with `dp`, the DisplayPort link trained to it and the stream started on it; then
-  // under the timing generator's update lock the pipe's power, fetch, format and blending, and the
-  // picture shown. Logs whether frames are going out and whether the pipe underflowed. False,
-  // after logging what failed, if a step did; what it got to is put out again.
+  // through, or with `dp`, the DisplayPort link trained to it and the stream started on it, its
+  // pixels in `encoding`; then under the timing generator's update lock the pipe's power, fetch,
+  // format, output matrix and blending, and the picture shown. Logs whether frames are going out
+  // and whether the pipe underflowed. False, after logging what failed, if a step did; what it got
+  // to is put out again.
   base::Async<bool> light(const DisplayPath &path, const std::string &name,
                           const display::Timing &timing, const Bandwidth &bandwidth,
                           const Schedule &schedule, uint64_t surface, uint32_t pitch,
                           const std::optional<SinkAudio> &audio,
-                          const std::optional<DisplayPortLink::Settings> &dp);
+                          const std::optional<DisplayPortLink::Settings> &dp,
+                          dp::Encoding encoding = dp::Encoding::kRgb);
 
   // The first pipe's, where firmware left `panel` dark and lit a monitor there: the display
   // firmware lit through `path`'s UNIPHY over TMDS or DisplayPort, as its DIG's mode says, fed by
@@ -167,6 +169,8 @@ private:
   // A DisplayPort display's link, and what it was trained to; none over TMDS.
   std::optional<DisplayPortLink> dp_;
   std::optional<DisplayPortLink::Settings> dpSettings_;
+  // How the stream sends its pixels: RGB but for a DisplayPort stream in YCbCr 4:2:2.
+  dp::Encoding encoding_ = dp::Encoding::kRgb;
   display::Timing timing_;
   // The panel lightPanel is lighting, whose pixel clock is the DP DTO and whose stream is DP.
   Panel *panel_ = nullptr;

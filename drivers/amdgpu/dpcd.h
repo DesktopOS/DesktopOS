@@ -69,9 +69,9 @@ struct Link {
   // How many bytes a second the link carries, in kB: each lane a byte a symbol.
   uint64_t kilobytesPerSecond() const { return uint64_t{rate} * kLinkRateUnitKhz * lanes; }
 
-  // Whether the link carries `timing` at 24 bits a pixel.
-  bool carries(const display::Timing &timing) const {
-    return uint64_t{timing.pixelClockKhz} * 3 <= kilobytesPerSecond();
+  // Whether the link carries `timing` at `bitsPerPixel`.
+  bool carries(const display::Timing &timing, unsigned bitsPerPixel = 24) const {
+    return uint64_t{timing.pixelClockKhz} * bitsPerPixel <= kilobytesPerSecond() * 8;
   }
 
   // As "4 lanes at HBR2".
@@ -186,9 +186,11 @@ inline Link limit(const Link &sink, uint8_t rate) {
   return link;
 }
 
-// decide_dp_link_settings: the slowest link within `verified` that carries `timing`, counting up
-// lanes at each rate before the next rate. None if even `verified` does not.
-inline std::optional<Link> leastCarrying(const Link &verified, const display::Timing &timing) {
+// decide_dp_link_settings: the slowest link within `verified` that carries `timing` at
+// `bitsPerPixel`, counting up lanes at each rate before the next rate. None if even `verified`
+// does not.
+inline std::optional<Link> leastCarrying(const Link &verified, const display::Timing &timing,
+                                         unsigned bitsPerPixel = 24) {
   for (auto rate : {kRbr, kHbr, kHbr2, kHbr3}) {
     if (rate > verified.rate) {
       break;
@@ -198,10 +200,43 @@ inline std::optional<Link> leastCarrying(const Link &verified, const display::Ti
         break;
       }
       Link link{rate, lanes};
-      if (link.carries(timing)) {
+      if (link.carries(timing, bitsPerPixel)) {
         return link;
       }
     }
+  }
+  return std::nullopt;
+}
+
+// How a DisplayPort stream's pixels are sent: RGB at 8 bits a color, or YCbCr 4:2:2 at 8 bits a
+// component, 16 bits a pixel, BT.709 in the limited range, as amdgpu sends a mode the link does not
+// carry in RGB where the display takes it.
+enum class Encoding { kRgb, kYcbcr422 };
+
+inline unsigned bitsPerPixel(Encoding encoding) {
+  return (encoding == Encoding::kYcbcr422) ? 16 : 24;
+}
+
+// What a mode is sent with: the slowest link that carries it, and how its pixels are encoded.
+struct Stream {
+  Link link;
+  Encoding encoding = Encoding::kRgb;
+};
+
+// amdgpu_dm's create_validate_stream_for_sink for a DisplayPort display, as far as this driver
+// follows it: RGB at 8 bits a color over the slowest link within `verified` that carries it, or
+// where none does and the display takes YCbCr 4:2:2 (`ycbcr422`), that over the slowest that
+// carries it. None if neither fits.
+inline std::optional<Stream> streamFor(const Link &verified, const display::Timing &timing,
+                                       bool ycbcr422) {
+  if (auto link = leastCarrying(verified, timing, bitsPerPixel(Encoding::kRgb))) {
+    return Stream{*link, Encoding::kRgb};
+  }
+  if (!ycbcr422) {
+    return std::nullopt;
+  }
+  if (auto link = leastCarrying(verified, timing, bitsPerPixel(Encoding::kYcbcr422))) {
+    return Stream{*link, Encoding::kYcbcr422};
   }
   return std::nullopt;
 }

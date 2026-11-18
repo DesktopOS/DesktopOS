@@ -1083,14 +1083,14 @@ std::vector<display::Timing> offeredTimings(const Connector &connector,
     }
     return (timing.pixelClockKhz <= kTmdsUnscrambledKhz) || edid->scdc;
   };
-  // Over DisplayPort, what the link carries at 24 bits a pixel, and what a branch device's HDMI or
-  // DVI port passes, where it says.
+  // Over DisplayPort, what the link carries in RGB, or in YCbCr 4:2:2 where the display takes it
+  // (dp::streamFor), and what a branch device's HDMI or DVI port passes, where it says.
   auto link = verified ? verified : connector.maxLink();
-  auto linkCarries = [&connector, &link](const display::Timing &timing) {
+  auto linkCarries = [&connector, &link, &edid](const display::Timing &timing) {
     if (!connector.sink) {
       return true;
     }
-    return link && link->carries(timing) &&
+    return link && dp::streamFor(*link, timing, edid->ycbcr422) &&
            (!connector.sink->tmdsLimitKhz ||
             (timing.pixelClockKhz <= connector.sink->tmdsLimitKhz));
   };
@@ -1237,7 +1237,8 @@ base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timi
   // carry the mode.
   if (connector.sink && co_await verify(index)) {
     auto link = verifiedLink(index);
-    if (!link || !link->carries(timing)) {
+    auto edid = display::parseEdid(connector.edid);
+    if (!link || !dp::streamFor(*link, timing, edid && edid->ycbcr422)) {
       base::logInfo("%s: its link, %s, does not carry %ux%u (%u kHz).", connector.name.c_str(),
                     link ? link->describe().c_str() : "untrained", timing.width, timing.height,
                     timing.pixelClockKhz);
