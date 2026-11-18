@@ -1031,7 +1031,10 @@ What is written back is only what nothing works out, which firmware sets and amd
 leaves: the display clocks' gating and dividers, the AUX PHY and hot plug detect settings, the
 hub's view of the frame buffer and its arbitration, and the system aperture, recorded before
 the panel goes off in the order amdgpu's display core first writes each register in the
-laptop's trace ([dcn.h](dcn.h)). The pipe itself, its timing, stream and plane, is worked out
+laptop's trace ([dcn.h](dcn.h)). Of those, the display controller's clock gating
+(`DCFCLK_CNTL`'s gate disable), which firmware leaves off, is then turned on as amdgpu's
+`dcn10_init_hw` turns it on, and at bind too (`Panel::gateClocks`). The pipe itself, its timing,
+stream and plane, is worked out
 from the panel's mode each time, as a connector's is; the mode is firmware's, read from the
 first timing generator when the panel is attached, or its EDID's after starting with the lid
 closed.

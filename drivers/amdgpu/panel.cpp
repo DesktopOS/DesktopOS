@@ -894,6 +894,13 @@ bool Panel::initializeChip(bool always) {
   return atom(atom::kAsicInit, parameters, "initializing the chip");
 }
 
+void Panel::gateClocks(const Mmio &mmio) {
+  if (mmio.read(kDcfclkCntl) & kDcfclkGateDisable) {
+    base::logInfo("Letting the display controller's clock gate, which firmware left running.");
+    mmio.modify(kDcfclkCntl, kDcfclkGateDisable, 0);
+  }
+}
+
 base::Async<bool> Panel::restoreEngine() {
   if (!saved_) {
     base::logError("Not setting the display engine up: nothing was recorded before the panel went "
@@ -960,6 +967,7 @@ base::Async<bool> Panel::restoreEngine() {
                   display.value, displayClockMhz_, mmio_.read(kDentistDispclkCntl), dentist_);
   }
   restore(clocks_);
+  gateClocks(mmio_);
 
   // dcn10_link_encoder_hw_init: the PHY's initialization, the AUX channel's hot plug pin and
   // receive window (dcn10_aux_initialize), and the DIG's hot plug pin (hpd_initialize).

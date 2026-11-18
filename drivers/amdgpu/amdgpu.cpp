@@ -1286,6 +1286,7 @@ private:
       base::logWarning("%s found no display connectors besides the panel: %s.", name_.c_str(),
                        pathsWhy.empty() ? "the video BIOS describes none" : pathsWhy.c_str());
     }
+    Panel::gateClocks(mmio_);
     panel_ = Panel::attach(executor_, mmio_, *bios_, panelWhy_);
     if (!panel_) {
       base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());

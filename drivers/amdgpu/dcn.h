@@ -294,6 +294,10 @@ inline constexpr uint32_t kWatermarkChangeRequest = 0x00000100;
 
 // The display clocks: their gating, the deep sleep and DP reference dividers, and the first DP
 // DTO's modulo, which the video BIOS's pixel clock table takes as the DP reference clock.
+// DCFCLK_CNTL's gate disable, which the laptop's firmware leaves set and amdgpu's dcn10_init_hw
+// clears.
+inline constexpr Register kDcfclkCntl{Block::kDce, 2, 0x0530, "DCFCLK_CNTL"};
+inline constexpr uint32_t kDcfclkGateDisable = 0x80000000;
 inline constexpr Register kClockState[] = {
     {Block::kDce, 1, 0x0074, "DCCG_GATE_DISABLE_CNTL"},
     {Block::kDce, 1, 0x007c, "DCCG_GATE_DISABLE_CNTL2"},

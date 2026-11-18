@@ -99,13 +99,18 @@ public:
   // else touches the chip. True if the chip was set up already or the table ran.
   bool initializeChip(bool always = false);
 
+  // Lets the display controller's clock gate while idle, as amdgpu's dcn10_init_hw does ("enable
+  // all DCN clock gating"), where firmware leaves it running: at bind, and by restoreEngine.
+  static void gateClocks(const Mmio &mmio);
+
   // Sets the display engine up again, from the state waking leaves (and, for a check, from the
   // state powerDown leaves), for a Pipe to light the panel on the first pipe. As amdgpu's
   // dcn10_init_hw does on resume: the video BIOS's initialization if it says the chip needs it,
   // VGA left, its golden settings, the display clocks, the link encoder and AUX set up, the first
   // pipe's power domains on, and what powerDown recorded of the engine's own settings, which
   // firmware made and nothing works out, written back: the clocks' gating and dividers, the AUX
-  // PHY and the hot plug pin, the hub's view of the frame buffer, and the pipes' system aperture.
+  // PHY and the hot plug pin, the hub's view of the frame buffer, and the pipes' system aperture;
+  // then the display controller's clock left to gate (gateClocks).
   // The caller then lights the panel, programs the surface and unblanks, and calls lightBacklight.
   // False, after logging what failed, if any step does; later steps are not run.
   base::Async<bool> restoreEngine();
