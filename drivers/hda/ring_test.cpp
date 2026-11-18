@@ -28,7 +28,12 @@ int main() {
   consumed.clear();
   check(ring.advance(2 * 4096, complete), "wrap rejected");
   check(consumed == std::vector<int>({-1, -1, 9}), "wrap replayed stale submissions");
-  check(!ring.advance(16 * 4096, complete), "out-of-range position accepted");
+  consumed.clear();
+  check(ring.advance(16 * 4096, complete), "position at the ring's end rejected");
+  check(consumed == std::vector<int>({-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}),
+        "position at the ring's end was not its start");
+  check(ring.advance(0, complete) && consumed.size() == 14, "start after the end moved");
+  check(!ring.advance(16 * 4096 + 4, complete), "out-of-range position accepted");
   check(!ring.advance(UINT32_MAX, complete), "invalid position accepted");
   ring.reset(512);
   for (int i = 0; i < 16; ++i)

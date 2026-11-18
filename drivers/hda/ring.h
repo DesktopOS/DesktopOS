@@ -14,7 +14,9 @@ namespace desktop::hda {
 // HDA cycles through a fixed BDL. Software associates each period with at most one submission,
 // clears consumed periods to silence, and writes at least two periods ahead of the link position.
 // Call advance before append while running. The caller must reject observation gaps long enough
-// to hide a complete wrap; a modulo position cannot distinguish those from no progress.
+// to hide a complete wrap; a modulo position cannot distinguish those from no progress. A
+// position of the ring's whole length, which AMD's HDMI controller reports as it wraps, is its
+// start, as Linux's azx_get_position takes it.
 class Ring {
 public:
   static constexpr unsigned kPeriods = 16;
@@ -26,8 +28,9 @@ public:
   }
   template <typename Complete> bool advance(uint32_t position, Complete complete) {
     const auto length = bytes_ * kPeriods;
-    if (!bytes_ || position >= length)
+    if (!bytes_ || position > length)
       return false;
+    position %= length;
     total_ += (position + length - position_) % length;
     position_ = position;
     const auto end = total_ / bytes_;
