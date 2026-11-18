@@ -368,6 +368,12 @@ bool Pipe::startStream() {
                kInfoFrameLine << kHdmiAudioInfoLineShift);
   mmio_.modify(dig(kHdmiGc), kHdmiGcAvmute, 0);
 
+  // The packet memory powered, which the InfoFrames and the sound are sent from: amdgpu's
+  // dcn10_init_hw powers every DIG's ("power AFMT HDMI memory") where firmware forced them off.
+  auto memoryShift = kHdmiMemPwrShift + kHdmiMemPwrStride * frontEnd_;
+  hdmiMemory_ = (mmio_.read(kDioMemPwrCtrl) >> memoryShift) & kHdmiMemPwr;
+  mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, 0);
+
   // enc1_update_generic_info_packet into the first generic packet, sent on every frame.
   auto frame = aviInfoFrame(timing_);
   mmio_.modify(dig(kHdmiDbControl), 0, kHdmiDbDisable);
@@ -494,12 +500,19 @@ void Pipe::setUpAudio(const SinkAudio &sink) {
                 (plan.descriptors[0].value_or(0) & 7) + 1, rates, plan.speakerAllocation);
 }
 
-// dce_aud_az_enable, then enc1_se_audio_mute_control letting samples through.
+// dce110_enable_audio_stream: the SMU's workaround for the HDA function's power state, which
+// amdgpu sends before every enable, dce_aud_az_enable, then enc1_se_audio_mute_control letting
+// samples through.
 void Pipe::startAudio() {
   if (!audible_) {
     return;
   }
   mmio_.modify(dig(kAfmtCntl), 0, kAfmtAudioClockEnable);
+  auto restored = Smu(mmio_).send(smu10::kSetRccPfcPmeRestoreRegister);
+  if (!restored.ok()) {
+    base::logWarning("The SMU answered SetRccPfcPmeRestoreRegister with %s (%x).",
+                     Smu::describe(restored.response), restored.response);
+  }
   auto control = endpointRead(endpoint::kHotPlugControl);
   endpointWrite(endpoint::kHotPlugControl,
                 control | endpoint::kClockGatingDisable | endpoint::kAudioEnabled);
@@ -849,6 +862,12 @@ base::Async<bool> Pipe::stopStream() {
   co_await stopLink();
   for (const auto &reg : kHdmiGenericPacketControl) {
     mmio_.write(dig(reg), 0);
+  }
+  // The packet memory's power back as it was before the stream started.
+  if (hdmiMemory_) {
+    auto memoryShift = kHdmiMemPwrShift + kHdmiMemPwrStride * frontEnd_;
+    mmio_.modify(kDioMemPwrCtrl, kHdmiMemPwr << memoryShift, *hdmiMemory_ << memoryShift);
+    hdmiMemory_.reset();
   }
   co_return true;
 }

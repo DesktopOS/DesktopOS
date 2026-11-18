@@ -1099,6 +1099,10 @@ inline constexpr uint16_t kSetMinDeepSleepDcefclk = 0x24;
 // The display clocks, through the second mailbox (rv1_clk_mgr_vbios_smu.c's VBIOSSMC_MSG_*).
 inline constexpr uint16_t kSetDispclkFreq = 0x04;
 inline constexpr uint16_t kSetDprefclkFreq = 0x05;
+// What amdgpu's display core sends before each enabling of an audio endpoint (rv1_enable_pme_wa,
+// "wake AZ from D3 first before access az endpoint"): the SMU restores the PME register of the
+// GPU's HDA function.
+inline constexpr uint16_t kSetRccPfcPmeRestoreRegister = 0x36;
 
 inline constexpr uint32_t kResultOk = 0x01;
 inline constexpr uint32_t kResultFailed = 0xff;

@@ -598,6 +598,13 @@ inline constexpr Register kHdmiGc{Block::kDce, 2, 0x207b, "DIG0_HDMI_GC"};
 inline constexpr uint32_t kHdmiGcAvmute = 0x00000001;
 inline constexpr Register kHdmiDbControl{Block::kDce, 2, 0x2088, "DIG0_HDMI_DB_CONTROL"};
 inline constexpr uint32_t kHdmiDbDisable = 0x00001000;
+// The packet memory's power, for each DIG's HDMI encoder: a two-bit force, which the laptop's
+// firmware leaves at 3 for every DIG, and a bit after it that disables power saving, three bits
+// to a DIG from the first at bit 11.
+inline constexpr Register kDioMemPwrCtrl{Block::kDce, 2, 0x1ede, "DIO_MEM_PWR_CTRL"};
+inline constexpr unsigned kHdmiMemPwrShift = 11;
+inline constexpr unsigned kHdmiMemPwrStride = 3;
+inline constexpr uint32_t kHdmiMemPwr = 0x7;
 inline constexpr Register kAfmtGenericHdr{Block::kDce, 2, 0x208c, "DIG0_AFMT_GENERIC_HDR"};
 inline constexpr Register kAfmtGeneric0{Block::kDce, 2, 0x208d, "DIG0_AFMT_GENERIC_0"};
 inline constexpr Register kAfmtVbiPacketControl{Block::kDce, 2, 0x20ab,

@@ -151,6 +151,9 @@ private:
   bool linked_ = false;
   // Whether the display was given sound, which the link's stops and starts follow.
   bool audible_ = false;
+  // The DIG's packet memory power as it was before startStream powered it, which stopStream puts
+  // back.
+  std::optional<uint32_t> hdmiMemory_;
   // The hub's watermarks and arbitration settings as they were before the first lighting, which
   // putting the display out goes back to.
   std::vector<uint32_t> aloneWatermarks_;

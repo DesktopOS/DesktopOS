@@ -64,14 +64,19 @@ jack is polled; each one has every pin read again. Linux's driver learns of disp
 GPU's driver instead, so until the codec has sent one, which only a display's change prompts,
 its pins are also read every two seconds. Each change is logged with what found it (`at
 discovery`, `polling` or `an unsolicited response`), and the first unsolicited response ends
-the polling. A session sets up its pin's converter as
+the polling. On the laptop the codec had sent none through 2026-11-17, so its pins were polled;
+Linux leaves them off. A session sets up its pin's converter as
 Linux prepares an HDMI stream: digital output on for PCM, two channels in the first two
 slots and none in the rest, the audio InfoFrame's channel allocation for front left and
 right, AMD's 180 ramp and no high bit rate, then the format and stream tag.
 
-The GPU's controller snoops already and has no traffic class to select (Linux's
-`AZX_DCAPS_PRESET_ATI_HDMI`), so neither is written; it uses the link position, as the
-analog controller does.
+The GPU's controller has no snoop setting or traffic class to write (Linux's
+`AZX_DCAPS_PRESET_ATI_HDMI`). The display engine marks its sample and buffer list fetches
+no-snoop (`AZALIA_DATA_DMA_CONTROL` and `AZALIA_BDL_DMA_CONTROL`), but its commands and
+responses snoop, and the IOMMU's pages force coherence (`kernel/iommu.md`), as Linux's do, so
+the write-back cached ring plays; with `iommu=0` nothing forces it, which is untried. It uses
+the link position, as the analog controller does, and reports a position of the ring's whole
+length as it wraps, which is the ring's start.
 
 ## Outputs
 
@@ -113,7 +118,7 @@ positions. The timer runs at half a period, bounded to 1–10 ms, and does not r
 when nothing is playing. Before replacing any private period, the
 24 MHz HDA wall clock must show an observation gap shorter than half the DMA
 ring's duration. A longer gap makes modulo position accounting ambiguous and
-fails the device. A link position outside the ring, FIFO or descriptor error,
+fails the device. A link position past the ring's end, FIFO or descriptor error,
 interrupt/timer failure, or 500 ms without period progress also fails it.
 This bounds position tracking; it is not a real-time scheduling guarantee.
 
@@ -178,7 +183,8 @@ On the laptop, boot the x86_64 production build, open Terminal, and run
 while a tone is playing. With a monitor that takes sound on the HDMI port, the volume's
 popup offers it below Mute; choose it and run `sound-tone 5` again, then unplug the
 monitor while a tone is playing, which moves the tone to the speakers. The log says which
-pin plays to which monitor (`pin 0x5 plays to DELL U2515H`). [PCM playback](audio.md#trying-playback) describes the
+pin plays to which monitor (`pin 0x5 plays to LG TV SSCR2`); an LG TV played this way on
+2026-11-17 ([HDMI audio](amdgpu/README.md#hdmi-audio)). [PCM playback](audio.md#trying-playback) describes the
 same diagnostic and emulator backends. Emulator success alone does not establish
 audible laptop playback or jack switching. On the laptop, a suspend to RAM on
 2026-10-08 woke with HDA playing (see [Suspend and resume](README.md#suspend-and-resume)).

@@ -780,14 +780,25 @@ before the timing generator starts:
   latencies, and the display's manufacturer, product and name, which the codec reports as the
   output's name.
 
-Once the PHY is on, the endpoint is enabled, which the codec sees as the display arriving, and
-the formatter lets samples through. The audio InfoFrame is sent from what the codec sets, as
-amdgpu's stream attributes already asked. Stopping the link, to blank the display or put it out,
+Starting the stream powers the DIG's HDMI packet memory, which the AVI and audio InfoFrames and
+the audio samples are sent from. The laptop's firmware forces every DIG's off in
+`DIO_MEM_PWR_CTRL`, and amdgpu's `dcn10_init_hw` turns them all on ("power AFMT HDMI memory");
+the driver turns on only the lit DIG's, and puts the old setting back when the stream stops.
+Left off, every audio register still reads as amdgpu sets it, the formatter takes the codec's
+samples and the picture shows, but the display plays nothing.
+
+Once the PHY is on, the SMU is sent `SetRccPfcPmeRestoreRegister`, as amdgpu sends it before
+every enabling of an audio endpoint (`rv1_enable_pme_wa`); the endpoint is enabled, which the
+codec sees as the display arriving; and the formatter lets samples through. The audio InfoFrame
+is sent from what the codec sets, as amdgpu's stream attributes already asked. Stopping the link, to blank the display or put it out,
 holds samples back and stops the formatter's clock before the PHY goes, then disables the
 endpoint, so the codec no longer offers the display; starting the link enables both again.
 
 The `AMD GPU HDMI audio` host test ([audio_test.cpp](audio_test.cpp)) checks the arithmetic
-against every value amdgpu wrote for the Dell. A DisplayPort display's sound, which travels in
+against every value amdgpu wrote for the Dell. On 2026-11-17 an LG TV on the laptop's HDMI port
+played sound at 3840x2160 and 60 Hz, from `sound-tone` and from Chromium.
+[tools/capture-hdmi-audio-linux.sh](../../tools/capture-hdmi-audio-linux.sh) dumps, under Linux,
+the registers and endpoint indices to compare against, and traces the codec's commands. A DisplayPort display's sound, which travels in
 secondary data packets, is not set up, and the one audio DTO serves the one connector lit at a
 time.
 
