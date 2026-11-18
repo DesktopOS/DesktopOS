@@ -187,9 +187,10 @@ have not been repeated with it.
   [sync files](../library/gpu/README.md#sync-files), which another context, as RADV's would be
   for radeonsi's, waits for on the processor; Chromium's decoder passes none with a frame anyway.
   Chromium therefore waits for each frame on the processor before it goes out, which holds the
-  decoder's thread for as long as the engine takes. A fence the GPU waits for across contexts
-  would let the GPU wait instead, and sharing images between the GPU process and the compositor
-  would use it too.
+  decoder's thread for as long as the engine takes. It waits once it has submitted the next
+  picture, while more input is queued, so the engine goes from one decode to the next, but the
+  thread still blocks. A fence the GPU waits for across contexts would let the GPU wait instead,
+  and sharing images between the GPU process and the compositor would use it too.
 - **Two drivers in one process.** Chromium's GPU process runs radeonsi for decoding and RADV
   under ANGLE, each with a context and so a VMID of its own, sharing frames through
   `GpuContext.attach`. The contexts are shared by every client on the machine (see
