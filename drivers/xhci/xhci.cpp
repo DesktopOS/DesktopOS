@@ -31,6 +31,7 @@
 #include <device.rpc.h>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -120,6 +121,12 @@ struct Interface {
   // The interface's server in usbServers_, closed when the device is removed so that the driver
   // bound to the interface sees it go.
   size_t server = std::numeric_limits<size_t>::max();
+
+  // Whether a driver has called the interface for more than `info`, and is still connected, and
+  // whether it allows the device to suspend (usb.capnp's allowSuspend). An interface no driver
+  // holds, such as the fingerprint reader's beside the laptop's Bluetooth controller, allows it.
+  bool claimed = false;
+  bool allowsSuspend = false;
 };
 
 struct Device {
@@ -144,6 +151,18 @@ struct Device {
   // Whether its configuration says it can signal a remote wakeup.
   bool remoteWakeup = false;
   bool connected = true;
+
+  // Selective suspend (Controller::suspendDevice). Whether the device is suspended, or on its way,
+  // and whether it was told it may signal a remote wakeup, which a hub does for its ports' too.
+  // `busy` counts the transfers under way that would have to be waited out, and `active` is when
+  // something last moved or finished; the device suspends once nothing has for kIdleDelay. A device
+  // that refused to suspend once is not asked again.
+  bool asleep = false;
+  bool wakeEnabled = false;
+  bool sleepless = false;
+  unsigned busy = 0;
+  base::Deadline active = base::MonotonicClock::now();
+
   bool hub = false;
   bool hubSuperSpeed = false;
   bool hubMultiTt = false;
@@ -220,11 +239,15 @@ constexpr uint8_t kDescriptorEndpoint = 5;
 constexpr uint8_t kDescriptorSsCompanion = 48;
 constexpr uint8_t kDescriptorHub = 0x29;
 constexpr uint8_t kDescriptorSuperSpeedHub = 0x2a;
+constexpr uint16_t kFeaturePortSuspend = 2;
 constexpr uint16_t kFeaturePortPower = 8;
 constexpr uint16_t kFeaturePortReset = 4;
 constexpr uint16_t kFeaturePortConnectionChange = 16;
+constexpr uint16_t kFeaturePortSuspendChange = 18;
 constexpr uint32_t kHubPortConnected = 1 << 0;
 constexpr uint32_t kHubPortEnabled = 1 << 1;
+constexpr uint32_t kHubPortSuspended = 1 << 2;
+constexpr uint32_t kHubPortSuspendChange = 1 << 18;
 constexpr uint32_t kHubPortLowSpeed = 1 << 9;
 constexpr uint32_t kHubPortHighSpeed = 1 << 10;
 constexpr uint32_t kHubPortConnectionChange = 1 << 16;
@@ -241,6 +264,10 @@ public:
   base::rpc::Handled control(ControlContext context) override;
   base::rpc::Handled transfer(TransferContext context) override;
   base::rpc::Handled clearHalt(ClearHaltContext context) override;
+  base::rpc::Handled allowSuspend(AllowSuspendContext context) override;
+
+  // The driver holding the interface closed its end.
+  void ended();
 
 private:
   Controller &controller_;
@@ -279,8 +306,8 @@ private:
 class Controller {
 public:
   explicit Controller(base::Executor &executor)
-      : executor_(executor), commandLock_(executor), resumed_(executor), settled_(executor),
-        busCallers_(*this) {}
+      : executor_(executor), commandLock_(executor), powerLock_(executor), resumed_(executor),
+        settled_(executor), busCallers_(*this) {}
 
   // Holds new transfers and commands, waits out the ones under way, arms what should wake the
   // machine (see armWake), and halts the controller. An interrupt endpoint's poll, or a patient
@@ -292,6 +319,25 @@ public:
     suspended_ = true;
     while (inFlight_) {
       co_await settled_;
+    }
+
+    // A device selectively suspended is resumed, for armWake to find it as it would any other; and
+    // a device that may signal a remote wakeup for selective suspend's sake is told not to, since
+    // with the controller halted that would wake the machine. armWake tells the ones that should.
+    {
+      auto held = co_await powerLock_.lock();
+      for (size_t index = 0; index < devices_.size(); ++index) {
+        auto &device = *devices_[index];
+        if (device.connected && device.asleep) {
+          (void)co_await wake(device);
+        }
+      }
+      for (size_t index = 0; index < devices_.size(); ++index) {
+        auto &device = *devices_[index];
+        if (device.connected && !device.asleep && device.wakeEnabled) {
+          (void)co_await setRemoteWakeup(device, false);
+        }
+      }
     }
 
     auto armed = co_await armWake(wakers, quiet);
@@ -448,6 +494,7 @@ public:
 
     suspended_ = false;
     resumed_.notify();
+    armIdle();
 
     // A hub's removal takes what is behind it, so those are already gone by their turn.
     for (auto *device : lost) {
@@ -550,17 +597,28 @@ public:
     context.reply();
     executor_.spawn(pump());
     executor_.spawn(watchDeadlines());
+    executor_.spawn(watchIdle());
     executor_.spawn(initialScan());
     co_return;
   }
 
-  // `restoring` is resume's own transfer, which passes the hold the rest wait at.
+  // `restoring` is a transfer power management makes itself, for resume or a selective suspend:
+  // it passes the hold the rest wait at, and neither resumes the device nor keeps it awake.
   base::Async<TransferResult> controlTransfer(Device &device, const SetupPacket &setup,
                                               void *buffer, bool restoring = false) {
     while (suspended_ && !restoring) {
       co_await resumed_;
     }
     Settling settling(*this);
+    std::optional<Busy> busy;
+    if (!restoring) {
+      busy.emplace(*this, device);
+      if (!(co_await ensureAwake(device))) {
+        TransferResult result;
+        result.canceled = true;
+        co_return result;
+      }
+    }
 
     auto held = co_await device.transferLock.lock();
     if (!device.connected || (setup.length > device.bounce.size)) {
@@ -610,10 +668,20 @@ public:
     }
 
     // An interrupt endpoint's poll, or a patient transfer, is not waited for by suspend; see
-    // suspend().
+    // suspend(). Nor does it keep the device awake, or resume it from a selective suspend: the
+    // device signals a remote wakeup when it has something for it.
     patient = patient && patientCapable(endpoint);
     auto waits = endpoint.pollsIndefinitely() || patient;
     Settling settling(*this, !waits);
+    std::optional<Busy> busy;
+    if (!waits) {
+      busy.emplace(*this, device);
+      if (!(co_await ensureAwake(device))) {
+        TransferResult result;
+        result.canceled = true;
+        co_return result;
+      }
+    }
 
     if (patient && !endpoint.bounce.memory) {
       endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
@@ -640,12 +708,22 @@ public:
                                trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
     prepareTransfer(endpoint, trb, static_cast<unsigned>(length), waits);
     activeTransfers_[device.slot][endpoint.dci] = &endpoint;
-    ringDoorbell(device.slot, endpoint.dci);
+
+    // A suspended device's waiting transfer is started by its resume. One that was not told it may
+    // signal a remote wakeup, having had nothing pending when it suspended, is resumed now.
+    if (!device.asleep) {
+      ringDoorbell(device.slot, endpoint.dci);
+    } else if (!device.wakeEnabled) {
+      (void)co_await ensureAwake(device);
+    }
     co_await CompletionAwaiter(endpoint.completion);
 
     auto result = finishTransfer(endpoint, length);
     if (result.ok && length && input) {
       memcpy(buffer, bounce.memory, result.transferred);
+    }
+    if (result.ok) {
+      noteActive(device);
     }
     co_return result;
   }
@@ -719,6 +797,7 @@ private:
   static constexpr unsigned kLinkU0 = 0;
   static constexpr unsigned kLinkU3 = 3;
   static constexpr unsigned kLinkInactive = 6;
+  static constexpr unsigned kLinkResume = 15;
   static constexpr uint32_t kPortLinkWriteStrobe = 1 << 16;
 
   // How often, and how long, armWake waits for a root port to reach U3, in microseconds.
@@ -1155,6 +1234,24 @@ private:
 
             auto pointer = event.parameter & ~uint64_t{0xf};
             auto residual = event.status & 0xffffff;
+
+            // Stopping an endpoint for a selective suspend ends what it was doing. A waiting
+            // transfer that had moved nothing stays pending, and suspendDevice points the endpoint
+            // back at it; one that had moved something completes with that, as if short.
+            if ((code == kCompletionStopped) || (code == kCompletionStoppedLengthInvalid) ||
+                (code == kCompletionStoppedShort)) {
+              auto requested = endpoint->completion.requested;
+              auto moved = (code == kCompletionStoppedLengthInvalid)
+                               ? 0u
+                               : requested - std::min(requested, residual);
+              if (!endpoint->completion.waits || !moved ||
+                  (pointer != endpoint->completion.expected)) {
+                continue;
+              }
+              endpoint->completion.shortPacket = true;
+              endpoint->completion.shortLength = moved;
+              code = kCompletionShort;
+            }
             if (code == kCompletionShort) {
               endpoint->completion.shortPacket = true;
               endpoint->completion.shortLength = endpoint->completion.requested -
@@ -1517,6 +1614,8 @@ private:
   }
 
   base::Async<bool> handleHubPort(Device &hub, unsigned portNumber) {
+    // The hub stays awake while a device on it is found, which takes more than its own transfers.
+    Busy busy(*this, hub);
     auto status = co_await hubPortStatus(hub, portNumber);
     if (status == 0xffffffffu) {
       co_return false;
@@ -1524,6 +1623,10 @@ private:
     (void)co_await clearHubChanges(hub, portNumber, status);
 
     auto existing = childOn(hub, portNumber);
+    if (existing && existing->asleep && (status & kHubPortConnected) &&
+        !(status & kHubPortSuspended)) {
+      executor_.spawn(deviceSignaled(*existing));
+    }
     if (!(status & kHubPortConnected)) {
       hub.failedHubPorts[portNumber] = false;
       if (existing) {
@@ -1655,6 +1758,7 @@ private:
 
   base::Async<bool> acceptDevice(std::unique_ptr<Device> device) {
     auto raw = device.get();
+    raw->active = base::MonotonicClock::now();
     devices_.push_back(std::move(device));
     auto published = co_await publishInterfaces(*raw);
 
@@ -1664,6 +1768,7 @@ private:
     base::logInfo("%s port %u has USB %04x:%04x at %s with %u published interface(s).",
                   name_.c_str(), raw->rootPort, raw->vendor, raw->product, speedName(raw->speed),
                   published);
+    armIdle();
     if (hubInterruptEndpoint(*raw) && !(co_await configureHub(*raw))) {
       base::logError("%s could not configure the hub on root port %u.", name_.c_str(),
                      raw->rootPort);
@@ -1697,6 +1802,9 @@ private:
     }
 
     device.slot = enabled.slot;
+    device.asleep = false;
+    device.wakeEnabled = false;
+    device.active = base::MonotonicClock::now();
 
     // The transaction translator is named by its hub's slot, which changed with it.
     if (device.parent && (device.speed <= 2)) {
@@ -2201,6 +2309,9 @@ private:
           }
           continue;
         }
+        if (existing && existing->asleep && (linkState(status) != kLinkU3)) {
+          executor_.spawn(deviceSignaled(*existing));
+        }
 
         // Resetting a port to enumerate it reports a change, so without this a device that fails
         // enumeration would be enumerated again for as long as it fails. Only a new connection
@@ -2228,6 +2339,433 @@ private:
     }
   }
 
+  // Selective suspend (USB 2.0, 7.1.7.6 and 11.9). A USB 2 device suspends once nothing has moved
+  // on it for kIdleDelay, which is Linux's autosuspend delay, if every interface a driver holds
+  // allows it; a hub once every device behind it has, as long. Waiting transfers stay pending, the
+  // device or hub told it may signal a remote wakeup, which ends the suspend from its side: a root
+  // port reports Resume through a port status change, and an awake hub reports a port that resumed
+  // through its status change endpoint. Any other transfer resumes the device, and every hub before
+  // it, from the host's side. Only USB 2 is suspended, since SuperSpeed signals a function wake
+  // differently. Suspends and resumes run one at a time, under powerLock_; a device that is awake
+  // has every hub before it awake.
+  static constexpr auto kIdleDelay = std::chrono::seconds(2);
+  static constexpr auto kIdleSlack = std::chrono::milliseconds(250);
+
+  // How long a resume is signaled before the port is told to end it (TDRSMDN is 20 ms; Linux's
+  // USB_RESUME_TIMEOUT is 40 ms, since some devices want longer), how long a device is given
+  // before its first transfer after one (TRSMRCY), and how long it is given to suspend once its
+  // hub port is told to, all in microseconds.
+  static constexpr uint64_t kResumeSignaling = 40000;
+  static constexpr uint64_t kResumeRecovery = 10000;
+  static constexpr uint64_t kSuspendSettle = 10000;
+
+  // How long a hub port is waited for to finish a resume the host asked for, in microseconds.
+  static constexpr uint64_t kHubResumeDeadline = 100000;
+
+  // Keeps a device awake while a transfer that is not a waiting one is under way, and counts it as
+  // activity once that is done.
+  class Busy {
+  public:
+    Busy(Controller &controller, Device &device) : controller_(controller), device_(device) {
+      ++device_.busy;
+    }
+    Busy(const Busy &) = delete;
+    Busy &operator=(const Busy &) = delete;
+    ~Busy() {
+      --device_.busy;
+      controller_.noteActive(device_);
+    }
+
+  private:
+    Controller &controller_;
+    Device &device_;
+  };
+
+  // Something moved on the device, so its idle time starts again. The timer is armed if it was not,
+  // and otherwise finds this when it fires.
+  void noteActive(Device &device) {
+    device.active = base::MonotonicClock::now();
+    if ((idleAt_ == base::kForever) && canSleep(device)) {
+      armIdle();
+    }
+  }
+
+  // Whether a transfer that waits for the device is pending on one of its endpoints.
+  static bool waitsOn(const Device &device) {
+    return std::any_of(device.endpoints.begin(), device.endpoints.end(), [](const auto &endpoint) {
+      return endpoint.completion.active && !endpoint.completion.done && endpoint.completion.waits;
+    });
+  }
+
+  // Whether the device may be suspended now, however long it has been idle.
+  bool canSleep(const Device &device) const {
+    if (suspended_ || !device.connected || !device.slot || device.asleep || device.sleepless ||
+        !device.speed || (device.speed > 3) || device.busy) {
+      return false;
+    }
+    for (const auto &interface : device.interfaces) {
+      if (interface.claimed && !interface.allowsSuspend) {
+        return false;
+      }
+    }
+    if (device.hub) {
+      for (const auto &candidate : devices_) {
+        if (candidate->connected && (candidate->parent == &device) && !candidate->asleep) {
+          return false;
+        }
+      }
+    }
+    return device.remoteWakeup || !(device.hub || waitsOn(device));
+  }
+
+  // Arms the idle timer for the first device that may suspend, or so that it never fires.
+  void armIdle() {
+    auto earliest = base::kForever;
+    for (const auto &device : devices_) {
+      if (canSleep(*device)) {
+        earliest = std::min(earliest, device->active + kIdleDelay);
+      }
+    }
+    if (earliest == idleAt_) {
+      return;
+    }
+    idleAt_ = earliest;
+    if (earliest == base::kForever) {
+      idleTimer_.set(earliest);
+    } else {
+      idleTimer_.set(earliest, kIdleSlack);
+    }
+  }
+
+  base::Task watchIdle() {
+    for (;;) {
+      auto status = co_await base::Awaitable(executor_, idleTimer_.handle());
+      if (status != SystemCallError::kSuccess) {
+        base::logError("%s idle wait failed: %u.", name_.c_str(), static_cast<unsigned>(status));
+        co_return;
+      }
+
+      // The timer stays signaled until armed again, which armIdle below does whatever it finds.
+      idleAt_ = base::Deadline::min();
+      {
+        auto held = co_await powerLock_.lock();
+        // From the end, so that a device suspends before the hub it is behind is considered.
+        for (auto index = devices_.size(); index-- > 0;) {
+          auto &device = *devices_[index];
+          if (canSleep(device) && (device.active + kIdleDelay <= base::MonotonicClock::now())) {
+            (void)co_await suspendDevice(device);
+          }
+        }
+      }
+      armIdle();
+    }
+  }
+
+  // Tells a device whether it may signal a remote wakeup (USB 2.0, 9.4.1 and 9.4.9).
+  base::Async<bool> setRemoteWakeup(Device &device, bool enabled) {
+    SetupPacket setup{0x00, enabled ? kRequestSetFeature : kRequestClearFeature,
+                      kFeatureDeviceRemoteWakeup, 0, 0};
+    auto result = co_await controlTransfer(device, setup, nullptr, true);
+    if (result.ok) {
+      device.wakeEnabled = enabled;
+    } else {
+      base::logWarning("%s: USB %04x:%04x would not %s remote wakeup: %s.", name_.c_str(),
+                       device.vendor, device.product, enabled ? "enable" : "disable",
+                       result.why().c_str());
+    }
+    co_return result.ok;
+  }
+
+  // Suspends an idle device, with powerLock_ held: tells it whether it may signal a remote wakeup,
+  // stops the endpoints whose transfers are waiting, so that the controller stops polling them, and
+  // suspends its port. A device or port that refuses is resumed again and not asked again.
+  base::Async<bool> suspendDevice(Device &device) {
+    auto wanted = device.hub || waitsOn(device);
+    if ((wanted != device.wakeEnabled) && !(co_await setRemoteWakeup(device, wanted))) {
+      device.sleepless = true;
+      co_return false;
+    }
+
+    // What changed while that was under way.
+    if (!canSleep(device) || ((device.hub || waitsOn(device)) && !device.wakeEnabled)) {
+      co_return false;
+    }
+    device.asleep = true;
+
+    // A stopped endpoint goes on, once rung again, at its dequeue pointer, which a controller may
+    // have moved past the stopped transfer (QEMU's does). So it is pointed at the transfer still
+    // pending, or past one the stop completed, explicitly.
+    auto stopped = true;
+    for (auto &endpoint : device.endpoints) {
+      auto &completion = endpoint.completion;
+      if (!completion.active || completion.done || !completion.waits) {
+        continue;
+      }
+      auto stop = co_await command(
+          {0, 0,
+           trbType(kTrbStopEndpoint) | (endpoint.dci << 16) | (1u << 23) | (device.slot << 24)},
+          true);
+      auto pointer = (completion.active && !completion.done)
+                         ? endpoint.ring.pointerTo(completion.expected)
+                         : endpoint.ring.next();
+      auto pointed = co_await command(
+          {pointer, 0, trbType(kTrbSetDequeue) | (endpoint.dci << 16) | (device.slot << 24)}, true);
+      if (!stop.ok || !pointed.ok) {
+        base::logWarning("%s: could not stop endpoint %02x of USB %04x:%04x to suspend it: "
+                         "completion codes %u and %u.",
+                         name_.c_str(), endpoint.address, device.vendor, device.product, stop.code,
+                         pointed.code);
+        stopped = false;
+        break;
+      }
+    }
+
+    auto suspended = stopped && co_await suspendPort(device);
+    if (!suspended) {
+      base::logWarning("%s: USB %04x:%04x on %s did not suspend, and stays awake.", name_.c_str(),
+                       device.vendor, device.product, where(device).c_str());
+      device.sleepless = true;
+      finishResume(device);
+      co_return false;
+    }
+
+    base::logDebug("%s: suspended USB %04x:%04x on %s%s.", name_.c_str(), device.vendor,
+                   device.product, where(device).c_str(),
+                   device.wakeEnabled ? ", which may signal a remote wakeup" : "");
+    if (device.parent) {
+      device.parent->active = base::MonotonicClock::now();
+    }
+    co_return true;
+  }
+
+  // Suspends the device's port, a root port's link going to U3 once it has been idle 3 ms.
+  base::Async<bool> suspendPort(Device &device) {
+    if (device.parent) {
+      if (!(co_await hubFeature(*device.parent, device.parentPort, kFeaturePortSuspend, true,
+                                true))) {
+        co_return false;
+      }
+      (void)co_await delay(kSuspendSettle);
+      co_return true;
+    }
+
+    auto status = port(device.rootPort);
+    if (!(status & kPortEnabled) || (linkState(status) != kLinkU0)) {
+      co_return false;
+    }
+    writePort(device.rootPort,
+              (status & kPortNeutral & ~(kPortLinkStateMask << kPortLinkStateShift)) |
+                  kPortLinkWriteStrobe | (kLinkU3 << kPortLinkStateShift));
+    for (uint64_t waited = 0; waited < kSuspendDeadline; waited += kSuspendPoll) {
+      (void)co_await delay(kSuspendPoll);
+      if (linkState(port(device.rootPort)) == kLinkU3) {
+        co_return true;
+      }
+    }
+    co_return false;
+  }
+
+  // Where the device is, for a message.
+  static std::string where(const Device &device) {
+    auto root = "root port " + std::to_string(device.rootPort);
+    return device.parent ? "port " + std::to_string(device.parentPort) + " of the hub on " + root
+                         : root;
+  }
+
+  static unsigned linkState(uint32_t status) {
+    return (status >> kPortLinkStateShift) & kPortLinkStateMask;
+  }
+
+  // Resumes a suspended device for a transfer, and every hub before it, with powerLock_ held.
+  base::Async<bool> wake(Device &device) {
+    if (!device.connected) {
+      co_return false;
+    }
+    if (!device.asleep) {
+      co_return true;
+    }
+    if (device.parent && device.parent->asleep && !(co_await wake(*device.parent))) {
+      co_return false;
+    }
+
+    auto began = base::MonotonicClock::now();
+    if (co_await resumePort(device, false) != Resumed::kYes) {
+      (void)co_await resumeFailed(device);
+      co_return false;
+    }
+    finishResume(device);
+    base::logDebug("%s: resumed USB %04x:%04x on %s for a transfer in %lld ms.", name_.c_str(),
+                   device.vendor, device.product, where(device).c_str(),
+                   static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              base::MonotonicClock::now() - began)
+                                              .count()));
+    co_return true;
+  }
+
+  // Resumes the device before a transfer that needs it awake.
+  base::Async<bool> ensureAwake(Device &device) {
+    if (!device.asleep) {
+      co_return device.connected;
+    }
+    auto held = co_await powerLock_.lock();
+    co_return co_await wake(device);
+  }
+
+  // A suspended device's port showed it signaling a remote wakeup, or a hub said the port resumed.
+  base::Task deviceSignaled(Device &device) {
+    auto held = co_await powerLock_.lock();
+    if (!device.connected || !device.asleep) {
+      co_return;
+    }
+    auto resumed = co_await resumePort(device, true);
+    if (resumed == Resumed::kFailed) {
+      (void)co_await resumeFailed(device);
+    } else if (resumed == Resumed::kYes) {
+      finishResume(device);
+      base::logDebug("%s: USB %04x:%04x on %s woke the bus.", name_.c_str(), device.vendor,
+                     device.product, where(device).c_str());
+    }
+  }
+
+  enum class Resumed { kYes, kNotSignaled, kFailed };
+
+  // Resumes the device's port. `signaled`, the device began it, and a port that shows no sign of it
+  // is left suspended. A root port is driven: on a remote wakeup it shows Resume, and the host
+  // times the signaling and ends it. A hub port times its own, the hub reporting it done.
+  base::Async<Resumed> resumePort(Device &device, bool signaled) {
+    if (device.parent) {
+      auto &hub = *device.parent;
+      auto status = co_await hubPortStatus(hub, device.parentPort, true);
+      if ((status == 0xffffffffu) || !(status & kHubPortConnected)) {
+        co_return Resumed::kFailed;
+      }
+      if (status & kHubPortSuspended) {
+        if (signaled) {
+          co_return Resumed::kNotSignaled;
+        }
+        if (!(co_await hubFeature(hub, device.parentPort, kFeaturePortSuspend, false, true))) {
+          co_return Resumed::kFailed;
+        }
+        (void)co_await delay(kResumeSignaling);
+        for (uint64_t waited = 0;; waited += kSuspendPoll) {
+          status = co_await hubPortStatus(hub, device.parentPort, true);
+          if ((status == 0xffffffffu) || !(status & kHubPortConnected)) {
+            co_return Resumed::kFailed;
+          }
+          if (!(status & kHubPortSuspended)) {
+            break;
+          }
+          if (waited >= kHubResumeDeadline) {
+            co_return Resumed::kFailed;
+          }
+          (void)co_await delay(kSuspendPoll);
+        }
+      }
+      if ((status & kHubPortSuspendChange) &&
+          !(co_await hubFeature(hub, device.parentPort, kFeaturePortSuspendChange, false, true))) {
+        co_return Resumed::kFailed;
+      }
+      (void)co_await delay(kResumeRecovery);
+      co_return Resumed::kYes;
+    }
+
+    auto number = device.rootPort;
+    auto status = port(number);
+    if (!(status & kPortConnected)) {
+      co_return Resumed::kFailed;
+    }
+    auto link = linkState(status);
+    if (link == kLinkU3) {
+      if (signaled) {
+        co_return Resumed::kNotSignaled;
+      }
+      setLink(number, kLinkResume);
+      link = kLinkResume;
+    }
+    if (link == kLinkResume) {
+      (void)co_await delay(kResumeSignaling);
+      setLink(number, kLinkU0);
+    }
+    for (uint64_t waited = 0; linkState(port(number)) != kLinkU0; waited += kSuspendPoll) {
+      if (!(port(number) & kPortConnected) || (waited >= kSuspendDeadline)) {
+        co_return Resumed::kFailed;
+      }
+      (void)co_await delay(kSuspendPoll);
+    }
+    (void)co_await delay(kResumeRecovery);
+    co_return Resumed::kYes;
+  }
+
+  void setLink(unsigned number, unsigned state) {
+    auto status = port(number);
+    writePort(number, (status & kPortNeutral & ~(kPortLinkStateMask << kPortLinkStateShift)) |
+                          kPortLinkWriteStrobe | (state << kPortLinkStateShift));
+  }
+
+  // The device is awake again: its waiting transfers start where they were.
+  void finishResume(Device &device) {
+    device.asleep = false;
+    for (auto &endpoint : device.endpoints) {
+      if (endpoint.completion.active && !endpoint.completion.done) {
+        ringDoorbell(device.slot, endpoint.dci);
+      }
+    }
+    auto now = base::MonotonicClock::now();
+    device.active = now;
+    if (device.parent) {
+      device.parent->active = now;
+    }
+    armIdle();
+  }
+
+  // A device that did not resume is removed, as if unplugged, and found again as if plugged in.
+  // While the machine suspends, it is left for resume, which addresses every device again and
+  // removes one that does not answer.
+  base::Async<bool> resumeFailed(Device &device) {
+    if (suspended_) {
+      device.asleep = false;
+      co_return false;
+    }
+    if (!device.connected) {
+      co_return true;
+    }
+    base::logWarning("%s: USB %04x:%04x on %s did not resume, so is found again.", name_.c_str(),
+                     device.vendor, device.product, where(device).c_str());
+    (void)co_await removeDevice(device);
+    if (device.parent) {
+      executor_.spawn(rediscoverHubPort(*device.parent, device.parentPort));
+    } else {
+      portChangePending_ = true;
+      if (initialScanComplete_ && !rootChangeRunning_) {
+        rootChangeRunning_ = true;
+        executor_.spawn(serviceRootChanges());
+      }
+    }
+    co_return true;
+  }
+
+  base::Task rediscoverHubPort(Device &hub, unsigned portNumber) {
+    if (hub.connected) {
+      (void)co_await handleHubPort(hub, portNumber);
+    }
+  }
+
+  // Whether a driver holds the interface: it called for more than `info`, or allowed suspend.
+  void claim(Interface &interface) { interface.claimed = true; }
+
+  // The interface's driver let it go, as when the driver ends.
+  void release(Interface &interface) {
+    interface.claimed = false;
+    interface.allowsSuspend = false;
+    armIdle();
+  }
+
+  void allowSuspend(Interface &interface, bool allowed) {
+    interface.claimed = true;
+    interface.allowsSuspend = allowed;
+    armIdle();
+  }
+
   static std::string hex(unsigned value, unsigned digits) {
     static const char characters[] = "0123456789abcdef";
     std::string result(digits, '0');
@@ -2249,6 +2787,8 @@ private:
       auto service = std::make_unique<UsbService>(*this, device, interface);
       auto server =
           std::make_unique<rpc::UsbDevice::Server>(executor_, std::move(pair.first), *service);
+      server->onEnded([](void *state) { static_cast<UsbService *>(state)->ended(); },
+                      service.get());
       server->start();
 
       auto request = manager_->publishRequest();
@@ -2308,6 +2848,12 @@ private:
 
   base::Executor &executor_;
   base::AsyncMutex commandLock_;
+
+  // Held by each selective suspend or resume, and by suspend while it resumes the devices that
+  // are. idleAt_ is the deadline idleTimer_ is armed for, or kForever.
+  base::AsyncMutex powerLock_;
+  base::Timer idleTimer_ = base::Timer::create();
+  base::Deadline idleAt_ = base::kForever;
 
   // Set between suspend and resume. Transfers and commands arriving meanwhile wait in `resumed_`,
   // and suspend waits in `settled_` for the `inFlight_` ones.
@@ -2491,6 +3037,7 @@ base::rpc::Handled UsbService::info(InfoContext context) {
 }
 
 base::rpc::Handled UsbService::control(ControlContext context) {
+  controller_.claim(interface_);
   auto params = context.params();
   auto length = static_cast<size_t>(params.getLength());
   auto offset = static_cast<size_t>(params.getOffset());
@@ -2525,6 +3072,7 @@ base::rpc::Handled UsbService::control(ControlContext context) {
 }
 
 base::rpc::Handled UsbService::transfer(TransferContext context) {
+  controller_.claim(interface_);
   auto params = context.params();
   auto endpoint = controller_.findEndpoint(device_, params.getEndpoint());
   if (!endpoint ||
@@ -2564,6 +3112,7 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
 }
 
 base::rpc::Handled UsbService::clearHalt(ClearHaltContext context) {
+  controller_.claim(interface_);
   auto endpoint = controller_.findEndpoint(device_, context.params().getEndpoint());
   if (!endpoint || (std::find(interface_.endpoints.begin(), interface_.endpoints.end(),
                               context.params().getEndpoint()) == interface_.endpoints.end())) {
@@ -2577,6 +3126,14 @@ base::rpc::Handled UsbService::clearHalt(ClearHaltContext context) {
   context.reply();
   co_return;
 }
+
+base::rpc::Handled UsbService::allowSuspend(AllowSuspendContext context) {
+  controller_.allowSuspend(interface_, context.params().getAllowed());
+  context.reply();
+  co_return;
+}
+
+void UsbService::ended() { controller_.release(interface_); }
 
 // A machine can have several controllers, such as the two on an AMD Raven, and every one the
 // manifest's class matches is offered here.

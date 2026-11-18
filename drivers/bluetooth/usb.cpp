@@ -117,6 +117,15 @@ base::Async<bool> UsbController::open() {
     co_return false;
   }
 
+  // As Linux's btusb allows with enable_autosuspend: once nothing has crossed the bus for a while,
+  // the controller is suspended, its reads left waiting, and wakes the bus when it has an event or
+  // ACL data for them. A command or ACL data to send resumes it first. Refused, it keeps running.
+  auto allow = usb_->allowSuspendRequest();
+  allow.setAllowed(true);
+  if (!(co_await allow.send()).ok()) {
+    base::logWarning("%s: the controller will not be suspended while idle.", name_.c_str());
+  }
+
   executor_.spawn(readEvents());
   executor_.spawn(readBulk());
   executor_.spawn(writeCommands());

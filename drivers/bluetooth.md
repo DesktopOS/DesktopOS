@@ -474,19 +474,17 @@ What Bluetooth costs the laptop, from its HCI dump of 2026-11-14 ([On the laptop
   its timer to the next task, or disarms it; Xhci's transfers' deadlines do the same
   ([Device removal and USB](README.md#device-removal-and-usb)).
 
-Proposed: **USB selective suspend.** The transport keeps a read pending on the event endpoint and
-the bulk IN endpoint for as long as it has the controller, so the xHCI polls the controller through
-the internal hub every millisecond, the event endpoint's interval, and neither the controller's USB
-side nor the hub, which also holds the driverless fingerprint reader, can suspend. The controller
-supports remote wakeup, and the laptop's Linux loads btusb with `enable_autosuspend=Y`, which
-suspends it when no transfer has moved for a while and lets the controller wake it when it has an
-event or ACL data. It would need, in Xhci: suspending and resuming a device's port, on a hub and on
-the root, and enabling its remote wakeup; hearing a resume through a hub's status change endpoint
-or a root port's change event; a way for a class driver to say it is idle, its pending transfers
-waiting across the suspend; and the fingerprint reader suspended while no driver has it, so that the
-hub can suspend. Its cost is a resume, about 30 ms of USB 2.0 signaling and recovery, before the
-first report from a mouse that has been still. What it would save is unmeasured, and is the
-laptop's to measure before it is built.
+An idle USB controller is suspended. The transport keeps a read pending on the event endpoint and
+on the bulk IN endpoint for as long as it has the controller, so while the controller runs, the xHCI
+polls it through the internal hub every millisecond, the event endpoint's interval. So the transport
+[allows selective suspend](README.md#selective-suspend), as the laptop's Linux loads btusb with
+`enable_autosuspend=Y`: once nothing has crossed the bus for 2 s, Xhci suspends the controller, its
+reads still pending and its remote wakeup enabled, and then the internal hub, once the fingerprint
+reader beside it, which no driver takes, has suspended too. The controller wakes the bus when it has
+an event or ACL data, and a command or ACL data to send resumes it. Its cost is a resume, at least
+50 ms of USB 2.0 signaling and recovery, and about twice that through the suspended hub, before the
+first report from a mouse that has been still. It has not run on the laptop yet
+([On the laptop](#on-the-laptop)), and what it saves is unmeasured.
 
 ### Pairing
 
@@ -636,10 +634,14 @@ Still to try, each compared against the Linux trace of the same step:
    whether the mouse keeps a bond per channel for one address.
 2. The wheel in whole notches.
 3. Wi-Fi under load with the mouse in use.
-4. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
-   Linux, the controller autosuspended against kept awake through its `power/control`, which
-   bounds what [selective suspend](#power) could save.
-5. The mouse moved after a reconnection that failed while the laptop woke: the log should show
+4. [Selective suspend](#power): the log, with `log=info,Xhci=debug`, showing the controller, the
+   fingerprint reader and then the hub suspending 2 s after the mouse is still, and the controller
+   waking the bus when the mouse moves; and, with `bthci=1` as well, how long after Xhci's
+   `woke the bus` line the first report arrives.
+5. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
+   Linux, the controller autosuspended against kept awake through its `power/control`, to compare
+   with what selective suspend saves here.
+6. The mouse moved after a reconnection that failed while the laptop woke: the log should show
    `auto-connecting again when heard` and the mouse connecting as soon as it is moved
    ([Reconnection](#reconnection)).
 
@@ -696,8 +698,7 @@ long-term key to the controller. Keep the trace within this work.
   - Headsets' voice (HFP) needs SCO, which needs isochronous transfers that Xhci doesn't support
     yet.
   - LE Audio needs ISO channels, which Sapphire has, and LC3.
-- **Power:** [selective suspend](#power) of the controller's USB side; sniff mode and subrating for
-  Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
+- **Power:** sniff mode and subrating for Classic devices, where an LE peripheral asks for its own connection parameters; and waking from
   suspend on a Bluetooth keyboard or mouse.
 - **Other controllers:** Intel's AX200 and later, which use a newer firmware format. Realtek
   dongles. The Raspberry Pi 4's UART-attached Broadcom controller, over a PL011 driver and H4.

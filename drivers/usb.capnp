@@ -73,4 +73,14 @@ interface UsbDevice {
            -> (transferred :UInt32, time :UInt64);
 
   clearHalt @3 (endpoint :UInt8) -> ();
+
+  # Lets the controller suspend the device (USB 2.0, 9.1.1.6) once nothing has moved on it for two
+  # seconds, if every interface a driver has used allows it; until then, and with `allowed` false,
+  # it keeps running. An interface no driver has called anything but `info` on allows it. While the
+  # device is suspended an interrupt transfer, or a patient one, stays pending, and the device may
+  # signal a remote wakeup when it has something for it; any other transfer or request resumes the
+  # device first, which takes about 50 ms, and longer behind a hub that suspended too. A device that
+  # cannot signal a remote wakeup is not suspended while such a transfer is pending, and only USB 2
+  # devices are suspended.
+  allowSuspend @4 (allowed :Bool) -> ();
 }

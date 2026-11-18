@@ -39,6 +39,9 @@ namespace desktop::bluetooth {
 // which a bootloader also sends on the bulk endpoint. Events arriving while no transport is lent
 // it are kept for the loader; ACL data is dropped. SCO, which needs isochronous transfers, is not
 // supported.
+//
+// It lets Xhci suspend the controller once the bus has been quiet for a while (usb.capnp's
+// allowSuspend); the reads stay pending, and the controller's remote wakeup resumes it.
 class UsbController final : public pw::bluetooth::Controller {
 public:
   UsbController(base::Executor &executor, std::string name, base::Channel transport);

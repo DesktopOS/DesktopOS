@@ -41,6 +41,7 @@ constexpr unsigned kTrbAddressDevice = 11;
 constexpr unsigned kTrbConfigureEndpoint = 12;
 constexpr unsigned kTrbEvaluateContext = 13;
 constexpr unsigned kTrbResetEndpoint = 14;
+constexpr unsigned kTrbStopEndpoint = 15;
 constexpr unsigned kTrbSetDequeue = 16;
 constexpr unsigned kTrbTransferEvent = 32;
 constexpr unsigned kTrbCommandCompletion = 33;
@@ -49,6 +50,12 @@ constexpr unsigned kTrbPortStatus = 34;
 constexpr unsigned kCompletionSuccess = 1;
 constexpr unsigned kCompletionStall = 6;
 constexpr unsigned kCompletionShort = 13;
+
+// What a Stop Endpoint command ends a transfer with: stopped partway, before it began, or after a
+// short packet (xHCI 1.2, 4.6.9).
+constexpr unsigned kCompletionStopped = 26;
+constexpr unsigned kCompletionStoppedLengthInvalid = 27;
+constexpr unsigned kCompletionStoppedShort = 28;
 
 class DmaPool {
 public:
@@ -83,6 +90,11 @@ public:
 
   uint64_t physical() const { return allocation_.physical; }
   bool cycle() const { return cycle_; }
+
+  // A TR dequeue pointer as Set TR Dequeue Pointer takes it, the cycle state in bit 0: for the TRB
+  // enqueue returned `trb` for, or for where the next will go.
+  uint64_t pointerTo(uint64_t trb) const;
+  uint64_t next() const { return (allocation_.physical + index_ * sizeof(Trb)) | (cycle_ ? 1 : 0); }
 
 private:
   static constexpr size_t kCount = kPageSize / sizeof(Trb);

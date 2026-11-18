@@ -132,6 +132,11 @@ uint64_t ProducerRing::enqueue(Trb trb) {
   return physical;
 }
 
+uint64_t ProducerRing::pointerTo(uint64_t trb) const {
+  auto index = static_cast<size_t>((trb - allocation_.physical) / sizeof(Trb));
+  return trb | (trbs_[index].control & kCycle);
+}
+
 void ProducerRing::writeLink() {
   trbs_[kUsable].parameter = allocation_.physical;
   trbs_[kUsable].status = 0;

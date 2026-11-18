@@ -211,7 +211,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
 | RAM disk | Nothing | Nothing |
-| xHCI | Holds transfers and commands, waits out those under way, arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again |
 | i8042 | Takes the command lock, stops both ports | Initializes the controller again |
@@ -686,6 +686,60 @@ as HID over I2C's are; see [HID devices](i2c.md#hid-devices). Feature reports go
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
+
+### Selective suspend
+
+Xhci suspends a USB 2 device that has been idle for two seconds, Linux's autosuspend
+delay, while the rest of the bus runs (USB 2.0, 7.1.7.6 and 11.9), so that the
+controller stops polling it. A device is idle once no transfer but a waiting one
+(an interrupt poll or a patient transfer) has been under way or finished for that
+long. It suspends only if every interface a driver holds allows it, through
+[`UsbDevice.allowSuspend`](usb.capnp): an interface no driver has called for more
+than `info`, or whose driver ended, allows it, so a device no driver takes, as the
+laptop's fingerprint reader, suspends. A hub suspends two seconds after every
+device behind it has. The code is `suspendDevice` and its neighbors in
+[xhci.cpp](xhci/xhci.cpp).
+
+- **Suspending.** A device with a waiting transfer pending, or a hub, is told it may
+  signal a remote wakeup, and is not suspended if its configuration says it cannot.
+  Each endpoint with a waiting transfer is stopped and pointed back at the transfer,
+  since a controller may move past a stopped one (QEMU's does); a transfer the stop
+  ends partway completes with what it moved. Then the port is suspended: a root
+  port's link goes to U3, and a hub port is given `PORT_SUSPEND`.
+- **Remote wakeup.** A root port whose device signals moves to Resume and reports a
+  port status change. Xhci drives the resume for 40 ms, Linux's `USB_RESUME_TIMEOUT`
+  (the specification's minimum is 20 ms), moves the link to U0, and gives the
+  device 10 ms to recover. A suspended hub passes a wakeup from behind it upstream as
+  its own, and once resumed reports the port it came from through its status change
+  endpoint, having timed that port's resume itself. Either way the stopped endpoints
+  are rung again and the waiting transfers go on, so a class driver sees only a
+  late answer.
+- **Resuming for a transfer.** Any other transfer or request resumes the device
+  first, and every hub before it, the root port's resume driven as above and a hub
+  port's by clearing `PORT_SUSPEND`. A waiting transfer started on a suspended
+  device that was not told it may signal a wakeup resumes it too.
+- **Failure.** A device that will not suspend stays awake and is not asked again. One
+  that will not resume is removed and found again, as if unplugged and plugged in.
+- **Machine suspend** first resumes every device selectively suspended and tells any
+  device that may signal a remote wakeup for selective suspend's sake not to, since
+  the halted controller would turn that into a wake of the machine;
+  [armWake](#waking-the-machine) then tells the ones that should.
+
+SuperSpeed links are not suspended: they signal a function wake differently. A
+resume costs at least 50 ms before the device's first transfer, and about twice that
+behind a hub that suspended too. Only the Bluetooth driver's USB transport allows
+suspend ([bluetooth.md](bluetooth.md#power)), which QEMU cannot run, so the suite does
+not test it. QEMU's xHCI and hub carry suspend, resume and remote wakeup, and on
+2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1 showed:
+
+- On aarch64's hardware set with its tablet moved behind a `usb-hub`, the keyboard,
+  the tablet and then the hub suspending once idle, each device suspending before
+  its driver bound and resuming in 53 to 64 ms for the driver's first request, a key
+  press waking the keyboard's root port, and moving the tablet waking the hub and
+  then the tablet behind it, the key and the motion arriving.
+- On x86-64's `useSuspend`, with the same devices added, the keyboard and tablet
+  resumed before the machine suspended, the keyboard armed to wake it, all four
+  devices restored after waking, and suspended again once idle.
 
 ## When a driver ends
 
