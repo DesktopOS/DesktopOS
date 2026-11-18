@@ -488,6 +488,46 @@ class SampleTest(unittest.TestCase):
         self.assertIn("Worker;libwork.so+0x2001;libwork.so+0x100 2\n", text)
         self.assertIn("Worker;libwork.so+0x3001;0xffff000000100081_[k];0xffff000000100040_[k] 1\n", text)
 
+    def test_a_named_thread_labels_its_samples(self):
+        import json
+
+        payload = b"".join(
+            [
+                encode(0, 1, 5, report.KIND_PROCESS, name="Worker"),
+                encode(0, 9, 5, report.KIND_THREAD, name="Decoder"),
+                image(1, 5, "libwork.so", self.LIBRARY, self.LIBRARY + 0x10000, self.LIBRARY),
+                sample(20, 5, 9, (self.LIBRARY + 0x100,)),
+                sample(21, 5, 10, (self.LIBRARY + 0x100,)),
+            ]
+        )
+        trace = build("\n".join(lines(5, 9, payload)))
+        self.assertEqual(trace.thread_label(9), "thread 9 (Decoder)")
+        self.assertEqual(trace.thread_label(10), "thread 10")
+
+        # Only a named thread adds a level under its process.
+        text = report.folded(trace, report.Symbols(trace, None, None), trace.samples)
+        self.assertIn("Worker;Decoder;libwork.so+0x100 1\n", text)
+        self.assertIn("Worker;libwork.so+0x100 1\n", text)
+
+        text = report.report(trace, 25, None, 6)
+        self.assertIn("Samples by thread", text)
+        self.assertIn("Worker: Decoder", text)
+
+        names = [
+            event["args"]["name"]
+            for event in json.loads(report.to_chrome_json(trace))["traceEvents"]
+            if event.get("name") == "thread_name" and event["tid"] == 9 and event["pid"] == 5
+        ]
+        self.assertEqual(names, ["Decoder"])
+
+    def test_a_label_names_its_file(self):
+        # An object built elsewhere, such as a port's program, is named by its label rather than found in a build.
+        trace = self.trace()
+        symbols = report.Symbols(trace, ["libwork.so=/elsewhere/libwork-unstripped"], None)
+        self.assertEqual(symbols.find("libwork.so"), "/elsewhere/libwork-unstripped")
+        self.assertEqual(symbols.find("/System/libwork.so"), "/elsewhere/libwork-unstripped")
+        self.assertIsNone(symbols.find("other.so"))
+
     def test_within_keeps_samples_inside_the_span(self):
         trace = self.trace()
         inside = report.within(trace, "busy")

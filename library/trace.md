@@ -74,9 +74,11 @@ Kernel buffers are per processor. Trace paths never flush them: doing so could h
 scheduler or memory locks while writing to the debug device. `traceFlushKernel`
 drains them explicitly to the debug port and reports overflow, and `traceReadKernel`
 drains them to its caller instead ([sampling a running
-system](#sampling-a-running-system)). Process names are collected at drain time, outside
-scheduler context. Each processor has a spare buffer as well, made by the first drain: a
-drain has every processor swap its two, at IPI level, which an append's protection
+system](#sampling-a-running-system)). Process names, and the names of threads that have one
+(`threadSetName`), are collected at drain time, outside scheduler context, so a process or
+thread that started and ended between two drains is shown by number. Each processor has a
+spare buffer as well, made by the first drain: a drain has every processor swap its two,
+at IPI level, which an append's protection
 excludes, and then reads the spares, which nothing appends to, so recording goes on
 undisturbed while it does ([trace.cpp](../kernel/kernel/trace.cpp)). Drains take turns,
 and each swaps once, so it ends with what was recorded before it started.
@@ -451,23 +453,27 @@ the address in a process whose own records were lost or never made.
 The host tool reads each object's `.dbg` file from the build with `llvm-symbolizer`,
 finding it by label as [tools/faults.py](../tools/faults.py) does, and the kernel's from
 `build/<arch>/kernel/<mode>-Kernel.dbg`. Both default from a log in `out/<arch>/<mode>`;
-`--symbols` and `--kernel` name them for a log elsewhere. Inlined functions become frames
-of their own, and a return address is read one byte back, inside the call it returns
-from. The Loader, which the kernel places unlabelled at its link address, is read at the
+`--symbols` and `--kernel` name them for a log elsewhere. `--symbols` can be given more than
+once, and is searched in order: a directory, or `LABEL=FILE` for the unstripped file of the
+objects labelled `LABEL`, such as a port's program built in its own checkout:
+`--symbols Chromium=../DesktopOS-Ports/build/gclient/chromium/src/out/chromium-x86_64/chrome`.
+Inlined functions become frames of their own, and a return address is read one byte back,
+inside the call it returns from. The Loader, which the kernel places unlabelled at its link address, is read at the
 address itself. What cannot be named keeps its object and offset, or its address.
 
 ### Reading samples
 
-- **The report** adds samples by process and a table of functions by the samples that
-  had them innermost (self) and anywhere on the stack (total).
+- **The report** adds samples by process and by thread, and a table of functions by the
+  samples that had them innermost (self) and anywhere on the stack (total).
 - **`--flame`** writes folded stacks, one line per distinct stack with its count, root
-  first and starting with the process, for `flamegraph.pl`, `inferno-flamegraph` or
-  [speedscope](https://www.speedscope.app). Kernel functions end in `_[k]`.
+  first and starting with the process, then the thread's name if it has one, for
+  `flamegraph.pl`, `inferno-flamegraph` or [speedscope](https://www.speedscope.app). Kernel
+  functions end in `_[k]`.
 - **`--within <span>`** keeps only samples taken while their thread was inside a span of
   that name, for the report and `--flame`: the samples inside the slow operation.
 - **`trace.json`** carries each thread's samples as a V8 CPU profile (`Profile` and
   `ProfileChunk` events), which Perfetto's JSON importer reads as stack samples on the
-  thread's track, with a flame graph of a selection.
+  thread's track, named where the thread has a name, with a flame graph of a selection.
 
 ### Frame records
 
@@ -534,8 +540,9 @@ It switches the kernel's `sample` category on with `traceControl` for that many 
 ten at most, then back to what it was, and reads what the buffers hold through the
 Logger's `readTrace`, which asks the kernel with `traceReadKernel` and needs the right to
 read the log: `sample` declares `logger:read`. The first read records the name of every
-live process and the objects each has placed, as `traceFlushKernel` does. Records
-already buffered when it starts, from a boot that traced, are read and dropped first.
+live process and named thread, and the objects each process has placed, as
+`traceFlushKernel` does. Records already buffered when it starts, from a boot that traced,
+are read and dropped first.
 `-c` names other kernel categories, `sched` among them; what programs record themselves
 never reaches the kernel's buffers, so is not captured. The file is the `TRACE` lines a
 flush would have written, which the build machine reports on as on any log, naming

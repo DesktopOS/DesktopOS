@@ -14828,7 +14828,8 @@ static int useKernelTracing() {
 // sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling on
 // for a second, reads the records back through the Logger rather than the log, and writes them to a
 // file. A thread kept busy meanwhile gives it something to sample, and the file must hold samples:
-// records of the sample kind, in the lines tools/trace-report.py reads.
+// records of the sample kind, in the lines tools/trace-report.py reads. The busy thread is named,
+// and the file must name it, as a drain names every live thread that has a name.
 static void logOutput(const char *program, const std::string &output);
 
 static int samplesARunningSystem() {
@@ -14836,8 +14837,16 @@ static int samplesARunningSystem() {
   auto path = onTestData("/Sampled.trace");
   unlink(path.c_str());
 
+  static constexpr char kSpinnerName[] = "sampled spinner";
   std::atomic_bool busy{true};
-  std::thread spinner([&busy] {
+  std::atomic<uint64_t> spinnerId{0};
+  std::thread spinner([&busy, &spinnerId] {
+    pthread_setname_np(pthread_self(), kSpinnerName);
+    desktop::ObjectInfo self{};
+    if (desktop::base::objectInfo(desktop::kCurrentThread, &self) ==
+        desktop::SystemCallError::kSuccess) {
+      spinnerId = self.id;
+    }
     while (busy.load(std::memory_order_relaxed)) {
     }
   });
@@ -14859,6 +14868,7 @@ static int samplesARunningSystem() {
   std::string line;
   size_t lines = 0;
   size_t samples = 0;
+  auto named = false;
   while (std::getline(file, line)) {
     if (!line.starts_with(kPrefix)) {
       continue;
@@ -14887,6 +14897,12 @@ static int samplesARunningSystem() {
       desktop::TraceRecord record;
       memcpy(&record, bytes.data() + at, sizeof(record));
       samples += record.kind == desktop::TraceKind::kSample;
+      if ((record.kind == desktop::TraceKind::kThread) && (record.thread == spinnerId) &&
+          (at + sizeof(record) + record.nameLength <= bytes.size()) &&
+          (std::string_view(reinterpret_cast<const char *>(bytes.data() + at + sizeof(record)),
+                            record.nameLength) == kSpinnerName)) {
+        named = true;
+      }
       at += desktop::traceRecordSpan(record);
     }
   }
@@ -14894,6 +14910,10 @@ static int samplesARunningSystem() {
   debugf("  sample wrote %zu line(s) holding %zu sample(s).\n", lines, samples);
   if (samples < 100) {
     debugf("  a processor busy for a second was sampled fewer than 100 times.\n");
+    ++failures;
+  }
+  if (!named) {
+    debugf("  The file did not name the busy thread.\n");
     ++failures;
   }
 

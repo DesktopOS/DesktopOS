@@ -86,6 +86,11 @@ enum class TraceKind : uint8_t {
   // is on the wire, a TraceMessageHandle for each handle described, then as much of the payload as
   // fits.
   kMessage,
+
+  // Names a thread: `thread` is its ID, `argument` its process's, and the name what threadSetName
+  // last set. Written beside kProcess when the kernel's records are drained, for each live thread
+  // with a name, since samples and switch records carry only IDs.
+  kThread,
 };
 
 // Record categories, which callers filter on. A bit mask rather than a level because categories are

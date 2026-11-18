@@ -39,12 +39,43 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
 }
 
 namespace {
-// Records the name of every live process, and the objects each has placed, into the buffers.
-// Samples and scheduling records carry only IDs (the scheduler should not copy names on every
-// switch), so a drain adds them first. At passive level with nothing held, so walking the live list
-// is allowed here, unlike at the switch. Only a process that started and exited between two drains
-// goes unnamed, and the report shows "process <id>" for it. `always` records them whether or not a
-// category that needs them is still on, for a reader that switched sampling off before draining.
+// Records the name of each of a process's threads that has one.
+void nameThreads(uint64_t process, TraceCategory category) {
+  // Few at a time, since each entry carries a 64-byte name and this is on the kernel stack.
+  constexpr size_t kBatch = 8;
+  desktop::ThreadListEntry entries[kBatch];
+  uint64_t after = 0;
+
+  for (;;) {
+    size_t reported = 0;
+    if (!Process::listThreads(process, after, entries, kBatch, reported) || !reported) {
+      return;
+    }
+
+    for (size_t index = 0; index < reported; ++index) {
+      auto &entry = entries[index];
+      entry.name[sizeof(entry.name) - 1] = '\0';
+      if (entry.name[0]) {
+        kernel::traceRecord(TraceKind::kThread, category, entry.name, entry.id, process, 0);
+      }
+
+      // listThreads includes the cursor ID, as list() does.
+      after = entry.id + 1;
+    }
+
+    if (reported < kBatch) {
+      return;
+    }
+  }
+}
+
+// Records the name of every live process and of each of its threads, and the objects each has
+// placed, into the buffers. Samples and scheduling records carry only IDs (the scheduler should not
+// copy names on every switch), so a drain adds them first. At passive level with nothing held, so
+// walking the live list is allowed here, unlike at the switch. Only a process or thread that
+// started and exited between two drains goes unnamed, and the report shows its number. `always`
+// records them whether or not a category that needs them is still on, for a reader that switched
+// sampling off before draining.
 void nameProcesses(bool always) {
   auto sampling = always || kernel::traceEnabled(TraceCategory::kSample);
   if (kernel::traceEnabled(TraceCategory::kSched) || sampling) {
@@ -68,9 +99,9 @@ void nameProcesses(bool always) {
         memcpy(name, entries[index].name, length);
         name[length] = '\0';
 
-        kernel::traceRecord(TraceKind::kProcess,
-                            sampling ? TraceCategory::kSample : TraceCategory::kSched, name, 0,
-                            entries[index].id, 0);
+        auto category = sampling ? TraceCategory::kSample : TraceCategory::kSched;
+        kernel::traceRecord(TraceKind::kProcess, category, name, 0, entries[index].id, 0);
+        nameThreads(entries[index].id, category);
 
         // list() includes the cursor ID, so the next batch starts one past the last ID reported.
         after = entries[index].id + 1;
