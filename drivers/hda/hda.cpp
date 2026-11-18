@@ -694,6 +694,10 @@ struct BoundDevice {
     require(co_await pause(1000), "HDA reset timer failed");
     write<uint32_t>(kGctl, 1);
     require(co_await wait<uint32_t>(kGctl, 1, 1), "HDA controller did not leave reset");
+    // Unsolicited responses taken into the response ring, as Linux's azx_init_chip has them;
+    // otherwise the controller drops them. Only the HDMI codec's pins are told to send any.
+    constexpr uint32_t kAcceptUnsolicited = 1u << 8;
+    write<uint32_t>(kGctl, read<uint32_t>(kGctl) | kAcceptUnsolicited);
     // Codecs ask for an address within 521 us of the link leaving reset. One just given power
     // again may be slower, so give it up to 100 ms before discovery finds no codec.
     require(co_await pause(1000), "HDA codec discovery timer failed");
