@@ -69,13 +69,21 @@ double at(std::vector<double> &values, double fraction) {
   return values[index];
 }
 
-// "median 0.42, 90% 0.80, most 1.20 ms", or "none" for nothing.
-std::string spread(std::vector<double> values) {
+// "8.29" for 8,294,400 pixels.
+std::string megapixels(double pixels) {
+  char text[32];
+  snprintf(text, sizeof(text), "%.2f", pixels / 1e6);
+  return text;
+}
+
+// "median 0.42, 90% 0.80, most 1.20 ms" by default, or "none" for nothing.
+std::string spread(std::vector<double> values, std::string (*format)(double) = milliseconds,
+                   const char *unit = "ms") {
   if (values.empty()) {
     return "none";
   }
-  return "median " + milliseconds(at(values, 0.5)) + ", 90% " + milliseconds(at(values, 0.9)) +
-         ", most " + milliseconds(at(values, 1.0)) + " ms";
+  return "median " + format(at(values, 0.5)) + ", 90% " + format(at(values, 0.9)) + ", most " +
+         format(at(values, 1.0)) + " " + unit;
 }
 
 // What a stretch of passes did, as a line.
@@ -86,6 +94,7 @@ std::string describe(const std::vector<Pass> &passes) {
   size_t scanned = 0;
   size_t missed = 0;
   std::vector<double> drawn;
+  std::vector<double> pixels;
   std::vector<double> gpu;
   std::vector<double> present;
   for (const auto &pass : passes) {
@@ -93,6 +102,7 @@ std::string describe(const std::vector<Pass> &passes) {
     missed += pass.missed ? 1 : 0;
     if (!pass.scannedOut) {
       drawn.push_back(pass.composite);
+      pixels.push_back(static_cast<double>(pass.pixels));
       if (pass.gpu) {
         gpu.push_back(pass.gpu);
       }
@@ -107,7 +117,8 @@ std::string describe(const std::vector<Pass> &passes) {
     text += ", " + std::to_string(missed) + " missed their refresh";
   }
   if (!drawn.empty()) {
-    text += "; recording median " + milliseconds(at(drawn, 0.5)) + " ms";
+    text += "; median " + megapixels(at(pixels, 0.5)) + " MP, recording median " +
+            milliseconds(at(drawn, 0.5)) + " ms";
   }
   if (!gpu.empty()) {
     text += ", GPU median " + milliseconds(at(gpu, 0.5)) + " ms, most " +
@@ -234,6 +245,7 @@ desktop::base::Task watch(desktop::base::Executor &executor, Options options, in
 
   printf("All:   %s\n", describe(all).c_str());
   std::vector<double> apart;
+  std::vector<double> drawnPixels;
   std::vector<double> recording;
   std::vector<double> gpu;
   std::vector<double> presenting;
@@ -244,6 +256,7 @@ desktop::base::Task watch(desktop::base::Executor &executor, Options options, in
       apart.push_back(static_cast<double>(pass.began - all[index - 1].began));
     }
     if (!pass.scannedOut) {
+      drawnPixels.push_back(static_cast<double>(pass.pixels));
       recording.push_back(pass.composite);
       if (pass.gpu) {
         gpu.push_back(pass.gpu);
@@ -255,6 +268,7 @@ desktop::base::Task watch(desktop::base::Executor &executor, Options options, in
     }
   }
   printf("Between passes' starts: %s\n", spread(apart).c_str());
+  printf("Pixels drawn:           %s\n", spread(drawnPixels, megapixels, "MP").c_str());
   printf("Recording:              %s\n", spread(recording).c_str());
   printf("Drawing on the GPU:     %s\n", spread(gpu).c_str());
   printf("Presenting:             %s\n", spread(presenting).c_str());

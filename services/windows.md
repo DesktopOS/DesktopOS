@@ -2008,9 +2008,9 @@ presented it.
 
 `passes [-o output] [seconds]` ([passes.cpp](../apps/displays/passes.cpp)) watches them on the
 machine, for ten seconds unless told otherwise: the outputs, then a line a second with how many
-passes ran, how many showed a buffer as it is or missed their refresh, and their recording, GPU
-and presenting times, then the spread of each over the whole watch and of the time between
-passes' starts. A pass that drew nothing is not recorded, so a window whose commits change
+passes ran, how many showed a buffer as it is or missed their refresh, the pixels they drew and
+their recording, GPU and presenting times, then the spread of each over the whole watch and of
+the time between passes' starts. A pass that drew nothing is not recorded, so a window whose commits change
 nothing on the screen, such as a tab the compositor holds back behind another (see
 [Layout and decorations](#layout-and-decorations)), makes no lines; `hey` lists which windows
 it counts as hidden.
