@@ -662,6 +662,9 @@ static int wsi_desktop_present_thread(void *argument) {
           .flags = DESKTOP_GPU_PRESENT_WAIT,
           .modifier = image->base.drm_modifier,
           .output = chain->output,
+          /* A layout with compression metadata the display reads has it as its second plane. */
+          .meta_offset = image->base.num_planes > 1 ? image->base.offsets[1] : 0,
+          .meta_pitch = image->base.num_planes > 1 ? image->base.row_pitches[1] : 0,
       };
       uint32_t timeline = 0;
       uint64_t completion = 0;

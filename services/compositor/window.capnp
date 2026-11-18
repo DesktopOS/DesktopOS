@@ -27,9 +27,18 @@ enum PixelFormat {
   xrgb8888 @0;
 
   # Translucent, four bytes a pixel in little-endian 0xAARRGGBB with the color premultiplied by the
-  # alpha. The compositor blends it over what is beneath. Window.acquire only; Window.attach takes
-  # xrgb8888. See services/windows.md, Translucent windows.
+  # alpha. The compositor blends it over what is beneath. See services/windows.md, Translucent
+  # windows.
   argb8888 @1;
+}
+
+# One of a GPU buffer's memory planes after its pixels, as Vulkan's vkGetImageSubresourceLayout
+# gives it for a layout named by a DRM format modifier: where it starts in the memory, and its
+# rows' pitch. For AMD's DCC these hold the compression metadata, and the pitch is in pixels of the
+# surface rather than bytes.
+struct BufferPlane {
+  offset @0 :UInt32;
+  pitch @1 :UInt32;
 }
 
 # Keyboard and pointer events a window receives.
@@ -924,18 +933,22 @@ interface Window {
   # the compositor allocates: `resource` is a channel to a GpuResource of the GPU the compositor
   # composes with (drivers/gpu.capnp), and is consumed. The pixels are `width` by `height` in
   # `format`, `stride` bytes apart from `offset` bytes into the memory, tiled as the DRM format
-  # modifier `modifier` says: zero, for linear, or one of the GPU's presentModifiers. An argb8888
+  # modifier `modifier` says: zero, for linear, or one of the GPU's presentModifiers. `planes` are
+  # the layout's memory planes after the pixels, in order, as many as the modifier has: none for
+  # linear and plain tiles, and its compression metadata for a layout with DCC. An argb8888
   # buffer is blended over what is beneath the window, as an acquired one is. The memory stays
   # charged to the client's GPU context. The compositor only samples it, and the commit that
   # replaces it reports when it has stopped, as for any buffer. Commit it with a ready fence, or once
-  # the GPU has finished drawing it.
+  # the GPU has finished drawing it, and a buffer with compression metadata once its drawing has been
+  # made presentable, as Vulkan's present layout makes it.
   #
   # kNoCall where the compositor composes on the CPU or its GPU cannot share memory, kNotFound for a
   # resource of another GPU, kInvalid for a zero or oversized dimension, rows narrower than the
-  # width, a format or layout the compositor does not sample, or a layout larger than the memory,
-  # and kNoMemory past eight buffers.
+  # width, a format or layout the compositor does not sample, planes that are not the layout's, or
+  # a layout larger than the memory, and kNoMemory past eight buffers.
   attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
-              format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64)
+              format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64,
+              planes :List(BufferPlane))
       -> (buffer :UInt32);
 
   # Opens a HUD surface of the panel: an overlay with no frame that the compositor places by

@@ -162,7 +162,9 @@ the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the driver's
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
 dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
 display's GPU, since RADV drew it through the `gpu` device, which cannot present (see
-[GPU devices](../../drivers/gpu.md#gpu-devices)), and each present names the image's modifier. `vkQueuePresentKHR` queues
+[GPU devices](../../drivers/gpu.md#gpu-devices)), and each present names the image's modifier and,
+for a layout with compression metadata, where the image's second plane, the metadata the display
+reads, starts and its pitch. `vkQueuePresentKHR` queues
 the image and returns. The swapchain's present thread takes queued images in order. It waits
 on the CPU for the fence Mesa's WSI signals behind each frame's rendering, since nothing here
 waits for a buffer implicitly. Then it presents the image and waits until it is on the
@@ -207,7 +209,8 @@ formats, FIFO presentation, and opaque or premultiplied composite alpha: a swapc
 premultiplied alpha attaches its images as `argb8888`, which the compositor blends over what is
 beneath the window ([translucent windows](../../services/windows.md#translucent-windows)).
 Swapchain images are made as the display backend's are, in the
-GPU's scan-out layouts or linear, exported, and attached to the window as its buffers
+GPU's scan-out layouts or linear, exported, and attached to the window as its buffers, each with
+the memory planes its layout has after the pixels
 ([Buffers drawn on a GPU](../../services/windows.md#buffers-drawn-on-a-gpu)). The present thread
 waits for each frame's rendering on the CPU, commits the image, and waits for the compositor's
 answer, which comes once it has drawn the frame for the screen and frees the image the frame

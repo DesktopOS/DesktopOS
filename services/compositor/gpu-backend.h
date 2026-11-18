@@ -54,6 +54,10 @@ struct Scanout {
   uint32_t stride = 0;
   uint32_t offset = 0;
   uint64_t modifier = 0;
+  // Where the compression metadata the display reads is, for a layout with any: the modifier's
+  // second plane.
+  uint32_t metaOffset = 0;
+  uint32_t metaPitch = 0;
 
   // Set once the display would not show it, after which it is composed as any other buffer.
   std::atomic<bool> refused = false;

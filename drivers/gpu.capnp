@@ -135,12 +135,16 @@ interface GpuResource {
   # finished pixels when this is called. With `wait`, it answers only once the blob is on the
   # screen, for a caller that cannot read the progress page of the context that made it.
   # `modifier` is the blob's layout as a DRM format modifier: zero, DRM_FORMAT_MOD_LINEAR, or one
-  # of the GPU's presentModifiers.
+  # of the GPU's presentModifiers. A layout carrying compression metadata the display reads names
+  # where it is: `metaOffset` bytes into the blob, the start of the modifier's second plane, with
+  # rows `metaPitch` apart, that plane's pitch as Vulkan and DRM give it, which for AMD's DCC is
+  # in pixels of the surface rather than bytes. Both are zero for any other layout.
   #
   # Only a channel made or adopted through a display's accelerator can present, since the screen is
   # the display's: one made through a gpu device answers kAccessDenied. See drivers/gpu.md.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
-              stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64, output :UInt32)
+              stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64, output :UInt32,
+              metaOffset :UInt32, metaPitch :UInt32)
           -> (completion :UInt64, timeline :UInt32);
 
   # Permanently closes the resource, for every channel to it. Closing the last channel has the same

@@ -282,6 +282,9 @@ public:
     } else if (modifier != DRM_FORMAT_MOD_LINEAR) {
       sized = false;
     }
+    if (request.getMetaOffset() || request.getMetaPitch()) {
+      sized = false;
+    }
     if (!sized || (request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
         ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8)) ||
         ((object_->buffer->gpu() + offset) % alignment) || (offset > object_->buffer->size()) ||

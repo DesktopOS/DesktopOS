@@ -61,7 +61,9 @@ AMD driver's flips are. With `DESKTOP_GPU_PRESENT_WAIT` it returns only once the
 resource is on the screen, for a caller that cannot read the progress page of the context
 that made it, as with an import. The presentation names the resource's layout as a DRM
 format modifier: linear, which every presenting GPU takes, or one of the
-`present_modifiers` its capabilities list, as the AMD driver's GFX9 tiled layout is.
+`present_modifiers` its capabilities list, as the AMD driver's GFX9 tiled layouts are. A layout
+whose compression metadata the display reads, as the AMD driver's DCC layout's is, also names
+where that metadata is in the resource and its pitch: the modifier's second plane.
 
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to

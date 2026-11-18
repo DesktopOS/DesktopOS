@@ -834,12 +834,17 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   imported->destroyImage = reinterpret_cast<PFN_vkDestroyImage>(deviceProc("vkDestroyImage"));
   imported->freeMemory = reinterpret_cast<PFN_vkFreeMemory>(deviceProc("vkFreeMemory"));
 
-  VkSubresourceLayout plane{.offset = layout.offset, .rowPitch = layout.rowBytes};
+  // Every memory plane the modifier has, or the driver refuses the image: the pixels, then the
+  // planes after them.
+  std::vector<VkSubresourceLayout> planes{{.offset = layout.offset, .rowPitch = layout.rowBytes}};
+  for (const auto &plane : layout.planes) {
+    planes.push_back({.offset = plane.offset, .rowPitch = plane.rowPitch});
+  }
   VkImageDrmFormatModifierExplicitCreateInfoEXT explicitLayout{
       .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
       .drmFormatModifier = layout.modifier,
-      .drmFormatModifierPlaneCount = 1,
-      .pPlaneLayouts = &plane};
+      .drmFormatModifierPlaneCount = static_cast<uint32_t>(planes.size()),
+      .pPlaneLayouts = planes.data()};
   VkExternalMemoryImageCreateInfo external{.sType =
                                                VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
                                            .pNext = &explicitLayout,
@@ -906,9 +911,10 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
 
   // Graphite has no tiling for DRM format modifiers, and uses the tiling only to choose which
   // format features to check, so a tiled layout is described to it as optimal. The image is
-  // described as in the general layout, where the producer's writes are kept; Graphite then keeps
-  // it in a sampling layout while the producer goes on writing it there, which a layout without
-  // compression metadata, as every one the window system takes is, leaves alone.
+  // described as in the general layout, where the producer's writes are kept, rather than as
+  // undefined, which would have the driver reset any compression metadata; Graphite then keeps it
+  // in a sampling layout. An image only sampled is never written by the driver either, even to
+  // change its metadata between layouts: RADV keeps a read-only image compressed in every one.
   auto tiling = (layout.modifier == 0) ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL;
   skgpu::graphite::VulkanTextureInfo textureInfo(VK_SAMPLE_COUNT_1_BIT, skgpu::Mipmapped::kNo, 0,
                                                  kFormat, tiling, kUsage, VK_SHARING_MODE_EXCLUSIVE,

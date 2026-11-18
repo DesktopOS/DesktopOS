@@ -6,6 +6,7 @@
 #include <desktop/export.h>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace desktop::drawing {
 class VulkanDevice;
@@ -13,12 +14,20 @@ class VulkanSharedImage;
 struct VulkanSwapchain;
 
 // How an image another process drew lies in its memory, as that process describes it: B8G8R8A8
-// pixels in one plane, `rowBytes` apart from `offset`, in the layout a DRM format modifier names.
+// pixels `rowBytes` apart from `offset`, in the layout a DRM format modifier names, and that
+// layout's memory planes after the pixels, as many as the modifier has: none for linear and plain
+// tiles, and the compression metadata of a layout with DCC.
 struct VulkanImageLayout {
+  struct Plane {
+    uint32_t offset = 0;
+    uint32_t rowPitch = 0;
+  };
+
   SkISize size;
   uint32_t rowBytes = 0;
   uint32_t offset = 0;
   uint64_t modifier = 0;
+  std::vector<Plane> planes;
 };
 
 // A Vulkan device and a Skia Graphite context drawing on it, offscreen or, through VulkanDisplay,
@@ -83,8 +92,10 @@ public:
   // layout, or the layout does not fit in the memory.
   //
   // The producer may go on writing the image. A sample sees what was written by work that finished
-  // before the submission sampling it, provided the layout keeps no compression metadata, which
-  // Vulkan does not otherwise promise across layouts. See library/drawing/README.md.
+  // before the submission sampling it, once the producer has left the image in a layout another
+  // device can read, as Vulkan's present layout is: until then a layout with compression metadata
+  // may hold fast clears, which the producer resolves on that transition, and the image is never
+  // written here. See library/drawing/README.md.
   sk_sp<SkImage> importImage(skgpu::graphite::Recorder &recorder, int descriptor,
                              const VulkanImageLayout &layout, uint64_t available, std::string &why,
                              bool premultiplied = false);

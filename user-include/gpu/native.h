@@ -209,7 +209,10 @@ Export desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *co
 // One plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes into the
 // resource, DESKTOP_GPU_PRESENT_* flags, its layout as a DRM format modifier: zero for linear, or
 // one of the GPU's present_modifiers, and the identifier of the output to show it on, as
-// desktop_gpu_display_outputs gives it. It must be that output's lit size.
+// desktop_gpu_display_outputs gives it. It must be that output's lit size. A layout carrying
+// compression metadata the display reads has it `meta_offset` bytes into the resource, in rows
+// `meta_pitch` apart: the modifier's second plane, as Vulkan's vkGetImageSubresourceLayout gives
+// it, whose pitch for AMD's DCC is in pixels of the surface. Both are zero for any other layout.
 typedef struct desktop_gpu_presentation {
   uint32_t width;
   uint32_t height;
@@ -219,6 +222,8 @@ typedef struct desktop_gpu_presentation {
   uint32_t flags;
   uint64_t modifier;
   uint32_t output;
+  uint32_t meta_offset;
+  uint32_t meta_pitch;
 } desktop_gpu_presentation;
 
 // Shows the resource on an output of the display whose GPU this is, if it was made or imported

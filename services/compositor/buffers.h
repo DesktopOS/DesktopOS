@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace desktop::compositor {
 
@@ -91,6 +92,12 @@ struct Drawn {
 
 // How a buffer drawn on the GPU lies in its memory, as Window.attach gives it.
 struct GpuLayout {
+  // One of the layout's memory planes after the pixels.
+  struct Plane {
+    uint32_t offset = 0;
+    uint32_t pitch = 0;
+  };
+
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t stride = 0;
@@ -100,6 +107,8 @@ struct GpuLayout {
   // Whether the pixels are premultiplied 0xAARRGGBB, which the Scene blends over what is beneath,
   // rather than opaque ones whose top byte is unused.
   bool premultiplied = false;
+  // The modifier's memory planes after the pixels: its compression metadata, if it has any.
+  std::vector<Plane> planes;
 };
 
 // Makes window buffers and says which image the Scene draws each with. The Screen's is the

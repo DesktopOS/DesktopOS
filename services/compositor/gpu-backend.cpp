@@ -198,9 +198,9 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
                                               const GpuLayout &layout,
                                               std::span<const SkISize> showable, std::string &why,
                                               desktop::SystemCallError &error) {
-  // Layouts with compression metadata are refused: the image is sampled in a layout the client goes
-  // on writing it in, which only a layout without metadata keeps the same. The display's own
-  // layouts are such, and a buffer in one could later be scanned out directly.
+  // Linear, or one of the display's own layouts, so a buffer in one could later be scanned out
+  // directly. Those may carry compression metadata, which the client resolves before committing,
+  // as Vulkan's present layout does, and which sampling never changes (importImage).
   error = desktop::SystemCallError::kInvalid;
   desktop_gpu_capabilities capabilities = {};
   auto offered = layout.modifier == 0;
@@ -241,7 +241,11 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
       {static_cast<int>(layout.width), static_cast<int>(layout.height)},
       layout.stride,
       layout.offset,
-      layout.modifier};
+      layout.modifier,
+      {}};
+  for (const auto &plane : layout.planes) {
+    imported.planes.push_back({plane.offset, plane.pitch});
+  }
   // An opaque buffer an output's size may make up the whole of that output, which can then show it
   // as it is, if the driver takes its layout and memory, which it says only when asked to show it.
   // Made before the import below, which takes the descriptor.
@@ -260,6 +264,10 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
       scanout->stride = layout.stride;
       scanout->offset = layout.offset;
       scanout->modifier = layout.modifier;
+      if (!layout.planes.empty()) {
+        scanout->metaOffset = layout.planes.front().offset;
+        scanout->metaPitch = layout.planes.front().pitch;
+      }
     }
   }
 
@@ -396,6 +404,8 @@ void *GpuBackend::wait(void *argument) {
           .flags = DESKTOP_GPU_PRESENT_WAIT,
           .modifier = scanout.modifier,
           .output = backend.output_,
+          .meta_offset = scanout.metaOffset,
+          .meta_pitch = scanout.metaPitch,
       };
       uint32_t timeline = 0;
       uint64_t completion = 0;

@@ -566,6 +566,8 @@ desktop::base::Task presentResource(desktop_gpu_resource &resource,
   request.setWait(presentation.flags & DESKTOP_GPU_PRESENT_WAIT);
   request.setModifier(presentation.modifier);
   request.setOutput(presentation.output);
+  request.setMetaOffset(presentation.meta_offset);
+  request.setMetaPitch(presentation.meta_pitch);
   auto presented = co_await request.send();
   okay = presented.ok();
   if (okay) {

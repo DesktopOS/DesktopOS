@@ -41,6 +41,9 @@ namespace desktop::compositor {
 class WindowService : public desktop::rpc::Window::Service {
   static constexpr uint32_t kMaximumExtent = 8192;
   static constexpr size_t kMaximumBuffers = 8;
+  // A DRM format modifier's memory planes after a GPU buffer's pixels: at most three, since DRM
+  // gives a layout four.
+  static constexpr size_t kMaximumPlanes = 3;
   static constexpr size_t kQueuedInput = 256;
 
   struct Storage {
@@ -1211,11 +1214,17 @@ public:
     GpuLayout layout{parameters.getWidth(),    parameters.getHeight(),
                      parameters.getStride(),   parameters.getOffset(),
                      parameters.getModifier(), format == ::PixelFormat::ARGB8888};
+    auto planes = parameters.getPlanes();
+    if (planes.size() <= kMaximumPlanes) {
+      for (auto plane : planes) {
+        layout.planes.push_back({plane.getOffset(), plane.getPitch()});
+      }
+    }
     auto resource = context.paramHandles.resource.take();
     if (layout.width == 0 || layout.height == 0 || layout.width > kMaximumExtent ||
         layout.height > kMaximumExtent || layout.stride < layout.width * sizeof(uint32_t) ||
         (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888) ||
-        !resource.valid()) {
+        (planes.size() > kMaximumPlanes) || !resource.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }

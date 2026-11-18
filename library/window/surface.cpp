@@ -87,9 +87,10 @@ int desktop_window_surface_configuration(desktop_window_surface *surface,
 
 int desktop_window_surface_attach(desktop_window_surface *surface, int descriptor, uint32_t width,
                                   uint32_t height, uint32_t stride, uint32_t offset,
-                                  uint64_t modifier, int premultiplied, uint32_t *buffer) {
+                                  uint64_t modifier, const desktop_window_plane *planes,
+                                  uint32_t plane_count, int premultiplied, uint32_t *buffer) {
   const auto *files = base::fileOperations();
-  if (!surface || !buffer || !files || !files->readHandle) {
+  if (!surface || !buffer || !files || !files->readHandle || (plane_count && !planes)) {
     return -1;
   }
   Handle held;
@@ -106,6 +107,11 @@ int desktop_window_surface_attach(desktop_window_surface *surface, int descripto
     request.setStride(stride);
     request.setOffset(offset);
     request.setModifier(modifier);
+    auto list = request.initPlanes(plane_count);
+    for (uint32_t index = 0; index < plane_count; ++index) {
+      list[index].setOffset(planes[index].offset);
+      list[index].setPitch(planes[index].pitch);
+    }
     auto answer = request.send().wait();
     if (!answer.ok()) {
       return -1;

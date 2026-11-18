@@ -587,9 +587,9 @@ is the C interface Mesa uses over one: blocking calls any thread may make.
 
 `Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
 `GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
-naming its layout, and its format, `xrgb8888` for an opaque buffer or `argb8888` for a
-[translucent](#translucent-windows) one. The client allocates this memory, unlike every other buffer, which the
-compositor mints:
+naming its layout, the layout's memory planes after the pixels, and its format, `xrgb8888` for an
+opaque buffer or `argb8888` for a [translucent](#translucent-windows) one. The client allocates
+this memory, unlike every other buffer, which the compositor mints:
 
 - **It stays charged to the client's GPU context**, whose memory the AMD driver caps per
   context. Memory the compositor allocated would count against the compositor's context, which
@@ -600,9 +600,15 @@ compositor mints:
 - **Nothing is taken on trust.** The compositor opens the resource through its own connection
   to the GPU, which says whether it is that GPU's (`kNotFound` if not) and how large it is. The
   layout must fit in that size, so sampling it cannot read past the memory, which would lose the
-  compositor's GPU context. Only layouts without compression metadata are taken: linear, or one
-  of the GPU's `presentModifiers`, which the display can also show as they are. The buffer is sampled
-  in place in a layout the client goes on writing in, which only such a layout keeps the same.
+  compositor's GPU context. Only linear and the GPU's `presentModifiers` are taken, layouts the
+  display can also show as they are. One of those may carry compression metadata, AMD's DCC, in
+  planes after the pixels, which the client names; the driver refuses an image whose planes are
+  not where its layout puts them, and the size check covers them too.
+- **The client leaves each buffer readable.** A buffer with compression metadata may hold fast
+  clears only the device that drew it can decode until it moves to Vulkan's present layout, which
+  resolves them. Mesa's window surface commits an image only after that, since Vulkan presents
+  only from that layout. The compositor samples the buffer as it is and never writes it, even to
+  change its metadata (see [the drawing library](../library/drawing/README.md#imported-images)).
 
 The compositor's RADV imports the memory, which attaches the client's buffer to the
 compositor's own GPU context (`GpuContext.attach`, [drivers/gpu.md](../drivers/gpu.md#sharing-memory-between-contexts)).

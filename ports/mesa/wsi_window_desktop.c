@@ -516,12 +516,20 @@ static VkResult wsi_window_image_init(struct wsi_window_swapchain *chain,
     return result;
   }
 
-  /* One plane, in a layout the swapchain offered, which the compositor samples in place. */
-  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0) ||
-      desktop_window_surface_attach(chain->connection, image->base.dma_buf_fd, chain->width,
+  /* In a layout the swapchain offered, which the compositor samples in place: the pixels, then any
+   * planes of compression metadata the layout has, all in the one memory. */
+  desktop_window_plane planes[3];
+  uint32_t plane_count = image->base.num_planes ? image->base.num_planes - 1 : 0;
+  if (!image->base.num_planes || (plane_count > ARRAY_SIZE(planes)) || (image->base.dma_buf_fd < 0))
+    return VK_ERROR_INITIALIZATION_FAILED;
+  for (uint32_t i = 0; i < plane_count; i++) {
+    planes[i].offset = image->base.offsets[i + 1];
+    planes[i].pitch = image->base.row_pitches[i + 1];
+  }
+  if (desktop_window_surface_attach(chain->connection, image->base.dma_buf_fd, chain->width,
                                     chain->height, image->base.row_pitches[0],
-                                    image->base.offsets[0], image->base.drm_modifier,
-                                    chain->premultiplied, &image->buffer))
+                                    image->base.offsets[0], image->base.drm_modifier, planes,
+                                    plane_count, chain->premultiplied, &image->buffer))
     return VK_ERROR_INITIALIZATION_FAILED;
   image->attached = true;
   return VK_SUCCESS;
@@ -549,8 +557,8 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   if (!chain)
     return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-  /* The GPU's scan-out layouts, which render faster, then linear: the layouts without compression
-   * metadata the compositor samples. wsi_configure_native_image copies the list. */
+  /* The GPU's scan-out layouts, which render faster, then linear: the layouts the compositor
+   * samples, and can show as they are. wsi_configure_native_image copies the list. */
   desktop_gpu_capabilities capabilities = {0};
   desktop_gpu_get_capabilities(gpu, &capabilities);
   uint64_t offered[8];
