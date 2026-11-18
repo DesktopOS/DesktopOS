@@ -445,6 +445,11 @@ public:
   // The name, terminated, into a buffer of kThreadNameSize bytes; empty if none was set.
   void copyName(char *into);
 
+  // The same without the name's lock, for the processor running this thread at a level too high to
+  // take it, such as the lockup watchdog's check in the timer interrupt. A running thread cannot be
+  // destroyed under its own processor; a name being set meanwhile may come out a mix of the two.
+  void copyNameUnlocked(char *into) const;
+
   // Creates a kernel thread in the caller's process, starting at `address` with `context` as its
   // argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);

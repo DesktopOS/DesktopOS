@@ -6760,7 +6760,8 @@ static desktop::base::Task readPreviousLog(desktop::base::Executor &executor,
 
 // After a warm reset, a PC's Logger reads what the boot before kept. tools/run.py --power restart
 // boots a second time in the same machine and names text the first boot wrote with
-// previouslog=, hyphens standing for the spaces a boot option cannot hold, which must be there.
+// previouslog=, hyphens standing for the spaces a boot option cannot hold and commas separating
+// several texts, each of which must be there.
 // Without it the last boot may or may not have left a log, and either answer is accepted. Either
 // way the kernel's copy is only for programs granted read-log, which this is not. See
 // kernel/boot.md#the-kept-log.
@@ -6815,8 +6816,18 @@ static int usePreviousLog() {
   }
 
   debugf("  The last boot left %zu bytes.\n", text.size());
-  if (text.find(expected) == std::string::npos) {
-    debugf("  The last boot's log does not hold \"%s\". It ends:\n", expected.c_str());
+  std::string missing;
+  for (size_t start = 0; start <= expected.size();) {
+    auto end = std::min(expected.find(',', start), expected.size());
+    auto wanted = expected.substr(start, end - start);
+    if (!wanted.empty() && (text.find(wanted) == std::string::npos)) {
+      missing = wanted;
+      break;
+    }
+    start = end + 1;
+  }
+  if (!missing.empty()) {
+    debugf("  The last boot's log does not hold \"%s\". It ends:\n", missing.c_str());
     auto tail = text.substr(text.size() > 2048 ? text.size() - 2048 : 0);
     size_t start = 0;
     while (start < tail.size()) {
@@ -14825,11 +14836,12 @@ static int useKernelTracing() {
   return failures;
 }
 
-// sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling on
-// for a second, reads the records back through the Logger rather than the log, and writes them to a
-// file. A thread kept busy meanwhile gives it something to sample, and the file must hold samples:
-// records of the sample kind, in the lines tools/trace-report.py reads. The busy thread is named,
-// and the file must name it, as a drain names every live thread that has a name.
+// sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling
+// and scheduling records on for two seconds, reads the records back through the Logger rather than
+// the log, once while recording and once after, and writes them to a file. A thread kept busy
+// meanwhile gives it something to sample, and the file must hold samples: records of the sample
+// kind, in the lines tools/trace-report.py reads. The busy thread is named, and the file must name
+// it, as a drain names every live thread that has a name.
 static void logOutput(const char *program, const std::string &output);
 
 static int samplesARunningSystem() {
@@ -14852,7 +14864,8 @@ static int samplesARunningSystem() {
   });
 
   long code = 0;
-  auto output = runToybox({"/Desktop/Apps/sample", "-t", "1", "-o", path}, code, failures);
+  auto output = runToybox({"/Desktop/Apps/sample", "-t", "2", "-c", "sample,sched", "-o", path},
+                          code, failures);
   busy = false;
   spinner.join();
   logOutput("sample", output);
@@ -14909,7 +14922,7 @@ static int samplesARunningSystem() {
 
   debugf("  sample wrote %zu line(s) holding %zu sample(s).\n", lines, samples);
   if (samples < 100) {
-    debugf("  a processor busy for a second was sampled fewer than 100 times.\n");
+    debugf("  a processor busy for two seconds was sampled fewer than 100 times.\n");
     ++failures;
   }
   if (!named) {

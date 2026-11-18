@@ -36,6 +36,17 @@ struct ProcessorLockup {
   // stopped, as one that no longer takes interrupts.
   std::atomic_uint64_t checks{0};
   std::atomic_uint64_t checkedAt{0};
+
+  // The `checkedAt` of the silence last warned about, so one silence is warned about once however
+  // many processors notice it, and a later one again.
+  std::atomic_uint64_t silenceWarned{0};
+
+  // What that warning found the processor running, for a hard lockup's panic, which cannot look it
+  // up: the text, and the running process ID it describes, published after it, or kNotDescribed,
+  // which is no process's ID nor kIdleProcessor.
+  static constexpr uint64_t kNotDescribed = ~uint64_t{0} - 1;
+  std::atomic_uint64_t describedProcess{kNotDescribed};
+  char described[128] = {};
 };
 
 // Called on the processor that is switching when it goes from a thread to its idle thread
@@ -52,8 +63,8 @@ void lockupRest(bool woke);
 // Called by the timer interrupt, at timer level, with the level the code it interrupted ran at.
 // Makes the check if one is due: panics with `frame` if this processor has spent too many checks
 // in a row at dispatch level or above without switching, and panics if another processor running a
-// thread has gone too long without a check of its own. Returns when the next check is due, or
-// kNoDeadline while the processor is idle.
+// thread has gone too long without a check of its own, after warning of either partway there.
+// Returns when the next check is due, or kNoDeadline while the processor is idle.
 uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now);
 
 // Starts the watchdog thread, which notices a processor that no longer takes interrupts, and arms

@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <algorithm>
+#include <base/system/system.h>
 #include <cstdio>
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
@@ -15,6 +16,7 @@
 #include <kernel/power.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 #include <kernel/timer.h>
 #include <vector>
 
@@ -61,11 +63,146 @@ constexpr uint64_t kShortestHardwareTimeout = 45;
 static_assert(kShortestHardwareTimeout * 1'000'000 >
               kWatchPeriod + kWatchSlack + kStuckChecks * kCheckPeriod);
 
+// How long a processor looks stuck or silent before a warning, well short of its panic: three
+// checks in a row stuck, at least four seconds, or four periods silent. A warning goes through the
+// debug port while the rest of the machine may still run, so a log kept on disk can hold it, and
+// what the processor was running, where the panic's report is never seen (watchdog.md).
+constexpr unsigned kWarnChecks = 3;
+constexpr uint64_t kSilentWarning = 4 * kCheckPeriod;
+static_assert((kWarnChecks < kStuckChecks) && (kSilentWarning < kSilentLimit));
+
+// Processors a mask can name, for the warnings a check hands to SilenceDpc.
+constexpr unsigned kMaskedProcessors = 64;
+
+// Writes what snprintf made of `line`, which may have been cut to fit `size`.
+void writeLine(const char *line, int length, size_t size) {
+  if (length > 0) {
+    debugWrite(line, std::min(static_cast<size_t>(length), size - 1));
+  }
+}
+
+// What this processor runs, for a report it makes on itself at any level: its own thread cannot be
+// destroyed under it, so the names are read without the locks a raised level rules out.
+void describeSelf(char *into, size_t size) {
+  const auto &block = *currentPcb();
+  auto *thread = block.currentThread;
+  if (!thread || (thread == block.idleThread.get())) {
+    snprintf(into, size, "its idle thread");
+    return;
+  }
+
+  char name[kThreadNameSize];
+  thread->copyNameUnlocked(name);
+  auto *process = thread->process();
+  snprintf(into, size, "thread %llu (%s) of process %llu (%s)",
+           static_cast<unsigned long long>(thread->getId()), name[0] ? name : "unnamed",
+           static_cast<unsigned long long>(process->getId()), process->getImageName().c_str());
+}
+
+// What another processor runs: the process it publishes the ID of, named from the live list, since
+// its thread and process could be destroyed while this read them. At dispatch level or below.
+uint64_t describeOther(unsigned number, char *into, size_t size) {
+  auto id = pcb(static_cast<int>(number))->runningProcessId.load(std::memory_order_relaxed);
+  if (id == kIdleProcessor) {
+    snprintf(into, size, "its idle thread");
+    return id;
+  }
+
+  ProcessListEntry entry{};
+  if (Process::list(id, &entry, 1) && (entry.id == id)) {
+    snprintf(into, size, "process %llu (%.*s)", static_cast<unsigned long long>(id),
+             static_cast<int>(entry.nameLength), entry.name);
+  } else {
+    snprintf(into, size, "process %llu", static_cast<unsigned long long>(id));
+  }
+  return id;
+}
+
+// What a warning found `number` running, if it still runs that process; else its process ID. Takes
+// no lock, for a panic.
+void describeRemembered(unsigned number, char *into, size_t size) {
+  const auto &block = *pcb(static_cast<int>(number));
+  auto id = block.runningProcessId.load(std::memory_order_relaxed);
+  if (block.lockup.describedProcess.load(std::memory_order_acquire) == id) {
+    snprintf(into, size, "%.*s", static_cast<int>(sizeof(block.lockup.described) - 1),
+             block.lockup.described);
+  } else if (id == kIdleProcessor) {
+    snprintf(into, size, "its idle thread");
+  } else {
+    snprintf(into, size, "process %llu", static_cast<unsigned long long>(id));
+  }
+}
+
+// Claims the warning about a silence since `checked`: true only for the first to notice it.
+bool claimSilence(ProcessorLockup &lockup, uint64_t checked) {
+  auto warned = lockup.silenceWarned.load(std::memory_order_relaxed);
+  return (warned != checked) &&
+         lockup.silenceWarned.compare_exchange_strong(warned, checked, std::memory_order_relaxed);
+}
+
+// Warns that `number` has taken no timer interrupt since the check its silence was claimed at,
+// unless it has checked since, and keeps what it runs for the panic. At dispatch level or below.
+void warnSilent(unsigned number) {
+  auto &lockup = pcb(static_cast<int>(number))->lockup;
+  auto checked = lockup.checkedAt.load(std::memory_order_relaxed);
+  if (checked != lockup.silenceWarned.load(std::memory_order_relaxed)) {
+    return;
+  }
+
+  lockup.describedProcess.store(ProcessorLockup::kNotDescribed, std::memory_order_relaxed);
+  auto id = describeOther(number, lockup.described, sizeof(lockup.described));
+  lockup.describedProcess.store(id, std::memory_order_release);
+
+  auto now = getMonotonicTicks();
+  char line[256];
+  auto length = snprintf(
+      line, sizeof(line),
+      "Lockup watchdog: processor %u has taken no timer interrupt for %llu seconds, running "
+      "%s; a hard lockup panics at %llu.\n",
+      number, static_cast<unsigned long long>((now > checked ? now - checked : 0) / 1'000'000),
+      lockup.described, static_cast<unsigned long long>(kSilentLimit / 1'000'000));
+  writeLine(line, length, sizeof(line));
+}
+
+// Processors whose silence a check claimed at timer level, which cannot look up what they run, for
+// SilenceDpc to warn about once the checking processor drops below dispatch level.
+std::atomic_uint64_t SilentProcessors{0};
+
+void warnSilentProcessors(void *) {
+  auto pending = SilentProcessors.exchange(0, std::memory_order_acq_rel);
+  for (unsigned number = 0; pending; ++number, pending >>= 1) {
+    if (pending & 1) {
+      warnSilent(number);
+    }
+  }
+}
+
+Dpc SilenceDpc(warnSilentProcessors);
+
+// Warns, from this processor's own check, that it has run kWarnChecks checks stuck: where, and in
+// what. At timer level, which the debug port takes writes from.
+void warnStuck(unsigned number, Irql interrupted, const TrapFrame *frame) {
+  char running[160];
+  describeSelf(running, sizeof(running));
+  char line[320];
+  auto length =
+      snprintf(line, sizeof(line),
+               "Lockup watchdog: processor %u has run at protection level %llu for %llu seconds "
+               "without switching, at %p in %s; a soft lockup panics at %llu.\n",
+               number, static_cast<unsigned long long>(interrupted),
+               static_cast<unsigned long long>((kWarnChecks - 1) * kCheckPeriod / 1'000'000),
+               reinterpret_cast<void *>(frame ? locateFrame(*frame).pc : 0), running,
+               static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000));
+  writeLine(line, length, sizeof(line));
+}
+
 [[noreturn]] void reportHardLockup(unsigned self, unsigned number, uint64_t silent) {
-  char message[160];
+  char running[sizeof(ProcessorLockup::described)];
+  describeRemembered(number, running, sizeof(running));
+  char message[256];
   snprintf(message, sizeof(message),
-           "Processor %u has taken no timer interrupt for %llu seconds (hard lockup)", number,
-           static_cast<unsigned long long>(silent / 1'000'000));
+           "Processor %u has taken no timer interrupt for %llu seconds, running %s (hard lockup)",
+           number, static_cast<unsigned long long>(silent / 1'000'000), running);
   requestPanicSnapshots(~(uint64_t{1} << self));
   panic(message);
 }
@@ -95,21 +232,31 @@ void unwatch(ProcessorLockup &lockup) {
 
 // A check's look at the other processors: one running a thread whose last check is more than
 // kSilentLimit old has stopped taking interrupts. Its own checks do not depend on the timer queue,
-// which a lockup on the processor holding its next look stops.
+// which a lockup on the processor holding its next look stops. One silent past kSilentWarning is
+// warned about from SilenceDpc on this processor, since naming what it runs takes a lock this
+// level cannot.
 void checkOthers(unsigned self, uint64_t now) {
   for (unsigned number = 0; number < NumProcessors; ++number) {
     if (number == self) {
       continue;
     }
 
-    const auto &block = *pcb(static_cast<int>(number));
+    auto &block = *pcb(static_cast<int>(number));
     if (!block.lockup.watched.load(std::memory_order_acquire)) {
       continue;
     }
 
     auto checked = block.lockup.checkedAt.load(std::memory_order_relaxed);
-    if ((now > checked) && (now - checked > kSilentLimit)) {
+    if (now <= checked) {
+      continue;
+    }
+    if (now - checked > kSilentLimit) {
       reportHardLockup(self, number, now - checked);
+    }
+    if ((now - checked > kSilentWarning) && (number < kMaskedProcessors) &&
+        claimSilence(block.lockup, checked)) {
+      SilentProcessors.fetch_or(uint64_t{1} << number, std::memory_order_relaxed);
+      SilenceDpc.queue();
     }
   }
 }
@@ -136,7 +283,7 @@ int watchThread(void *) {
       InterruptProtection::Region region(Irql::kDispatch);
       auto self = currentPcb()->number;
       for (unsigned number = 0; number < seen.size(); ++number) {
-        const auto &block = *pcb(static_cast<int>(number));
+        auto &block = *pcb(static_cast<int>(number));
         auto running = block.lockup.watched.load(std::memory_order_acquire);
         auto checks = block.lockup.checks.load(std::memory_order_relaxed);
         auto switched = block.quantumStart.load(std::memory_order_relaxed);
@@ -147,6 +294,9 @@ int watchThread(void *) {
           last.stale = 0;
         } else if (++last.stale >= kStaleWatches) {
           reportHardLockup(self, number, kStaleWatches * kWatchPeriod);
+        } else if (claimSilence(block.lockup,
+                                block.lockup.checkedAt.load(std::memory_order_relaxed))) {
+          warnSilent(number);
         }
 
         last.checks = checks;
@@ -213,14 +363,19 @@ uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now) {
   if ((interrupted < Irql::kDispatch) || (switched != lockup.switched)) {
     lockup.stuck = 0;
   } else if (++lockup.stuck >= kStuckChecks) {
-    char message[160];
+    char running[160];
+    describeSelf(running, sizeof(running));
+    char message[320];
     snprintf(message, sizeof(message),
-             "Processor %u has run at protection level %llu for %llu seconds without switching "
-             "(soft lockup)",
+             "Processor %u has run at protection level %llu for %llu seconds without switching, "
+             "in %s (soft lockup)",
              block.number, static_cast<unsigned long long>(interrupted),
-             static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000));
+             static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000),
+             running);
     requestPanicSnapshots(~(uint64_t{1} << block.number));
     panic(message, frame);
+  } else if (lockup.stuck == kWarnChecks) {
+    warnStuck(block.number, interrupted, frame);
   }
   lockup.switched = switched;
 

@@ -42,11 +42,27 @@ its own check came on time, and the thread takes two looks rather than one, so a
 machine paused under a debugger or by its host, whose clock jumps when it
 resumes, is not taken for a stuck one.
 
-A panic for either asks every other processor, by NMI, for the frame it was
-running; `stopOtherProcessors` prints each, so the report shows what the stuck
-processor was doing, or what was holding whatever it waited for. That is x86-64
-only: aarch64 stops its other processors with an interrupt a masked processor
-does not take.
+A panic for either names what the stuck processor was running, and asks every
+other processor, by NMI, for the frame it was running; `stopOtherProcessors`
+prints each, so the report shows what the stuck processor was doing, or what was
+holding whatever it waited for. That is x86-64 only: aarch64 stops its other
+processors with an interrupt a masked processor does not take. A processor
+stalled on a device access that never completes takes no NMI either, so its
+report has no frame, only what it was running.
+
+Each kind is warned about partway to its panic, in a line through the debug port
+starting `Lockup watchdog:`: a soft lockup after three checks, at least four
+seconds, with where the processor was and its thread and process; a silent
+processor after eight seconds, or at the thread's first look that finds it
+stopped, with its process. The rest of the machine may still be running then,
+so a [log kept on disk](../services/output.md#kept-logs) can hold the warning
+where the panic's report is never seen (see below). The stuck processor warns
+about itself from its timer interrupt, reading the names of the thread it runs
+without their locks, which that level cannot take. A silent one is warned about
+from a deferred call on the processor that noticed, or from the thread, since
+another processor's thread and process can end while they are read; that names
+its process by the ID it publishes, from the list of live processes, and the
+panic repeats what the warning found.
 
 Two gaps remain:
 
@@ -127,4 +143,6 @@ the run tests the checks rather than the gap above. The first boot must panic, t
 resetting the machine, with `watchdog=45`; a reset before the panic fails the
 run. The harness then boots again in the same machine with the suite's
 `previous log` test, which requires the lockup's panic in what the first boot
-kept.
+kept, and for a soft lockup the warning before it. A silent processor's warning
+is not required, since a processor that turns busy past the twenty seconds
+panics before any warning.

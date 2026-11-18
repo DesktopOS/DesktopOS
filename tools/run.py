@@ -2002,11 +2002,14 @@ def main() -> int:
     # that boot checks the first one's last line came across in the kept log. The virt board keeps no log across a
     # reset, and its command line cannot change between boots. See kernel/boot.md#the-kept-log.
     #
-    # A --lockup run's second boot does the same with the panic the first boot's watchdog reset it after.
+    # A --lockup run's second boot does the same with the panic the first boot's watchdog reset it after, and for a soft
+    # lockup the warning before it, which the stuck processor always gives; a silent one's can come after its panic.
     again = None
     expected = None
-    if arguments.lockup:
-        expected = "lockup)"
+    if arguments.lockup == "soft":
+        expected = "Lockup-watchdog:,soft-lockup)"
+    elif arguments.lockup:
+        expected = "hard-lockup)"
     elif (
         arguments.mode == "test"
         and arguments.headless

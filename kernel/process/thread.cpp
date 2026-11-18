@@ -576,6 +576,11 @@ void Thread::copyName(char *into) {
   memcpy(into, name_, sizeof(name_));
 }
 
+void Thread::copyNameUnlocked(char *into) const {
+  memcpy(into, name_, sizeof(name_));
+  into[sizeof(name_) - 1] = '\0';
+}
+
 // The fixed top of the kernel stack, where traps from user mode land. Unlike kernelStackPointer_,
 // this does not move.
 void *Thread::kernelStackTop() const {
