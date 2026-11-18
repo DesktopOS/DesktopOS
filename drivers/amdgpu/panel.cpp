@@ -31,60 +31,26 @@ constexpr uint8_t kPipeDisable = 0;
 constexpr uint8_t kPipeInit = 7;
 constexpr unsigned kPipes = 4;
 
-// The DPCD (drm_dp.h).
-constexpr uint32_t kDpcdReceiverCapabilities = 0x000;
+// The DPCD (drm_dp.h), and the receiver capability field's bytes the panel is described by.
+constexpr uint32_t kDpcdReceiverCapabilities = dp::dpcd::kReceiverCapabilities;
 constexpr size_t kMaxLinkRate = 1;
 constexpr size_t kMaxLaneCount = 2;
 constexpr size_t kMaxDownspread = 3;
 constexpr size_t kEdpConfigurationCap = 0x0d;
 constexpr size_t kTrainingAuxReadInterval = 0x0e;
-constexpr uint32_t kDpcdLinkBwSet = 0x100;
-constexpr uint32_t kDpcdLaneCountSet = 0x101;
-constexpr uint32_t kDpcdTrainingPatternSet = 0x102;
-constexpr uint32_t kDpcdTrainingLane0Set = 0x103;
-constexpr uint32_t kDpcdDownspreadCtrl = 0x107;
-constexpr uint32_t kDpcdChannelCodingSet = 0x108;
-constexpr uint32_t kDpcdEdpConfigurationSet = 0x10a;
-constexpr uint32_t kDpcdLaneStatus = 0x202;
-constexpr uint32_t kDpcdSinkStatus = 0x205;
-constexpr uint32_t kDpcdSetPower = 0x600;
-constexpr uint32_t kDpcdEdpRevision = 0x700;
+constexpr uint32_t kDpcdLinkBwSet = dp::dpcd::kLinkBwSet;
+constexpr uint32_t kDpcdDownspreadCtrl = dp::dpcd::kDownspreadCtrl;
+constexpr uint32_t kDpcdEdpConfigurationSet = dp::dpcd::kEdpConfigurationSet;
+constexpr uint32_t kDpcdSinkStatus = dp::dpcd::kSinkStatus;
+constexpr uint32_t kDpcdEdpRevision = dp::dpcd::kEdpRevision;
 constexpr uint8_t kEnhancedFraming = 0x80;
 constexpr uint8_t kLaneCountMask = 0x1f;
 constexpr uint8_t kTps3Supported = 0x40;
-constexpr uint8_t kAlternateScramblerReset = 0x01;
-constexpr uint8_t kPowerD0 = 1;
-constexpr uint8_t kPowerD3 = 2;
-constexpr uint8_t kScramblingDisable = 0x20;
-constexpr uint8_t kChannelCoding8b10b = 1;
 constexpr uint8_t kEdp12 = 1;
-// Per lane in LANEx_y_STATUS, a nibble each.
-constexpr uint8_t kCrDone = 0x1;
-constexpr uint8_t kChannelEqDone = 0x2;
-constexpr uint8_t kSymbolLocked = 0x4;
-constexpr uint8_t kInterlaneAlignDone = 0x01;
 constexpr uint8_t kReceivePort0Ready = 0x01;
-// TRAINING_LANEx_SET.
-constexpr uint8_t kMaxSwingReached = 0x04;
-constexpr unsigned kPreEmphasisShift = 3;
-constexpr uint8_t kMaxPreEmphasisReached = 0x20;
-constexpr uint8_t kMaxLevel = 3;
 
-// DP_DPHY_TRAINING_PATTERN_SEL's TPS1, TPS2 and TPS3.
-constexpr uint32_t kPattern1 = 0;
-constexpr uint32_t kPattern2 = 1;
-constexpr uint32_t kPattern3 = 2;
-
-// dc_link_dp.c's limits: attempts at the whole training, the clock recovery loop's attempts in all
-// and at one voltage swing, and the equalization loop's.
+// dc_link_dp.c's attempts at the whole training.
 constexpr unsigned kTrainingAttempts = 4;
-constexpr unsigned kMaxClockRecoveryTries = 10;
-constexpr unsigned kMaxSameSwingTries = 5;
-constexpr unsigned kMaxEqualizationTries = 6;
-constexpr auto kTrainingRetryDelay = std::chrono::milliseconds(50);
-
-// DP's link rate unit, 0.27 Gbps, as a symbol clock in kHz.
-constexpr uint32_t kLinkRateUnitKhz = 27000;
 
 // eDP's power sequencing, as dce110_edp_power_control and dce110_edp_wait_for_hpd_ready keep it: at
 // least 500 ms off (T12), and up to 300 ms for hot plug detect to rise after power on.
@@ -95,27 +61,16 @@ constexpr auto kHpdPoll = std::chrono::milliseconds(10);
 constexpr auto kSinkReadyTimeout = std::chrono::milliseconds(50);
 constexpr auto kSinkIdleTimeout = std::chrono::microseconds(5000);
 
-// optc1_disable_crtc's wait for the timing generator to stop, and enc1_stream_encoder_dp_blank's
-// for the stream to stop at a vertical blank: a frame at 10 Hz.
+// optc1_disable_crtc's wait for the timing generator to stop.
 constexpr auto kOtgStopTimeout = std::chrono::milliseconds(100);
-constexpr auto kStreamStopTimeout = std::chrono::milliseconds(102);
 constexpr auto kPowerDomainTimeout = std::chrono::microseconds(1000);
 
 // The timing generator's disable point: at the end of the first line of the vertical blank.
 constexpr uint32_t kDisablePointVblank = 3;
-// The stream's disable point: at the start of the next vertical blank.
-constexpr uint32_t kStreamDisableAtVblank = 2;
-// enc1_stream_encoder_dp_unblank's N for the M/N video clock ratio.
-constexpr uint32_t kVideoN = 0x8000;
-// What set_dp_phy_pattern_passthrough_mode leaves.
-constexpr uint32_t kIdleBsInterval = 0x2000;
-constexpr uint32_t kScramblerBsCount = 0x1ff;
 
 // PGFSM_PWR_STATUS reads zero when the domain is on.
 constexpr uint32_t kDomainOn = 0;
 
-// A stream encoder's front end with its symbol clock on, as a lit panel's has it.
-constexpr uint32_t kDigSymclkFeOn = 0x01000000;
 // The connect filter amdgpu's link encoder sets on a hot plug pin (as Connectors sets it).
 constexpr uint32_t kHpdToggleFilterCount = 0x00000008;
 // The deep sleep DTO's modulo, which firmware sets to the DP reference clock in Hz as amdgpu does,
@@ -123,15 +78,10 @@ constexpr uint32_t kHpdToggleFilterCount = 0x00000008;
 constexpr Register kDccgDsDtoModulo{Block::kDce, 1, 0x0054, "DCCG_DS_DTO_MODULO"};
 constexpr uint32_t kDefaultDpReferenceHz = 600'000'000;
 
-// The link rates and lane counts training takes.
-bool trainable(uint8_t rate, uint8_t lanes) {
-  return ((rate == 0x06) || (rate == 0x0a) || (rate == 0x14)) &&
-         ((lanes == 1) || (lanes == 2) || (lanes == 4));
-}
 } // namespace
 
 Panel::Panel(base::Executor &executor, const Mmio &mmio, VideoBios &bios, DisplayPath path)
-    : executor_(executor), mmio_(mmio), bios_(bios), path_(path), aux_(mmio, path.aux) {}
+    : mmio_(mmio), bios_(bios), path_(path), dp_(executor, mmio, bios, path, "the panel") {}
 
 Register Panel::link(const Register &first) const {
   return at(first, path_.transmitter, kDigStride);
@@ -260,7 +210,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
                 "DENTIST_DISPCLK_CNTL %08x; source panel mode %08x.",
                 self.pixelClockKhz_, self.dprefclkMhz_, self.displayClockMhz_, self.dentist_,
                 mmio.read(self.link(kDpDphyInternalCtrl)));
-  if (!trainable(self.link_.rate, self.link_.lanes)) {
+  if (!dp::trainable({self.link_.rate, self.link_.lanes})) {
     why = "firmware's link is not one this driver can train";
     return nullptr;
   }
@@ -275,7 +225,7 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
   } else {
     base::logWarning("The panel's EDID could not be read over AUX (%s); it is described without "
                      "one.",
-                     AuxChannel::describe(self.aux_.last()));
+                     AuxChannel::describe(self.dp_.aux().last()));
     self.edid_.clear();
   }
   return panel;
@@ -287,12 +237,12 @@ std::vector<uint8_t> Panel::readEdid() {
   constexpr uint8_t kEdidAddress = 0x50;
   constexpr size_t kBlock = 128;
   std::vector<uint8_t> edid(kBlock);
-  if (!aux_.readI2c(kEdidAddress, 0, edid)) {
+  if (!dp_.aux().readI2c(kEdidAddress, 0, edid)) {
     return {};
   }
   if (edid[126]) {
     edid.resize(2 * kBlock);
-    if (!aux_.readI2c(kEdidAddress, kBlock, std::span(edid).subspan(kBlock))) {
+    if (!dp_.aux().readI2c(kEdidAddress, kBlock, std::span(edid).subspan(kBlock))) {
       edid.resize(kBlock);
     }
   }
@@ -347,7 +297,7 @@ base::Async<bool> Panel::wake() {
       why = "its EDID could not be read";
     } else if (edid->timings.empty() || edid->timings.front().interlaced) {
       why = "its EDID gives no mode to light it at";
-    } else if (!trainable(link_.rate, link_.lanes)) {
+    } else if (!dp::trainable({link_.rate, link_.lanes})) {
       why = "its link is not one this driver can train";
     } else if (!dpLinkCarries(link_.rate, link_.lanes, edid->timings.front())) {
       why = "its link cannot carry its mode";
@@ -404,18 +354,9 @@ bool Panel::setPixelClock() {
 
 base::Async<bool> Panel::startStream() {
   dark_ = false;
-  // enc1_setup_stereo_sync and the source: the first front end, its symbol clock on, on the first
-  // timing generator, then enc1_stream_encoder_dp_set_stream_attribute's attributes.
+  // The first front end on the first timing generator, with the mode's attributes.
   frontEnd_ = 0;
-  mmio_.write(stream(kDigFeCntl), kDigSymclkFeOn | kDigStereosyncGate);
-  auto attributes = dpStreamAttributes(mode_);
-  const uint32_t values[] = {
-      attributes.pixelFormat, attributes.colorimetry, attributes.misc,      attributes.timing[0],
-      attributes.timing[1],   attributes.timing[2],   attributes.timing[3], 0};
-  static_assert(std::size(values) == std::size(kStreamAttributes));
-  for (size_t index = 0; index < std::size(values); ++index) {
-    mmio_.write(stream(kStreamAttributes[index]), values[index]);
-  }
+  dp_.setStreamAttributes(frontEnd_, 0, mode_);
 
   // The DIG in DP mode, then the link. The transmitter's enable table rewrites DIG_BE_CNTL, so as
   // dce110_enable_stream does, the back end is connected to the front end (and its hot plug pin
@@ -428,64 +369,15 @@ base::Async<bool> Panel::startStream() {
     co_return false;
   }
   auto trained = mmio_.read(link(kDigBeCntl));
-  mmio_.modify(link(kDigBeCntl), kDigMode | kDigFeSourceSelect | kDigHpdSelect,
-               ((1u << frontEnd_) << kDigFeSourceSelectShift) | (path_.hpd << kDigHpdSelectShift));
+  dp_.connect(frontEnd_);
   base::logInfo("DIG_BE_CNTL %08x after training, %08x with the front end connected.", trained,
                 mmio_.read(link(kDigBeCntl)));
-
-  // enc1_stream_encoder_dp_unblank: the M/N ratio started at its nominal value and then measured,
-  // the FIFO resynchronized, and the stream on from the next frame.
-  auto linkKhz = uint64_t{link_.rate} * kLinkRateUnitKhz;
-  auto videoM = static_cast<uint32_t>(uint64_t{kVideoN} * pixelClockKhz_ / linkKhz);
-  mmio_.modify(stream(kDpVidTiming), kDpVidMnGenEnable, 0);
-  mmio_.write(stream(kDpVidN), kVideoN);
-  mmio_.write(stream(kDpVidM), videoM);
-  mmio_.modify(stream(kDpVidTiming), kDpVidMnGenEnable | kDpVidNMul, kDpVidMnGenEnable);
-  mmio_.modify(stream(kDigFeCntl), 0, kDigStart);
-  mmio_.modify(stream(kDpSteerFifo), kDpSteerFifoReset, 0);
-  usleep(100);
-  mmio_.modify(stream(kDpVidStreamCntl), 0, kDpVidStreamEnable);
+  dp_.unblank(frontEnd_, pixelClockKhz_, {link_.rate, link_.lanes});
   co_return true;
 }
 
 bool Panel::atom(unsigned table, std::span<uint32_t> parameters, const char *what) {
   return bios_.run(mmio_, table, parameters, what);
-}
-
-bool Panel::transmitter(uint8_t action, uint8_t modeOrLaneSet, uint8_t lanes,
-                        uint32_t symbolClock10Khz, const char *what) {
-  // dig_transmitter_control_ps_allocation_v1_6: the parameters, then four reserved dwords. No front
-  // end is named (dig_encoder_sel_to_atom gives 0 on DCN), since the driver connects it itself.
-  uint32_t parameters[8] = {
-      uint32_t{static_cast<uint8_t>(path_.transmitter)} | (uint32_t{action} << 8) |
-          (uint32_t{modeOrLaneSet} << 16) | (uint32_t{lanes} << 24),
-      symbolClock10Khz,
-      uint32_t{static_cast<uint8_t>(path_.hpd + 1)} |
-          (uint32_t{static_cast<uint8_t>(path_.connector)} << 16),
-  };
-  return atom(atom::kTransmitterControl, parameters, what);
-}
-
-bool Panel::readDpcd(uint32_t address, std::span<uint8_t> into, const char *what) {
-  if (aux_.read(address, into)) {
-    return true;
-  }
-  base::logWarning("Reading the panel's DPCD at %x (%s) failed: %s.", address, what,
-                   AuxChannel::describe(aux_.last()));
-  return false;
-}
-
-bool Panel::writeDpcd(uint32_t address, std::span<const uint8_t> from, const char *what) {
-  if (aux_.write(address, from)) {
-    return true;
-  }
-  base::logWarning("Writing the panel's DPCD at %x (%s) failed: %s.", address, what,
-                   AuxChannel::describe(aux_.last()));
-  return false;
-}
-
-bool Panel::writeDpcd(uint32_t address, uint8_t value, const char *what) {
-  return writeDpcd(address, std::span<const uint8_t>(&value, 1), what);
 }
 
 void Panel::save(std::span<const Register> group, std::vector<Saved> &into,
@@ -501,27 +393,6 @@ void Panel::restore(const std::vector<Saved> &saved) {
   for (const auto &entry : saved) {
     mmio_.write(entry.reg, entry.value);
   }
-}
-
-base::Async<bool> Panel::sleep(std::chrono::microseconds time) {
-  if (time.count() > 0) {
-    auto timer = base::Timer::create();
-    timer.setAfter(std::chrono::microseconds(static_cast<uint64_t>(time.count())));
-    (void)co_await base::Awaitable(executor_, timer.handle());
-  }
-  co_return true;
-}
-
-base::Async<bool> Panel::until(std::function<bool()> reached, std::chrono::microseconds limit,
-                               std::chrono::microseconds period) {
-  auto deadline = std::chrono::steady_clock::now() + limit;
-  while (!reached()) {
-    if (std::chrono::steady_clock::now() >= deadline) {
-      co_return false;
-    }
-    co_await sleep(period);
-  }
-  co_return true;
 }
 
 // dce_is_panel_powered_on.
@@ -553,7 +424,7 @@ base::Async<bool> Panel::lightBacklight(bool lit) {
       uint8_t status = 0;
       auto ready = co_await until(
           [this, &status] {
-            return aux_.read(kDpcdSinkStatus, std::span(&status, 1)) &&
+            return dp_.aux().read(kDpcdSinkStatus, std::span(&status, 1)) &&
                    (status & kReceivePort0Ready);
           },
           kSinkReadyTimeout, std::chrono::microseconds(1000));
@@ -611,218 +482,14 @@ base::Async<bool> Panel::powerPanel(bool on) {
   co_return true;
 }
 
-// dcn10_link_encoder_set_dp_phy_pattern_training_pattern.
-void Panel::setTrainingPattern(uint32_t pattern) {
-  mmio_.write(link(kDpDphyTrainingPatternSel), pattern);
-  mmio_.modify(link(kDpLinkCntl), kDpLinkTrainingComplete, 0);
-  mmio_.modify(link(kDpDphyCntl), kDphyBypass, 0);
-  mmio_.modify(link(kDpDphyPrbsCntl), kDphyPrbsEnable, 0);
-}
-
-// dcn10_link_encoder_dp_set_lane_settings: the video BIOS sets each lane's swing and
-// pre-emphasis, all to the same values.
-void Panel::setLaneSettings(uint8_t laneSet) {
-  for (unsigned lane = 0; lane < link_.lanes; ++lane) {
-    transmitter(atom::kActionSetupVoltageSwing, laneSet, link_.lanes,
-                link_.rate * kLinkRateUnitKhz / 10, "setting the link's voltage swing");
-  }
-}
-
-// set_dp_phy_pattern_passthrough_mode: the link carries idle patterns and then video.
-void Panel::videoIdle() {
-  mmio_.modify(link(kDpLinkFramingCntl),
-               kDpIdleBsInterval | kDpVbidDisable | kDpVidEnhancedFrameMode,
-               kIdleBsInterval | kDpVidEnhancedFrameMode);
-  mmio_.modify(link(kDpDphyScramCntl), kDphyScramblerBsCount,
-               kScramblerBsCount << kDphyScramblerBsCountShift);
-  mmio_.modify(link(kDpLinkCntl), 0, kDpLinkTrainingComplete);
-  mmio_.modify(link(kDpDphyCntl), kDphyBypass, 0);
-  mmio_.modify(link(kDpDphyPrbsCntl), kDphyPrbsEnable, 0);
-}
-
-// One attempt of perform_link_training_with_retries: dp_enable_link_phy, then
-// dc_link_dp_perform_link_training with dp_perform_8b_10b_link_training's clock recovery and
-// channel equalization, as decide_8b_10b_training_settings sets them up for a sink without
-// repeaters.
-base::Async<bool> Panel::trainOnce() {
-  const auto lanes = link_.lanes;
-  const auto symbolClock10Khz = link_.rate * kLinkRateUnitKhz / 10;
-
-  // enc1_configure_encoder, then the PHY started at the link's rate.
-  mmio_.write(link(kDpConfig), lanes - 1u);
-  mmio_.modify(link(kDpDphyScramCntl), 0, kDphyScramblerAdvance);
-  base::logInfo("Starting UNIPHY %c: %u lanes at %x.", 'A' + path_.transmitter, lanes, link_.rate);
-  if (!transmitter(atom::kActionEnable, atom::kModeDp, lanes, symbolClock10Khz,
-                   "starting the PHY")) {
-    co_return false;
-  }
-  writeDpcd(kDpcdSetPower, kPowerD0, "waking the sink");
-  co_await sleep(std::chrono::microseconds(1000));
-
-  // dp_set_panel_mode, with the source's half as dce110's setup_panel_mode writes it: eDP's
-  // alternate scrambler reset, when the panel can. amdgpu asks the PSP's display topology
-  // application for the source's half on DCN 1.0; firmware leaves it on at boot, and losing power
-  // clears it. The panel's half follows whatever the source's reads back, since a mismatch
-  // scrambles the video into colored noise.
-  if (capabilities_[kEdpConfigurationCap] & kAlternateScramblerReset) {
-    auto was = mmio_.read(link(kDpDphyInternalCtrl));
-    mmio_.write(link(kDpDphyInternalCtrl), kDphyPanelModeEdp);
-    auto source = mmio_.read(link(kDpDphyInternalCtrl));
-    uint8_t configuration = 0;
-    if (readDpcd(kDpcdEdpConfigurationSet, std::span(&configuration, 1), "its eDP configuration")) {
-      auto wanted = static_cast<uint8_t>((source & kDphyPanelModeEdp)
-                                             ? (configuration | kAlternateScramblerReset)
-                                             : (configuration & ~kAlternateScramblerReset));
-      if (wanted != configuration) {
-        writeDpcd(kDpcdEdpConfigurationSet, wanted, "its eDP panel mode");
-      }
-      if (!assrReported_) {
-        assrReported_ = true;
-        base::logInfo("Alternate scrambler reset: source %08x, %08x after writing it; panel %02x, "
-                      "now %02x.",
-                      was, source, configuration, wanted);
-      }
-    }
-  }
-
-  writeDpcd(kDpcdTrainingPatternSet, 0, "leaving training");
-  (void)aux_.write(kDpcdChannelCodingSet,
-                   std::span<const uint8_t>(&kChannelCoding8b10b, 1)); // Only DP 1.4 sinks take it.
-  writeDpcd(kDpcdDownspreadCtrl, link_.downspread, "the downspread");
-  writeDpcd(kDpcdLaneCountSet,
-            static_cast<uint8_t>(lanes | (link_.enhancedFraming ? kEnhancedFraming : 0)),
-            "the lane count");
-  writeDpcd(kDpcdLinkBwSet, link_.rate, "the link rate");
-
-  // TRAINING_AUX_RD_INTERVAL counts in 4 ms from DPCD 1.2; zero, or an older sink, means the
-  // defaults.
-  auto interval = capabilities_[kTrainingAuxReadInterval] & 0x7f;
-  auto useInterval = (capabilities_[0] >= 0x12) && interval;
-  auto crWait = std::chrono::microseconds(useInterval ? interval * 4000 : 100);
-  auto eqWait = std::chrono::microseconds(useInterval ? interval * 4000 : 400);
-  auto eqPattern = (capabilities_[kMaxLaneCount] & kTps3Supported) ? kPattern3 : kPattern2;
-
-  uint8_t swing = 0;
-  uint8_t emphasis = 0;
-  auto laneSet = [&] {
-    return static_cast<uint8_t>(swing | ((swing == kMaxLevel) ? kMaxSwingReached : 0) |
-                                (emphasis << kPreEmphasisShift) |
-                                ((emphasis == kMaxLevel) ? kMaxPreEmphasisReached : 0));
-  };
-  // Writes the pattern and every lane's setting in one burst the first time, then the settings.
-  auto writeSettings = [&](bool first, uint32_t pattern) {
-    uint8_t burst[5] = {static_cast<uint8_t>(kScramblingDisable | (pattern + 1))};
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      burst[1 + lane] = laneSet();
-    }
-    return first ? writeDpcd(kDpcdTrainingPatternSet, std::span<const uint8_t>(burst, 1 + lanes),
-                             "a training pattern")
-                 : writeDpcd(kDpcdTrainingLane0Set, std::span<const uint8_t>(burst + 1, lanes),
-                             "the lanes' settings");
-  };
-  uint8_t status[6] = {};
-  auto laneStatus = [&](unsigned lane) { return (status[lane / 2] >> (4 * (lane % 2))) & 0xf; };
-  auto all = [&](uint8_t bits) {
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      if ((laneStatus(lane) & bits) != bits) {
-        return false;
-      }
-    }
-    return true;
-  };
-  // dp_decide_lane_settings with maximize_lane_settings: the highest request of any lane, for all.
-  auto adjust = [&] {
-    uint8_t wantSwing = 0;
-    uint8_t wantEmphasis = 0;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      auto request = (status[4 + lane / 2] >> (4 * (lane % 2))) & 0xf;
-      wantSwing = std::max<uint8_t>(wantSwing, request & 0x3);
-      wantEmphasis = std::max<uint8_t>(wantEmphasis, (request >> 2) & 0x3);
-    }
-    swing = std::min(wantSwing, kMaxLevel);
-    emphasis = std::min<uint8_t>(wantEmphasis, kMaxLevel - swing);
-  };
-  auto readStatus = [&] { return readDpcd(kDpcdLaneStatus, status, "the lanes' status"); };
-
-  // Clock recovery.
-  setTrainingPattern(kPattern1);
-  bool recovered = false;
-  unsigned sameSwing = 0;
-  for (unsigned tries = 0; tries < kMaxClockRecoveryTries; ++tries) {
-    setLaneSettings(static_cast<uint8_t>(swing | (emphasis << kPreEmphasisShift)));
-    writeSettings(tries == 0, kPattern1);
-    co_await sleep(crWait);
-    if (!readStatus()) {
-      break;
-    }
-    if (all(kCrDone)) {
-      recovered = true;
-      break;
-    }
-    if (swing == kMaxLevel) {
-      break;
-    }
-    auto previous = swing;
-    adjust();
-    sameSwing = (swing == previous) ? sameSwing + 1 : 0;
-    if (sameSwing >= kMaxSameSwingTries) {
-      break;
-    }
-  }
-
-  // Channel equalization.
-  bool equalized = false;
-  if (recovered) {
-    setTrainingPattern(eqPattern);
-    for (unsigned tries = 0; tries < kMaxEqualizationTries; ++tries) {
-      setLaneSettings(static_cast<uint8_t>(swing | (emphasis << kPreEmphasisShift)));
-      writeSettings(tries == 0, eqPattern);
-      co_await sleep(eqWait);
-      if (!readStatus() || !all(kCrDone)) {
-        break;
-      }
-      if (all(kChannelEqDone | kSymbolLocked) && (status[2] & kInterlaneAlignDone)) {
-        equalized = true;
-        break;
-      }
-      adjust();
-    }
-  }
-
-  // dpcd_exit_training_mode, then dp_transition_to_video_idle.
-  writeDpcd(kDpcdTrainingPatternSet, 0, "leaving training");
-  if (!equalized) {
-    base::logWarning("Link training %s: lane status %02x %02x, alignment %02x, sink %02x, "
-                     "requests %02x %02x, at swing %u and pre-emphasis %u.",
-                     recovered ? "did not equalize the channel" : "did not recover the clock",
-                     status[0], status[1], status[2], status[3], status[4], status[5], swing,
-                     emphasis);
-    co_return false;
-  }
-  videoIdle();
-  base::logInfo("The link trained: %u lanes at %x, swing %u, pre-emphasis %u.", lanes, link_.rate,
-                swing, emphasis);
-  co_return true;
-}
-
-// perform_link_training_with_retries, without falling back to a slower link: the panel trained at
-// firmware's settings once.
 base::Async<bool> Panel::trainLink() {
-  assrReported_ = false;
-  for (unsigned attempt = 1; attempt <= kTrainingAttempts; ++attempt) {
-    if (co_await trainOnce()) {
-      co_return true;
-    }
-    // dp_disable_link_phy, then a longer wait each time.
-    writeDpcd(kDpcdSetPower, kPowerD3, "powering the sink down");
-    transmitter(atom::kActionDisable, atom::kModeDp, 0, 0, "stopping the PHY");
-    mmio_.write(link(kDpDphyTrainingPatternSel), 0);
-    mmio_.modify(link(kDpLinkCntl), kDpLinkTrainingComplete, 0);
-    co_await sleep(
-        std::chrono::duration_cast<std::chrono::microseconds>(kTrainingRetryDelay * attempt));
-  }
-  base::logError("The panel's link did not train in %u attempts.", kTrainingAttempts);
-  co_return false;
+  DisplayPortLink::Settings settings;
+  settings.link = {link_.rate, link_.lanes};
+  settings.enhancedFraming = link_.enhancedFraming;
+  settings.downspread = link_.downspread;
+  settings.capabilities = dp::Capabilities::from(capabilities_);
+  settings.edp = true;
+  co_return co_await dp_.train(settings, kTrainingAttempts);
 }
 
 base::Async<bool> Panel::powerDown() {
@@ -841,31 +508,20 @@ base::Async<bool> Panel::powerDown() {
   // core_link_disable_stream for eDP: the backlight off, then the stream, from the next vertical
   // blank (enc1_stream_encoder_dp_blank), then the sink idle.
   co_await lightBacklight(false);
-  if (mmio_.read(stream(kDpVidStreamCntl)) & kDpVidStreamEnable) {
-    mmio_.modify(stream(kDpVidStreamCntl), kDpVidStreamDisDefer,
-                 kStreamDisableAtVblank << kDpVidStreamDisDeferShift);
-    mmio_.modify(stream(kDpVidStreamCntl), kDpVidStreamEnable, 0);
-    if (!co_await until(
-            [this] { return !(mmio_.read(stream(kDpVidStreamCntl)) & kDpVidStreamStatus); },
-            kStreamStopTimeout, std::chrono::microseconds(1000))) {
-      base::logWarning("The panel's stream did not stop at a vertical blank.");
-    }
-    mmio_.modify(stream(kDpSteerFifo), 0, kDpSteerFifoReset);
-  }
+  co_await dp_.blank(frontEnd_);
   if (edpRevision_ >= kEdp12) {
     uint8_t status = 1;
     (void)co_await until(
-        [this, &status] { return !aux_.read(kDpcdSinkStatus, std::span(&status, 1)) || !status; },
+        [this, &status] {
+          return !dp_.aux().read(kDpcdSinkStatus, std::span(&status, 1)) || !status;
+        },
         kSinkIdleTimeout, std::chrono::microseconds(100));
   }
 
   // dp_disable_link_phy and disable_link_output: the sink to D3, the PHY off and its encoder reset,
   // the stream's front end disconnected, then the panel's power.
-  writeDpcd(kDpcdSetPower, kPowerD3, "powering the sink down");
-  transmitter(atom::kActionDisable, atom::kModeDp, 0, 0, "stopping the PHY");
-  mmio_.write(link(kDpDphyTrainingPatternSel), 0);
-  mmio_.modify(link(kDpLinkCntl), kDpLinkTrainingComplete, 0);
-  mmio_.modify(link(kDigBeCntl), (1u << frontEnd_) << kDigFeSourceSelectShift, 0);
+  dp_.disable(true);
+  dp_.disconnect(frontEnd_);
   co_await powerPanel(false);
 
   // optc1_disable_crtc.

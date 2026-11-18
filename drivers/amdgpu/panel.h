@@ -8,7 +8,7 @@
  **********************************************************/
 #pragma once
 #include "atom.h"
-#include "aux.h"
+#include "dplink.h"
 #include "registers.h"
 #include "vbios.h"
 
@@ -34,7 +34,8 @@ namespace desktop::amdgpu {
 // waking and where firmware left it dark. The sequences are amdgpu's display core's for this one
 // case. Where that code calls the video BIOS (panel power, the PHY, the pixel clock, the engine's
 // golden settings) this does too, through the same command tables; link training, the AUX channel
-// and the stream are amdgpu's own register sequences. See Waking the display in the README.
+// and the stream are amdgpu's own register sequences, through the panel's DisplayPortLink. See
+// Waking the display in the README.
 //
 // Firmware lights the panel, except when the machine starts with a laptop's lid closed and a
 // monitor connected, when it lights the monitor on the first pipe instead and leaves the panel
@@ -161,39 +162,42 @@ private:
 
   // Runs a command table, logging and returning false if it fails (VideoBios::run).
   bool atom(unsigned table, std::span<uint32_t> parameters, const char *what);
-  // dig1transmittercontrol v1.6, as transmitter_control_v1_6 fills it.
+  // The link's (DisplayPortLink).
   bool transmitter(uint8_t action, uint8_t modeOrLaneSet, uint8_t lanes, uint32_t symbolClock10Khz,
-                   const char *what);
-
-  bool readDpcd(uint32_t address, std::span<uint8_t> into, const char *what);
+                   const char *what) {
+    return dp_.transmitter(action, modeOrLaneSet, lanes, symbolClock10Khz, what);
+  }
+  bool readDpcd(uint32_t address, std::span<uint8_t> into, const char *what) {
+    return dp_.readDpcd(address, into, what);
+  }
+  bool writeDpcd(uint32_t address, uint8_t value, const char *what) {
+    return dp_.writeDpcd(address, value, what);
+  }
   std::vector<uint8_t> readEdid();
-  bool writeDpcd(uint32_t address, std::span<const uint8_t> from, const char *what);
-  bool writeDpcd(uint32_t address, uint8_t value, const char *what);
 
   // Reads each of `group`'s registers, placed by `place` if given, into `into`.
   void save(std::span<const Register> group, std::vector<Saved> &into,
             Register (Panel::*place)(const Register &) const = nullptr);
   void restore(const std::vector<Saved> &saved);
 
-  base::Async<bool> sleep(std::chrono::microseconds time);
+  base::Async<bool> sleep(std::chrono::microseconds time) { return dp_.sleep(time); }
   // Polls `reached` every `period` for up to `limit`. True if it was reached.
   base::Async<bool> until(std::function<bool()> reached, std::chrono::microseconds limit,
-                          std::chrono::microseconds period);
+                          std::chrono::microseconds period) {
+    return dp_.until(std::move(reached), limit, period);
+  }
 
   bool panelPowered() const;
   base::Async<bool> powerPanel(bool on);
+  // perform_link_training_with_retries at the panel's link, without falling back: the panel
+  // trained at firmware's settings once.
   base::Async<bool> trainLink();
-  base::Async<bool> trainOnce();
-  void setTrainingPattern(uint32_t pattern);
-  void setLaneSettings(uint8_t laneSet);
-  void videoIdle();
   void logState(const char *when) const;
 
-  base::Executor &executor_;
   const Mmio &mmio_;
   VideoBios &bios_;
   DisplayPath path_;
-  AuxChannel aux_;
+  DisplayPortLink dp_;
   std::vector<uint8_t> edid_;
   // The DIG front end, and so the DP stream encoder, that firmware connected to the first timing
   // generator, or the first, which a Pipe lights a dark panel through.
@@ -203,8 +207,6 @@ private:
   // From the sink's DPCD: its revision, its eDP revision, capabilities 000h-00Fh.
   std::array<uint8_t, 16> capabilities_{};
   uint8_t edpRevision_ = 0;
-  // Whether this lighting's training has logged the alternate scrambler reset yet.
-  bool assrReported_ = false;
   Link link_;
   // The first timing generator's pixel clock, from the DP DTO firmware programmed.
   uint32_t pixelClockKhz_ = 0;

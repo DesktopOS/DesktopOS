@@ -155,6 +155,7 @@ if arch == 'x86_64'
       'amdgpu/context.cpp',
       'amdgpu/ddc.cpp',
       'amdgpu/display.cpp',
+      'amdgpu/dplink.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
       'amdgpu/gfxoff.cpp',

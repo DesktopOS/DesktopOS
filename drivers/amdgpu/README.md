@@ -697,6 +697,22 @@ slower of its DPCD's rate and the path's (The other connectors), and its modes a
 carries at 24 bits a pixel and a branch device's port passes. Such a display is logged as `DP-2:
 ... over DisplayPort (DPCD 1.2, 4 lanes at HBR2, enhanced framing, TPS3)`.
 
+### Training a link
+
+The panel's link and a DisplayPort display's are trained alike ([dplink.cpp](dplink.cpp)), as
+amdgpu's `perform_link_training_with_retries` trains an 8b/10b link without repeaters: the DP
+encoder set for the lanes, the PHY started at the link's rate through the transmitter table, the
+sink woken (`SET_POWER` D0), the link's rate, lane count, framing and downspread written, then
+clock recovery on TPS1 from swing and pre-emphasis 0, following the sink's requests at the
+highest any lane asks for, and channel equalization on TPS4, TPS3 or TPS2, the fastest the sink
+takes, each lane's drive set through the transmitter table's `SETUP_VSEMPH` as amdgpu does. The
+waits between are the sink's `TRAINING_AUX_RD_INTERVAL` from DPCD 1.2, and amdgpu's 100 and 400
+us otherwise. A failure is told apart as amdgpu's is: clock recovery failing on lane 0, lane 1 or
+lanes 2 and 3; equalization failing, or losing some lanes' clock or all of it; or the sink going
+away, which the AUX channel reports as its hot plug detect falling. Once trained, the link sends
+idle patterns until a stream is unblanked on it. A training is tried up to four times at one
+link, each after stopping the PHY and a longer wait.
+
 A laptop's USB-C port carries DisplayPort in its alternate mode. The driver takes the port's power
 delivery controller, which firmware runs, to agree the mode with the display or dock, set the
 port's lanes and raise the path's hot plug pin on its own, as amdgpu takes it to on DCN 1.0, so
@@ -1038,13 +1054,9 @@ enables the flip interrupt and unblanks, unless the pipe was blanked before the 
 the backlight enable comes on once the sink says it is ready (eDP 1.2's `SINK_STATUS`),
 and the PWM is written back at its level.
 
-Link training is `dp_perform_8b_10b_link_training`'s at the rate, lanes, framing and
-downspread firmware trained, or `Panel::wake` chose, with no fallback to a slower link: clock
-recovery on TPS1 from swing and
-pre-emphasis 0, following the sink's requests at the highest any lane asks for, then
-channel equalization on TPS2, or TPS3 if the sink has it, each lane's drive set through
-the transmitter table's `SETUP_VSEMPH` as amdgpu does. Up to four attempts, each after
-stopping the PHY.
+The panel's link is trained as a DisplayPort display's is ([Training a
+link](#training-a-link)), at the rate, lanes, framing and downspread firmware trained, or
+`Panel::wake` chose, with no fallback to a slower link.
 
 eDP's alternate scrambler reset has to be on at both ends or neither: a mismatch shows
 as moving colored noise. Firmware turns it on at both at boot, and the source's half
