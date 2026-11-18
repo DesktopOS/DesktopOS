@@ -750,8 +750,9 @@ static VkResult wsi_desktop_image_init(struct wsi_desktop_swapchain *chain,
   if (result != VK_SUCCESS)
     return result;
 
-  /* One plane, in a layout the swapchain offered, which the display engine can scan out. */
-  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0)) {
+  /* In a layout the swapchain offered, which the display engine can scan out: the pixels, and in a
+   * compressed one the metadata after them in the same memory, which each present names. */
+  if (!image->base.num_planes || (image->base.dma_buf_fd < 0)) {
     wsi_destroy_image(&chain->base, &image->base);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
