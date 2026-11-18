@@ -2583,7 +2583,8 @@ private:
     return (status >> kPortLinkStateShift) & kPortLinkStateMask;
   }
 
-  // Resumes a suspended device for a transfer, and every hub before it, with powerLock_ held.
+  // Resumes a suspended device for a transfer, or for its driver no longer allowing it to be, and
+  // every hub before it, with powerLock_ held.
   base::Async<bool> wake(Device &device) {
     if (!device.connected) {
       co_return false;
@@ -2601,8 +2602,8 @@ private:
       co_return false;
     }
     finishResume(device);
-    base::logDebug("%s: resumed USB %04x:%04x on %s for a transfer in %lld ms.", name_.c_str(),
-                   device.vendor, device.product, where(device).c_str(),
+    base::logDebug("%s: resumed USB %04x:%04x on %s in %lld ms.", name_.c_str(), device.vendor,
+                   device.product, where(device).c_str(),
                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                               base::MonotonicClock::now() - began)
                                               .count()));
@@ -2802,10 +2803,17 @@ private:
     armIdle();
   }
 
-  void allowSuspend(Interface &interface, bool allowed) {
+  // An interface's driver allows the device to suspend, or no longer does, in which case a device
+  // suspended meanwhile is resumed, as Linux's usb_autopm_get_interface does. A machine suspend
+  // resumes every device anyway.
+  base::Async<bool> allowSuspend(Device &device, Interface &interface, bool allowed) {
     interface.claimed = true;
     interface.allowsSuspend = allowed;
     armIdle();
+    if (allowed || suspended_) {
+      co_return true;
+    }
+    co_return co_await ensureAwake(device);
   }
 
   static std::string hex(unsigned value, unsigned digits) {
@@ -3170,7 +3178,10 @@ base::rpc::Handled UsbService::clearHalt(ClearHaltContext context) {
 }
 
 base::rpc::Handled UsbService::allowSuspend(AllowSuspendContext context) {
-  controller_.allowSuspend(interface_, context.params().getAllowed());
+  if (!(co_await controller_.allowSuspend(device_, interface_, context.params().getAllowed()))) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
   context.reply();
   co_return;
 }

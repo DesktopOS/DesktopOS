@@ -81,6 +81,7 @@ interface UsbDevice {
   # signal a remote wakeup when it has something for it; any other transfer or request resumes the
   # device first, which takes about 50 ms, and longer behind a hub that suspended too. A device that
   # cannot signal a remote wakeup is not suspended while such a transfer is pending, and only USB 2
-  # devices are suspended.
+  # devices are suspended. `allowed` false resumes a device suspended meanwhile, and replies once it
+  # runs; kCanceled if it is gone.
   allowSuspend @4 (allowed :Bool) -> ();
 }
