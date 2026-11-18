@@ -77,6 +77,20 @@ int main() {
   check(entry(state, "forget-0") && entry(state, "forget-0")->enabled &&
             !entry(state, "forget-0")->stays,
         "a device's menu forgets it, and closes");
+  check(!entry(state, "device-battery"), "a device that does not say has no battery row");
+
+  // A connected device's battery, beside it and in its menu; a disconnected one shows none.
+  picker.devices.front().battery = 60;
+  state = picker.state();
+  check(state.tooltip == "Connected to MX Master 3S (60%)", "the tooltip gives the battery");
+  check(entry(state, "device-0")->detail == "Connected, 60%" && entry(state, "device-battery") &&
+            entry(state, "device-battery")->label == "Battery 60%",
+        "a connected device's row and menu give its battery");
+  picker.devices.front().connected = false;
+  state = picker.state();
+  check(entry(state, "device-0")->detail == "Not connected" && !entry(state, "device-battery"),
+        "a disconnected device gives no battery");
+  picker.devices.front() = {"c0:de:5c:00:00:01", "MX Master 3S", true};
 
   // A scan's devices: those that cannot be served, say nothing of what they are, as a ceiling fan
   // with only a name, or are paired already are left out, and the rest are listed strongest first.

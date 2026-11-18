@@ -41,7 +41,8 @@ int usage(int status) {
   fprintf(out, "       bt pair ADDRESS [random | public] [--controller NAME]\n");
   fprintf(out, "       bt forget ADDRESS\n");
   fprintf(out, "       bt on | off\n");
-  fprintf(out, "  Without arguments, shows each controller and the devices paired with.\n");
+  fprintf(out, "  Without arguments, shows each controller and the devices paired with, with\n");
+  fprintf(out, "  the battery of each connected one that gives it.\n");
   fprintf(out, "  scan lists the LE devices a controller hears in SECONDS (default 5, at most\n");
   fprintf(out, "  60), the strongest first.\n");
   fprintf(out, "  pair pairs with a device a scan heard, by its address as scan shows it, keeps\n");
@@ -173,6 +174,9 @@ void showStatus(::BluetoothDevices::StatusResults::Reader status) {
       state = "connected";
       if (device.getDevice().size()) {
         state += std::string(" as ") + device.getDevice().cStr();
+      }
+      if (device.getBattery() >= 0) {
+        state += ", battery " + std::to_string(device.getBattery()) + "%";
       }
     } else {
       state = "not connected";

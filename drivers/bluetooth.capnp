@@ -88,6 +88,10 @@ struct BluetoothDevice {
 
   # Input reports received from it since the driver started.
   reports @5 :UInt64;
+
+  # Its battery's charge in percent, from its Battery service, or -1 while it is disconnected or
+  # has no Battery service.
+  battery @6 :Int8 = -1;
 }
 
 interface Bluetooth {
@@ -109,7 +113,7 @@ interface Bluetooth {
 
   # The peers paired with or restored since the controller was last turned on. Generations start at
   # 1, and count changes to the controller's peers: a bond made, changed, restored or forgotten,
-  # a peer connecting or disconnecting, and a device published. 0 reads now, and a matching
+  # a peer connecting or disconnecting, a device published, and a battery's charge changing. 0 reads now, and a matching
   # generation waits for the next change.
   devices @3 (since :UInt64) -> (generation :UInt64, devices :List(BluetoothDevice));
 

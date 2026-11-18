@@ -42,11 +42,12 @@
 // port, and the simulated MX Master 3S on it (tools/bluetooth/mouse.py), through the bluetooth
 // service and the driver beneath it: the controller comes up, a scan hears the mouse, pairing from
 // the bar item's pairing menu publishes its HID device, which HidPointer binds, and keeps its bond,
-// the bar item lists it connected, the mouse's reports arrive,
-// and once it sleeps and wakes it connects again under the same device. Then Bluetooth is turned
-// off and on, and the service hands the controller the bond it kept, so the mouse connects again
-// without pairing; `bt` lists it, and `bt forget` drops it. Runs where tools/run.py started them
-// and named the mouse's control port with btmouse=. See drivers/bluetooth.md.
+// the bar item lists it connected with its battery, which follows the mouse's notifications, the
+// mouse's reports arrive, and once it sleeps and wakes it connects again under the same device.
+// Then Bluetooth is turned off and on, and the service hands the controller the bond it kept, so
+// the mouse connects again without pairing; `bt` lists it, and `bt forget` drops it. Runs where
+// tools/run.py started them and named the mouse's control port with btmouse=. See
+// drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -204,6 +205,7 @@ struct Listed {
   std::string controller;
   bool connected = false;
   std::string device;
+  int battery = -1;
   bool off = false;
   bool up = false;
 };
@@ -226,6 +228,7 @@ base::Async<Listed> listed(rpc::BluetoothDevices::Client &bluetooth, const std::
         result.controller = device.getController().cStr();
         result.connected = device.getConnected();
         result.device = device.getDevice().cStr();
+        result.battery = device.getBattery();
       }
     }
   }
@@ -473,9 +476,14 @@ base::Task exercise(base::Executor &executor, int &failures) {
   if ((mouse.controller != name) || (mouse.address != mouseAddress) || (mouse.type != mouseType)) {
     fail("the paired mouse is not listed with the address the scan heard and its controller");
   }
-  auto paired = co_await barEntry(item, "devices", kMouseName);
-  if (paired.identifier.empty() || (paired.detail != "Connected")) {
-    fail("the bar item does not list the paired mouse as connected");
+  // The simulated mouse's battery starts at 60%.
+  BarEntry paired;
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        paired = co_await barEntry(item, "devices", kMouseName);
+        co_return !paired.identifier.empty() && (paired.detail == "Connected, 60%");
+      }))) {
+    base::logError("The bar item lists the mouse as \"%s\".", paired.detail.c_str());
+    fail("the bar item does not list the paired mouse as connected with its battery");
   }
   printf("  Paired with the mouse from the bar, published as %s.\n", mouse.device.c_str());
 
@@ -499,8 +507,8 @@ base::Task exercise(base::Executor &executor, int &failures) {
   // bt lists it as the service does.
   auto [listedBy, shown] = bt({});
   if ((listedBy != 0) || (shown.find(kMouseName) == std::string::npos) ||
-      (shown.find(addressText(mouseAddress) + " random  connected as " + mouse.device) ==
-       std::string::npos)) {
+      (shown.find(addressText(mouseAddress) + " random  connected as " + mouse.device +
+                  ", battery 60%") == std::string::npos)) {
     base::logError("bt exited with %d and printed: %s", listedBy, shown.c_str());
     fail("bt did not list the mouse as connected");
   }
@@ -539,6 +547,18 @@ base::Task exercise(base::Executor &executor, int &failures) {
     fail("the mouse's report did not arrive");
   }
 
+  // The battery the mouse notifies reaches the service and the bar.
+  if (steer.ask("battery 35") != "ok") {
+    fail("the mouse would not change its battery");
+  }
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        auto seen = co_await listed(bluetooth, name);
+        co_return (seen.battery == 35) &&
+            ((co_await barEntry(item, "devices", kMouseName)).detail == "Connected, 35%");
+      }))) {
+    fail("the mouse's battery notification did not reach the service and the bar");
+  }
+
   auto mouseSays = [&](const char *prefix) -> base::Async<bool> {
     co_return steer.ask("state").starts_with(prefix);
   };
@@ -552,9 +572,10 @@ base::Task exercise(base::Executor &executor, int &failures) {
   if (steer.ask("sleep") != "ok") {
     fail("the mouse would not sleep");
   }
-  if (!(co_await until(executor, kReadyAttempts,
-                       listedAs([](const Listed &seen) { return !seen.connected; })))) {
-    fail("the service did not see the mouse disconnect");
+  if (!(co_await until(executor, kReadyAttempts, listedAs([](const Listed &seen) {
+                         return !seen.connected && (seen.battery < 0);
+                       })))) {
+    fail("the service did not see the mouse disconnect, and its battery go unknown");
   }
   if (steer.ask("wake") != "ok") {
     fail("the mouse would not wake");
@@ -566,6 +587,10 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto again = co_await listed(bluetooth, name);
     if (again.device != mouse.device) {
       fail("the mouse came back under another device");
+    }
+    if (!(co_await until(executor, kReadyAttempts,
+                         listedAs([](const Listed &seen) { return seen.battery == 35; })))) {
+      fail("the mouse's battery was not read again once it woke");
     }
     if (!(co_await reported("report 0 3 3 0 0"))) {
       fail("a report after the mouse woke did not arrive");

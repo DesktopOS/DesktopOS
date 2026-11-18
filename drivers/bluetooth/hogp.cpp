@@ -26,6 +26,8 @@ const bt::UUID kPnpId(uint16_t{0x2a50});
 const bt::UUID kReportMap(uint16_t{0x2a4b});
 const bt::UUID kReport(uint16_t{0x2a4d});
 const bt::UUID kReportReference(uint16_t{0x2908});
+const bt::UUID kBatteryService(uint16_t{0x180f});
+const bt::UUID kBatteryLevel(uint16_t{0x2a19});
 
 // The Report Reference's report types (HOGP 1.0, 3.3.2.1).
 constexpr uint8_t kInputReport = 1;
@@ -64,13 +66,15 @@ auto valueTo(std::shared_ptr<Answer<Value>> answer) {
 }
 } // namespace
 
-HidPeer::HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name)
-    : executor_(executor), gatt_(gatt), peer_(peer), name_(std::move(name)), ready_(executor) {}
+HidPeer::HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name,
+                 std::function<void()> changed)
+    : executor_(executor), gatt_(gatt), peer_(peer), name_(std::move(name)), ready_(executor),
+      changed_(std::move(changed)) {}
 
 base::Async<bool> HidPeer::attach() {
   auto generation = ++generation_;
   auto listed = std::make_shared<Answer<std::optional<bt::gatt::ServiceList>>>(executor_);
-  gatt_.ListServices(peer_, {kHidService, kDeviceInformation},
+  gatt_.ListServices(peer_, {kHidService, kDeviceInformation, kBatteryService},
                      [listed](bt::att::Result<> status, bt::gatt::ServiceList services) {
                        listed->set(status.is_ok() ? std::optional(std::move(services))
                                                   : std::nullopt);
@@ -83,6 +87,7 @@ base::Async<bool> HidPeer::attach() {
 
   bt::gatt::RemoteService::WeakPtr hid;
   bt::gatt::RemoteService::WeakPtr information;
+  bt::gatt::RemoteService::WeakPtr battery;
   for (auto &service : *services) {
     if (!service.is_alive()) {
       continue;
@@ -91,6 +96,9 @@ base::Async<bool> HidPeer::attach() {
       hid = service;
     } else if (service->uuid() == kDeviceInformation) {
       information = service;
+    } else if ((service->uuid() == kBatteryService) && !battery.is_alive()) {
+      // A peer with more than one battery, such as a split keyboard, shows its first.
+      battery = service;
     }
   }
   if (!hid.is_alive()) {
@@ -212,13 +220,70 @@ base::Async<bool> HidPeer::attach() {
     co_return false;
   }
   connected_ = true;
-  base::logInfo("%s: HID over GATT, %04x:%04x version %04x, %u input report(s).", name_.c_str(),
-                vendor_, product_, version_, subscribed);
+
+  // The battery after the reports, which the peer sends from the moment of encryption.
+  if (battery.is_alive()) {
+    co_await followBattery(battery, generation);
+  }
+  base::logInfo("%s: HID over GATT, %04x:%04x version %04x, %u input report(s), battery %d%%.",
+                name_.c_str(), vendor_, product_, version_, subscribed, battery_);
   co_return true;
+}
+
+// Battery Level is one byte, a percentage; larger values are reserved, and leave the charge as it
+// was.
+void HidPeer::charged(const uint8_t *value, size_t size) {
+  if (!size || (value[0] > 100) || (value[0] == battery_)) {
+    return;
+  }
+  battery_ = value[0];
+  if (changed_) {
+    changed_();
+  }
+}
+
+base::Async<bool> HidPeer::followBattery(bt::gatt::RemoteService::WeakPtr service,
+                                         uint64_t generation) {
+  auto characteristics = co_await discover(executor_, service);
+  if (!characteristics || !service.is_alive() || (generation != generation_)) {
+    co_return false;
+  }
+  for (const auto &[handle, entry] : *characteristics) {
+    const auto &data = entry.first;
+    if (data.type != kBatteryLevel) {
+      continue;
+    }
+    if (data.properties & bt::gatt::Property::kRead) {
+      auto answer = std::make_shared<Answer<Value>>(executor_);
+      service->ReadCharacteristic(handle, valueTo(answer));
+      auto value = co_await answer->wait();
+      if (!service.is_alive() || (generation != generation_)) {
+        co_return false;
+      }
+      if (value) {
+        charged(value->data(), value->size());
+      }
+    }
+    if (data.properties & bt::gatt::Property::kNotify) {
+      auto enabled = std::make_shared<Answer<bool>>(executor_);
+      service->EnableNotifications(
+          handle,
+          [this, generation](const bt::ByteBuffer &value, bool) {
+            if (generation == generation_) {
+              charged(value.data(), value.size());
+            }
+          },
+          [enabled](bt::att::Result<> status, bt::gatt::IdType) { enabled->set(status.is_ok()); });
+      (void)co_await enabled->wait();
+    }
+    co_return true;
+  }
+  co_return false;
 }
 
 void HidPeer::detach() {
   connected_ = false;
+  battery_ = -1;
   ++generation_;
 }
 

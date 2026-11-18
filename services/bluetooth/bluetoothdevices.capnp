@@ -32,11 +32,14 @@ interface BluetoothDevices {
 
     # Whether it may connect when it asks to.
     autoConnect @5 :Bool;
+
+    # Its battery's charge in percent, or -1 while it is not connected or does not say.
+    battery @6 :Int8 = -1;
   }
 
   # Generations start at 1; 0 reads now, and a matching generation waits for a change: a controller
   # found, lost, coming up or going off, a device paired, forgotten, connecting or disconnecting,
-  # or Bluetooth turned off or on. One outstanding wait per connection.
+  # its battery's charge changing, or Bluetooth turned off or on. One outstanding wait per connection.
   status @0 (since :UInt64) -> (generation :UInt64, controllers :List(Controller),
                                 devices :List(Device), off :Bool);
 

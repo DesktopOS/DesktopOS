@@ -310,6 +310,7 @@ public:
     std::string name;
     bool connected = false;
     std::string device;
+    int battery = -1;
   };
 
   Adapter(Manager &manager, std::string name, base::Channel channel);
@@ -807,6 +808,7 @@ base::Task Adapter::run(std::shared_ptr<Adapter> self) {
       seen.name = device.getName().cStr();
       seen.connected = device.getConnected();
       seen.device = device.getDevice().cStr();
+      seen.battery = device.getBattery();
       self->devices_.push_back(std::move(seen));
     }
     (void)co_await self->keepBonds();
@@ -856,6 +858,7 @@ public:
           if (seen.address == device.address) {
             entry.setConnected(seen.connected);
             entry.setDevice(seen.device.c_str());
+            entry.setBattery(static_cast<int8_t>(seen.battery));
           }
         }
       }
@@ -1039,6 +1042,9 @@ private:
         for (const auto &seen : adapter->devices()) {
           if (seen.address == paired.address) {
             device.connected = device.connected || seen.connected;
+            if (seen.connected) {
+              device.battery = seen.battery;
+            }
           }
         }
       }

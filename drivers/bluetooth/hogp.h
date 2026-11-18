@@ -19,6 +19,7 @@
 #include <base/waiters.h>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <hid.capnp.h>
 #include <hid.rpc.h>
 #include <memory>
@@ -49,6 +50,9 @@ private:
 // leaves the ID out. The driver publishes a HidDevice (drivers/hid.capnp) for each of its
 // functions, so the class driver for each function's collections binds it as one over USB or I2C.
 //
+// Its battery's charge comes from the Battery service, when it has one: read as it attaches and
+// followed through notifications while it stays connected.
+//
 // A bonded peer keeps its device across disconnections: reads wait for the next connection, which
 // attaches again, so the device keeps one name through every sleep and wake. A peer the driver
 // forgets, or loses with its controller turned off, ends instead.
@@ -59,15 +63,18 @@ public:
     uint64_t time = 0;
   };
 
-  HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name);
+  // `changed` hears the battery's charge change while the peer is connected.
+  HidPeer(base::Executor &executor, bt::gatt::GATT &gatt, bt::PeerId peer, std::string name,
+          std::function<void()> changed);
 
   // Reads the HID service over a link already encrypted, as its characteristics require, and
-  // subscribes to its input reports. False if the peer has no HID service this can read. The report
-  // map and identity are read once; a later attach only subscribes again, since Sapphire discovers
-  // a peer's services afresh on each connection.
+  // subscribes to its input reports, then reads the battery's charge and subscribes to it. False if
+  // the peer has no HID service this can read; a battery this cannot read is left unknown. The
+  // report map and identity are read once; a later attach only subscribes again, since Sapphire
+  // discovers a peer's services afresh on each connection.
   base::Async<bool> attach();
 
-  // The link went away. Reads wait for the next attach.
+  // The link went away. Reads wait for the next attach, and the battery's charge is unknown.
   void detach();
 
   // The peer is forgotten: its link goes, reads fail, and the devices' servers close, so their
@@ -88,6 +95,10 @@ public:
   const std::vector<uint8_t> &reportMap() const { return reportMap_; }
   uint64_t received() const { return received_; }
 
+  // The battery's charge in percent, or -1 while disconnected or for a peer without a Battery
+  // service this could read.
+  int battery() const { return battery_; }
+
   // The functions the peer is published as, known once attach has read its report map, and the
   // reports waiting for each.
   const std::vector<::desktop::hid::Function> &functions() const { return functions_; }
@@ -105,6 +116,10 @@ public:
   std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers;
 
 private:
+  // Reads the Battery Level and subscribes to it, for the attach numbered `generation`.
+  base::Async<bool> followBattery(bt::gatt::RemoteService::WeakPtr service, uint64_t generation);
+  void charged(const uint8_t *value, size_t size);
+
   base::Executor &executor_;
   bt::gatt::GATT &gatt_;
   bt::PeerId peer_;
@@ -121,6 +136,8 @@ private:
   std::vector<std::deque<Report>> queued_;
   base::Waiters ready_;
   uint64_t received_ = 0;
+  int battery_ = -1;
+  std::function<void()> changed_;
 
   // Incremented each attach, so a notification arriving for a link already replaced is dropped.
   uint64_t generation_ = 0;

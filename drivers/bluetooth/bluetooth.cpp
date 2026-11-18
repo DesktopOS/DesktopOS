@@ -255,7 +255,8 @@ struct Controller {
   base::Waiters idle;
 
   // Counts changes to the controller's peers, for `devices` and `bonds`: a bond made, changed,
-  // restored or forgotten, and a peer connecting, disconnecting or being published.
+  // restored or forgotten, a peer connecting, disconnecting or being published, and its battery's
+  // charge changing.
   uint64_t generation = 1;
   base::Waiters changes;
 
@@ -284,6 +285,12 @@ struct Controller {
     ++generation;
     changes.notify();
     executor.spawn(keepBackgroundScan(*this));
+  }
+
+  // A HID peer of this controller, whose battery's changes count as changes to the peers.
+  std::unique_ptr<HidPeer> peerFor(bt::PeerId id, std::string peerName) {
+    return std::make_unique<HidPeer>(executor, *gatt, id, std::move(peerName),
+                                     [this] { changed(); });
   }
 
   // Destroys the forgotten peers no call reaches any longer.
@@ -652,8 +659,7 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
                        name.c_str());
       continue;
     }
-    controller.peers[id.value()] =
-        std::make_unique<HidPeer>(controller.executor, *controller.gatt, id, std::move(name));
+    controller.peers[id.value()] = controller.peerFor(id, std::move(name));
     ++restored;
   }
   if (restored) {
@@ -952,8 +958,7 @@ public:
 
     auto &slot = controller_.peers[id.value()];
     if (!slot) {
-      slot = std::make_unique<HidPeer>(controller_.executor, *controller_.gatt, id,
-                                       addressName(*address));
+      slot = controller_.peerFor(id, addressName(*address));
     }
     auto &hid = *slot;
     controller_.pairing.insert(id.value());
@@ -1010,6 +1015,7 @@ public:
       entry.setConnected(hid->connected());
       entry.setDevice(hid->device.c_str());
       entry.setReports(hid->received());
+      entry.setBattery(static_cast<int8_t>(hid->battery()));
     }
     context.reply();
     co_return;

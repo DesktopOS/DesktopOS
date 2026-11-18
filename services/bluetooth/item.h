@@ -31,6 +31,8 @@ public:
     std::string name;
     bool connected = false;
     bool random = false;
+    // Its battery's charge in percent, or -1 while not connected or for one that does not say.
+    int battery = -1;
   };
 
   // A peer a scan heard.
@@ -152,7 +154,8 @@ public:
     std::string connected;
     for (const auto &device : devices) {
       if (device.connected) {
-        connected += (connected.empty() ? "" : ", ") + nameOf(device);
+        connected += (connected.empty() ? "" : ", ") + nameOf(device) +
+                     (device.battery >= 0 ? " (" + charge(device) + ")" : "");
       }
     }
     if (!connected.empty()) {
@@ -201,7 +204,7 @@ public:
       const auto &device = devices[index];
       auto row = bar::Entry::opening("device-" + std::to_string(index), nameOf(device),
                                      deviceMenu(index), !busy);
-      row.detail = device.connected ? "Connected" : "Not connected";
+      row.detail = stateOf(device);
       rows.push_back(std::move(row));
     }
     rows.push_back(bar::Entry::separator("pairing"));
@@ -258,11 +261,24 @@ public:
     menu.entries.push_back(bar::Entry::note("device-address", "Address " + device.address));
     menu.entries.push_back(
         bar::Entry::note("device-state", device.connected ? "Connected" : "Not connected"));
+    if (device.connected && (device.battery >= 0)) {
+      menu.entries.push_back(bar::Entry::note("device-battery", "Battery " + charge(device)));
+    }
     menu.entries.push_back(bar::Entry::separator("device-actions"));
     menu.entries.push_back(
         bar::Entry::action("forget-" + std::to_string(index), "Forget This Device", !busy));
     return menu;
   }
+
+  // Whether a device is connected, with its battery's charge when it says.
+  static std::string stateOf(const Device &device) {
+    if (!device.connected) {
+      return "Not connected";
+    }
+    return device.battery >= 0 ? "Connected, " + charge(device) : "Connected";
+  }
+
+  static std::string charge(const Device &device) { return std::to_string(device.battery) + "%"; }
 
   static std::string nameOf(const Device &device) {
     auto name = printable(device.name);

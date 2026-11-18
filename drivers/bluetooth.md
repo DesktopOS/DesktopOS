@@ -309,6 +309,11 @@ claim collections, so nothing above the transport knows a device is Bluetooth.
   product and version come from the Device Information service's PnP ID, and are zero without one.
   Feature reports would be characteristic reads and writes; until a device needs them,
   `getFeature` and `setFeature` fail with `kUnexpected`.
+- **The battery.** A peer with a Battery service, as HOGP asks a HID device to have, has its Battery
+  Level read once its input reports are subscribed to on each connection, and followed through
+  its notifications while it stays connected. `devices` gives it, and a change counts as a change
+  to the peers, so the service and the bar follow it; while the peer is disconnected it is unknown.
+  A peer with more than one Battery service, as a split keyboard may have, gives its first.
 - **HIDP**, proposed with [Classic HID](#later). The SDP record's HID descriptor list is the
   descriptor. Input reports arrive on the interrupt channel, and features go through GET_REPORT
   and SET_REPORT on the control channel.
@@ -377,10 +382,10 @@ follows the `bluetooth` class, as the wireless service follows radios:
   settings. A device forgotten is not kept again until it is paired again, since a list of bonds
   a controller gave before it forgot one can arrive after.
 - **The `bt` command** ([bt.cpp](../apps/bluetooth/bt.cpp)) speaks to the service: on its own it
-  lists the controllers and the paired devices, whether each is connected and as what device;
-  `bt scan` lists what a controller hears, the strongest first, with each device's address as
-  `bt pair` takes it; `bt forget` forgets a device; and `bt off` and `bt on` turn Bluetooth off
-  and on.
+  lists the controllers and the paired devices, whether each is connected, as what device and with
+  what battery; `bt scan` lists what a controller hears, the strongest first, with each device's
+  address as `bt pair` takes it; `bt forget` forgets a device; and `bt off` and `bt on` turn
+  Bluetooth off and on.
 
 Still proposed:
 
@@ -396,7 +401,9 @@ The service publishes Bluetooth on the bar as `bar.bluetooth`, a
   Bluetooth is off. It is absent without a controller. Its tooltip names the connected devices, or
   says why there are none.
 - **Its menu** turns Bluetooth off and on, and lists the paired devices, each saying whether it is
-  connected and opening a menu of its own with its address and Forget This Device.
+  connected, with its battery's charge when it is and gives one, and opening a menu of its own with
+  its address, its battery and Forget This Device. The tooltip gives each connected device's
+  battery too.
 - **Pair a Device…** opens the pairing menu, which scans for six seconds each time it is shown
   (the Shell tells the item which menu it shows) and lists what the driver can pair with, strongest
   first: devices that accept a connection, give a name, and say they are HID devices, by their
@@ -533,7 +540,7 @@ Bumble mouse script (HOGP) ── TCP ──────────────
 - **[Bumble](https://github.com/google/bumble)** is Google's Bluetooth stack in Python, also
   Apache-2.0. [tools/bluetooth/mouse.py](../tools/bluetooth/mouse.py) runs on it as a second
   controller of RootCanal and plays the MX Master 3S: its services, Report Map, Report References,
-  PnP ID and preferred connection parameters, pairing as Just Works with LE Secure Connections,
+  PnP ID, Battery Level and preferred connection parameters, pairing as Just Works with LE Secure Connections,
   and directed advertising when it wakes bonded.
 - **Independent implementations.** Because the controller and the mouse aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
@@ -551,7 +558,7 @@ Bumble mouse script (HOGP) ── TCP ──────────────
   `build/bluetooth-venv`, which run.py makes on first use and again when the file changes; without
   it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
-  sleep and wake.
+  its battery, sleep and wake.
 
 What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
 the bluetooth service and the driver beneath it:
@@ -561,18 +568,20 @@ the bluetooth service and the driver beneath it:
   appearance and the HID service.
 - The bar item's pairing menu, shown, scans and offers the mouse as a mouse, and choosing it bonds
   with it. The service lists it on the controller, connected, with its published device, and the
-  bar item lists it connected. The controller holds a bond for it with a long-term key from LE
+  bar item lists it connected with its battery. The controller holds a bond for it with a long-term key from LE
   Secure Connections. The mouse agrees: its link is encrypted, it is bonded and its input report
   is subscribed.
 - `HidPointer` binds the device, which the device registry then lists in the class `pointer`.
-- A report the mouse sends reaches the driver.
-- The mouse sleeps and the service sees it disconnect; it wakes, sends directed advertisements and
-  is connected and encrypted again under the same device, whose next report reaches the driver.
+- A report the mouse sends reaches the driver, and a battery level it notifies reaches the service
+  and the bar item.
+- The mouse sleeps and the service sees it disconnect, its battery unknown; it wakes, sends
+  directed advertisements and is connected and encrypted again under the same device, whose
+  battery is read again and whose next report reaches the driver.
 - Bluetooth turned off, the service lists it off, the controller not up and the mouse
   disconnected, and the mouse agrees. Turned on, the controller comes up and the service hands it
   the bond from the key agent: the woken mouse connects encrypted and subscribed without pairing,
   as a device `HidPointer` binds, whose report reaches the driver.
-- `bt` lists the mouse as connected, as its device.
+- `bt` lists the mouse as connected, as its device, with its battery.
 - `bt forget` drops the mouse from the service's list, the bar item's and the controller's bonds,
   and disconnects it.
 
@@ -674,7 +683,6 @@ long-term key to the controller. Keep the trace within this work.
 - **HID++** for Logitech devices: the wheel at high resolution, the thumb wheel's and buttons'
   settings, and the battery's charging state. Linux's `hid-logitech-hidpp` and Solaar (both GPL)
   are references for reading only.
-- **Battery levels** in the bar item, from the Battery service the MX Master 3S has.
 - **Subscribing from kept handles:** a bonded LE peer's attribute handles kept with its bond in
   Sapphire, so reports flow from the moment of encryption.
 - **Peers that advertise from resolvable private addresses:** their resolving keys in the

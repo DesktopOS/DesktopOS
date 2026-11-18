@@ -12,6 +12,7 @@ The suite steers it over TCP, one command a line, each answered by one line star
     state                  connected, encrypted, subscribed and bonded, as 0 or 1
     report BUTTONS DX DY WHEEL PAN
                            sends one input report: a button mask, then signed distances
+    battery PERCENT        sets the Battery Level, notifying it while connected
     sleep                  disconnects and stops advertising
     wake                   advertises again: directed at the host it is bonded to, else for anyone
 
@@ -90,6 +91,9 @@ class Mouse:
         # 7.5 to 11.25 ms, peripheral latency 44, supervision timeout 2.16 s.
         preferred = struct.pack("<HHHH", 6, 9, 44, 216)
         self.input = report_characteristic(MOUSE_REPORT, INPUT, properties.READ | properties.NOTIFY)
+        self.battery = gatt.Characteristic(
+            gatt.GATT_BATTERY_LEVEL_CHARACTERISTIC, properties.READ | properties.NOTIFY, readable, bytes([60])
+        )
         services = [
             gatt.Service(
                 gatt.GATT_GENERIC_ACCESS_SERVICE,
@@ -118,17 +122,7 @@ class Mouse:
                     )
                 ],
             ),
-            gatt.Service(
-                gatt.GATT_BATTERY_SERVICE,
-                [
-                    gatt.Characteristic(
-                        gatt.GATT_BATTERY_LEVEL_CHARACTERISTIC,
-                        properties.READ | properties.NOTIFY,
-                        readable,
-                        bytes([60]),
-                    )
-                ],
-            ),
+            gatt.Service(gatt.GATT_BATTERY_SERVICE, [self.battery]),
             gatt.Service(
                 gatt.GATT_HUMAN_INTERFACE_DEVICE_SERVICE,
                 [
@@ -240,6 +234,14 @@ class Mouse:
                 return "error not connected"
             buttons, dx, dy, wheel, pan = (int(word, 0) for word in words[1:])
             await self.device.notify_subscribers(self.input, mouse_report(buttons, dx, dy, wheel, pan))
+            return "ok"
+        if words[0] == "battery" and len(words) == 2:
+            level = int(words[1], 0)
+            if not 0 <= level <= 100:
+                return "error out of range"
+            self.battery.value = bytes([level])
+            if self.connection:
+                await self.device.notify_subscribers(self.battery, self.battery.value)
             return "ok"
         if words[0] == "sleep":
             if self.device.is_advertising:
