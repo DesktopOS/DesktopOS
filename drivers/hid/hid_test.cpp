@@ -11,6 +11,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -216,20 +217,68 @@ const uint8_t kBootKeyboard[] = {
     0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
 };
 
-void testIdentifiers() {
+// A keyboard collection (report 1) in front of the MX Master 3S's map, as the Logitech M720 has:
+// its extra buttons can send keys.
+std::vector<uint8_t> keyboardAndMouse() {
+  std::vector<uint8_t> map = {
+      0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7,
+      0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x06, 0x75, 0x08,
+      0x15, 0x00, 0x26, 0xff, 0x00, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0,
+  };
+  map.insert(map.end(), std::begin(kMxMaster3s), std::end(kMxMaster3s));
+  return map;
+}
+
+void testFunctions() {
+  // A mouse with a vendor collection beside it is two functions, each receiving its own reports.
   ReportMap reports;
   assert(reports.parse(kMxMaster3s, sizeof(kMxMaster3s)));
-  auto identifiers = deviceIdentifiers(0x046d, 0xb034, reports);
-  assert((identifiers == std::vector<std::string>{"hid:046d:b034", "hid-collection:0001:0002",
-                                                  "hid-collection:ff43:0202"}));
+  auto functions = deviceFunctions(0x046d, 0xb034, reports);
+  assert(functions.size() == 2);
+  assert((functions[0].identifiers ==
+          std::vector<std::string>{"hid:046d:b034", "hid-collection:0001:0002"}));
+  assert(functions[0].suffix == "0001:0002");
+  assert((functions[0].reportIds == std::vector<uint8_t>{2}));
+  assert((functions[1].identifiers ==
+          std::vector<std::string>{"hid:046d:b034", "hid-collection:ff43:0202"}));
+  assert((functions[1].reportIds == std::vector<uint8_t>{0x11}));
 
-  // A touchpad's digitizer collections come before its mouse collection.
+  // A keyboard and mouse in one descriptor goes to a keyboard driver and a pointer driver.
+  auto map = keyboardAndMouse();
+  ReportMap both;
+  assert(both.parse(map.data(), map.size()));
+  functions = deviceFunctions(0x046d, 0xb015, both);
+  assert(functions.size() == 3);
+  assert(functions[0].identifiers[1] == "hid-collection:0001:0006");
+  assert(functions[1].identifiers[1] == "hid-collection:0001:0002");
+  const uint8_t key[] = {0x01, 0x00, 0x04, 0, 0, 0, 0, 0};
+  const uint8_t motion[] = {0x02, 0x00, 0x00, 0x01, 0x10, 0x00, 0x00, 0x00};
+  const uint8_t unknown[] = {0x07, 0x00};
+  assert(functionOf(functions, both, key, sizeof(key)) == 0);
+  assert(functionOf(functions, both, motion, sizeof(motion)) == 1);
+  assert(functionOf(functions, both, unknown, sizeof(unknown)) == functions.size());
+  assert(functionOf(functions, both, key, 0) == functions.size());
+
+  // A touchpad is one function, its digitizer collections before its mouse collection, and gets
+  // every report.
   ReportMap touchpad;
   assert(touchpad.parse(kSynaptics82f5, sizeof(kSynaptics82f5)));
-  identifiers = deviceIdentifiers(0x06cb, 0x82f5, touchpad);
-  assert(identifiers.size() == 5);
-  assert(identifiers[1] == "hid-collection:000d:0005");
-  assert(identifiers[3] == "hid-collection:0001:0002");
+  functions = deviceFunctions(0x06cb, 0x82f5, touchpad);
+  assert(functions.size() == 1);
+  assert(functions[0].suffix.empty());
+  assert(functions[0].identifiers.size() == 5);
+  assert(functions[0].identifiers[1] == "hid-collection:000d:0005");
+  assert(functions[0].identifiers[3] == "hid-collection:0001:0002");
+  const uint8_t contact[] = {0x03, 0x00};
+  assert(functionOf(functions, touchpad, contact, sizeof(contact)) == 0);
+
+  // A device declaring no IDs is one function receiving every report.
+  ReportMap keyboard;
+  assert(keyboard.parse(kBootKeyboard, sizeof(kBootKeyboard)));
+  functions = deviceFunctions(0x0627, 0x0001, keyboard);
+  assert(functions.size() == 1);
+  assert((functions[0].reportIds == std::vector<uint8_t>{0}));
+  assert(functionOf(functions, keyboard, key, sizeof(key)) == 0);
 }
 
 void testMouse() {
@@ -321,7 +370,7 @@ int main() {
   testCollections();
   testLayout();
   testFrames();
-  testIdentifiers();
+  testFunctions();
   testMouse();
   testTablet();
   testKeyboard();

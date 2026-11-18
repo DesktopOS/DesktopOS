@@ -11,6 +11,9 @@
 #include "pw_bluetooth_sapphire/internal/host/gap/low_energy_connection_handle.h"
 #include "pw_bluetooth_sapphire/internal/host/gatt/gatt.h"
 
+#include "../hid/report.h"
+
+#include <algorithm>
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/waiters.h>
@@ -25,10 +28,10 @@
 namespace desktop::bluetooth {
 class HidPeer;
 
-// The published device, as its class driver reaches it.
+// One published function of a peer, as its class driver reaches it.
 class HidPeerService : public rpc::HidDevice::Service {
 public:
-  explicit HidPeerService(HidPeer &peer) : peer_(peer) {}
+  HidPeerService(HidPeer &peer, size_t function) : peer_(peer), function_(function) {}
 
   base::rpc::Handled describe(DescribeContext context) override;
   base::rpc::Handled read(ReadContext context) override;
@@ -37,13 +40,14 @@ public:
 
 private:
   HidPeer &peer_;
+  size_t function_;
 };
 
 // One HID peer over LE, by the HID over GATT profile: its report map, its identity from the Device
 // Information service's PnP ID, and its input reports, which it notifies. Each report gets the ID
 // its characteristic's Report Reference names put in front when the map declares IDs, since HOGP
-// leaves the ID out. The driver publishes it as a HidDevice (drivers/hid.capnp), so the class
-// driver for its collections binds it as one over USB or I2C.
+// leaves the ID out. The driver publishes a HidDevice (drivers/hid.capnp) for each of its
+// functions, so the class driver for each function's collections binds it as one over USB or I2C.
 //
 // A bonded peer keeps its device across disconnections: reads wait for the next connection, which
 // attaches again, so the device keeps one name through every sleep and wake. A peer the driver
@@ -66,11 +70,14 @@ public:
   // The link went away. Reads wait for the next attach.
   void detach();
 
-  // The peer is forgotten: its link goes, reads fail, and the device's server closes, so its class
-  // driver sees the device end. Kept until finished, since calls may still be in flight.
+  // The peer is forgotten: its link goes, reads fail, and the devices' servers close, so their
+  // class drivers see the devices end. Kept until finished, since calls may still be in flight.
   void end();
   bool gone() const { return gone_; }
-  bool finished() const { return !server || (server->finished() && server->idle()); }
+  bool finished() const {
+    return std::all_of(servers.begin(), servers.end(),
+                       [](const auto &server) { return server->finished() && server->idle(); });
+  }
 
   bt::PeerId peer() const { return peer_; }
   const std::string &name() const { return name_; }
@@ -81,18 +88,21 @@ public:
   const std::vector<uint8_t> &reportMap() const { return reportMap_; }
   uint64_t received() const { return received_; }
 
-  std::deque<Report> &queued() { return queued_; }
+  // The functions the peer is published as, known once attach has read its report map, and the
+  // reports waiting for each.
+  const std::vector<::desktop::hid::Function> &functions() const { return functions_; }
+  std::deque<Report> &queued(size_t function) { return queued_[function]; }
   base::Waiters &ready() { return ready_; }
 
   // The link, held while connected; dropping it disconnects.
   std::unique_ptr<bt::gap::LowEnergyConnectionHandle> connection;
 
-  // The name the driver published the device under, empty until it has, and the Device Manager's
-  // identifier for it.
+  // The name the driver published the peer under, empty until it has, with each function's
+  // device, if more than one, under it; and the Device Manager's identifier for each function's.
   std::string device;
-  uint64_t deviceId = 0;
-  std::unique_ptr<HidPeerService> service;
-  std::unique_ptr<rpc::HidDevice::Server> server;
+  std::vector<uint64_t> deviceIds;
+  std::vector<std::unique_ptr<HidPeerService>> services;
+  std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers;
 
 private:
   base::Executor &executor_;
@@ -106,7 +116,9 @@ private:
   uint16_t product_ = 0;
   uint16_t version_ = 0;
   std::vector<uint8_t> reportMap_;
-  std::deque<Report> queued_;
+  ::desktop::hid::ReportMap reports_;
+  std::vector<::desktop::hid::Function> functions_;
+  std::vector<std::deque<Report>> queued_;
   base::Waiters ready_;
   uint64_t received_ = 0;
 

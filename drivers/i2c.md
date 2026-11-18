@@ -150,15 +150,31 @@ and active low.
 
 ## HID devices
 
-A HID transport publishes the device it reaches with a [`HidDevice`](hid.capnp) transport: its
-identity and report descriptor, its input reports with when each arrived, and get and set
-feature. I2cHid is the transport for HID over I2C, and [UsbHid](usbhid/usbhid.cpp) for USB's HID
-interfaces ([Device removal and USB](README.md#device-removal-and-usb)). The identifiers are
-`hid:<vendor>:<product>`, then each application collection as `hid-collection:<page>:<usage>` in
-four hex digits apiece (`deviceIdentifiers` in [report.h](hid/report.h)). Digitizer collections
-come first, since a touchpad's mouse collection is only its compatibility mode, so a class
-driver for touchpads is offered the device before one for mice. Class drivers claim collections,
-not transports:
+A HID transport publishes the device it reaches as one [`HidDevice`](hid.capnp) for each of its
+functions: its identity and report descriptor, the input reports the function receives with when
+each arrived, and get and set feature. I2cHid is the transport for HID over I2C, and
+[UsbHid](usbhid/usbhid.cpp) for USB's HID interfaces
+([Device removal and USB](README.md#device-removal-and-usb)). `deviceFunctions` in
+[report.h](hid/report.h) decides the functions, the same for every transport:
+
+- **Each application collection is a function**, receiving the input reports whose IDs its fields
+  use. So a mouse whose extra buttons send keys, as the Logitech M720 does, is bound by the keyboard
+  driver and the pointer driver at once, each reading only its own reports. Each function's device
+  is named for its collection, under the transport's name for the whole: `<name>/0001:0006` and
+  `<name>/0001:0002`, with `.2` after a second collection of the same usage.
+- **A device with a digitizer collection is one function**, its digitizer collections first: a
+  touchpad's mouse collection is only its compatibility mode, and its Device Configuration
+  collection holds the input mode the touchpad driver sets.
+- **A device declaring no report IDs is one function**, since its one report serves every
+  collection.
+
+A device that is one function keeps the transport's name. Feature reports are not divided: any
+function's device reads and writes any of them. A collection no class driver claims, such as a
+vendor's, is published and left unbound.
+
+The identifiers are `hid:<vendor>:<product>`, then each of the function's application collections
+as `hid-collection:<page>:<usage>`, in four hex digits apiece. Class drivers claim collections, not
+transports:
 
 - [HidTouchpad](hidtouchpad/hidtouchpad.cpp), a Windows Precision Touchpad
   (`hid-collection:000d:0005`); see [Touchpads](#touchpads).
@@ -173,9 +189,8 @@ not transports:
   at 30 per second, since HID has no repeat. Output reports are unsupported, so keyboard LEDs do
   not light.
 
-A device is bound to one driver, so a device reporting both keys and a pointer through one
-transport is bound by whichever claims its first collection; separate interfaces, as
-keyboard-and-mouse receivers have, are published separately.
+`describe` gives the whole descriptor, and a class driver reads the first collection of its kind
+in it, so both pointer drivers of a device with two mouse collections would read the first.
 
 The transports and class drivers share [report.cpp](hid/report.cpp), which parses input and
 feature fields, every collection with its parent, and each field's collection, physical extent

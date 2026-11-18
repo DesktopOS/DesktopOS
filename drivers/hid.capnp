@@ -11,17 +11,18 @@ struct HidReport {
   time @1 :UInt64;
 }
 
-# One HID device, as a HID transport provides it to a class driver.
+# One function of a HID device, as a HID transport provides it to a class driver.
 #
 # HID describes itself: the report descriptor says what every report holds, independent of the bus
-# that carries it. So a transport (HID over I2C, USB) publishes the device it reaches with this
-# interface, under identifiers naming its application collections, and the class driver for one of
-# those collections reads the descriptor and the reports. See drivers/i2c.md#hid-devices.
+# that carries it. So a transport (HID over I2C, USB, Bluetooth) publishes each function of the
+# device it reaches with this interface, under identifiers naming the function's application
+# collections, and the class driver for one of those collections reads the descriptor and the
+# function's reports. See drivers/i2c.md#hid-devices.
 interface HidDevice {
-  # The device's identity and report descriptor.
+  # The device's identity and its whole report descriptor, every function's collections included.
   describe @0 () -> (vendor :UInt16, product :UInt16, version :UInt16, reportDescriptor :Data);
 
-  # Up to `count` input reports in arrival order. Reads consume one FIFO and stay pending while it
+  # Up to `count` of the function's input reports in arrival order. Reads consume one FIFO and stay pending while it
   # is empty, as Pointer.read does. A report the reader is too slow for is dropped, oldest first.
   # kCanceled once the device is gone.
   read @1 (count :UInt32) -> (reports :List(HidReport));

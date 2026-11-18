@@ -679,9 +679,9 @@ UAS, CBI, other published LUNs and optical media are unsupported.
 [UsbHid](usbhid/usbhid.cpp) is HID's USB transport. It takes every HID interface
 (`usb-class:03:00:00`, and the boot keyboard's and mouse's `03:01:01` and `03:01:02`),
 reads its report descriptor, selects report protocol, sends Set_Idle and reads reports
-from the interrupt endpoint. It publishes the interface as a HID device, `<interface>/hid`,
-which the class driver for one of its collections binds, as HID over I2C's are; see
-[HID devices](i2c.md#hid-devices). Feature reports go through Get_Report and Set_Report.
+from the interrupt endpoint. It publishes the interface as a HID device for each of its
+functions, `<interface>/hid` for one, which the class driver for the function's collections binds,
+as HID over I2C's are; see [HID devices](i2c.md#hid-devices). Feature reports go through Get_Report and Set_Report.
 
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a

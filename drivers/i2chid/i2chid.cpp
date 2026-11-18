@@ -44,9 +44,9 @@
 
 // HID over I2C, version 1.00 of Microsoft's specification: a HID device behind an I2C address, as
 // laptop touchpads, touchscreens and some keyboards are. This is the transport only. It finds the
-// device's HID descriptor, reads its report descriptor, powers and resets it, and publishes the
-// device for the class driver of one of its collections, reading input reports into a queue that
-// driver drains. See drivers/i2c.md.
+// device's HID descriptor, reads its report descriptor, powers and resets it, and publishes a
+// device for each of its functions, for the class driver of that function's collections, reading
+// input reports into a queue for each function that its driver drains. See drivers/i2c.md.
 //
 // Input is read when the device asserts its interrupt, a pin of a GPIO controller, and polled where
 // it has none or the controller has no driver. A device with no report pending answers a read of
@@ -179,7 +179,14 @@ public:
   const hid::ReportMap &reports() const { return reports_; }
 
   base::Waiters &ready() { return ready_; }
-  std::deque<Report> &queued() { return queued_; }
+
+  // The functions the device is published as, set before it is, and the reports waiting for each.
+  const std::vector<hid::Function> &functions() const { return functions_; }
+  void setFunctions(std::vector<hid::Function> functions) {
+    functions_ = std::move(functions);
+    queued_.resize(functions_.size());
+  }
+  std::deque<Report> &queued(size_t function) { return queued_[function]; }
   bool online() const { return online_; }
 
   // Brings the device up. False if it is not a HID over I2C device this can drive.
@@ -339,10 +346,15 @@ private:
       co_return Input::kEmpty;
     }
 
-    if (queued_.size() == kBufferedReports) {
-      queued_.pop_front();
+    auto function = hid::functionOf(functions_, reports_, bytes->data() + 2, length - 2);
+    if (function == functions_.size()) {
+      co_return Input::kReport;
     }
-    queued_.push_back({std::vector<uint8_t>(bytes->begin() + 2, bytes->begin() + length), arrived});
+    auto &queued = queued_[function];
+    if (queued.size() == kBufferedReports) {
+      queued.pop_front();
+    }
+    queued.push_back({std::vector<uint8_t>(bytes->begin() + 2, bytes->begin() + length), arrived});
     signal();
     co_return Input::kReport;
   }
@@ -638,16 +650,18 @@ private:
   std::unique_ptr<rpc::Gpio::Client> gpio_;
   base::Event event_;
 
-  std::deque<Report> queued_;
+  std::vector<hid::Function> functions_;
+  std::vector<std::deque<Report>> queued_;
 
   // Reads waiting for a report, woken when one is queued and when the device goes.
   base::Waiters ready_;
 };
 
-// The published device, as its class driver reaches it.
+// One published function, as its class driver reaches it. Every function reads and writes any
+// feature report, since a feature in one collection can govern another's input.
 class HidService : public rpc::HidDevice::Service {
 public:
-  explicit HidService(HidDevice &device) : device_(device) {}
+  HidService(HidDevice &device, size_t function) : device_(device), function_(function) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     const auto &descriptor = device_.descriptor();
@@ -666,7 +680,7 @@ public:
       wanted = kReadBatch;
     }
 
-    auto &queued = device_.queued();
+    auto &queued = device_.queued(function_);
     while (wanted && queued.empty()) {
       if (!device_.online()) {
         context.fail(SystemCallError::kCanceled);
@@ -715,10 +729,11 @@ public:
 
 private:
   HidDevice &device_;
+  size_t function_;
 };
 
-// Opening the transport's own device provides nothing, as with every bus: its HID device is
-// published as a child.
+// Opening the transport's own device provides nothing, as with every bus: its HID devices are
+// published as children.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   explicit Callers(std::vector<std::unique_ptr<HidDevice>> &devices) : devices_(devices) {}
@@ -808,55 +823,51 @@ private:
       co_return;
     }
 
-    // The device's identity, then its application collections, digitizers first: a touchpad's
-    // mouse collection is its compatibility mode, and its touch pad collection is what it is.
     const auto &descriptor = device.descriptor();
-    std::vector<std::string> identifiers;
-    char text[40];
-    snprintf(text, sizeof(text), "hid:%04x:%04x", descriptor.vendor, descriptor.product);
-    identifiers.emplace_back(text);
+    device.setFunctions(
+        hid::deviceFunctions(descriptor.vendor, descriptor.product, device.reports()));
     std::string collections;
-    for (auto digitizers : {true, false}) {
-      for (const auto &application : device.reports().applications()) {
-        if ((application.usagePage == hid::kPageDigitizer) != digitizers) {
-          continue;
-        }
-        snprintf(text, sizeof(text), "hid-collection:%04x:%04x", application.usagePage,
-                 application.usage);
-        identifiers.emplace_back(text);
-        collections += " " + identifiers.back().substr(15);
+    for (const auto &function : device.functions()) {
+      for (size_t i = 1; i < function.identifiers.size(); ++i) {
+        collections += " " + function.identifiers[i].substr(15);
       }
     }
-
     base::logInfo("Took %s: HID over I2C, %04x:%04x version %04x, collections%s.",
                   device.name().c_str(), descriptor.vendor, descriptor.product, descriptor.version,
                   collections.c_str());
 
-    auto pair = base::Channel::create();
-    services_.push_back(std::make_unique<HidService>(device));
-    auto server = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
-                                                           *services_.back());
-    server->start();
-    servers_.push_back(std::move(server));
+    for (size_t index = 0; index < device.functions().size(); ++index) {
+      const auto &function = device.functions()[index];
+      auto pair = base::Channel::create();
+      services_.push_back(std::make_unique<HidService>(device, index));
+      auto server = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
+                                                             *services_.back());
+      server->start();
+      servers_.push_back(std::move(server));
 
-    auto request = manager.publishRequest();
-    request.setParent(node);
-    auto childName = device.name() + "/hid";
-    request.setName(childName.c_str());
-    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-    for (unsigned i = 0; i < identifiers.size(); ++i) {
-      names.set(i, identifiers[i].c_str());
-    }
-    request.initRegisters(0);
-    request.setInterruptNumber(0);
-    request.setInterruptFlags(0);
-    request.setMessageRequester(0xffffffffu);
-    request.handles.transport = std::move(pair.second);
+      auto request = manager.publishRequest();
+      request.setParent(node);
+      auto childName = device.name() + "/hid";
+      if (!function.suffix.empty()) {
+        childName += "/" + function.suffix;
+      }
+      request.setName(childName.c_str());
+      const auto &identifiers = function.identifiers;
+      auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+      for (unsigned i = 0; i < identifiers.size(); ++i) {
+        names.set(i, identifiers[i].c_str());
+      }
+      request.initRegisters(0);
+      request.setInterruptNumber(0);
+      request.setInterruptFlags(0);
+      request.setMessageRequester(0xffffffffu);
+      request.handles.transport = std::move(pair.second);
 
-    auto response = co_await request.send();
-    if (!response.ok()) {
-      base::logError("Publishing %s failed with %ld.", childName.c_str(),
-                     static_cast<long>(response.status()));
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        base::logError("Publishing %s failed with %ld.", childName.c_str(),
+                       static_cast<long>(response.status()));
+      }
     }
 
     *told = transport.take();

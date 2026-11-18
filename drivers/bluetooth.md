@@ -296,11 +296,12 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
 
 ### The HID layer carries Bluetooth HID
 
-A paired HID peer is published as a [`HidDevice`](hid.capnp) under its controller, named for its
-address, as `<controller>/<address>`, with the identifiers I2C HID already uses:
-`hid:<vendor>:<product>`, then `hid-collection:<page>:<usage>` for each application collection
-([HID devices](i2c.md#hid-devices)). Class drivers claim collections, so nothing above the
-transport knows a device is Bluetooth.
+A paired HID peer is published under its controller as a [`HidDevice`](hid.capnp) for each of
+its functions, with the identifiers and names every HID transport uses
+([HID devices](i2c.md#hid-devices)): `<controller>/<address>` for a peer that is one function, and
+`<controller>/<address>/<page>:<usage>` for each function of one that is several, as the
+MX Master 3S is a mouse and a HID++ collection, and the M720 a keyboard as well. Class drivers
+claim collections, so nothing above the transport knows a device is Bluetooth.
 
 - **HOGP** ([hogp.cpp](bluetooth/hogp.cpp)). The Report Map is the descriptor. Input Report
   notifications become `read`'s reports, with the report ID from each characteristic's Report

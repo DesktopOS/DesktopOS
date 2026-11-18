@@ -268,7 +268,8 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       collection.parent = open.empty() ? kNoCollection : open.back();
 
       if (open.empty() && ((value & 0xff) == kCollectionApplication) && usage) {
-        applications_.push_back({collection.usagePage, collection.usage});
+        applications_.push_back(
+            {collection.usagePage, collection.usage, static_cast<uint16_t>(collections_.size())});
       }
 
       open.push_back(static_cast<uint16_t>(collections_.size()));
@@ -398,22 +399,83 @@ uint16_t ReportMap::outermost(uint16_t index) const {
   return kNoCollection;
 }
 
-std::vector<std::string> deviceIdentifiers(uint16_t vendor, uint16_t product,
-                                           const ReportMap &reports) {
-  std::vector<std::string> identifiers;
+std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const ReportMap &reports) {
   char text[40];
   snprintf(text, sizeof(text), "hid:%04x:%04x", vendor, product);
-  identifiers.emplace_back(text);
-  for (auto digitizers : {true, false}) {
-    for (const auto &application : reports.applications()) {
-      if ((application.usagePage == kPageDigitizer) != digitizers) {
-        continue;
+  std::string device = text;
+  auto collectionName = [&](const Application &application) {
+    snprintf(text, sizeof(text), "%04x:%04x", application.usagePage, application.usage);
+    return std::string(text);
+  };
+  auto addReports = [&](Function &function, uint16_t application) {
+    for (const auto &field : reports.fields()) {
+      if ((reports.outermost(field.collection) == application) &&
+          (std::find(function.reportIds.begin(), function.reportIds.end(), field.reportId) ==
+           function.reportIds.end())) {
+        function.reportIds.push_back(field.reportId);
       }
-      snprintf(text, sizeof(text), "hid-collection:%04x:%04x", application.usagePage,
-               application.usage);
-      identifiers.emplace_back(text);
+    }
+  };
+
+  const auto &applications = reports.applications();
+  auto whole = !reports.identified() ||
+               std::any_of(applications.begin(), applications.end(), [](const auto &application) {
+                 return application.usagePage == kPageDigitizer;
+               });
+  std::vector<Function> functions;
+  if (whole) {
+    Function function;
+    function.identifiers.push_back(device);
+    for (auto digitizers : {true, false}) {
+      for (const auto &application : applications) {
+        if ((application.usagePage == kPageDigitizer) == digitizers) {
+          function.identifiers.push_back("hid-collection:" + collectionName(application));
+        }
+      }
+    }
+    if (!reports.identified()) {
+      function.reportIds.push_back(0);
+    } else {
+      for (const auto &application : applications) {
+        addReports(function, application.collection);
+      }
+    }
+    functions.push_back(std::move(function));
+    return functions;
+  }
+
+  for (const auto &application : applications) {
+    Function function;
+    auto name = collectionName(application);
+    function.identifiers = {device, "hid-collection:" + name};
+    auto same = std::count_if(functions.begin(), functions.end(), [&](const Function &other) {
+      return other.identifiers[1] == function.identifiers[1];
+    });
+    function.suffix = same ? name + "." + std::to_string(same + 1) : name;
+    addReports(function, application.collection);
+    functions.push_back(std::move(function));
+  }
+  if (functions.size() == 1) {
+    functions.front().suffix.clear();
+  }
+  return functions;
+}
+
+size_t functionOf(const std::vector<Function> &functions, const ReportMap &reports,
+                  const uint8_t *data, size_t length) {
+  uint8_t id = 0;
+  if (reports.identified()) {
+    if (!length) {
+      return functions.size();
+    }
+    id = data[0];
+  }
+  for (size_t i = 0; i < functions.size(); ++i) {
+    const auto &ids = functions[i].reportIds;
+    if (std::find(ids.begin(), ids.end(), id) != ids.end()) {
+      return i;
     }
   }
-  return identifiers;
+  return functions.size();
 }
 } // namespace desktop::hid

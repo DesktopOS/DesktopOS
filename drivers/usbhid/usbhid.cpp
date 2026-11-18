@@ -30,9 +30,9 @@
 #include <utility>
 #include <vector>
 
-// The USB transport for HID: each HID interface Xhci publishes is published again as a HidDevice,
-// which the class driver for one of its collections binds, as I2cHid does for HID over I2C. See
-// drivers/i2c.md#hid-devices.
+// The USB transport for HID: each HID interface Xhci publishes is published again as a HidDevice
+// for each of its functions, which the class driver for that function's collections binds, as
+// I2cHid does for HID over I2C. See drivers/i2c.md#hid-devices.
 namespace desktop::usb_hid {
 namespace {
 // Reports held for a class driver that is not reading.
@@ -48,14 +48,17 @@ struct Device {
   explicit Device(base::Executor &executor) : interface(executor), ready(executor) {}
 
   Interface interface;
-  std::deque<Report> queued;
+
+  // The functions the interface is published as, and the reports waiting for each.
+  std::vector<hid::Function> functions;
+  std::vector<std::deque<Report>> queued;
 
   // Reads waiting for a report, woken when one is queued and when the device goes.
   base::Waiters ready;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<base::Channel> held;
-  std::unique_ptr<rpc::HidDevice::Server> hidServer;
+  std::vector<std::unique_ptr<rpc::HidDevice::Server>> hidServers;
 };
 
 // Reads the interrupt endpoint into the queue until the device goes.
@@ -69,12 +72,16 @@ base::Task pump(Device &device) {
       continue;
     }
 
-    if (device.queued.size() == kBufferedReports) {
-      device.queued.pop_front();
-    }
     const auto *bytes = device.interface.data();
-    device.queued.push_back(
-        {std::vector<uint8_t>(bytes, bytes + length), device.interface.arrived()});
+    auto function = hid::functionOf(device.functions, device.interface.reports(), bytes, length);
+    if (function == device.functions.size()) {
+      continue;
+    }
+    auto &queued = device.queued[function];
+    if (queued.size() == kBufferedReports) {
+      queued.pop_front();
+    }
+    queued.push_back({std::vector<uint8_t>(bytes, bytes + length), device.interface.arrived()});
     device.ready.notify();
   }
 
@@ -82,10 +89,11 @@ base::Task pump(Device &device) {
 }
 } // namespace
 
-// The published device, as its class driver reaches it.
+// One published function, as its class driver reaches it. Every function reads and writes any
+// feature report, since a feature in one collection can govern another's input.
 class HidService : public rpc::HidDevice::Service {
 public:
-  explicit HidService(Device &device) : device_(device) {}
+  HidService(Device &device, size_t function) : device_(device), function_(function) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     const auto &interface = device_.interface;
@@ -100,7 +108,8 @@ public:
 
   base::rpc::Handled read(ReadContext context) override {
     auto wanted = std::min(context.params().getCount(), kReadBatch);
-    while (wanted && device_.queued.empty()) {
+    auto &queued = device_.queued[function_];
+    while (wanted && queued.empty()) {
       if (!device_.interface.online()) {
         context.fail(SystemCallError::kCanceled);
         co_return;
@@ -108,13 +117,13 @@ public:
       co_await device_.ready;
     }
 
-    auto count = std::min<size_t>(wanted, device_.queued.size());
+    auto count = std::min<size_t>(wanted, queued.size());
     auto reports = context.results().initReports(static_cast<unsigned>(count));
     for (unsigned i = 0; i < count; ++i) {
-      const auto &report = device_.queued.front();
+      const auto &report = queued.front();
       reports[i].setData(capnp::Data::Reader(report.data.data(), report.data.size()));
       reports[i].setTime(report.time);
-      device_.queued.pop_front();
+      queued.pop_front();
     }
     context.reply();
     co_return;
@@ -144,10 +153,11 @@ public:
 
 private:
   Device &device_;
+  size_t function_;
 };
 
-// The interface's own device. Opening it provides nothing, as with every bus: its HID device is
-// published as a child.
+// The interface's own device. Opening it provides nothing, as with every bus: its HID devices are
+// published as children.
 class InterfaceProvider : public rpc::DeviceProvider::Service {
 public:
   explicit InterfaceProvider(Device &device) : device_(device) {}
@@ -222,8 +232,8 @@ public:
   }
 
 private:
-  // Reports `enumerated`, which every bus bind owes, then publishes the HID device and starts
-  // reading it. Publishing waits for bind to have answered, since the manager is inside it.
+  // Reports `enumerated`, which every bus bind owes, then publishes the HID devices and starts
+  // reading. Publishing waits for bind to have answered, since the manager is inside it.
   base::Task publish(Device &device, uint32_t node, std::unique_ptr<base::Channel> told) {
     base::rpc::Client transport(executor_, std::move(*told), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
@@ -231,40 +241,50 @@ private:
     co_await manager.enumeratedRequest().send();
 
     const auto &interface = device.interface;
-    auto identifiers =
-        hid::deviceIdentifiers(interface.vendor(), interface.product(), interface.reports());
+    device.functions =
+        hid::deviceFunctions(interface.vendor(), interface.product(), interface.reports());
+    device.queued.resize(device.functions.size());
     std::string collections;
-    for (size_t i = 1; i < identifiers.size(); ++i) {
-      collections += " " + identifiers[i].substr(15);
+    for (const auto &function : device.functions) {
+      for (size_t i = 1; i < function.identifiers.size(); ++i) {
+        collections += " " + function.identifiers[i].substr(15);
+      }
     }
     base::logInfo("Took %s: HID over USB, %04x:%04x version %04x, collections%s.",
                   interface.name().c_str(), interface.vendor(), interface.product(),
                   interface.release(), collections.c_str());
 
-    services_.push_back(std::make_unique<HidService>(device));
-    auto pair = base::Channel::create();
-    device.hidServer = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
-                                                                *services_.back());
-    device.hidServer->start();
+    for (size_t index = 0; index < device.functions.size(); ++index) {
+      const auto &function = device.functions[index];
+      services_.push_back(std::make_unique<HidService>(device, index));
+      auto pair = base::Channel::create();
+      device.hidServers.push_back(std::make_unique<rpc::HidDevice::Server>(
+          executor_, std::move(pair.first), *services_.back()));
+      device.hidServers.back()->start();
 
-    auto request = manager.publishRequest();
-    request.setParent(node);
-    auto childName = interface.name() + "/hid";
-    request.setName(childName.c_str());
-    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
-    for (unsigned i = 0; i < identifiers.size(); ++i) {
-      names.set(i, identifiers[i].c_str());
-    }
-    request.initRegisters(0);
-    request.setInterruptNumber(0);
-    request.setInterruptFlags(0);
-    request.setMessageRequester(0xffffffffu);
-    request.handles.transport = std::move(pair.second);
+      auto request = manager.publishRequest();
+      request.setParent(node);
+      auto childName = interface.name() + "/hid";
+      if (!function.suffix.empty()) {
+        childName += "/" + function.suffix;
+      }
+      request.setName(childName.c_str());
+      const auto &identifiers = function.identifiers;
+      auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+      for (unsigned i = 0; i < identifiers.size(); ++i) {
+        names.set(i, identifiers[i].c_str());
+      }
+      request.initRegisters(0);
+      request.setInterruptNumber(0);
+      request.setInterruptFlags(0);
+      request.setMessageRequester(0xffffffffu);
+      request.handles.transport = std::move(pair.second);
 
-    auto response = co_await request.send();
-    if (!response.ok()) {
-      base::logError("Publishing %s failed with %ld.", childName.c_str(),
-                     static_cast<long>(response.status()));
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        base::logError("Publishing %s failed with %ld.", childName.c_str(),
+                       static_cast<long>(response.status()));
+      }
     }
 
     // Kept for as long as the device is, as I2cHid keeps its own.

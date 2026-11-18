@@ -73,6 +73,9 @@ constexpr uint16_t kNoCollection = 0xffff;
 struct Application {
   uint16_t usagePage = 0;
   uint16_t usage = 0;
+
+  // Its index in ReportMap::collections().
+  uint16_t collection = 0;
 };
 
 // Any collection. The fields of one touchpad contact share a logical collection, which is how a
@@ -139,10 +142,32 @@ private:
 // to contain the field, which devices may legitimately send.
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index = 0);
 
-// The identifiers a transport publishes a HID device under: `hid:<vendor>:<product>`, then
-// `hid-collection:<page>:<usage>` for each application collection, in four hex digits apiece.
-// Digitizer collections come first, since a touchpad's mouse collection is only its compatibility
-// mode, so a class driver for touchpads is offered the device before one for mice.
-std::vector<std::string> deviceIdentifiers(uint16_t vendor, uint16_t product,
-                                           const ReportMap &reports);
+// One part of a HID device that a transport publishes as a device of its own, so that a class
+// driver binds each part: a keyboard that is also a mouse is bound by both drivers. See
+// drivers/i2c.md#hid-devices.
+struct Function {
+  // Added to the transport's name for the device, after a slash, or empty when the device is one
+  // function and keeps the transport's name: the function's first collection, as `<page>:<usage>`,
+  // with `.<n>` after it for the nth collection of the same usage.
+  std::string suffix;
+
+  // `hid:<vendor>:<product>`, then `hid-collection:<page>:<usage>` for each application collection
+  // in the function, in four hex digits apiece.
+  std::vector<std::string> identifiers;
+
+  // The input reports the function receives, by ID, or 0 alone when the descriptor declares no IDs.
+  std::vector<uint8_t> reportIds;
+};
+
+// The functions a transport publishes a device as. Each application collection is a function,
+// except that a device with a digitizer collection, or one declaring no report IDs, is one function
+// holding every collection, digitizers first: a touchpad's mouse collection is only its
+// compatibility mode and its configuration collection holds the touchpad's input mode, so they are
+// the touchpad driver's, and a device without IDs sends one report for every collection.
+std::vector<Function> deviceFunctions(uint16_t vendor, uint16_t product, const ReportMap &reports);
+
+// Which of `functions` receives the input report `data`, which starts with its ID when `reports`
+// declares IDs, or functions.size() for a report none of them does.
+size_t functionOf(const std::vector<Function> &functions, const ReportMap &reports,
+                  const uint8_t *data, size_t length);
 } // namespace desktop::hid

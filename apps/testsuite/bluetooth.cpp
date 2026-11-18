@@ -119,7 +119,9 @@ base::Async<bool> until(base::Executor &executor, int attempts,
   co_return false;
 }
 
-// The pointer device HidPointer made of a published HID device, polled until it binds, or empty.
+// The pointer device HidPointer made of a peer's published HID device, polled until it binds, or
+// empty. The mouse has a vendor collection beside its mouse collection, so its mouse is published
+// as a function under the peer's name.
 base::Async<std::string> pointerOf(base::Executor &executor, const std::string &device) {
   for (int attempt = 0; attempt < kReadyAttempts; ++attempt) {
     auto registryChannel = co_await base::openService(executor, "devices");
@@ -134,7 +136,8 @@ base::Async<std::string> pointerOf(base::Executor &executor, const std::string &
       transport.stop();
       if (described.ok()) {
         for (auto bound : described.results().getDevices()) {
-          if (std::string_view(bound.getFirmwareName().cStr()) == device) {
+          std::string_view name = bound.getFirmwareName().cStr();
+          if ((name == device) || name.starts_with(device + "/")) {
             co_return std::string(bound.getName().cStr());
           }
         }

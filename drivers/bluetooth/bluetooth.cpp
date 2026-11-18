@@ -538,28 +538,31 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
   co_return served;
 }
 
-// Publishes a peer's HID device under the controller, once; it stays through disconnections.
+// Publishes a peer's HID devices under the controller, one for each function, once; they stay
+// through disconnections.
 base::Async<bool> publish(Controller &controller, HidPeer &hid) {
   if (!hid.device.empty()) {
     co_return true;
   }
-  ::desktop::hid::ReportMap parsed;
-  if (!parsed.parse(hid.reportMap().data(), hid.reportMap().size())) {
+  const auto &functions = hid.functions();
+  if (functions.empty()) {
     co_return false;
   }
-  auto identifiers = ::desktop::hid::deviceIdentifiers(hid.vendor(), hid.product(), parsed);
 
-  if (!hid.server) {
-    hid.service = std::make_unique<HidPeerService>(hid);
+  auto base = controller.name + "/" + hid.name();
+  for (size_t index = hid.deviceIds.size(); index < functions.size(); ++index) {
+    const auto &function = functions[index];
+    hid.services.push_back(std::make_unique<HidPeerService>(hid, index));
     auto pair = base::Channel::create();
-    hid.server = std::make_unique<rpc::HidDevice::Server>(controller.executor,
-                                                          std::move(pair.first), *hid.service);
-    hid.server->start();
+    hid.servers.push_back(std::make_unique<rpc::HidDevice::Server>(
+        controller.executor, std::move(pair.first), *hid.services.back()));
+    hid.servers.back()->start();
 
-    auto name = controller.name + "/" + hid.name();
+    auto name = function.suffix.empty() ? base : base + "/" + function.suffix;
     auto request = controller.manager->publishRequest();
     request.setParent(controller.node);
     request.setName(name.c_str());
+    const auto &identifiers = function.identifiers;
     auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
     for (unsigned i = 0; i < identifiers.size(); ++i) {
       names.set(i, identifiers[i].c_str());
@@ -573,25 +576,26 @@ base::Async<bool> publish(Controller &controller, HidPeer &hid) {
     if (!response.ok()) {
       base::logError("Publishing %s failed with %ld.", name.c_str(),
                      static_cast<long>(response.status()));
+      hid.servers.back()->close();
       co_return false;
     }
-    hid.device = name;
-    hid.deviceId = response.results().getDeviceId();
-    controller.changed();
+    hid.deviceIds.push_back(response.results().getDeviceId());
   }
+  hid.device = base;
+  controller.changed();
   co_return true;
 }
 
-// Withdraws a peer's published device, so its class driver lets go of it, and ends the peer.
+// Withdraws a peer's published devices, so their class drivers let go of them, and ends the peer.
 base::Async<bool> withdraw(Controller &controller, std::unique_ptr<HidPeer> hid) {
   bool withdrawn = true;
-  if (!hid->device.empty()) {
+  for (auto deviceId : hid->deviceIds) {
     auto request = controller.manager->removeRequest();
-    request.setDeviceId(hid->deviceId);
+    request.setDeviceId(deviceId);
     auto response = co_await request.send();
-    withdrawn = response.ok();
-    if (!withdrawn) {
-      base::logWarning("Withdrawing %s failed with %ld.", hid->device.c_str(),
+    if (!response.ok()) {
+      withdrawn = false;
+      base::logWarning("Withdrawing %s failed with %ld.", hid->name().c_str(),
                        static_cast<long>(response.status()));
     }
   }

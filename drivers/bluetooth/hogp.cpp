@@ -141,12 +141,15 @@ base::Async<bool> HidPeer::attach() {
     }
   }
 
-  hid::ReportMap parsed;
-  if (!parsed.parse(reportMap_.data(), reportMap_.size())) {
-    base::logWarning("%s's report map does not parse.", name_.c_str());
-    co_return false;
+  if (functions_.empty()) {
+    if (!reports_.parse(reportMap_.data(), reportMap_.size())) {
+      base::logWarning("%s's report map does not parse.", name_.c_str());
+      co_return false;
+    }
+    functions_ = hid::deviceFunctions(vendor_, product_, reports_);
+    queued_.resize(functions_.size());
   }
-  auto identified = parsed.identified();
+  auto identified = reports_.identified();
 
   // Each input report it can notify, by the ID its Report Reference gives.
   unsigned subscribed = 0;
@@ -185,11 +188,17 @@ base::Async<bool> HidPeer::attach() {
             report.data.push_back(id);
           }
           report.data.insert(report.data.end(), value.begin(), value.end());
-          if (queued_.size() == kBufferedReports) {
-            queued_.pop_front();
-          }
-          queued_.push_back(std::move(report));
           ++received_;
+          auto function =
+              hid::functionOf(functions_, reports_, report.data.data(), report.data.size());
+          if (function == functions_.size()) {
+            return;
+          }
+          auto &queued = queued_[function];
+          if (queued.size() == kBufferedReports) {
+            queued.pop_front();
+          }
+          queued.push_back(std::move(report));
           ready_.notify();
         },
         [enabled](bt::att::Result<> status, bt::gatt::IdType) { enabled->set(status.is_ok()); });
@@ -218,7 +227,7 @@ void HidPeer::end() {
   detach();
   ready_.notify();
   connection.reset();
-  if (server) {
+  for (auto &server : servers) {
     server->close();
   }
 }
@@ -237,7 +246,7 @@ base::rpc::Handled HidPeerService::describe(DescribeContext context) {
 // device, and fail once it is gone.
 base::rpc::Handled HidPeerService::read(ReadContext context) {
   auto wanted = std::min(context.params().getCount(), kReadBatch);
-  auto &queued = peer_.queued();
+  auto &queued = peer_.queued(function_);
   while (wanted && queued.empty() && !peer_.gone()) {
     co_await peer_.ready();
   }
