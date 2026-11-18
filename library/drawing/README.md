@@ -237,6 +237,26 @@ gave the GPU a median of 3.23 ms a frame (3.05 to 3.54 ms). Alone, clearing the 
 title bars 0.99 ms and the window contents 2.24 ms. Clearing costs about what it does in a surface
 Graphite allocates (0.83 ms).
 
+With commit b2345a5b9 (production build `1650a28ce986`), whose swapchain images carry DCC and are
+drawn compressed (see the AMD driver's [compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)
+and the [Skia port's patches](../../ports/skia/README.md#patches)), three runs of `graphitepresent` on
+the laptop on 2026-11-17 compared it with the same build under `RADV_DEBUG=nodisplaydcc`, whose
+swapchain is tiled without DCC, and `RADV_DEBUG=nodcc`, which compresses nothing. Medians, in ms:
+
+| GPU time | DCC | No display DCC | No DCC |
+| --- | --- | --- | --- |
+| A presented frame | 3.34 | 3.72 | 3.66 |
+| Clearing the screen | 1.05 | 1.13 | 1.13 |
+| The gradient | 1.79 | 1.83 | 1.87 |
+| Shadows | 2.53 | 2.75 | 2.76 |
+| Borders | 2.37 | 2.66 | 2.67 |
+| Title bars | 1.52 | 1.59 | 1.60 |
+| Window contents | 2.62 | 2.95 | 2.95 |
+| The whole frame into a surface Graphite allocates | 2.32 | 2.31 | 2.93 |
+
+Each presented 240 frames a median of 16.6 ms apart. The parts' times differ from the 2026-09-30 run's for
+reasons this comparison does not separate, since much else changed between the builds.
+
 Those times are at the graphics clock's 200 MHz minimum, with the data fabric at 933 MHz, as the
 clock samples showed. Presented at 60 Hz the GPU is busy a fraction of each frame, which the SMU's
 own policy treats as too little to raise the clock for; Linux's automatic level leaves it the same

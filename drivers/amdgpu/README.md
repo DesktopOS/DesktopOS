@@ -1564,7 +1564,11 @@ the request size fetches 8 rows at a time, and the first pipe, where firmware li
 firmware's deadlines. The schedule's compressed deadlines are amdgpu's for these surfaces
 ([Working out a schedule](#working-out-a-schedule)). The suite's `amdgpu presentation` test shows
 a compressed buffer whose metadata says every block is uncompressed, which the display then reads
-as it is. Not yet run on the laptop.
+as it is. On the laptop on 2026-11-17 (production build `1650a28ce986`), RADV made Graphite's
+swapchain images in the compressed layout, they were presented at 60 Hz, and the screen looked
+right; that run's log was not checked for underflows. Drawing into them cost about a tenth less
+GPU time than into tiled images without DCC (see [the drawing
+library](../../library/drawing/README.md#presenting)).
 
 ### The hardware cursor
 
