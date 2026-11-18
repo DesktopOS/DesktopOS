@@ -358,11 +358,20 @@ public:
   };
 
   // Lights `connector`'s display at `timing`, showing black until the caller copies a picture into
-  // `surface`. kSuccess, or kNoCall when the driver has nothing to light that mode with (see
-  // Lighting a connector in the README), kOutOfBounds when no pipe is free, kNoMemory without the
-  // frame buffer memory, kUnexpected when the hardware did not light.
+  // `surface`. A DisplayPort display is lit at the slowest link within `link`, what verifyLink
+  // found its link carries, that carries `timing`. kSuccess, or kNoCall when the driver has
+  // nothing to light that mode with (see Lighting a connector in the README), kOutOfBounds when
+  // no pipe is free, kNoMemory without the frame buffer memory, kUnexpected when the hardware did
+  // not light.
   virtual base::Async<SystemCallError> light(const Connector &connector,
-                                             const display::Timing &timing, Surface &surface) = 0;
+                                             const display::Timing &timing,
+                                             const std::optional<dp::Link> &link,
+                                             Surface &surface) = 0;
+
+  // Trains `connector`'s DisplayPort display's link from the fastest link both ends take down,
+  // falling back as amdgpu does when it detects such a display, and leaves the link off: the
+  // fastest link that trained, or nothing. Its display must not be lit.
+  virtual base::Async<std::optional<dp::Link>> verifyLink(const Connector &connector) = 0;
 
   // Puts `connector`'s display out and lets its surface go, after its pipe's Presenter has
   // stopped. Always true.
@@ -506,13 +515,24 @@ public:
   void forget(const base::rpc::Server &caller);
 
 private:
-  // A connector's output and the display and mode it was lit for.
+  // A connector's output and the display and mode it was lit for, and for a DisplayPort display
+  // the fastest link training found it takes (ConnectorLighting::verifyLink), no lanes where none
+  // trained, as of the connector's `changes` then.
   struct Lit {
     std::unique_ptr<ConnectorOutput> output;
     std::unique_ptr<display::OutputChannels> channels;
     display::Timing timing;
     std::vector<uint8_t> edid;
+    std::optional<uint32_t> verifiedAt;
+    dp::Link verified;
   };
+
+  // The link connector `index`'s DisplayPort display was verified at, if it was since it last
+  // changed.
+  std::optional<dp::Link> verifiedLink(size_t index) const;
+  // Verifies it, if it has such a display that was not verified since it changed, is not lit,
+  // and is not the one firmware lit on the first pipe. True if it verified one.
+  base::Async<bool> verify(size_t index);
 
   void describe(OutputsContext &context) const;
   base::Task reconcile();
@@ -545,6 +565,8 @@ private:
 // The modes a connector's display can be lit at, as Display.outputs lists them: the detailed
 // timings its EDID gives, preferred first, without interlaced ones, ones faster than the adaptor in
 // front of it passes or, for a DisplayPort display, than its link carries, or another of the same
-// size and refresh rate.
-std::vector<display::Timing> offeredTimings(const Connector &connector);
+// size and refresh rate. A DisplayPort display's link is `link` where training found it, and
+// otherwise the fastest both ends take (Connector::maxLink).
+std::vector<display::Timing> offeredTimings(const Connector &connector,
+                                            const std::optional<dp::Link> &link = std::nullopt);
 } // namespace desktop::amdgpu

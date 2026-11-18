@@ -130,6 +130,8 @@ public:
   // The panel's pixel clock, which firmware or wake() set, and the display clock that suffices for
   // it alone.
   uint32_t pixelClockKhz() const { return pixelClockKhz_; }
+  // The DP reference clock, in Hz, which every DP DTO's modulo holds.
+  uint32_t dpReferenceHz() const { return dpReferenceHz_; }
   uint32_t displayClockMhz() const { return displayClockMhz_; }
 
   // What amdgpu's display core asked of the SMU for the panel alone on the laptop (Reference data

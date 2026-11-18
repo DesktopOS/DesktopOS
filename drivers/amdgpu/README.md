@@ -713,6 +713,42 @@ away, which the AUX channel reports as its hot plug detect falling. Once trained
 idle patterns until a stream is unblanked on it. A training is tried up to four times at one
 link, each after stopping the PHY and a longer wait.
 
+### Verifying and lighting a link
+
+Once the driver can light connectors, a DisplayPort display it has not trained since its connector
+last changed is trained from its fastest link down, as amdgpu's `dp_verify_link_cap` does when it
+detects one (`AmdDisplay::verify`, `PipeLighting::verifyLink`): the link encoder initialized as
+`dcn10_link_encoder_hw_init` does, then a training at each link in turn, from the fastest falling
+back as `decide_fallback_link_setting` does for the way the last failed (clock recovery failing on
+lanes 2 and 3, as a USB-C dock keeping those lanes for USB makes it, goes down to RBR and then to
+two lanes at the fastest rate), until one trains and keeps its lock for a millisecond after; the
+link is then stopped and the sink told to sleep. Its modes are then those the link that trained
+carries, and none if no link trained. It is not trained while lit, or while firmware shows it on
+the first pipe, and a mode it is asked for before it was trained is refused if the link that then
+trains does not carry it, after which the outputs' generation moves with the shorter list. Each
+verification is logged, as `DP-2: its link trained at 2 lanes at HBR2 (of 4 lanes at HBR2) in 40
+ms.`
+
+A DisplayPort display is lit on pipe 1 as an HDMI one is ([Lighting a
+connector](#lighting-a-connector)), at the slowest link within the one that trained that carries the
+mode, counting up lanes at each rate before the next rate, as `decide_dp_link_settings` chooses,
+with these parts in place of HDMI's, as `core_link_enable_stream` has them for a single stream: the
+timing generator's DP DTO at the pixel clock over the DP reference clock the panel's uses, through
+the video BIOS's pixel clock table, as `dce112_program_pix_clk` sets it; the output formatted with
+dynamic expansion, as `opp1_set_dyn_expansion` gives DisplayPort; then the link encoder initialized,
+the stream encoder's attributes for the mode, the link trained with amdgpu's 0.5% downspread and
+enhanced framing whatever the sink says, as `decide_8b_10b_training_settings` has them, up to four
+times without falling back, the DIG fed from the stream encoder, and the stream unblanked with its
+M/N ratio. No audio is set up. Blanking the output stops the stream at a vertical blank, tells the
+sink to sleep and stops the PHY; unblanking trains the link again and unblanks the stream. Putting
+the display out does the same before the pipe's timing goes, and leaves the DP DTO alone, as
+`dce110_clock_source_power_down` does. Where firmware lit a DisplayPort display on the first pipe
+when the machine started with the lid closed, putting it out for the panel goes the same way, the
+DIG's mode saying which. After lighting, the driver logs the DTO's registers and the sink's lane
+status. None of this has run on the laptop yet.
+
+### USB-C
+
 A laptop's USB-C port carries DisplayPort in its alternate mode. The driver takes the port's power
 delivery controller, which firmware runs, to agree the mode with the display or dock, set the
 port's lanes and raise the path's hot plug pin on its own, as amdgpu takes it to on DCN 1.0, so
@@ -735,15 +771,16 @@ Lighting is amdgpu's sequence from the console capture (The HDMI port), with the
 every block: the SMU told of two displays, and given the data fabric's and display controller's
 floors, the display clock and the deep sleep floor the schedule asks for (for the laptop's monitor,
 the lowest levels, 246 MHz and 17 MHz); the hub's watermarks; for a display that takes sound, its
-audio ([HDMI audio](#hdmi-audio)); the timing generator's clocks, the
-UNIPHY's PLL through the video BIOS's pixel clock table, the timing (worked out from the EDID as
-`optc1_program_timing` does) and the generator started black; the stream encoder (DIG 1) on it, the
-DIG in HDMI mode, the video BIOS's encoder setup, HDMI's General Control packet and an AVI InfoFrame
-in its first generic packet ([modeset.h](modeset.h)), then the PHY through the transmitter table's
-enable; and under the timing generator's update lock, the pipe's power domains, its hub with the
-schedule's requests and deadlines and the first pipe's system aperture, its DPP's format and
-bypasses, its MPCC into output pipe 1, the surface, and the picture unblanked. A few frames later
-the driver logs how many went out and whether the pipe underflowed.
+audio ([HDMI audio](#hdmi-audio)); the timing generator's clocks, the UNIPHY's PLL through the video
+BIOS's pixel clock table, the timing (worked out from the EDID as `optc1_program_timing` does) and
+the generator started black; the stream encoder on it, the DIG of the connector's UNIPHY as amdgpu
+prefers it (DIG 1 for the HDMI port), the DIG in HDMI mode, the video BIOS's encoder setup, HDMI's
+General Control packet and an AVI InfoFrame in its first generic packet ([modeset.h](modeset.h)),
+then the PHY through the transmitter table's enable; and under the timing generator's update lock,
+the pipe's power domains, its hub with the schedule's requests and deadlines and the first pipe's
+system aperture, its DPP's format and bypasses, its MPCC into output pipe 1, the surface, and the
+picture unblanked. A few frames later the driver logs how many went out and whether the pipe
+underflowed.
 
 A mode whose pixel clock is past 340 MHz, such as 3840x2160 at 60 Hz, is HDMI 2.0's. The stream
 encoder scrambles it, with the clock channel at a quarter of the character rate
@@ -787,8 +824,9 @@ The `AMD GPU mode arithmetic` host test checks the timing and the InfoFrame agai
 wrote for the monitor and the panel, and the panel's DisplayPort stream attributes
 ([Starting with the lid closed](#starting-with-the-lid-closed)).
 
-Only pipe 1 is used, so one connector is lit at a time; a DisplayPort display, which needs link
-training over AUX, is not lit. On the laptop (2026-11-17) the Dell lit at its preferred mode, with
+A DisplayPort display's parts differ ([Verifying and lighting a
+link](#verifying-and-lighting-a-link)). Only pipe 1 is used, so one connector is lit at a time.
+On the laptop (2026-11-17) the Dell lit at its preferred mode, with
 the schedule amdgpu wrote for it, which is the one the calculation gives, and showed the
 compositor's desktop, drawn on the CPU and on the GPU, its tiled frames flipped onto pipe 1 with the
 cursor; so did a Lenovo T32p-20 at 3840x2160 and 60 Hz.
@@ -1785,17 +1823,24 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
 - **The panel has one mode.** It is lit in firmware's mode, or after starting with the lid
   closed in its EDID's preferred one ([Starting with the lid closed](#starting-with-the-lid-closed)),
   and output 0 offers no other.
-- **One more display, over TMDS, and the panel's deadlines left alone.** The panel keeps its
+- **One more display, and the panel's deadlines left alone.** The panel keeps its
   timing on the first pipe (OTG 0 and HUBP 0), in firmware's mode or its EDID's, with the
   delivery deadlines and global sync it was lit with whatever else is lit, where amdgpu works them
-  out again for the displays together. A connector's display lights on pipe 1 only, over TMDS only, at a mode
-  whose schedule works out ([Working out a schedule](#working-out-a-schedule)); pipes 2 and 3 and
-  DisplayPort displays are not lit. The hub's watermarks and clocks cover linear, tiled and
+  out again for the displays together. A connector's display lights on pipe 1 only, at a mode
+  whose schedule works out ([Working out a schedule](#working-out-a-schedule)); pipes 2 and 3 are
+  not lit. The hub's watermarks and clocks cover linear, tiled and
   compressed surfaces on every pipe at once rather than following what each shows, as amdgpu's
   do, and a panel firmware lit fetches tiled and compressed surfaces to firmware's deadlines for
   its linear one. No surface is scaled or split across two pipes as amdgpu splits a display
   alone. See
   [Multiple displays](../../services/displays.md#limitations).
+- **DisplayPort without sound, several streams or repeaters.** A DisplayPort display is lit as one
+  stream at 24 bits a pixel, with no audio, no Multi-Stream Transport (a sink that takes it is
+  put in single-stream mode), and no repeaters trained in non-transparent mode; DSC and DisplayPort
+  2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
+  assumes four lanes, so a link at HBR3 (810 MHz) can run at a level whose PHY clock is 800 MHz.
+  Lighting one is untried on the laptop
+  ([Verifying and lighting a link](#verifying-and-lighting-a-link)).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode it was lit in, at the link it trained, with no fallback to a slower link; a
   machine without one refuses to suspend. A connector's display lit before is lit again

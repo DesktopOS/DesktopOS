@@ -110,8 +110,9 @@ workspace's button from one bar to the other moved the workspace.
 ## Limitations
 
 - **One monitor on the laptop.** The AMD driver lights a connector's display on its second pipe
-  only, so one is lit at a time beside the panel, and only over HDMI: a DisplayPort monitor, as on
-  the USB-C port, is not lit ([Limitations](../drivers/amdgpu/README.md#limitations)).
+  only, so one is lit at a time beside the panel, over HDMI or DisplayPort, as on the USB-C port;
+  lighting a DisplayPort monitor is untried on the laptop
+  ([Limitations](../drivers/amdgpu/README.md#limitations)).
 - **The panel has one mode,** firmware's, or its EDID's preferred one after starting with the lid
   closed.
 - **An absolute pointing device reaches only the first output.**

@@ -104,6 +104,9 @@ int main() {
     check("nothing over two lanes at HBR2 carries 3840x2160 at 60 Hz",
           !dp::leastCarrying({dp::kHbr2, 2}, mode(533'250)));
     check("a source's limit", dp::limit({dp::kHbr3, 4}, dp::kHbr2) == dp::Link{dp::kHbr2, 4});
+    check("a sink's odd rate and lane count come down to ones training takes",
+          dp::limit({0x0c, 3}, dp::kHbr3) == dp::Link{dp::kHbr, 2});
+    check("a sink below RBR takes no link", dp::limit({0x05, 4}, dp::kHbr3) == dp::Link{});
   }
 
   // Falling back as amdgpu does. A USB-C port carrying two lanes of DisplayPort beside USB fails

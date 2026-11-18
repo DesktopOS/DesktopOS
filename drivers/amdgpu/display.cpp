@@ -1061,7 +1061,8 @@ void ConnectorOutput::forget(const base::rpc::Server &caller) {
   showing_.forget(&caller);
 }
 
-std::vector<display::Timing> offeredTimings(const Connector &connector) {
+std::vector<display::Timing> offeredTimings(const Connector &connector,
+                                            const std::optional<dp::Link> &verified) {
   std::vector<display::Timing> offered;
   if (connector.edid.empty()) {
     return offered;
@@ -1084,7 +1085,7 @@ std::vector<display::Timing> offeredTimings(const Connector &connector) {
   };
   // Over DisplayPort, what the link carries at 24 bits a pixel, and what a branch device's HDMI or
   // DVI port passes, where it says.
-  auto link = connector.maxLink();
+  auto link = verified ? verified : connector.maxLink();
   auto linkCarries = [&connector, &link](const display::Timing &timing) {
     if (!connector.sink) {
       return true;
@@ -1181,6 +1182,9 @@ base::Task AmdDisplay::reconcile() {
       co_await putOut(index);
     }
   }
+  for (size_t index = 0; index < connectorOutputs_.size(); ++index) {
+    co_await verify(index);
+  }
   ++generation_;
   for (auto &context : std::exchange(waiting_, {})) {
     describe(context);
@@ -1188,11 +1192,46 @@ base::Task AmdDisplay::reconcile() {
   release();
 }
 
+std::optional<dp::Link> AmdDisplay::verifiedLink(size_t index) const {
+  const auto &lit = connectorOutputs_[index];
+  if (lit.verifiedAt != connectors_->all()[index].changes) {
+    return std::nullopt;
+  }
+  return lit.verified;
+}
+
+base::Async<bool> AmdDisplay::verify(size_t index) {
+  const auto &connector = connectors_->all()[index];
+  auto &lit = connectorOutputs_[index];
+  if (!lighting_ || suspended_ || !connector.connected || !connector.sink ||
+      connector.edid.empty() || lit.output->lit() || (firmwareShown_ == connector.identifier) ||
+      (lit.verifiedAt == connector.changes)) {
+    co_return false;
+  }
+  // As it was when training started, so a change meanwhile has it trained again.
+  auto changes = connector.changes;
+  auto link = co_await lighting_->verifyLink(connector);
+  lit.verifiedAt = changes;
+  lit.verified = link.value_or(dp::Link{});
+  co_return true;
+}
+
 base::Async<SystemCallError> AmdDisplay::light(size_t index, const display::Timing &timing) {
   const auto &connector = connectors_->all()[index];
   auto &lit = connectorOutputs_[index];
+  // A DisplayPort display whose link was not trained since it changed is first, and may then not
+  // carry the mode.
+  if (connector.sink && co_await verify(index)) {
+    auto link = verifiedLink(index);
+    if (!link || !link->carries(timing)) {
+      base::logInfo("%s: its link, %s, does not carry %ux%u (%u kHz).", connector.name.c_str(),
+                    link ? link->describe().c_str() : "untrained", timing.width, timing.height,
+                    timing.pixelClockKhz);
+      co_return SystemCallError::kNoCall;
+    }
+  }
   ConnectorLighting::Surface surface;
-  auto result = co_await lighting_->light(connector, timing, surface);
+  auto result = co_await lighting_->light(connector, timing, verifiedLink(index), surface);
   if (result != SystemCallError::kSuccess) {
     co_return result;
   }
@@ -1312,7 +1351,7 @@ void AmdDisplay::describe(OutputsContext &context) const {
       continue;
     }
     output.setEdid(capnp::Data::Reader(connector.edid.data(), connector.edid.size()));
-    auto offered = offeredTimings(connector);
+    auto offered = offeredTimings(connector, verifiedLink(index));
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (size_t at = 0; at < offered.size(); ++at) {
       display::setMode(modes[static_cast<unsigned>(at)], offered[at].width, offered[at].height,
@@ -1407,7 +1446,7 @@ base::rpc::Handled AmdDisplay::configure(ConfigureContext context) {
       co_return;
     }
     std::optional<display::Timing> chosen;
-    for (const auto &timing : offeredTimings(connector)) {
+    for (const auto &timing : offeredTimings(connector, verifiedLink(identifier - 1))) {
       if ((timing.width == mode.getWidth()) && (timing.height == mode.getHeight()) &&
           (!refresh || (timing.refreshMillihertz() == refresh))) {
         chosen = timing;

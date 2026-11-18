@@ -80,17 +80,32 @@ constexpr size_t kSurfaceAlignment = 64 * 1024;
 // The pipe connectors are lit on.
 constexpr unsigned kLightingPipe = 1;
 
+// dc_link_dp.c's attempts at training a DisplayPort link at one rate and lane count.
+constexpr unsigned kTrainingAttempts = 4;
+
 // The timing generator's disable point: at the end of the first line of the vertical blank.
 constexpr uint32_t kDisablePointVblank = 3;
 // PGFSM_PWR_STATUS reads zero when the domain is on, and its gated state when off.
 constexpr uint32_t kDomainOn = 0;
 constexpr uint32_t kDomainGated = 2;
+
+// What a DisplayPort display's link is trained with, as decide_8b_10b_training_settings has it:
+// enhanced framing and 0.5% downspread whatever the sink says, and its capabilities.
+DisplayPortLink::Settings settingsFor(const Connector &connector, const dp::Link &link) {
+  DisplayPortLink::Settings settings;
+  settings.link = link;
+  settings.enhancedFraming = true;
+  settings.downspread = dp::dpcd::kSpreadAmp;
+  settings.capabilities = connector.sink->capabilities;
+  return settings;
+}
 } // namespace
 
 Pipe::Pipe(base::Executor &executor, const Mmio &mmio, VideoBios &bios, unsigned instance,
-           uint32_t aloneDisplayClockMhz)
+           uint32_t aloneDisplayClockMhz, uint32_t dpReferenceHz)
     : executor_(executor), mmio_(mmio), bios_(bios), instance_(instance),
-      aloneDisplayClockMhz_(aloneDisplayClockMhz), frontEnd_(instance) {}
+      aloneDisplayClockMhz_(aloneDisplayClockMhz), dpReferenceHz_(dpReferenceHz),
+      frontEnd_(instance) {}
 
 base::Async<bool> Pipe::sleep(std::chrono::microseconds time) {
   if (time.count() > 0) {
@@ -146,6 +161,23 @@ bool Pipe::pixelClock(uint32_t kilohertz, const char *what) {
     parameters[2] = atom::kNoTimingGenerator;
   }
   return atom(atom::kSetPixelClock, parameters, what);
+}
+
+bool Pipe::dpPixelClock() {
+  mmio_.write(at(kDpDto0Modulo, instance_, kDpDtoStride), dpReferenceHz_);
+  uint32_t parameters[4] = {timing_.pixelClockKhz * 10,
+                            uint32_t{atom::kPllDpDto} |
+                                (uint32_t{static_cast<uint8_t>(path_.encoder)} << 8) |
+                                (uint32_t{atom::kModeDp} << 16),
+                            instance_};
+  if (!atom(atom::kSetPixelClock, parameters, "the monitor's pixel clock")) {
+    return false;
+  }
+  base::logInfo("Pipe %u's DP DTO: phase %08x over %08x, pixel rate control %08x.", instance_,
+                mmio_.read(at(kDpDto0Phase, instance_, kDpDtoStride)),
+                mmio_.read(at(kDpDto0Modulo, instance_, kDpDtoStride)),
+                mmio_.read(at(kOtg0PixelRateCntl, instance_, kDpDtoStride)));
+  return true;
 }
 
 // rv1_update_clocks: how many displays are lit, the data fabric's and display controller's
@@ -221,7 +253,7 @@ void Pipe::unlock() { mmio_.write(place(kOtg0MasterUpdateLock, kOtgStride), 0); 
 
 // optc1_tg_init, as dcn10_init_hw runs it on every timing generator, then
 // dcn10_enable_stream_timing: the output pipe's format, the timing generator's clocks, the pixel
-// clock (the UNIPHY's PLL, or for the panel, the DP DTO), the timing (optc1_program_timing), and
+// clock (the UNIPHY's PLL, or for DisplayPort, the DP DTO), the timing (optc1_program_timing), and
 // the generator started sending black (optc1_enable_crtc).
 base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
   auto doubleBuffer = place(kOtg0DoubleBufferControl, kOtgStride);
@@ -251,8 +283,10 @@ base::Async<bool> Pipe::startTiming(const Schedule &schedule) {
     base::logWarning("Timing generator %u's clocks did not come on (%08x %08x).", instance_,
                      mmio_.read(inputClock), mmio_.read(otgClock));
   }
-  if (panel_ ? !panel_->setPixelClock()
-             : !pixelClock(timing_.pixelClockKhz, "the monitor's pixel clock")) {
+  auto clocked = panel_ ? panel_->setPixelClock()
+                 : dp_  ? dpPixelClock()
+                        : pixelClock(timing_.pixelClockKhz, "the monitor's pixel clock");
+  if (!clocked) {
     co_return false;
   }
 
@@ -344,7 +378,7 @@ bool Pipe::startStream() {
 
   // dig_encoder_stream_setup_parameters_v1_5: no bits per color, as amdgpu leaves it for HDMI.
   uint32_t encoder[4] = {
-      instance_ | (uint32_t{atom::kEncoderStreamSetup} << 8) | (uint32_t{atom::kModeHdmi} << 16) |
+      frontEnd_ | (uint32_t{atom::kEncoderStreamSetup} << 8) | (uint32_t{atom::kModeHdmi} << 16) |
           (uint32_t{kTmdsLanes} << 24),
       timing_.pixelClockKhz / 10,
   };
@@ -411,6 +445,24 @@ bool Pipe::startStream() {
   }
   startAudio();
   return true;
+}
+
+base::Async<bool> Pipe::startDpStream() {
+  auto &link = *dp_;
+  if (!link.initialize()) {
+    co_return false;
+  }
+  link.setStreamAttributes(frontEnd_, instance_, timing_);
+  if (!co_await link.train(*dpSettings_, kTrainingAttempts)) {
+    co_return false;
+  }
+  link.connect(frontEnd_);
+  for (const auto *reg :
+       {&kOtg0TestPatternControl, &kOtg0TestPatternColor, &kOtg0TestPatternParameters}) {
+    mmio_.write(place(*reg, kOtgStride), 0);
+  }
+  link.unblank(frontEnd_, timing_.pixelClockKhz, dpSettings_->link);
+  co_return true;
 }
 
 uint32_t Pipe::endpointRead(uint8_t index) {
@@ -665,6 +717,14 @@ base::Async<bool> Pipe::report() {
       mmio_.read(place(kOtg0BlankControl, kOtgStride)), hubpState, optc,
       mmio_.read(dig(kDigFeCntl)), mmio_.read(link(kDigBeCntl)), mmio_.read(link(kDigBeEnCntl)),
       mmio_.read(kDentistDispclkCntl));
+  if (dp_) {
+    uint8_t status[6] = {};
+    auto read = dp_->aux().read(dp::dpcd::kLaneStatus, status);
+    base::logInfo("Pipe %u's DisplayPort stream %08x; the sink's lane status %s%02x %02x, "
+                  "alignment %02x, sink %02x.",
+                  instance_, mmio_.read(dig(kDpVidStreamCntl)), read ? "" : "unread, ", status[0],
+                  status[1], status[2], status[3]);
+  }
   if ((hubpState & kHubpUnderflowStatus) || (optc & kOptcUnderflowOccurred)) {
     base::logWarning("Pipe %u underflowed after it was lit.", instance_);
     mmio_.modify(hubp, 0, kHubpUnderflowClear);
@@ -692,28 +752,35 @@ void Pipe::budget(const Bandwidth &bandwidth) {
   writeWatermarks(watermarks);
 }
 
-base::Async<bool> Pipe::light(const DisplayPath &path, const display::Timing &timing,
-                              const Bandwidth &bandwidth, const Schedule &schedule,
-                              uint64_t surface, uint32_t pitch,
-                              const std::optional<SinkAudio> &audio) {
+base::Async<bool> Pipe::light(const DisplayPath &path, const std::string &name,
+                              const display::Timing &timing, const Bandwidth &bandwidth,
+                              const Schedule &schedule, uint64_t surface, uint32_t pitch,
+                              const std::optional<SinkAudio> &audio,
+                              const std::optional<DisplayPortLink::Settings> &dp) {
   path_ = path;
   timing_ = timing;
-  frontEnd_ = instance_;
+  frontEnd_ = path.transmitter;
   audible_ = false;
+  dp_.reset();
+  dpSettings_ = dp;
+  if (dp) {
+    dp_.emplace(executor_, mmio_, bios_, path, name);
+  }
   auto refresh = timing.refreshMillihertz();
-  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as HDMI.", instance_,
+  base::logInfo("Lighting pipe %u: %ux%u at %u.%03u Hz, %u kHz, over UNIPHY %c as %s.", instance_,
                 timing.width, timing.height, refresh / 1000, refresh % 1000, timing.pixelClockKhz,
-                static_cast<char>('A' + path.transmitter));
+                static_cast<char>('A' + path.transmitter),
+                dp ? ("DisplayPort, " + dp->link.describe()).c_str() : "HDMI");
 
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
   budget(bandwidth);
-  if (audio) {
+  if (audio && !dp) {
     setUpAudio(*audio);
   }
 
   lit_ = true;
   auto ok = co_await startTiming(schedule);
-  ok = ok && startStream();
+  ok = ok && (dp ? co_await startDpStream() : startStream());
   linked_ = ok;
   ok = ok && co_await showPlane(schedule, surface, pitch);
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
@@ -764,8 +831,17 @@ base::Async<bool> Pipe::putOutFirmware(const DisplayPath &path, unsigned frontEn
   timing_.pixelClockKhz = pixelClockKhz;
   lit_ = true;
   linked_ = true;
-  base::logInfo("Putting out the display firmware lit on pipe %u through UNIPHY %c and DIG %u.",
-                instance_, static_cast<char>('A' + path.transmitter), frontEnd);
+  // DIG_BE_CNTL's mode is 0 for DisplayPort.
+  auto displayPort = (mmio_.read(link(kDigBeCntl)) & kDigMode) == 0;
+  dp_.reset();
+  dpSettings_.reset();
+  if (displayPort) {
+    dp_.emplace(executor_, mmio_, bios_, path, "the display firmware lit");
+  }
+  base::logInfo("Putting out the display firmware lit on pipe %u through UNIPHY %c and DIG %u, "
+                "over %s.",
+                instance_, static_cast<char>('A' + path.transmitter), frontEnd,
+                displayPort ? "DisplayPort" : "TMDS");
   mmio_.modify(kBiosScratch6, 0, kBiosCriticalState);
   co_await blankPlane();
   co_await stopStream();
@@ -773,6 +849,7 @@ base::Async<bool> Pipe::putOutFirmware(const DisplayPath &path, unsigned frontEn
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
   lit_ = false;
   frontEnd_ = instance_;
+  dp_.reset();
   co_return true;
 }
 
@@ -783,6 +860,15 @@ base::Async<bool> Pipe::stopLink() {
     co_return true;
   }
   linked_ = false;
+  // core_link_disable_stream for DisplayPort: the stream stopped at a vertical blank, the sink told
+  // to sleep and the PHY off (dp_disable_link_phy), and the DIG let go of its front end.
+  if (dp_) {
+    co_await dp_->blank(frontEnd_);
+    dp_->disable();
+    dp_->disconnect(frontEnd_);
+    base::logInfo("Pipe %u's link is off, so its display can sleep.", instance_);
+    co_return true;
+  }
   mmio_.modify(dig(kHdmiGc), 0, kHdmiGcAvmute);
   co_await sleep(std::chrono::duration_cast<std::chrono::microseconds>(kAvmuteSettle));
   muteAudio();
@@ -794,10 +880,21 @@ base::Async<bool> Pipe::stopLink() {
 }
 
 // As lighting starts it: the PHY on, the DIG's front end connected again, which the transmitter's
-// enable disconnects, and the mute lifted.
-bool Pipe::startLink() {
+// enable disconnects, and the mute lifted; or a DisplayPort link trained again and its stream
+// unblanked.
+base::Async<bool> Pipe::startLink() {
   if (!lit_ || linked_) {
-    return true;
+    co_return true;
+  }
+  if (dp_) {
+    if (!co_await dp_->train(*dpSettings_, kTrainingAttempts)) {
+      co_return false;
+    }
+    dp_->connect(frontEnd_);
+    dp_->unblank(frontEnd_, timing_.pixelClockKhz, dpSettings_->link);
+    linked_ = true;
+    base::logInfo("Pipe %u's link is on again.", instance_);
+    co_return true;
   }
   auto connected = (1u << frontEnd_) << kDigFeSourceSelectShift;
   auto backEnd = link(kDigBeCntl);
@@ -805,14 +902,14 @@ bool Pipe::startLink() {
   (void)setUpSink();
   mmio_.modify(backEnd, 0, connected);
   if (!transmitter(atom::kActionEnable, "starting the monitor's PHY again")) {
-    return false;
+    co_return false;
   }
   mmio_.modify(backEnd, kDigFeSourceSelect, connected);
   startAudio();
   mmio_.modify(dig(kHdmiGc), kHdmiGcAvmute, 0);
   linked_ = true;
   base::logInfo("Pipe %u's link is on again.", instance_);
-  return true;
+  co_return true;
 }
 
 base::Async<bool> Pipe::putOut() {
@@ -833,6 +930,7 @@ base::Async<bool> Pipe::putOut() {
   writeWatermarks(aloneWatermarks_);
   mmio_.modify(kBiosScratch6, kBiosCriticalState, 0);
   lit_ = false;
+  dp_.reset();
   co_return true;
 }
 
@@ -856,10 +954,12 @@ base::Async<bool> Pipe::blankPlane() {
   co_return true;
 }
 
-// core_link_disable_stream for HDMI: the link stopped, if a blank had not stopped it, then the
-// packets.
+// core_link_disable_stream: the link stopped, if a blank had not stopped it, then HDMI's packets.
 base::Async<bool> Pipe::stopStream() {
   co_await stopLink();
+  if (dp_) {
+    co_return true;
+  }
   for (const auto &reg : kHdmiGenericPacketControl) {
     mmio_.write(dig(reg), 0);
   }
@@ -872,7 +972,8 @@ base::Async<bool> Pipe::stopStream() {
   co_return true;
 }
 
-// optc1_disable_crtc, then the generator's clocks and the PHY's PLL off.
+// optc1_disable_crtc, then the generator's clocks and the PHY's PLL off. A DisplayPort stream's
+// clock is the DP DTO, which dce110_clock_source_power_down leaves.
 base::Async<bool> Pipe::stopTiming() {
   mmio_.modify(place(kOtg0Control, kOtgStride), kOtgDisablePointCntl | kOtgMasterEnable,
                kDisablePointVblank << kOtgDisablePointCntlShift);
@@ -885,14 +986,18 @@ base::Async<bool> Pipe::stopTiming() {
   mmio_.modify(otgClock, kOtgClockEnable | kOtgClockGateDisable, 0);
   mmio_.modify(place(kOdm0InputClockControl, kOdmStride),
                kOptcInputClockEnable | kOptcInputClockGateDisable, 0);
-  pixelClock(0, "powering the monitor's PLL down");
+  if (!dp_) {
+    pixelClock(0, "powering the monitor's PLL down");
+  }
   co_return true;
 }
 
 PipeLighting::PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios &bios,
                            CarveOutHeap &heap, const ClockLevels &levels,
-                           uint32_t panelPixelClockKhz, uint32_t panelDisplayClockMhz)
-    : mmio_(mmio), pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz),
+                           uint32_t panelPixelClockKhz, uint32_t panelDisplayClockMhz,
+                           uint32_t dpReferenceHz)
+    : executor_(executor), mmio_(mmio), bios_(bios),
+      pipe_(executor, mmio, bios, kLightingPipe, panelDisplayClockMhz, dpReferenceHz),
       presenter_(executor, mmio, kLightingPipe), heap_(heap), levels_(levels),
       panelPixelClockKhz_(panelPixelClockKhz) {
   // The cursor's images for as long as the driver runs, as the panel's. Without them the output
@@ -963,22 +1068,33 @@ std::vector<FetchedDisplay> PipeLighting::displaysWith(const display::Timing &ti
 }
 
 base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
-                                                 const display::Timing &timing, Surface &surface) {
+                                                 const display::Timing &timing,
+                                                 const std::optional<dp::Link> &link,
+                                                 Surface &surface) {
   if (pipe_.lit() && (owner_ != connector.identifier)) {
     co_return SystemCallError::kOutOfBounds;
   }
   auto tmds = (connector.path.type() == DisplayPath::kHdmi) || connector.adaptor.has_value();
   auto refresh = timing.refreshMillihertz();
+  // A DisplayPort display at the slowest link that carries the mode, within what training found,
+  // as decide_dp_link_settings chooses it.
+  std::optional<DisplayPortLink::Settings> dp;
   if (!tmds) {
-    base::logInfo("%s: not lighting %ux%u at %u.%03u Hz over DisplayPort; only HDMI lights so "
-                  "far.",
-                  connector.name.c_str(), timing.width, timing.height, refresh / 1000,
-                  refresh % 1000);
-    co_return SystemCallError::kNoCall;
+    auto within = link ? link : connector.maxLink();
+    auto chosen = within ? dp::leastCarrying(*within, timing) : std::nullopt;
+    if (!connector.sink || !chosen) {
+      base::logInfo("%s: not lighting %ux%u at %u.%03u Hz (%u kHz): %s.", connector.name.c_str(),
+                    timing.width, timing.height, refresh / 1000, refresh % 1000,
+                    timing.pixelClockKhz,
+                    !connector.sink ? "no HDMI adaptor or DisplayPort sink answered"
+                                    : "its link does not carry it");
+      co_return SystemCallError::kNoCall;
+    }
+    dp = settingsFor(connector, *chosen);
   }
 
   // The pipe is lit on a linear surface, and its Presenter may flip it to a tiled one.
-  auto plan = planPipe(displaysWith(timing, true), kLightingPipe, levels_);
+  auto plan = planPipe(displaysWith(timing, tmds), kLightingPipe, levels_);
   const auto &bandwidth = plan.bandwidth;
   const auto &schedule = plan.schedule;
   if (!bandwidth.supported) {
@@ -1022,13 +1138,13 @@ base::Async<SystemCallError> PipeLighting::light(const Connector &connector,
 
   owner_ = connector.identifier;
   // Sound only for a display whose EDID says it takes some, as amdgpu gives a stream audio only
-  // where its sink lists audio modes.
+  // where its sink lists audio modes, and only over TMDS (see HDMI audio in the README).
   std::optional<SinkAudio> audio;
-  if (auto edid = display::parseEdid(connector.edid)) {
+  if (auto edid = display::parseEdid(connector.edid); edid && tmds) {
     audio = sinkAudio(*edid);
   }
-  if (!co_await pipe_.light(connector.path, timing, bandwidth, schedule, surface_->gpu, pitch,
-                            audio)) {
+  if (!co_await pipe_.light(connector.path, connector.name, timing, bandwidth, schedule,
+                            surface_->gpu, pitch, audio, dp)) {
     heap_.free(*surface_);
     surface_.reset();
     owner_ = 0;
@@ -1061,9 +1177,38 @@ base::Async<bool> PipeLighting::powerLink(const Connector &connector, bool on) {
     co_return true;
   }
   if (on) {
-    co_return pipe_.startLink();
+    co_return co_await pipe_.startLink();
   }
   co_return co_await pipe_.stopLink();
+}
+
+base::Async<std::optional<dp::Link>> PipeLighting::verifyLink(const Connector &connector) {
+  auto max = connector.maxLink();
+  if (!max || !dp::trainable(*max)) {
+    co_return std::nullopt;
+  }
+  if (pipe_.lit() && (owner_ == connector.identifier)) {
+    base::logWarning("%s: not training its link while it is lit.", connector.name.c_str());
+    co_return std::nullopt;
+  }
+  auto started = std::chrono::steady_clock::now();
+  DisplayPortLink link(executor_, mmio_, bios_, connector.path, connector.name);
+  std::optional<dp::Link> verified;
+  if (link.initialize()) {
+    verified = co_await link.verify(settingsFor(connector, *max));
+  }
+  auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - started)
+                  .count();
+  if (verified) {
+    base::logInfo("%s: its link trained at %s (of %s) in %lld ms.", connector.name.c_str(),
+                  verified->describe().c_str(), max->describe().c_str(),
+                  static_cast<long long>(took));
+  } else {
+    base::logWarning("%s: its link did not train at any rate or lane count up to %s (%lld ms).",
+                     connector.name.c_str(), max->describe().c_str(), static_cast<long long>(took));
+  }
+  co_return verified;
 }
 
 Presenter *PipeLighting::presenter(const Connector &connector) {

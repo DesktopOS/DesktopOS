@@ -1228,7 +1228,8 @@ private:
       return;
     }
     lighting_ = std::make_unique<PipeLighting>(executor_, mmio_, *bios_, *heap_, clockLevels_,
-                                               panel_->pixelClockKhz(), panel_->displayClockMhz());
+                                               panel_->pixelClockKhz(), panel_->displayClockMhz(),
+                                               panel_->dpReferenceHz());
     display_->attachLighting(*lighting_);
   }
 
@@ -1429,7 +1430,7 @@ private:
 
     co_await presenter_->stop();
     {
-      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz());
+      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz(), panel_->dpReferenceHz());
       co_await pipe.putOutFirmware(connector.path, first->frontEnd, presenter_->pixelClockKhz());
     }
     Scanout surface{mode.width, mode.height, pitch, firmware.address};
@@ -1485,7 +1486,7 @@ private:
   base::Async<bool> lightPanel(PipePlan plan, Scanout surface, bool show) {
     auto lit = false;
     {
-      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz());
+      Pipe pipe(executor_, mmio_, *bios_, 0, panel_->displayClockMhz(), panel_->dpReferenceHz());
       lit = co_await pipe.lightPanel(*panel_, plan.bandwidth, plan.schedule, surface.address,
                                      surface.pitch, show);
     }

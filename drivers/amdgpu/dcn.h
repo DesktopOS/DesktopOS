@@ -196,10 +196,13 @@ inline constexpr uint32_t kOptcInputClockGateDisable = 0x00000001;
 inline constexpr uint32_t kOptcInputClockOn = 0x00000004;
 inline constexpr Register kVtg0Control{Block::kDce, 2, 0x0528, "VTG0_CONTROL"};
 inline constexpr uint32_t kVtg0Enable = 0x80000000;
+// Each timing generator's pixel rate control and DP DTO, kDpDtoStride registers on from the
+// first's.
 inline constexpr Register kOtg0PixelRateCntl{Block::kDce, 1, 0x0080, "OTG0_PIXEL_RATE_CNTL"};
 inline constexpr uint32_t kDpDto0Enable = 0x00000010;
 inline constexpr Register kDpDto0Phase{Block::kDce, 1, 0x0081, "DP_DTO0_PHASE"};
 inline constexpr Register kDpDto0Modulo{Block::kDce, 1, 0x0082, "DP_DTO0_MODULO"};
+inline constexpr uint32_t kDpDtoStride = 4;
 inline constexpr Register kDentistDispclkCntl{Block::kDce, 1, 0x0064, "DENTIST_DISPCLK_CNTL"};
 inline constexpr Register kDprefclkCntl{Block::kDce, 1, 0x0058, "DPREFCLK_CNTL"};
 

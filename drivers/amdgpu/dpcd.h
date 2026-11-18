@@ -168,9 +168,22 @@ inline uint32_t downstreamTmdsLimitKhz(std::span<const uint8_t> port) {
   return port[1] * 2'500u;
 }
 
-// The fastest link both ends take: the sink's, no faster than the source's `rate`.
+// The fastest link both ends take: the sink's, no faster than the source's `rate`, at a rate and
+// lane count training takes, as amdgpu reads a sink's that are not one. No lanes where there is
+// none.
 inline Link limit(const Link &sink, uint8_t rate) {
-  return {std::min(sink.rate, rate), std::min<uint8_t>(sink.lanes, 4)};
+  auto fastest = std::min(sink.rate, rate);
+  Link link;
+  for (auto standard : {kRbr, kHbr, kHbr2, kHbr3}) {
+    if (standard <= fastest) {
+      link.rate = standard;
+    }
+  }
+  link.lanes = (sink.lanes >= 4) ? 4 : (sink.lanes >= 2) ? 2 : (sink.lanes >= 1) ? 1 : 0;
+  if (!link.rate) {
+    link.lanes = 0;
+  }
+  return link;
 }
 
 // decide_dp_link_settings: the slowest link within `verified` that carries `timing`, counting up

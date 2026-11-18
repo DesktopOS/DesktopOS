@@ -11,6 +11,7 @@
 #include "bandwidth.h"
 #include "dcn.h"
 #include "display.h"
+#include "dplink.h"
 #include "heap.h"
 #include "registers.h"
 #include "vbios.h"
@@ -31,41 +32,47 @@ namespace desktop::amdgpu {
 class Panel;
 
 // One of the display engine's pipes, lighting a connector's display over TMDS, as HDMI through a
-// DP++ adaptor such as the laptop's HDMI port: its timing generator, output pipe, blending, DPP and
-// hub, each the pipe's instance, the DIG of the same instance as its stream encoder, and the
-// connector's UNIPHY. The sequences are amdgpu's display core's as the laptop's console capture
-// recorded them; where amdgpu calls the video BIOS (the PHY's PLL, the stream encoder's setup, the
-// transmitter), this does too, with parameters checked against the capture by replaying the
-// laptop's own video BIOS (see Lighting a connector in the README). The pipe scans out a linear
-// 32-bit surface the caller owns. Connectors are lit on the pipes past the first; the first is the
+// DP++ adaptor such as the laptop's HDMI port, or over DisplayPort: its timing generator, output
+// pipe, blending, DPP and hub, each the pipe's instance, the DIG of the connector's UNIPHY as its
+// stream encoder, as amdgpu prefers it, and the UNIPHY. The HDMI sequences are amdgpu's display
+// core's as the laptop's console capture recorded them; where amdgpu calls the video BIOS (the
+// PHY's PLL, the stream encoder's setup, the transmitter), this does too, with parameters checked
+// against the capture by replaying the laptop's own video BIOS (see Lighting a connector in the
+// README). A DisplayPort display's are amdgpu's display core's for an SST link, through its
+// DisplayPortLink (see DisplayPort displays in the README). The pipe scans out a linear 32-bit
+// surface the caller owns. Connectors are lit on the pipes past the first; the first is the
 // panel's, which the Presenter and the Panel keep once lit, and which this lights only where
 // firmware left the panel dark (lightPanel).
 class Pipe {
 public:
   // `instance` is 0 to 3. While only the panel is lit, the display clock it needs is
-  // `aloneDisplayClockMhz`. `bios` must outlive it.
+  // `aloneDisplayClockMhz`. A DisplayPort display's pixel clock is the pipe's DP DTO, over the DP
+  // reference clock of `dpReferenceHz`. `bios` must outlive it.
   Pipe(base::Executor &executor, const Mmio &mmio, VideoBios &bios, unsigned instance,
-       uint32_t aloneDisplayClockMhz);
+       uint32_t aloneDisplayClockMhz, uint32_t dpReferenceHz);
 
   unsigned instance() const { return instance_; }
   bool lit() const { return lit_; }
 
-  // Lights `path`'s display at `timing` with `schedule`, its pipe's part of `bandwidth`, scanning
-  // out the surface at GPU `surface`, whose rows are `pitch` pixels apart: `bandwidth`'s clocks and
-  // watermarks, a display that takes `audio` given its sound's description and the packets to
-  // carry it, the timing generator started black, the stream encoder set up for HDMI with an AVI
-  // InfoFrame, the PHY started and the sound let through, then under the timing generator's update
-  // lock the pipe's power, fetch, format and blending, and the picture shown. Logs whether frames
-  // are going out and whether the pipe underflowed. False, after logging what failed, if a step
-  // did; what it got to is put out again.
-  base::Async<bool> light(const DisplayPath &path, const display::Timing &timing,
-                          const Bandwidth &bandwidth, const Schedule &schedule, uint64_t surface,
-                          uint32_t pitch, const std::optional<SinkAudio> &audio);
+  // Lights `path`'s display, which the log calls `name`, at `timing` with `schedule`, its pipe's
+  // part of `bandwidth`, scanning out the surface at GPU `surface`, whose rows are `pitch` pixels
+  // apart: `bandwidth`'s clocks and watermarks, a display that takes `audio` given its sound's
+  // description and the packets to carry it, the timing generator started black, then over TMDS
+  // the stream encoder set up for HDMI with an AVI InfoFrame, the PHY started and the sound let
+  // through, or with `dp`, the DisplayPort link trained to it and the stream started on it; then
+  // under the timing generator's update lock the pipe's power, fetch, format and blending, and the
+  // picture shown. Logs whether frames are going out and whether the pipe underflowed. False,
+  // after logging what failed, if a step did; what it got to is put out again.
+  base::Async<bool> light(const DisplayPath &path, const std::string &name,
+                          const display::Timing &timing, const Bandwidth &bandwidth,
+                          const Schedule &schedule, uint64_t surface, uint32_t pitch,
+                          const std::optional<SinkAudio> &audio,
+                          const std::optional<DisplayPortLink::Settings> &dp);
 
   // The first pipe's, where firmware left `panel` dark and lit a monitor there: the display
-  // firmware lit through `path`'s UNIPHY over TMDS, fed by front end `frontEnd` at
-  // `pixelClockKhz`, put out as putOut does, leaving the pipe's hub and DPP powered, the hub's
-  // watermarks and the clocks alone, for lightPanel. Always true.
+  // firmware lit through `path`'s UNIPHY over TMDS or DisplayPort, as its DIG's mode says, fed by
+  // front end `frontEnd` at `pixelClockKhz`, put out as putOut does, leaving the pipe's hub and DPP
+  // powered, the hub's watermarks and the clocks alone, for lightPanel. Always true.
   base::Async<bool> putOutFirmware(const DisplayPath &path, unsigned frontEnd,
                                    uint32_t pixelClockKhz);
 
@@ -85,11 +92,13 @@ public:
   base::Async<bool> putOut();
 
   // The display's link, off behind a blanked picture so the display can sleep, as amdgpu's DPMS
-  // off stops it, with the pipe left running: the stream muted, its sound stopped, the PHY off and
-  // the audio endpoint disabled, so the HDA codec no longer offers the display. And on again, as
-  // lighting starts it. Each only while lit; startLink is false if the PHY did not start.
+  // off stops it, with the pipe left running: over TMDS the stream muted, its sound stopped, the
+  // PHY off and the audio endpoint disabled, so the HDA codec no longer offers the display; over
+  // DisplayPort the stream stopped, the sink told to sleep and the PHY off. And on again, as
+  // lighting starts it, a DisplayPort link trained again. Each only while lit; startLink is false
+  // if the PHY did not start or the link did not train.
   base::Async<bool> stopLink();
-  bool startLink();
+  base::Async<bool> startLink();
 
 private:
   Register place(const Register &first, uint32_t stride) const {
@@ -104,6 +113,9 @@ private:
   bool atom(unsigned table, std::span<uint32_t> parameters, const char *what);
   bool transmitter(uint8_t action, const char *what);
   bool pixelClock(uint32_t kilohertz, const char *what);
+  // The timing generator's DP DTO at the pixel clock, as dce112_program_pix_clk sets it for a
+  // DisplayPort stream: its modulo the DP reference clock, then the video BIOS's pixel clock table.
+  bool dpPixelClock();
 
   void setClocks(uint32_t displays, uint32_t fabricMhz, uint32_t displayControllerMhz,
                  uint32_t displayClockMhz, uint32_t deepSleepMhz);
@@ -124,6 +136,10 @@ private:
   void muteAudio();
   void stopAudio();
   bool startStream();
+  // core_link_enable_stream for DisplayPort: the link encoder initialized, the stream encoder set
+  // up on the timing generator, the link trained, the DIG fed from the stream encoder, and the
+  // stream unblanked.
+  base::Async<bool> startDpStream();
   base::Async<bool> showPlane(const Schedule &schedule, uint64_t surface, uint32_t pitch,
                               bool show = true);
   // putOut's parts: the picture black and out of blending, and its fetch stopped; the stream and
@@ -140,9 +156,13 @@ private:
   VideoBios &bios_;
   unsigned instance_;
   uint32_t aloneDisplayClockMhz_;
+  uint32_t dpReferenceHz_;
   DisplayPath path_;
-  // The stream encoder's DIG: the pipe's own, but firmware's where it lit the display.
+  // The stream encoder's DIG: the UNIPHY's own, but firmware's where it lit the display.
   unsigned frontEnd_;
+  // A DisplayPort display's link, and what it was trained to; none over TMDS.
+  std::optional<DisplayPortLink> dp_;
+  std::optional<DisplayPortLink::Settings> dpSettings_;
   display::Timing timing_;
   // The panel lightPanel is lighting, whose pixel clock is the DP DTO and whose stream is DP.
   Panel *panel_ = nullptr;
@@ -180,22 +200,24 @@ struct PipePlan {
 PipePlan planPipe(std::span<const FetchedDisplay> displays, size_t index,
                   const ClockLevels &levels);
 
-// The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI, at any
-// mode the hub can fetch beside the panel's (calculateBandwidth), scanning out a surface from the
-// frame buffer heap, and the pipe's Presenter, which flips it to a client's buffer and shows its
-// cursor. Pipes 2 and 3, and DisplayPort displays, are not lit yet (see Lighting a connector in
-// the README).
+// The driver's ConnectorLighting: pipe 1 for one connector's display at a time, as HDMI or
+// DisplayPort, at any mode the hub can fetch beside the panel's (calculateBandwidth), scanning out
+// a surface from the frame buffer heap, and the pipe's Presenter, which flips it to a client's
+// buffer and shows its cursor. Pipes 2 and 3 are not lit yet (see Lighting a connector in the
+// README).
 class PipeLighting final : public ConnectorLighting {
 public:
-  // `panelPixelClockKhz` and `panelDisplayClockMhz` are the panel's (Panel). `levels` are the
-  // clocks the bandwidth calculation chooses among, which may be filled in later. `bios`, `heap`
-  // and `levels` must outlive it.
+  // `panelPixelClockKhz`, `panelDisplayClockMhz` and `dpReferenceHz` are the panel's (Panel).
+  // `levels` are the clocks the bandwidth calculation chooses among, which may be filled in later.
+  // `bios`, `heap` and `levels` must outlive it.
   PipeLighting(base::Executor &executor, const Mmio &mmio, VideoBios &bios, CarveOutHeap &heap,
                const ClockLevels &levels, uint32_t panelPixelClockKhz,
-               uint32_t panelDisplayClockMhz);
+               uint32_t panelDisplayClockMhz, uint32_t dpReferenceHz);
 
   base::Async<SystemCallError> light(const Connector &connector, const display::Timing &timing,
+                                     const std::optional<dp::Link> &link,
                                      Surface &surface) override;
+  base::Async<std::optional<dp::Link>> verifyLink(const Connector &connector) override;
   base::Async<bool> putOut(const Connector &connector) override;
   base::Async<bool> powerLink(const Connector &connector, bool on) override;
   Presenter *presenter(const Connector &connector) override;
@@ -208,7 +230,9 @@ private:
   // The panel's mode and this display's together.
   std::vector<FetchedDisplay> displaysWith(const display::Timing &timing, bool hdmi) const;
 
+  base::Executor &executor_;
   const Mmio &mmio_;
+  VideoBios &bios_;
   Pipe pipe_;
   Presenter presenter_;
   CarveOutHeap &heap_;
