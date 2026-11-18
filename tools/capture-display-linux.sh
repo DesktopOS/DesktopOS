@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 #
-# Collects, for lighting displays besides the panel (drivers/amdgpu/README.md, The HDMI port), what
-# Linux shows on the laptop with a monitor on its HDMI port: each connector's state and EDID, the
-# dual-mode adaptor's identification, amdgpu's report of its pipes and clocks, and register traces
-# of amdgpu lighting the monitor and of the monitor being unplugged and plugged in again.
+# Collects, for lighting displays besides the panel (drivers/amdgpu/README.md, The HDMI port and
+# DisplayPort displays), what Linux shows on the laptop with a monitor on its HDMI or USB-C port:
+# each connector's state and EDID, the dual-mode adaptor's identification, a DisplayPort sink's
+# DPCD, the USB-C ports' Type-C state (the partner, its alternate modes and the DisplayPort pin
+# assignment) and the UCSI and Type-C drivers' messages, amdgpu's report of its pipes, clocks and
+# links, and register traces of amdgpu lighting the monitor and of the monitor being unplugged and
+# plugged in again.
 #
 #   sudo tools/capture-display-linux.sh [--no-hotplug] [directory]
 #
@@ -62,6 +65,14 @@ capture() {
   local file="$1"; shift
   { echo "\$ $*"; "$@" 2>&1 || echo "(exit status $?)"; } > "$file"
 }
+
+# The Type-C and UCSI drivers' debug messages into dmesg, where this kernel has dynamic debug.
+dynamic_debug="$debugfs/dynamic_debug/control"
+if [ -w "$dynamic_debug" ]; then
+  for module in typec typec_ucsi ucsi_acpi typec_displayport; do
+    echo "module $module +p" > "$dynamic_debug" 2>/dev/null
+  done
+fi
 
 # Leaves tracing, PCI binding and DRM's logging as they were, however the script ends.
 drm_debug=/sys/module/drm/parameters/debug
@@ -168,6 +179,37 @@ snapshot() {
     done
   fi
 
+  # A DisplayPort sink's DPCD through DRM's AUX character devices: the receiver capabilities, the
+  # link as set, the link's status, the power state and DisplayPort 1.3's extended capabilities.
+  for aux in /sys/class/drm_dp_aux_dev/drm_dp_aux*; do
+    [ -e "$aux" ] || continue
+    name=$(basename "$aux")
+    capture "$stage/dpcd-$name.txt" sh -c "
+      echo \"name: \$(cat $aux/name)\"
+      for range in 0x000:256 0x100:16 0x200:16 0x600:1 0x2200:16; do
+        echo \"== \${range%%:*}\"
+        dd if=/dev/$name bs=1 skip=\$((\${range%%:*})) count=\${range##*:} status=none | xxd
+      done"
+  done
+
+  # The USB-C ports as the Type-C class sees them: each port, partner, cable and alternate mode
+  # with its attributes (a DisplayPort mode's configuration and pin assignment among them).
+  capture "$stage/typec.txt" sh -c '
+    for object in /sys/class/typec/* /sys/class/typec/*/*; do
+      [ -d "$object" ] || continue
+      echo "== $object"
+      for file in "$object"/*; do
+        [ -f "$file" ] && [ -r "$file" ] && echo "  $(basename "$file"): $(cat "$file" 2>&1 | head -c 200)"
+      done
+    done
+    for mode in /sys/bus/typec/devices/*; do
+      echo "== $mode"
+      for file in "$mode"/* "$mode"/displayport/*; do
+        [ -f "$file" ] && [ -r "$file" ] && echo "  ${file#$mode/}: $(cat "$file" 2>&1 | head -c 200)"
+      done
+    done'
+  capture "$stage/usb.txt" sh -c 'lsusb -t; lsmod | grep -Ei "ucsi|typec|tps6598|roles"; ls /sys/bus/acpi/devices | grep -Ei "USBC|PNP0CA0"'
+
   capture "$stage/eld.txt" sh -c 'for eld in /proc/asound/card*/eld#*; do echo "== $eld"; cat "$eld"; done'
   if pgrep -x Hyprland > /dev/null && [ -n "${SUDO_USER:-}" ]; then
     capture "$stage/hyprland-monitors.txt" sudo -u "$SUDO_USER" \
@@ -217,7 +259,7 @@ snapshot "$stage"
 if [ "$hotplug" -eq 1 ]; then
   start_trace
   marker "unplug asked for"
-  read -r -p "Unplug the HDMI cable at the laptop, wait until the monitor says it has no signal, then press Enter. "
+  read -r -p "Unplug the monitor's cable at the laptop, wait until the monitor says it has no signal, then press Enter. "
   marker "unplugged"
   sleep 2
   snapshot unplugged
