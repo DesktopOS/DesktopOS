@@ -214,8 +214,9 @@ Swapchain images are made as the display backend's are, in the
 GPU's scan-out layouts or linear, exported, and attached to the window as its buffers, each with
 the memory planes its layout has after the pixels
 ([Buffers drawn on a GPU](../../services/windows.md#buffers-drawn-on-a-gpu)). The present thread
-waits for each frame's rendering on the CPU, commits the image, and waits for the compositor's
-answer, which comes once it has drawn the frame for the screen and frees the image the frame
+waits for each frame's rendering on the CPU, commits the image with the regions
+`VK_KHR_incremental_present` says changed as its damage (all of it for the swapchain's first
+commit), and waits for the compositor's answer, which comes once it has drawn the frame for the screen and frees the image the frame
 replaced ([Backends](../../services/windows.md#backends)). A commit refused because the window's
 configuration changed since the swapchain was made puts the swapchain out of date, and a
 swapchain made for a size the window no longer has starts out of date, so the application

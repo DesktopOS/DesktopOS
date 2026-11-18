@@ -434,7 +434,10 @@ a client maps; a GPU allocation may extend past that. Clients must use the retur
 stride rather than assume tightly packed rows.
 
 `commit` submits a buffer, render scale, configuration generation and damage list
-as one operation. A stale generation or zero scale returns `kInvalid` before
+as one operation. The damage is where the buffer differs from the one the window showed before,
+in its pixels; the compositor redraws only that much of the window. A window's first commit,
+and one whose buffer differs in size or scale from the one it replaces, redraws all of it
+whatever the list says. A stale generation or zero scale returns `kInvalid` before
 changing the scene. One commit may be outstanding per window; another returns
 `kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and gives the
 deadline for the next commit; see [Backends](#backends) for when it comes.
@@ -620,7 +623,11 @@ windows show nothing until their clients commit buffers of pages; after a return
 nothing until they attach buffers again, since the new backend did not import these.
 
 A client commits a GPU buffer as any other, once the GPU has finished drawing it, or with a
-[ready fence](#ready-fences) a producer sets when it has. Mesa's window surface waits for each
+[ready fence](#ready-fences) a producer sets when it has. Its damage is what Vulkan's
+`VK_KHR_incremental_present` names for the present, which RADV offers: up to
+`DESKTOP_WINDOW_MOST_DAMAGE` rectangles, more becoming the one that bounds them, and all of the
+buffer for a present that names none and for a swapchain's first, since the regions are relative
+to the image presented before. Mesa's window surface waits for each
 frame's rendering on the CPU and then commits; a ready fence the GPU driver sets on completion
 would save the client that wakeup and is not implemented. The commit's answer is the frame
 callback, so a swapchain presents first in first out at the compositor's pace, with three or

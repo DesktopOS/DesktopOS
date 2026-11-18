@@ -16,6 +16,8 @@
 #include <window/geometry.h>
 #include <window/surface.h>
 
+#include "damage.h"
+
 using namespace desktop;
 
 // Blocking, so whichever thread calls waits for its own answer.
@@ -138,20 +140,25 @@ int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buf
 
 int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer, uint32_t scale,
                                   uint32_t generation, uint32_t width, uint32_t height,
+                                  const desktop_window_rectangle *damage, size_t damage_count,
                                   uint32_t *released, size_t capacity, size_t *released_count) {
-  if (!surface || (capacity && !released) || !released_count) {
+  if (!surface || (damage_count && !damage) || (capacity && !released) || !released_count) {
     return -1;
   }
   *released_count = 0;
   try {
-    // All of it changed: a frame drawn on the GPU says nothing about what it left alone.
+    auto rectangles = window::clippedDamage(damage, damage_count, width, height);
     auto request = surface->window.commitRequest();
     request.setBuffer(buffer);
     request.setScale(scale);
     request.setGeneration(generation);
-    auto damage = request.initDamage(1);
-    damage[0].setWidth(width);
-    damage[0].setHeight(height);
+    auto list = request.initDamage(static_cast<unsigned>(rectangles.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setX(rectangles[index].x);
+      list[index].setY(rectangles[index].y);
+      list[index].setWidth(rectangles[index].width);
+      list[index].setHeight(rectangles[index].height);
+    }
     auto answer = request.send().wait();
     if (!answer.ok()) {
       return (answer.status() == SystemCallError::kInvalid) ? DESKTOP_WINDOW_RECONFIGURED : -1;

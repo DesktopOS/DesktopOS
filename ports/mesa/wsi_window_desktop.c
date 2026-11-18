@@ -246,10 +246,14 @@ struct wsi_window_image {
   bool shown;
 };
 
-/* One present waiting for the present thread. */
+/* One present waiting for the present thread, with where the image differs from the one presented
+ * before it, as VK_KHR_incremental_present gives it: damage_count rectangles, none meaning all of
+ * it. Past DESKTOP_WINDOW_MOST_DAMAGE, the one rectangle bounding them. */
 struct wsi_window_present {
   uint32_t image;
   uint64_t id;
+  uint32_t damage_count;
+  desktop_window_rectangle damage[DESKTOP_WINDOW_MOST_DAMAGE];
 };
 
 struct wsi_window_swapchain {
@@ -276,6 +280,9 @@ struct wsi_window_swapchain {
 
   /* The highest present ID the compositor has answered: drawn for the screen. */
   uint64_t displayed;
+  /* Whether an image has been committed, before which a commit changes all of the window as far
+   * as the swapchain knows, whatever its present said. */
+  bool committed;
   /* VK_SUCCESS, or why the swapchain can present no more, which later calls return. */
   VkResult status;
 
@@ -360,8 +367,50 @@ static VkResult wsi_window_release_images(struct wsi_swapchain *drv_chain, uint3
   return VK_SUCCESS;
 }
 
+/* Copies a present's VK_KHR_incremental_present rectangles, or the one bounding them all where
+ * there are more than a commit passes on. None, or no region, leaves the count zero: all of it. */
+static void wsi_window_keep_damage(struct wsi_window_present *present,
+                                   const VkPresentRegionKHR *damage) {
+  if (!damage || !damage->rectangleCount || !damage->pRectangles)
+    return;
+
+  if (damage->rectangleCount <= DESKTOP_WINDOW_MOST_DAMAGE) {
+    for (uint32_t i = 0; i < damage->rectangleCount; i++) {
+      const VkRectLayerKHR *rectangle = &damage->pRectangles[i];
+      present->damage[i] = (desktop_window_rectangle){
+          .x = rectangle->offset.x,
+          .y = rectangle->offset.y,
+          .width = rectangle->extent.width,
+          .height = rectangle->extent.height,
+      };
+    }
+    present->damage_count = damage->rectangleCount;
+    return;
+  }
+
+  int64_t left = INT64_MAX, top = INT64_MAX, right = INT64_MIN, bottom = INT64_MIN;
+  for (uint32_t i = 0; i < damage->rectangleCount; i++) {
+    const VkRectLayerKHR *rectangle = &damage->pRectangles[i];
+    left = MIN2(left, rectangle->offset.x);
+    top = MIN2(top, rectangle->offset.y);
+    right = MAX2(right, (int64_t)rectangle->offset.x + rectangle->extent.width);
+    bottom = MAX2(bottom, (int64_t)rectangle->offset.y + rectangle->extent.height);
+  }
+  /* Clipped to the image by desktop_window_surface_commit; here only kept within the fields. */
+  left = CLAMP(left, INT32_MIN, INT32_MAX);
+  top = CLAMP(top, INT32_MIN, INT32_MAX);
+  present->damage[0] = (desktop_window_rectangle){
+      .x = (int32_t)left,
+      .y = (int32_t)top,
+      .width = (uint32_t)CLAMP(right - left, 0, UINT32_MAX),
+      .height = (uint32_t)CLAMP(bottom - top, 0, UINT32_MAX),
+  };
+  present->damage_count = 1;
+}
+
 /* wsi_common_queue_present has submitted work that waits for the frame's rendering and signals
- * fences[image_index]. This hands the image to the present thread and returns. */
+ * fences[image_index]. This hands the image to the present thread and returns, keeping the
+ * regions VK_KHR_incremental_present says changed, which the commit passes on as its damage. */
 static VkResult wsi_window_queue_present(struct wsi_swapchain *drv_chain, uint32_t image_index,
                                          uint64_t present_id, const VkPresentRegionKHR *damage) {
   struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
@@ -371,8 +420,10 @@ static VkResult wsi_window_queue_present(struct wsi_swapchain *drv_chain, uint32
   image->acquired = false;
   if (status == VK_SUCCESS) {
     image->queued = true;
-    chain->queue[(chain->head + chain->count) % chain->base.image_count] =
-        (struct wsi_window_present){.image = image_index, .id = present_id};
+    struct wsi_window_present *present =
+        &chain->queue[(chain->head + chain->count) % chain->base.image_count];
+    *present = (struct wsi_window_present){.image = image_index, .id = present_id};
+    wsi_window_keep_damage(present, damage);
     chain->count++;
   }
   u_cnd_monotonic_broadcast(&chain->changed);
@@ -402,6 +453,8 @@ static int wsi_window_present_thread(void *argument) {
       break;
     struct wsi_window_present present = chain->queue[chain->head];
     struct wsi_window_image *image = &chain->images[present.image];
+    if (!chain->committed)
+      present.damage_count = 0;
     mtx_unlock(&chain->lock);
 
     uint32_t released[4];
@@ -409,9 +462,10 @@ static int wsi_window_present_thread(void *argument) {
     VkResult result = chain->base.wsi->WaitForFences(
         chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
     if (result == VK_SUCCESS) {
-      int committed = desktop_window_surface_commit(
-          chain->connection, image->buffer, chain->scale, chain->generation, chain->width,
-          chain->height, released, ARRAY_SIZE(released), &released_count);
+      int committed = desktop_window_surface_commit(chain->connection, image->buffer, chain->scale,
+                                                    chain->generation, chain->width, chain->height,
+                                                    present.damage, present.damage_count, released,
+                                                    ARRAY_SIZE(released), &released_count);
       if (committed == DESKTOP_WINDOW_RECONFIGURED)
         result = VK_ERROR_OUT_OF_DATE_KHR;
       else if (committed)
@@ -423,6 +477,7 @@ static int wsi_window_present_thread(void *argument) {
     chain->count--;
     image->queued = false;
     if (result == VK_SUCCESS) {
+      chain->committed = true;
       image->shown = true;
       for (size_t i = 0; i < released_count; i++) {
         struct wsi_window_image *freed = wsi_window_image_for(chain, released[i]);

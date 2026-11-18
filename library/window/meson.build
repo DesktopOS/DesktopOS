@@ -87,6 +87,15 @@ buffer_state_test = executable(
 )
 test('window buffer ownership', buffer_state_test)
 
+damage_test = executable(
+  'window-damage-test',
+  files('damage_test.cpp'),
+  native: true,
+  include_directories: include_directories('../../user-include', '../../common-include'),
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('window surface damage', damage_test)
+
 keymap_test = executable(
   'keymap-test',
   files('keymap.cpp', 'keymap_test.cpp'),

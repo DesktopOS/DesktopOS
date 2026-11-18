@@ -66,15 +66,29 @@ Export int desktop_window_surface_release(desktop_window_surface *surface, uint3
 // from the generation committed for, and the buffer was not shown.
 #define DESKTOP_WINDOW_RECONFIGURED 1
 
+// A rectangle of a buffer, in its pixels from its top left.
+typedef struct desktop_window_rectangle {
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+} desktop_window_rectangle;
+
+// The most rectangles a commit passes on as they are; more become the one that bounds them all.
+#define DESKTOP_WINDOW_MOST_DAMAGE 16
+
 // Shows a buffer, whose pixels must be finished, drawn at `scale` for configuration `generation`,
-// all `width` by `height` of it changed, and waits until the compositor has drawn it for the
-// screen, or until it is on the screen where a buffer it replaced may be read until then (see
-// Window.commit). Up to `capacity` buffers the compositor no longer reads are written to
-// `released`, and how many to `released_count`; a commit releases at most the buffer it replaced. 0
-// on success, DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has gone or refused it.
+// `width` by `height` pixels, and waits until the compositor has drawn it for the screen, or until
+// it is on the screen where a buffer it replaced may be read until then (see Window.commit). The
+// `damage_count` rectangles in `damage` are where it differs from the buffer the window showed
+// before, clipped to the buffer; with none, all of it does. Up to `capacity` buffers the compositor
+// no longer reads are written to `released`, and how many to `released_count`; a commit releases at
+// most the buffer it replaced. 0 on success, DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has
+// gone or refused it.
 Export int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer,
                                          uint32_t scale, uint32_t generation, uint32_t width,
-                                         uint32_t height, uint32_t *released, size_t capacity,
+                                         uint32_t height, const desktop_window_rectangle *damage,
+                                         size_t damage_count, uint32_t *released, size_t capacity,
                                          size_t *released_count);
 
 #ifdef __cplusplus

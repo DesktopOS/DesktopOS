@@ -1448,15 +1448,21 @@ private:
       pending.released.push_back(showing_);
     }
 
-    auto first = showing_ == 0;
+    // A buffer of another size or scale than the one it replaces changes all of the window,
+    // whatever the commit says: damage is relative to what was shown, which had other pixels.
+    const auto *replaced = find(showing_);
+    auto resized = !replaced || (replaced->width != buffer->width) ||
+                   (replaced->height != buffer->height) ||
+                   (showingScale_ != pending.context.params().getScale());
     showing_ = pending.buffer;
 
     showingScale_ = pending.context.params().getScale();
     scene_->show(identifier_, sceneBuffer(buffer->memory));
 
-    // A window's first frame is shown in full. After that, a commit reports which pixels changed,
-    // and a commit that changed none is answered without drawing anything.
-    if (first) {
+    // A window's first frame is shown in full, as is one of a new size. After that, a commit
+    // reports which pixels changed, and a commit that changed none is answered without drawing
+    // anything.
+    if (resized) {
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
     } else {
       for (auto damage : pending.context.params().getDamage()) {
