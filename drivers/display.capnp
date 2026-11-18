@@ -15,10 +15,16 @@ struct DisplayRectangle {
 # A picture an output can show: its size in pixels, and how many times a second it is shown, in
 # thousandths of a hertz, or zero where the device has no refresh rate, as a virtual display has
 # none.
+#
+# Subsampled where its color is sent with less detail than its brightness, as YCbCr 4:2:2 sends
+# half as many color samples across, since the link to the display would not carry it whole. It
+# describes the mode and does not tell modes apart: Display.configure names a mode by its size and
+# refresh rate.
 struct OutputMode {
   width @0 :UInt32;
   height @1 :UInt32;
   refreshMillihertz @2 :UInt32;
+  subsampled @3 :Bool;
 }
 
 # One output of a display engine: a connector, and the display plugged into it, if any.

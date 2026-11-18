@@ -27,6 +27,8 @@ struct ShownMode {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t refreshMillihertz = 0;
+  // Its color is sent with less detail than its brightness (DisplayMode in window.capnp).
+  bool subsampled = false;
   bool operator==(const ShownMode &) const = default;
 };
 

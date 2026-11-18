@@ -579,4 +579,9 @@ private:
 // otherwise the fastest both ends take (Connector::maxLink).
 std::vector<display::Timing> offeredTimings(const Connector &connector,
                                             const std::optional<dp::Link> &link = std::nullopt);
+
+// Whether `timing` goes to `connector`'s DisplayPort display with its color subsampled, in YCbCr
+// 4:2:2 since the link does not carry it in RGB (dp::streamFor), `link` as for offeredTimings.
+bool subsampled(const Connector &connector, const display::Timing &timing,
+                const std::optional<dp::Link> &link = std::nullopt);
 } // namespace desktop::amdgpu

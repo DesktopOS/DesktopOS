@@ -44,8 +44,12 @@ public:
   // schema gives its scales.
   static const std::vector<std::pair<uint32_t, std::string>> &scales();
 
-  // How the page names a mode, such as "2560 × 1440, 59.95 Hz".
+  // How the page names a mode, such as "2560 × 1440, 59.95 Hz", with " (subsampled color)" after it
+  // where its color is sent with less detail than its brightness.
   static std::string modeName(const ShownMode &mode);
+  // The mode `display` is at, as one of those it offers where it is one, so it is named as they
+  // are.
+  static ShownMode shownMode(const ShownDisplay &display);
 
 private:
   // What the page asks for: the displays again, after placing one, or giving the display with an

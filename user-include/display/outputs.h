@@ -53,10 +53,11 @@ private:
 };
 
 inline void setMode(::OutputMode::Builder mode, uint32_t width, uint32_t height,
-                    uint32_t refreshMillihertz) {
+                    uint32_t refreshMillihertz, bool subsampled = false) {
   mode.setWidth(width);
   mode.setHeight(height);
   mode.setRefreshMillihertz(refreshMillihertz);
+  mode.setSubsampled(subsampled);
 }
 
 // Display for an engine with one output, connected and lit at one mode for as long as the driver

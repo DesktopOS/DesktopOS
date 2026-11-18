@@ -4605,6 +4605,7 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
         modes[at].setWidth(use.modes[at].width);
         modes[at].setHeight(use.modes[at].height);
         modes[at].setRefreshMillihertz(use.modes[at].refreshMillihertz);
+        modes[at].setSubsampled(use.modes[at].subsampled);
       }
     }
     results.setGeneration(generation);
@@ -8479,7 +8480,8 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
 std::vector<desktop::compositor::DisplayMode> modesOf(::OutputInfo::Reader described) {
   std::vector<desktop::compositor::DisplayMode> modes;
   for (auto mode : described.getModes()) {
-    modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz()});
+    modes.push_back(
+        {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
   }
   return modes;
 }

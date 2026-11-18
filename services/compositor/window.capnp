@@ -518,11 +518,14 @@ struct OutputUse {
   modes @14 :List(DisplayMode);
 }
 
-# A mode a display offers: its size in pixels and its refresh rate.
+# A mode a display offers: its size in pixels and its refresh rate, and whether its color is sent
+# subsampled, with less detail than its brightness, since the link would not carry it whole (see
+# OutputMode in drivers/display.capnp).
 struct DisplayMode {
   width @0 :UInt32;
   height @1 :UInt32;
   refreshMillihertz @2 :UInt32;
+  subsampled @3 :Bool;
 }
 
 # Where the panel shows a workspace: a rectangle of its content, in logical units. See

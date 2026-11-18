@@ -1110,6 +1110,17 @@ std::vector<display::Timing> offeredTimings(const Connector &connector,
   return offered;
 }
 
+bool subsampled(const Connector &connector, const display::Timing &timing,
+                const std::optional<dp::Link> &verified) {
+  auto link = verified ? verified : connector.maxLink();
+  if (!connector.sink || !link) {
+    return false;
+  }
+  auto edid = display::parseEdid(connector.edid);
+  auto stream = dp::streamFor(*link, timing, edid && edid->ycbcr422);
+  return stream && (stream->encoding != dp::Encoding::kRgb);
+}
+
 AmdDisplay::AmdDisplay(base::Executor &executor, Presenter &presenter, PanelOutput &panel,
                        rpc::Gpu::Service &gpu)
     : executor_(executor), presenter_(presenter), panel_(panel), gpu_(gpu),
@@ -1358,7 +1369,8 @@ void AmdDisplay::describe(OutputsContext &context) const {
     if (lit.output->lit() && connector.connected && (connector.edid == lit.edid)) {
       output.setLit(true);
       display::setMode(output.initMode(), lit.timing.width, lit.timing.height,
-                       lit.timing.refreshMillihertz());
+                       lit.timing.refreshMillihertz(),
+                       subsampled(connector, lit.timing, verifiedLink(index)));
     } else {
       output.initMode();
     }
@@ -1370,7 +1382,8 @@ void AmdDisplay::describe(OutputsContext &context) const {
     auto modes = output.initModes(static_cast<unsigned>(offered.size()));
     for (size_t at = 0; at < offered.size(); ++at) {
       display::setMode(modes[static_cast<unsigned>(at)], offered[at].width, offered[at].height,
-                       offered[at].refreshMillihertz());
+                       offered[at].refreshMillihertz(),
+                       subsampled(connector, offered[at], verifiedLink(index)));
     }
   }
   context.reply();

@@ -179,7 +179,9 @@ touch another without overlapping, and lines it up with a neighbor within a few 
 ([windows.md](../../services/windows.md#workspaces)); the picture then shows where it went. The
 compositor keeps that for the set of displays connected. Below the picture each display has its
 mode, its connector, whether it is built in or in use, a Resolution drop-down of the modes it
-offers and a Scale drop-down of the scales `system.display`'s schema presets, which write its entry
+offers, each that the display's driver says it sends with its color subsampled marked "(subsampled
+color)" (`subsampled` in `OutputMode`, [display.capnp](../../drivers/display.capnp)), and a Scale
+drop-down of the scales `system.display`'s schema presets, which write its entry
 in `system.display.displays`, by identity
 ([windows.md](../../services/windows.md#coordinates-and-scaling)); the built-in display also has a
 Brightness slider, which writes `system.display.brightness` as it moves. The page reads the

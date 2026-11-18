@@ -72,7 +72,8 @@ readDisplays(rpc::Compositor::Client &client) {
     display.pixelHeight = output.getPixelHeight();
     display.refreshMillihertz = output.getRefreshMillihertz();
     for (auto mode : output.getModes()) {
-      display.modes.push_back({mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz()});
+      display.modes.push_back(
+          {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
     }
     displays.push_back(std::move(display));
   }
@@ -92,6 +93,17 @@ const std::vector<std::pair<uint32_t, std::string>> &DisplaysPage::scales() {
   return offered;
 }
 
+ShownMode DisplaysPage::shownMode(const ShownDisplay &display) {
+  ShownMode current{display.pixelWidth, display.pixelHeight, display.refreshMillihertz};
+  for (const auto &mode : display.modes) {
+    if ((mode.width == current.width) && (mode.height == current.height) &&
+        (mode.refreshMillihertz == current.refreshMillihertz)) {
+      return mode;
+    }
+  }
+  return current;
+}
+
 std::string DisplaysPage::modeName(const ShownMode &mode) {
   // Hundredths of a hertz, without the zeros after the point.
   auto hundredths = (mode.refreshMillihertz + 5) / 10;
@@ -103,7 +115,8 @@ std::string DisplaysPage::modeName(const ShownMode &mode) {
       rate += static_cast<char>('0' + fraction % 10);
     }
   }
-  return std::to_string(mode.width) + " × " + std::to_string(mode.height) + ", " + rate + " Hz";
+  return std::to_string(mode.width) + " × " + std::to_string(mode.height) + ", " + rate + " Hz" +
+         (mode.subsampled ? " (subsampled color)" : "");
 }
 
 Form::Page DisplaysPage::page() {
@@ -169,7 +182,7 @@ std::vector<ui::Element> DisplaysPage::view() {
     }
     parts.push_back(label(key + "-about", about, LabelStyle::Secondary));
     if (display.inUse && !display.modes.empty()) {
-      ShownMode current{display.pixelWidth, display.pixelHeight, display.refreshMillihertz};
+      auto current = shownMode(display);
       auto &chosenMode = chosenMode_.try_emplace(display.identity, modeName(current)).first->second;
       std::vector<std::string> modes;
       for (const auto &mode : display.modes) {
@@ -383,8 +396,7 @@ base::Async<bool> DisplaysPage::run(Request request) {
       found->second.set(percent(display.scale));
     }
     if (auto found = chosenMode_.find(display.identity); found != chosenMode_.end()) {
-      found->second.set(
-          modeName({display.pixelWidth, display.pixelHeight, display.refreshMillihertz}));
+      found->second.set(modeName(shownMode(display)));
     }
   }
   transport.stop();
