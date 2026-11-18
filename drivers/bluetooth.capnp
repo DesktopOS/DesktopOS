@@ -138,4 +138,21 @@ interface Bluetooth {
   # once it is up. Waits for a pairing in progress. Unlike suspend, which keeps the controller's
   # state, nothing survives off; a caller restores the bonds it keeps.
   setPowered @7 (on :Bool) -> ();
+
+  # When the controller's USB side may be suspended (drivers/README.md#selective-suspend), until the
+  # driver ends, across turning the controller off and on. A serial controller has no such suspend,
+  # and accepts this to no effect.
+  setSuspend @8 (when :Suspend) -> ();
+
+  enum Suspend {
+    # While the controller has no connection and nothing has crossed the bus for two seconds, as
+    # Linux's btusb allows: a connected peer's first packet after a pause never waits for a resume.
+    # The default.
+    whenDisconnected @0;
+
+    # Whenever nothing has crossed the bus for two seconds, connected or not. That saves power while
+    # a connected mouse is still, and costs a resume before its first report, which on the laptop
+    # takes 61 to 64 ms.
+    whenIdle @1;
+  }
 }

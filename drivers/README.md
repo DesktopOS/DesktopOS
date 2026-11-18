@@ -746,10 +746,12 @@ A hub that wakes with devices behind it still suspended waits the two seconds. T
   class driver sees only a late answer. With `Xhci=debug` in `log=`, each wake's line
   says when it was noticed and when the device ran again, on the monotonic clock in
   microseconds.
-- **Resuming for a transfer.** Any other transfer or request resumes the device
+- **Resuming from the host's side.** Any other transfer or request resumes the device
   first, and every hub before it, the root port's resume driven as above and a hub
   port's by clearing `PORT_SUSPEND`. A waiting transfer started on a suspended
-  device that was not told it may signal a wakeup resumes it too.
+  device that was not told it may signal a wakeup resumes it too, and so does a
+  driver withdrawing its permission, whose `allowSuspend` answers once the device
+  runs.
 - **Failure.** A device that will not suspend stays awake and is not asked again. One
   that will not resume is removed and found again, as if unplugged and plugged in.
 - **Machine suspend** first resumes every device selectively suspended and tells any
@@ -761,17 +763,20 @@ SuperSpeed links are not suspended: they signal a function wake differently. A
 resume costs at least 50 ms before the device's first transfer, somewhat more behind
 a hub that suspended too, and up to the hub's interval more behind one that is awake,
 as one is for two seconds after it woke with devices behind it still suspended.
-Only the Bluetooth driver's USB transport allows
-suspend ([bluetooth.md](bluetooth.md#power)), which QEMU cannot run, so the suite does
-not test it. QEMU's xHCI and hub carry suspend, resume and remote wakeup, and on
-2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1 showed:
+Only the Bluetooth driver's USB transport allows suspend, while its controller has no
+connection ([bluetooth.md](bluetooth.md#power)), and QEMU cannot run it, so the suite
+does not test suspend. QEMU's xHCI and hub carry suspend, resume and remote wakeup,
+and on 2026-11-18, with UsbHid changed for the run to allow suspend, QEMU 11.1
+showed:
 
 - On aarch64's hardware set with its tablet moved behind a `usb-hub`, the keyboard,
   the tablet and then the hub suspending once idle, each device suspending before
   its driver bound and resuming in 53 to 64 ms for the driver's first request, a key
   press waking the keyboard's root port in 51 ms, and moving the tablet waking the
   hub, which ran again after 58 ms, and the tablet behind it, read at once and
-  running 15 ms after that, the key and the motion arriving.
+  running 15 ms after that, the key and the motion arriving. Withdrawing the
+  permission 8 s after giving it resumed the four suspended devices, the hub before
+  the tablet, each in 56 to 62 ms.
 - On x86-64's `useSuspend`, with the same devices added, the keyboard and tablet
   resumed before the machine suspended, the keyboard armed to wake it, all four
   devices restored after waking, and suspended again once idle.

@@ -32,7 +32,7 @@ service_programs += ['Bluetooth']
 package_manifests += files('bluetooth.json')
 
 # What the USB transport and the Intel loader do that the build machine can check: packet
-# reassembly, and the Secure Send fragments the installed firmware becomes.
+# reassembly, connection counting, and the Secure Send fragments the installed firmware becomes.
 bluetooth_transport_test = executable(
   'bluetooth-transport-test',
   files('transport_test.cpp'),

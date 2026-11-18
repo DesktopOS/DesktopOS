@@ -117,16 +117,7 @@ base::Async<bool> UsbController::open() {
     co_return false;
   }
 
-  // Once nothing has crossed the bus for a while, the controller is suspended, its reads left
-  // waiting, and wakes the bus when it has an event or ACL data for them. A command or ACL data to
-  // send resumes it first. Refused, it keeps running. Linux's btusb allows this too, with
-  // enable_autosuspend, but not while the controller has a connection; see bluetooth.md's Power.
-  auto allow = usb_->allowSuspendRequest();
-  allow.setAllowed(true);
-  if (!(co_await allow.send()).ok()) {
-    base::logWarning("%s: the controller will not be suspended while idle.", name_.c_str());
-  }
-
+  updateSuspend();
   executor_.spawn(readEvents());
   executor_.spawn(readBulk());
   executor_.spawn(writeCommands());
@@ -185,6 +176,7 @@ void UsbController::fail(const char *why) {
 }
 
 void UsbController::deliverEvent(const uint8_t *bytes, size_t length) {
+  countLinks(bytes, length);
   if (running_ && event_) {
     event_(pw::span<const std::byte>(reinterpret_cast<const std::byte *>(bytes), length));
     return;
@@ -363,6 +355,50 @@ UsbController::event(std::chrono::milliseconds limit) {
   co_return front;
 }
 
+void UsbController::countLinks(const uint8_t *bytes, size_t length) {
+  if (links_.take(bytes, length)) {
+    updateSuspend();
+  }
+}
+
+void UsbController::setSuspendConnected(bool allowed) {
+  suspendConnected_ = allowed;
+  updateSuspend();
+}
+
+void UsbController::updateSuspend() {
+  suspendWanted_ = suspendConnected_ || links_.empty();
+  if (!telling_ && usb_ && (suspendTold_ != suspendWanted_)) {
+    telling_ = true;
+    executor_.spawn(tellSuspend());
+  }
+}
+
+// Tells Xhci whether it may suspend the controller, one call at a time, until it has been told what
+// is wanted now. Allowed, it suspends the controller once nothing has crossed the bus for a while,
+// its reads left waiting, and the controller wakes the bus when it has an event or ACL data for
+// them; a command or ACL data to send resumes it first. Refused, the controller keeps running.
+base::Task UsbController::tellSuspend() {
+  auto alive = alive_;
+  while (*alive && !failed_ && (suspendTold_ != suspendWanted_)) {
+    auto wanted = suspendWanted_;
+    auto request = usb_->allowSuspendRequest();
+    request.setAllowed(wanted);
+    auto answer = co_await request.send();
+    if (!*alive) {
+      co_return;
+    }
+    if (!answer.ok()) {
+      base::logWarning("%s: Xhci would not %s the controller being suspended: %ld.", name_.c_str(),
+                       wanted ? "allow" : "stop", static_cast<long>(answer.status()));
+    }
+    suspendTold_ = wanted;
+    base::logDebug("%s: %zu connection(s), so the controller %s be suspended while idle.",
+                   name_.c_str(), links_.size(), wanted ? "may" : "may not");
+  }
+  telling_ = false;
+}
+
 void UsbController::setBulkEvents(bool events) {
   if (bulkCarriesEvents_ != events) {
     bulkCarriesEvents_ = events;
@@ -391,7 +427,10 @@ void UsbController::Close(pw::Callback<void(pw::Status)> callback) {
   sco_ = nullptr;
   iso_ = nullptr;
   error_ = nullptr;
-  // Partial packets from before, which a reset of the controller would never finish.
+  // Partial packets from before, which a reset of the controller would never finish, and the
+  // connections it ends.
+  links_.clear();
+  updateSuspend();
   events_.clear();
   bulkEvents_.clear();
   aclIn_.clear();

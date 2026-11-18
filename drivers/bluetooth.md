@@ -474,27 +474,32 @@ What Bluetooth costs the laptop, from its HCI dump of 2026-11-14 ([On the laptop
   its timer to the next task, or disarms it; Xhci's transfers' deadlines do the same
   ([Device removal and USB](README.md#device-removal-and-usb)).
 
-An idle USB controller is suspended. The transport keeps a read pending on the event endpoint and
-on the bulk IN endpoint for as long as it has the controller, so while the controller runs, the xHCI
-polls it through the internal hub every millisecond, the event endpoint's interval. So the transport
-[allows selective suspend](README.md#selective-suspend): once nothing has crossed the bus for 2 s,
-Xhci suspends the controller, its reads still pending and its remote wakeup enabled, and then the
-internal hub, once the fingerprint reader beside it, which no driver takes, has suspended too. The
-controller wakes the bus when it has an event or ACL data, and a command or ACL data to send resumes
-it.
+A USB controller with no connection is suspended while idle. The transport keeps a read pending on
+the event endpoint and on the bulk IN endpoint for as long as it has the controller, so while the
+controller runs, the xHCI polls it through the internal hub every millisecond, the event endpoint's
+interval. So the transport [allows selective suspend](README.md#selective-suspend) while the
+controller has no connection, as Linux's btusb does, which loads with `enable_autosuspend=Y` but
+refuses an autosuspend while there is one (`btusb_suspend`). It counts the connections from the
+events passing to Sapphire ([links.h](bluetooth/links.h)). With none, once nothing has crossed the
+bus for 2 s, Xhci suspends the controller, its reads still pending and its remote wakeup enabled,
+and the internal hub with it, the fingerprint reader beside it, which no driver takes, having
+suspended already. The controller wakes the bus when it has an event or ACL data, such as a bonded
+mouse's advertisement to the background scan, and a command or ACL data to send resumes it. A
+connection's first event withdraws the permission, which resumes the controller if it had suspended
+meanwhile; its last disconnection gives it back. So a mouse that is switched off, asleep and
+disconnected, or out of range lets the controller suspend, and a connected one never waits for a
+resume.
 
-That costs a resume before the first report from a mouse that has been still, which on the laptop
-on 2026-11-18 was a noticeable lag. Linux there has none: it loads btusb with
-`enable_autosuspend=Y`, but btusb refuses an autosuspend while the controller has a connection
-(`btusb_suspend`), so a connected mouse never waits for one. In a later laptop log that day, with
-the hub's ports read as soon as the hub resumed, the controller ran again 61 to 64 ms after its
-wakeup reached Xhci through the suspended hub, and handed over four queued reports within a
-millisecond. Through a hub still awake it took 11 to 12 ms from when Xhci heard of it, which was at
-the hub's next status poll, a wait the log cannot show; that happened when the mouse moved 2 to 4 s
-after stopping, while hubs suspended 2 s after their last device. So a hub suspends along with its last
-device ([Selective suspend](README.md#selective-suspend)). Whether the transport should, as btusb
-does, keep the controller running while it has a connection waits on how the lag feels, and on what
-that would cost in power, which is unmeasured.
+`Bluetooth.setSuspend` with `whenIdle` lets the controller suspend while connected too, which saves
+power while a connected mouse is still, by an amount not measured, and costs a resume before its
+first report after a pause. Nothing asks for it. On the laptop on 2026-11-18, suspending while
+connected was a noticeable lag at first. Once Xhci read a resuming hub's ports as soon as the hub
+ran, the controller ran again 61 to 64 ms after its wakeup reached Xhci through the suspended hub,
+and handed over four queued reports within a millisecond. Through a hub still awake it took 11 to
+12 ms from when Xhci heard of it, which was at the hub's next status poll, a wait the log could not
+show; that happened when the mouse moved 2 to 4 s after stopping, while hubs suspended 2 s after
+their last device, which is why a hub suspends along with its last device
+([Selective suspend](README.md#selective-suspend)). Some lag remained noticeable even then.
 
 ### Pairing
 
@@ -609,7 +614,8 @@ the [USB transport](#one-driver-every-controller) and the Intel loader, Xhci's p
 transfers, which the transport's ACL reads were the first to use, and the firmware, in
 [firmware/intel-bluetooth](../firmware/intel-bluetooth), which matches what Linux loads
 ([firmware/README.md](../firmware/README.md#intel-bluetooth)). The `bluetooth transport` test on
-the build machine checks packet reassembly and the Secure Send fragments the firmware becomes.
+the build machine checks packet reassembly, the connection counting that decides whether the
+controller may be suspended, and the Secure Send fragments the firmware becomes.
 
 On 2026-11-14 a production netboot with [kept logs](../services/output.md#kept-logs) and
 `bthci=1` showed:
@@ -644,9 +650,9 @@ Still to try, each compared against the Linux trace of the same step:
    whether the mouse keeps a bond per channel for one address.
 2. The wheel in whole notches.
 3. Wi-Fi under load with the mouse in use.
-4. [Selective suspend](#power), with `log=info,Xhci=debug bthci=1`: whether the mouse still lags
-   after being still, and how long after Xhci's `noticed at` time the first report arrives,
-   through a suspended hub and through an awake one.
+4. [Selective suspend](#power), with `log=info,Xhci=debug,Bluetooth=debug`: the controller kept
+   running while the mouse is connected, and suspending, with the hub, 2 s after the mouse is
+   switched off; and the mouse reconnecting when switched on again.
 5. What Bluetooth costs in power, with the mouse away and with it connected and still; and on
    Linux, the controller autosuspended against kept awake through its `power/control`, to compare
    with what selective suspend saves here.

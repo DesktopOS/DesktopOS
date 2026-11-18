@@ -1127,6 +1127,16 @@ public:
     co_return;
   }
 
+  // The transport keeps it, since it holds across turning the controller off and on.
+  base::rpc::Handled setSuspend(SetSuspendContext context) override {
+    if (controller_.usb) {
+      controller_.usb->setSuspendConnected(context.params().getWhen() ==
+                                           ::Bluetooth::Suspend::WHEN_IDLE);
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   Controller &controller_;
 };

@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 
+#include "links.h"
 #include "pw_bluetooth/controller.h"
 #include "reassembler.h"
 
@@ -41,7 +42,8 @@ namespace desktop::bluetooth {
 // supported.
 //
 // It lets Xhci suspend the controller once the bus has been quiet for a while (usb.capnp's
-// allowSuspend); the reads stay pending, and the controller's remote wakeup resumes it.
+// allowSuspend), by default only while the controller has no connection, which it counts from the
+// events passing through; the reads stay pending, and the controller's remote wakeup resumes it.
 class UsbController final : public pw::bluetooth::Controller {
 public:
   UsbController(base::Executor &executor, std::string name, base::Channel transport);
@@ -71,6 +73,10 @@ public:
   // Whether the bulk IN endpoint carries events rather than ACL data, as an Intel bootloader's
   // does.
   void setBulkEvents(bool events);
+
+  // Whether Xhci may suspend the controller while it has a connection, rather than only while it
+  // has none (bluetooth.capnp's setSuspend).
+  void setSuspendConnected(bool allowed);
 
   void SetEventFunction(DataFunction function) override { event_ = std::move(function); }
   void SetReceiveAclFunction(DataFunction function) override { acl_ = std::move(function); }
@@ -112,6 +118,12 @@ private:
 
   // A whole event, from either endpoint: to Sapphire while a transport is lent, else to the loader.
   void deliverEvent(const uint8_t *bytes, size_t length);
+
+  // Follows the connections an event makes or ends, and tells Xhci whether it may suspend the
+  // controller when that changes.
+  void countLinks(const uint8_t *bytes, size_t length);
+  void updateSuspend();
+  base::Task tellSuspend();
   void fail(const char *why);
 
   base::Executor &executor_;
@@ -148,6 +160,14 @@ private:
   std::deque<std::vector<uint8_t>> commands_;
   std::deque<std::vector<uint8_t>> outgoing_;
   base::Waiters queued_;
+
+  // The handles of the controller's connections, and whether Xhci may suspend it while there are
+  // any; what Xhci should be told, what it was, and whether tellSuspend is telling it.
+  Links links_;
+  bool suspendConnected_ = false;
+  bool suspendWanted_ = true;
+  std::optional<bool> suspendTold_;
+  bool telling_ = false;
 
   bool running_ = false;
   bool failed_ = false;

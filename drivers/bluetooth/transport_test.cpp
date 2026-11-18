@@ -8,9 +8,11 @@
  **********************************************************/
 // What the USB transport and the Intel loader do that the build machine can check, since no
 // emulator offers a USB Bluetooth controller: reassembling packets from the pieces USB carries them
-// in, and the Secure Send fragments an Intel firmware file becomes. Given the path of an installed
+// in, counting the connections that decide whether the controller may be suspended, and the Secure
+// Send fragments an Intel firmware file becomes. Given the path of an installed
 // .sfi file, also plans that. See drivers/bluetooth.md.
 #include "intel_firmware.h"
+#include "links.h"
 #include "reassembler.h"
 
 #include <cstdio>
@@ -159,10 +161,42 @@ void testInstalled(const char *path) {
   printf("%s: %zu fragments, boot address %08x, build %u week %u 20%02u.\n", path,
          made->fragments.size(), made->bootAddress, made->build, made->week, made->year);
 }
+void testLinks() {
+  Links links;
+  auto take = [&](std::vector<uint8_t> event) { return links.take(event.data(), event.size()); };
+
+  // From the laptop's HCI dump: the mouse connecting through the LE Enhanced Connection Complete,
+  // on handle 0x0e01.
+  check(take({0x3e, 0x1f, 0x0a, 0x00, 0x01, 0x0e, 0x00, 0x01, 0x17, 0x38, 0xbf,
+              0xa2, 0xfe, 0xfb, 0,    0,    0,    0,    0,    0,    0,    0,
+              0,    0,    0,    0,    0x24, 0x00, 0x00, 0x00, 0x2a, 0x00, 0x00}),
+        "an LE enhanced connection counts");
+  check(links.size() == 1, "one connection");
+  check(!take({0x3e, 0x13, 0x01, 0x00, 0x01, 0x0e}), "the same handle again is not another");
+
+  // A Classic connection, then a failed LE one, which does not count.
+  check(take({0x03, 0x0b, 0x00, 0x02, 0x00, 1, 2, 3, 4, 5, 6, 0x01, 0x00}),
+        "a Classic connection counts");
+  check(!take({0x3e, 0x13, 0x01, 0x3e, 0x03, 0x00}), "a failed connection does not count");
+  check(!take({0x3e, 0x02, 0x29, 0x00}), "a truncated event does not count");
+  check(links.size() == 2, "two connections");
+
+  // Disconnections, the flags above the handle ignored, and one for an unknown handle.
+  check(take({0x05, 0x04, 0x00, 0x01, 0x3e, 0x13}), "a disconnection ends one");
+  check(!take({0x05, 0x04, 0x00, 0x07, 0x00, 0x13}), "an unknown handle ends nothing");
+  check(!take({0x05, 0x04, 0x0c, 0x02, 0x00, 0x13}), "a failed disconnection ends nothing");
+  check(take({0x05, 0x04, 0x00, 0x02, 0x00, 0x13}), "the Classic one ends");
+  check(links.empty(), "none left");
+
+  check(take({0x3e, 0x13, 0x29, 0x00, 0x40, 0x00}), "the second enhanced event counts");
+  links.clear();
+  check(links.empty(), "a reset ends them all");
+}
 } // namespace
 
 int main(int argc, char *argv[]) {
   testReassembly();
+  testLinks();
   testPlan();
   if (argc > 1) {
     testInstalled(argv[1]);
