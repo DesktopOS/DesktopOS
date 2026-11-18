@@ -1,6 +1,6 @@
 {
   "program": "Power",
-  "services": ["power", "bar.battery"],
+  "services": ["power", "power.status", "bar.battery"],
   "uses": ["devices:suspend", "devices:firmware", "windows:desktop", "loader:end"],
   "start": "boot",
   "system": ["power"]

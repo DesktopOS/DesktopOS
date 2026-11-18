@@ -26,18 +26,18 @@
 namespace desktop::power {
 namespace {
 
-base::Task reachService(base::Executor &executor, base::Channel &found) {
-  auto opened = co_await base::openService(executor, "power");
+base::Task reachService(base::Executor &executor, const char *name, base::Channel &found) {
+  auto opened = co_await base::openService(executor, name);
   if (opened.ok()) {
     found = opened.handles.service.take();
   } else {
-    base::logError("Could not reach the power service: %ld.", static_cast<long>(opened.status()));
+    base::logError("Could not reach %s: %ld.", name, static_cast<long>(opened.status()));
   }
 
   executor.stop();
 }
 
-base::Task readStatusFrom(base::Executor &executor, rpc::Power::Client &power, Status &into,
+base::Task readStatusFrom(base::Executor &executor, rpc::PowerStatus::Client &power, Status &into,
                           bool &ok) {
   auto answer = co_await power.statusRequest().send();
   if (answer.ok()) {
@@ -105,11 +105,14 @@ base::Task suspendFrom(base::Executor &executor, rpc::Power::Client &power, cons
   executor.stop();
 }
 
-// The channel, opened when first needed and kept while the service runs. Opened by an explicit call
-// rather than a static constructor, as in the statistics client.
-class Connection {
+// The channel to `power`, or to `power.status` for reading alone, opened when first needed and kept
+// while the service runs. Opened by an explicit call rather than a static constructor, as in the
+// statistics client.
+template <typename Client> class Connection {
 public:
-  rpc::Power::Client *client() {
+  Connection(const char *name, uint64_t interface) : name_(name), interface_(interface) {}
+
+  Client *client() {
     if (reached_ && !(transport_ && base::connectionLost(*transport_))) {
       return power_.get();
     }
@@ -127,30 +130,37 @@ public:
     }
 
     base::Channel found;
-    executor_.spawn(reachService(executor_, found));
+    executor_.spawn(reachService(executor_, name_, found));
     executor_.run();
     if (!found.valid()) {
       return nullptr;
     }
 
-    transport_ =
-        std::make_unique<base::rpc::Client>(executor_, std::move(found), rpc::Power::kInterfaceId);
+    transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(found), interface_);
     transport_->start();
-    power_ = std::make_unique<rpc::Power::Client>(*transport_);
+    power_ = std::make_unique<Client>(*transport_);
     return power_.get();
   }
 
   base::Executor &executor() { return executor_; }
 
 private:
+  const char *name_;
+  uint64_t interface_;
   base::Executor executor_;
   bool reached_ = false;
   std::unique_ptr<base::rpc::Client> transport_;
-  std::unique_ptr<rpc::Power::Client> power_;
+  std::unique_ptr<Client> power_;
 };
 
-Connection &connection() {
-  static Connection instance;
+Connection<rpc::Power::Client> &connection() {
+  static Connection<rpc::Power::Client> instance("power", rpc::Power::kInterfaceId);
+  return instance;
+}
+
+Connection<rpc::PowerStatus::Client> &statusConnection() {
+  static Connection<rpc::PowerStatus::Client> instance("power.status",
+                                                       rpc::PowerStatus::kInterfaceId);
   return instance;
 }
 
@@ -171,13 +181,13 @@ bool stop(const char *reason, bool restarting, bool readyToStop, long &error) {
 } // namespace
 
 bool readStatus(Status &into) {
-  auto *power = connection().client();
+  auto *power = statusConnection().client();
   if (!power) {
     return false;
   }
 
   auto ok = false;
-  auto &executor = connection().executor();
+  auto &executor = statusConnection().executor();
   executor.spawn(readStatusFrom(executor, *power, into, ok));
   executor.run();
   return ok;

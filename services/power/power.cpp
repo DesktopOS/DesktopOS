@@ -177,7 +177,14 @@ public:
     co_return;
   }
 
-  base::rpc::Handled watch(WatchContext context) override {
+  base::rpc::Handled watch(WatchContext context) override { return watchInto(std::move(context)); }
+
+  base::rpc::Handled status(StatusContext context) override {
+    return statusInto(std::move(context));
+  }
+
+  // Power's watch and status, or PowerStatus's, which give the same answers.
+  template <typename Context> base::rpc::Handled watchInto(Context context) {
     // Started on the first watch rather than in main: nothing needs battery polls until someone
     // watches, and contacting other services before this one has accepted its first connection
     // deadlocks with the Loader, which is waiting in connect() for this service.
@@ -195,7 +202,7 @@ public:
     co_return;
   }
 
-  base::rpc::Handled status(StatusContext context) override {
+  template <typename Context> base::rpc::Handled statusInto(Context context) {
     auto *firmware = co_await reachFirmware();
 
     bool present = false;
@@ -1057,6 +1064,23 @@ private:
   uint64_t session_;
 };
 
+// A `power.status` connection, which reads the status and watches, and can stop nothing.
+class StatusImplementation : public rpc::PowerStatus::Service {
+public:
+  explicit StatusImplementation(PowerImplementation &service) : service_(service) {}
+
+  base::rpc::Handled watch(WatchContext context) override {
+    return service_.watchInto(std::move(context));
+  }
+
+  base::rpc::Handled status(StatusContext context) override {
+    return service_.statusInto(std::move(context));
+  }
+
+private:
+  PowerImplementation &service_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, PowerImplementation &service)
@@ -1065,6 +1089,13 @@ public:
   base::rpc::Handled connect(ConnectContext context) override {
     if (context.params().getService() == "bar.battery") {
       service_.connectBattery(context.paramHandles.client.take());
+      context.reply();
+      service_.following();
+      co_return;
+    }
+    if (context.params().getService() == "power.status") {
+      readers_.push_back(
+          std::make_unique<Reader>(executor_, context.paramHandles.client.take(), service_));
       context.reply();
       service_.following();
       co_return;
@@ -1091,9 +1122,20 @@ private:
     rpc::Power::Server server;
   };
 
+  struct Reader {
+    Reader(base::Executor &executor, base::Channel channel, PowerImplementation &power)
+        : service(power), server(executor, std::move(channel), service) {
+      server.start();
+    }
+
+    StatusImplementation service;
+    rpc::PowerStatus::Server server;
+  };
+
   base::Executor &executor_;
   PowerImplementation &service_;
   std::vector<std::unique_ptr<Caller>> callers_;
+  std::vector<std::unique_ptr<Reader>> readers_;
 };
 } // namespace
 } // namespace desktop::power

@@ -2,7 +2,8 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Shutdown, restart, suspend, and battery and AC adapter status. See services/power.md.
+# Shutdown, restart, suspend, and battery and AC adapter status. See services/power.md, and
+# PowerStatus below for the status alone.
 interface Power {
   # Ends every app, flushes every volume, and powers off.
   #
@@ -94,6 +95,17 @@ interface Power {
     # then the stage is `idle` again. Not part of the stop sequence.
     suspending @7;
   }
+}
+
+# The same status and watch, as `power.status`, for programs that only read them: opening `power`
+# also lets a program stop or suspend the machine, which this does not. See services/power.md.
+interface PowerStatus {
+  # As Power.status.
+  status @0 () -> (batteries :List(Battery), acPresent :Bool, acOnline :Bool, stage :Power.Stage);
+
+  # As Power.watch.
+  watch @1 (seen :UInt64)
+        -> (count :UInt64, event :Power.Event, stage :Power.Stage, woken :Power.Woken);
 }
 
 # A decoded battery reading. Defined here rather than in the Acpi interface so other firmware can fill

@@ -11184,6 +11184,15 @@ static int useStatsUtilities() {
   // and parses its arguments, which the real shutdown cannot report.
   expect({"shutdown", "--help"}, 0, {"usage: shutdown", "--reboot", "--halt"});
 
+  // The battery command reads the status through `power.status`, which its manifest declares rather
+  // than `power`. A machine without a battery, as under QEMU, says so; one with a battery shows it
+  // and the AC adapter.
+  auto battery = expect({"battery"}, 0, {});
+  if (!contains(battery, "No battery.") && !contains(battery, "AC adapter: ")) {
+    debugf("  battery printed neither a battery nor that there is none: %s\n", battery.c_str());
+    ++failures;
+  }
+
   // Usage asked for is the output. After a mistake it goes to standard error with the complaint, so
   // a script reading a mistyped command's output does not take the usage for it.
   for (const char *program : {"ps", "top", "sysctl", "mount", "lsdev", "df"}) {

@@ -46,7 +46,8 @@ struct Status {
   bool acOnline = false;
 };
 
-// The machine's power status. False if there is no power service.
+// The machine's power status, from `power.status`, which a program that only reads it declares in
+// its manifest's `uses` rather than `power`. False if there is no power service.
 Export bool readStatus(Status &into);
 
 // Shuts down or restarts the machine, and only returns on failure. `error` receives the

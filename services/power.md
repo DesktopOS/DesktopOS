@@ -269,7 +269,10 @@ from the command line; see [Requesting a stop](#requesting-a-stop).
 ## Batteries and the AC adapter
 
 `status` returns what the `Acpi` service decoded, and `watch` forwards its
-`batteryChanged` events. The fields and their units are documented in
+`batteryChanged` events. The service also offers the two alone, as `power.status`
+([`PowerStatus`](power/power.capnp)), for a program that only reads them:
+`desktop::power::readStatus` in [base/power.h](../user-include/base/power.h) opens it,
+and the `battery` command declares it rather than `power`. The fields and their units are documented in
 [power/power.capnp](power/power.capnp) and filled in by
 [acpi/battery.cpp](acpi/battery.cpp).
 
@@ -377,8 +380,10 @@ Several grants are involved, and none can be claimed by the caller.
   outside `/Desktop/Services` does not have Power's declaration, so it has the
   scopes only if its launcher does, and full access gives none.
 - Opening `power` at all needs `power` in the opener's `uses`: the Shell,
-  `shutdown` and `battery` declare it. Any of them can stop or suspend the
-  machine; the service does not distinguish between its callers.
+  `shutdown` and `sysinstall` declare it. Any of them can stop or suspend the
+  machine; the service does not distinguish between its callers. Opening
+  `power.status` needs `power.status`, and stops nothing: it reads the batteries,
+  the AC adapter and the stage, and watches for their changes.
 
 See [Declared use](../library/loader.md#declared-use).
 

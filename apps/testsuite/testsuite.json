@@ -9,6 +9,7 @@
     "windows:automate",
     "audio",
     "power",
+    "power.status",
     "stats",
     "network:internet",
     "network:local",
