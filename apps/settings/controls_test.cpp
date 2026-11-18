@@ -4298,7 +4298,7 @@ int tests(const char *output) {
     tree.measure(measure);
     tree.update(shell::levelView(
         item, owner.token(), [&] { ++moves; },
-        [&](const std::string &toggle) { toggled.push_back(toggle); }, measure));
+        [&](const std::string &toggle) { toggled.push_back(toggle); }, [] {}, measure));
     tree.layout(width, height, shell::kPadding);
     check(tree.find("value")->element.label == "50%", "a level writes its value with its unit");
     tree.key(ui::Key::Tab);
