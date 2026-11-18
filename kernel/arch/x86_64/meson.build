@@ -17,6 +17,7 @@ kernel_cpp_sources += files(
   'idle.cpp',
   'init.cpp',
   'interrupt.cpp',
+  'machine_check.cpp',
   'paging.cpp',
   'performance.cpp',
   'processor.cpp',

@@ -132,6 +132,28 @@ chipset.
 The virt board has none the kernel drives, and the Raspberry Pi's is not driven
 yet.
 
+## Machine checks
+
+A machine that stops without a panic leaves nothing in the kernel's log, but the
+processor may have logged why in its machine check banks: a load that never
+completed, a timeout in the data fabric, the memory controller or PCI Express.
+Their registers keep what they hold across a warm reset, such as the hardware
+watchdog's, though firmware may clear them. So each processor, as it starts,
+prints every bank that holds an error and clears it
+([machine_check.cpp](arch/x86_64/machine_check.cpp)), and the boot after such a
+reset says what the hardware saw, with the bank, its status (whose low sixteen
+bits are the error code and bits 16 to 21 its extended code) and the address
+it holds. On AMD's scalable machine check architecture each bank also names its
+unit, from its IPID as Linux's `smca_hwid_mcatypes` does, and gives its
+syndrome and any deferred error. The meaning of a status is the processor's:
+Linux's `drivers/edac/mce_amd.c` decodes AMD's by unit and extended code.
+
+The kernel does not set `CR4.MCE`: application processors start without it, and
+the boot processor keeps what firmware left. An error that would raise the
+exception shuts a processor without it down, which the FCH records as a
+processor shutdown rather than the watchdog; one with it panics. The banks are
+x86-64 only.
+
 ## Testing
 
 `tools/run.py test x86_64 --headless --lockup soft` and `--lockup hard` hang a

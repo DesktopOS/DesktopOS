@@ -10,6 +10,7 @@
 #include <arch/boot.h>
 #include <arch/descriptor.h>
 #include <arch/exception.h>
+#include <arch/machine_check.h>
 #include <arch/msr.h>
 #include <arch/port.h>
 #include <arch/time.h>
@@ -190,6 +191,7 @@ static void initializeProcessor() {
 
   initializeSystemCallRegisters();
   enableSupervisorProtection();
+  reportMachineChecks();
   initializeLocalApic();
   initializeEnergyCounters();
 
