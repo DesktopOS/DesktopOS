@@ -162,12 +162,19 @@ inline constexpr Register kHpdToggleFilter{Block::kDce, 2, 0x1f18, "HPD0_DC_HPD_
 
 // Each hot plug pin's interrupt, which the IH takes as client DCE, source 9, with the pin from 0 in
 // the entry's first data word: raised on the edge POLARITY names, a disconnect at 0 and a connect
-// at 1, while INT_EN is set, and acknowledged by writing INT_ACK.
+// at 1, while INT_EN is set, and acknowledged by writing INT_ACK. A DisplayPort sink's short pulse
+// (IRQ_HPD) raises the same source with the pin plus kHpdRxContext in the data word while
+// RX_INT_EN is set, and is acknowledged by writing RX_INT_ACK (irqsrcs_dcn_1_0.h's
+// DC_HPDn_RX_INT).
 inline constexpr Register kHpdIntControl{Block::kDce, 2, 0x1f15, "HPD0_DC_HPD_INT_CONTROL"};
 inline constexpr uint32_t kHpdIntAck = 0x00000001;
 inline constexpr uint32_t kHpdIntPolarity = 0x00000100;
 inline constexpr uint32_t kHpdIntEnable = 0x00010000;
+inline constexpr uint32_t kHpdRxIntAck = 0x00100000;
+inline constexpr uint32_t kHpdRxIntEnable = 0x01000000;
 inline constexpr uint8_t kSourceHpd = 9;
+inline constexpr unsigned kHpdPins = 6;
+inline constexpr unsigned kHpdRxContext = 6;
 
 // The panel power sequencer, which the video BIOS drives.
 inline constexpr Register kPwrseqCntl{Block::kDce, 2, 0x2883, "LVTMA_PWRSEQ_CNTL"};

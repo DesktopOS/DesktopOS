@@ -381,6 +381,11 @@ public:
   // and on again before it unblanks. False if it did not come on.
   virtual base::Async<bool> powerLink(const Connector &connector, bool on) = 0;
 
+  // `connector`'s DisplayPort display's link, as dc_link_dp_handle_link_loss restores it once the
+  // sink says it lost its training: if it is lit, its link on and still lost, the link stopped and
+  // started again, as blanking and unblanking stop and start it. False if it did not come back.
+  virtual base::Async<bool> restoreLink(const Connector &connector) = 0;
+
   // What shows `connector`'s display while it is lit, or null.
   virtual Presenter *presenter(const Connector &connector) = 0;
 
@@ -476,6 +481,10 @@ public:
   // then a new generation for Display.outputs.
   void changed();
 
+  // Connector `identifier`'s DisplayPort display says its link lost its training: restored once
+  // nothing else is changing, if it is lit (ConnectorLighting::restoreLink).
+  void linkLost(uint32_t identifier);
+
   // Firmware lit the display on connector `identifier` on the first pipe rather than the panel,
   // which is then dark: output 0 is that display, described by its connector and EDID and not as
   // built in, and the connector's own output is not offered besides.
@@ -536,6 +545,7 @@ private:
 
   void describe(OutputsContext &context) const;
   base::Task reconcile();
+  base::Task restoreLink(uint32_t identifier);
   // One change at a time: configure, reconcile, suspend and resume wait their turn.
   base::Async<bool> acquire();
   void release();

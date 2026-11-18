@@ -912,6 +912,15 @@ base::Async<bool> Pipe::startLink() {
   co_return true;
 }
 
+base::Async<bool> Pipe::restoreLink() {
+  if (!lit_ || !linked_ || !dp_ || !dp_->lost(dpSettings_->link.lanes)) {
+    co_return true;
+  }
+  base::logInfo("Pipe %u's link lost its training; training it again.", instance_);
+  co_await stopLink();
+  co_return co_await startLink();
+}
+
 base::Async<bool> Pipe::putOut() {
   if (!lit_) {
     co_return true;
@@ -1209,6 +1218,13 @@ base::Async<std::optional<dp::Link>> PipeLighting::verifyLink(const Connector &c
                      connector.name.c_str(), max->describe().c_str(), static_cast<long long>(took));
   }
   co_return verified;
+}
+
+base::Async<bool> PipeLighting::restoreLink(const Connector &connector) {
+  if (owner_ != connector.identifier) {
+    co_return true;
+  }
+  co_return co_await pipe_.restoreLink();
 }
 
 Presenter *PipeLighting::presenter(const Connector &connector) {

@@ -103,6 +103,22 @@ public:
   // anything changed.
   bool interrupted(unsigned pin);
 
+  // A DisplayPort sink's short pulse on pin `pin`, from 0, as the interrupt arrives: acknowledged.
+  void acknowledgeShortPulse(unsigned pin);
+
+  // Then, outside the interrupt's handling, as amdgpu's dc_link_handle_hpd_rx_irq reads it: the
+  // sink's link and service status, its service requests acknowledged, and the connector read
+  // again where a branch device's count of displays behind it changed. What the pulse said.
+  struct ShortPulse {
+    // The connector, by identifier, or 0 if the pin is none of theirs.
+    uint32_t identifier = 0;
+    // What is connected changed, as interrupted() reports.
+    bool changed = false;
+    // The lanes' status says the link lost what training gave it.
+    bool linkLost = false;
+  };
+  ShortPulse shortPulse(unsigned pin);
+
   // The connector, by its identifier, whose display firmware lit on the first timing generator,
   // and the front end feeding it: its UNIPHY's DIG enabled and fed by a front end on that
   // generator, as when a laptop starts with its lid closed and firmware lights a monitor rather

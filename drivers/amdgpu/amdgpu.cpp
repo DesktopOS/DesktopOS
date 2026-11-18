@@ -1586,6 +1586,21 @@ private:
     co_return;
   }
 
+  // A DisplayPort sink's short pulse, once the pump has acknowledged it: what is connected read
+  // again if a branch device's displays changed, and a lit link that lost its training trained
+  // again.
+  base::Task shortPulse(unsigned pin) {
+    if (!connectors_) {
+      co_return;
+    }
+    auto pulse = connectors_->shortPulse(pin);
+    if (display_ && pulse.changed) {
+      display_->changed();
+    } else if (display_ && pulse.linkLost) {
+      display_->linkLost(pulse.identifier);
+    }
+  }
+
   // amdgpu's automatic performance level, as its late init sets it: the SMU's clock levels read,
   // and the floors and ceilings they give sent. Whatever the engines did, since the limits are the
   // SMU's alone. Not on SMU firmware older than amdgpu sets them on, nor if the SMU did not answer
@@ -2255,11 +2270,17 @@ private:
           }
         } else if ((entry.client == kClientDce) && (entry.source == kSourceHpd)) {
           // Acknowledged here, as amdgpu's handler does, and read in a task of its own, since
-          // reading what is connected takes milliseconds the other entries should not wait.
+          // reading what is connected takes milliseconds the other entries should not wait. A
+          // DisplayPort sink's short pulse comes with the pin past kHpdRxContext.
           counted = &hotPlugs_;
-          if (connectors_) {
-            connectors_->acknowledge(entry.data[0]);
-            executor_.spawn(hotPlug(entry.data[0]));
+          auto context = entry.data[0];
+          if (connectors_ && (context < kHpdPins)) {
+            connectors_->acknowledge(context);
+            executor_.spawn(hotPlug(context));
+          } else if (connectors_ && (context >= kHpdRxContext) &&
+                     (context < kHpdRxContext + kHpdPins)) {
+            connectors_->acknowledgeShortPulse(context - kHpdRxContext);
+            executor_.spawn(shortPulse(context - kHpdRxContext));
           }
         } else if ((entry.client == kClientDce) && (entry.source >= kSourceHubp0Flip) &&
                    (entry.source <= kSourceHubp0Flip + 1)) {

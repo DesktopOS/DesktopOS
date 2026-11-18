@@ -1135,6 +1135,20 @@ void AmdDisplay::attachLighting(ConnectorLighting &lighting) {
 
 void AmdDisplay::changed() { executor_.spawn(reconcile()); }
 
+void AmdDisplay::linkLost(uint32_t identifier) { executor_.spawn(restoreLink(identifier)); }
+
+base::Task AmdDisplay::restoreLink(uint32_t identifier) {
+  co_await acquire();
+  if (lighting_ && !suspended_ && (identifier >= 1) && (identifier <= connectorOutputs_.size()) &&
+      connectorOutputs_[identifier - 1].output->lit()) {
+    const auto &connector = connectors_->all()[identifier - 1];
+    if (!co_await lighting_->restoreLink(connector)) {
+      base::logWarning("%s: its link did not come back.", connector.name.c_str());
+    }
+  }
+  release();
+}
+
 Presenter *AmdDisplay::presenterFor(uint32_t identifier) {
   if (identifier == 0) {
     return &presenter_;

@@ -100,6 +100,10 @@ public:
   base::Async<bool> stopLink();
   base::Async<bool> startLink();
 
+  // A DisplayPort link that is on and whose sink says it lost its training, stopped and started
+  // again. True if it was not lost or came back.
+  base::Async<bool> restoreLink();
+
 private:
   Register place(const Register &first, uint32_t stride) const {
     return at(first, instance_, stride);
@@ -220,6 +224,7 @@ public:
   base::Async<std::optional<dp::Link>> verifyLink(const Connector &connector) override;
   base::Async<bool> putOut(const Connector &connector) override;
   base::Async<bool> powerLink(const Connector &connector, bool on) override;
+  base::Async<bool> restoreLink(const Connector &connector) override;
   Presenter *presenter(const Connector &connector) override;
   void forgetCursor(const Connector &connector) override;
 

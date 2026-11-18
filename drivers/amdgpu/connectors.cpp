@@ -276,10 +276,13 @@ bool Connectors::read(Connector &connector) {
 }
 
 // Raised on the opposite of what the pin shows now. The interrupt follows the pin's level, so a
-// change between reading it and arming still raises one.
+// change between reading it and arming still raises one. A DisplayPort display's short pulses
+// raise one too.
 void Connectors::arm(const Connector &connector) {
-  mmio_.modify(at(kHpdIntControl, connector.path.hpd, kHpdStride), kHpdIntPolarity,
-               kHpdIntEnable | (connector.connected ? 0 : kHpdIntPolarity));
+  mmio_.modify(at(kHpdIntControl, connector.path.hpd, kHpdStride),
+               kHpdIntPolarity | kHpdRxIntEnable,
+               kHpdIntEnable | (connector.connected ? 0 : kHpdIntPolarity) |
+                   (connector.sink ? kHpdRxIntEnable : 0));
 }
 
 bool Connectors::detect() {
@@ -322,6 +325,56 @@ void Connectors::acknowledge(unsigned pin) {
   mmio_.modify(control, 0, kHpdIntAck);
   auto sense = mmio_.read(at(kHpdIntStatus, pin, kHpdStride)) & kHpdSense;
   mmio_.modify(control, kHpdIntPolarity, sense ? 0 : kHpdIntPolarity);
+}
+
+void Connectors::acknowledgeShortPulse(unsigned pin) {
+  mmio_.modify(at(kHpdIntControl, pin, kHpdStride), 0, kHpdRxIntAck);
+}
+
+Connectors::ShortPulse Connectors::shortPulse(unsigned pin) {
+  ShortPulse pulse;
+  for (auto &connector : connectors_) {
+    if ((connector.path.hpd != pin) || !connector.sink) {
+      continue;
+    }
+    pulse.identifier = connector.identifier;
+    // dp_read_hpd_rx_irq_data: SINK_COUNT, DEVICE_SERVICE_IRQ_VECTOR, and the lanes' status.
+    AuxChannel aux(mmio_, connector.path.aux);
+    uint8_t status[8] = {};
+    if (!aux.read(dp::dpcd::kSinkCount, status)) {
+      base::logInfo("%s: a short pulse, whose status could not be read (%s); reading it again.",
+                    connector.name.c_str(), AuxChannel::describe(aux.last()));
+      pulse.changed = read(connector);
+      arm(connector);
+      return pulse;
+    }
+    if (status[1]) {
+      (void)aux.write(dp::dpcd::kDeviceServiceIrqVector, std::span<const uint8_t>(&status[1], 1));
+    }
+    auto count = (status[0] & 0x3fu) | ((status[0] & 0x80u) >> 1);
+    base::logInfo("%s: a short pulse: sink count %u, service requests %02x, lane status %02x %02x, "
+                  "alignment %02x, sink %02x.",
+                  connector.name.c_str(), count, status[1], status[2], status[3], status[4],
+                  status[5]);
+    // A branch device whose displays came or went is read again, as amdgpu detects it again.
+    if (connector.sink->capabilities.branch() && (count != connector.sink->sinkCount)) {
+      pulse.changed = read(connector);
+      arm(connector);
+      return pulse;
+    }
+    // dp_parse_link_loss_status over the lanes the sink was told of.
+    uint8_t laneCount = 0;
+    auto lanes = aux.read(dp::dpcd::kLaneCountSet, std::span(&laneCount, 1))
+                     ? static_cast<uint8_t>(laneCount & 0x1f)
+                     : uint8_t{0};
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      auto bits = (status[2 + lane / 2] >> (4 * (lane % 2))) & 0x7;
+      pulse.linkLost = pulse.linkLost || (bits != 0x7);
+    }
+    pulse.linkLost = pulse.linkLost || (lanes && !(status[4] & 0x01));
+    return pulse;
+  }
+  return pulse;
 }
 
 bool Connectors::interrupted(unsigned pin) {

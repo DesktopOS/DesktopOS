@@ -747,6 +747,22 @@ when the machine started with the lid closed, putting it out for the panel goes 
 DIG's mode saying which. After lighting, the driver logs the DTO's registers and the sink's lane
 status. None of this has run on the laptop yet.
 
+### Short pulses
+
+A DisplayPort sink pulses its hot plug pin briefly (IRQ_HPD) to ask for attention, which the
+display engine raises as the pin's RX interrupt: the same IH source as the pin's, with the pin
+plus 6 in the entry's first data word. The driver enables it for each connector with a
+DisplayPort display and handles it as amdgpu's `dc_link_handle_hpd_rx_irq` does
+(`Connectors::shortPulse`): it reads `SINK_COUNT`, `DEVICE_SERVICE_IRQ_VECTOR` and the lanes'
+status, writes back any service requests to acknowledge them, and logs them. Where a branch
+device's count of displays behind it changed, as when a monitor is plugged into a USB-C adaptor
+already in the port, the connector is read again as for a hot plug. Otherwise, where the lanes the
+sink was told of have lost clock recovery, equalization, symbol lock or alignment
+(`dp_parse_link_loss_status`), and the display is lit with its link on and still lost once nothing
+else is changing, the link is stopped and started again as blanking and unblanking do
+(`dc_link_dp_handle_link_loss`). A sink's other requests, such as automated tests, are not acted
+on.
+
 ### USB-C
 
 A laptop's USB-C port carries DisplayPort in its alternate mode. The driver takes the port's power
