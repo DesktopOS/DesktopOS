@@ -14836,11 +14836,12 @@ static int useKernelTracing() {
   return failures;
 }
 
-// sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling on
-// for a second, reads the records back through the Logger rather than the log, and writes them to a
-// file. A thread kept busy meanwhile gives it something to sample, and the file must hold samples:
-// records of the sample kind, in the lines tools/trace-report.py reads. The busy thread is named,
-// and the file must name it, as a drain names every live thread that has a name.
+// sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling
+// and scheduling records on for two seconds, reads the records back through the Logger rather than
+// the log, once while recording and once after, and writes them to a file. A thread kept busy
+// meanwhile gives it something to sample, and the file must hold samples: records of the sample
+// kind, in the lines tools/trace-report.py reads. The busy thread is named, and the file must name
+// it, as a drain names every live thread that has a name.
 static void logOutput(const char *program, const std::string &output);
 
 static int samplesARunningSystem() {
@@ -14863,7 +14864,8 @@ static int samplesARunningSystem() {
   });
 
   long code = 0;
-  auto output = runToybox({"/Desktop/Apps/sample", "-t", "1", "-o", path}, code, failures);
+  auto output = runToybox({"/Desktop/Apps/sample", "-t", "2", "-c", "sample,sched", "-o", path},
+                          code, failures);
   busy = false;
   spinner.join();
   logOutput("sample", output);
@@ -14920,7 +14922,7 @@ static int samplesARunningSystem() {
 
   debugf("  sample wrote %zu line(s) holding %zu sample(s).\n", lines, samples);
   if (samples < 100) {
-    debugf("  a processor busy for a second was sampled fewer than 100 times.\n");
+    debugf("  a processor busy for two seconds was sampled fewer than 100 times.\n");
     ++failures;
   }
   if (!named) {
