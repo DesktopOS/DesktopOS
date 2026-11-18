@@ -898,7 +898,8 @@ and a byte from one carries the port's number in status bits 6 and 7 and an erro
 in bit 2. The specification has a port with no device answer a command with an
 error at once, so its command fails without waiting. All four are published. Before a suspend and when the
 machine stops, the controller is put back in the merged mode with the matching
-handshake (0xf0, 0xf6, 0xa5), as Linux leaves it for firmware; resuming detects
+handshake (0xf0, 0xf6, 0xa5, whose last answer is not checked, as Linux does not
+check it), as Linux leaves it for firmware; resuming detects
 multiplexing again, and a command after a stop that did not happen turns it back on.
 `i8042mux=0` on the boot command line keeps the merged mode. QEMU's 8042 does not
 multiplex, so the suite runs only the merged mode.
@@ -909,9 +910,13 @@ those are the pointing stick and the touchpad's PS/2 side
 ([The AMD MP2](i2c.md#the-amd-mp2)), and a command reached both: merged, the stick
 never answered Set Defaults, and a reset sent while the touchpad's HID-over-I2C side
 was being reset was acknowledged and then nothing came back for three seconds
-(2026-11-18). Multiplexed, the touchpad's PS/2 side is a port of its own, which
-`Ps2Mouse` binds as a pointer too; it is expected to stay silent while the touchpad
-reports over I2C.
+(2026-11-18). Multiplexed, the touchpad's PS/2 side is a port of its own. On a
+multiplexed port, `Ps2Mouse` sends a pointer Synaptics' Identify query, as Linux
+does every pointer, and declines a Synaptics touchpad whose extended capabilities
+(query 0x0c) say it is also reached over another bus, SMBus or HID over I2C: its
+driver there drives it as a touchpad. Bound as a mouse, the laptop's stopped
+answering its reset after a resume. On a merged port it is driven, since the stick
+may be there too.
 
 The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and

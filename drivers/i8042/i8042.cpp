@@ -93,9 +93,9 @@ constexpr uint8_t kMultiplexPrefix = 0x90;
 
 // The handshake that turns multiplexing on, and the one that turns it off: three bytes looped
 // through the auxiliary port, of which a multiplexing controller echoes the first two and answers
-// the third with its version. A version of 0xac is what USB legacy emulation answers, not a
-// multiplexer's. From Linux's i8042_set_mux_mode, following the Active PS/2 Multiplexing
-// specification.
+// the third with its version; turning it off, the third answer is not checked, as Linux does not
+// check it. A version of 0xac is what USB legacy emulation answers, not a multiplexer's. From
+// Linux's i8042_set_mux_mode, following the Active PS/2 Multiplexing specification.
 constexpr uint8_t kMultiplexOn[] = {0xf0, 0x56, 0xa4};
 constexpr uint8_t kMultiplexOff[] = {0xf0, 0xf6, 0xa5};
 constexpr uint8_t kLegacyEmulationVersion = 0xac;
@@ -609,12 +609,12 @@ private:
       }
 
       auto echoed = answer == sequence[step];
-      if ((step < 2) != echoed) {
+      if ((step < 2) ? !echoed : (on && echoed)) {
         return false;
       }
     }
 
-    if (answer == kLegacyEmulationVersion) {
+    if (on && (answer == kLegacyEmulationVersion)) {
       return false;
     }
 

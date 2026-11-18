@@ -27,6 +27,7 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -75,6 +76,28 @@ constexpr uint8_t kFiveButtonKnock[] = {200, 200, 80};
 constexpr uint8_t kSampleRate = 100;
 constexpr uint8_t kSetResolution = 0xe8;
 constexpr uint8_t kResolutionEightCounts = 0x03;
+
+// Synaptics touchpads answer queries encoded as four Set Resolution arguments, two bits apiece and
+// the highest first, followed by Status Request, whose three bytes are then the answer; Set Scaling
+// 1:1 first separates one query from the last. Identify, query 0, has 0x47 in its second byte,
+// where an ordinary pointer reports its resolution. Linux's synaptics.c is the reference.
+constexpr uint8_t kSetScaling = 0xe6;
+constexpr uint8_t kStatusRequest = 0xe9;
+constexpr uint32_t kStatusResponses = 3;
+constexpr uint8_t kSynapticsIdentify = 0x00;
+constexpr uint8_t kSynapticsCapabilities = 0x02;
+constexpr uint8_t kSynapticsExtendedCapabilities0c = 0x0c;
+constexpr uint8_t kSynapticsSignature = 0x47;
+
+// In the capabilities: whether the rest are meaningful, and how many extended queries the pad
+// answers, of which 0x0c is the fourth.
+constexpr uint32_t kSynapticsCapabilitiesExtended = 1u << 23;
+constexpr uint32_t kSynapticsExtendedQueriesShift = 20;
+constexpr uint32_t kSynapticsExtendedQueriesMask = 0x7;
+
+// In query 0x0c's answer: the pad can be reached over another bus, SMBus or HID over I2C, as well
+// as PS/2 (SYN_CAP_INTERTOUCH).
+constexpr uint32_t kSynapticsIntertouch = 1u << 14;
 
 // A packet's first byte. Bit 3 is always set, the only marker of a packet boundary, so a stream
 // read mid-packet is resynchronized by dropping bytes until one with it arrives.
@@ -345,6 +368,54 @@ template <size_t N> base::Async<uint8_t> knock(BoundDevice &device, const uint8_
   co_return identity.front();
 }
 
+// Sends Synaptics query `query` and gives its three-byte answer as one number, the first byte
+// highest. False if any step went unanswered.
+base::Async<bool> synapticsQuery(Port &port, uint8_t query, bool separate, uint32_t &answer) {
+  if (separate && !(co_await port.command(kSetScaling))) {
+    co_return false;
+  }
+
+  for (int shift = 6; shift >= 0; shift -= 2) {
+    if (!(co_await port.command(kSetResolution)) ||
+        !(co_await port.command(static_cast<uint8_t>((query >> shift) & 3)))) {
+      co_return false;
+    }
+  }
+
+  std::vector<uint8_t> bytes;
+  if (!(co_await port.command(kStatusRequest, kStatusResponses, &bytes)) ||
+      (bytes.size() != kStatusResponses)) {
+    co_return false;
+  }
+
+  answer = (uint32_t{bytes[0]} << 16) | (uint32_t{bytes[1]} << 8) | bytes[2];
+  co_return true;
+}
+
+// Whether the device is a Synaptics touchpad that says it can be reached over another bus as well
+// as this one. Its driver there, HID over I2C on the HP EliteBook 745 G6, drives it as a touchpad;
+// this one could drive it only as a mouse, which on that laptop it then stops answering after a
+// resume. Identify is sent as Linux's synaptics_detect sends it, to every pointer, and an ordinary
+// pointer answers it with its status.
+base::Async<bool> reachedElsewhere(Port &port) {
+  uint32_t answer = 0;
+  if (!(co_await synapticsQuery(port, kSynapticsIdentify, false, answer)) ||
+      (((answer >> 8) & 0xff) != kSynapticsSignature)) {
+    co_return false;
+  }
+
+  uint32_t capabilities = 0;
+  if (!(co_await synapticsQuery(port, kSynapticsCapabilities, true, capabilities)) ||
+      !(capabilities & kSynapticsCapabilitiesExtended) ||
+      (((capabilities >> kSynapticsExtendedQueriesShift) & kSynapticsExtendedQueriesMask) < 4)) {
+    co_return false;
+  }
+
+  uint32_t extended = 0;
+  co_return (co_await synapticsQuery(port, kSynapticsExtendedCapabilities0c, true, extended)) &&
+      (extended & kSynapticsIntertouch);
+}
+
 // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
 // it restores defaults and would undo everything after it; reporting comes last since a reporting
 // device can interleave packets with replies to later commands. Set Defaults would restore them
@@ -534,6 +605,21 @@ public:
     // A pointer is identified by what it reports itself as. The keyboard sharing these ports
     // answers 0xab and declines this driver's device list for the mirror-image reason.
     if (identity.empty() || !pointer(identity.front())) {
+      device->port.detach();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Only on a port of its own, one of a multiplexing controller's: a merged port may also carry
+    // a pointing stick, which this driver is the only one to drive.
+    auto own = false;
+    for (auto identifier : context.params().getDevice().getIdentifiers()) {
+      own = own || std::string_view(identifier.cStr()).starts_with("ps2:aux");
+    }
+    if (own && (co_await reachedElsewhere(device->port))) {
+      base::logInfo("%s is a Synaptics touchpad that is also reached over another bus; leaving it "
+                    "to that bus's driver.",
+                    name.c_str());
       device->port.detach();
       context.fail(SystemCallError::kNotFound);
       co_return;
