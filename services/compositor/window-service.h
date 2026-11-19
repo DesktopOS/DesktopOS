@@ -1255,6 +1255,8 @@ public:
     auto width = context.params().getWidth();
     auto height = context.params().getHeight();
 
+    // Ten bits a component is for buffers drawn on the GPU, which the compositor never draws on the
+    // CPU; see services/color-proposal.md, Window buffers in ten bits.
     auto format = context.params().getFormat();
     if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent ||
         (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888)) {
@@ -1308,9 +1310,13 @@ public:
   desktop::base::rpc::Handled attach(AttachContext context) override {
     auto parameters = context.params();
     auto format = parameters.getFormat();
-    GpuLayout layout{parameters.getWidth(),    parameters.getHeight(),
-                     parameters.getStride(),   parameters.getOffset(),
-                     parameters.getModifier(), format == ::PixelFormat::ARGB8888};
+    GpuLayout layout{parameters.getWidth(),
+                     parameters.getHeight(),
+                     parameters.getStride(),
+                     parameters.getOffset(),
+                     parameters.getModifier(),
+                     format == ::PixelFormat::ARGB8888,
+                     format == ::PixelFormat::XRGB2101010};
     auto planes = parameters.getPlanes();
     if (planes.size() <= kMaximumPlanes) {
       for (auto plane : planes) {
@@ -1320,7 +1326,8 @@ public:
     auto resource = context.paramHandles.resource.take();
     if (layout.width == 0 || layout.height == 0 || layout.width > kMaximumExtent ||
         layout.height > kMaximumExtent || layout.stride < layout.width * sizeof(uint32_t) ||
-        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888) ||
+        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888 &&
+         format != ::PixelFormat::XRGB2101010) ||
         (planes.size() > kMaximumPlanes) || !resource.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;

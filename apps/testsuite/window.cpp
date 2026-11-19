@@ -56,12 +56,14 @@ public:
       return std::nullopt;
     }
     premultiplied = layout.premultiplied;
+    tenBits = layout.tenBits;
     return make(layout.width, layout.height, layout.premultiplied, why);
   }
 
   bool attaching = false;
-  // Whether the last buffer attached was premultiplied.
+  // Whether the last buffer attached was premultiplied, or had ten bits a component.
   bool premultiplied = false;
+  bool tenBits = false;
 };
 
 struct Harness {
@@ -204,6 +206,9 @@ base::Task gpuBufferTests(Harness &test) {
   auto second = co_await attach(160, ::PixelFormat::ARGB8888);
   test.check(first.ok() && second.ok(), "GPU buffers attach through another channel");
   test.check(test.buffers.premultiplied, "an argb8888 GPU buffer attaches premultiplied");
+  auto tenBits = co_await attach(160, ::PixelFormat::XRGB2101010);
+  test.check(tenBits.ok() && test.buffers.tenBits && !test.buffers.premultiplied,
+             "an xrgb2101010 GPU buffer attaches opaque in ten bits");
   if (!first.ok() || !second.ok()) {
     transport.stop();
     test.executor.stop();
@@ -241,6 +246,14 @@ base::Task gpuBufferTests(Harness &test) {
   auto kept = co_await release(shownSecond);
   test.check(!kept.ok() && kept.status() == SystemCallError::kNotReady,
              "a closed channel's shown buffer stays while shown");
+
+  auto tenBitsRequest = test.raw.acquireRequest();
+  tenBitsRequest.setWidth(40);
+  tenBitsRequest.setHeight(30);
+  tenBitsRequest.setFormat(::PixelFormat::XRGB2101010);
+  auto tenBitsAcquired = co_await tenBitsRequest.send();
+  test.check(!tenBitsAcquired.ok() && tenBitsAcquired.status() == SystemCallError::kInvalid,
+             "the compositor makes no buffer in ten bits");
 
   auto acquire = test.raw.acquireRequest();
   acquire.setWidth(40);

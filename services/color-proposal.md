@@ -6,7 +6,8 @@ Built from a proposal accepted on 2026-11-18 with the recommendations under
 what the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
 the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; and a window may say what its pixels are
-([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), and
+([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
+[ten bits](#window-buffers-in-ten-bits) if it chooses, and
 Chromium draws in its output's space ([Chromium](#chromium)). What runs only on the laptop is
 untried there. [Not built](#not-built) lists what is left, and sections label what is proposed.
 
@@ -315,8 +316,40 @@ a description's numbers ([description.h](compositor/description.h), the `Window 
 host test): finite, primaries that could be a display's (`display::color::plausible`), and a curve
 skcms takes as sRGB-like and can invert; otherwise `kInvalid`. The suite's window test checks that.
 
-Not built: `acquire` and `attach` gaining `xrgb2101010` and `argb2101010` buffers, so a wide
-window's pixels are not banded by 8 bits.
+### Window buffers in ten bits
+
+A buffer drawn on the GPU may be `xrgb2101010` ([window.capnp](compositor/window.capnp)'s
+`PixelFormat`): opaque, ten bits a component, red highest after two unused bits, which
+`Window.attach` takes and `Window.acquire` refuses with `kInvalid`. It is four bytes a pixel like
+`xrgb8888`, so it costs no more memory, and the display reads no more to show it. The compositor
+samples it as `A2R10G10B10_UNORM_PACK32` with alpha forced to one (`VulkanContext::importImage`)
+and converts it from its description as any window, and a buffer the display could show as it is
+([Composition](#composition)) is presented as ARGB2101010, whether the output composes in eight
+bits or ten. Mesa's window surface makes a swapchain in `A2R10G10B10_UNORM_PACK32` one
+([Vulkan](#vulkan)). The suite's window test checks that `attach` takes the format and `acquire`
+refuses it, with a stand-in for the GPU's buffers; nothing has yet drawn into one on the laptop,
+and whether the display takes DCC with them is untried.
+
+What it leaves out, and why:
+
+- **Buffers in pages.** Skia's 8-bit raster pipeline has no stages for 1010102 (only the float
+  pipeline loads and stores it, in
+  [SkRasterPipeline_opts.h](../external/skia/src/opts/SkRasterPipeline_opts.h)), so everything a
+  program drew into one on the CPU, text and fills included, would run the slower float pipeline,
+  as would the CPU path's composition of it. Toolkit and other CPU-drawn windows stay in eight
+  bits; the interface's colors need no more.
+- **Translucency.** Two bits of alpha blend in four steps, which would band a shadow or an
+  antialiased edge, so there is no `argb2101010`, and Mesa refuses a 10-bit swapchain with
+  premultiplied composite alpha. A wide translucent window would need half floats.
+- **Linear light without banding.** Ten bits linear steps by 1/1023 above black, about three
+  times sRGB's first 8-bit step (1/255/12.92), so a linear swapchain's dark gradients band less
+  than in eight bits but more than sRGB's. Matching sRGB near black takes 12 to 13 bits, which is
+  why linear composition elsewhere is in half floats: eight bytes a pixel, which the AMD driver
+  does not scan out. Not built.
+
+Where the link carries eight bits, as the panel's and the Lenovo's 4K at 60 Hz over HDMI 2.0 do,
+the extra bits reach the screen as the output pipe's dither ([The display
+engine](#the-display-engine)).
 
 ### The window library and the toolkit
 
@@ -326,7 +359,8 @@ their surfaces are untagged, which is right while everything they draw is sRGB, 
 Previewer gives are. Proposed, now that wide outputs need it: a frame carrying the
 preferred description; toolkit surfaces tagged sRGB, so a picture with a profile of its own is
 converted rather than taken as bytes; a window host that may draw in the preferred description, in
-10 bits on a wide output, with Skia converting the interface's sRGB colors as it draws them, the
+eight bits, since it draws on the CPU ([Window buffers in ten bits](#window-buffers-in-ten-bits)),
+with Skia converting the interface's sRGB colors as it draws them, the
 previews in Files and the file dialogs first; and the Previewer decoding into the description its
 client asks for rather than always sRGB, so a Display P3 photograph keeps its gamut on the Lenovo,
 with the pixels [preview.capnp](../apps/previewer/preview.capnp) carries saying what they are in.
@@ -340,10 +374,11 @@ source and build options read; not checked on a running system), `DISPLAY_P3_NON
 `PASS_THROUGH_EXT`, which means the window's preferred description; without it, only
 `SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
 space before its first commit through `<window/surface.h>`'s `desktop_window_surface_set_color`,
-BT.709's curve and Adobe RGB's gamma as skcms's parameters. The display surface the compositor
-presents through offers the 10-bit format. Window surfaces stay 8-bit, since window
-buffers are, so a linear space bands; and nothing has run a swapchain in another space, which only
-the laptop can.
+BT.709's curve and Adobe RGB's gamma as skcms's parameters. Window surfaces offer
+`A2R10G10B10_UNORM_PACK32` beside the `B8G8R8A8` formats, in every color space, and attach its
+images as `xrgb2101010` ([Window buffers in ten bits](#window-buffers-in-ten-bits)), opaque only; a
+linear space still bands in its darkest steps. Nothing has run a swapchain in another space or in
+ten bits, which only the laptop can.
 
 ### Chromium
 
@@ -355,7 +390,10 @@ converting video's primaries and transfer as it already does and its YCbCr matri
 A window Viz composites on the GPU presents through a swapchain in `PASS_THROUGH_EXT`, so its
 commits carry the preferred description. Where Viz composites in software, Chromium rasterizes in
 sRGB whatever the display's space, and its commits are sRGB. The depth stays 8 bits a component,
-as window buffers are. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
+though the window surface offers ten: Chromium chooses a 10-bit output buffer where a platform's
+display color spaces name one, as its Wayland and ChromeOS platforms do for HDR, but its Vulkan
+surface (`gpu/vulkan/vulkan_surface.cc`), which this platform presents through, takes only
+`B8G8R8A8` or `R8G8B8A8`. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
 run the GPU path, and nothing has yet.
 
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
@@ -437,7 +475,10 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 ## Not built
 
 - **The CRC check** of the display engine's transform described under [Testing](#testing).
-- **10-bit window buffers,** so a wide window's or a linear swapchain's pixels are not banded.
+- **Chromium in ten bits:** its Vulkan surface taking `A2R10G10B10`, and the Ozone platform naming
+  a 10-bit buffer format in a wide output's display color spaces ([Chromium](#chromium)).
+- **Half-float window buffers,** for linear spaces and wide translucent windows, should a program
+  need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
 - **The toolkit drawing in the preferred space** and wide previews, as
   [The window library and the toolkit](#the-window-library-and-the-toolkit) proposes.
 - **The cursor in the composition space.** The cursor's sRGB image is not converted into a wide

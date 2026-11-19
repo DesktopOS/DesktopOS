@@ -20,7 +20,8 @@ struct Damage {
 }
 
 # How a window buffer's pixels are laid out. The client names one in Window.acquire and
-# Window.attach; for attach, a DRM format modifier says how the pixels are tiled.
+# Window.attach; for attach, a DRM format modifier says how the pixels are tiled. See
+# services/windows.md, Buffers drawn on a GPU, for which each takes.
 enum PixelFormat {
   # Opaque, four bytes a pixel in little-endian 0xXXRRGGBB, as the display takes them. The unused
   # byte is ignored.
@@ -30,6 +31,11 @@ enum PixelFormat {
   # alpha. The compositor blends it over what is beneath. See services/windows.md, Translucent
   # windows.
   argb8888 @1;
+
+  # Opaque, four bytes a pixel in little-endian 0bXXRRRRRRRRRRGGGGGGGGGGBBBBBBBBBB: ten bits a
+  # component, as the display takes them, for pixels that eight would band. The unused two bits are
+  # ignored. Attached GPU buffers only. See services/color-proposal.md, Window buffers in ten bits.
+  xrgb2101010 @2;
 }
 
 # One of a GPU buffer's memory planes after its pixels, as Vulkan's vkGetImageSubresourceLayout
@@ -855,8 +861,8 @@ interface Window {
   # allocator may align rows. The pages cover at least `stride` times `height` bytes, which is all a
   # client maps; a GPU allocation may have more after that. `buffer` identifies it in later calls.
   #
-  # kInvalid for a zero or oversized dimension or a format the compositor does not take, and
-  # kNoMemory past eight buffers or when it cannot make one.
+  # kInvalid for a zero or oversized dimension or a format the compositor does not take, which
+  # xrgb2101010 is, and kNoMemory past eight buffers or when it cannot make one.
   acquire @1 (width :UInt32, height :UInt32, format :PixelFormat = xrgb8888)
       -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32);
 

@@ -209,13 +209,15 @@ does not attach memory to the compositor's context. The loader needs it too; see
 surface makes its own connection through it, and each swapchain another through the surface's,
 with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking calls. The surface
 reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
-formats, in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
+formats and `A2R10G10B10_UNORM_PACK32`, a swapchain in which attaches its images as `xrgb2101010`
+([ten bits](../../services/color-proposal.md#window-buffers-in-ten-bits)), in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
 Adobe RGB, Display P3's and BT.709's primaries linear, and `PASS_THROUGH_EXT`, the space the
 window's output composes in, which a swapchain says through `desktop_window_surface_set_color`
 before its first commit ([window colors](../../services/windows.md#window-colors)), FIFO
 presentation, and opaque or premultiplied composite alpha: a swapchain made with
 premultiplied alpha attaches its images as `argb8888`, which the compositor blends over what is
-beneath the window ([translucent windows](../../services/windows.md#translucent-windows)).
+beneath the window ([translucent windows](../../services/windows.md#translucent-windows)), and
+refuses `A2R10G10B10_UNORM_PACK32`, whose two bits of alpha would band.
 Swapchain images are made as the display backend's are, in the
 GPU's scan-out layouts or linear, exported, and attached to the window as its buffers, each with
 the memory planes its layout has after the pixels

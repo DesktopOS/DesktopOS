@@ -15,9 +15,9 @@ class VulkanSharedImage;
 struct VulkanSwapchain;
 
 // How an image another process drew lies in its memory, as that process describes it: B8G8R8A8
-// pixels `rowBytes` apart from `offset`, in the layout a DRM format modifier names, and that
-// layout's memory planes after the pixels, as many as the modifier has: none for linear and plain
-// tiles, and the compression metadata of a layout with DCC.
+// pixels, or A2R10G10B10 with `tenBits`, `rowBytes` apart from `offset`, in the layout a DRM format
+// modifier names, and that layout's memory planes after the pixels, as many as the modifier has:
+// none for linear and plain tiles, and the compression metadata of a layout with DCC.
 struct VulkanImageLayout {
   struct Plane {
     uint32_t offset = 0;
@@ -29,6 +29,7 @@ struct VulkanImageLayout {
   uint32_t offset = 0;
   uint64_t modifier = 0;
   std::vector<Plane> planes;
+  bool tenBits = false;
 };
 
 // A Vulkan device and a Skia Graphite context drawing on it, offscreen or, through VulkanDisplay,
@@ -89,8 +90,9 @@ public:
   // gives, of `available` bytes as the memory's driver reports them. The descriptor is this
   // context's on success, and stays the caller's otherwise. Sampled alpha is one unless
   // `premultiplied`, when the stored alpha is used and the color is premultiplied by it, as for
-  // makeSharedImage. Null, with `why`, where the device cannot import an image, cannot sample the
-  // layout, or the layout does not fit in the memory.
+  // makeSharedImage; a ten-bit image's two bits of alpha are never used. Null, with `why`, where
+  // the device cannot import an image, cannot sample the layout, or the layout does not fit in the
+  // memory.
   //
   // The producer may go on writing the image. A sample sees what was written by work that finished
   // before the submission sampling it, once the producer has left the image in a layout another

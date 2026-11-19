@@ -430,7 +430,8 @@ a person gave it.
 
 `acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
 pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premultiplied
-`argb8888` for a [translucent window](#translucent-windows). The pages cover at least `stride * height` bytes, which is what
+`argb8888` for a [translucent window](#translucent-windows); `xrgb2101010` is for
+[buffers drawn on a GPU](#buffers-drawn-on-a-gpu) only. The pages cover at least `stride * height` bytes, which is what
 a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
 
@@ -605,7 +606,8 @@ is the C interface Mesa uses over one: blocking calls any thread may make.
 `Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
 `GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
 naming its layout, the layout's memory planes after the pixels, and its format, `xrgb8888` for an
-opaque buffer or `argb8888` for a [translucent](#translucent-windows) one. The client allocates
+opaque buffer, `argb8888` for a [translucent](#translucent-windows) one, or `xrgb2101010` for an
+opaque one in [ten bits a component](color-proposal.md#window-buffers-in-ten-bits). The client allocates
 this memory, unlike every other buffer, which the compositor mints:
 
 - **It stays charged to the client's GPU context**, whose memory the AMD driver caps per

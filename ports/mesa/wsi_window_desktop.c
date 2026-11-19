@@ -175,10 +175,13 @@ static VkResult wsi_window_surface_get_capabilities2(VkIcdSurfaceBase *icd_surfa
   return VK_SUCCESS;
 }
 
-/* A window buffer's 32-bit pixels, blue in the lowest byte; the compositor ignores alpha. */
+/* A window buffer's 32-bit pixels, blue in the lowest bits, eight bits a component or ten
+ * (services/compositor/window.capnp's PixelFormat). The compositor ignores alpha unless the
+ * swapchain's composite alpha is premultiplied, which only eight bits take. */
 static const VkFormat surface_formats[] = {
     VK_FORMAT_B8G8R8A8_SRGB,
     VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_A2R10G10B10_UNORM_PACK32,
 };
 
 /* What a window's pixels may be (Window.setColor), sRGB first: with VK_EXT_swapchain_colorspace
@@ -319,9 +322,9 @@ struct wsi_window_swapchain {
   uint32_t height;
   uint32_t scale;
   uint32_t generation;
-  /* Whether the images hold premultiplied alpha, which the compositor blends over what is beneath
-   * the window, rather than being opaque. */
-  bool premultiplied;
+  /* The images' DESKTOP_WINDOW_FORMAT_: eight bits a component, opaque or premultiplied, which the
+   * compositor blends over what is beneath the window, or ten, opaque. */
+  uint32_t format;
 
   /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
    * present is committed, a present is queued, or the thread is to stop. */
@@ -637,7 +640,7 @@ static VkResult wsi_window_image_init(struct wsi_window_swapchain *chain,
   if (desktop_window_surface_attach(chain->connection, image->base.dma_buf_fd, chain->width,
                                     chain->height, image->base.row_pitches[0],
                                     image->base.offsets[0], image->base.drm_modifier, planes,
-                                    plane_count, chain->premultiplied, &image->buffer))
+                                    plane_count, chain->format, &image->buffer))
     return VK_ERROR_INITIALIZATION_FAILED;
   image->attached = true;
   return VK_SUCCESS;
@@ -655,6 +658,11 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   if (!gpu || desktop_window_surface_configuration(surface->connection, &configuration))
     return VK_ERROR_SURFACE_LOST_KHR;
   if (!wsi_device->supports_modifiers)
+    return VK_ERROR_INITIALIZATION_FAILED;
+  /* Two bits of alpha would blend in four steps: a translucent window has eight. */
+  bool premultiplied = pCreateInfo->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+  bool ten_bits = pCreateInfo->imageFormat == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+  if (premultiplied && ten_bits)
     return VK_ERROR_INITIALIZATION_FAILED;
 
   /* At least the three the surface reports as its minimum, and at most its four. */
@@ -702,7 +710,9 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   chain->height = pCreateInfo->imageExtent.height;
   chain->scale = configuration.scale;
   chain->generation = configuration.generation;
-  chain->premultiplied = pCreateInfo->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+  chain->format = ten_bits        ? DESKTOP_WINDOW_FORMAT_XRGB2101010
+                  : premultiplied ? DESKTOP_WINDOW_FORMAT_ARGB8888
+                                  : DESKTOP_WINDOW_FORMAT_XRGB8888;
   /* Made for a size the window no longer has: the application makes another. */
   chain->status = ((chain->width != configuration.width) || (chain->height != configuration.height))
                       ? VK_ERROR_OUT_OF_DATE_KHR

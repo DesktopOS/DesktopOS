@@ -113,6 +113,9 @@ struct GpuLayout {
   // Whether the pixels are premultiplied 0xAARRGGBB, which the Scene blends over what is beneath,
   // rather than opaque ones whose top byte is unused.
   bool premultiplied = false;
+  // Whether they are opaque with ten bits a component, red in the highest after two unused ones,
+  // rather than eight. Never premultiplied as well.
+  bool tenBits = false;
   // The modifier's memory planes after the pixels: its compression metadata, if it has any.
   std::vector<Plane> planes;
 };

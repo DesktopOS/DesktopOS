@@ -155,7 +155,7 @@ one runs may or may not be seen by it.
 `VulkanContext::importImage` wraps an image another process drew for Graphite to sample, which
 is how the compositor composes [buffers clients draw on the GPU](../../services/windows.md#buffers-drawn-on-a-gpu).
 Its memory comes as a dma-buf descriptor, on DesktopOS the one libgpu exports, with its layout:
-`B8G8R8A8` pixels, a row pitch and offset, a DRM format modifier, and the modifier's memory planes
+`B8G8R8A8` pixels, or opaque `A2R10G10B10` ones, a row pitch and offset, a DRM format modifier, and the modifier's memory planes
 after the pixels, which hold the compression metadata of a layout with DCC. Where the
 device offers `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier` and
 `VK_KHR_image_format_list`, the context enables them. Import checks that the device samples the

@@ -248,7 +248,8 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
       layout.stride,
       layout.offset,
       layout.modifier,
-      {}};
+      {},
+      layout.tenBits};
   for (const auto &plane : layout.planes) {
     imported.planes.push_back({plane.offset, plane.pitch});
   }
@@ -270,6 +271,7 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
       scanout->stride = layout.stride;
       scanout->offset = layout.offset;
       scanout->modifier = layout.modifier;
+      scanout->tenBits = layout.tenBits;
       if (!layout.planes.empty()) {
         scanout->metaOffset = layout.planes.front().offset;
         scanout->metaPitch = layout.planes.front().pitch;
@@ -405,7 +407,8 @@ void *GpuBackend::wait(void *argument) {
       desktop_gpu_presentation presentation = {
           .width = scanout.width,
           .height = scanout.height,
-          .format = DESKTOP_GPU_FORMAT_B8G8R8X8,
+          .format = static_cast<uint32_t>(scanout.tenBits ? DESKTOP_GPU_FORMAT_A2R10G10B10
+                                                          : DESKTOP_GPU_FORMAT_B8G8R8X8),
           .stride = scanout.stride,
           .offset = scanout.offset,
           .flags = DESKTOP_GPU_PRESENT_WAIT,

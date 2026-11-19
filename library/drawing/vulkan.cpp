@@ -773,6 +773,10 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
     why = "the image is empty";
     return nullptr;
   }
+  if (layout.tenBits && premultiplied) {
+    why = "a ten-bit image is opaque";
+    return nullptr;
+  }
 
   auto deviceProc = [&device](const char *name) {
     return device.getDeviceProcAddr(device.device, name);
@@ -792,7 +796,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
     return nullptr;
   }
 
-  constexpr auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  const auto format =
+      layout.tenBits ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM;
   constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
   constexpr auto kType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
@@ -808,7 +813,7 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   VkPhysicalDeviceImageFormatInfo2 query{.sType =
                                              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
                                          .pNext = &externalQuery,
-                                         .format = kFormat,
+                                         .format = format,
                                          .type = VK_IMAGE_TYPE_2D,
                                          .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
                                          .usage = kUsage};
@@ -852,7 +857,7 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   VkImageCreateInfo imageInfo{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                               .pNext = &external,
                               .imageType = VK_IMAGE_TYPE_2D,
-                              .format = kFormat,
+                              .format = format,
                               .extent = {static_cast<uint32_t>(layout.size.width()),
                                          static_cast<uint32_t>(layout.size.height()), 1},
                               .mipLevels = 1,
@@ -917,13 +922,14 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   // change its metadata between layouts: RADV keeps a read-only image compressed in every one.
   auto tiling = (layout.modifier == 0) ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL;
   skgpu::graphite::VulkanTextureInfo textureInfo(VK_SAMPLE_COUNT_1_BIT, skgpu::Mipmapped::kNo, 0,
-                                                 kFormat, tiling, kUsage, VK_SHARING_MODE_EXCLUSIVE,
+                                                 format, tiling, kUsage, VK_SHARING_MODE_EXCLUSIVE,
                                                  VK_IMAGE_ASPECT_COLOR_BIT, {});
   auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
       layout.size, textureInfo, VK_IMAGE_LAYOUT_GENERAL, device.queueFamily, imported->image, {});
 
   // Unknown asks Graphite to swizzle sampled alpha to one: an opaque window is opaque, whatever
-  // its producer left in the alpha channel. A premultiplied one's top byte is its alpha.
+  // its producer left in the alpha channel, eight bits or two. A premultiplied one's top byte is
+  // its alpha.
   auto image = SkImages::WrapTexture(
       &recorder, texture, premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType, nullptr,
       skgpu::Origin::kTopLeft, [](void *context) { delete static_cast<Imported *>(context); },

@@ -54,6 +54,8 @@ struct Scanout {
   uint32_t stride = 0;
   uint32_t offset = 0;
   uint64_t modifier = 0;
+  // Whether its pixels have ten bits a component (A2R10G10B10) rather than eight (B8G8R8X8).
+  bool tenBits = false;
   // Where the compression metadata the display reads is, for a layout with any: the modifier's
   // second plane.
   uint32_t metaOffset = 0;
