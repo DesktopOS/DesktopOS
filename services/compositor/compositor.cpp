@@ -3697,7 +3697,7 @@ desktop::base::Task Screen::sendCursor(Output &output) {
       // Too large for a message, or no cursor at all: the Scene draws that, and the display shows
       // nothing until the next picture.
       auto image = output.scene.cursorImage(desktop::window::kMaximumCursorSide,
-                                            desktop::window::kMaximumCursorBytes);
+                                            desktop::window::kMaximumCursorBytes, output.composing);
       if (!image) {
         output.cursorPlane.answered(false);
         output.scene.setCursorOnDisplay(false);
@@ -6611,6 +6611,7 @@ void Screen::recolor(Output &output) {
     stopGpu(output, "it composes in another color space now", false);
     resize(output, area.width, area.height, output.stride);
     composeWindows(output);
+    cursorChanged(true);
     return;
   }
   auto surface =
@@ -6622,6 +6623,8 @@ void Screen::recolor(Output &output) {
   output.surface = std::move(surface);
   output.scene.damage({0, 0, area.width, area.height});
   composeWindows(output);
+  // The display's cursor is drawn in the space too.
+  cursorChanged(true);
   wake(output);
 }
 

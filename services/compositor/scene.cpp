@@ -877,8 +877,8 @@ void Scene::setCursorOnDisplay(bool onDisplay) {
   damage(cursor());
 }
 
-std::optional<Scene::CursorImage> Scene::cursorImage(uint32_t maximumSide,
-                                                     size_t maximumBytes) const {
+std::optional<Scene::CursorImage> Scene::cursorImage(uint32_t maximumSide, size_t maximumBytes,
+                                                     sk_sp<SkColorSpace> space) const {
   if (!arrow_ && !picture_) {
     return std::nullopt;
   }
@@ -896,10 +896,10 @@ std::optional<Scene::CursorImage> Scene::cursorImage(uint32_t maximumSide,
   CursorImage image{width, height, static_cast<uint32_t>(-extent.left()),
                     static_cast<uint32_t>(-extent.top()),
                     std::vector<uint32_t>(size_t{width} * height)};
-  auto surface =
-      SkSurfaces::WrapPixels(SkImageInfo::Make(extent.width(), extent.height(),
-                                               kBGRA_8888_SkColorType, kPremul_SkAlphaType),
-                             image.pixels.data(), size_t{width} * sizeof(uint32_t));
+  auto surface = SkSurfaces::WrapPixels(SkImageInfo::Make(extent.width(), extent.height(),
+                                                          kBGRA_8888_SkColorType,
+                                                          kPremul_SkAlphaType, std::move(space)),
+                                        image.pixels.data(), size_t{width} * sizeof(uint32_t));
   if (!surface) {
     return std::nullopt;
   }

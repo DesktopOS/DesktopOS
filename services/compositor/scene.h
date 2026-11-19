@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "frame.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkMaskFilter.h"
 #include <cstddef>
@@ -238,7 +239,7 @@ public:
   bool cursorShown() const { return cursorShown_ && (arrow_ || picture_); }
 
   // The cursor drawn on its own, for a display that draws it: premultiplied pixels, little-endian
-  // 0xAARRGGBB, rows packed, and where the pointer is in them.
+  // 0xAARRGGBB, rows packed, in the space the output composes in, and where the pointer is in them.
   struct CursorImage {
     uint32_t width = 0;
     uint32_t height = 0;
@@ -247,9 +248,12 @@ public:
     std::vector<uint32_t> pixels;
   };
 
-  // The image for the current cursor, or none: there is no cursor, or it is larger than
-  // `maximumSide` to a side or `maximumBytes` of pixels.
-  std::optional<CursorImage> cursorImage(uint32_t maximumSide, size_t maximumBytes) const;
+  // The image for the current cursor, its sRGB colors converted into `space`, or sRGB's numbers if
+  // null; or none: there is no cursor, or it is larger than `maximumSide` to a side or
+  // `maximumBytes` of pixels. A display blends its cursor into what the output composed, so it
+  // takes the composition space; see services/color-proposal.md, Composition.
+  std::optional<CursorImage> cursorImage(uint32_t maximumSide, size_t maximumBytes,
+                                         sk_sp<SkColorSpace> space = nullptr) const;
 
   // A pointer image from the Cursors set and the soft shadow it casts down and to the right. The
   // shadow's outline costs path operations, so the Screen builds one of these per cursor at startup

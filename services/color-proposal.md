@@ -165,8 +165,8 @@ The driver programs them under the timing generator's update lock, which it alre
 change a surface's layout and which Linux takes for a plane's color too, so the stages change
 together at a vertical update. The hardware cursor is blended inside the same pipe, and Linux
 scales it to the SDR white level for an FP16 plane (`dcn10_set_cursor_sdr_white_level`), which
-suggests it passes through these blocks too and so must be drawn in the composition space; that
-wants checking on the laptop.
+suggests it passes through these blocks too, so the compositor draws its image in the composition
+space ([Composition](#composition)); that it does pass through wants checking on the laptop.
 
 The engine also scans out ARGB2101010, which the wide composition space needs, and FP16, which HDR
 may. The driver takes ARGB2101010, a present naming it in `<gpu/native.h>`'s
@@ -266,16 +266,18 @@ Display P3 numbers; and the golden images were unchanged with neither.
 - **Tagging.** The swapchain's images and the CPU path's raster surface are tagged with the
   composition space, and each window's image with its description, so Skia converts as it draws.
   Frames, captions, shadows and the desktop color are drawn from sRGB colors, which Skia converts
-  the same way. The cursor plane's image, workspace snapshots and translucent group surfaces are
-  in the composition space.
+  the same way. Workspace snapshots and translucent group surfaces are in the composition space,
+  and so is the image a display's own cursor plane shows (`Scene::cursorImage`), drawn again when
+  that space changes: an engine converts it with the plane it is blended into, and a display
+  without one, as virtio-gpu's, shows it as the output composed it, warmed by the night light
+  where composition is. The scene's host tests check that a cursor's sRGB red is converted for a
+  Display P3 output.
 - **The wallpaper** is decoded with the profile it carries, into the composition space, and
   decoded again when that changes.
 - **A wide output** composes into an A2R10G10B10 swapchain, the same size as an 8-bit one, and
   converts every window that does not draw in its space: decoding sRGB, a matrix, encoding again,
   per pixel. That is arithmetic in a pass whose cost is mostly memory traffic, but it is not
-  measured. Whether compression (DCC) takes 10-bit images on the display is untried. The hardware
-  cursor's image is drawn in sRGB's numbers, which a wide output's engine does not convert; a
-  black and white cursor is the same either way.
+  measured. Whether compression (DCC) takes 10-bit images on the display is untried.
 - **On the CPU path,** which QEMU, UTM and FirmwareFb use, the raster surface is tagged with the
   display's characterization itself, so the first conversion does the second's work too, without
   calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
@@ -481,8 +483,6 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
   need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
 - **The toolkit drawing in the preferred space** and wide previews, as
   [The window library and the toolkit](#the-window-library-and-the-toolkit) proposes.
-- **The cursor in the composition space.** The cursor's sRGB image is not converted into a wide
-  output's composition space.
 - **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their

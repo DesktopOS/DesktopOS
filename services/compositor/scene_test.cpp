@@ -7,6 +7,8 @@
  *   Desktop Core Program
  **********************************************************/
 #include "ages.h"
+#include "include/core/SkBitmap.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "installed_icons_test.h"
 #include "scene.h"
@@ -1813,6 +1815,27 @@ int main() {
       check("its picture is in the image", opaque > 0);
     }
     check("an image over the limits is refused", !scene.cursorImage(4, 48 * 1024).has_value());
+
+    // A picture's sRGB red, drawn for an output composing in Display P3, is less red there.
+    auto red = SkImages::RasterFromBitmap([] {
+      SkBitmap bitmap;
+      bitmap.allocPixels(SkImageInfo::Make(4, 4, kBGRA_8888_SkColorType, kPremul_SkAlphaType));
+      bitmap.eraseColor(SK_ColorRED);
+      bitmap.setImmutable();
+      return bitmap;
+    }());
+    scene.setCursor(std::make_shared<const desktop::compositor::Scene::Picture>(
+        desktop::compositor::Scene::Picture{red, 0, 0, desktop::compositor::kUnitScale}));
+    auto standard = scene.cursorImage(256, 48 * 1024);
+    auto wide = scene.cursorImage(
+        256, 48 * 1024, SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, SkNamedGamut::kDisplayP3));
+    check("a cursor drawn with no space keeps sRGB's numbers",
+          standard && !standard->pixels.empty() && (standard->pixels[0] == 0xffff0000));
+    check("and one drawn for a wide output is converted into its space",
+          wide && !wide->pixels.empty() && ((wide->pixels[0] >> 24) == 0xff) &&
+              (((wide->pixels[0] >> 8) & 0xff) > 0x10) &&
+              (((wide->pixels[0] >> 16) & 0xff) < 0xff));
+    scene.setCursor(arrow());
 
     scene.setCursorOnDisplay(false);
     check("back on the Scene it is drawn again", scene.dirty());
