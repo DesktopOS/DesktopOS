@@ -482,7 +482,7 @@ buffers converted into that space, clipping colors outside it, and never shows o
 output composes in sRGB, or in its display's own primaries when the display is wide or its display
 engine cannot convert to it. A program calls it through `Window::setColor`, or for a Vulkan
 swapchain's window, which sets it from the swapchain's color space, `desktop_window_surface_set_color`
-([surface.h](../user-include/window/surface.h)). See [the color proposal](color-proposal.md#windows),
+([surface.h](../user-include/window/surface.h)). See [color management](color-proposal.md#windows),
 which also describes the displays' side.
 
 ### Ready fences

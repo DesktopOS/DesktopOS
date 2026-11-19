@@ -85,7 +85,7 @@ The AVIF decoder ([SkAvifCodec.cpp.patch](patched/src/codec/SkAvifCodec.cpp.patc
 over libavif, gives every picture sRGB. The patch takes the file's ICC profile where it has one, as
 the crabbyavif decoder does, and otherwise its CICP primaries and an SDR transfer function Skia can
 describe exactly, so a phone's Display P3 photograph keeps its colors
-([the color proposal](../../services/color-proposal.md#images)).
+([color management](../../services/color-proposal.md#images)).
 
 ## SVG
 

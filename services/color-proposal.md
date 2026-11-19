@@ -1,18 +1,18 @@
-# Proposal: color management
+# Color management
 
-Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phases 1 to 6 are built: each display is characterized
+Built from a proposal accepted on 2026-11-18 with the recommendations under
+[Decisions](#decisions). Each display is characterized
 ([Characterizing a display](#characterizing-a-display)); on the laptop the display engine converts
 what the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
 the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; and a window may say what its pixels are
-([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)). What
-runs on the laptop is untried there. Chromium's display color spaces, the rest of phase 7, are not
-built.
+([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), and
+Chromium draws in its output's space ([Chromium](#chromium)). What runs only on the laptop is
+untried there. [Not built](#not-built) lists what is left, and sections label what is proposed.
 
-This plans color management from the file or decoder to the light leaving the display: how a
+This covers color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
-windows say what their pixels are, and what images, video, Vulkan and Chromium need. HDR is planned
+windows say what their pixels are, and what images, video, Vulkan and Chromium do. HDR is planned
 only far enough to leave room for it.
 
 ## Why it matters on the machines at hand
@@ -102,7 +102,7 @@ applies:
 4. **sRGB.** Outputs of the virtio GPU are always sRGB, since QEMU's EDID describes a window on
    the host, not a display; so is FirmwareFb's, which has no EDID.
 
-All but DisplayID is built (phases 1 and 3). [edid.h](../user-include/display/edid.h) reads an
+All but DisplayID is built. [edid.h](../user-include/display/edid.h) reads an
 EDID's colors (`EdidColor`): its chromaticities, gamma, sRGB bit and bits a component, and its
 CTA-861 colorimetry, video capability and HDR static metadata blocks.
 [color.h](../user-include/display/color.h) holds the rules (`characterize`) and the gamut coverage,
@@ -168,7 +168,7 @@ suggests it passes through these blocks too and so must be drawn in the composit
 wants checking on the laptop.
 
 The engine also scans out ARGB2101010, which the wide composition space needs, and FP16, which HDR
-may. The driver takes ARGB2101010 since phase 6, a present naming it in `<gpu/native.h>`'s
+may. The driver takes ARGB2101010, a present naming it in `<gpu/native.h>`'s
 `DESKTOP_GPU_FORMAT_A2R10G10B10`; FP16 it does not take. ARGB2101010 is 4 bytes a pixel like
 ARGB8888, so the display reads no more memory for it, and the bandwidth calculation already
 assumes a 30-bit line buffer.
@@ -189,7 +189,7 @@ VirtioGpu and FirmwareFb have no such engine.
 
 ### The display protocol
 
-[display.capnp](../drivers/display.capnp) has, since phase 2:
+[display.capnp](../drivers/display.capnp) has:
 
 - `OutputInfo.colorTransform`: whether the output's engine converts.
 - `Output.setColor` with a `ColorTransform`: a degamma curve, a 3x4 matrix and a regamma curve, as
@@ -197,8 +197,8 @@ VirtioGpu and FirmwareFb have no such engine.
   transform is shown from the next vertical update and lasts across blanking, putting the output
   out and sleeping. Drivers without an engine answer `kNoCall`.
 
-Since phase 3 a curve may also be a table, per channel, which the AMD driver takes for the regamma
-alone and turns into its RAM's form. Since phase 6 `GpuResource.present` in
+A curve may also be a table, per channel, which the AMD driver takes for the regamma alone and
+turns into its RAM's form. `GpuResource.present` in
 [gpu.capnp](../drivers/gpu.capnp) takes A2R10G10B10 where the display composes wide, and VirtioGpu
 refuses any format but its two. `OutputInfo` does not list the formats an output scans out: a
 display that has an engine is the AMD one, which takes ten bits.
@@ -209,7 +209,7 @@ a transform per plane; that is left to whatever proposal adds them.
 
 ### Night light
 
-Built (phase 4). `system.display.nightLight` is off, `sunset` (from sunset to sunrise) or `hours`
+`system.display.nightLight` is off, `sunset` (from sunset to sunrise) or `hours`
 (from `nightFrom` to `nightTo`, local times as HH:MM), and `nightTemperature` the color temperature
 white is shown at meanwhile, from 1900 to 6500 K, 3400 by default. Sunset is reckoned with NOAA's
 solar equations from the coordinates `zone1970.tab` gives the place that names `system.time`'s zone
@@ -238,7 +238,7 @@ the characterization it chooses the composition space and works out the engine's
 reports both, with the characterization's source and the display's gamut coverage, through
 `Compositor.outputs` for Settings and the `displays` command.
 
-Built (phases 2, 5 and 6): an output whose engine converts composes in sRGB, the standard space,
+An output whose engine converts composes in sRGB, the standard space,
 or, for a wide display, in the display's own primaries with sRGB's curve, its swapchain in ten bits
 where the display offers them (`Screen::compositionSpaceOf`). Its engine is given the conversion
 from that space to the display (`Screen::convertColor`): from sRGB to its display's primaries, or
@@ -290,7 +290,7 @@ Display P3 numbers; and the golden images were unchanged with neither.
 
 ### Describing a window's pixels
 
-[window.capnp](compositor/window.capnp) has a `ColorDescription` (built in phase 5):
+[window.capnp](compositor/window.capnp) has a `ColorDescription`:
 
 - **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
   three primaries as chromaticities.
@@ -316,14 +316,14 @@ host test): finite, primaries that could be a display's (`display::color::plausi
 skcms takes as sRGB-like and can invert; otherwise `kInvalid`. The suite's window test checks that.
 
 Not built: `acquire` and `attach` gaining `xrgb2101010` and `argb2101010` buffers, so a wide
-window's pixels are not banded by 8 bits (phase 6).
+window's pixels are not banded by 8 bits.
 
 ### The window library and the toolkit
 
 `Window::setColor` takes a standard space or the preferred one (built). Toolkit windows stay sRGB,
 the description the interface's colors are chosen in ([style.md](../library/ui/style.md)), and
 their surfaces are untagged, which is right while everything they draw is sRGB, as pictures the
-Previewer gives are. Proposed for phase 6, with wide outputs to need it: a frame carrying the
+Previewer gives are. Proposed, now that wide outputs need it: a frame carrying the
 preferred description; toolkit surfaces tagged sRGB, so a picture with a profile of its own is
 converted rather than taken as bytes; a window host that may draw in the preferred description, in
 10 bits on a wide output, with Skia converting the interface's sRGB colors as it draws them, the
@@ -333,7 +333,7 @@ with the pixels [preview.capnp](../apps/previewer/preview.capnp) carries saying 
 
 ### Vulkan
 
-Built (phase 7). The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
+The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
 offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises, as its
 source and build options read; not checked on a running system), `DISPLAY_P3_NONLINEAR`,
 `DISPLAY_P3_LINEAR`, `BT709_NONLINEAR`, `BT709_LINEAR`, `ADOBERGB_NONLINEAR` and
@@ -341,19 +341,22 @@ source and build options read; not checked on a running system), `DISPLAY_P3_NON
 `SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
 space before its first commit through `<window/surface.h>`'s `desktop_window_surface_set_color`,
 BT.709's curve and Adobe RGB's gamma as skcms's parameters. The display surface the compositor
-presents through offers the 10-bit format (phase 6). Window surfaces stay 8-bit, since window
+presents through offers the 10-bit format. Window surfaces stay 8-bit, since window
 buffers are, so a linear space bands; and nothing has run a swapchain in another space, which only
 the laptop can.
 
 ### Chromium
 
-The Ozone platform ([DesktopOS-Ports](../../DesktopOS-Ports/chromium/README.md), patch 0025's
-`desktopos_screen.cc`) gives every display Chromium's default, sRGB at 8 bits a component. It would
-take the display color spaces and depth from the window's preferred description, which reaches it
-with each configuration as the scale does. Chromium then draws web content, pictures with their
-profiles, CSS's wide colors and video into that space, converting video's primaries and transfer
-as it already does and its YCbCr matrix in the sampler, and its window surface commits with the
-preferred description. Chromium tone maps HDR video for an SDR display itself.
+In [DesktopOS-Ports](../../DesktopOS-Ports/chromium/README.md) (patch 0087), the Ozone platform takes each window's display color spaces from its configuration's preferred
+description (the window library's `Configuration::colorPrimaries`), which reaches it with each
+configuration as the scale does, and gives its one screen's display the last window's. Chromium
+then draws web content, pictures with their profiles, CSS's wide colors and video into that space,
+converting video's primaries and transfer as it already does and its YCbCr matrix in the sampler.
+A window Viz composites on the GPU presents through a swapchain in `PASS_THROUGH_EXT`, so its
+commits carry the preferred description. Where Viz composites in software, Chromium rasterizes in
+sRGB whatever the display's space, and its commits are sRGB. The depth stays 8 bits a component,
+as window buffers are. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
+run the GPU path, and nothing has yet.
 
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
 converted by the compositor wherever the composition space is wide.
@@ -365,7 +368,7 @@ converted by the compositor wherever the composition space is wide.
   shows them, the Previewer's restricted helper above all, with skcms converting.
 - **AVIF.** Upstream's AVIF decoder, over libavif, reads no profile at all, neither the ICC profile
   nor the primaries and transfer function (CICP) an AVIF file can carry instead. A Skia patch
-  ([ports/skia](../ports/skia/README.md#patches), built in phase 5) takes the ICC profile, or else
+  ([ports/skia](../ports/skia/README.md#patches)) takes the ICC profile, or else
   the CICP primaries (BT.709, BT.2020, Display P3) and an SDR transfer function Skia describes
   exactly, so a phone's Display P3 photograph keeps its colors.
 - **Gaps in the decoders.** The PNG decoder, over libpng, does not read `cICP`. A JPEG that marks
@@ -431,32 +434,19 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
   which DCN computes. Only values of 0 and 1 are sure to pass through both ROM curves unchanged, so
   a matrix taking white to pure red must give the CRC of a red frame shown without conversion.
 
-## Phases
+## Not built
 
-1. **Characterization,** built. The EDID's chromaticity, sRGB bit and bit depth, and its
-   colorimetry, video capability and HDR blocks for later; the rules; `Compositor.outputs` and
-   `displays` report it; the per-display setting. Nothing changes on the screen.
-2. **The display engine, standard composition,** built and untried on the laptop.
-   `Output.setColor`, DCN's degamma, matrix and regamma, and the compositor sending each output's
-   transform. sRGB content, the cursor and buffers shown as they are become right on the Lenovo,
-   and on the panel within its gamut. The CRC check below is not written.
-3. **Profiles,** built; untried on the laptop. ICC files and `vcgt` curves, the regamma's table,
-   and Settings' choice, with the night light on the same page.
-4. **Night light,** built; untried on the laptop, where only the display engine warms.
-5. **Described windows,** built. The protocol, the compositor's tagging and first conversion,
-   composing in the display's space where nothing else converts (QEMU's night light and chosen
-   spaces), the window library, the wallpaper's profile and the AVIF decoder's. Wide content is
-   converted correctly, clipped to sRGB. The toolkit's and the Previewer's parts moved to phase 6.
-6. **Wide composition,** built; untried on the laptop. 10-bit swapchains and scanout, composing in
-   the display's primaries on wide displays, and the preferred description. Not built: 10-bit
-   window buffers, the toolkit drawing in the preferred space, wide previews, and the cursor in the
-   composition space.
-7. **Vulkan and Chromium.** The WSI's color spaces, built; Chromium's display color spaces (in
-   DesktopOS-Ports), not.
+- **The CRC check** of the display engine's transform described under [Testing](#testing).
+- **10-bit window buffers,** so a wide window's or a linear swapchain's pixels are not banded.
+- **The toolkit drawing in the preferred space** and wide previews, as
+  [The window library and the toolkit](#the-window-library-and-the-toolkit) proposes.
+- **The cursor in the composition space.** The cursor's sRGB image is not converted into a wide
+  output's composition space.
+- **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
-matrix, range and chroma siting into the window protocol; HDR; 10-bit links; tagging screen
-captures and copied pictures.
+matrix, range and chroma siting into the window protocol; HDR; tagging screen captures and copied
+pictures.
 
 ## Decisions
 
@@ -465,6 +455,6 @@ Taken on 2026-11-18, each as recommended:
 1. **Displays are characterized automatically from their EDIDs,** near-sRGB ones snapped to sRGB,
    until a person chooses otherwise. On the panel this trades a uniformly paler picture for one
    whose ordinary colors are right and whose most saturated ones clip together.
-2. **A wide display composes wide** (phase 6), converting every undescribed window there.
+2. **A wide display composes wide,** converting every undescribed window there.
 3. **Programs describe their pixels parametrically,** never with an ICC profile.
 4. **Colors outside a gamut are clipped** until a perceptual mapping is built.

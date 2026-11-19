@@ -1372,7 +1372,7 @@ switching the panel off is more than the reset needs.
 ## Color
 
 Each output converts what it shows as `Output.setColor` asks ([display.capnp](../display.capnp);
-why and with what, in [the color proposal](../../services/color-proposal.md#the-display-engine)).
+why and with what, in [color management](../../services/color-proposal.md#the-display-engine)).
 DCN 1.0's DPP gives each pipe, before its planes are blended, a degamma stage, a 3x4 gamut remap
 matrix and a regamma stage (Linux's `dcn10_dpp_cm.c`). The driver uses the sRGB curve in the
 degamma's and the regamma's ROM (`CM_DGAM_CONTROL` and `CM_RGAM_CONTROL` mode 1), the gamut remap's
