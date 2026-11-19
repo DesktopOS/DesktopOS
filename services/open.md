@@ -409,9 +409,9 @@ hand.
   it starts to stop, which narrows that to the moment between its last read and the close.
 - **A restarted service can start a second instance.** An opening made after the Open service
   starts again and before a running instance has claimed it again starts another.
-- **No application opens web URLs.** Nothing installed declares `http` or `https`, so the `issue`
-  rule's URLs, and any web address plumbed, open nothing. The Chromium port takes an intent's URL,
-  as the browser's single instance, but does not declare the schemes.
+- **Web URLs need a browser bundle.** No system program declares `http` or `https`, so without a
+  browser installed, such as the Chromium port, which declares both, the `issue` rule's URLs and any
+  web address plumbed open nothing.
 - **Plumbing says little.** Text that opens nothing is noted in the log, and Files' status line says
   so for its own fields; a Terminal shows nothing.
 - **Plumbing takes a selection.** Nothing finds the word under the pointer or the caret, as Plan 9's
