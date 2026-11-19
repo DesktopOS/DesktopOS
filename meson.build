@@ -762,6 +762,7 @@ subdir('ports/libavc')
 subdir('ports/fdk-aac')
 subdir('ports/libhevc')
 subdir('ports/libvpx')
+subdir('ports/libwebm')
 subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
@@ -1922,6 +1923,7 @@ system_libraries = {
   'libfdk-aac.so': fdk_aac_shared_library[0],
   'libhevcdec.so': libhevc_shared_library[0],
   'libvpx.so': libvpx_shared_library[0],
+  'libwebm.so': libwebm_shared_library[0],
   'libva.so': libva_shared_library[0],
   'libva-desktop.so': libva_desktop_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
@@ -2346,6 +2348,8 @@ license_files = {
   'libhevc/NOTICE': 'external/libhevc/NOTICE',
   'libvpx/LICENSE': 'external/libvpx/LICENSE',
   'libvpx/PATENTS': 'external/libvpx/PATENTS',
+  'libwebm/LICENSE': 'external/libwebm/LICENSE.TXT',
+  'libwebm/PATENTS': 'external/libwebm/PATENTS.TXT',
   'libogg': 'external/libogg/COPYING',
   'libvorbis': 'external/libvorbis/COPYING',
   'pdfium/LICENSE': 'external/pdfium/LICENSE',

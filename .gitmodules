@@ -184,3 +184,6 @@
 [submodule "external/libvpx"]
 	path = external/libvpx
 	url = https://chromium.googlesource.com/webm/libvpx
+[submodule "external/libwebm"]
+	path = external/libwebm
+	url = https://chromium.googlesource.com/webm/libwebm

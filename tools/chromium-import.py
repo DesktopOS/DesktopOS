@@ -111,8 +111,9 @@ PATHS = [
     ],
     "third_party/libvpx/source/config/linux/x64/vpx_config.asm",
     # Clips the media engine's tests read: H.264 with AAC, AV1 with Opus, a picture turned and not,
-    # AAC in ADTS frames, AAC alone in a fragmented MP4, HEVC in 8 and 10 bits, VP9, and four blocks
-    # of known colors in each codec.
+    # AAC in ADTS frames, AAC alone in a fragmented MP4, HEVC in 8 and 10 bits, VP9, four blocks of
+    # known colors in each codec, and WebM and Matroska: VP8 with Vorbis, AV1, Opus alone, Vorbis
+    # alone, and H.264 in a file that says nothing of how long it lasts.
     "media/test/data/bear.mp4",
     "media/test/data/bear-320x240-v_frag-hevc.mp4",
     "media/test/data/bear-320x240-v_frag-vp9.mp4",
@@ -121,6 +122,12 @@ PATHS = [
     "media/test/data/four-colors.mp4",
     "media/test/data/four-colors-hevc.mp4",
     "media/test/data/four-colors-av1.mp4",
+    "media/test/data/four-colors-vp9.webm",
+    "media/test/data/bear.webm",
+    "media/test/data/bear-av1.webm",
+    "media/test/data/bear-opus.webm",
+    "media/test/data/bear-320x240-audio-only.webm",
+    "media/test/data/testsrc-no-durations-h264.mkv",
     "media/test/data/bear-av1-opus.mp4",
     "media/test/data/bear_rotate_0.mp4",
     "media/test/data/bear_rotate_90.mp4",
