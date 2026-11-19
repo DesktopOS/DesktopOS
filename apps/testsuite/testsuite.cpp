@@ -17488,6 +17488,10 @@ static int useDialogs() {
     if (parent.configuration().width != before.width) {
       fail("keeping a floating size resized a tiled window.");
     }
+    // The emulated display composes in sRGB.
+    if (parent.configuration().colorPrimaries != desktop::display::color::kSrgb) {
+      fail("the configuration did not give sRGB's primaries for the space the output composes in.");
+    }
 
     if (!co_await parent.openDialog(dialog, "Dialog")) {
       fail("the dialog did not open.");

@@ -313,6 +313,34 @@ base::Async<Frame> Window::acquire() {
   }
 }
 
+namespace {
+// The primaries of configure's `color`, which the compositor describes by name or chromaticities.
+display::color::Primaries primariesOf(::ColorDescription::Reader color) {
+  if (!color.isDescribed()) {
+    return display::color::kSrgb;
+  }
+  auto primaries = color.getDescribed().getPrimaries();
+  if (primaries.isCustom()) {
+    auto custom = primaries.getCustom();
+    auto point = [](::Chromaticity::Reader at) {
+      return display::color::Point{at.getX(), at.getY()};
+    };
+    return {point(custom.getRed()), point(custom.getGreen()), point(custom.getBlue()),
+            point(custom.getWhite())};
+  }
+  switch (primaries.getNamed()) {
+  case ::ColorPrimaries::DISPLAY_P3:
+    return display::color::kDisplayP3;
+  case ::ColorPrimaries::ADOBE_RGB:
+    return display::color::kAdobeRgb;
+  case ::ColorPrimaries::BT2020:
+    return display::color::kBt2020;
+  default:
+    return display::color::kSrgb;
+  }
+}
+} // namespace
+
 base::Async<bool> Window::configure(uint32_t since) {
   if (!valid()) {
     co_return false;
@@ -328,10 +356,15 @@ base::Async<bool> Window::configure(uint32_t since) {
   if (configuration_.generation == 0 ||
       static_cast<int32_t>(generation - configuration_.generation) > 0) {
     auto results = answered.results();
-    configuration_ = {results.getWidth(),         results.getHeight(),
-                      results.getScale(),         generation,
-                      results.getFullscreen(),    results.getLargestWidth(),
-                      results.getLargestHeight(), results.getResized()};
+    configuration_ = {results.getWidth(),
+                      results.getHeight(),
+                      results.getScale(),
+                      generation,
+                      results.getFullscreen(),
+                      results.getLargestWidth(),
+                      results.getLargestHeight(),
+                      results.getResized(),
+                      primariesOf(results.getColor())};
   }
   co_return true;
 }

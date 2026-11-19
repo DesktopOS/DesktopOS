@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <desktop/export.h>
+#include <display/color.h>
 #include <memory>
 #include <optional>
 #include <span>
@@ -214,8 +215,12 @@ struct DragIcon {
 //
 // `largestWidth` and `largestHeight` are the most content a floating window may have on the
 // screen, which setSize holds a size within, and `resized` says a person has resized this window by
-// its frame since it opened, for a client that sizes it to what it shows to stop at. See
-// Window.configure in services/compositor/window.capnp.
+// its frame since it opened, for a client that sizes it to what it shows to stop at.
+//
+// `colorPrimaries` are those of the space the window's output composes in, with sRGB's curve:
+// pixels drawn in it and described as Color::kPreferred (Window::setColor) are shown as they are,
+// and others are converted into it. sRGB's where the output composes in sRGB. See Window.configure
+// in services/compositor/window.capnp.
 struct Configuration {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -225,6 +230,7 @@ struct Configuration {
   uint32_t largestWidth = 0;
   uint32_t largestHeight = 0;
   bool resized = false;
+  display::color::Primaries colorPrimaries = display::color::kSrgb;
 
   uint32_t pixelWidth() const { return pixelsFor(width, scale); }
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }
