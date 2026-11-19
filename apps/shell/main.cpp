@@ -25,6 +25,7 @@
 #include <optional>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
+#include <set>
 #include <settings/registry.h>
 #include <settings/state.h>
 #include <settings/store.h>
@@ -62,9 +63,7 @@ public:
   // that it then chooses; see apps/shell/README.md#bar-items.
   Application(base::Executor &executor, bool smoke, std::string smokeItem, std::string smokeEntry)
       : executor_(executor), smoke_(smoke), smokeItem_(std::move(smokeItem)),
-        smokeEntry_(std::move(smokeEntry)), bar_(
-                                                executor, [this] { return view(homeOutput_); },
-                                                fonts_, pictures_, barColors_, barOptions(kHome)) {
+        smokeEntry_(std::move(smokeEntry)) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
       auto *current = fonts_.current();
@@ -168,8 +167,7 @@ public:
     panelWatcher_.reset();
     model_.locale = nullptr;
     region_.reset();
-    bar_.stop();
-    for (auto &bar : others_) {
+    for (auto &bar : bars_) {
       bar->host->stop();
     }
     timer_.close();
@@ -187,28 +185,25 @@ public:
     stopIfIdle();
   }
   void close() {
-    bar_.close();
-    for (auto &bar : others_) {
+    for (auto &bar : bars_) {
       bar->host->close();
     }
   }
   int result = 0;
   base::Task start() {
     Work held(*this);
-    if (co_await reachCompositor()) {
-      homeOutput_ = co_await chooseHome();
-      activeOutput_ = homeOutput_;
-    }
-    if (!co_await bar_.window().openPanel("Desktop", homeOutput_)) {
-      fail("Could not open desktop panel");
-      co_return;
-    }
     if (!fonts_.open(appearance_.current())) {
       fail("Could not open desktop font");
       co_return;
     }
     appearance_.follow(executor_, [this] { restyle(); });
-    if (!bar_.start()) {
+    uint32_t first = 0;
+    if (co_await reachCompositor()) {
+      first = co_await chooseFirst();
+    }
+    activeOutput_ = first;
+    if (!co_await openBar(first)) {
+      fail("Could not open desktop panel");
       co_return;
     }
     // The catalog is read now and followed from here on, so the launcher opens at once.
@@ -226,34 +221,57 @@ public:
   }
 
 private:
-  // A bar other than the home one: the panel of another output in use. Each is kept once made,
-  // since the compositor hides a panel whose output is not in use and shows it again when it is.
+  // The panel of an output that has been in use. Each is kept once made, since the compositor hides
+  // a panel whose output is not in use and shows it again when it is. Every bar is alike: the
+  // Shell runs while any of them does.
   struct Bar {
     uint32_t output = 0;
     std::unique_ptr<ui::WindowHost> host;
   };
 
-  // What barOptions makes the home bar's options for, as opposed to another output's.
-  static constexpr uint32_t kHome = UINT32_MAX;
-
-  // The bar of `output`, or the home bar when that output has none.
-  ui::WindowHost &hostOf(uint32_t output) {
-    for (auto &bar : others_) {
-      if (bar->output == output) {
-        return *bar->host;
+  // Whether `output` is in use, as the compositor last listed the outputs; every output is, before
+  // it has.
+  bool inUse(uint32_t output) const { return inUse_.empty() || inUse_.contains(output); }
+  const Bar *barOn(uint32_t output) const {
+    auto found =
+        std::ranges::find_if(bars_, [output](const auto &bar) { return bar->output == output; });
+    return found == bars_.end() ? nullptr : found->get();
+  }
+  // The bar that stands in for an output with no bar showing: the first still running on an output
+  // in use, or else the first still running, or else the first. There is one once start has opened
+  // it, and nothing asks for a bar before.
+  const Bar &fallback() const {
+    const Bar *running = nullptr;
+    for (const auto &bar : bars_) {
+      if (!bar->host->running()) {
+        continue;
       }
+      if (inUse(bar->output)) {
+        return *bar;
+      }
+      running = running ? running : bar.get();
     }
-    return bar_;
-  }
-  uint32_t barFor(uint32_t output) const {
-    auto has =
-        std::ranges::any_of(others_, [output](const auto &bar) { return bar->output == output; });
-    return has ? output : homeOutput_;
+    return running ? *running : *bars_.front();
   }
 
-  // The options of the home bar (`which` kHome) or of output `which`'s.
+  // The bar of `output`, or the fallback when that output has none.
+  ui::WindowHost &hostOf(uint32_t output) {
+    const auto *bar = barOn(output);
+    return *(bar ? bar : &fallback())->host;
+  }
+  // The output whose bar shows what belongs on `output`'s: its own while that is running and its
+  // output in use, or else the fallback's. A closed lid leaves the built-in display's bar hidden,
+  // so what would go there goes to a bar that can be seen.
+  uint32_t barFor(uint32_t output) const {
+    const auto *bar = barOn(output);
+    if (bar && bar->host->running() && inUse(output)) {
+      return output;
+    }
+    return fallback().output;
+  }
+
+  // The options of output `which`'s bar.
   ui::WindowHost::Options barOptions(uint32_t which) {
-    auto home = which == kHome;
     ui::WindowHost::Options options;
     options.name = "desktop bar";
     // The bar is one row: the launcher on the left, a spacer, then the icons and clock at the right
@@ -263,8 +281,8 @@ private:
     options.tooltips = true;
     // The compositor's events for the panel: Super+Space, Super held alone, and Super+J. Whatever
     // reaches a bar first makes it the one the surfaces it opens hang from.
-    options.intercept = [this, home, which](const window::Event &event) {
-      activeOutput_ = home ? homeOutput_ : which;
+    options.intercept = [this, which](const window::Event &event) {
+      activeOutput_ = which;
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
         return true;
@@ -295,9 +313,9 @@ private:
       }
       clockPointed_ = clock;
     };
-    options.decorate = [this, home, which](SkCanvas &canvas, ui::Faces &faces,
-                                           const window::Configuration &configuration) {
-      auto &host = home ? bar_ : hostOf(which);
+    options.decorate = [this, which](SkCanvas &canvas, ui::Faces &faces,
+                                     const window::Configuration &configuration) {
+      auto &host = hostOf(which);
       float scale = faces.scale() / 120.0f;
       const auto &colors = barColors_;
       auto rule = static_cast<float>(configuration.height) - kRule;
@@ -313,11 +331,10 @@ private:
         }
       }
     };
-    options.presented = [this, home, which] {
-      reportTargets(home ? homeOutput_ : which);
-      // Whichever bar is presented first: the home bar's output may have gone dark before it drew,
-      // as the built-in display does when the lid closes with another display in use, and then
-      // only the others' bars are ever presented.
+    options.presented = [this, which] {
+      reportTargets(which);
+      // Whichever bar is presented first: the first bar's output may have gone dark before it
+      // drew, as the built-in display does when the lid closes with another display in use.
       if (presented_) {
         return;
       }
@@ -336,10 +353,11 @@ private:
       }
       startItemSmoke();
     };
-    options.ended = [this, home, which](ui::WindowHost::End end) {
-      // Another output's bar ending leaves the rest of the desktop as it is.
-      if (!home) {
+    options.ended = [this, which](ui::WindowHost::End end) {
+      // One bar ending leaves the rest of the desktop as it is; the last ends the Shell.
+      if (std::ranges::any_of(bars_, [](const auto &bar) { return bar->host->running(); })) {
         base::logWarning("Output %u's bar has ended.", which);
+        invalidate();
         return;
       }
       if (end == ui::WindowHost::End::Failed) {
@@ -351,8 +369,7 @@ private:
     return options;
   }
   void stopIfIdle() {
-    auto idle = bar_.idle() &&
-                std::ranges::all_of(others_, [](const auto &bar) { return bar->host->idle(); });
+    auto idle = std::ranges::all_of(bars_, [](const auto &bar) { return bar->host->idle(); });
     if (!running_ && !work_ && idle) {
       executor_.stop();
     }
@@ -360,11 +377,8 @@ private:
 
   // Whether the pointer rests on the clock of any bar.
   bool clockPointed() {
-    if (ui::names(bar_.tooltipTarget(), "clock")) {
-      return true;
-    }
     return std::ranges::any_of(
-        others_, [](const auto &bar) { return ui::names(bar->host->tooltipTarget(), "clock"); });
+        bars_, [](const auto &bar) { return ui::names(bar->host->tooltipTarget(), "clock"); });
   }
   void fail(const char *message) {
     base::logError("%s", message);
@@ -372,8 +386,7 @@ private:
     stop();
   }
   void invalidate() {
-    bar_.invalidate();
-    for (auto &bar : others_) {
+    for (auto &bar : bars_) {
       bar->host->invalidate();
     }
   }
@@ -516,9 +529,9 @@ private:
     }
   }
 
-  // The output the home bar is on: the built-in display's, or the first in use, or with none
+  // The output the first bar goes on: the built-in display's, or the first in use, or with none
   // listed, the first output's.
-  base::Async<uint32_t> chooseHome() {
+  base::Async<uint32_t> chooseFirst() {
     auto request = compositorClient_->outputsRequest();
     request.setSince(0);
     auto answered = co_await request.send();
@@ -551,12 +564,18 @@ private:
       }
       generation = answered.results().getGeneration();
       std::vector<uint32_t> wanted;
+      inUse_.clear();
       for (auto output : answered.results().getOutputs()) {
         auto identifier = output.getIdentifier();
-        if (output.getInUse() && identifier != homeOutput_ && barFor(identifier) != identifier) {
-          wanted.push_back(identifier);
+        if (output.getInUse()) {
+          inUse_.insert(identifier);
+          if (!barOn(identifier)) {
+            wanted.push_back(identifier);
+          }
         }
       }
+      // The current window's button may move to another bar.
+      invalidate();
       for (auto output : wanted) {
         co_await openBar(output);
       }
@@ -574,7 +593,7 @@ private:
       co_return false;
     }
     auto &host = *bar->host;
-    others_.push_back(std::move(bar));
+    bars_.push_back(std::move(bar));
     if (!host.start()) {
       base::logWarning("The bar on output %u did not start.", output);
       co_return false;
@@ -2331,11 +2350,9 @@ private:
   };
   std::map<uint32_t, Targets> targets_;
 
-  // The output the home bar is on, and the other outputs' bars; the output whose bar was used last,
-  // which the surfaces it opens hang from; the output the current window is on, whose bar shows it;
-  // and the bar each popup is on.
-  uint32_t homeOutput_ = 0;
-  std::vector<std::unique_ptr<Bar>> others_;
+  // The outputs in use; the output whose bar was used last, which the surfaces it opens hang from;
+  // the output the current window is on, whose bar shows it; and the bar each popup is on.
+  std::set<uint32_t> inUse_;
   uint32_t activeOutput_ = 0;
   uint32_t currentOutput_ = 0;
   uint32_t surfaceOutput_ = 0;
@@ -2370,7 +2387,8 @@ private:
   ui::Colors barColors_ = ui::hudColors(appearance_.current().colors, ui::HudSurface::Bar);
   std::shared_ptr<const ui::Colors> surfaceColors_ = std::make_shared<const ui::Colors>(
       ui::hudColors(appearance_.current().colors, ui::HudSurface::Popup));
-  ui::WindowHost bar_;
+  // A bar for each output that has been in use, the first opened first.
+  std::vector<std::unique_ptr<Bar>> bars_;
 
   // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the
   // menus and the slider are overlays, surfaces above the tiled windows that take no space, and the

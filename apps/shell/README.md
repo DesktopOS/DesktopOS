@@ -96,8 +96,7 @@ The machine's power button suspends it without involving the shell; see
 [the buttons](../../services/power.md#the-buttons).
 
 The first frame any of the shell's bars presents is also how an installed build says it
-works, whichever output it is on (the home bar's may be the built-in display, dark behind a
-closed lid): if the loader is counting the build's boots, the shell runs `sysinstall --confirm`
+works, whichever output it is on: if the loader is counting the build's boots, the shell runs `sysinstall --confirm`
 through the Open service, with no window, which stops the count. If the loader
 started this build because the newer one never got this far, the status line says
 so. See [falling back](../../kernel/boot.md#falling-back).
@@ -261,7 +260,9 @@ a window of its own rather than one already open. See
 `createWindow(role=panel)` claims one output's undecorated desktop panel, and the Shell opens a
 bar on every output in use: first on the built-in display, or on the first output in use, then on
 each other as `Compositor.outputs` reports it in use. A bar is kept once opened, since the
-compositor hides a panel while its output is not in use and shows it again after. The compositor
+compositor hides a panel while its output is not in use and shows it again after. The bars are
+alike, the first included: the Shell runs while any of them does, and a bar ending leaves the
+others as they are. The compositor
 reserves 29 logical units above tiled applications on that output: the bar's 22-unit controls
 with 3 above and below, and the one-unit rule the shell draws along its bottom edge. Closing the
 panel releases the reservation.
@@ -270,7 +271,9 @@ Each bar shows the workspaces on its output, its shown one pressed, and tells th
 they are, so a window dropped on one goes there. The current window is on the bar of the output
 it is on (`Compositor.current`). The launcher, the guide to the keys, keyboard hints, and an item's
 menu, slider or dialog open on the bar that was used to ask for them, the compositor's own events
-reaching the current output's bar, and a notification on the current window's bar. The clock,
+reaching the current output's bar, and a notification on the current window's bar. When that bar
+is hidden, as the built-in display's is behind a closed lid with another display in use, or has
+ended, they go to the first bar still running on an output in use instead. The clock,
 Quick Launch and the bar items are on every bar.
 
 The panel uses the same frame leases and Skia drawing boundary as other clients.
