@@ -247,6 +247,13 @@ struct Restriction {
   # have been given less than its own manifest declares, as when a person declined part of it on
   # its review sheet. See library/loader.md#restricted-launch.
   optional @5 :List(Text);
+
+  # The most memory, in bytes, the program may own, counted as the kernel counts a process's pages
+  # for its page limit (ProcessLimit::kPages), or zero to ask for no ceiling of its own. The
+  # launcher's ceiling bounds it, so the lower of the two applies, and it bounds whatever the
+  # program launches in turn. A program reaching it is ended at its next page fault. See
+  # library/loader.md#restricted-launch.
+  memory @6 :UInt64;
 }
 
 # What a person approved of an application's declaration, which narrows it when it is opened. See

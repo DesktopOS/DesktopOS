@@ -883,6 +883,10 @@ struct Grants {
   // A service's `essential` key, which the Loader marks with its own System handle so the
   // out-of-memory sweep passes the process over. See library/loader.md#when-a-service-ends.
   bool essential = false;
+
+  // The most memory, in bytes, it may own, zero for no ceiling. See
+  // library/loader.md#restricted-launch.
+  uint64_t memory = 0;
 };
 
 // Gives the process handles to `count` of its image's reservations from `first`, so that its
@@ -1058,6 +1062,17 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     phase("Marking the process essential", [&] {
       desktop::base::check(desktop::base::processSetEssential(launched.process.handle(), true,
                                                               desktop::base::systemHandle()));
+    });
+  }
+
+  // Before any thread exists too, so nothing the program does escapes it. The kernel ends a process
+  // over its page limit at its next fault. See library/loader.md#restricted-launch.
+  if (grants.memory) {
+    phase("Limiting its memory", [&] {
+      uint64_t previous = 0;
+      desktop::base::check(
+          desktop::base::processSetLimit(launched.process.handle(), desktop::ProcessLimit::kPages,
+                                         (grants.memory + kPageSize - 1) / kPageSize, &previous));
     });
   }
 
@@ -1471,6 +1486,7 @@ public:
     }
     options.openAs(declaration ? &*declaration : nullptr, name, {}, bounds);
     grants.jit = bounds.permissions.jit;
+    grants.memory = bounds.permissions.memory;
 
     if (!service && options.needTerminal(declared)) {
       return startBoot(kTerminalProgram.data(), false, {}, options.forTerminal(declared),
@@ -2067,6 +2083,7 @@ public:
     options.openAs(declaration ? &*declaration : nullptr, name, bundled ? bundle : std::string(),
                    bounds);
     grants.jit = bounds.permissions.jit;
+    grants.memory = bounds.permissions.memory;
 
     // Started again inside a Terminal, which launches it by the path just found.
     if (!asService && options.needTerminal(declared)) {
@@ -2215,6 +2232,7 @@ public:
         }
       }
       asked.files.temporary = restriction.getTemporary().cStr();
+      asked.memory = restriction.getMemory();
 
       std::string error;
       if (!asked.files.temporary.empty() &&

@@ -312,6 +312,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     }
     restricted.setJit(restriction->jit);
     restricted.setView(restriction->view);
+    restricted.setMemory(restriction->memory);
     if (restriction->temporary) {
       restricted.setTemporary(restriction->temporary);
     }

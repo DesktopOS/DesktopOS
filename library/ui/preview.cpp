@@ -335,6 +335,7 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   // A recording plays from the helper, which alone has its samples.
   uses.set(1, "audio");
   restriction.setView(true);
+  restriction.setMemory(kPreviewerMemory);
   auto view = restriction.initFiles(2);
   view[0].setPath(path.c_str());
   view[0].setWrite(false);

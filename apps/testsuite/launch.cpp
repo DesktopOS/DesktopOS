@@ -61,6 +61,7 @@ struct Restriction {
   std::vector<const char *> uses;
   bool jit = false;
   std::vector<const char *> optional = {};
+  uint64_t memory = 0;
 };
 
 // Starts AccessProbe with `arguments`, `handles` and `restricted` through base::spawn. Returns
@@ -85,6 +86,7 @@ int run(std::vector<const char *> arguments, std::vector<base::SpawnHandle> hand
     restriction.jit = restricted->jit;
     restriction.optional = restricted->optional.data();
     restriction.optionalCount = restricted->optional.size();
+    restriction.memory = restricted->memory;
     request.restriction = &restriction;
   }
 
@@ -366,6 +368,24 @@ void bounded(Checks &checks) {
                 "a restricted child without loader started a program");
 }
 
+// A restricted launch's memory ceiling is the child's page limit from its start, and bounds what
+// the child starts: a child of its own has the same, and one it restricts to more has only its own.
+void memoryCeiling(Checks &checks) {
+  const Restriction ceilinged = {{"logger", "loader"}, false, {}, 64ull << 20};
+  checks.expect(restricted(ceilinged, {"limit", "67108864"}) == kAllowed,
+                "a restricted child did not have the memory ceiling its launch asked for");
+  checks.expect(restricted(ceilinged, {"launch", "limit", "67108864"}) == kAllowed,
+                "a restricted child's child did not have its launcher's memory ceiling");
+  checks.expect(restricted(ceilinged, {"launch", "--uses", "logger", "--memory", "134217728",
+                                       "limit", "67108864"}) == kAllowed,
+                "a restricted child gave its child more memory than it has");
+  checks.expect(restricted(ceilinged, {"launch", "--uses", "logger", "--memory", "33554432",
+                                       "limit", "33554432"}) == kAllowed,
+                "a restricted child could not lower its child's memory ceiling");
+  checks.expect(restricted({{"logger"}}, {"limit", "0"}) == kAllowed,
+                "a restricted child without a memory ceiling had a page limit");
+}
+
 // A Terminal would run under the same bounds as the program in it, so a restricted launch cannot
 // ask for one.
 void noTerminal(Checks &checks) {
@@ -394,6 +414,7 @@ int useRestrictedLaunch() {
   beyond(checks);
   optionalEntries(checks);
   bounded(checks);
+  memoryCeiling(checks);
   noTerminal(checks);
   return checks.failures;
 }

@@ -532,6 +532,31 @@ int run() {
     expectRefused({{"logger"}, true, true}, &ceiling,
                   "jit is more than the program and its launcher both have");
     expectRefused({{"devices:block"}}, &ceiling, "both have");
+
+    // A memory ceiling is the lower of a request's and its launcher's, and a launcher's bounds what
+    // it starts with no request.
+    auto capped = ceiling;
+    capped.memory = 64ull << 20;
+    loader::Permissions more = {{"stats"}, true};
+    more.memory = 128ull << 20;
+    loader::Permissions less = {{"stats"}, true};
+    less.memory = 32ull << 20;
+    const loader::Permissions none = {{"stats"}, true};
+    if (!loader::narrow(declared, &more, &capped, result, narrowError) ||
+        (result.memory != capped.memory) ||
+        !loader::narrow(declared, &less, &capped, result, narrowError) ||
+        (result.memory != less.memory) ||
+        !loader::narrow(declared, &none, &capped, result, narrowError) ||
+        (result.memory != capped.memory) ||
+        !loader::narrow(declared, nullptr, &capped, result, narrowError) ||
+        (result.memory != capped.memory) ||
+        !loader::narrow(declared, &less, nullptr, result, narrowError) ||
+        (result.memory != less.memory) ||
+        (loader::intersect(loader::fullAccess(), capped).memory != capped.memory) ||
+        (loader::intersect(less, capped).memory != less.memory)) {
+      std::fprintf(stderr, "A memory ceiling was not the lower of a request's and a launcher's.\n");
+      ++failures;
+    }
   }
 
   // Every launch is bounded by its launcher's authority, a program without a manifest has that

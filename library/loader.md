@@ -325,6 +325,14 @@ left with, so a browser names the network scopes its network process would use t
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
 grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.
 
+A restriction may also set a ceiling on the program's memory, `memory`, in bytes, which the
+Loader makes the process's page limit before it starts
+([per-process limits](../kernel/memory/memory.md#per-process-limits)), so a program made to need
+more is ended at its next page fault rather than taking memory from everything else. The
+launcher's own ceiling bounds it: the program has the lower of the two, and so does whatever it
+launches, with or without a restriction of its own. Previewer and the Open service's sniffer are
+started with one, since each parses files a person did not make.
+
 Since every launch is bounded, a restriction must also stay within the launcher's
 authority, and a restricted program bounds whatever it launches in turn, transitively.
 So a restricted renderer that keeps `loader` cannot start a copy of itself, or of

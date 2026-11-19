@@ -281,8 +281,8 @@ A preview decodes the picture a file holds, or reads its text, in Previewer
 ([main.cpp](../../apps/previewer/main.cpp)),
 a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
-file and the system's fonts, to read, with the audio service: it cannot open the log, start a
-program or see any other file. The Files application
+file and the system's fonts, to read, with the audio service, and with at most 1 GiB of memory
+(`kPreviewerMemory`): it cannot open the log, start a program or see any other file. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a

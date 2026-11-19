@@ -217,8 +217,8 @@ the caller sees; Files gives a file to write when it may write it.
 The service never reads a file's contents itself, nor runs a pattern over text a caller sent. For
 each request it starts Sniffer ([sniffer.cpp](open/sniffer.cpp)), a helper without a manifest,
 through a [restricted launch](../library/loader.md#restricted-launch) that keeps only `vfs` and whose
-view is the files asked about, to read, or nothing for text: it cannot open the log, start a program
-or see any other file. The
+view is the files asked about, to read, or nothing for text, with at most 64 MiB of memory: it cannot
+open the log, start a program or see any other file. The
 service passes it the registry's text and the paths on a startup channel, and it answers there with
 a type for each, read from the file's first 4 KiB as `Types::identify` does; a folder is a folder,
 and a device or anything else that is not a plain file is data, unread. The launch names the caller

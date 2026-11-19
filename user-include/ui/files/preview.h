@@ -35,6 +35,12 @@ inline constexpr uint32_t kLargestListing = 5000;
 // The most text a preview shows: the start of a file holding more.
 inline constexpr size_t kLargestPreviewText = 1u << 20;
 
+// The most memory the helper may own, in bytes: room for the largest file it reads whole (128 MiB)
+// and the largest picture it decodes (64 Mi pixels at four bytes each), with what decoding them
+// takes besides. A file made to need more ends its helper instead of taking memory from everything
+// else.
+inline constexpr uint64_t kPreviewerMemory = 1ull << 30;
+
 // Shows files, one at a time, each in Previewer started restricted to reading that one file and the
 // system's fonts, with no other service, so that what a file does to the decoder reaches nothing
 // else. The helper stays while the file is shown, to give an animation's frames, and ends when the

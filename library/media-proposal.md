@@ -1,7 +1,7 @@
 # Proposal: playing video and other media
 
-Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). None of it
-is built yet. What exists today is a preview in Files and the file dialogs that shows pictures,
+Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Of it,
+only the [related work](#related-work) marked there is built. What exists today is a preview in Files and the file dialogs that shows pictures,
 animations, documents and recordings ([files.md](ui/files.md#previews)), decoding on the laptop's
 video engine through VA-API ([drivers/video.md](../drivers/video.md)), and Chromium, which plays
 video with its own FFmpeg. This page is the plan for the system to play video itself, in both the
@@ -213,9 +213,9 @@ What changes from the preview's model ([files.md](ui/files.md#decoding-pictures-
   same name, so one hostile file could leave previews decoding in software until then. Blame kept
   per restricted session rather than per program would confine it to that file's helper.
 - **A memory ceiling.** A file can be made to need far more memory than it is long. A restricted
-  launch can carry a page ceiling, which the kernel's per-process limit
-  ([memory.md](../kernel/memory/memory.md#per-process-limits)) enforces by ending the helper, and
-  Previewer and the sniffer are started with one ([Related work](#related-work)).
+  launch carries a memory ceiling, which the kernel's per-process limit enforces by ending the
+  helper ([restricted launch](loader.md#restricted-launch)), and Previewer is started with one
+  large enough for the largest picture it decodes. Video decoding has to fit within it too.
 - **Embedded surfaces** are a new thing a restricted program holds, bounded as
   [above](#presentation).
 
@@ -233,7 +233,8 @@ decoders into sandboxed extensions the same way.
 
 ## Related work
 
-Needed whatever this plan becomes, and independent of it:
+Needed whatever this plan becomes, and independent of it. The registry's container types and the
+memory ceiling are built.
 
 - **Container types in the registry.** The [registry](../services/open.md#file-types) is part of
   the sealed system volume, so the containers the engine and Chromium play must be in it, read
@@ -243,7 +244,7 @@ Needed whatever this plan becomes, and independent of it:
 - **One GPU context waiting for another's work**, which ordering a decode before a frame's use
   needs ([video.md](../drivers/video.md#gaps-this-exposes)) and window buffers drawn on a GPU would
   use too.
-- **A page ceiling on restricted launches**, as [above](#security).
+- **A memory ceiling on restricted launches**, as [above](#security).
 
 ## Phases
 

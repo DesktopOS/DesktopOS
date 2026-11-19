@@ -501,6 +501,7 @@ public:
     auto restriction = request.initRestriction();
     restriction.initUses(1).set(0, "vfs");
     restriction.setView(true);
+    restriction.setMemory(desktop::open::kSnifferMemory);
     auto view = restriction.initFiles(static_cast<unsigned>(paths.size()));
     for (unsigned index = 0; index < view.size(); ++index) {
       view[index].setPath(paths[index].c_str());

@@ -90,6 +90,10 @@ the child limits itself and exceeds the limit, exercising the same teardown as a
 out-of-memory kill without exhausting the machine's memory. It runs the child twice,
 once growing private memory and once growing a pageset it created.
 
+The Loader sets the limit before a program starts when its launch carries a memory ceiling
+([restricted launch](../../library/loader.md#restricted-launch)), as the helpers that parse
+untrusted files are started.
+
 A process is only ended at its own faults, so pages another process produces in a
 pageset charged to it count at its next fault, not at theirs.
 

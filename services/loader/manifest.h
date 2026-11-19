@@ -283,6 +283,10 @@ struct Permissions {
   // allow them, which narrow moves into `uses`. See library/loader.md#restricted-launch.
   std::vector<std::string> optional;
 
+  // The most memory, in bytes, it may own, zero for no ceiling. Set by a restricted launch and
+  // kept, or lowered, for everything started under one. See library/loader.md#restricted-launch.
+  uint64_t memory = 0;
+
   bool operator==(const Permissions &) const = default;
 };
 
@@ -302,7 +306,7 @@ bool allows(const Permissions &permissions, std::string_view service,
 // open, a scope it is given for that service, or a wildcard within one of its own.
 bool covers(const Permissions &permissions, std::string_view entry);
 
-// What both sets allow, restricted if either is.
+// What both sets allow, restricted if either is, with the lower memory ceiling.
 Permissions intersect(const Permissions &first, const Permissions &second);
 
 // Whether a restriction's `uses` and `optional` are well formed: as parseManifest checks `uses`,
@@ -321,6 +325,7 @@ bool checkRestriction(const Permissions &requested, std::string &error);
 // for fails rather than running with something else. A request whose files are the full view
 // asks for none, and keeps the view of the declaration and ceiling. A request's
 // `files.temporary` names a private /tmp to make inside the one the bound sees.
+// Its memory ceiling is the lower of the request's and the bound's.
 bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
             Permissions &result, std::string &error);
 

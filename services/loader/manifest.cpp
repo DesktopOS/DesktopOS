@@ -642,6 +642,14 @@ void addCovered(const Permissions &permissions, std::string_view entry,
     addUse(uses, use.name);
   }
 }
+
+// The lower of two memory ceilings, where zero is none.
+uint64_t lowerCeiling(uint64_t first, uint64_t second) {
+  if (!first || !second) {
+    return first ? first : second;
+  }
+  return std::min(first, second);
+}
 } // namespace
 
 bool grants(const std::vector<std::string> &uses, std::string_view service,
@@ -716,10 +724,12 @@ bool covers(const Permissions &permissions, std::string_view entry) {
 }
 
 Permissions intersect(const Permissions &first, const Permissions &second) {
-  // Full access is about services; what each sees of the files is narrowed either way.
+  // Full access is about services; what each sees of the files, and its memory, is narrowed
+  // either way.
   if (first.full || second.full) {
     auto both = first.full ? second : first;
     both.files = filesystem::view::intersect(first.files, second.files);
+    both.memory = lowerCeiling(first.memory, second.memory);
     return both;
   }
 
@@ -727,6 +737,7 @@ Permissions intersect(const Permissions &first, const Permissions &second) {
   both.restricted = first.restricted || second.restricted;
   both.jit = first.jit && second.jit;
   both.files = filesystem::view::intersect(first.files, second.files);
+  both.memory = lowerCeiling(first.memory, second.memory);
   for (const auto &entry : first.uses) {
     addCovered(second, entry, both.uses);
   }
@@ -808,6 +819,7 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
 
   result = *requested;
   result.restricted = true;
+  result.memory = lowerCeiling(requested->memory, bound.memory);
   result.optional.clear();
   for (const auto &entry : requested->optional) {
     if (covers(bound, entry)) {

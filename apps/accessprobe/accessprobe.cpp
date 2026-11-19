@@ -91,10 +91,13 @@
 //                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
 //                                placed, and checks that <absent> is not open
 //   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] [--temporary <name>]
-//                      <arguments>
+//                      [--memory <bytes>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
-//                                uses if given, to the file view if given and with a private /tmp
-//                                if named, and exits with its code
+//                                uses if given, to the file view if given, with a private /tmp
+//                                if named and with a memory ceiling if given, and exits with its
+//                                code
+//   AccessProbe limit <bytes>    checks that its page limit holds <bytes>, rounded up to pages, or
+//                                that it has none for 0
 //   AccessProbe run <program> <arguments>
 //                                starts <program> with <arguments> and exits with its code
 //   AccessProbe read <path>      opens <path> and reads it
@@ -286,6 +289,16 @@ std::vector<SystemCallError> tryExecute() {
   desktop::base::handleClose(space);
   desktop::base::handleClose(child);
   return results;
+}
+
+int probeLimit(uint64_t bytes) {
+  desktop::ProcessMemoryInfo info{};
+  if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &info) !=
+      SystemCallError::kSuccess) {
+    return kFailed;
+  }
+  constexpr uint64_t kPage = 0x1000;
+  return (info.pageLimit == (bytes + kPage - 1) / kPage) ? kAllowed : kFailed;
 }
 
 int probeExecute() {
@@ -657,7 +670,7 @@ int probeWait() {
 // `files` (`r:` or `w:` and a path, comma-separated) if `viewed`. Its exit code, kRefused if the
 // Loader refused the launch, kMissing if it found no such program, or kFailed.
 int probeLaunch(const char *program, bool restricted, const std::string &uses, bool viewed,
-                const std::string &files, const std::string &temporary,
+                const std::string &files, const std::string &temporary, uint64_t memory,
                 std::vector<const char *> arguments) {
   auto entries = split(uses);
   std::vector<const char *> pointers;
@@ -678,6 +691,7 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses, b
   restriction.files = grants.data();
   restriction.fileCount = grants.size();
   restriction.temporary = temporary.empty() ? nullptr : temporary.c_str();
+  restriction.memory = memory;
 
   arguments.insert(arguments.begin(), program);
   const char *environment[] = {nullptr};
@@ -686,7 +700,8 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses, b
   request.arguments = arguments.data();
   request.argumentCount = arguments.size();
   request.environment = environment;
-  request.restriction = (restricted || viewed || !temporary.empty()) ? &restriction : nullptr;
+  request.restriction =
+      (restricted || viewed || !temporary.empty() || memory) ? &restriction : nullptr;
 
   uint64_t child = 0;
   if (auto error = desktop::base::spawn(request, &child)) {
@@ -894,7 +909,7 @@ int probeNetwork(const char *action, int argc, char *argv[]) {
       return exitForErrno(errno);
     }
     auto port = std::to_string(ntohs(local.sin_port));
-    auto code = probeLaunch(desktop::base::programPath(), false, "", false, "", "",
+    auto code = probeLaunch(desktop::base::programPath(), false, "", false, "", "", 0,
                             {"connect", "127.0.0.1", port.c_str()});
     close(listener);
     return code;
@@ -1124,6 +1139,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "execute")) {
     return probeExecute();
   }
+  if ((argc == 3) && !strcmp(argv[1], "limit")) {
+    return probeLimit(strtoull(argv[2], nullptr, 10));
+  }
   if ((argc == 2) && !strcmp(argv[1], "placement")) {
     return probePlacement();
   }
@@ -1138,6 +1156,7 @@ int main(int argc, char *argv[], char *[]) {
     std::string uses;
     std::string files;
     std::string temporary;
+    uint64_t memory = 0;
     bool restricted = false;
     bool viewed = false;
     while (next + 2 < argc) {
@@ -1149,16 +1168,18 @@ int main(int argc, char *argv[], char *[]) {
         files = argv[next + 1];
       } else if (!strcmp(argv[next], "--temporary")) {
         temporary = argv[next + 1];
+      } else if (!strcmp(argv[next], "--memory")) {
+        memory = strtoull(argv[next + 1], nullptr, 10);
       } else {
         break;
       }
       next += 2;
     }
     return probeLaunch(desktop::base::programPath(), restricted, uses, viewed, files, temporary,
-                       std::vector<const char *>(argv + next, argv + argc));
+                       memory, std::vector<const char *>(argv + next, argv + argc));
   }
   if ((argc >= 3) && !strcmp(argv[1], "run")) {
-    return probeLaunch(argv[2], false, "", false, "", "",
+    return probeLaunch(argv[2], false, "", false, "", "", 0,
                        std::vector<const char *>(argv + 3, argv + argc));
   }
   if ((argc == 3) &&
@@ -1233,18 +1254,19 @@ int main(int argc, char *argv[], char *[]) {
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
-    fprintf(stderr, "usage: AccessProbe service|device <name> | list | rescan | logger <call> | "
-                    "windows <call> | execute | handles | "
-                    "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
-                    "[--temporary <name>] "
-                    "<arguments> | run <program> <arguments> | read|write|remove <path> | "
-                    "lists <dir> <name> | command <program> <arguments> | "
-                    "open <path> <entry> <url> [<file>...] | files <file>... | "
-                    "intent <url> [<file>...] | (no arguments, opened for files) | "
-                    "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
-                    "reach|connect|send <address> <port> | "
-                    "listen <address> | pair | lookup <name> | agent <key> | "
-                    "password <host> | keys wireless | secret <name>\n");
+    fprintf(stderr,
+            "usage: AccessProbe service|device <name> | list | rescan | logger <call> | "
+            "windows <call> | execute | handles | "
+            "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
+            "[--temporary <name>] [--memory <bytes>] "
+            "<arguments> | limit <bytes> | run <program> <arguments> | read|write|remove <path> | "
+            "lists <dir> <name> | command <program> <arguments> | "
+            "open <path> <entry> <url> [<file>...] | files <file>... | "
+            "intent <url> [<file>...] | (no arguments, opened for files) | "
+            "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
+            "reach|connect|send <address> <port> | "
+            "listen <address> | pair | lookup <name> | agent <key> | "
+            "password <host> | keys wireless | secret <name>\n");
     return kFailed;
   }
 

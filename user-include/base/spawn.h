@@ -55,6 +55,10 @@ struct SpawnRestriction {
   // if its manifest and this process do not both allow them.
   const char *const *optional = nullptr;
   size_t optionalCount = 0;
+
+  // The most memory, in bytes, the child may own, or zero for none of its own. This process's own
+  // ceiling still bounds it. A child reaching it is ended.
+  uint64_t memory = 0;
 };
 
 // Arguments for starting a program, and the result.

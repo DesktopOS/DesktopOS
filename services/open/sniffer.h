@@ -20,4 +20,8 @@ inline constexpr const char *kSnifferProgram = "/Desktop/Apps/Sniffer";
 // answers with its Findings on.
 inline constexpr uint32_t kExaminationStartupHandle = 1;
 
+// The most memory, in bytes, it may own: far more than reading the start of each file and matching
+// patterns against text needs.
+inline constexpr uint64_t kSnifferMemory = 64ull << 20;
+
 } // namespace desktop::open
