@@ -66,7 +66,11 @@ An application runs once at a time when its manifest's `application` section say
 service keeps the roster of running instances, by application
 [identity](../security.md#identity): a system program by its name, an installed bundle by its
 program's path, so a bundle shadowing a system program decides for it, and a copy of a bundle
-anywhere else is another application.
+anywhere else is another application. Claiming an instance takes the Open service, so an
+application declaring a single one declares `open` too: the build refuses a system manifest that
+does not, and the [application catalog](../apps/shell/launcher.md#application-catalog) treats a
+bundle that does not as running as many times as it is opened, noting why
+(`loader::checkInstances` in [manifest.h](loader/manifest.h)).
 
 - **Opening a running instance starts nothing.** `Open.application`, `files`, `url` and `plumb`
   give it the opening instead and answer `delivered` with no process. Its files are first added to
@@ -81,17 +85,24 @@ anywhere else is another application.
   opening made meanwhile finds the new instance rather than starting a second.
 - **A copy started some other way claims the instance.** A command line, from the launcher's Run
   row (`Open.command` never gives one to a running instance, since only the program knows what its
-  arguments mean) or a shell, starts a process, which calls `Open.claim` as it starts. With no
-  instance running, it becomes the instance and is given the openings channel; with one running, its
-  own opening, which may carry its own arguments, is given to that instance, files as the claimant
-  sees them, and the claimant ends. A program whose application does not declare a single instance
-  is refused with `kInvalid`.
+  arguments mean), a shell or any other launcher, starts a process, which calls `Open.claim` as it
+  starts. With no instance running, it becomes the instance and is given the openings channel; with
+  one running, its own opening, which may carry its own arguments, is given to that instance, files
+  as the claimant sees them, and the claimant ends. A program whose application does not declare a
+  single instance is refused with `kInvalid`, and one claiming an instance it holds already, through
+  openings it reads itself, with `kExists`, which leaves them where they are.
+- **Opening a window claims it.** A program joins its application's instance, once, as it opens its
+  first ordinary window (`window::Window::open`, not the panel, an overlay, a dialog or a popup),
+  as Haiku's `BApplication` registers every application, so a program on the window library has
+  only to declare a single instance. A copy started while the instance runs hands it an empty
+  opening there and ends, before any window shows; the instance brings its newest ordinary window
+  forward at each later opening, unless the program handles openings itself.
 - **Each later opening is a message.** An `Opening` ([open.capnp](open/open.capnp)) holds the intent
   and the arguments the program would have been started with: its own launch entry's, as the
   launcher chose it, or its own claimant's, never anything a caller passes. An empty one is the
   application opened again with nothing to act on, Haiku's silent relaunch, which most answer by
-  bringing their window forward. As it writes each opening, the service lets the instance do that
-  once ([activation](windows.md#activation)), which a program cannot do unasked.
+  bringing their window forward. Before it writes each opening, the service lets the instance do
+  that once ([activation](windows.md#activation)), which a program cannot do unasked.
 - **The roster forgets an instance that has gone.** It is dropped when its openings channel is
   found closed, as when it ends, or closes the channel as it starts to stop, and the next opening
   starts another. An instance that leaves its openings unread until the channel fills makes later
@@ -100,11 +111,20 @@ anywhere else is another application.
   channel closed and claims again with `rejoin`, which delivers nothing and fails with `kBusy` if
   another has claimed the application meanwhile.
 
-`desktop::open::Instance` ([instance.h](../user-include/open/instance.h)) is the program's side on an
-executor: it takes the startup channel, or claims, says whether its opening was delivered so that
-the program ends, and hands each later opening to a callback, claiming again after the service
-restarts. `claimInstance` claims from any thread, waiting for the answer, for programs such as the
-Chromium port that are not built on an executor.
+The program's side is [instance.h](../user-include/open/instance.h), whose state is the process's,
+so it joins once however many parts of it ask:
+
+- `join` takes the startup channel, whose first opening `takeIntent` still gives, or claims with
+  what the program was asked to do, and says whether that was delivered, so that the program ends.
+  A program joins itself before its first window to hand over more than an empty opening, as
+  Settings hands over the domain it was asked for, or to end before doing more work.
+- `follow` hands each later opening to the program's handler on its executor, claiming again after
+  the service restarts; the window library's is the default, which a program's replaces.
+- `standAlone` keeps a process out, as a smoke test's window must be, and `leave` closes the
+  openings as the program starts to stop.
+- `Instance` wraps `join` and `follow` for a program that keeps its instance as an object, and
+  `claimInstance` claims from any thread for one, such as the Chromium port, that reads its
+  openings itself.
 
 The model is Haiku's: an application declares single launch in its resources, `BRoster::Launch`
 hands a running one the files or arguments, or `B_SILENT_RELAUNCH` with neither, and a copy started
@@ -404,6 +424,11 @@ hand.
   an application that opens them all.
 - **A helper per request.** Each type lookup starts a process, so nothing finds the type of every
   file a folder lists, and Files shows none.
+- **Taking part is the program's.** A program on the window library joins as its first window
+  opens; one that opens none, or draws without the library, joins only if it asks, and one started
+  where it may not reach the Open service, as under a sandbox profile without `open`, runs on its
+  own, so an opening later starts a second. A program sharing state between copies guards it
+  itself, as the Chromium port locks its profile.
 - **An opening can arrive as an instance ends.** One given just after the instance last read its
   channel and before it ended or closed it is lost, as on Haiku. An instance closes its channel as
   it starts to stop, which narrows that to the moment between its last read and the close.

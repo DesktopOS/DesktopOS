@@ -205,6 +205,11 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 // `opens` names is checked only as a name, since the registry is the desktop's to read.
 bool parseApplication(std::string_view text, Application &application, std::string &error);
 
+// Whether an application declaring a single instance also declares `open`, which claiming the
+// instance takes (services/open.md#single-instances); false, with `error` saying so, otherwise.
+bool checkInstances(const Declaration &declaration, const Application &application,
+                    std::string &error);
+
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a
 // service name has one provider; refusing conflicts makes a program's authority independent of
 // which of its names was opened first. False leaves `declarations` unchanged and describes the

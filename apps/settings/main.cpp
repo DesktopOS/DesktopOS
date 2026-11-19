@@ -10,7 +10,6 @@
 #include <cstring>
 #include <open/instance.h>
 #include <open/intent.h>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -177,25 +176,27 @@ int run(int argc, char **argv) {
   }
 
   // One window at a time: opened again, or run again from a shell, the window already open shows
-  // the domain asked for and comes forward, and the copy started from a shell ends at once
-  // (services/open.md#single-instances). A smoke test's window is its own.
+  // the domain asked for and comes forward, and the copy started from a shell hands over its
+  // domain and ends at once (services/open.md#single-instances). It joins here, before the window
+  // library would as the window opens, to hand the domain over before reading the settings. A smoke
+  // test's window is its own.
   auto domainOf = [](std::string_view url) {
     return url.starts_with(open::kSettingsScheme)
                ? std::string(url.substr(std::string_view(open::kSettingsScheme).size()))
                : std::string();
   };
-  std::optional<open::Instance> instance;
-  if (!smoke) {
+  if (smoke) {
+    open::standAlone();
+  } else {
+    if (auto intent = open::takeIntent(); intent && domain.empty()) {
+      domain = domainOf(intent->url);
+    }
     open::Opening forwarded;
     if (!domain.empty()) {
       forwarded.intent.url = open::kSettingsScheme + domain;
     }
-    instance.emplace(executor, forwarded);
-    if (instance->delivered()) {
+    if (open::join(forwarded).delivered) {
       return 0;
-    }
-    if (auto opened = domainOf(instance->first().intent.url); domain.empty()) {
-      domain = std::move(opened);
     }
   }
 
@@ -225,22 +226,18 @@ int run(int argc, char **argv) {
   privacy.attach(application.host);
   displays.attach(application.host);
   executor.spawn(application.start());
-  if (instance) {
-    instance->start([&](open::Opening opening) {
-      if (auto shown = domainOf(opening.intent.url); !shown.empty()) {
-        application.form.select(shown);
-        application.host.invalidate();
-      }
-      executor.spawn([](FormWindow &application) -> base::Task {
-        (void)co_await application.host.window().activate();
-      }(application));
-    });
-  }
+  open::follow(executor, [&](open::Opening opening) {
+    if (auto shown = domainOf(opening.intent.url); !shown.empty()) {
+      application.form.select(shown);
+      application.host.invalidate();
+    }
+    executor.spawn([](FormWindow &application) -> base::Task {
+      (void)co_await application.host.window().activate();
+    }(application));
+  });
   executor.run();
   // Openings from now on start another Settings rather than reaching one that is closing.
-  if (instance) {
-    instance->stop();
-  }
+  open::leave();
   privacy.stop();
   application.stop();
   executor.drain();

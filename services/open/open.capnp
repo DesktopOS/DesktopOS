@@ -159,7 +159,8 @@ interface Open {
   #
   # kInvalid for a caller that is not an application or whose application does not declare a single
   # instance, or for an opening past Intent's bounds; kAccessDenied for a file the caller does not
-  # see; kBusy as above, or when the running instance has left its openings unread.
+  # see; kBusy as above, or when the running instance has left its openings unread; kExists when the
+  # caller holds the instance already, through openings it reads itself, which stay as they are.
   claim @11 (opening :Opening, rejoin :Bool)
       -> (openings :UInt32 $Rpc.handle(channel), delivered :Bool);
 }

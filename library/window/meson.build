@@ -26,9 +26,10 @@ foreach build, options : library_builds
     pic: true,
   )
 
-  # --no-undefined against the three libraries below: a window is a channel, a pageset and a mapping,
+  # --no-undefined against the four libraries below: a window is a channel, a pageset and a mapping,
   # using libbase-cpp for the first, libbase for the other two, and libc++ for the event vector it
-  # returns.
+  # returns; and opening a program's first ordinary window joins its single instance through
+  # libopen (services/open.md#single-instances).
   #
   # service_registry is not listed. It is in libbase-cpp.so, which every program loading this one also
   # loads.
@@ -41,6 +42,7 @@ foreach build, options : library_builds
       base_cpp_shared_libraries[build][0],
       cxx_shared_library[0],
       base_shared_libraries[build][0],
+      open_shared_libraries[build][0],
     ],
     build_by_default: true,
     command: [
@@ -67,6 +69,7 @@ foreach build, options : library_builds
       '@INPUT2@',
       '@INPUT3@',
       '@INPUT4@',
+      '@INPUT5@',
       '-z',
       'max-page-size=0x1000',
       '--eh-frame-hdr',

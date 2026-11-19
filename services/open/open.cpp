@@ -916,15 +916,21 @@ public:
   // Makes the running program `session`, the application `application`, its instance, setting
   // `openings` to the end its openings arrive on; or gives `opening` to the instance already
   // running, its files as `session` sees them, setting `delivered`. With `rejoin`, nothing is
-  // delivered, and an instance already running is kBusy. See Open.claim.
+  // delivered, and an instance already running is kBusy. kExists when `session` holds the instance
+  // already. See Open.claim.
   base::Async<SystemCallError> claim(uint64_t session, const std::string &application,
                                      const Opening &opening, bool rejoin, base::Channel &openings,
                                      bool &delivered) {
     delivered = false;
     auto held = co_await instancesLock_.lock();
     if (auto *running = instance(application)) {
+      if ((running->session == session) && (running->openings.peerId() != 0)) {
+        // It holds the instance already, as a program reading the openings it was started with
+        // does when its window library joins too; the openings stay where they are.
+        co_return SystemCallError::kExists;
+      }
       if (running->session == session) {
-        // Claiming again while it holds the claim: it is given a new channel below.
+        // It closed its openings and claims again: it is given a new channel below.
         forget(application);
       } else if (rejoin && (running->openings.peerId() != 0)) {
         co_return SystemCallError::kBusy;
@@ -1020,9 +1026,10 @@ private:
   }
 
   // Gives the running instance an opening: first the intent's files, as `grantor` sees them when it
-  // is not zero, for `asker`, with the files beside them it declares it reads with them; then the
-  // opening itself. kPeerClosed when it has ended or stopped taking openings, so another is to be
-  // started; kBusy when it has left too many unread.
+  // is not zero, for `asker`, with the files beside them it declares it reads with them; then it
+  // lets the instance bring a window forward, and writes the opening itself. kPeerClosed when it
+  // has ended or stopped taking openings, so another is to be started; kBusy when it has left too
+  // many unread.
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening, uint64_t grantor,
                                        uint64_t asker) {
     if (running.openings.peerId() == 0) {
@@ -1047,6 +1054,9 @@ private:
       (void)co_await giveRelated(running.session, running.application, paths, grantor, asker);
     }
 
+    // Allowed first, so an instance quick to bring its window forward as it reads the opening is
+    // not refused.
+    (void)co_await allowActivation(running.application, running.session);
     auto status = writeOpening(running.openings, opening);
     if (status == SystemCallError::kNotReady) {
       base::logWarning("%s's running instance has left its openings unread.",
@@ -1059,7 +1069,6 @@ private:
     if (!files.empty()) {
       (void)co_await remember(running.application, files);
     }
-    (void)co_await allowActivation(running.application, running.session);
     co_return SystemCallError::kSuccess;
   }
 
@@ -1785,8 +1794,9 @@ public:
   // running. See Open.claim and services/open.md#single-instances.
   base::rpc::Handled claim(ClaimContext context) override {
     if (application_.empty() || !broker_.single(application_)) {
-      base::logInfo("%s claimed a single instance, which it does not declare.",
-                    application_.empty() ? "A program" : application_.c_str());
+      // Routine: the window library claims for every program that opens a window.
+      base::logDebug("%s claimed a single instance, which it does not declare.",
+                     application_.empty() ? "A program" : application_.c_str());
       context.fail(SystemCallError::kInvalid);
       co_return;
     }

@@ -17,9 +17,13 @@
 #include <base/system/thread.h>
 #include <base/vmar.h>
 #include <exception>
+#include <mutex>
+#include <open/instance.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <unistd.h>
 #include <utility>
+#include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/window.h>
@@ -69,8 +73,52 @@ void Frame::discard() {
 bool Frame::valid() const { return storage_ && storage_->ownership.writable(); }
 Surface Frame::surface() const { return valid() ? storage_->surface : Surface{}; }
 
+namespace {
+// The program's ordinary windows, oldest first, which an opening of its single instance brings the
+// newest of forward unless the program handles openings itself.
+std::mutex windowsMutex;
+std::vector<Window *> &ordinaryWindows() {
+  static auto *windows = new std::vector<Window *>;
+  return *windows;
+}
+
+void forgetWindow(Window *window) {
+  std::lock_guard lock(windowsMutex);
+  std::erase(ordinaryWindows(), window);
+}
+
+base::Task bringNewestForward() {
+  Window *newest = nullptr;
+  {
+    std::lock_guard lock(windowsMutex);
+    for (auto *window : ordinaryWindows()) {
+      if (window->valid()) {
+        newest = window;
+      }
+    }
+  }
+  if (newest) {
+    (void)co_await newest->activate();
+  }
+}
+
+// Joins the program's application's instance as it opens its first ordinary window, as Haiku's
+// BApplication registers each application, so declaring `"instances": "single"` is enough: a copy
+// started while the instance runs hands it the opening and ends here, before any window shows, and
+// the instance then has each later opening bring its newest window forward, unless the program
+// set a handler of its own. See services/open.md#single-instances.
+void joinInstance(base::Executor &executor) {
+  if (open::join().delivered) {
+    base::logInfo("Handed this opening to the application's running instance, and ended.");
+    _exit(0);
+  }
+  open::follow(
+      executor, [&executor](open::Opening) { executor.spawn(bringNewestForward()); }, false);
+}
+} // namespace
+
 Window::Window(base::Executor &executor) : executor_(executor) {}
-Window::~Window() = default;
+Window::~Window() { forgetWindow(this); }
 bool Window::valid() const { return state_ && !stopped_; }
 
 void Window::stop() {
@@ -81,6 +129,7 @@ void Window::stop() {
 }
 
 void Window::close() {
+  forgetWindow(this);
   state_.reset();
   buffers_.clear();
   commits_ = 0;
@@ -131,7 +180,16 @@ namespace {
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation) {
-  co_return co_await create(title, role, presentation, 0);
+  if (role != Role::kTiled) {
+    co_return co_await create(title, role, presentation, 0);
+  }
+  joinInstance(executor_);
+  if (!co_await create(title, role, presentation, 0)) {
+    co_return false;
+  }
+  std::lock_guard lock(windowsMutex);
+  ordinaryWindows().push_back(this);
+  co_return true;
 }
 
 base::Async<bool> Window::openPanel(const char *title, uint32_t output) {

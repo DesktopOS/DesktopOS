@@ -75,8 +75,9 @@ int run() {
   write(roots.system + "/Terminal", "program");
   write(roots.system + "/ls", "program");
   roots.icons = std::string(base) + "/Apps.icons";
-  write(roots.manifests + "/settings.json",
-        R"({"program":"Settings","uses":["windows"],"application":{"instances":"single","launch":[
+  write(
+      roots.manifests + "/settings.json",
+      R"({"program":"Settings","uses":["windows","open"],"application":{"instances":"single","launch":[
              {"name":"Settings","keywords":["preferences"],"icon":"settings"}]}})");
   write(roots.manifests + "/terminal.json",
         R"({"program":"Terminal","application":{"launch":[{"name":"terminal"},
@@ -144,13 +145,17 @@ int run() {
 
   // Bundles.
   makeDirectory(roots.user);
-  makeBundle(roots, "Doom",
-             R"({"program":"Doom","uses":["windows"],"application":{"launch":[{"name":"Doom"}],
+  makeBundle(
+      roots, "Doom",
+      R"({"program":"Doom","uses":["windows","open"],"application":{"launch":[{"name":"Doom"}],
                  "opens":{"types":["application/x-doom"]},"instances":"single"}})");
   makeBundle(roots, "Viewer", R"({"program":"Viewer"})");
   makeBundle(roots, "settings",
              R"({"program":"settings","application":{"launch":[{"name":"My Settings"}]}})");
   makeBundle(roots, "Plain", "");
+  makeBundle(roots, "Lonely",
+             R"({"program":"Lonely","uses":["windows"],"application":{"instances":"single",
+                 "launch":[{"name":"Lonely"}]}})");
   makeBundle(roots, "Broken", R"({"program":"Broken","application":{"launch":[{"name":""}]}})");
   makeBundle(roots, "Greedy",
              R"({"program":"Greedy","uses":["volumes"],"application":{"launch":[{"name":"G"}]}})");
@@ -162,7 +167,7 @@ int run() {
   for (const auto &entry : catalog.entries()) {
     names.push_back(entry.name);
   }
-  expect(names == std::vector<std::string>{"Doom", "My Settings", "terminal", "Top"},
+  expect(names == std::vector<std::string>{"Doom", "Lonely", "My Settings", "terminal", "Top"},
          "A bundle's entries are listed and replace those of the system program it shares a name "
          "with, ignoring case.");
   names.clear();
@@ -183,12 +188,15 @@ int run() {
          "A bundle declaring a single instance is known by its program's path.");
   expect(!catalog.single("Settings"),
          "A bundle sharing a system program's name decides how many of it run.");
+  expect(!catalog.single(roots.user + "/Lonely/Lonely") &&
+             hasProblem(catalog, "declares a single instance but not `open`"),
+         "A single instance that could not claim itself, declaring no `open`, runs as many.");
   expect(hasProblem(catalog, "Broken/Manifest.json"), "An invalid section is reported.");
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");
   expect(!hasProblem(catalog, "Plain"), "A bundle without a manifest is not a problem.");
-  expect(catalog.bundles().size() == 6, "Only directories holding their program are bundles.");
-  expect(catalog.directories().size() == 7, "Every directory is looked in, bundle or not.");
+  expect(catalog.bundles().size() == 7, "Only directories holding their program are bundles.");
+  expect(catalog.directories().size() == 8, "Every directory is looked in, bundle or not.");
 
   // A bundle that declares nothing still replaces the system program.
   write(roots.user + "/settings/Manifest.json", R"({"program":"settings"})");
@@ -197,7 +205,7 @@ int run() {
   for (const auto &entry : catalog.entries()) {
     names.push_back(entry.name);
   }
-  expect(names == std::vector<std::string>{"Doom", "terminal", "Top"},
+  expect(names == std::vector<std::string>{"Doom", "Lonely", "terminal", "Top"},
          "A bundle without entries hides the system program's.");
 
   std::string command = std::string("rm -rf ") + base;

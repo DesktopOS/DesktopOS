@@ -1140,6 +1140,22 @@ int run() {
     expectApplicationRefused(R"({"application":{"instances":"one"}})", "\"single\" or");
     expectApplicationRefused(R"({"application":{"instances":true}})", "\"single\" or");
 
+    // A single instance claims itself through the Open service, so it declares `open`.
+    {
+      loader::Declaration declared;
+      std::string why;
+      loader::Application single;
+      single.single = true;
+      declared.uses = {"windows"};
+      auto refused = !loader::checkInstances(declared, single, why) &&
+                     (why.find("`open`") != std::string::npos);
+      declared.uses = {"windows", "open:command"};
+      if (!refused || !loader::checkInstances(declared, single, why)) {
+        std::fprintf(stderr, "A single instance's need for `open` was judged wrongly.\n");
+        ++failures;
+      }
+    }
+
     // What the program opens, by type and by URL scheme, checked as names only.
     if (!loader::parseApplication(
             R"({"application":{"opens":{"types":["text/html","image/*"],"schemes":["https"]}}})",

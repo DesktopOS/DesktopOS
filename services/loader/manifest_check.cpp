@@ -63,13 +63,14 @@ bool check(const std::vector<std::string> &paths, const applications::Types &typ
       continue;
     }
 
-    if (!addDeclaration(std::move(declaration), catalog, error)) {
+    Application application;
+    if (!parseApplication(text, application, error) ||
+        !checkInstances(declaration, application, error)) {
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
     }
 
-    Application application;
-    if (!parseApplication(text, application, error)) {
+    if (!addDeclaration(std::move(declaration), catalog, error)) {
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
     }

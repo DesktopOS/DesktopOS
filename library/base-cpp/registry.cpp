@@ -88,6 +88,11 @@ openService(Executor &executor, const char *name, const char *facet) {
 }
 
 ::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name, const char *facet) {
+  return openService(name, facet, false);
+}
+
+::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name, const char *facet,
+                                                          bool optional) {
   using ::desktop::rpc::ServiceRegistry;
 
   auto channel = connectRegistry();
@@ -101,6 +106,7 @@ openService(Executor &executor, const char *name, const char *facet) {
   auto request = registry.openRequest();
   request.setName(name);
   request.setFacet(facet);
+  request.setOptional(optional);
   return request.send().wait();
 }
 

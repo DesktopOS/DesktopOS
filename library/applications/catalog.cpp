@@ -198,6 +198,11 @@ bool Catalog::read() {
         systemProblems_.push_back(path + " is not a manifest: " + error + ".");
         continue;
       }
+      if (!loader::checkInstances(declaration, application, error)) {
+        systemProblems_.push_back(path + " " + error +
+                                  ", so it runs as many times as it is opened.");
+        application.single = false;
+      }
 
       for (const auto &service : declaration.services) {
         if (service.starts_with(kBarPrefix)) {
@@ -264,6 +269,10 @@ bool Catalog::read() {
         !loader::parseApplication(text, application, error)) {
       problems.push_back(path + " is not a bundle manifest: " + error + ".");
       continue;
+    }
+    if (!loader::checkInstances(declaration, application, error)) {
+      problems.push_back(path + " " + error + ", so it runs as many times as it is opened.");
+      application.single = false;
     }
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);

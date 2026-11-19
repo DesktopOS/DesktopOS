@@ -1231,4 +1231,17 @@ bool parseApplication(std::string_view text, Application &application, std::stri
 
   return true;
 }
+bool checkInstances(const Declaration &declaration, const Application &application,
+                    std::string &error) {
+  if (!application.single) {
+    return true;
+  }
+  for (const auto &use : declaration.uses) {
+    if ((use == "open") || use.starts_with("open:")) {
+      return true;
+    }
+  }
+  error = "declares a single instance but not `open`, which claiming it takes";
+  return false;
+}
 } // namespace desktop::loader

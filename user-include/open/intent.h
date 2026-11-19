@@ -50,9 +50,8 @@ struct Intent {
 };
 
 // The intent this program was opened with, the first time it is asked; nothing for a program
-// opened without one, started some other way, or asking again. A single-instance application, which
-// is always given one, reads it with open::Instance instead (<open/instance.h>), keeping the
-// channel its later openings arrive on.
+// opened without one, started some other way, or asking again. For a single-instance application
+// the channel it came on is kept, for the openings after (<open/instance.h>).
 Export std::optional<Intent> takeIntent();
 
 // A channel end holding `intent` as an opening (open::Opening, written by open::writeOpening), to

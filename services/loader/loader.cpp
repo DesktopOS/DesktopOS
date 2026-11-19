@@ -1635,8 +1635,8 @@ public:
     }
 
     auto status = SystemCallError::kSuccess;
-    auto service =
-        co_await connectTo(name, status, session, {}, context.params().getFacet().cStr());
+    auto service = co_await connectTo(name, status, session, {}, context.params().getFacet().cStr(),
+                                      context.params().getOptional());
     if (!service.valid()) {
       context.fail(status);
       co_return;
@@ -1652,10 +1652,12 @@ public:
   //
   // Implements ServiceRegistry::open, and is also used by the loader to reach services itself (such
   // as the namespace), since it is the registry. `requester` is the requesting session, or zero for
-  // the loader's own opens, which may open anything and pass `ownScopes` as their scopes.
+  // the loader's own opens, which may open anything and pass `ownScopes` as their scopes. With
+  // `optional`, a refusal is logged only at debug level (ServiceRegistry.open).
   desktop::base::Async<desktop::base::Channel>
   connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0,
-            std::vector<std::string> ownScopes = {}, std::string facet = {}) {
+            std::vector<std::string> ownScopes = {}, std::string facet = {},
+            bool optional = false) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
@@ -1681,16 +1683,16 @@ public:
         declined.uses = asking->declined;
         declined.restricted = true;
         std::vector<std::string> ignored;
+        auto log = optional ? desktop::base::logDebug : desktop::base::logWarning;
         if (loader::allows(declined, name, ignored)) {
-          desktop::base::logWarning("%s asked for %s, which was not allowed on its review sheet.",
-                                    asking->application.c_str(), name.c_str());
+          log("%s asked for %s, which was not allowed on its review sheet.",
+              asking->application.c_str(), name.c_str());
         } else if (!loader::allows(asking->declared, name, scopes)) {
-          desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
-                                    asking->application.c_str(), name.c_str());
+          log("%s asked for %s, which its manifest does not declare.", asking->application.c_str(),
+              name.c_str());
         } else {
-          desktop::base::logWarning("%s asked for %s, which its launch by %s did not grant.",
-                                    asking->application.c_str(), name.c_str(),
-                                    asking->launcher.c_str());
+          log("%s asked for %s, which its launch by %s did not grant.", asking->application.c_str(),
+              name.c_str(), asking->launcher.c_str());
         }
         status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();

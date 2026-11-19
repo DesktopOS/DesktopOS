@@ -21,7 +21,10 @@
 // An application declaring `"instances": "single"` runs once: the Open service gives its running
 // instance each later opening rather than starting another, and a copy started some other way, as
 // from a shell, claims the instance as it starts and hands its own opening over if there is one
-// already. See services/open.md#single-instances.
+// already. A process joins once, and everything in it that takes part shares what it found: the
+// window library joins as a program opens its first ordinary window, as Haiku's BApplication
+// registers each application, so declaring a single instance is enough. See
+// services/open.md#single-instances.
 namespace desktop::open {
 
 // One opening of an application: what it is given to act on, and the arguments it would have been
@@ -61,15 +64,47 @@ struct Claim {
 // stopped because the Open service started again: nothing is delivered. Any thread may call it.
 Export Claim claimInstance(const Opening &opening, bool rejoin = false);
 
-// This program as its application's running instance, for a program on an executor: it takes the
-// channel the Open service started it with (base::kIntentStartupHandle), reading the opening it was
-// started with, or else claims the instance, giving `forwarded` to the one already running.
-//
-// Construct it before running the executor, end the program at once if `delivered`, and otherwise
-// `start` it to be given each later opening. An instance whose openings close because the Open
-// service started again claims again with `rejoin`. Stop before the executor stops, as with other
-// executor-owned work: stopping closes the openings, so the Open service starts another process for
-// the next.
+// What this process's joining its application's instance found.
+struct Joined {
+  // kSuccess when the process is the instance or handed its opening over; kInvalid for a program
+  // that is not an installed application declaring a single instance, or one standing alone, which
+  // runs as any program does; otherwise why it could not tell, as when it may not reach the Open
+  // service, and it runs alone too.
+  SystemCallError status = SystemCallError::kSuccess;
+
+  // The opening went to the instance already running, so this program should end.
+  bool delivered = false;
+};
+
+// Joins this process to its application's instance, once: later calls, from any thread, answer as
+// the first did. Started by the Open service, the process takes the channel it was started with,
+// which the service keeps the other end of for a single instance (and whose first opening
+// takeIntent still gives). Started any other way, it claims the instance, giving `forwarded`, what
+// it was asked to do, to the one already running. A process that already holds the instance by
+// other means, such as a program reading its openings itself, joins without them. Waits on this
+// thread for the Open service's answer.
+Export Joined join(const Opening &forwarded = {});
+
+// Keeps this process out of its application's instance: a later join answers kInvalid without
+// asking, as for a test's window of its own. Does nothing once joined.
+Export void standAlone();
+
+// Hands each later opening to `handler` on `executor`, which must be the thread calling, once the
+// process has joined as the instance; an empty opening is the application opened again with nothing
+// to act on (Haiku's silent relaunch). The opening the process was started with comes first, unless
+// takeIntent gave it already. With `replace` false, a handler already set is kept, as the window
+// library's default is replaced by any the program sets. Claims the instance again, delivering
+// nothing, once the Open service starts again. True while the process takes its openings.
+Export bool follow(base::Executor &executor, std::function<void(Opening)> handler,
+                   bool replace = true);
+
+// Closes this process's openings, so the Open service starts another process for the next, and
+// calls no handler again. Call as the program starts to stop.
+Export void leave();
+
+// Joins as join does, for a program on an executor that keeps the instance as an object: construct
+// it before running the executor, end the program at once if `delivered`, and otherwise `start` it
+// to be given each later opening.
 class Export Instance {
 public:
   Instance(base::Executor &executor, const Opening &forwarded = {});
@@ -88,19 +123,15 @@ public:
   // that claimed the instance itself.
   const Opening &first() const { return first_; }
 
-  // Calls `opened` on the executor with each later opening, an empty one being the application
-  // opened again with nothing to act on, which most answer by bringing their window forward. Does
-  // nothing for a program that is not the instance.
+  // Calls `opened` on the executor with each later opening, as follow does.
   void start(std::function<void(Opening)> opened);
 
-  // Closes the openings. `opened` is not called again.
+  // Closes the openings, as leave does.
   void stop();
 
-  struct State;
-
 private:
+  base::Executor &executor_;
   bool delivered_ = false;
   Opening first_;
-  std::shared_ptr<State> state_;
 };
 } // namespace desktop::open

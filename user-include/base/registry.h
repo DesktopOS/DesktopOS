@@ -39,6 +39,12 @@ Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name
 Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name,
                                                                 const char *facet);
 
+// The same, for a library asking on its program's behalf without knowing whether the program
+// declares `name` (`optional`, ServiceRegistry.open): the Loader then logs no refusal as the
+// program's mistake.
+Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name, const char *facet,
+                                                                bool optional);
+
 // Whether the far end of a connection a program keeps to a service has closed, as it does when the
 // service ends. A program keeping one connection for its life asks this before using it, and opens
 // the service again if so: the Loader starts a service that ended when it is next opened, unless it

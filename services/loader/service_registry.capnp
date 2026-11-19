@@ -20,8 +20,13 @@ interface ServiceRegistry {
   # the caller's choice and carries no authority: what the caller may do is decided by the name and
   # its scopes, as it is without one. Empty for a service's own interface.
   #
+  # `optional` says the caller asks on its program's behalf without knowing whether the program
+  # declares `name`, as the window library asks for `open` to join a program's single instance
+  # (services/open.md#single-instances): a refusal is then the expected answer for most programs, and
+  # the Loader does not log it as the program's mistake.
+  #
   # Refused on the bootstrap channel with kAccessDenied.
-  open @0 (name :Text, facet :Text) -> (service :UInt32 $Rpc.handle(channel));
+  open @0 (name :Text, facet :Text, optional :Bool) -> (service :UInt32 $Rpc.handle(channel));
 
   # Serves this interface on `registry` too, for the same program. The caller keeps the other end
   # and reads its replies there; closing it ends the connection.

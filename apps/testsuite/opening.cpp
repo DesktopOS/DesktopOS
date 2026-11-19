@@ -657,11 +657,18 @@ void single(Checks &checks, const std::string &root) {
   }
 }
 
-// How many windows Settings has open, or -1 if the compositor could not say.
-int settingsWindows() {
+// The ordinary windows `application` has open, as the Loader names it, and whether one of them has
+// focus; a count of -1 if the compositor could not say.
+struct Listed {
+  int count = -1;
+  bool focused = false;
+};
+
+Listed windowsOf(const std::string &application) {
+  Listed listed;
   auto connection = base::openService("windows");
   if (!connection.ok()) {
-    return -1;
+    return listed;
   }
   base::rpc::Client transport(connection.handles.service.take(), rpc::Compositor::kInterfaceId);
   rpc::Compositor::Client compositor(transport);
@@ -669,50 +676,80 @@ int settingsWindows() {
   request.setSince(0);
   auto answer = request.send().wait();
   if (!answer.ok()) {
-    return -1;
+    return listed;
   }
-  int count = 0;
+  listed.count = 0;
   for (auto window : answer.results().getWindows()) {
-    count += (std::string_view(window.getApplication().cStr()) == "Settings") &&
-             (window.getKind() == ::WindowKind::WINDOW);
+    if ((std::string_view(window.getApplication().cStr()) == application) &&
+        (window.getKind() == ::WindowKind::WINDOW)) {
+      ++listed.count;
+      listed.focused = listed.focused || window.getFocused();
+    }
   }
-  return count;
+  return listed;
+}
+
+// Waits up to ten seconds for `application` to have `count` windows open, and with `focused` for
+// one of them to have focus.
+bool awaitWindows(const std::string &application, int count, bool focused = false) {
+  for (int waited = 0; waited < 1000; ++waited) {
+    auto listed = windowsOf(application);
+    if ((listed.count == count) && (!focused || listed.focused)) {
+      return true;
+    }
+    usleep(10'000);
+  }
+  return false;
+}
+
+// Starts `program` through the Loader, as a shell would, with every right to its process.
+base::Process launched(const std::string &program, std::vector<std::string> arguments = {}) {
+  auto connection = base::openService("loader");
+  if (!connection.ok()) {
+    return base::Process();
+  }
+  base::rpc::Client transport(connection.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName(program.c_str());
+  arguments.insert(arguments.begin(), program);
+  auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index].c_str());
+  }
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    desktop::base::logError("Opening: %s could not be started: %ld.", program.c_str(),
+                            static_cast<long>(answer.status()));
+    return base::Process();
+  }
+  return answer.handles.process.take();
+}
+
+// Ends a process the suite started, and waits for it.
+void endProcess(base::Process &process) {
+  if (!process.valid()) {
+    return;
+  }
+  try {
+    process.terminate(0);
+  } catch (const std::exception &) {
+  }
+  (void)exitOf(process);
 }
 
 // Settings runs once: started from a shell it claims its instance, and opened again by its entry or
 // a settings: URL, or run again as a command line, it is given the opening rather than started. See
 // apps/settings/README.md.
 void settingsOnce(Checks &checks) {
-  auto connection = base::openService("loader");
-  if (!connection.ok()) {
+  auto first = launched("Settings", {"--domain", "system.display"});
+  if (!first.valid()) {
     ++checks.failures;
     return;
   }
-  base::rpc::Client transport(connection.handles.service.take(), rpc::Loader::kInterfaceId);
-  rpc::Loader::Client loader(transport);
-  auto request = loader.launchRequest();
-  request.setName("Settings");
-  auto arguments = request.initArguments(3);
-  arguments.set(0, "Settings");
-  arguments.set(1, "--domain");
-  arguments.set(2, "system.display");
-  auto launched = request.send().wait();
-  if (!launched.ok()) {
-    desktop::base::logError("Opening: Settings could not be started: %ld.",
-                            static_cast<long>(launched.status()));
-    ++checks.failures;
-    return;
-  }
-  auto first = launched.handles.process.take();
 
   // It has claimed its instance once its window is open.
-  auto open = false;
-  for (int waited = 0; (waited < 1000) && !open; ++waited) {
-    open = settingsWindows() == 1;
-    if (!open) {
-      usleep(10'000);
-    }
-  }
+  auto open = awaitWindows("Settings", 1);
   checks.expect(open, true, "Settings started from a shell opening one window");
   if (open) {
     const std::string settings = "/Desktop/Apps/Settings";
@@ -722,13 +759,73 @@ void settingsOnce(Checks &checks) {
                   "a settings: URL reaches the running Settings");
     checks.expect(command({"Settings", "--domain", "system.display"}), kAllowed,
                   "Settings run again as a command line hands over its domain and ends");
-    checks.expect(settingsWindows(), 1, "the windows Settings has open once opened again");
+    checks.expect(windowsOf("Settings").count, 1,
+                  "the windows Settings has open once opened again");
   }
-  try {
-    first.terminate(0);
-  } catch (const std::exception &) {
+  endProcess(first);
+}
+
+// A program on the window library that declares a single instance and does nothing more: opening
+// its first window joins the instance, so a copy started again hands over and ends before showing
+// one, and an opening brings its window forward from behind another program's. SingleDemo, a
+// bundle of ui-demo, is such a program. See services/open.md#single-instances.
+void windowedSingle(Checks &checks) {
+  const std::string bundle = "/User/Apps/SingleDemo";
+  const auto program = bundle + "/SingleDemo";
+  const auto manifest = bundle + "/Manifest.json";
+  auto madeApps = !mkdir("/User/Apps", 0755);
+  auto kept = read(kApprovals);
+  auto remove = [&] {
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+  };
+  remove();
+
+  auto image = read("/Desktop/Apps/ui-demo");
+  (void)mkdir("/User/State/Policy", 0700);
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) ||
+      !write(manifest, R"({"program": "SingleDemo", "uses": ["windows", "open"],
+                          "application": {"instances": "single",
+                                          "launch": [{"name": "SingleDemo"}]}})") ||
+      !write(kApprovals,
+             R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})")) {
+    desktop::base::logError("Opening: SingleDemo could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
   }
-  (void)exitOf(first);
+
+  auto first = launched(program);
+  base::Process cover;
+  if (!first.valid() || !awaitWindows(program, 1)) {
+    desktop::base::logError("Opening: SingleDemo did not open its window.");
+    ++checks.failures;
+  } else {
+    checks.expect(command({program}), kAllowed,
+                  "a second copy of a window library program handing over before its window");
+    checks.expect(windowsOf(program).count, 1, "the windows a single window program has open");
+    cover = launched("/Desktop/Apps/ui-demo");
+    checks.expect(cover.valid() && awaitWindows("ui-demo", 1, true) && !windowsOf(program).focused,
+                  true, "another program's window taking focus");
+    checks.expect(delivered(openSingle(program, "SingleDemo", "")), true,
+                  "opening a running window library program");
+    checks.expect(awaitWindows(program, 1, true), true,
+                  "an opening bringing a window library program's window forward");
+  }
+  endProcess(cover);
+  endProcess(first);
+
+  remove();
+  if (kept.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, kept);
+  }
+  if (madeApps) {
+    (void)rmdir("/User/Apps");
+  }
 }
 
 // An opened bundle saves its own settings, which are in its data directory rather than under the
@@ -1416,6 +1513,7 @@ int useOpening(const std::string &root) {
   handled(checks, root);
   single(checks, root);
   settingsOnce(checks);
+  windowedSingle(checks);
   ownSettings(checks);
   widened(checks, outside);
   shared(checks, outside);

@@ -374,6 +374,11 @@ public:
   // back with Super+Enter, and where they left its application's last window outweighs the request.
   // kFloating opens it floating in the middle, apart from what is remembered for its application's
   // other windows. False for a panel or overlay asking for either.
+  //
+  // Opening a tiled window first joins the program's application's single instance, once
+  // (open::join, services/open.md#single-instances): a copy started while the instance runs hands
+  // it an empty opening and ends here, and the instance's later openings bring its newest tiled
+  // window forward unless the program follows them itself (open::follow).
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
                          Presentation presentation = Presentation::kNormal);
 
