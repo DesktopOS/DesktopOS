@@ -5,6 +5,7 @@
 #include <base/executor.h>
 #include <cstdint>
 #include <desktop/export.h>
+#include <display/color.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -51,10 +52,12 @@ public:
   // Decodes the picture at `path`, an absolute path, to no more than `width` by `height` pixels,
   // keeping its proportions, or reads the text it holds, drawing what has no size in pixels of its
   // own at `scale` pixels to a logical unit, or with `fill` as large as fits, and a document's page
-  // `page` first. Ends the file shown before, if there is one, whose decode, if it is under way,
-  // answers Stopped.
+  // `page` first. A picture's pixels are in the space `primaries` make with sRGB's curve, which its
+  // image says, as the window showing it draws in (window::Configuration::colorPrimaries). Ends the
+  // file shown before, if there is one, whose decode, if it is under way, answers Stopped.
   base::Async<Preview> decode(std::string path, uint32_t width, uint32_t height, float scale = 1,
-                              bool fill = false, uint32_t page = 0);
+                              bool fill = false, uint32_t page = 0,
+                              display::color::Primaries primaries = display::color::kSrgb);
 
   // The next frame of the animation the last decode answered, once it is due to be shown, the
   // first frame having been due when that decode answered; or null once the animation has ended,

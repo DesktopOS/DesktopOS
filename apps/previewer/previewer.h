@@ -16,6 +16,7 @@
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <cstdint>
+#include <display/color.h>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -49,6 +50,8 @@ struct Asked {
   float scale = 1;
   bool fill = false;
   uint32_t page = 0;
+  // The primaries a picture's pixels are given in, with sRGB's curve.
+  display::color::Primaries primaries = display::color::kSrgb;
 
   // How many pixels to a unit something `across` by `down` units is drawn at, `perUnit` being as
   // many as its own size is: as large as fits the size asked for with `fill`, and otherwise its
@@ -81,10 +84,23 @@ struct Pages {
   }
 };
 
-inline void setPixels(::PreviewPixels::Builder into, const SkImageInfo &given) {
+// Says the pixels are laid out as `given`, in the space `primaries` and sRGB's curve make.
+inline void setPixels(::PreviewPixels::Builder into, const SkImageInfo &given,
+                      const display::color::Primaries &primaries = display::color::kSrgb) {
   into.setWidth(static_cast<uint32_t>(given.width()));
   into.setHeight(static_cast<uint32_t>(given.height()));
   into.setRowBytes(static_cast<uint32_t>(given.minRowBytes()));
+  if (primaries != display::color::kSrgb) {
+    auto named = into.initPrimaries();
+    named.setRedX(static_cast<float>(primaries.red.x));
+    named.setRedY(static_cast<float>(primaries.red.y));
+    named.setGreenX(static_cast<float>(primaries.green.x));
+    named.setGreenY(static_cast<float>(primaries.green.y));
+    named.setBlueX(static_cast<float>(primaries.blue.x));
+    named.setBlueY(static_cast<float>(primaries.blue.y));
+    named.setWhiteX(static_cast<float>(primaries.white.x));
+    named.setWhiteY(static_cast<float>(primaries.white.y));
+  }
 }
 
 // Whether `contents` begin as a font file the system reads does: TrueType or OpenType, or a

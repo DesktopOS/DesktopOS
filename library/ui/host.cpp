@@ -967,6 +967,10 @@ base::Task WindowHost::render() {
     co_await renderOverlay();
     co_return;
   }
+  // The interface draws in the space its output composes in, so a picture keeps colors outside sRGB
+  // and the compositor shows the window without converting it. Its own colors are sRGB, which Skia
+  // converts as it draws them. Refused, it draws in sRGB, which the window then says nothing of.
+  preferred_ = co_await window_.setColor(window::Window::Color::kPreferred);
   while (running_) {
     co_await Changed{*this};
     if (!running_) {
@@ -1015,6 +1019,12 @@ base::Task WindowHost::render() {
     }
     dirty_ = false;
     auto surface = frame.surface();
+    // A buffer drawn in another space is drawn again whole.
+    auto primaries = preferred_ ? configuration.colorPrimaries : display::color::kSrgb;
+    if (primaries != drawnPrimaries_) {
+      drawnPrimaries_ = primaries;
+      damage_.reset();
+    }
     Damage::Decorate decorate;
     if (options_.decorate) {
       decorate = [&](SkCanvas &canvas) { options_.decorate(canvas, *faces, configuration); };
@@ -1032,7 +1042,8 @@ base::Task WindowHost::render() {
     if (!stale.isEmpty()) {
       base::TraceScope span(TraceCategory::kUi, "ui paint");
       auto raster = drawing::wrapRaster(
-          {surface.pixels, surface.width, surface.height, surface.stride, surface.premultiplied});
+          {surface.pixels, surface.width, surface.height, surface.stride, surface.premultiplied},
+          drawing::spaceOf(primaries));
       if (!raster) {
         end(End::Failed, "a frame could not be painted");
         break;

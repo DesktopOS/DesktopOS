@@ -12,6 +12,8 @@
 #include <base/vmar.h>
 #include <charconv>
 #include <chrono>
+#include <display/color.h>
+#include <drawing/raster.h>
 #include <exception>
 #include <functional>
 #include <keyboard.capnp.h>
@@ -85,11 +87,28 @@ Preview::Kind kindOf(::PreviewKind kind) {
   return Preview::Kind::Picture;
 }
 
+// The space `pixels` are in: the one their primaries make with sRGB's curve, or sRGB's.
+sk_sp<SkColorSpace> spaceOf(::PreviewPixels::Reader pixels) {
+  if (!pixels.hasPrimaries()) {
+    return SkColorSpace::MakeSRGB();
+  }
+  auto named = pixels.getPrimaries();
+  display::color::Primaries primaries{{named.getRedX(), named.getRedY()},
+                                      {named.getGreenX(), named.getGreenY()},
+                                      {named.getBlueX(), named.getBlueY()},
+                                      {named.getWhiteX(), named.getWhiteY()}};
+  auto space = display::color::plausible(primaries) ? drawing::spaceOf(primaries) : nullptr;
+  return space ? space : SkColorSpace::MakeSRGB();
+}
+
 // The pixels the helper left in `pages`, mapped to be read, as an image that unmaps them when it
-// goes; or null when they do not hold what the answer says they do. The pages hold only pixels, so
-// the layout is the answer's, checked against their size.
-sk_sp<SkImage> mapped(base::PagesetRef pages, uint32_t width, uint32_t height, uint32_t rowBytes,
-                      uint32_t largestWidth, uint32_t largestHeight) {
+// goes, in the space they say they are in; or null when they do not hold what the answer says they
+// do. The pages hold only pixels, so the layout is the answer's, checked against their size.
+sk_sp<SkImage> mapped(base::PagesetRef pages, ::PreviewPixels::Reader pixels, uint32_t largestWidth,
+                      uint32_t largestHeight) {
+  auto width = pixels.getWidth();
+  auto height = pixels.getHeight();
+  auto rowBytes = pixels.getRowBytes();
   ObjectInfo about{};
   if (base::objectInfo(pages.handle(), &about) != SystemCallError::kSuccess ||
       about.type != ObjectType::kPageset) {
@@ -112,11 +131,12 @@ sk_sp<SkImage> mapped(base::PagesetRef pages, uint32_t width, uint32_t height, u
   } catch (const std::exception &) {
     return nullptr;
   }
-  SkPixmap pixels(SkImageInfo::MakeN32Premul(static_cast<int>(width), static_cast<int>(height)),
-                  reinterpret_cast<const void *>(address), rowBytes);
+  SkPixmap shown(SkImageInfo::MakeN32Premul(static_cast<int>(width), static_cast<int>(height),
+                                            spaceOf(pixels)),
+                 reinterpret_cast<const void *>(address), rowBytes);
   auto *held = mapping.release();
   auto image = SkImages::RasterFromPixmap(
-      pixels, [](const void *, void *context) { delete static_cast<base::Vmar *>(context); }, held);
+      shown, [](const void *, void *context) { delete static_cast<base::Vmar *>(context); }, held);
   if (!image) {
     delete held;
   }
@@ -275,7 +295,8 @@ base::Task watch(base::Executor &executor, std::shared_ptr<void> held, base::Tim
 } // namespace
 
 base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_t height,
-                                       float scale, bool fill, uint32_t page) {
+                                       float scale, bool fill, uint32_t page,
+                                       display::color::Primaries primaries) {
   stop();
   auto generation = generation_;
   Preview preview;
@@ -360,6 +381,17 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   open.setScale(scale > 0 ? scale : 1);
   open.setFill(fill);
   open.setPage(page);
+  if (primaries != display::color::kSrgb) {
+    auto named = open.initPrimaries();
+    named.setRedX(static_cast<float>(primaries.red.x));
+    named.setRedY(static_cast<float>(primaries.red.y));
+    named.setGreenX(static_cast<float>(primaries.green.x));
+    named.setGreenY(static_cast<float>(primaries.green.y));
+    named.setBlueX(static_cast<float>(primaries.blue.x));
+    named.setBlueY(static_cast<float>(primaries.blue.y));
+    named.setWhiteX(static_cast<float>(primaries.white.x));
+    named.setWhiteY(static_cast<float>(primaries.white.y));
+  }
   running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
   auto answered = co_await open.send();
   running->settled();
@@ -424,8 +456,7 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
           preview.partial = answer.getPartial();
         } else {
           auto pixels = answer.getPixels();
-          preview.image = mapped(pages, pixels.getWidth(), pixels.getHeight(), pixels.getRowBytes(),
-                                 width, height);
+          preview.image = mapped(pages, pixels, width, height);
         }
       }
       // A recording need carry no picture, nor an empty archive entries; anything else shows what
@@ -469,8 +500,7 @@ base::Async<sk_sp<SkImage>> Previewer::page(uint32_t index) {
       co_return nullptr;
     }
     auto pixels = answer.getPixels();
-    co_return mapped(base::PagesetRef(carried.handle()), pixels.getWidth(), pixels.getHeight(),
-                     pixels.getRowBytes(), running->width, running->height);
+    co_return mapped(base::PagesetRef(carried.handle()), pixels, running->width, running->height);
   } catch (const std::exception &) {
     co_return nullptr;
   }
@@ -568,8 +598,7 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
       co_return nullptr;
     }
     auto pixels = answer.getPixels();
-    image = mapped(base::PagesetRef(carried.handle()), pixels.getWidth(), pixels.getHeight(),
-                   pixels.getRowBytes(), running->width, running->height);
+    image = mapped(base::PagesetRef(carried.handle()), pixels, running->width, running->height);
     if (!image) {
       co_return nullptr;
     }
@@ -596,7 +625,7 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
 namespace {
 base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWindow *window,
                              std::weak_ptr<bool> token, std::string path, Decoding decoding,
-                             float scale, uint64_t request) {
+                             float scale, display::color::Primaries primaries, uint64_t request) {
   auto alive = [&token] {
     auto held = token.lock();
     return held && *held;
@@ -611,7 +640,7 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
     }
   }
   auto preview = co_await previewer.decode(std::move(path), decoding.width, decoding.height, scale,
-                                           decoding.fill, decoding.page);
+                                           decoding.fill, decoding.page, primaries);
   if (!alive()) {
     co_return true;
   }
@@ -705,9 +734,12 @@ void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const
                           ? window::pixelsFor(configuration.largestHeight, configured)
                           : kUnknownScreenHeight;
   }
+  // In the space the window draws in, where its output composes wide, so a picture keeps its
+  // gamut; one shown after the window moves to another output is converted as it is drawn.
+  auto primaries = configuration.colorPrimaries;
   host.perform([&previewer, host = &host, window = &window, token = owner.token(),
-                path = std::move(path), decoding, scale, request] {
-    return decodeInto(previewer, host, window, token, path, decoding, scale, request);
+                path = std::move(path), decoding, scale, primaries, request] {
+    return decodeInto(previewer, host, window, token, path, decoding, scale, primaries, request);
   });
 }
 

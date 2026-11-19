@@ -7,8 +7,8 @@ what the compositor composes to it ([The display engine](#the-display-engine)) a
 the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; and a window may say what its pixels are
 ([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)), in
-[ten bits](#window-buffers-in-ten-bits) if it chooses, and
-Chromium draws in its output's space ([Chromium](#chromium)). What runs only on the laptop is
+[ten bits](#window-buffers-in-ten-bits) if it chooses, and Chromium and the toolkit's windows draw
+in their output's space ([Chromium](#chromium), [the toolkit](#the-window-library-and-the-toolkit)). What runs only on the laptop is
 untried there. [Not built](#not-built) lists what is left, and sections label what is proposed.
 
 This covers color management from the file or decoder to the light leaving the display: how a
@@ -355,17 +355,25 @@ engine](#the-display-engine)).
 
 ### The window library and the toolkit
 
-`Window::setColor` takes a standard space or the preferred one (built). Toolkit windows stay sRGB,
-the description the interface's colors are chosen in ([style.md](../library/ui/style.md)), and
-their surfaces are untagged, which is right while everything they draw is sRGB, as pictures the
-Previewer gives are. Proposed, now that wide outputs need it: a frame carrying the
-preferred description; toolkit surfaces tagged sRGB, so a picture with a profile of its own is
-converted rather than taken as bytes; a window host that may draw in the preferred description, in
-eight bits, since it draws on the CPU ([Window buffers in ten bits](#window-buffers-in-ten-bits)),
-with Skia converting the interface's sRGB colors as it draws them, the
-previews in Files and the file dialogs first; and the Previewer decoding into the description its
-client asks for rather than always sRGB, so a Display P3 photograph keeps its gamut on the Lenovo,
-with the pixels [preview.capnp](../apps/previewer/preview.capnp) carries saying what they are in.
+`Window::setColor` takes a standard space or the preferred one. A toolkit window, as Settings',
+Files' and the file dialogs' are, describes its pixels as the preferred description and draws in
+it, eight bits a component since it draws on the CPU
+([Window buffers in ten bits](#window-buffers-in-ten-bits)): the window host tags each frame's
+surface with the configuration's `colorPrimaries` and sRGB's curve, so Skia converts the
+interface's colors, which are chosen in sRGB ([style.md](../library/ui/style.md)), and every
+picture from the space it says it is in, an untagged one from sRGB, and the compositor shows the
+window without converting it. A change of space, as when the window moves to another output, redraws
+it whole. Where every output composes in sRGB, as under QEMU, nothing changes: the golden images
+are the same. Overlay popups, tooltips and drag images stay sRGB and are converted by the
+compositor ([the toolkit](../library/ui/README.md#drawing-and-shutdown)).
+
+The Previewer decodes a picture or animation into the primaries its client asks for, which the
+toolkit takes from the window showing the preview, so a Display P3 photograph keeps its gamut on the
+Lenovo; the pixels [preview.capnp](../apps/previewer/preview.capnp) carries say what they are in, and
+the toolkit tags its image with that. Fonts' specimens, SVGs, documents' pages and covers stay sRGB.
+A preview decoded on one output and shown after the window moves to another is converted as it is
+drawn, keeping no more of its gamut than the first output's space held. The suite's preview test
+checks that sRGB red decodes to Display P3's numbers when asked.
 
 ### Vulkan
 
@@ -481,8 +489,6 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
   a 10-bit buffer format in a wide output's display color spaces ([Chromium](#chromium)).
 - **Half-float window buffers,** for linear spaces and wide translucent windows, should a program
   need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
-- **The toolkit drawing in the preferred space** and wide previews, as
-  [The window library and the toolkit](#the-window-library-and-the-toolkit) proposes.
 - **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their

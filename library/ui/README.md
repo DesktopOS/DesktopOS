@@ -809,7 +809,14 @@ it, so that press does not reopen it. Tooltips stay hidden while the window show
 headings and figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
 presentation API. The [window host](#window-host) separately wraps an acquired CPU frame, paints
-what changed, destroys the raster wrapper and commits the lease with those pixels as damage.
+what changed, destroys the raster wrapper and commits the lease with those pixels as damage. It
+describes its window's pixels as the space the window's output composes in (`Window::setColor`
+with `kPreferred`) and tags the wrapper with that space (`drawing::spaceOf` of the configuration's
+`colorPrimaries`), so Skia converts the palette's sRGB colors, and pictures from the spaces they
+say they are in, as it paints them, and draws everything again when the space changes. Where
+the compositor refuses the description, it draws in sRGB. Overlay popups, tooltips and the
+images dragged items show draw in sRGB, which the compositor converts; see
+[color management](../../services/color-proposal.md#the-window-library-and-the-toolkit).
 
 [`ui::Damage`](../../user-include/ui/paint.h) finds what changed. Each frame it draws the tree on a
 canvas that keeps, instead of pixels, a hash of every drawing operation, with the matrix and clip

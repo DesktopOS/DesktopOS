@@ -59,13 +59,26 @@ enum PreviewKind {
   carried @7;
 }
 
+# A color space with sRGB's curve: its primaries' and white point's CIE 1931 xy chromaticities.
+struct PreviewPrimaries {
+  redX @0 :Float32;
+  redY @1 :Float32;
+  greenX @2 :Float32;
+  greenY @3 :Float32;
+  blueX @4 :Float32;
+  blueY @5 :Float32;
+  whiteX @6 :Float32;
+  whiteY @7 :Float32;
+}
+
 # The layout of pixels in the pageset an answer carries: `width` by `height` of them, upright, each
-# 32 bits premultiplied in the system's order (Skia's N32) and in sRGB, with `rowBytes` from one row
-# to the next.
+# 32 bits premultiplied in the system's order (Skia's N32), with `rowBytes` from one row to the
+# next. They are in the space `primaries` names, or sRGB where it is not set.
 struct PreviewPixels {
   width @0 :UInt32;
   height @1 :UInt32;
   rowBytes @2 :UInt32;
+  primaries @3 :PreviewPrimaries;
 }
 
 # What Previewer, the helper that shows what a file holds, serves on its startup channel for as long
@@ -79,9 +92,13 @@ interface Preview {
   # its proportions. `scale` is how many pixels the preview shows to a logical unit, which says how
   # finely to draw what has no size in pixels of its own: at its own size at that scale, or with
   # `fill`, as large as fits `width` by `height`, as for a window a person has made that size. A
-  # document draws page `page` first, or its last for a page it does not have. Called once, first.
+  # document draws page `page` first, or its last for a page it does not have. A picture's and an
+  # animation's pixels, here and in later frames, are converted into the space `primaries` names,
+  # as the window showing them draws in, from the one the file names, keeping colors outside sRGB
+  # that the space holds; without `primaries`, and for what else a file holds, they are sRGB. Their
+  # PreviewPixels say which. Called once, first.
   open @0 (path :Text, width :UInt32, height :UInt32, scale :Float32, fill :Bool,
-           page :UInt32) -> (
+           page :UInt32, primaries :PreviewPrimaries) -> (
     status :PreviewStatus,
     kind :PreviewKind,
 

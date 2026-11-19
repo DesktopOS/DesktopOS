@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <drawing/raster.h>
 #include <exception>
 #include <fcntl.h>
 #include <memory>
@@ -220,9 +221,10 @@ private:
   std::unique_ptr<SkCodec> codec_;
   SkEncodedOrigin origin_ = kTopLeft_SkEncodedOrigin;
 
-  // How the picture is given: its pixels' size and layout, and the size they are drawn at before
-  // being turned upright.
+  // How the picture is given: its pixels' size, layout and color space and the primaries that make
+  // it, and the size they are drawn at before being turned upright.
   SkImageInfo given_;
+  display::color::Primaries primaries_ = display::color::kSrgb;
   SkISize stored_;
 
   // An animation's frames, each drawn over what the frames before it left, at the codec's own size;
@@ -345,14 +347,17 @@ private:
   answer.setHeight(static_cast<uint32_t>(upright.height()));
 
   // As large as fits what was asked for, upright, and the same as it is turned in the file. Pixels
-  // are given in sRGB, converted from the color space the file names, if it names one.
+  // are given in the space asked for, converted from the one the file names, or from sRGB if it
+  // names none.
   auto shrink = std::min({1.0, static_cast<double>(width) / upright.width(),
                           static_cast<double>(height) / upright.height()});
   auto across = std::clamp(static_cast<int>(std::lround(upright.width() * shrink)), 1,
                            static_cast<int>(width));
   auto down = std::clamp(static_cast<int>(std::lround(upright.height() * shrink)), 1,
                          static_cast<int>(height));
-  given_ = SkImageInfo::MakeN32Premul(across, down, SkColorSpace::MakeSRGB());
+  auto space = drawing::spaceOf(asked.primaries);
+  primaries_ = space ? asked.primaries : display::color::kSrgb;
+  given_ = SkImageInfo::MakeN32Premul(across, down, space ? space : SkColorSpace::MakeSRGB());
   stored_ = turned ? SkISize{down, across} : SkISize{across, down};
 
   frames_ = codec_->getFrameCount();
@@ -368,7 +373,7 @@ private:
     return ::PreviewStatus::TOO_LARGE;
   }
   if (!composed_.tryAllocPixels(
-          SkImageInfo::MakeN32Premul(size.width(), size.height(), SkColorSpace::MakeSRGB()))) {
+          SkImageInfo::MakeN32Premul(size.width(), size.height(), given_.refColorSpace()))) {
     return ::PreviewStatus::TOO_LARGE;
   }
   repetitions_ = codec_->getRepetitionCount();
@@ -379,7 +384,7 @@ private:
   if (!giveComposed(pages)) {
     return ::PreviewStatus::TOO_LARGE;
   }
-  setPixels(answer.initPixels(), given_);
+  setPixels(answer.initPixels(), given_, primaries_);
   answer.setDuration(durationOf(first));
   next_ = 1;
   return ::PreviewStatus::DECODED;
@@ -405,7 +410,7 @@ private:
   if (!pages.make(given_.computeMinByteSize())) {
     return ::PreviewStatus::TOO_LARGE;
   }
-  setPixels(answer.initPixels(), given_);
+  setPixels(answer.initPixels(), given_, primaries_);
 
   // Decoded as it is to be given, straight into the pages.
   if (decoded == given_.dimensions() && origin_ == kTopLeft_SkEncodedOrigin) {
@@ -416,8 +421,8 @@ private:
   }
 
   // Otherwise decoded whole, or as near as the decoder comes, and then drawn into the pages.
-  if (!composed_.tryAllocPixels(SkImageInfo::MakeN32Premul(decoded.width(), decoded.height(),
-                                                           SkColorSpace::MakeSRGB()))) {
+  if (!composed_.tryAllocPixels(
+          SkImageInfo::MakeN32Premul(decoded.width(), decoded.height(), given_.refColorSpace()))) {
     return ::PreviewStatus::TOO_LARGE;
   }
   if (!decodedWell(codec_->getPixels(composed_.pixmap()))) {
@@ -487,7 +492,7 @@ bool Shown::giveComposed(Pages &pages) {
   if (!codec_->getFrameInfo(next_, &frame) || !decodeFrame(next_) || !giveComposed(pages)) {
     return ::PreviewStatus::FAILED;
   }
-  setPixels(answer.initPixels(), given_);
+  setPixels(answer.initPixels(), given_, primaries_);
   answer.setDuration(durationOf(frame));
   if (++next_ == frames_) {
     // The frames have all been shown once more; they start again while the animation repeats.
@@ -522,6 +527,17 @@ public:
       auto scale = request.getScale();
       Asked asked{width, height, std::isfinite(scale) ? std::clamp(scale, 0.25f, 8.0f) : 1.0f,
                   request.getFill(), request.getPage()};
+      // Primaries that could be no display's are taken as sRGB's, as none at all are.
+      if (request.hasPrimaries()) {
+        auto named = request.getPrimaries();
+        display::color::Primaries primaries{{named.getRedX(), named.getRedY()},
+                                            {named.getGreenX(), named.getGreenY()},
+                                            {named.getBlueX(), named.getBlueY()},
+                                            {named.getWhiteX(), named.getWhiteY()}};
+        if (display::color::plausible(primaries)) {
+          asked.primaries = primaries;
+        }
+      }
       status = shown_.open(request.getPath().cStr(), asked, answer, pages);
     }
     answer.setStatus(status);

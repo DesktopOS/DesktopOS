@@ -255,6 +255,11 @@ private:
   bool ownerFocused_ = true;
   // The faces' generation the tree's measure was set for.
   uint64_t measured_ = 0;
+  // Whether the window's pixels are described as its output's preferred space, which it then draws
+  // in, and the primaries of the space its buffers were last drawn in. See
+  // services/color-proposal.md, The window library and the toolkit.
+  bool preferred_ = false;
+  display::color::Primaries drawnPrimaries_ = display::color::kSrgb;
   // What the compositor knows of the commands, and whether a coroutine is telling it. Ends the
   // host's watch of the commands with it.
   std::optional<CommandExport> exported_;

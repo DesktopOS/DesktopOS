@@ -298,8 +298,12 @@ the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO, and an SVG is dra
 ([below](#svg)). A picture is turned upright as its
 EXIF orientation says, and one larger than asked for is made smaller to fit, keeping its
 proportions: JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn
-smaller, smoothed through mipmaps. Its colors are converted to sRGB from the color profile the file
-carries, if it carries one, and taken as sRGB otherwise; an AVIF file's primaries and transfer
+smaller, smoothed through mipmaps. Its colors, and an animation's, are converted from the color
+profile the file carries, if it carries one, and from sRGB otherwise, into the space `open` names
+with `primaries`, which `ui::files::decode` takes from the window showing the preview, its output's
+space where that composes wide, or into sRGB; the answer's pixels say which, and the image the
+toolkit makes of them is tagged with it. A font's specimen, an SVG, a document's page and a
+recording's cover are sRGB. An AVIF file's primaries and transfer
 function count as its profile ([Skia's patch](../../ports/skia/README.md#patches)). A damaged file shows what decoded of it. A
 file larger than 128 MiB, or a picture of more than 64 Mi pixels as decoded, is too large.
 

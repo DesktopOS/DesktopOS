@@ -4,6 +4,7 @@
  *   SPDX-License-Identifier: MIT
  **********************************************************/
 #include "include/core/SkColor.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
 #include <algorithm>
@@ -272,6 +273,14 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   checks.check(near(colorAt(preview, 0.1f, 0.5f), SK_ColorRED) &&
                    near(colorAt(preview, 0.9f, 0.5f), SK_ColorBLUE),
                "with its pixels as they are");
+
+  // sRGB's red is (234, 51, 35) in Display P3, as a window drawing in it would be given it.
+  preview = co_await previewer.decode(png, 256, 256, 1, false, 0, display::color::kDisplayP3);
+  auto wideRed = colorAt(preview, 0.1f, 0.5f);
+  checks.check(preview.status == Status::Decoded && preview.image && preview.image->colorSpace() &&
+                   !preview.image->colorSpace()->isSRGB() && SkColorGetR(wideRed) < 0xf8 &&
+                   SkColorGetG(wideRed) > 0x20 && SkColorGetG(wideRed) < 0x50,
+               "a picture is given in the space asked for, converted from sRGB");
 
   preview = co_await previewer.decode(png, 16, 16);
   checks.check(preview.width == 64 && sized(preview, 16, 8),

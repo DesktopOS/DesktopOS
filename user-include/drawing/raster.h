@@ -4,6 +4,7 @@
 #include "include/core/SkPixmap.h"
 #include "include/core/SkSurface.h"
 #include <cstdint>
+#include <display/color.h>
 
 namespace desktop::drawing {
 // Borrowed BGRA storage. Dimensions are pixels; stride is bytes. Opaque unless `premultiplied`,
@@ -19,6 +20,26 @@ struct Raster {
     return premultiplied ? kPremul_SkAlphaType : kOpaque_SkAlphaType;
   }
 };
+
+// The space with `primaries` and sRGB's curve, as a window's output composes in
+// (window::Configuration::colorPrimaries): sRGB itself for sRGB's, and null for primaries that make
+// no space.
+inline sk_sp<SkColorSpace> spaceOf(const display::color::Primaries &primaries) {
+  if (primaries == display::color::kSrgb) {
+    return SkColorSpace::MakeSRGB();
+  }
+  auto matrix = display::color::toXyzD50(primaries);
+  if (!matrix) {
+    return nullptr;
+  }
+  skcms_Matrix3x3 gamut;
+  for (size_t row = 0; row < 3; ++row) {
+    for (size_t column = 0; column < 3; ++column) {
+      gamut.vals[row][column] = static_cast<float>(matrix->rows[row][column]);
+    }
+  }
+  return SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, gamut);
+}
 
 // The surface must be destroyed before its writable storage is reused or unmapped. Drawn in
 // `space`, it converts images and colors of other spaces into it; with none, it takes what it is
