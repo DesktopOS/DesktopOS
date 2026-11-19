@@ -1,0 +1,385 @@
+# Proposal: color management
+
+Status: proposal. Nothing described here is built. Today every pixel is taken as the display's
+own: window buffers, the compositor's surfaces and swapchains, the wallpaper and the cursor carry
+no color space, Skia converts nothing, and the display engine passes the bytes through. The one
+conversion in the system is the [Previewer](../library/ui/files.md#previews), which turns a
+picture into sRGB from the profile the file carries.
+
+This plans color management from the file or decoder to the light leaving the display: how a
+display is characterized, where content is converted to it, what the display engine does, how
+windows say what their pixels are, and what images, video, Vulkan and Chromium need. HDR is planned
+only far enough to leave room for it.
+
+## Why it matters on the machines at hand
+
+The three displays the system drives on the laptop differ widely, as their EDIDs describe them (the
+panel's and the Lenovo's from a Linux capture of 2026-11-18, the Dell's in
+[edid_dell.h](../drivers/edid_dell.h)):
+
+| Display | Gamut area in CIE xy, against sRGB's | sRGB by default | Bits a component |
+|---|---|---|---|
+| The laptop's panel | 66% | no | 8 |
+| Dell U2515H | 108%; each primary within 0.021 of sRGB's | yes | not given |
+| Lenovo T32p-20 | 134%; close to Display P3, a little short of its green | no | 10 |
+
+Shown as they are, sRGB pictures and the interface look oversaturated on the Lenovo and washed out
+on the panel, and only the Dell shows them about right. Conversion makes the Lenovo right; the panel
+can only be made right within its gamut, with sRGB's most saturated colors clipped to its edge.
+None of the three EDIDs describes HDR: the Lenovo's CTA-861 extension has video, audio and speaker
+blocks only.
+
+## The model
+
+- **A color description** says what a buffer's numbers mean: its primaries and white point, and its
+  transfer function. HDR adds luminances later. Anything undescribed is sRGB, which is what every
+  program draws today.
+- **A display's characterization** says how the display turns numbers into light: its primaries
+  and white, its response, and any calibration curves, from a profile or its EDID (see
+  [Characterizing a display](#characterizing-a-display)).
+- **Each output has a composition space**, the description the compositor composes that output's
+  frame in. It is **standard**, sRGB at 8 bits, or **wide**, the display's own primaries with
+  sRGB's transfer function at 10 bits, for a display whose gamut is meaningfully larger than
+  sRGB's.
+- **Content is converted twice at most.**
+  1. **Into the composition space**, by the compositor as it draws each window, the wallpaper and
+     its own decorations. Skia does this when the images and the surface they are drawn into are
+     both tagged, on the CPU and in Graphite's shaders. It is nothing for a window already in the
+     composition space, which on a standard output is every window that says nothing.
+  2. **From the composition space to the display**, by the display engine as it scans out: the
+     display's response, its calibration curves and the night light. On an output whose engine
+     cannot, the compositor folds this into the first conversion.
+- **Blending stays in the composition space's encoding,** on sRGB-encoded values, as it is today,
+  so antialiased text and translucent surfaces look as they do now. Blending in linear light would
+  change both and is not proposed.
+- **Colors outside the destination's gamut are clipped** (relative colorimetric, each channel
+  clamped after the conversion matrix), as Skia and skcms do. A perceptual mapping for content
+  much wider than its destination is [later work](#gamut).
+
+```
+decoder / app ──► window buffer, described (sRGB when it says nothing)
+                     │  conversion 1: compositor, per window (Skia; Graphite or raster)
+                     ▼
+               composed frame, in the output's composition space
+                     │  conversion 2: display engine, per pipe (or folded into 1)
+                     ▼
+               link (bit depth, dithering, range) ──► display
+```
+
+Keeping the composition space either sRGB or the display's primaries, rather than always a wide
+linear space as Windows' FP16 composition does, keeps every frame at 4 bytes a pixel. At 3840x2160
+and 60 Hz an FP16 swapchain would double what the display engine reads, on a laptop with one
+memory channel ([Working out a schedule](../drivers/amdgpu/README.md#working-out-a-schedule)).
+
+## Displays
+
+### Characterizing a display
+
+The compositor characterizes each display when it is connected, from the first of these that
+applies:
+
+1. **A profile the person chose for it,** an ICC file in `/User/Color` or `/Desktop/Color`, named
+   in `system.display.displays.<identity>.color`, the per-display settings the scale and mode
+   already live in ([displays.md](displays.md)).
+2. **A named space the person chose:** sRGB, Display P3 or Adobe RGB, for a monitor set to one of
+   those modes on its own menu, which its EDID cannot report.
+3. **Automatic, from its EDID:** the chromaticity of its primaries and white (base block bytes 25
+   to 34), with these rules:
+   - A display that says its default space is sRGB (byte 24, bit 2), or whose primaries are each
+     within 0.03 of sRGB's, is sRGB. The Dell is.
+   - Primaries that do not make a triangle around the white point, or a white far from daylight,
+     are taken as nonsense, and the display as sRGB.
+   - Its response is taken as sRGB's transfer function, not the EDID's gamma byte. Nearly every
+     EDID says 2.2, and sRGB content has always been shown on such displays as it is, so trusting
+     the byte would only lift every picture's shadows. A measured profile's response is used as
+     measured.
+   - DisplayID data, which newer panels may carry instead, is read as well once one is seen.
+4. **sRGB.** Outputs of the virtio GPU are always sRGB, since QEMU's EDID describes a window on
+   the host, not a display; so is FirmwareFb's, which has no EDID.
+
+A profile is read with skcms, which Skia already includes. A matrix and curves profile, which is
+what nearly every display profile is, is used exactly. A profile built on lookup tables (A2B and
+B2A) is used through skcms's approximation of it as a matrix and curves for the display engine,
+since DCN 1.0 has no 3D lookup table. The `vcgt` tag, where calibration software puts its
+per-channel curves, is not read by skcms; a small parser of ours reads it, and its curves go to the
+display engine. Only the compositor reads display profiles, and only from the two directories, which hold
+what a person installed or the system ships (see [storage.md](storage.md#what-the-user-volume-adds)
+for what the user volume is trusted with).
+
+There is no calibration tool in the system. A profile is made elsewhere, for instance with a
+colorimeter and DisplayCAL under Linux on the same machine, and copied to `/User/Color`. ArgyllCMS,
+which such tools are built on, is GPL, which the system does not take.
+
+### The display engine
+
+DCN 1.0 gives each pipe, between its surface and the blending of its planes, a degamma stage, a 3x4
+gamut remap matrix, a regamma stage and an output matrix ([Linux's DPP
+code](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/dpp/dcn10/dcn10_dpp_cm.c);
+its capabilities in `dcn10_resource.c`). The driver programs all of them as bypasses today but for
+the output matrix, which converts to YCbCr for the [4:2:2
+fallback](../drivers/amdgpu/README.md#displayport-displays). The second conversion maps onto them:
+
+- **Degamma** decodes the composition space's sRGB encoding to linear light with its ROM curve
+  (`CM_DGAM_CONTROL` mode 1). The ROM has a few other standard curves, and a table takes anything
+  else.
+- **The gamut remap matrix** converts linear light from the composition space's primaries to the
+  display's, and carries the night light's white point. On a wide output it is the identity but for
+  the night light.
+- **Regamma** encodes for the display's response, with its calibration curves applied after: a
+  piecewise linear table of 256 points in two RAMs, so a new table is written into the one not in
+  use and switched to at the next update.
+- **The output pipe** already dithers to 8 bits a component (spatial dithering, as Linux sets it),
+  so the extra precision these stages carry reaches the screen as dither rather than banding.
+
+The driver would program them under the timing generator's update lock, which it already takes to
+change a surface's layout and which Linux takes for a plane's color too, so a new transform is
+shown with the frame drawn for it. The hardware cursor is blended inside the same pipe, and Linux
+scales it to the SDR white level for an FP16 plane (`dcn10_set_cursor_sdr_white_level`), which
+suggests it passes through these blocks too and so must be drawn in the composition space; that
+wants checking on the laptop.
+
+The engine also scans out ARGB2101010, which the wide composition space needs, and FP16, which HDR
+may. The driver accepts only ARGB8888 today. ARGB2101010 is 4 bytes a pixel like ARGB8888, so the
+display reads no more memory for it, and the bandwidth calculation already assumes a 30-bit line
+buffer.
+
+For the link:
+
+- **Bit depth.** The panel's EDID says 8 bits a component and the Lenovo's 10. A 10-bit link is
+  worth having only where the bandwidth allows it with room to spare, and the Lenovo's 4K at 60 Hz
+  over HDMI 2.0 does not; dithering to 8 bits covers the rest. Proposed for later.
+- **Range.** RGB is sent at full range and the AVI InfoFrame leaves the quantization at its default.
+  A television may read a CTA video mode's default as limited range and crush the blacks; the
+  driver should read the EDID's video capability block and say full range explicitly where the sink
+  allows it.
+- **Colorimetry.** SDR RGB needs no signaling. BT.2020 and HDR metadata (DisplayPort's VSC and HDR
+  SDPs, HDMI's Dynamic Range and Mastering InfoFrame) belong to [HDR](#hdr).
+
+VirtioGpu and FirmwareFb have no such engine.
+
+### The display protocol
+
+[display.capnp](../drivers/display.capnp) gains:
+
+- In `OutputInfo`, whether the output's engine takes a color transform, and the pixel formats it
+  scans out beyond 32-bit XRGB.
+- `Output.setColor`: a degamma curve, a 3x4 matrix and a regamma curve per channel, as KMS's
+  `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` are. Each curve is the identity, sRGB's or a table. The
+  driver turns tables into its hardware's form and uses a ROM curve where the table is that curve.
+  The transform is shown with the output's next present or flush, and at once if none follows
+  within a refresh. Drivers without an engine answer `kNoCall`.
+- In [gpu.capnp](../drivers/gpu.capnp), `GpuResource.present` takes the 10-bit formats.
+
+Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
+of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
+a transform per plane; that is left to whatever proposal adds them.
+
+### Night light
+
+`system.display.night` sets a schedule (off, from sunset to sunrise, or between two times) and a
+color temperature. Sunset is reckoned from the coordinates `zone1970.tab` gives the chosen time
+zone's place ([time zones](time.md)), so no location service is needed. The compositor, which
+already owns each output's brightness, turns the temperature into a white point on the Planckian
+locus, and a chromatic adaptation from D65 to it, scaled so no channel exceeds full. That matrix is
+multiplied into the gamut remap, so the night light costs nothing a frame, also covers the cursor
+and any buffer shown as it is, and needs no redraw. A change of temperature eases in over a few
+seconds in a handful of steps; between the schedule's edges no timer runs.
+
+On an output without an engine the night light is part of the first conversion instead, so every
+window is converted while it is on.
+
+## Composition
+
+The compositor owns each output's color, as it owns the output's mode, scale and brightness. From
+the characterization it chooses the composition space and works out the engine's transform, and
+reports both, with the characterization's source and the display's gamut coverage, through
+`Compositor.outputs` for Settings and the `displays` command.
+
+- **Tagging.** The swapchain's images and the CPU path's raster surface are tagged with the
+  composition space, and each window's image with its description, so Skia converts as it draws.
+  Frames, captions, shadows and the desktop color are drawn from sRGB colors, which Skia converts
+  the same way. The cursor plane's image, workspace snapshots and translucent group surfaces are
+  in the composition space.
+- **The wallpaper** is decoded with the profile it carries, into the composition space, and
+  decoded again when that changes.
+- **A wide output** composes into an A2R10G10B10 swapchain, the same size as today's, and converts
+  every window that does not draw in its space: decoding sRGB, a matrix, encoding again, per pixel.
+  That is arithmetic in a pass whose cost is mostly memory traffic, but it is not measured.
+  Compression (DCC) of 10-bit images needs checking against the display's layouts.
+- **On the CPU path,** which QEMU, UTM and FirmwareFb use, the raster surface is tagged with the
+  display's characterization itself, so the first conversion does the second's work too, without
+  calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
+  so this costs nothing unless a person chooses another characterization.
+- **Showing a buffer as it is** ([windows.md](windows.md#showing-a-buffer-as-it-is)) takes only a
+  buffer in the composition space at first. Since DCN's blocks are per pipe, the plane could later
+  convert any description they can express (degamma by ROM or table, the matrix, the same regamma),
+  programmed with the flip that shows it.
+- **Screen capture,** which does not exist, would tag what it captures with the composition space.
+
+## Windows
+
+### Describing a window's pixels
+
+[window.capnp](compositor/window.capnp) gains a `ColorDescription`:
+
+- **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
+  three primaries as chromaticities.
+- **Transfer:** sRGB's, linear, gamma 2.2, BT.1886, or the seven parameters skcms describes curves
+  with. PQ and HLG come with [HDR](#hdr).
+- **Preferred:** whatever the window's configuration prefers, the composition space of its output
+  for the configuration the commit names. A program that renders into the display's space, as
+  Chromium can, says this rather than spelling out a display's primaries, and its buffer then
+  qualifies to be shown as it is.
+
+`Window.setColor` sets the description the next commit applies, as Wayland's color management
+protocol does, and a window starts as sRGB. `configure` carries the preferred description with
+the size and scale, and a new generation when it changes, as when the window moves to another
+output or the person chooses another profile.
+
+Descriptions are parametric only. A program with an ICC profile converts with skcms in its own
+process, or finds a parametric description that matches, so the compositor never parses a
+profile a program gave it. Chromium and Skia both convert this way already. The compositor checks
+a description's numbers: finite, primaries around their white, and a curve skcms can invert.
+
+`acquire` and `attach` gain `xrgb2101010` and `argb2101010` buffers, so a wide window's pixels
+are not banded by 8 bits.
+
+### The window library and the toolkit
+
+`Window::setColor` sets the description, and a `Frame` carries the preferred one. Toolkit windows
+stay sRGB, the description the interface's colors are chosen in
+([style.md](../library/ui/style.md)), but their raster surfaces are tagged sRGB, so a picture drawn
+into one with a profile of its own is converted rather than taken as bytes. A window host may
+choose to draw in the preferred description instead, in 10 bits on a wide output; Skia then
+converts the interface's sRGB colors as it draws them. The previews in Files and the file dialogs
+are the first to do so.
+
+The Previewer decodes into the description its client asks for, rather than always sRGB, so a
+Display P3 photograph keeps its gamut on the Lenovo, and the pixels
+[preview.capnp](../apps/previewer/preview.capnp) carries say what they are in.
+
+### Vulkan
+
+The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c)) offers only
+`SRGB_NONLINEAR` today, though RADV advertises `VK_EXT_swapchain_colorspace` (as its source and
+build options read; not checked on a running system). It would offer `DISPLAY_P3_NONLINEAR` and
+the linear spaces with the 10-bit formats, and `PASS_THROUGH_EXT`, which means the window's
+preferred description, and set the window's description from the swapchain's. The display surface
+the compositor presents through gains the 10-bit formats.
+
+### Chromium
+
+The Ozone platform ([DesktopOS-Ports](../../DesktopOS-Ports/chromium/README.md), patch 0025's
+`desktopos_screen.cc`) gives every display Chromium's default, sRGB at 8 bits a component. It would
+take the display color spaces and depth from the window's preferred description, which reaches it
+with each configuration as the scale does. Chromium then draws web content, pictures with their
+profiles, CSS's wide colors and video into that space, converting video's primaries and transfer
+as it already does and its YCbCr matrix in the sampler, and its window surface commits with the
+preferred description. Chromium tone maps HDR video for an SDR display itself.
+
+Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
+converted by the compositor wherever the composition space is wide.
+
+## Images
+
+- **Decoding.** Skia's decoders read the profiles PNG (`iCCP`, `sRGB`, or `gAMA` with `cHRM`),
+  JPEG (APP2) and WebP carry; GIF has none and is sRGB. Pictures are decoded in the process that
+  shows them, the Previewer's restricted helper above all, with skcms converting.
+- **Gaps in the decoders.** Skia's AVIF decoder, over libavif, reads no profile at all, neither the
+  ICC profile nor the primaries and transfer function (CICP) an AVIF file can carry instead, so a
+  phone's Display P3 photograph is taken as sRGB; libavif gives both, and a Skia patch
+  ([ports/skia](../ports/skia/README.md)) would pass them on. Its PNG decoder, over libpng, does not
+  read `cICP`. A JPEG that marks Adobe RGB only in its EXIF interoperability index is read as sRGB.
+- **Writing.** Skia is built without encoders, and nothing in the system writes pictures. Whatever
+  first does, a screen capture or a picture copied to the clipboard, embeds its description: PNG's
+  `cICP` for a named one, an ICC profile otherwise, which Skia's `SkWriteICCProfile` writes once
+  its source is built.
+- **Thumbnails** are not cached anywhere yet; a cache would keep each with its description.
+
+## Gamut
+
+Clipping keeps colors within the destination's gamut exact and moves those outside to its edge, a
+channel at a time, which can shift a saturated hue and flatten detail in it. That is the usual
+choice for an SDR desktop. Where a window is much wider than its output, a Display P3 photograph on
+the panel or BT.2020 video, a perceptual mapping would keep lightness and hue and reduce chroma
+toward the edge, in OKLCH as the [appearance colors](../library/ui/style.md) are made. It would run
+in the first conversion as a 3D table sampled by a Graphite runtime effect, for those windows only.
+Later work.
+
+Each display's coverage of sRGB and of Display P3, the overlap of their gamut triangles in CIE
+1976 u'v', is reported with its characterization, so Settings can say what a display can show.
+
+## HDR
+
+Nothing at hand can show HDR, so this stays a sketch that the rest leaves room for:
+
+- Descriptions gain PQ and HLG, a reference white and mastering luminances; displays' EDIDs give
+  their HDR static metadata block.
+- An HDR output composes in BT.2020 primaries with PQ at 10 bits, or in linear FP16 at twice the
+  memory traffic; SDR windows are placed at a reference white a person can set.
+- The link signals BT.2020 and HDR metadata. 4K at 60 Hz in 10 bits exceeds HDMI 2.0's TMDS rate,
+  so needs 4:2:2 or 4:2:0. DCN 1.0's regamma has no PQ ROM, so PQ is a table.
+- Chromium takes HDR display color spaces, and Vulkan offers `HDR10_ST2084` with
+  `vkSetHdrMetadataEXT`.
+- HDR content on an SDR display is tone mapped by its program; the compositor would tone map a
+  window described as PQ or HLG (BT.2390's EETF).
+
+## Settings and tools
+
+- `system.display.displays.<identity>.color`: automatic, sRGB, Display P3, Adobe RGB, or a
+  profile's path.
+- `system.display.night`: the schedule and the temperature.
+- Settings' Display page gains a color choice for each display, listing what automatic found and
+  the profiles in `/User/Color` and `/Desktop/Color`, and the night light.
+- The `displays` command prints each display's characterization and where it came from, its
+  primaries, white and coverage, the composition space and the engine's transform.
+
+## Testing
+
+- **On the build machine:** the EDID's color fields, from the Dell's EDID and the chromaticity
+  bytes of the panel's and the Lenovo's; the characterization rules; the matrices against skcms;
+  the night light's matrix, which must be the identity at 6500 K; DCN's encodings of the matrix and
+  of a regamma table; `vcgt` parsing; and Scene tests drawing described windows onto a CPU canvas of
+  each composition space.
+- **Under QEMU:** `setColor`'s checks and `configure`'s description; a characterization chosen for
+  a virtio output, exercising the CPU path's conversions. Every virtio output being sRGB keeps the
+  golden images as they are.
+- **On the laptop:** the engine's transform, through the timing generator's CRC of what it sends,
+  which DCN computes: an identity transform must give the bypass's CRC, and a transform to one
+  color the CRC of a frame of that color. Then by eye, the Lenovo in its own sRGB mode against the
+  system's conversion with the automatic characterization.
+
+## Phases
+
+1. **Characterization.** The EDID's chromaticity, sRGB bit and bit depth, and its colorimetry,
+   video capability and HDR blocks for later; the rules; `Compositor.outputs` and `displays`
+   report it; the per-display setting. Nothing changes on the screen.
+2. **The display engine, standard composition.** `Output.setColor`, DCN's degamma, matrix and
+   regamma, and the compositor sending each output's transform. sRGB content, the cursor and
+   buffers shown as they are become right on the Lenovo, and on the panel within its gamut.
+   Checked by CRC on the laptop.
+3. **Profiles.** ICC files and `vcgt` curves, and Settings' choice.
+4. **Night light.**
+5. **Described windows.** The protocol, the compositor's tagging and first conversion, the window
+   library and toolkit, the wallpaper's profile, the Previewer, and the AVIF decoder's profiles.
+   Wide content is converted correctly, clipped to sRGB.
+6. **Wide composition.** 10-bit swapchains and scanout, composing in the display's primaries on
+   wide displays, the preferred description, 10-bit window buffers and wide previews.
+7. **Vulkan and Chromium.** The WSI's color spaces, and Chromium's display color spaces (in
+   DesktopOS-Ports).
+
+Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
+matrix, range and chroma siting into the window protocol; HDR; 10-bit links; tagging screen
+captures and copied pictures.
+
+## Questions for review
+
+1. **Automatic from the EDID,** snapping near-sRGB displays to sRGB, so the panel and the Lenovo
+   are converted without anyone choosing; or sRGB until a person chooses. Recommended: the EDID.
+   On the panel this trades a uniformly paler picture for one whose ordinary colors are right and
+   whose most saturated ones clip together.
+2. **Wide composition** on a wide display, phase 6, at the cost of converting every undescribed
+   window there; or standard composition everywhere, which clips wide content to sRGB.
+   Recommended: wide.
+3. **Parametric descriptions only** from programs, never ICC. Recommended.
+4. **Clipping first,** perceptual mapping later. Recommended.

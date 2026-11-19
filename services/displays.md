@@ -118,7 +118,8 @@ workspace's button from one bar to the other moved the workspace.
 - **An absolute pointing device reaches only the first output.**
 
 Not built: mirroring for a projector, which needs either composing twice or scaling one
-composition, and a choice of whose size wins; a window shown on every workspace of its output, such
+composition, and a choice of whose size wins; color management, which
+[color-proposal.md](color-proposal.md) plans; a window shown on every workspace of its output, such
 as a call; a wallpaper per output, and an overview of every output's workspaces to drag between; an
 external monitor's brightness through DDC/CI, over the I2C line its EDID is read from. A monitor
 lit over HDMI that takes sound is an output the volume's popup offers

@@ -1154,7 +1154,8 @@ Limitations:
   last. How long has not been measured.
 - A file changed in place under the same path shows only once the setting next changes or the
   Compositor restarts.
-- Pixels are taken to be in the display's color space; an embedded profile is ignored.
+- Pixels are taken to be in the display's color space; an embedded profile is ignored. The
+  [color management proposal](color-proposal.md) plans otherwise.
 - On the GPU, the recorder uploads each composed image once and keeps its last 1,024 uploads
   ([vulkan.cpp](../library/drawing/vulkan.cpp)), so a replaced wallpaper's texture stays in GPU
   memory until newer uploads push it out.
