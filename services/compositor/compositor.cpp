@@ -5258,8 +5258,9 @@ desktop::SystemCallError Screen::activate(uint32_t window, uint64_t session) {
     return desktop::SystemCallError::kNotFound;
   }
   if (!activations_.take(session, monotonicNow())) {
-    desktop::base::logInfo("%s asked to bring a window forward, which it was not allowed to.",
-                           entry->application.c_str());
+    // Routine: a browser asks whenever it shows a window, and only one opened again may.
+    desktop::base::logDebug("%s asked to bring a window forward, which it was not allowed to.",
+                            entry->application.c_str());
     return desktop::SystemCallError::kAccessDenied;
   }
   if (auto *workspace = workspaces_.holding(window)) {

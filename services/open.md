@@ -410,7 +410,8 @@ hand.
 - **A restarted service can start a second instance.** An opening made after the Open service
   starts again and before a running instance has claimed it again starts another.
 - **No application opens web URLs.** Nothing installed declares `http` or `https`, so the `issue`
-  rule's URLs, and any web address plumbed, open nothing; the Chromium port does not take an intent.
+  rule's URLs, and any web address plumbed, open nothing. The Chromium port takes an intent's URL,
+  as the browser's single instance, but does not declare the schemes.
 - **Plumbing says little.** Text that opens nothing is noted in the log, and Files' status line says
   so for its own fields; a Terminal shows nothing.
 - **Plumbing takes a selection.** Nothing finds the word under the pointer or the caret, as Plan 9's
