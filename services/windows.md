@@ -1233,7 +1233,9 @@ and the program may then activate one window, once, within ten seconds
 ([activation.h](compositor/activation.h), tested on the build machine as `window activation`).
 Otherwise the call fails with `kAccessDenied`, so a program cannot pull the screen to itself
 unasked; the panel, overlays and dialogs get `kNoCall`. The application decides which window an
-opening brings forward, or opens a new one instead, which takes focus as any new window does.
+opening brings forward, or opens a new one instead, which takes focus as any new window does:
+[Settings](../apps/settings/README.md) shows the domain an opening names and brings its window
+forward.
 
 The suite's `useActivation` starts a child of itself whose window is a tab hidden behind the suite's
 own and shows a new workspace: the child's activation is refused until the suite allows its session,

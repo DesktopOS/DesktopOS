@@ -23,7 +23,8 @@ and **Power**:
   Arrangement. The menu is absent until the compositor answers.
 - **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
   titles, in alphabetical order, and choosing one opens a Settings window showing it, with the
-  [intent](../../services/open.md#intents) `settings:system.display`. The
+  [intent](../../services/open.md#intents) `settings:system.display`, or shows it in the Settings
+  window already open, which comes forward. The
   [Privacy](../settings/README.md#privacy) page follows them. The domains are read once, when the
   Shell starts, since their schemas are on the sealed system volume. The Settings application stays in **Apps** as
   well, opening on the first domain.
@@ -238,5 +239,3 @@ floating a window is Super+F.
 - The suite cannot press keys, so Super+Space reaching the panel is tested there only as far as the
   compositor's binding, and end to end only by the `launcher` golden image.
 - Entries a person defines, menus from services, and bundles on removable volumes are not listed.
-- A Settings row starts another Settings window even when one is open, since nothing finds a
-  running program's window to show it there.

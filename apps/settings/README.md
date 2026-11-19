@@ -4,6 +4,13 @@ Run `Settings` from the launcher or a shell. Its window opens
 [floating](../../services/windows.md#floating-windows) in the middle of the screen, 616 by 540
 units, or as much of that as fits.
 
+One Settings window runs at a time: Settings declares a
+[single instance](../../services/open.md#single-instances). Opening it again, from the launcher, by
+a `settings:` URL or by `Settings` run in a shell, shows the domain asked for in the window already
+open and brings that window forward ([activation](../../services/windows.md#activation)); the copy a
+shell started hands it what it was asked and ends at once. `Settings --smoke` opens a window of its
+own.
+
 The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks
 every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
 and builds one control per leaf key using the

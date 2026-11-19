@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <open/instance.h>
 #include <open/intent.h>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -156,9 +158,6 @@ int run(int argc, char **argv) {
   // on a domain with a settings: URL (apps/shell/launcher.md), which --domain overrides.
   bool smoke = false;
   std::string domain;
-  if (auto intent = open::takeIntent(); intent && intent->url.starts_with(open::kSettingsScheme)) {
-    domain = intent->url.substr(std::string_view(open::kSettingsScheme).size());
-  }
   bool window = true;
   for (int index = 1; index < argc && window; ++index) {
     if (std::strcmp(argv[index], "--smoke") == 0) {
@@ -172,14 +171,37 @@ int run(int argc, char **argv) {
   if (!window) {
     return runCommand(argc, argv);
   }
+  base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  // One window at a time: opened again, or run again from a shell, the window already open shows
+  // the domain asked for and comes forward, and the copy started from a shell ends at once
+  // (services/open.md#single-instances). A smoke test's window is its own.
+  auto domainOf = [](std::string_view url) {
+    return url.starts_with(open::kSettingsScheme)
+               ? std::string(url.substr(std::string_view(open::kSettingsScheme).size()))
+               : std::string();
+  };
+  std::optional<open::Instance> instance;
+  if (!smoke) {
+    open::Opening forwarded;
+    if (!domain.empty()) {
+      forwarded.intent.url = open::kSettingsScheme + domain;
+    }
+    instance.emplace(executor, forwarded);
+    if (instance->delivered()) {
+      return 0;
+    }
+    if (auto opened = domainOf(instance->first().intent.url); domain.empty()) {
+      domain = std::move(opened);
+    }
+  }
 
   // The system's settings only: an application shows its own in a window of its own.
   Registry registry({}, Registry::Scope::kSystem);
   if (!openRegistry(registry)) {
-    return 1;
-  }
-  base::Executor executor;
-  if (!executor.valid()) {
     return 1;
   }
   // The Privacy and Display pages follow the domains; settings:privacy and settings:displays open
@@ -203,7 +225,22 @@ int run(int argc, char **argv) {
   privacy.attach(application.host);
   displays.attach(application.host);
   executor.spawn(application.start());
+  if (instance) {
+    instance->start([&](open::Opening opening) {
+      if (auto shown = domainOf(opening.intent.url); !shown.empty()) {
+        application.form.select(shown);
+        application.host.invalidate();
+      }
+      executor.spawn([](FormWindow &application) -> base::Task {
+        (void)co_await application.host.window().activate();
+      }(application));
+    });
+  }
   executor.run();
+  // Openings from now on start another Settings rather than reaching one that is closing.
+  if (instance) {
+    instance->stop();
+  }
   privacy.stop();
   application.stop();
   executor.drain();

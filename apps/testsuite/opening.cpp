@@ -24,11 +24,13 @@
 #include <settings/opening.h>
 #include <spawn.h>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <window.rpc.h>
 
 // Opening: the Open service starts a program as itself, bounded by its own declaration and seeing
 // what an opened program sees (its data directory, the system volume, a private /tmp, what its
@@ -558,6 +560,12 @@ Answered openSingle(const std::string &path, const std::string &entry, const std
   return answered(answer);
 }
 
+// Whether an opening was given to a running instance.
+bool delivered(const Answered &answer) {
+  return (answer.status == SystemCallError::kSuccess) && answer.delivered &&
+         !answer.process.valid();
+}
+
 // A single-instance application: the first opening starts it, and each later one, by entry, by
 // file, by URL or by a copy of it started directly, is given to the running instance rather than
 // starting another; once that has ended, the next opening starts it again. SingleProbe, a bundle of
@@ -600,10 +608,6 @@ void single(Checks &checks, const std::string &root) {
   checks.expect(first.status == SystemCallError::kSuccess && !first.delivered &&
                     first.process.valid(),
                 true, "the first opening of a single-instance application starts it");
-  auto delivered = [](const Answered &answer) {
-    return (answer.status == SystemCallError::kSuccess) && answer.delivered &&
-           !answer.process.valid();
-  };
   checks.expect(delivered(openSingle(program, "Again", "single:again")), true,
                 "an entry of a running single instance is given to it");
   checks.expect(delivered(openSingle(program, "", "", sound)), true,
@@ -651,6 +655,80 @@ void single(Checks &checks, const std::string &root) {
   if (madeApps) {
     (void)rmdir("/User/Apps");
   }
+}
+
+// How many windows Settings has open, or -1 if the compositor could not say.
+int settingsWindows() {
+  auto connection = base::openService("windows");
+  if (!connection.ok()) {
+    return -1;
+  }
+  base::rpc::Client transport(connection.handles.service.take(), rpc::Compositor::kInterfaceId);
+  rpc::Compositor::Client compositor(transport);
+  auto request = compositor.windowsRequest();
+  request.setSince(0);
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return -1;
+  }
+  int count = 0;
+  for (auto window : answer.results().getWindows()) {
+    count += (std::string_view(window.getApplication().cStr()) == "Settings") &&
+             (window.getKind() == ::WindowKind::WINDOW);
+  }
+  return count;
+}
+
+// Settings runs once: started from a shell it claims its instance, and opened again by its entry or
+// a settings: URL, or run again as a command line, it is given the opening rather than started. See
+// apps/settings/README.md.
+void settingsOnce(Checks &checks) {
+  auto connection = base::openService("loader");
+  if (!connection.ok()) {
+    ++checks.failures;
+    return;
+  }
+  base::rpc::Client transport(connection.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName("Settings");
+  auto arguments = request.initArguments(3);
+  arguments.set(0, "Settings");
+  arguments.set(1, "--domain");
+  arguments.set(2, "system.display");
+  auto launched = request.send().wait();
+  if (!launched.ok()) {
+    desktop::base::logError("Opening: Settings could not be started: %ld.",
+                            static_cast<long>(launched.status()));
+    ++checks.failures;
+    return;
+  }
+  auto first = launched.handles.process.take();
+
+  // It has claimed its instance once its window is open.
+  auto open = false;
+  for (int waited = 0; (waited < 1000) && !open; ++waited) {
+    open = settingsWindows() == 1;
+    if (!open) {
+      usleep(10'000);
+    }
+  }
+  checks.expect(open, true, "Settings started from a shell opening one window");
+  if (open) {
+    const std::string settings = "/Desktop/Apps/Settings";
+    checks.expect(delivered(openSingle(settings, "Settings", "settings:privacy")), true,
+                  "opening Settings again gives the running window the domain");
+    checks.expect(delivered(openSingle("", "", "settings:system.appearance")), true,
+                  "a settings: URL reaches the running Settings");
+    checks.expect(command({"Settings", "--domain", "system.display"}), kAllowed,
+                  "Settings run again as a command line hands over its domain and ends");
+    checks.expect(settingsWindows(), 1, "the windows Settings has open once opened again");
+  }
+  try {
+    first.terminate(0);
+  } catch (const std::exception &) {
+  }
+  (void)exitOf(first);
 }
 
 // An opened bundle saves its own settings, which are in its data directory rather than under the
@@ -1337,6 +1415,7 @@ int useOpening(const std::string &root) {
   bundled(checks, root, outside);
   handled(checks, root);
   single(checks, root);
+  settingsOnce(checks);
   ownSettings(checks);
   widened(checks, outside);
   shared(checks, outside);
