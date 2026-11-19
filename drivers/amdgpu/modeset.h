@@ -103,7 +103,7 @@ inline StreamAttributes dpStreamAttributes(const display::Timing &timing,
   constexpr uint32_t kComponentDepth8 = 1u << 24;
   constexpr uint32_t kPixelEncodingYcbcr422 = 1;
   constexpr uint32_t kMisc0Depth8 = 0x20u << 24;
-  // MISC0's YCbCr 4:2:2 (bits 2:1 at 1), YCbCr (bit 3) and BT.709 (bit 4).
+  // MISC0's YCbCr 4:2:2 (bits 2:1 at 1), CTA (limited) range (bit 3) and BT.709 (bit 4).
   constexpr uint32_t kMisc0Ycbcr422Bt709 = 0x1au << 24;
   auto ycbcr422 = encoding == dp::Encoding::kYcbcr422;
   auto horizontalStart = timing.horizontalTotal - timing.width - timing.horizontalSyncOffset;

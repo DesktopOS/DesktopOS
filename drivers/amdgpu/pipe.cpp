@@ -27,8 +27,9 @@ constexpr uint32_t kArbMinRequestsOutstanding = 0x00440000;
 constexpr uint32_t kArbMinRequestsOutstandingMask = 0x01ff0000;
 
 // What amdgpu's commits gave the pipe besides the schedule: the output pipe's bit depth reduction
-// (none, with spatial dithering's random parts set up as opp1_program_fmt leaves them, its RGB
-// randomness off for YCbCr), its pixel encoding (opp1_set_pixel_encoding: YCbCr 4:2:2 with
+// (spatial dithering to 8 bits a component with high-pass and RGB randomness, as
+// resource_build_bit_depth_reduction_params gives an 8-bit stream by default, its RGB randomness
+// off for YCbCr), its pixel encoding (opp1_set_pixel_encoding: YCbCr 4:2:2 with
 // subsampling mode 2), and its clamp and dynamic expansion for 8 bits a component, which
 // opp1_set_dyn_expansion gives HDMI and DisplayPort but not eDP, the line buffer's format and
 // partitions for an unscaled picture, and the color blocks' bypasses and the output matrix: the
