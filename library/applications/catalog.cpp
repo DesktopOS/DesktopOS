@@ -166,6 +166,12 @@ const Entry *Catalog::forProgram(std::string_view application) const {
   return first;
 }
 
+bool Catalog::single(std::string_view application) const {
+  return std::ranges::any_of(single_, [&](const std::string &named) {
+    return named.starts_with('/') ? named == application : filesystem::sameName(named, application);
+  });
+}
+
 bool Catalog::read() {
   if (!systemRead_) {
     systemRead_ = true;
@@ -200,24 +206,28 @@ bool Catalog::read() {
       }
 
       if (application.launch.empty() && application.opens.types.empty() &&
-          application.opens.schemes.empty()) {
+          application.opens.schemes.empty() && !application.single) {
         continue;
       }
 
       auto program = roots_.system + '/' + declaration.program;
       if (!isFile(program)) {
-        systemProblems_.push_back(path + " has launch entries or opens files, but " +
-                                  roots_.system + " does not hold " + declaration.program + ".");
+        systemProblems_.push_back(path + " describes an application, but " + roots_.system +
+                                  " does not hold " + declaration.program + ".");
         continue;
       }
       addEntries(application, declaration.program, program, {}, system_);
       addHandler(application, declaration.program, program, {}, systemHandlers_);
+      if (application.single) {
+        systemSingle_.push_back(declaration.program);
+      }
     }
     std::ranges::sort(barItems_);
   }
 
   std::vector<Entry> entries;
   std::vector<Handler> handlers;
+  std::vector<std::string> single;
   std::vector<std::string> problems = systemProblems_;
   std::vector<std::string> bundles;
   std::vector<std::string> directories;
@@ -257,6 +267,9 @@ bool Catalog::read() {
     }
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
+    if (application.single) {
+      single.push_back(program);
+    }
   }
 
   auto replaced = [&](const std::string &program) {
@@ -275,15 +288,21 @@ bool Catalog::read() {
       handlers.push_back(handler);
     }
   }
+  for (const auto &program : systemSingle_) {
+    if (!replaced(program)) {
+      single.push_back(program);
+    }
+  }
 
   std::ranges::sort(entries, lessByName<Entry>);
   std::ranges::sort(handlers, lessByName<Handler>);
   std::ranges::sort(bundles);
   std::ranges::sort(directories);
 
-  auto changed = (entries != entries_) || (handlers != handlers_);
+  auto changed = (entries != entries_) || (handlers != handlers_) || (single != single_);
   entries_ = std::move(entries);
   handlers_ = std::move(handlers);
+  single_ = std::move(single);
   problems_ = std::move(problems);
   bundles_ = std::move(bundles);
   directories_ = std::move(directories);

@@ -180,6 +180,11 @@ struct Application {
   // security.md#the-review-sheet.
   std::vector<std::pair<std::string, std::string>> reasons;
 
+  // `"instances": "single"`: one running instance at a time, which the Open service gives each
+  // later opening rather than starting another (services/open.md#single-instances). False for
+  // `"multiple"`, the default, where every opening starts a process.
+  bool single = false;
+
   bool operator==(const Application &) const = default;
 };
 

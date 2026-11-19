@@ -35,6 +35,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <open.rpc.h>
+#include <open/instance.h>
 #include <open/intent.h>
 #include <poll.h>
 #include <service_registry.capnp.h>
@@ -110,6 +111,12 @@
 //   AccessProbe intent <url> [<file>...]
 //                                checks that it was opened with an intent of <url> and <file>s,
 //                                and reads each
+//   AccessProbe instance [<argument>...]
+//                                runs as its application's single instance, recording each opening
+//                                in `openings` in its data directory, one to a line, reading each
+//                                file given, until it is opened with the URL single:end; started
+//                                with an instance running, hands it <argument>s and exits; kRefused
+//                                when it may not claim the instance
 //   AccessProbe widened <path> [write]
 //                                checks that <path> is missing, or with `write` that writing it is
 //                                refused, writes a byte to the channel it was given as startup
@@ -505,6 +512,62 @@ int probeIntent(const char *url, std::vector<const char *> files) {
     }
   }
   return kAllowed;
+}
+
+// Runs as a single-instance application (services/open.md#single-instances): records each opening
+// in `openings` in its data directory as its URL, its arguments and its files, each file followed
+// by whether it could be read, until one has the URL single:end. Started while an instance runs,
+// it hands that instance its arguments and exits.
+int probeInstance(const char *name, std::vector<const char *> arguments) {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return kFailed;
+  }
+  desktop::open::Opening forwarded;
+  forwarded.arguments.assign(arguments.begin(), arguments.end());
+  desktop::open::Instance instance(executor, forwarded);
+  if (instance.delivered()) {
+    return kAllowed;
+  }
+  if (!instance.running()) {
+    return kRefused;
+  }
+
+  std::string program(name);
+  auto path = "/User/State/" + program.substr(program.rfind('/') + 1) + "/openings";
+  int result = kAllowed;
+  auto record = [&](const desktop::open::Opening &opening) {
+    std::string line = opening.intent.url + "|";
+    for (const auto &argument : opening.arguments) {
+      line += argument + " ";
+    }
+    line += "|";
+    for (const auto &file : opening.intent.files) {
+      line +=
+          file.path + (probeFile("read", file.path.c_str()) == kAllowed ? " read " : " unread ");
+    }
+    line += "\n";
+    int descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if ((descriptor < 0) ||
+        (write(descriptor, line.data(), line.size()) != static_cast<ssize_t>(line.size()))) {
+      result = kFailed;
+    }
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    if (opening.intent.url == "single:end") {
+      instance.stop();
+      executor.stop();
+    }
+  };
+  record(instance.first());
+  if (instance.running()) {
+    instance.start(record);
+    executor.run();
+  }
+  instance.stop();
+  executor.drain();
+  return result;
 }
 
 // Whether `path` is missing, or with `action` "write" refused to be written, until the launcher,
@@ -1106,6 +1169,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc >= 3) && !strcmp(argv[1], "files")) {
     return probeFiles(std::vector<const char *>(argv + 2, argv + argc));
+  }
+  if ((argc >= 2) && !strcmp(argv[1], "instance")) {
+    return probeInstance(argv[0], std::vector<const char *>(argv + 2, argv + argc));
   }
   if ((argc >= 3) && !strcmp(argv[1], "intent")) {
     return probeIntent(argv[2], std::vector<const char *>(argv + 3, argv + argc));

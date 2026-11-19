@@ -76,7 +76,7 @@ int run() {
   write(roots.system + "/ls", "program");
   roots.icons = std::string(base) + "/Apps.icons";
   write(roots.manifests + "/settings.json",
-        R"({"program":"Settings","uses":["windows"],"application":{"launch":[
+        R"({"program":"Settings","uses":["windows"],"application":{"instances":"single","launch":[
              {"name":"Settings","keywords":["preferences"],"icon":"settings"}]}})");
   write(roots.manifests + "/terminal.json",
         R"({"program":"Terminal","application":{"launch":[{"name":"terminal"},
@@ -139,12 +139,14 @@ int run() {
            "A system handler is known by its name and starts the system's program.");
   }
   expect(catalog.entries().size() == 3, "A program that only opens files has no entries.");
+  expect(catalog.single("Settings") && catalog.single("settings") && !catalog.single("Terminal"),
+         "A system program declaring a single instance is known by its name, ignoring case.");
 
   // Bundles.
   makeDirectory(roots.user);
   makeBundle(roots, "Doom",
              R"({"program":"Doom","uses":["windows"],"application":{"launch":[{"name":"Doom"}],
-                 "opens":{"types":["application/x-doom"]}}})");
+                 "opens":{"types":["application/x-doom"]},"instances":"single"}})");
   makeBundle(roots, "Viewer", R"({"program":"Viewer"})");
   makeBundle(roots, "settings",
              R"({"program":"settings","application":{"launch":[{"name":"My Settings"}]}})");
@@ -177,6 +179,10 @@ int run() {
   expect(catalog.forProgram(roots.user + "/Doom/Doom") != nullptr &&
              catalog.forProgram("Doom") == nullptr,
          "A bundle's program is found by its path, as the Loader names it.");
+  expect(catalog.single(roots.user + "/Doom/Doom") && !catalog.single("Doom"),
+         "A bundle declaring a single instance is known by its program's path.");
+  expect(!catalog.single("Settings"),
+         "A bundle sharing a system program's name decides how many of it run.");
   expect(hasProblem(catalog, "Broken/Manifest.json"), "An invalid section is reported.");
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");

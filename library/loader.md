@@ -267,7 +267,10 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   as it is. A widening may name a `grantor`, the running program whose files they are, as a drag's
   source is: each must then be wholly within what the grantor sees, and is given only as it sees it,
   read only where it may only read and hidden where it hides (`view::seenBy` in
-  [view.h](../user-include/filesystem/view.h)). Files widened `chosen`, as a person chose them in a
+  [view.h](../user-include/filesystem/view.h)). It may name an `asker` too, which the grantor must
+  be or must have launched, as a launch's `asker` is checked, so the Open service can give a
+  running [single instance](../services/open.md#single-instances) the file a Terminal's shell sees.
+  Files widened `chosen`, as a person chose them in a
   file dialog just now, may be written even where they are startup files the namespace protects
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.

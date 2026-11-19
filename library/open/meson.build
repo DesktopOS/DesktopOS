@@ -1,6 +1,7 @@
-# Intents, recent documents, and the Open service's interface, which the programs it opens, the
-# desktop that opens them and the file dialogs that reach it all use; see services/open.md. The
-# schema's code is here rather than in each, as libwindow.so carries the window schema.
+# Intents, single instances, recent documents, and the Open service's interface, which the
+# programs it opens, the desktop that opens them and the file dialogs that reach it all use; see
+# services/open.md. The schema's code is here rather than in each, as libwindow.so carries the
+# window schema.
 
 open_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
   '-fmacro-prefix-map=../library/=',
@@ -10,7 +11,7 @@ open_shared_libraries = {}
 foreach build, options : library_builds
   open_library = static_library(
     options['prefix'] + 'open',
-    files('intent.cpp', 'recent.cpp'),
+    files('instance.cpp', 'intent.cpp', 'recent.cpp'),
     sources: system_call_generated_headers + [capnp_generated['open'][0], capnp_rpc_generated['open']],
     cpp_args: open_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
     pic: true,

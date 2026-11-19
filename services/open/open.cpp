@@ -34,6 +34,7 @@
 #include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
+#include <open/instance.h>
 #include <open/intent.h>
 #include <optional>
 #include <policy.rpc.h>
@@ -206,7 +207,7 @@ std::string folderNote(const std::string &application, bool write) {
 }
 
 // What a launch through the Loader asks for, beyond the program and its arguments.
-struct Opening {
+struct Asked {
   std::string name;
   std::vector<std::string> arguments;
   Intent intent;
@@ -224,12 +225,16 @@ struct Opening {
 
   // Whether a refusal of the files is tried again, given only to read, and so is not logged.
   bool retried = false;
+
+  // Whether an application declaring a single instance that is running is given this rather than
+  // started again, as every opening but a command line's is (services/open.md#single-instances).
+  bool instance = true;
 };
 
 // Opens programs through the Loader, for every caller.
 class Broker {
 public:
-  explicit Broker(base::Executor &executor) : executor_(executor) {}
+  explicit Broker(base::Executor &executor) : executor_(executor), instancesLock_(executor) {}
 
   base::Executor &executor() { return executor_; }
   Look &look() { return look_; }
@@ -243,11 +248,13 @@ public:
   // Adds files, each a path and whether it may be written, to what the running program `session`
   // sees, through the Loader, as `grantor` sees them when it is not zero, setting `application`,
   // when given, to the program as the Loader names it, and `given` to what was added.
+  // `asker`, when not zero, is the program that asked for them, which `grantor` must be or must
+  // have launched.
   base::Async<SystemCallError> widen(uint64_t session,
                                      std::vector<std::pair<std::string, bool>> files, bool chosen,
                                      uint64_t grantor, std::string *application = nullptr,
                                      std::vector<std::pair<std::string, bool>> *given = nullptr,
-                                     bool optional = false) {
+                                     bool optional = false, uint64_t asker = 0) {
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       co_return opened.status();
@@ -266,6 +273,7 @@ public:
     request.setChosen(chosen);
     request.setGrantor(grantor);
     request.setOptional(optional);
+    request.setAsker(asker);
     auto widened = co_await request.send();
     transport.stop();
     if (widened.ok() && application) {
@@ -708,7 +716,8 @@ public:
   // `paths` it declares it reads with them, as `grantor` sees them when it is not zero, leaving out
   // what that program does not see. False if they could not be given.
   base::Async<bool> giveRelated(uint64_t session, const std::string &application,
-                                const std::vector<std::string> &paths, uint64_t grantor) {
+                                const std::vector<std::string> &paths, uint64_t grantor,
+                                uint64_t asker = 0) {
     auto siblings = related(application, paths);
     if (siblings.empty()) {
       co_return true;
@@ -717,7 +726,8 @@ public:
     for (auto &sibling : siblings) {
       files.emplace_back(std::move(sibling), false);
     }
-    auto status = co_await widen(session, std::move(files), false, grantor, nullptr, nullptr, true);
+    auto status =
+        co_await widen(session, std::move(files), false, grantor, nullptr, nullptr, true, asker);
     if (status != SystemCallError::kSuccess) {
       base::logWarning("The files related to what %s was given were not given: %ld.",
                        application.c_str(), static_cast<long>(status));
@@ -739,8 +749,43 @@ public:
   }
 
   // Starts a program as itself and returns its process, or an invalid process with `status` saying
-  // why not.
-  base::Async<base::Process> open(Opening opening, SystemCallError &status) {
+  // why not. An application declaring a single instance that is running is given the opening
+  // instead, which sets `delivered` and returns no process (services/open.md#single-instances).
+  base::Async<base::Process> open(Asked opening, SystemCallError &status,
+                                  bool *delivered = nullptr) {
+    if (delivered) {
+      *delivered = false;
+    }
+    auto application = identityOf(opening.name);
+    auto single = opening.instance && !application.empty() && this->single(application);
+
+    // Held until a new instance is registered, so an opening made meanwhile finds it rather than
+    // starting another.
+    std::optional<base::AsyncMutex::Guard> held;
+    if (single) {
+      held.emplace(co_await instancesLock_.lock());
+      if (auto *running = instance(application)) {
+        Opening given{.intent = opening.intent};
+        if (!opening.arguments.empty()) {
+          given.arguments.assign(opening.arguments.begin() + 1, opening.arguments.end());
+        }
+        status = co_await deliver(*running, given, opening.grantor, opening.asker);
+        if (status != SystemCallError::kPeerClosed) {
+          if ((status != SystemCallError::kSuccess) &&
+              (!opening.retried || (status != SystemCallError::kAccessDenied))) {
+            base::logWarning("%s's running instance was not given what it was opened with: %ld.",
+                             application.c_str(), static_cast<long>(status));
+          }
+          if (delivered) {
+            *delivered = (status == SystemCallError::kSuccess);
+          }
+          co_return base::Process();
+        }
+        // It has ended, or stopped taking openings as it ends: another is started.
+        forget(application);
+      }
+    }
+
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       status = opened.status();
@@ -754,7 +799,7 @@ public:
 
     // What it sees whenever it is opened, as the person chose it.
     auto asked = SystemCallError::kSuccess;
-    auto kept = co_await chosenFolders(identityOf(opening.name), asked);
+    auto kept = co_await chosenFolders(application, asked);
 
     auto request = loader.launchRequest();
     request.setName(opening.name.c_str());
@@ -785,8 +830,8 @@ public:
     }
 
     // A program that opens no windows runs in a Terminal, as a person starting it expects, unless
-    // it has an intent to take, which a Terminal could not pass on.
-    request.setTerminal(opening.terminal && opening.intent.empty());
+    // it has openings to take, which a Terminal could not pass on.
+    request.setTerminal(opening.terminal && opening.intent.empty() && !single);
     if (!opening.intent.empty()) {
       auto grants = request.initGrants(static_cast<unsigned>(opening.intent.files.size()));
       for (unsigned index = 0; index < grants.size(); ++index) {
@@ -801,21 +846,37 @@ public:
       for (const auto &file : opening.intent.files) {
         paths.push_back(file.path);
       }
-      auto siblings = related(identityOf(opening.name), paths);
+      auto siblings = related(application, paths);
       auto relatedGrants = request.initRelated(static_cast<unsigned>(siblings.size()));
       for (unsigned index = 0; index < relatedGrants.size(); ++index) {
         relatedGrants[index].setPath(siblings[index].c_str());
       }
+    }
 
-      auto intent = sendIntent(opening.intent);
-      if (!intent.valid()) {
+    // The intent, as the program's first opening. A single instance is always given the channel,
+    // and its other end is kept for the openings after.
+    base::Channel openings;
+    if (single || !opening.intent.empty()) {
+      base::ChannelPair pair;
+      try {
+        pair = base::Channel::create();
+      } catch (const std::exception &thrown) {
         transport.stop();
-        status = SystemCallError::kNoMemory;
+        status = base::errorOf(thrown);
         co_return base::Process();
+      }
+      if (auto written = writeOpening(pair.first, {.intent = opening.intent});
+          written != SystemCallError::kSuccess) {
+        transport.stop();
+        status = written;
+        co_return base::Process();
+      }
+      if (single) {
+        openings = std::move(pair.first);
       }
       request.initHandleIds(1).set(0, base::kIntentStartupHandle);
       request.handles.handles.emplace_back(
-          base::OwnedHandle(Handle(static_cast<uint64_t>(intent.release()))));
+          base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
     }
 
     auto launched = co_await request.send();
@@ -825,7 +886,7 @@ public:
       for (const auto &file : opening.intent.files) {
         given.emplace_back(file.path, file.write);
       }
-      (void)co_await remember(identityOf(opening.name), given);
+      (void)co_await remember(application, given);
     }
     if (!launched.ok()) {
       status = launched.status();
@@ -838,8 +899,55 @@ public:
       }
       co_return base::Process();
     }
+    if (single) {
+      instances_.push_back({application, launched.results().getSession(), std::move(openings)});
+    }
     status = SystemCallError::kSuccess;
     co_return launched.handles.process.take();
+  }
+
+  // Whether the application declares a single instance (services/open.md#single-instances).
+  bool single(const std::string &application) {
+    catalog_.read();
+    return catalog_.single(application);
+  }
+
+  // Makes the running program `session`, the application `application`, its instance, setting
+  // `openings` to the end its openings arrive on; or gives `opening` to the instance already
+  // running, its files as `session` sees them, setting `delivered`. With `rejoin`, nothing is
+  // delivered, and an instance already running is kBusy. See Open.claim.
+  base::Async<SystemCallError> claim(uint64_t session, const std::string &application,
+                                     const Opening &opening, bool rejoin, base::Channel &openings,
+                                     bool &delivered) {
+    delivered = false;
+    auto held = co_await instancesLock_.lock();
+    if (auto *running = instance(application)) {
+      if (running->session == session) {
+        // Claiming again while it holds the claim: it is given a new channel below.
+        forget(application);
+      } else if (rejoin && (running->openings.peerId() != 0)) {
+        co_return SystemCallError::kBusy;
+      } else if (!rejoin) {
+        auto status = co_await deliver(*running, opening, session, 0);
+        if (status != SystemCallError::kPeerClosed) {
+          delivered = (status == SystemCallError::kSuccess);
+          co_return status;
+        }
+        forget(application);
+      } else {
+        forget(application);
+      }
+    }
+
+    base::ChannelPair pair;
+    try {
+      pair = base::Channel::create();
+    } catch (const std::exception &thrown) {
+      co_return base::errorOf(thrown);
+    }
+    instances_.push_back({application, session, std::move(pair.first)});
+    openings = std::move(pair.second);
+    co_return SystemCallError::kSuccess;
   }
 
   // The application `name` opens, as the Loader names it to its services: an installed bundle's
@@ -885,6 +993,74 @@ public:
   }
 
 private:
+  // A single-instance application's running instance: its session, and the end of the channel its
+  // openings are written to, whose reader it is. See services/open.md#single-instances.
+  struct Running {
+    std::string application;
+    uint64_t session = 0;
+    base::Channel openings;
+  };
+
+  // The running instance of `application`, or null. Only while instancesLock_ is held, since the
+  // list changes under it.
+  Running *instance(const std::string &application) {
+    auto found = std::ranges::find_if(instances_, [&](const Running &running) {
+      return application.starts_with('/') ? running.application == application
+                                          : filesystem::sameName(running.application, application);
+    });
+    return (found == instances_.end()) ? nullptr : &*found;
+  }
+
+  void forget(const std::string &application) {
+    std::erase_if(instances_, [&](const Running &running) {
+      return application.starts_with('/') ? running.application == application
+                                          : filesystem::sameName(running.application, application);
+    });
+  }
+
+  // Gives the running instance an opening: first the intent's files, as `grantor` sees them when it
+  // is not zero, for `asker`, with the files beside them it declares it reads with them; then the
+  // opening itself. kPeerClosed when it has ended or stopped taking openings, so another is to be
+  // started; kBusy when it has left too many unread.
+  base::Async<SystemCallError> deliver(Running &running, const Opening &opening, uint64_t grantor,
+                                       uint64_t asker) {
+    if (running.openings.peerId() == 0) {
+      co_return SystemCallError::kPeerClosed;
+    }
+    // The list changes only under the lock, which the caller holds throughout, so `running` stays.
+    std::vector<std::pair<std::string, bool>> files;
+    std::vector<std::string> paths;
+    for (const auto &file : opening.intent.files) {
+      files.emplace_back(file.path, file.write);
+      paths.push_back(file.path);
+    }
+    if (!files.empty()) {
+      auto status =
+          co_await widen(running.session, files, false, grantor, nullptr, nullptr, false, asker);
+      if (status == SystemCallError::kNotFound) {
+        co_return SystemCallError::kPeerClosed;
+      }
+      if (status != SystemCallError::kSuccess) {
+        co_return status;
+      }
+      (void)co_await giveRelated(running.session, running.application, paths, grantor, asker);
+    }
+
+    auto status = writeOpening(running.openings, opening);
+    if (status == SystemCallError::kNotReady) {
+      base::logWarning("%s's running instance has left its openings unread.",
+                       running.application.c_str());
+      co_return SystemCallError::kBusy;
+    }
+    if (status != SystemCallError::kSuccess) {
+      co_return status;
+    }
+    if (!files.empty()) {
+      (void)co_await remember(running.application, files);
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
   bool readRegistry() {
     const int descriptor = ::open(applications::kTypesPath, O_RDONLY);
     if (descriptor < 0) {
@@ -907,6 +1083,12 @@ private:
   std::string registry_;
   applications::Types types_;
   Look look_;
+
+  // The running instances of single-instance applications, and the lock held while one is found,
+  // started or given an opening, so that an opening made while the first starts it finds it rather
+  // than starting another.
+  std::vector<Running> instances_;
+  base::AsyncMutex instancesLock_;
 };
 
 // A URL's scheme in lower case, or empty for one without a valid scheme.
@@ -954,7 +1136,7 @@ public:
     std::string path = context.params().getPath().cStr();
     std::string name = context.params().getEntry().cStr();
 
-    Opening opening;
+    Asked opening;
     opening.grantor = session_;
     auto given = context.params().getIntent();
     opening.intent.url = given.getUrl().cStr();
@@ -988,12 +1170,13 @@ public:
     }
 
     auto status = SystemCallError::kSuccess;
-    auto process = co_await broker_.open(std::move(opening), status);
-    if (!process.valid()) {
+    auto delivered = false;
+    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    if (!process.valid() && !delivered) {
       context.fail(status);
       co_return;
     }
-    reply(context, process);
+    reply(context, process, delivered);
     co_return;
   }
 
@@ -1031,7 +1214,7 @@ public:
   }
 
   base::rpc::Handled files(FilesContext context) override {
-    Opening opening;
+    Asked opening;
     opening.grantor = session_;
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
@@ -1071,13 +1254,14 @@ public:
     }
 
     auto status = SystemCallError::kSuccess;
-    auto process = co_await broker_.open(std::move(opening), status);
-    if (!process.valid()) {
+    auto delivered = false;
+    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    if (!process.valid() && !delivered) {
       context.fail(status);
       co_return;
     }
     context.results().setApplication(chosen.c_str());
-    reply(context, process);
+    reply(context, process, delivered);
     co_return;
   }
 
@@ -1140,7 +1324,7 @@ public:
     }
     const auto &rule = rules[static_cast<size_t>(matched)];
 
-    Opening opening;
+    Asked opening;
     std::string chosen;
     auto results = context.results();
     if (!rule.url.empty()) {
@@ -1213,20 +1397,21 @@ public:
     // A file is given to write where its owner may write it, and to read where it may only read it,
     // which the Loader alone knows: a refusal of the first is a file seen only to read.
     auto status = SystemCallError::kSuccess;
+    auto delivered = false;
     auto retry = opening;
     opening.retried = !opening.intent.files.empty();
-    auto process = co_await broker_.open(std::move(opening), status);
-    if (!process.valid() && (status == SystemCallError::kAccessDenied) &&
+    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    if (!process.valid() && !delivered && (status == SystemCallError::kAccessDenied) &&
         !retry.intent.files.empty()) {
       retry.intent.files.front().write = false;
-      process = co_await broker_.open(std::move(retry), status);
+      process = co_await broker_.open(std::move(retry), status, &delivered);
     }
-    if (!process.valid()) {
+    if (!process.valid() && !delivered) {
       context.fail(status);
       co_return;
     }
     results.setApplication(chosen.c_str());
-    reply(context, process);
+    reply(context, process, delivered);
     co_return;
   }
 
@@ -1246,7 +1431,7 @@ public:
       co_return;
     }
 
-    Opening opening;
+    Asked opening;
     opening.grantor = session_;
     std::string chosen = ranked.front().handler->application();
     opening.name = ranked.front().handler->path;
@@ -1257,13 +1442,14 @@ public:
       co_return;
     }
     auto status = SystemCallError::kSuccess;
-    auto process = co_await broker_.open(std::move(opening), status);
-    if (!process.valid()) {
+    auto delivered = false;
+    auto process = co_await broker_.open(std::move(opening), status, &delivered);
+    if (!process.valid() && !delivered) {
       context.fail(status);
       co_return;
     }
     context.results().setApplication(chosen.c_str());
-    reply(context, process);
+    reply(context, process, delivered);
     co_return;
   }
 
@@ -1294,7 +1480,7 @@ public:
       co_return;
     }
 
-    Opening opening;
+    Asked opening;
     for (auto argument : context.params().getArguments()) {
       opening.arguments.emplace_back(argument.cStr());
     }
@@ -1304,6 +1490,9 @@ public:
     }
     opening.name = opening.arguments.front();
     opening.terminal = context.params().getTerminal();
+    // Only the program knows what its arguments mean, so one declaring a single instance claims it
+    // as it starts rather than being given them here.
+    opening.instance = false;
     if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -1565,6 +1754,48 @@ public:
     co_return;
   }
 
+  // A program claiming its application's instance as it starts, or handing its opening to the one
+  // running. See Open.claim and services/open.md#single-instances.
+  base::rpc::Handled claim(ClaimContext context) override {
+    if (application_.empty() || !broker_.single(application_)) {
+      base::logInfo("%s claimed a single instance, which it does not declare.",
+                    application_.empty() ? "A program" : application_.c_str());
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto given = context.params().getOpening();
+    Opening opening;
+    opening.intent.url = given.getIntent().getUrl().cStr();
+    opening.intent.type = given.getIntent().getType().cStr();
+    for (auto file : given.getIntent().getFiles()) {
+      opening.intent.files.push_back(
+          {file.getPath().cStr(), file.getWrite(), file.getLine(), file.getColumn()});
+    }
+    for (auto argument : given.getArguments()) {
+      opening.arguments.emplace_back(argument.cStr());
+    }
+    if (!checkIntent(opening.intent)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    base::Channel openings;
+    auto delivered = false;
+    auto status = co_await broker_.claim(session_, application_, opening,
+                                         context.params().getRejoin(), openings, delivered);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setDelivered(delivered);
+    if (!delivered) {
+      context.handles.openings = std::move(openings);
+    }
+    context.reply();
+    co_return;
+  }
+
   // The caller's connection has ended: any dialog it is waiting on is closed.
   void ended() {
     ended_ = true;
@@ -1605,7 +1836,7 @@ private:
   // they have not answered everything it declares; the opening then starts exactly the program
   // reviewed. kSuccess for anything else, which has nothing kept for it to approve. See
   // services/policy.md.
-  base::Async<SystemCallError> approve(Opening &opening) {
+  base::Async<SystemCallError> approve(Asked &opening) {
     auto program = broker_.installedProgram(opening.name);
     if (program.empty()) {
       co_return SystemCallError::kSuccess;
@@ -1624,7 +1855,18 @@ private:
     co_return SystemCallError::kSuccess;
   }
 
-  // Replies with what waiting for the process and reading its exit code need, and no more.
+  // Replies with what waiting for the process and reading its exit code need, and no more; or,
+  // for an opening given to a running instance, with nothing but that.
+  template <typename Context>
+  static void reply(Context &context, const base::Process &process, bool delivered) {
+    if (delivered) {
+      context.results().setDelivered(true);
+      context.reply();
+      return;
+    }
+    reply(context, process);
+  }
+
   template <typename Context> static void reply(Context &context, const base::Process &process) {
     try {
       context.handles.process =

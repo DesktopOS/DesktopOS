@@ -109,6 +109,10 @@ files by their [type](services/open.md#handlers), reading them only in a restric
 [Plumbing](services/open.md#plumbing) routes selected text the same way, by rules that are data:
 a rule makes a URL or a file, which is opened as any is, and never names a command.
 Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
+An application running as a [single instance](services/open.md#single-instances) is given later
+openings rather than started again: their files are added to what it sees as a launch's grants
+would be, and the arguments it receives are only its own launch entries' or those of a copy of
+itself.
 
 ## Identity
 

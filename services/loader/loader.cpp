@@ -2465,7 +2465,7 @@ public:
     }
 
     if (auto granting = context.params().getGrantor()) {
-      const auto *grantor = sessionById(granting);
+      const auto *grantor = grantorFor(granting, context.params().getAsker());
       // Optional grants the grantor does not see whole are left out.
       if (grantor && context.params().getOptional()) {
         std::erase_if(grants, [&](const desktop::filesystem::FileGrant &grant) {

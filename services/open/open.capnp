@@ -18,11 +18,16 @@ interface Open {
   # A bundle installed in /User/Apps is opened with what the person approved of its declaration,
   # which the Policy service asks on its review sheet the first time (services/policy.md).
   #
+  # An application declaring a single instance that is already running is given the intent and
+  # the entry's arguments there instead, and nothing is started: `delivered` is set and there is no
+  # process (services/open.md#single-instances). The same holds for files, plumb and url.
+  #
   # kNotFound for a path no installed application has, or an entry it does not have; kAccessDenied
   # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled
-  # when the person declined to open it on its review sheet.
+  # when the person declined to open it on its review sheet; kBusy when a running instance has
+  # left the openings it was given unread.
   application @0 (path :Text, entry :Text, intent :Intent)
-      -> (process :UInt32 $Rpc.handle(process));
+      -> (process :UInt32 $Rpc.handle(process), delivered :Bool);
 
   # Runs a command line as a person typing it in the launcher would: `arguments` name the program,
   # as a bare name or an absolute path, and what it is given, without expansion. With `terminal`, a
@@ -34,6 +39,10 @@ interface Open {
   # kAccessDenied unless the caller was given `open:command`, which only the system's manifests can
   # give: arguments are a way to drive a program, so only the desktop passes them. kNotFound for a
   # program that cannot be started; kCanceled as for `application`.
+  #
+  # A command line always starts a process, even of an application declaring a single instance,
+  # since only the program knows what its arguments mean: one that should not run twice claims its
+  # instance as it starts (`claim`).
   command @1 (arguments :List(Text), terminal :Bool) -> (process :UInt32 $Rpc.handle(process));
 
   # Shows a file dialog in `dialog`, a dialog of one of the caller's windows that the caller made
@@ -92,7 +101,7 @@ interface Open {
   # kNotFound when no installed application opens them, or `application` names one that does not;
   # the rest as for handlers and application.
   files @6 (files :List(IntentFile), application :Text)
-      -> (process :UInt32 $Rpc.handle(process), application :Text);
+      -> (process :UInt32 $Rpc.handle(process), application :Text, delivered :Bool);
 
   # Routes text a person selected, as Super+O sends it: the first of the person's plumbing rules
   # whose pattern matches all of `text` makes a URL or a file from it, and the application chosen
@@ -108,7 +117,8 @@ interface Open {
   # rule matches, the file is not there, or nothing installed opens it; kAccessDenied for a file
   # the program does not see, or a `program` the caller did not launch.
   plumb @7 (text :Text, folder :Text, program :UInt64)
-      -> (process :UInt32 $Rpc.handle(process), application :Text, url :Text, file :Text);
+      -> (process :UInt32 $Rpc.handle(process), application :Text, url :Text, file :Text,
+          delivered :Bool);
 
   # Opens `url` as a plumbed URL is opened, with no rule between: the application the person chose
   # for its scheme, if it declares the scheme, or else one that does, the system's before bundles,
@@ -117,7 +127,8 @@ interface Open {
   #
   # kInvalid for a URL with no scheme, longer than Intent's kMaximumUrl or holding a control
   # character; kNotFound when nothing installed opens its scheme; kCanceled as for `application`.
-  url @8 (url :Text) -> (process :UInt32 $Rpc.handle(process), application :Text);
+  url @8 (url :Text)
+      -> (process :UInt32 $Rpc.handle(process), application :Text, delivered :Bool);
 
   # The installed applications that open URLs of `url`'s scheme, first the one url would choose,
   # as handlers lists those for files: so a browser asking whether to open a link elsewhere can
@@ -135,6 +146,22 @@ interface Open {
   # no files, more than window::kMaximumDragFiles (user-include/window/drag.h), or a path that is not
   # absolute or holds `.` or `..`. See services/open.md#dropped-files.
   give @10 (session :UInt64, grantor :UInt64, files :List(GivenFile)) -> ();
+
+  # Makes the caller the running instance of its application, which must declare
+  # `"instances": "single"`, as a program started some other way than by the Open service does as
+  # it starts: later openings of the application arrive on `openings`, one Opening a message, until
+  # the program closes it or ends. If the application already has a running instance, `opening`
+  # is given to it as an opening would be, its files as the caller sees them, `delivered` is set,
+  # and the caller, having nothing left to do, ends. See services/open.md#single-instances.
+  #
+  # `rejoin` is for an instance whose `openings` closed because the Open service started again: it
+  # never delivers, and answers kBusy when another instance has claimed the application since.
+  #
+  # kInvalid for a caller that is not an application or whose application does not declare a single
+  # instance, or for an opening past Intent's bounds; kAccessDenied for a file the caller does not
+  # see; kBusy as above, or when the running instance has left its openings unread.
+  claim @11 (opening :Opening, rejoin :Bool)
+      -> (openings :UInt32 $Rpc.handle(channel), delivered :Bool);
 }
 
 # One of an application's recent documents (Open.recent).
@@ -180,6 +207,19 @@ struct Intent {
 
   # What kind of document the files are, as a media type, when the caller knows.
   type @2 :Text;
+}
+
+# What a running instance of a single-instance application is given each time it is opened again
+# (Open.claim, services/open.md#single-instances), and what every program the Open service starts
+# finds as kIntentStartupHandle's first message. desktop::open::Instance reads them.
+struct Opening {
+  intent @0 :Intent;
+
+  # The arguments the program would have been started with: its own launch entry's, as the
+  # launcher chose it, or those a claimant of its own application was started with. Never anything
+  # a caller of the Open service passes, so a program can trust them as its own. Empty in the first
+  # opening, whose arguments the program was started with.
+  arguments @1 :List(Text);
 }
 
 struct IntentFile {

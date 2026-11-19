@@ -1143,7 +1143,8 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   }
 
   for (const auto &member : *members) {
-    if ((member.key() != "launch") && (member.key() != "reasons") && (member.key() != "opens")) {
+    if ((member.key() != "launch") && (member.key() != "reasons") && (member.key() != "opens") &&
+        (member.key() != "instances")) {
       error = "unknown application key \"" + std::string(member.key()) + "\"";
       return false;
     }
@@ -1153,9 +1154,19 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   auto launch = members->if_contains("launch");
   auto reasons = members->if_contains("reasons");
   auto opens = members->if_contains("opens");
-  if (!launch && !reasons && !opens) {
+  auto instances = members->if_contains("instances");
+  if (!launch && !reasons && !opens && !instances) {
     error = "\"application\" declares nothing";
     return false;
+  }
+
+  if (instances) {
+    auto policy = instances->if_string();
+    if (!policy || ((*policy != "single") && (*policy != "multiple"))) {
+      error = "\"instances\" is \"single\" or \"multiple\"";
+      return false;
+    }
+    application.single = (*policy == "single");
   }
 
   if (opens && !parseOpens(*opens, application.opens, error)) {

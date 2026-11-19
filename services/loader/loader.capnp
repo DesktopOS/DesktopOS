@@ -186,17 +186,19 @@ interface Loader {
   # files the namespace protects (services/files.md#file-views); a saved grant given again is not
   # chosen. `grantor`, when not zero, is the running program whose files they are, as a drag's
   # source is the program whose files are dropped: each must be wholly within what it sees, and is
-  # given only as it sees it, read only where it may only read. With `optional`, one the grantor
-  # does not wholly see is left out rather than refusing the call, as related files are. Answers with the program's
-  # `application`, as the Loader names it to its services (Provider.connect), which the Open
-  # service keeps recent documents under, and the grants `given` as they were added, which with a
-  # grantor may be narrower than asked.
+  # given only as it sees it, read only where it may only read. `asker`, when not zero, is the
+  # program that asked the caller, which `grantor` must be or must have launched, as for `launch`:
+  # a Terminal passes on the files its shell sees. With `optional`, one the grantor does not wholly
+  # see is left out rather than refusing the call, as related files are. Answers with the
+  # program's `application`, as the Loader names it to its services (Provider.connect), which the
+  # Open service keeps recent documents under, and the grants `given` as they were added, which
+  # with a grantor may be narrower than asked.
   #
-  # kAccessDenied unless the caller was given `loader:open`, or for a file the grantor does not
-  # see; kNotFound for a session that has ended and kInvalid for a malformed grant. See
-  # library/loader.md#opened-programs.
+  # kAccessDenied unless the caller was given `loader:open`, for a file the grantor does not see,
+  # or for a grantor that is not the asker or launched by it; kNotFound for a session that has
+  # ended and kInvalid for a malformed grant. See library/loader.md#opened-programs.
   widen @5 (session :UInt64, grants :List(FileGrant), chosen :Bool, grantor :UInt64,
-            optional :Bool)
+            optional :Bool, asker :UInt64)
       -> (application :Text, given :List(FileGrant));
 
   # Gives the running program `session`, which the caller launched, the files and folders at

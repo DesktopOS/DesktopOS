@@ -19,7 +19,8 @@ a bundle's, and `entry` names one of that program's [launch entries](../apps/she
 whose arguments it starts with, or is empty for none. A path the catalog does not list, or an entry
 the program does not have, is `kNotFound`, so a caller can start only what is installed, with only
 the arguments its own manifest gives it. A program that opens no windows runs in a Terminal of its
-own, unless it is given an intent, which a Terminal could not pass on.
+own, unless it is given an intent, which a Terminal could not pass on. An application declaring a
+[single instance](#single-instances) that is already running is given the opening there instead.
 
 An installed bundle, opened this way or by a command line that names it, first goes through the
 [Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
@@ -31,16 +32,17 @@ fails the call with `kCanceled`.
 program, as a bare name or an absolute path, and the rest are passed without expansion. Arguments
 are a way to drive a program, so only a caller given `open:command` may: the Shell, for the
 launcher's Run row, and the test suite. A bundle cannot declare a scope of `open`. Both answer with
-the program's process, which can wait for it and read its exit code.
+the program's process, which can wait for it and read its exit code, except where an opening was
+given to a running instance: then `delivered` is set and there is no process.
 
 ## Intents
 
 An intent is what an opened program is given to act on: a URL, files, each with where in it to
-start, and the kind of document they are, each optional. The Open service gives one to the program as a startup handle,
-`base::kIntentStartupHandle`, a channel holding one message, and the program takes it with
-`open::takeIntent` ([intent.h](../user-include/open/intent.h)); `libopen.so` holds both, and the
-interface's code. One carries at most `Intent::kMaximumUrl` bytes of URL and
-`Intent::kMaximumFiles` files.
+start, and the kind of document they are, each optional. The Open service gives one to the program
+as a startup handle, `base::kIntentStartupHandle`, a channel whose first message is an `Opening`
+holding it, and the program takes it with `open::takeIntent`
+([intent.h](../user-include/open/intent.h)); `libopen.so` holds both, and the interface's code. One
+carries at most `Intent::kMaximumUrl` bytes of URL and `Intent::kMaximumFiles` files.
 
 An intent's files are added to what the opened program sees, so a caller can give a program only
 files it sees itself: the Loader checks each against the caller's view, and refuses the launch with
@@ -51,11 +53,63 @@ launcher's Settings menu opens it.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
 installs it as bundles with launch entries and with `opens`, to check what opened programs see,
-intents, files' types and the applications chosen for them, plumbing, URLs opened by their scheme,
-widening a running program's view, recent documents, chosen folders, and the refusals, the
-powerbox's and the sniffer's included.
+intents, files' types and the applications chosen for them, single instances, plumbing, URLs opened
+by their scheme, widening a running program's view, recent documents, chosen folders, and the
+refusals, the powerbox's and the sniffer's included.
 Choosing a file and pressing Super+O need a person, so the dialogs and the key are checked by
 hand.
+
+## Single instances
+
+An application runs once at a time when its manifest's `application` section says
+`"instances": "single"`; `"multiple"`, the default, starts a process for every opening. The Open
+service keeps the roster of running instances, by application
+[identity](../security.md#identity): a system program by its name, an installed bundle by its
+program's path, so a bundle shadowing a system program decides for it, and a copy of a bundle
+anywhere else is another application.
+
+- **Opening a running instance starts nothing.** `Open.application`, `files`, `url` and `plumb`
+  give it the opening instead and answer `delivered` with no process. Its files are first added to
+  what it sees, as a launch's are: each as the caller sees it, with `Loader.widen`'s `grantor` and,
+  for a plumb on a program's behalf, its `asker`, which the Loader checks as it checks a launch's;
+  the files beside them it declares it reads with them are given as for a launch
+  ([related files](#related-files)), and the files join its
+  [recent documents](#recent-documents). A running bundle is not reviewed again.
+- **Starting one registers it.** An opening of an application with no instance running starts it
+  with an openings channel as `kIntentStartupHandle`, whose first message holds the opening's
+  intent, and the service keeps the other end. Openings are serialized while one starts, so an
+  opening made meanwhile finds the new instance rather than starting a second.
+- **A copy started some other way claims the instance.** A command line, from the launcher's Run
+  row (`Open.command` never gives one to a running instance, since only the program knows what its
+  arguments mean) or a shell, starts a process, which calls `Open.claim` as it starts. With no
+  instance running, it becomes the instance and is given the openings channel; with one running, its
+  own opening, which may carry its own arguments, is given to that instance, files as the claimant
+  sees them, and the claimant ends. A program whose application does not declare a single instance
+  is refused with `kInvalid`.
+- **Each later opening is a message.** An `Opening` ([open.capnp](open/open.capnp)) holds the intent
+  and the arguments the program would have been started with: its own launch entry's, as the
+  launcher chose it, or its own claimant's, never anything a caller passes. An empty one is the
+  application opened again with nothing to act on, Haiku's silent relaunch, which most answer by
+  bringing their window forward.
+- **The roster forgets an instance that has gone.** It is dropped when its openings channel is
+  found closed, as when it ends, or closes the channel as it starts to stop, and the next opening
+  starts another. An instance that leaves its openings unread until the channel fills makes later
+  openings fail with `kBusy`.
+- **An instance outlives the service.** If the Open service starts again, each instance finds its
+  channel closed and claims again with `rejoin`, which delivers nothing and fails with `kBusy` if
+  another has claimed the application meanwhile.
+
+`desktop::open::Instance` ([instance.h](../user-include/open/instance.h)) is the program's side on an
+executor: it takes the startup channel, or claims, says whether its opening was delivered so that
+the program ends, and hands each later opening to a callback, claiming again after the service
+restarts. `claimInstance` claims from any thread, waiting for the answer, for programs such as the
+Chromium port that are not built on an executor.
+
+The model is Haiku's: an application declares single launch in its resources, `BRoster::Launch`
+hands a running one the files or arguments, or `B_SILENT_RELAUNCH` with neither, and a copy started
+directly finds the instance as its `BApplication` registers and sends it its argv before exiting.
+Haiku's exclusive launch, one instance per signature wherever the program is, has no counterpart:
+identity already decides what is one application.
 
 ## File types
 
@@ -349,6 +403,11 @@ hand.
   an application that opens them all.
 - **A helper per request.** Each type lookup starts a process, so nothing finds the type of every
   file a folder lists, and Files shows none.
+- **An opening can arrive as an instance ends.** One given just after the instance last read its
+  channel and before it ended or closed it is lost, as on Haiku. An instance closes its channel as
+  it starts to stop, which narrows that to the moment between its last read and the close.
+- **A restarted service can start a second instance.** An opening made after the Open service
+  starts again and before a running instance has claimed it again starts another.
 - **No application opens web URLs.** Nothing installed declares `http` or `https`, so the `issue`
   rule's URLs, and any web address plumbed, open nothing; the Chromium port does not take an intent.
 - **Plumbing says little.** Text that opens nothing is noted in the log, and Files' status line says

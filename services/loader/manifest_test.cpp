@@ -1123,6 +1123,23 @@ int run() {
     expectApplicationRefused(R"({"application":{"reasons":{"":"Why"}}})", "key is empty");
     expectApplicationRefused(R"({"application":{"reasons":{"jit":"A\nB"}}})", "control");
 
+    // How many instances may run, multiple unless a manifest says single.
+    if (!loader::parseApplication(
+            R"({"application":{"instances":"single","launch":[{"name":"A"}]}})", application,
+            applicationError) ||
+        !application.single ||
+        !loader::parseApplication(R"({"application":{"instances":"multiple"}})", application,
+                                  applicationError) ||
+        application.single ||
+        !loader::parseApplication(R"({"application":{"launch":[{"name":"A"}]}})", application,
+                                  applicationError) ||
+        application.single) {
+      std::fprintf(stderr, "Instances were read wrongly: %s.\n", applicationError.c_str());
+      ++failures;
+    }
+    expectApplicationRefused(R"({"application":{"instances":"one"}})", "\"single\" or");
+    expectApplicationRefused(R"({"application":{"instances":true}})", "\"single\" or");
+
     // What the program opens, by type and by URL scheme, checked as names only.
     if (!loader::parseApplication(
             R"({"application":{"opens":{"types":["text/html","image/*"],"schemes":["https"]}}})",

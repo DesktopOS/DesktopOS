@@ -139,8 +139,10 @@ programs; they would need a file of their own on the user volume, which nothing 
 ### Who reads the section
 
 `application` holds what describes a program to people and to the desktop: its launch entries, the
-reasons its [review sheet](../../services/policy.md#the-review-sheet) gives for what it asks, and the files and URLs
-it [opens](../../services/open.md#handlers). The Loader, Device Manager and Vfs know the key, so a manifest with
+reasons its [review sheet](../../services/policy.md#the-review-sheet) gives for what it asks, the files and URLs
+it [opens](../../services/open.md#handlers), and whether it runs as a
+[single instance](../../services/open.md#single-instances) (`"instances": "single"`), which a
+launcher entry chosen while it runs reaches rather than starting another. The Loader, Device Manager and Vfs know the key, so a manifest with
 it parses, but never read inside it:
 
 - A mistake in it cannot fail a launch, or the Loader's installed catalog and so the boot, as a

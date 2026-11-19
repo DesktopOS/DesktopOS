@@ -34,10 +34,10 @@
 // what an opened program sees (its data directory, the system volume, a private /tmp, what its
 // manifest's `files` adds and the files of its intent), and only a caller given open:command runs
 // command lines. It opens files with the application chosen for their type, which a helper seeing
-// only them reads. Loader.widen, Loader.share and Open.give add to a running program's view.
-// Checked through AccessProbe, run
-// as a command line and installed as bundles with launch entries and with `opens`. See
-// library/loader.md#opened-programs and services/open.md.
+// only them reads, and gives a running single instance each later opening of its application.
+// Loader.widen, Loader.share and Open.give add to a running program's view. Checked through
+// AccessProbe, run as a command line and installed as bundles with launch entries and with `opens`.
+// See library/loader.md#opened-programs and services/open.md.
 namespace desktop::opening_test {
 namespace {
 
@@ -504,6 +504,152 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   }
   if (madeApps) {
     (void)rmdir(apps.c_str());
+  }
+}
+
+// What an opening answered: its status, whether it was given to a running instance, and otherwise
+// the process it started.
+struct Answered {
+  SystemCallError status = SystemCallError::kSuccess;
+  bool delivered = false;
+  base::Process process;
+};
+
+template <typename Response> Answered answered(Response &answer) {
+  Answered result;
+  result.status = answer.status();
+  if (answer.ok()) {
+    result.delivered = answer.results().getDelivered();
+    if (!result.delivered) {
+      result.process = answer.handles.process.take();
+    }
+  }
+  return result;
+}
+
+// Opens the application at `path` with the launch entry `entry` and an intent of `url`, or with
+// `file` and no entry when `file` is not empty, or the URL alone with no path, and says how.
+Answered openSingle(const std::string &path, const std::string &entry, const std::string &url,
+                    const std::string &file = {}) {
+  auto connection = base::openService("open");
+  if (!connection.ok()) {
+    return {.status = connection.status()};
+  }
+  base::rpc::Client transport(connection.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  if (!file.empty()) {
+    auto request = broker.filesRequest();
+    request.initFiles(1)[0].setPath(file.c_str());
+    request.setApplication(path.c_str());
+    auto answer = request.send().wait();
+    return answered(answer);
+  }
+  if (path.empty()) {
+    auto request = broker.urlRequest();
+    request.setUrl(url.c_str());
+    auto answer = request.send().wait();
+    return answered(answer);
+  }
+  auto request = broker.applicationRequest();
+  request.setPath(path.c_str());
+  request.setEntry(entry.c_str());
+  request.initIntent().setUrl(url.c_str());
+  auto answer = request.send().wait();
+  return answered(answer);
+}
+
+// A single-instance application: the first opening starts it, and each later one, by entry, by
+// file, by URL or by a copy of it started directly, is given to the running instance rather than
+// starting another; once that has ended, the next opening starts it again. SingleProbe, a bundle of
+// AccessProbe, records what it is given. See services/open.md#single-instances.
+void single(Checks &checks, const std::string &root) {
+  const std::string bundle = "/User/Apps/SingleProbe";
+  const auto program = bundle + "/SingleProbe";
+  const auto manifest = bundle + "/Manifest.json";
+  const std::string record = "/User/State/SingleProbe/openings";
+  const auto sound = root + "/single-sound.flac";
+  auto madeApps = !mkdir("/User/Apps", 0755);
+  auto kept = read(kApprovals);
+  auto remove = [&] {
+    for (const auto &path : {manifest, program, record, sound}) {
+      (void)unlink(path.c_str());
+    }
+    (void)rmdir(bundle.c_str());
+  };
+  remove();
+
+  auto image = read(kProbe);
+  (void)mkdir("/User/State/Policy", 0700);
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) ||
+      !write(manifest, R"({"program": "SingleProbe", "uses": ["open"], "application": {
+                            "instances": "single",
+                            "launch": [{"name": "Single", "arguments": ["instance"]},
+                                       {"name": "Again", "arguments": ["instance", "again"]}],
+                            "opens": {"types": ["audio/flac"], "schemes": ["single"]}}})") ||
+      !write(kApprovals,
+             R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})") ||
+      !write(sound, std::string("fLaC\0\0\0\x22", 8))) {
+    desktop::base::logError("Opening: SingleProbe could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
+  }
+
+  auto first = openSingle(program, "Single", "single:first");
+  checks.expect(first.status == SystemCallError::kSuccess && !first.delivered &&
+                    first.process.valid(),
+                true, "the first opening of a single-instance application starts it");
+  auto delivered = [](const Answered &answer) {
+    return (answer.status == SystemCallError::kSuccess) && answer.delivered &&
+           !answer.process.valid();
+  };
+  checks.expect(delivered(openSingle(program, "Again", "single:again")), true,
+                "an entry of a running single instance is given to it");
+  checks.expect(delivered(openSingle(program, "", "", sound)), true,
+                "a file opened with a running single instance is given to it");
+  checks.expect(delivered(openSingle("", "", "single:url")), true,
+                "a URL opened with a running single instance is given to it");
+  checks.expect(run(program, {"instance", "direct"}), kAllowed,
+                "a copy started directly hands its arguments to the running instance");
+  checks.expect(run(kProbe, {"instance"}), kRefused,
+                "a program declaring no single instance claiming one");
+  checks.expect(delivered(openSingle(program, "Single", "single:end")), true,
+                "ending the running instance with an opening");
+  checks.expect(first.process.valid() ? exitOf(first.process) : kFailed, kAllowed,
+                "the single instance ending");
+  auto openings = read(record);
+  auto wanted = "single:first||\n"
+                "single:again|instance again |\n"
+                "||" +
+                sound +
+                " read \n"
+                "single:url||\n"
+                "|direct |\n"
+                "single:end|instance |\n";
+  checks.expect(openings == wanted, true, "what a single instance was given, in order");
+  if (openings != wanted) {
+    desktop::base::logError("Opening: SingleProbe recorded \"%s\".", openings.c_str());
+  }
+
+  // Once it has ended, the next opening starts it again.
+  (void)unlink(record.c_str());
+  auto again = openSingle(program, "Single", "single:end");
+  checks.expect(again.status == SystemCallError::kSuccess && !again.delivered &&
+                    again.process.valid(),
+                true, "an opening after the single instance ended starts another");
+  checks.expect(again.process.valid() ? exitOf(again.process) : kFailed, kAllowed,
+                "the second instance ending");
+  checks.expect(read(record) == "single:end||\n", true, "what the second instance was given");
+
+  remove();
+  if (kept.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, kept);
+  }
+  if (madeApps) {
+    (void)rmdir("/User/Apps");
   }
 }
 
@@ -1190,6 +1336,7 @@ int useOpening(const std::string &root) {
   commands(checks, outside);
   bundled(checks, root, outside);
   handled(checks, root);
+  single(checks, root);
   ownSettings(checks);
   widened(checks, outside);
   shared(checks, outside);

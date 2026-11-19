@@ -10,11 +10,9 @@
 
 #include <base/log.h>
 #include <base/process.h>
-#include <capnp/message.h>
-#include <capnp/serialize.h>
 #include <exception>
-#include <open.capnp.h>
-#include <vector>
+#include <open/instance.h>
+#include <utility>
 
 namespace desktop::open {
 
@@ -25,50 +23,25 @@ std::optional<Intent> takeIntent() {
     return std::nullopt;
   }
 
-  // One message, written before the program started, so it is there to read without waiting, and
-  // no larger than a channel message may be.
-  std::vector<capnp::word> words(65536 / sizeof(capnp::word));
-  try {
-    auto size = words.size() * sizeof(capnp::word);
-    size_t handles = 0;
-    if (!channel.tryRead(words.data(), &size, nullptr, &handles)) {
-      return std::nullopt;
-    }
-
-    capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), size / sizeof(capnp::word)));
-    auto given = reader.getRoot<::Intent>();
-    Intent intent;
-    intent.url = given.getUrl().cStr();
-    intent.type = given.getType().cStr();
-    for (auto file : given.getFiles()) {
-      intent.files.push_back(
-          {file.getPath().cStr(), file.getWrite(), file.getLine(), file.getColumn()});
-    }
-    return intent;
-  } catch (const std::exception &thrown) {
-    base::logWarning("The intent this program was opened with could not be read: %s.",
-                     thrown.what());
+  // One opening, written before the program started, so it is there to read without waiting.
+  auto status = SystemCallError::kSuccess;
+  auto opening = readOpening(channel, status);
+  if (!opening) {
+    base::logWarning("The intent this program was opened with could not be read: %ld.",
+                     static_cast<long>(status));
     return std::nullopt;
   }
+  return std::move(opening->intent);
 }
 
 base::Channel sendIntent(const Intent &intent) {
-  capnp::MallocMessageBuilder builder;
-  auto made = builder.initRoot<::Intent>();
-  made.setUrl(intent.url.c_str());
-  made.setType(intent.type.c_str());
-  auto files = made.initFiles(static_cast<unsigned>(intent.files.size()));
-  for (unsigned index = 0; index < intent.files.size(); ++index) {
-    files[index].setPath(intent.files[index].path.c_str());
-    files[index].setWrite(intent.files[index].write);
-    files[index].setLine(intent.files[index].line);
-    files[index].setColumn(intent.files[index].column);
-  }
-
   try {
     auto pair = base::Channel::create();
-    auto flat = capnp::messageToFlatArray(builder);
-    pair.first.write(flat.begin(), flat.size() * sizeof(capnp::word));
+    if (auto status = writeOpening(pair.first, {.intent = intent});
+        status != SystemCallError::kSuccess) {
+      base::logWarning("An intent could not be written: %ld.", static_cast<long>(status));
+      return base::Channel();
+    }
     return std::move(pair.second);
   } catch (const std::exception &thrown) {
     base::logWarning("An intent could not be written: %s.", thrown.what());

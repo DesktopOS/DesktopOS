@@ -141,6 +141,12 @@ public:
   // or the first entry of that program, or null.
   const Entry *forProgram(std::string_view application) const;
 
+  // Whether the application, named as forProgram names it, declares `"instances": "single"`, so
+  // that the Open service gives its running instance each later opening
+  // (services/open.md#single-instances). As for entries, a bundle decides for the system program
+  // whose name it shares.
+  bool single(std::string_view application) const;
+
 private:
   Roots roots_;
   bool systemRead_ = false;
@@ -148,6 +154,11 @@ private:
   std::vector<Handler> systemHandlers_;
   std::vector<std::string> systemProblems_;
   std::vector<std::string> barItems_;
+
+  // The applications declaring a single instance: system programs by name, bundles by path.
+  std::vector<std::string> systemSingle_;
+  std::vector<std::string> single_;
+
   std::vector<Entry> entries_;
   std::vector<Handler> handlers_;
   std::vector<std::string> problems_;

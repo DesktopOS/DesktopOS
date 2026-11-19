@@ -50,11 +50,13 @@ struct Intent {
 };
 
 // The intent this program was opened with, the first time it is asked; nothing for a program
-// opened without one, started some other way, or asking again.
+// opened without one, started some other way, or asking again. A single-instance application, which
+// is always given one, reads it with open::Instance instead (<open/instance.h>), keeping the
+// channel its later openings arrive on.
 Export std::optional<Intent> takeIntent();
 
-// A channel end holding `intent` as one message, to give a program as kIntentStartupHandle, or an
-// invalid channel if it could not be written.
+// A channel end holding `intent` as an opening (open::Opening, written by open::writeOpening), to
+// give a program as kIntentStartupHandle, or an invalid channel if it could not be written.
 Export base::Channel sendIntent(const Intent &intent);
 
 // The most text Open.plumb takes, which is a word, a path or a URL a person selected.
