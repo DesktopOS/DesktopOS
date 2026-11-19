@@ -18866,6 +18866,29 @@ static int useOutputs() {
       co_return;
     }
 
+    // The compositor keeps where each display was placed with the others on the data volume, which
+    // the next boot keeps too, so a run ended before this suite put the second output back leaves
+    // it elsewhere. It starts beside the first, where a new pair of displays goes: placed far off
+    // to the right at the first's height, it is brought back to touch it.
+    {
+      auto request = compositor.outputsRequest();
+      request.setSince(0);
+      auto answer = co_await request.send();
+      if (answer.ok() && answer.results().getOutputs().size() >= 2) {
+        auto outputs = answer.results().getOutputs();
+        if ((outputs[1].getX() != outputs[0].getWidth()) || (outputs[1].getY() != 0)) {
+          debugf("  output %u was left at %u,%u; placing it beside output %u.\n",
+                 outputs[1].getIdentifier(), outputs[1].getX(), outputs[1].getY(),
+                 outputs[0].getIdentifier());
+          auto place = compositor.placeOutputRequest();
+          place.setOutput(outputs[1].getIdentifier());
+          place.setX(100000);
+          place.setY(static_cast<int32_t>(outputs[0].getY()));
+          (void)co_await place.send();
+        }
+      }
+    }
+
     // Each output takes the scale its EDID's size gives where no scale was chosen for it: QEMU
     // says its displays have 100 pixels to the inch, which is 100%. Each is as large in logical
     // units as its pixels at its scale, and lists the modes its display offers.
@@ -19117,12 +19140,20 @@ static int useOutputs() {
       if (!back) {
         fail("the second output did not come back where it was placed");
       }
+      // Where it started is where the first is now, so asking for that place has it moved the
+      // least that clears the first, which is below it. Far off to the right, it is brought back
+      // to touch the first's right edge, which is where it started, and the next boot puts it
+      // there.
       auto request = compositor.placeOutputRequest();
       request.setOutput(second);
-      request.setX(static_cast<int32_t>(homeX));
+      request.setX(100000);
       request.setY(static_cast<int32_t>(homeY));
       if (!(co_await request.send()).ok()) {
         fail("the second output could not be placed back where it started");
+      }
+      auto placed = co_await placesOf(second, first);
+      if (!placed || (placed->first != homeX) || (placed->second != 0)) {
+        fail("the second output is not back where it started");
       }
     }
     (void)co_await rename(kept, name);
