@@ -21,6 +21,7 @@
 
 ## C++ Coding
 - Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
+- A compatibility layer that lets third-party code compile unmodified may define the namespaces that code expects, such as Chromium's `base` for the decoders in `library/media-proposal.md`.
 
 ## Testing
 - When debugging something that only reproduces on real hardware, minimize round trips by batching every useful change and piece of instrumentation into each build, and skip extensive QEMU testing in between. Don't commit temporary debug code or logging. Once the issue is resolved, commit the fix and anything with lasting debugging value, and discard the rest.

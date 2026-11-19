@@ -1,0 +1,273 @@
+# Proposal: playing video and other media
+
+Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). None of it
+is built yet. What exists today is a preview in Files and the file dialogs that shows pictures,
+animations, documents and recordings ([files.md](ui/files.md#previews)), decoding on the laptop's
+video engine through VA-API ([drivers/video.md](../drivers/video.md)), and Chromium, which plays
+video with its own FFmpeg. This page is the plan for the system to play video itself, in both the
+preview and a standalone viewer, and the one place that plan is described.
+
+## Goals
+
+- **One engine for every place media is shown**: Files' preview, the file dialogs' preview and a
+  standalone [viewer application](#the-viewer-application). Each shows what Previewer decodes,
+  so a format added to one is added to all.
+- **Hardware decoding where the GPU has it**, with a software decoder for every codec, which is
+  what runs where the GPU has none, as under QEMU. Hardware decoding is available in the preview
+  as well as the viewer.
+- **Seeking everywhere**, with the same behavior in each place.
+- **Only permissively licensed code in the system.** No GPL and no LGPL. Codecs covered by patents
+  are acceptable, as they are for Chromium's and Mesa's builds
+  ([video.md](../drivers/video.md#codecs)).
+
+## The viewer application
+
+A system application, its name not yet chosen, that opens a file, several files or a folder and
+shows each in turn: pictures, animations, video, recordings, documents and anything else
+Previewer shows. A folder becomes a playlist of what in it can be shown, which the viewer can play
+in order or shuffled, repeat, advance on its own after an interval (for pictures) or at each item's
+end (for recordings and video), and step through with the keyboard. It has a full-screen mode.
+
+- **It shares the preview's parts.** The content the preview window shows, with its transport
+  controls (play, pause, a slider through the item, pages), becomes one control both use, and both
+  decode with `ui::files::decode`. The viewer adds the playlist around it.
+- **It reads nothing itself.** It sees what it was opened with, through the
+  [powerbox](../services/open.md#the-powerbox), and declares no folders, so an exploited viewer
+  sees only what a person gave it. File types come from the Open service, which reads contents only
+  in its [sniffer](../services/open.md#the-sniffer). Every item is decoded in a helper of its own.
+- **Switching is immediate.** The viewer starts the next item's helper while the current one
+  plays, so the next item has decoded its first frame by the time it is asked for. A helper started
+  ahead opens nothing on the GPU until its item is shown ([below](#security)).
+
+## The engine
+
+Decoding stays in Previewer ([main.cpp](../apps/previewer/main.cpp)), started for each file through
+a [restricted launch](loader.md#restricted-launch) that sees only that file, so one place in the
+system parses untrusted media and what a file does to it reaches no other. Video is played as
+recordings and animations are today: the helper keeps playing for as long as the preview shows the
+file, plays the sound through the audio service itself, and paces the pictures to it.
+
+A video passes through four stages in the helper:
+
+1. **A container reader** finds the streams, their codecs and their timing, and gives each
+   stream's compressed packets in order, with an index of where decoding can start
+   ([Containers](#containers)).
+2. **A decoder per stream**: the GPU's through VA-API where it decodes the codec and the helper may
+   use the GPU, a software decoder otherwise ([Codecs](#codecs)). A decoder that fails on the GPU
+   at its first picture is replaced by the software one for that file.
+3. **A clock**, which is the sound's position when there is sound and the system's otherwise. A
+   picture late against the clock is dropped rather than shown.
+4. **Presentation**, either pages handed to the program showing the preview, as pictures are
+   now, or an [embedded surface](#presentation) the helper commits to itself.
+
+`Preview` ([preview.capnp](../apps/previewer/preview.capnp)) gains a video kind, the streams a
+file holds, a seek that says whether it must be exact, and the position and buffered range for
+the slider. `seek`, `play`, `pause` and `playback` keep their meaning for recordings and gain it
+for video.
+
+### Seeking
+
+The engine owns seeking, so every program showing media behaves alike:
+
+- **Where decoding can start.** The container's index says where each key frame is (an MP4's
+  sync-sample table, Matroska's Cues). Without one the reader scans.
+- **While a slider is dragged**, the engine shows the key frame nearest the position, which costs
+  one picture with either kind of decoder.
+- **When it is released**, the engine decodes from the key frame before the position up to it
+  without showing those pictures, skipping pictures nothing refers to, and starts the sound
+  again from the same position. At 4K, with key frames far apart, that is seconds on the
+  laptop's engine at 10 to 15 ms a picture, so the key frame is shown first and replaced once the
+  exact picture arrives.
+- **Decoders start again at a key frame.** A seek clears a hardware decoder's reference pictures
+  in the [stateless layer](#hardware-decoding) and flushes a software decoder.
+
+## Presentation
+
+Pictures, pages, text and listings keep going to the program showing them in pages, as
+[files.md](ui/files.md#decoding-pictures-and-reading-text) describes. Video at the preview's size
+can go the same way: on the GPU, VA-API's post-processing scales a frame and converts it to RGB
+before it is read back, so only a frame of the window's size crosses to the processor. That is the
+first way hardware-decoded video reaches the screen. It does not carry full-screen 4K, and it passes
+every frame through the program showing it, which for Files is a program that sees every file.
+
+The way that carries both is an **embedded surface** (proposed), part of the
+[window protocol](../services/windows.md):
+
+- A program makes a rectangle of its window into a surface and passes the surface's channel to
+  the helper, which attaches and commits buffers to it directly, as a program does to its own
+  window. The compositor draws the surface beneath the window's own buffer, which leaves the
+  rectangle transparent and draws its controls over it. Fuchsia's Flatland nests views of other
+  processes this way; Wayland's subsurfaces are the same within one client.
+- The frames never reach the program showing them, so it cannot be attacked through them and
+  does not pay for them.
+- A surface takes page buffers on the CPU compositor, which software decoding commits, and GPU
+  buffers on the GPU compositor, which a hardware decoder's frames are, attached through
+  `GpuContext.attach` as [window buffers drawn on a GPU](../services/windows.md#buffers-drawn-on-a-gpu)
+  are, and ordered by a [ready fence](../services/windows.md#ready-fences) until one GPU context
+  can wait for another's work ([Related work](#related-work)).
+- It takes NV12 and P010 buffers, which the compositor converts as it draws them. Those are what
+  an overlay plane shows, so a video playing in a window could later be shown without composing
+  it ([showing a buffer as it is](../services/windows.md#showing-a-buffer-as-it-is) covers only a
+  window's own buffer filling an output).
+- The helper paces its commits by their answers and needs to know when each picture reached the
+  screen to keep the sound in step; commit answers may need to carry that time.
+- What the compositor does to a window, dimming, fading and moving it between workspaces, it does
+  to the surfaces in it.
+- The helper can draw only into its rectangle, cannot read the window around it and gets no input:
+  the program showing it does. Its buffers count against its own GPU context, as a window's do.
+
+## Codecs
+
+Every codec has a software decoder, permissively licensed, and the ones the laptop's engine
+decodes ([video.md](../drivers/video.md#what-the-engine-can-do)) have a hardware path too.
+
+| Codec | Software decoder | On the laptop's engine |
+|---|---|---|
+| H.264 | [libavc](https://android.googlesource.com/platform/external/libavc/) (Apache-2.0, Android's) | Yes |
+| HEVC | [libhevc](https://android.googlesource.com/platform/external/libhevc/) (Apache-2.0, Android's); Main 10 to be confirmed | Main and Main 10 |
+| VP9 | [libvpx](https://chromium.googlesource.com/webm/libvpx) (BSD) | Profiles 0 and 2 |
+| VP8 | libvpx | No |
+| AV1 | [dav1d](../external/dav1d), already a system library (BSD) | No |
+| MPEG-2 | [libmpeg2](https://android.googlesource.com/platform/external/libmpeg2/) (Apache-2.0, Android's) | Yes, not through the stateless layer, which has no MPEG-2 |
+| AAC | [FDK AAC](https://github.com/mstorsjo/fdk-aac) (Fraunhofer's own license, which is not the GPL and grants no patent license) | No audio on the engine |
+| Opus, Vorbis, FLAC, MP3, PCM | Already in Previewer ([recordings](ui/files.md#recordings)) | No audio on the engine |
+
+Software decoding of AV1 at 4K is likely to be too slow on the laptop's processor; 1080p is not.
+
+### Containers
+
+- **MP4 and QuickTime**: a reader of the system's own. Their sample tables give every packet's
+  place and time and the key frames, so seeking is exact; fragmented MP4 is read too.
+- **WebM and Matroska**: [libwebm](https://chromium.googlesource.com/webm/libwebm) (BSD), whose Cues
+  index the key frames.
+- **Ogg**: libogg, already a system library.
+- **MPEG transport streams and AVI**: later, as readers of the system's own.
+
+### Not covered
+
+- **Dolby and DTS sound**: AC-3, E-AC-3, DTS and TrueHD, which films and television recordings
+  often carry. No permissively licensed decoder for them is known, so such a file plays without
+  sound. [Extensions](#extensions) are where they would come from.
+- **Older and professional video**: MPEG-4 part 2 (DivX and Xvid), WMV and VC-1, RealVideo,
+  ProRes. Theora could be added through libtheora (BSD).
+- **Styled subtitles**: plain SRT and WebVTT subtitles the engine draws itself. ASS needs libass
+  (ISC), which needs fribidi (LGPL); it would have to use ICU's bidirectional algorithm, which the
+  system already has, instead.
+
+FFmpeg stays in the Ports repository ([ffmpeg](../../DesktopOS-Ports/ffmpeg/README.md)), as the
+command-line programs, as the reference the system's decoders are checked against (as its
+`vaapi-check.sh` checks VA-API decoding now), and as the likely first extension.
+
+## Hardware decoding
+
+VA-API takes a stream already parsed: something has to read each picture's headers, keep the
+reference pictures and fill VA's picture and slice parameters. That is FFmpeg's hardware
+acceleration layer on Linux, and no permissively licensed library offers it ready to use.
+Chromium's does, apart from the rest of Chromium:
+
+| Chromium source | What it does | Lines for H.264, HEVC and VP9 |
+|---|---|---|
+| `media/gpu/{h264,h265,vp9}_decoder`, their DPBs, `codec_picture`, `accelerated_video_decoder.h` | Keeps the reference pictures and says which picture to decode with which references, through an accelerator interface that names no API | about 6,100 |
+| `media/parsers`, for those codecs | Reads the streams' headers | about 9,300 |
+| `media/gpu/vaapi/*_vaapi_video_decoder_delegate`, `vaapi_video_decoder_delegate` | Fills VA-API's parameters from them | about 2,500 |
+
+Counted with `wc -l` at Chromium 156.0.8078.88 (`8954d18543712dc11b97c3aca0a6e714aa2d7dcd`, the
+revision the Ports repository's Chromium is built from) on 2026-11-19. VP8 and AV1 add about 3,500
+lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes neither. Chromium's
+`VaapiWrapper`, 4,600 lines mostly about ChromeOS, is left behind.
+
+- **Copied, not a submodule.** A script copies the listed files at a recorded Chromium revision
+  into `external/chromium`, as [tools/openbsd-import.py](../tools/openbsd-import.py) copies
+  OpenBSD's into `external/openbsd`, and reports any file that differs from that revision, so the
+  copy stays unmodified and moving to a later revision is a matter of running it again.
+- **A compatibility layer.** The copied files compile unmodified against headers of the system's own
+  that give them the small part of Chromium's `base`, `ui/gfx` and `media/base` they use (logging
+  and checks, checked arithmetic, spans, reference counting, a few geometry, color and buffer
+  types, and features read as fixed answers), and a `VaapiWrapper` that does only what the
+  delegates ask of it, over libva. These headers define Chromium's namespaces, as a compatibility
+  layer has to.
+- **Tested without a GPU.** Chromium's own decoder tests drive the decoders through a fake
+  accelerator, so the parsing and the reference pictures are checked as host tests and under QEMU.
+  The hardware path is checked on the laptop against FFmpeg's software decoding, as the
+  [VA-API phase](../drivers/video.md#phases) was.
+- **Vulkan Video later.** The accelerator interface names no API, so a Vulkan Video back end can
+  follow, decoding into images of the driver the compositor draws with. RADV decodes video on this
+  engine only experimentally ([video.md](../drivers/video.md#the-decoding-api-va-api-through-radeonsi)),
+  so VA-API comes first.
+
+## Security
+
+What changes from the preview's model ([files.md](ui/files.md#decoding-pictures-and-reading-text),
+[security.md](../security.md#services-acting-for-clients)):
+
+- **The GPU for video only.** A helper decoding video is given `devices:gpu`, so Files and the
+  Open service declare it to be able to pass it on. Any other helper is not. Thumbnails, once there
+  are any, decode in software: a picture shown only because its folder is open must not reach the
+  video engine, a bad message to which resets the whole GPU
+  ([video.md](../drivers/video.md#gaps-this-exposes)).
+- **GPU contexts are scarce.** Each VA-API display is a GPU context holding one of the fourteen
+  VMIDs for its life. A helper opens one only while its video is shown, and closes it when it
+  stops; a helper started ahead by the viewer opens none.
+- **Reset blame.** The AMD driver stops serving a program it blames for more than three resets in
+  a minute until the machine restarts ([GPU](../security.md#gpu)), and every Previewer has the
+  same name, so one hostile file could leave previews decoding in software until then. Blame kept
+  per restricted session rather than per program would confine it to that file's helper.
+- **A memory ceiling.** A file can be made to need far more memory than it is long. A restricted
+  launch can carry a page ceiling, which the kernel's per-process limit
+  ([memory.md](../kernel/memory/memory.md#per-process-limits)) enforces by ending the helper, and
+  Previewer and the sniffer are started with one ([Related work](#related-work)).
+- **Embedded surfaces** are a new thing a restricted program holds, bounded as
+  [above](#presentation).
+
+## Extensions
+
+Deferred until the formats under [Not covered](#not-covered) are wanted. Since the engine owns
+reading the container, the clock, seeking and presentation, an extension would supply a decoder
+(packets in, sound or pictures out) and perhaps a container reader, not a whole player, and would
+run in a restricted process of its own that the helper talks to. Only a bundle
+[installed](loader.md#installed-bundles) in `/User/Apps`, which only full-access contexts can
+write, could provide one; it would claim only types the [registry](../services/open.md#file-types)
+has; the system's own decoders would be chosen first; and Settings would list extensions with a
+way to turn each off. macOS's Media Extensions split third-party format readers and video
+decoders into sandboxed extensions the same way.
+
+## Related work
+
+Needed whatever this plan becomes, and independent of it:
+
+- **Container types in the registry.** The [registry](../services/open.md#file-types) is part of
+  the sealed system volume, so the containers the engine and Chromium play must be in it, read
+  or not.
+- **Chromium as a stopgap.** Chromium's [manifest](../../DesktopOS-Ports/chromium/port.py) declares
+  it opens video, PDF and the other formats it shows, so they open in it until the viewer does.
+- **One GPU context waiting for another's work**, which ordering a decode before a frame's use
+  needs ([video.md](../drivers/video.md#gaps-this-exposes)) and window buffers drawn on a GPU would
+  use too.
+- **A page ceiling on restricted launches**, as [above](#security).
+
+## Phases
+
+Each can be tested and committed by itself.
+
+1. **Software video in the preview.** The container readers, the software decoders and AAC, the
+   clock, seeking, and video through pages at the preview's size. Testable under QEMU.
+2. **The viewer**, on the control it shares with the preview.
+3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
+   the VA-API path read back at the preview's size. Checked on the laptop.
+4. **Embedded surfaces**, with NV12 and P010, then the GPU waiting across contexts, then overlay
+   planes.
+
+## Decisions
+
+Made on 2026-11-19:
+
+- The system plays media itself, with permissively licensed code only: no GPL, no LGPL, so no
+  FFmpeg in the system. Patented codecs are acceptable (as decided for Previewer on 2026-11-16 and
+  for VA-API on 2026-11-07).
+- One engine, in Previewer, serves the preview and a standalone viewer; the viewer's name is open.
+- Hardware decoding through Chromium's stateless decoders, copied at a recorded revision by a
+  script, compiled unmodified against a compatibility layer that may define Chromium's namespaces
+  ([AGENTS.md](../AGENTS.md)).
+- Chromium declares the formats it shows, the registry gains the common containers, and one GPU
+  context waiting for another is needed in any case.
+- No Qt, so no port of VLC.

@@ -9,6 +9,8 @@ On the laptop the engine passes the driver's checks, decoding and encoding in a 
 and FFmpeg, ported in the Ports repository, decodes through VA-API to the frames its software
 decoder gives. Chromium's part, phase 4, plays H.264, HEVC and VP9 on the laptop through the
 engine; HEVC has also frozen on its first frame, for reasons not yet found.
+The system's own playback, in Files' preview and a viewer, is planned in
+[library/media-proposal.md](../library/media-proposal.md).
 
 ## What the engine can do
 
