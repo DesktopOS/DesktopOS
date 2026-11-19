@@ -18,6 +18,7 @@
 #include "gpu-backend.h"
 #include "idle.h"
 #include "layout.h"
+#include "night.h"
 #include "pacing.h"
 #include "popup.h"
 #include "recovery.h"
@@ -53,6 +54,8 @@
 #include <base/waiters.h>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -124,6 +127,8 @@ uint64_t monotonicNow() {
 constexpr uint32_t kGpuMemoryHost3d = 2;
 constexpr uint32_t kGpuBlobMappable = 1;
 
+using NightSettings = desktop::compositor::night::Settings;
+
 // system.display, read at startup and followed while the compositor runs.
 //
 // Settings express the scale as a multiplier (2.0 is 200%), while everything below counts in 120ths
@@ -190,6 +195,39 @@ public:
     return desktop::display::color::namedFrom(color->asString());
   }
 
+  // The night light's schedule and warmth (nightLight, nightFrom, nightTo, nightTemperature). A
+  // time that is not HH:MM is the schema's default, with a warning.
+  NightSettings night() const {
+    NightSettings night;
+    if (!store_) {
+      return night;
+    }
+    if (const auto *mode = store_->get("nightLight"); mode && mode->isString()) {
+      auto name = mode->asString();
+      night.mode = name == "sunset"  ? NightSettings::Mode::kSunset
+                   : name == "hours" ? NightSettings::Mode::kHours
+                                     : NightSettings::Mode::kOff;
+    }
+    auto minutes = [&](const char *key, int fallback) {
+      const auto *time = store_->get(key);
+      auto parsed = time && time->isString()
+                        ? desktop::compositor::night::minutesOf(time->asString())
+                        : std::nullopt;
+      if (!parsed) {
+        desktop::base::logWarning("system.display.%s is not a time of day as HH:MM; taking "
+                                  "%02d:%02d.",
+                                  key, fallback / 60, fallback % 60);
+      }
+      return parsed.value_or(fallback);
+    };
+    night.from = minutes("nightFrom", night.from);
+    night.to = minutes("nightTo", night.to);
+    if (const auto *kelvin = store_->get("nightTemperature"); kelvin && kelvin->isNumber()) {
+      night.kelvin = kelvin->asNumber();
+    }
+    return night;
+  }
+
   // The brightness as a percentage, or none when the settings could not be read, which leaves the
   // level firmware set.
   std::optional<double> brightness() const {
@@ -200,12 +238,19 @@ public:
   }
 
   // Calls `rescaled` with the new system scale whenever the saved one changes, `redisplayed`
-  // whenever the displays' own settings do, and `brightened` with the new percentage whenever the
-  // saved brightness does, until this is destroyed.
+  // whenever the displays' own settings do, `brightened` with the new percentage whenever the
+  // saved brightness does, and `renighted` whenever the night light's settings do, until this is
+  // destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void()> redisplayed, std::function<void(double)> brightened) {
+              std::function<void()> redisplayed, std::function<void(double)> brightened,
+              std::function<void()> renighted) {
     if (!store_) {
       return;
+    }
+
+    for (const auto *key : {"nightLight", "nightFrom", "nightTo", "nightTemperature"}) {
+      store_->subscribe(key, [renighted](std::string_view, const desktop::settings::Value *,
+                                         const desktop::settings::Value *) { renighted(); });
     }
 
     store_->subscribe("displays", [redisplayed = std::move(redisplayed)](
@@ -312,6 +357,48 @@ private:
 // startup and followed while the compositor runs. The Power service reads the same domain for when
 // to sleep and what the lid does. Missing settings files are not a failure: the schema defaults
 // apply.
+// The system's time zone, system.time's zone, which places the night light's sunset. Read at
+// startup and followed while the compositor runs.
+class ZoneSettings {
+public:
+  ZoneSettings() {
+    desktop::settings::Diagnostic error;
+    store_ = desktop::settings::domain::open({}, "system.time", error);
+    if (!store_) {
+      desktop::base::logWarning("Could not read the time settings (%s); the night light has no "
+                                "sunset to follow.",
+                                error.format().c_str());
+    }
+  }
+
+  // The zone's name, such as Europe/Paris, or empty.
+  std::string zone() const {
+    const auto *zone = store_ ? store_->get("zone") : nullptr;
+    return zone && zone->isString() ? std::string(zone->asString()) : std::string();
+  }
+
+  // Calls `changed` whenever the zone does, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void()> changed) {
+    if (!store_) {
+      return;
+    }
+    store_->subscribe("zone", [changed](std::string_view, const desktop::settings::Value *,
+                                        const desktop::settings::Value *) { changed(); });
+    watcher_ = std::make_unique<desktop::settings::Watcher>(
+        executor, *store_, desktop::settings::Roots{}, "system.time",
+        [](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("The time settings were not applied: %s.",
+                                  error.format().c_str());
+        });
+  }
+
+private:
+  std::unique_ptr<desktop::settings::Store> store_;
+
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> watcher_;
+};
+
 class IdleSettings {
 public:
   IdleSettings() {
@@ -1313,6 +1400,12 @@ public:
   // display refuses, brightness is left alone. See Compositor.brightness.
   void brighten(double percent);
 
+  // The night light's settings, and the system's time zone, which places its sunset. Either has
+  // the night light work out again whether it is on (followNight). See services/color-proposal.md,
+  // Night light.
+  void nightLight(const NightSettings &settings);
+  void timeZone(std::string zone);
+
   // The brightness, or none when the display has no backlight or has not yet said whether it has.
   std::optional<double> brightness() const {
     return (backlight_ == Backlight::kPresent) ? brightnessPercent_ : std::nullopt;
@@ -1730,11 +1823,12 @@ private:
   desktop::display::color::Characterization colorFor(const Output &output) const;
   void applyColor(Output &output, const desktop::display::color::Characterization &color);
   // Gives the output's display engine the conversion from sRGB, which the output composes in, to
-  // its display, unless it was given it already or converts nothing. See
-  // services/color-proposal.md, The display engine.
+  // its display, warmed by the night light, unless it was given it already or converts nothing.
+  // See services/color-proposal.md, The display engine.
   void sendColor(Output &output);
   desktop::base::Task convertColor(uint32_t identifier,
-                                   desktop::display::color::Characterization color);
+                                   desktop::display::color::Characterization color, double kelvin,
+                                   bool announce);
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
@@ -1925,6 +2019,18 @@ private:
   // its lid closed while another display is in use. See followLid().
   std::optional<bool> lidOpen_;
   bool lidAway_ = false;
+
+  // The night light: its settings, the time zone and where zone1970.tab places it, the color
+  // temperature outputs are warmed to now (kNeutralKelvin when it is off), and followNight's timer,
+  // which a change of settings sets off early.
+  NightSettings night_;
+  std::string zone_;
+  std::optional<desktop::compositor::night::Place> place_;
+  double nightKelvin_ = desktop::display::color::kNeutralKelvin;
+  desktop::base::Timer nightTimer_;
+  bool nightFollowing_ = false;
+  desktop::base::Task followNight();
+  desktop::compositor::night::State nightNow() const;
 
   // What Compositor.outputs reports, and the generation it reports it at, which changes with it.
   struct OutputUse {
@@ -2166,12 +2272,15 @@ private:
     std::string name;
     // What its EDID says of its colors, where it gave an EDID, whether it is a window on a host,
     // and what it is taken to show (colorFor). Whether its display engine converts what it shows
-    // (Output.setColor), and the characterization the conversion it was last given is for.
+    // (Output.setColor), and the characterization and night light temperature the conversion it
+    // was last given is for.
     std::optional<desktop::display::EdidColor> edidColor;
     bool emulated = false;
     desktop::display::color::Characterization color;
     bool colorTransform = false;
-    std::optional<desktop::display::color::Characterization> colorSent;
+    std::optional<std::pair<desktop::display::color::Characterization, double>> colorSent;
+    // The log has said the night light cannot warm it.
+    bool unwarmed = false;
     // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
     // one it is lit at, as Display.outputs last listed them.
     std::optional<uint32_t> sizeScale;
@@ -6355,18 +6464,31 @@ void Screen::applyColor(Output &output, const desktop::display::color::Character
 }
 
 void Screen::sendColor(Output &output) {
-  if (!output.colorTransform || !output.display || (output.colorSent == output.color)) {
+  if (!output.colorTransform && (nightKelvin_ != desktop::display::color::kNeutralKelvin) &&
+      !output.unwarmed) {
+    output.unwarmed = true;
+    desktop::base::logInfo("Output %u (%s) cannot be warmed by the night light: nothing converts "
+                           "what it shows.",
+                           output.identifier, output.connector.c_str());
+  }
+  auto wanted = std::pair(output.color, nightKelvin_);
+  if (!output.colorTransform || !output.display || (output.colorSent == wanted)) {
     return;
   }
-  output.colorSent = output.color;
-  executor_.spawn(convertColor(output.identifier, output.color));
+  output.colorSent = wanted;
+  // Only where an easing ends, so it is not logged for every step.
+  auto announce =
+      (nightKelvin_ == desktop::display::color::kNeutralKelvin) || (nightKelvin_ == night_.kelvin);
+  executor_.spawn(convertColor(output.identifier, output.color, nightKelvin_, announce));
 }
 
-// sRGB is decoded to linear light, converted to the display's primaries keeping white white, and
-// encoded with sRGB's curve again, which is how the display is taken to respond (see Characterizing
-// a display). A display taken as sRGB is given no conversion at all.
+// sRGB is decoded to linear light, converted to the display's primaries keeping white white, warmed
+// by the night light's gains, and encoded with sRGB's curve again, which is how the display is
+// taken to respond (see Characterizing a display). A display taken as sRGB, with the night light
+// off, is given no conversion at all.
 desktop::base::Task Screen::convertColor(uint32_t identifier,
-                                         desktop::display::color::Characterization color) {
+                                         desktop::display::color::Characterization color,
+                                         double kelvin, bool announce) {
   using desktop::display::color::kSrgb;
   auto *output = outputFor(identifier);
   if (!output || !output->display) {
@@ -6375,7 +6497,16 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
   auto request = output->display->setColorRequest();
   auto transform = request.initTransform();
   auto matrix = desktop::display::color::conversion(kSrgb, color.primaries);
-  auto converts = (color.primaries != kSrgb) && matrix;
+  auto warm = kelvin != desktop::display::color::kNeutralKelvin;
+  if (matrix && warm) {
+    auto gains = desktop::display::color::nightGains(color.primaries, kelvin);
+    for (size_t row = 0; row < 3; ++row) {
+      for (auto &coefficient : matrix->rows[row]) {
+        coefficient *= gains[row];
+      }
+    }
+  }
+  auto converts = ((color.primaries != kSrgb) || warm) && matrix;
   if (converts) {
     transform.setDegamma(::ColorCurve::SRGB);
     transform.setRegamma(::ColorCurve::SRGB);
@@ -6391,17 +6522,18 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
   if (!answer.ok()) {
     desktop::base::logWarning("Output %u's display engine did not take its conversion (%ld).",
                               identifier, static_cast<long>(answer.status()));
-    if (auto *still = outputFor(identifier); still && (still->colorSent == color)) {
+    if (auto *still = outputFor(identifier);
+        still && (still->colorSent == std::pair(color, kelvin))) {
       still->colorSent.reset();
     }
     co_return;
   }
-  if (converts) {
+  if (converts && announce) {
     const auto &rows = matrix->rows;
-    desktop::base::logInfo("Output %u's display engine converts sRGB to its display: "
+    desktop::base::logInfo("Output %u's display engine converts sRGB to its display%s: "
                            "%.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f.",
-                           identifier, rows[0][0], rows[0][1], rows[0][2], rows[1][0], rows[1][1],
-                           rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
+                           identifier, warm ? ", warmed" : "", rows[0][0], rows[0][1], rows[0][2],
+                           rows[1][0], rows[1][1], rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
   }
 }
 
@@ -7592,6 +7724,144 @@ void Screen::probeBacklight() {
     brightening_ = true;
     executor_.spawn(sendBrightness());
   }
+}
+
+namespace {
+// The night light eases from one temperature to another in this many even steps of mireds, a
+// millionth over kelvin, this far apart; and works out again whether it is night at least this
+// often, since the timer it waits on counts no time asleep.
+constexpr int kNightSteps = 10;
+constexpr uint64_t kNightStepMicroseconds = 400'000;
+constexpr int64_t kNightRecheckSeconds = 30 * 60;
+constexpr const char *kZoneTable = "/Desktop/Data/Zoneinfo/zone1970.tab";
+
+// Days since the epoch to the day of the year, from 1.
+int dayOfYear(int64_t day) {
+  auto seconds = static_cast<time_t>(day * 86400);
+  tm calendar{};
+  gmtime_r(&seconds, &calendar);
+  return calendar.tm_yday + 1;
+}
+} // namespace
+
+void Screen::nightLight(const NightSettings &settings) {
+  auto first = !nightFollowing_ && (nightKelvin_ == desktop::display::color::kNeutralKelvin);
+  if ((settings == night_) && !first) {
+    return;
+  }
+  night_ = settings;
+  if (night_.mode == NightSettings::Mode::kSunset && !place_) {
+    desktop::base::logInfo("The night light follows its hours: zone1970.tab places no sunset for "
+                           "the time zone %s.",
+                           zone_.empty() ? "UTC" : zone_.c_str());
+  }
+  if (nightFollowing_) {
+    nightTimer_.set(desktop::base::Deadline(std::chrono::microseconds(monotonicNow())));
+  } else {
+    // Marked now, since a spawned task starts on a later turn and more changes may come first.
+    nightFollowing_ = true;
+    executor_.spawn(followNight());
+  }
+}
+
+void Screen::timeZone(std::string zone) {
+  if ((zone == zone_) && place_) {
+    return;
+  }
+  zone_ = std::move(zone);
+  place_.reset();
+  if (auto *file = fopen(kZoneTable, "r")) {
+    std::string table;
+    char block[4096];
+    for (size_t read; (read = fread(block, 1, sizeof(block), file)) > 0;) {
+      table.append(block, read);
+    }
+    fclose(file);
+    place_ = desktop::compositor::night::placeOf(table, zone_);
+  } else {
+    desktop::base::logWarning("Could not read %s, which places the night light's sunset.",
+                              kZoneTable);
+  }
+  if (nightFollowing_) {
+    nightTimer_.set(desktop::base::Deadline(std::chrono::microseconds(monotonicNow())));
+  }
+}
+
+desktop::compositor::night::State Screen::nightNow() const {
+  auto now = static_cast<int64_t>(time(nullptr));
+  switch (night_.mode) {
+  case NightSettings::Mode::kOff:
+    return {};
+  case NightSettings::Mode::kSunset:
+    if (place_) {
+      return desktop::compositor::night::bySun(now, *place_, dayOfYear);
+    }
+    [[fallthrough]];
+  case NightSettings::Mode::kHours:
+    break;
+  }
+  auto seconds = static_cast<time_t>(now);
+  tm local{};
+  localtime_r(&seconds, &local);
+  return desktop::compositor::night::byHours(now, local.tm_hour * 60 + local.tm_min, local.tm_sec,
+                                             night_.from, night_.to);
+}
+
+// Works out whether it is night, eases every output's warmth there if it changed, and waits for the
+// next change, a settings change setting the timer off early. Ends once the night light is off and
+// every output neutral, so it costs no wakeups then.
+desktop::base::Task Screen::followNight() {
+  using desktop::display::color::kNeutralKelvin;
+  try {
+    if (!nightTimer_.valid()) {
+      nightTimer_ = desktop::base::Timer::create();
+    }
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("Could not make the night light's timer (%s).", thrown.what());
+    nightFollowing_ = false;
+    co_return;
+  }
+  for (;;) {
+    auto state = nightNow();
+    auto target = state.night ? night_.kelvin : kNeutralKelvin;
+    if (target != nightKelvin_) {
+      auto from = 1e6 / nightKelvin_;
+      auto to = 1e6 / target;
+      for (int step = 1; step <= kNightSteps; ++step) {
+        nightKelvin_ =
+            step == kNightSteps ? target : 1e6 / (from + (to - from) * step / kNightSteps);
+        for (auto &output : outputs_) {
+          sendColor(*output);
+        }
+        if (step < kNightSteps) {
+          nightTimer_.set(desktop::base::Deadline(
+              std::chrono::microseconds(monotonicNow() + kNightStepMicroseconds)));
+          (void)co_await desktop::base::Awaitable(executor_, nightTimer_.handle());
+        }
+      }
+      if (target == kNeutralKelvin) {
+        desktop::base::logInfo("The night light is off.");
+      } else {
+        desktop::base::logInfo("The night light is on, white at %.0f K.", target);
+      }
+    }
+    if (night_.mode == NightSettings::Mode::kOff) {
+      break;
+    }
+    auto now = static_cast<int64_t>(time(nullptr));
+    auto wait = state.changes ? std::max<int64_t>(*state.changes - now, 0) : kNightRecheckSeconds;
+    wait = std::min(wait, kNightRecheckSeconds) + 1;
+    nightTimer_.set(desktop::base::Deadline(std::chrono::microseconds(
+                        monotonicNow() + static_cast<uint64_t>(wait) * 1'000'000)),
+                    std::chrono::microseconds(1'000'000));
+    auto status = co_await desktop::base::Awaitable(executor_, nightTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("Waiting for the night light's next change failed with %ld.",
+                              static_cast<long>(status));
+      break;
+    }
+  }
+  nightFollowing_ = false;
 }
 
 void Screen::brighten(double percent) {
@@ -9196,7 +9466,14 @@ int main(int, char *argv[], char *[]) {
         screen.redisplay();
         screen.wake();
       },
-      [&screen](double percent) { screen.brighten(percent); });
+      [&screen](double percent) { screen.brighten(percent); },
+      [&screen, &displaySettings] { screen.nightLight(displaySettings.night()); });
+
+  // The night light, which follows its settings and the time zone's sunset.
+  ZoneSettings zoneSettings;
+  screen.timeZone(zoneSettings.zone());
+  zoneSettings.follow(executor, [&screen, &zoneSettings] { screen.timeZone(zoneSettings.zone()); });
+  screen.nightLight(displaySettings.night());
 
   // Likewise an appearance saved while this runs.
   appearanceSettings.follow(executor, [&screen, &appearanceSettings] {

@@ -825,6 +825,19 @@ pacing_test = executable(
 )
 test('GPU pass pacing', pacing_test)
 
+# When the night light is on: sunrise and sunset, the hours, and the gains it warms colors by.
+night_test = executable(
+  'night-test',
+  files('compositor/night_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Night light', night_test)
+
 # When composition goes back to the GPU after falling back to the CPU, with the clock passed in.
 recovery_test = executable(
   'recovery-test',

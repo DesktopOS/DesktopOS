@@ -1,10 +1,10 @@
 # Proposal: color management
 
 Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phases 1 and 2 are built: each display is characterized
+Phases 1, 2 and 4 are built: each display is characterized
 ([Characterizing a display](#characterizing-a-display)), and on the laptop the display engine
-converts the sRGB the compositor composes to it ([The display engine](#the-display-engine)),
-untried there yet. The rest is not built. Window buffers, the compositor's surfaces and swapchains,
+converts the sRGB the compositor composes to it ([The display engine](#the-display-engine)) and
+warms it for the [night light](#night-light), all untried there yet. The rest is not built. Window buffers, the compositor's surfaces and swapchains,
 the wallpaper and the cursor carry no color space and are taken as sRGB, and Skia converts
 nothing. The Previewer turns a picture into sRGB from the profile the file carries
 ([files.md](../library/ui/files.md#previews)).
@@ -196,17 +196,27 @@ a transform per plane; that is left to whatever proposal adds them.
 
 ### Night light
 
-`system.display.night` sets a schedule (off, from sunset to sunrise, or between two times) and a
-color temperature. Sunset is reckoned from the coordinates `zone1970.tab` gives the chosen time
-zone's place ([time zones](time.md)), so no location service is needed. The compositor, which
-already owns each output's brightness, turns the temperature into a white point on the Planckian
-locus, and a chromatic adaptation from D65 to it, scaled so no channel exceeds full. That matrix is
-multiplied into the gamut remap, so the night light costs nothing a frame, also covers the cursor
-and any buffer shown as it is, and needs no redraw. A change of temperature eases in over a few
-seconds in a handful of steps; between the schedule's edges no timer runs.
+Built (phase 4). `system.display.nightLight` is off, `sunset` (from sunset to sunrise) or `hours`
+(from `nightFrom` to `nightTo`, local times as HH:MM), and `nightTemperature` the color temperature
+white is shown at meanwhile, from 1900 to 6500 K, 3400 by default. Sunset is reckoned with NOAA's
+solar equations from the coordinates `zone1970.tab` gives the place that names `system.time`'s zone
+([time zones](time.md)), so no location service is needed; a zone it does not name, such as UTC,
+follows the hours instead. [night.h](compositor/night.h) holds the schedule and
+[color.h](../user-include/display/color.h) the warmth, both checked by the `Night light` host test.
 
-On an output without an engine the night light is part of the first conversion instead, so every
-window is converted while it is on.
+The compositor, which already owns each output's brightness, takes a black body's chromaticity at
+the temperature (Kim et al.'s fit to the Planckian locus) and finds what each of the display's
+linear red, green and blue must be multiplied by to reach it, relative to 6500 K so that changes
+nothing, the largest one: the light is made warmer by taking away, never by adding. Those gains
+multiply the rows of the matrix the display engine is given, so the night light costs nothing a
+frame, covers any buffer shown as it is, and needs no redraw. A change eases over four seconds in
+ten even steps of mireds. Between changes one timer waits for the next sunrise, sunset or hour, at
+most half an hour, since it counts no time the machine sleeps; with the night light off no timer
+runs. The log says `The night light is on, white at 3400 K.` and `The night light is off.`
+
+An output without an engine is not warmed yet, and the log says so once
+(`Output 0 (Virtual 1) cannot be warmed by the night light: nothing converts what it shows.`). The
+first conversion, once windows are tagged (phase 5), is where it would be warmed instead.
 
 ## Composition
 
@@ -356,7 +366,7 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 
 - `system.display.displays.<identity>.color`: automatic, sRGB, Display P3, Adobe RGB, or a
   profile's path.
-- `system.display.night`: the schedule and the temperature.
+- `system.display.nightLight`, `nightFrom`, `nightTo` and `nightTemperature`: the night light.
 - Settings' Display page gains a color choice for each display, listing what automatic found and
   the profiles in `/User/Color` and `/Desktop/Color`, and the night light.
 - The `displays` command prints each display's characterization and where it came from, its
@@ -388,7 +398,7 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
    transform. sRGB content, the cursor and buffers shown as they are become right on the Lenovo,
    and on the panel within its gamut. The CRC check below is not written.
 3. **Profiles.** ICC files and `vcgt` curves, and Settings' choice.
-4. **Night light.**
+4. **Night light,** built; untried on the laptop, where only the display engine warms.
 5. **Described windows.** The protocol, the compositor's tagging and first conversion, the window
    library and toolkit, the wallpaper's profile, the Previewer, and the AVIF decoder's profiles.
    Wide content is converted correctly, clipped to sRGB.

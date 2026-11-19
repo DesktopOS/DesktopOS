@@ -1386,8 +1386,9 @@ vertical update, and again whenever the pipe is lit or wakes, since `Pipe::showP
 leave each stage bypassed. A pipe firmware lit may have every block bypassed (`CM_CONTROL`'s
 `CM_BYPASS_EN`), which a conversion turns off and the log says. The output matrix, which converts
 to YCbCr for the [4:2:2 fallback](#verifying-and-lighting-a-link), follows the regamma and is not
-touched. Each change is logged at info, as `Pipe 1 converts what it shows: degamma 1, gamut remap
-...` with the six coefficient registers, or `Pipe 1 converts nothing of what it shows.`
+touched. Each change is logged at debug, as `Pipe 1 converts what it shows: degamma 1, gamut remap
+...` with the six coefficient registers, or `Pipe 1 converts nothing of what it shows.`; the
+compositor logs the matrix it asks for at info.
 
 Untried on the laptop. Not yet known: whether the hardware cursor passes through these stages, as
 Linux scaling it for an FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests, and how closely

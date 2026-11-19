@@ -310,11 +310,9 @@ inline std::array<double, 3> xyzOf(Point point) {
   return {point.x / point.y, 1.0, (1 - point.x - point.y) / point.y};
 }
 
-// Linear RGB in `primaries` to CIE XYZ, its white at a luminance of one, adapted to D50 with the
-// Bradford transform as ICC profiles are (skcms_PrimariesToXYZD50 does the same). None for
-// primaries whose matrix has no inverse. See Lindbloom's "RGB/XYZ Matrices" and "Chromatic
-// Adaptation".
-inline std::optional<Matrix> toXyzD50(const Primaries &primaries) {
+// Linear RGB in `primaries` to CIE XYZ, its white at a luminance of one, or none for primaries
+// whose matrix has no inverse. See Lindbloom's "RGB/XYZ Matrices".
+inline std::optional<Matrix> toXyz(const Primaries &primaries) {
   auto red = xyzOf(primaries.red), green = xyzOf(primaries.green), blue = xyzOf(primaries.blue);
   Matrix columns{
       {{{red[0], green[0], blue[0]}, {red[1], green[1], blue[1]}, {red[2], green[2], blue[2]}}}};
@@ -322,28 +320,35 @@ inline std::optional<Matrix> toXyzD50(const Primaries &primaries) {
   if (!inverted) {
     return std::nullopt;
   }
-  auto white = xyzOf(primaries.white);
-  auto scale = *inverted * white;
-  Matrix toXyz;
+  auto scale = *inverted * xyzOf(primaries.white);
+  Matrix matrix;
   for (size_t row = 0; row < 3; ++row) {
     for (size_t column = 0; column < 3; ++column) {
-      toXyz.rows[row][column] = columns.rows[row][column] * scale[column];
+      matrix.rows[row][column] = columns.rows[row][column] * scale[column];
     }
   }
+  return matrix;
+}
 
+// The same, its white adapted to D50 with the Bradford transform as ICC profiles are
+// (skcms_PrimariesToXYZD50 does the same). See Lindbloom's "Chromatic Adaptation".
+inline std::optional<Matrix> toXyzD50(const Primaries &primaries) {
+  auto matrix = toXyz(primaries);
+  if (!matrix) {
+    return std::nullopt;
+  }
   constexpr Matrix kBradford{
       {{{0.8951, 0.2664, -0.1614}, {-0.7502, 1.7135, 0.0367}, {0.0389, -0.0685, 1.0296}}}};
   // The ICC profile connection space's illuminant.
   constexpr std::array<double, 3> kD50{0.9642, 1.0, 0.8249};
-  auto toCone = kBradford;
-  auto fromCone = toCone.inverse().value();
-  auto source = toCone * white;
-  auto destination = toCone * kD50;
+  auto fromCone = kBradford.inverse().value();
+  auto source = kBradford * xyzOf(primaries.white);
+  auto destination = kBradford * kD50;
   Matrix gain;
   for (size_t at = 0; at < 3; ++at) {
     gain.rows[at][at] = destination[at] / source[at];
   }
-  return fromCone * gain * toCone * toXyz;
+  return fromCone * gain * kBradford * *matrix;
 }
 
 // Linear RGB in `from` to linear RGB in `to`, keeping white white: the conversion a relative
@@ -360,6 +365,49 @@ inline std::optional<Matrix> conversion(const Primaries &from, const Primaries &
     return std::nullopt;
   }
   return *back * *source;
+}
+
+// The chromaticity of a black body at `kelvin`, from 1667 to 25000 K, by Kim et al.'s cubic fit to
+// the Planckian locus ("Design of Advanced Color Temperature Control System for HDTV
+// Applications", 2002). Outside that range it is the nearest end's.
+inline Point planckian(double kelvin) {
+  auto t = kelvin < 1667 ? 1667.0 : (kelvin > 25000 ? 25000.0 : kelvin);
+  auto t2 = t * t, t3 = t2 * t;
+  auto x = t <= 4000 ? -0.2661239e9 / t3 - 0.2343589e6 / t2 + 0.8776956e3 / t + 0.179910
+                     : -3.0258469e9 / t3 + 2.1070379e6 / t2 + 0.2226347e3 / t + 0.240390;
+  auto x2 = x * x, x3 = x2 * x;
+  auto y = t <= 2222   ? -1.1063814 * x3 - 1.34811020 * x2 + 2.18555832 * x - 0.20219683
+           : t <= 4000 ? -0.9549476 * x3 - 1.37418593 * x2 + 2.09137015 * x - 0.16748867
+                       : 3.0817580 * x3 - 5.87338670 * x2 + 3.75112997 * x - 0.37001483;
+  return {x, y};
+}
+
+// The color temperature at which the night light changes nothing.
+inline constexpr double kNeutralKelvin = 6500;
+
+// What each of a display's linear red, green and blue is multiplied by to shift its white to a
+// black body at `kelvin`, relative to one at kNeutralKelvin, so that temperature gives ones. The
+// largest is one: the light is made warmer by taking away, never by adding. A black body redder
+// than the display's primaries reach takes a channel to zero rather than below. Ones for primaries
+// with no matrix.
+inline std::array<double, 3> nightGains(const Primaries &primaries, double kelvin) {
+  auto matrix = toXyz(primaries);
+  auto back = matrix ? matrix->inverse() : std::nullopt;
+  if (!back) {
+    return {1, 1, 1};
+  }
+  auto warm = *back * xyzOf(planckian(kelvin));
+  auto neutral = *back * xyzOf(planckian(kNeutralKelvin));
+  std::array<double, 3> gains{};
+  double largest = 0;
+  for (size_t at = 0; at < 3; ++at) {
+    gains[at] = neutral[at] > 0 ? warm[at] / neutral[at] : 1;
+    largest = gains[at] > largest ? gains[at] : largest;
+  }
+  for (auto &gain : gains) {
+    gain = largest > 0 ? (gain > 0 ? gain / largest : 0) : 1;
+  }
+  return gains;
 }
 
 // What a characterization says, for a person: "sRGB, as its EDID says it shows by default", or its

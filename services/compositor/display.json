@@ -59,6 +59,37 @@
       },
       "default": {}
     },
+    "nightLight": {
+      "type": "string",
+      "title": "Night light",
+      "description": "When every display's colors are made warmer: never, from sunset to sunrise where the system's time zone is, or between the two times below. See services/color-proposal.md.",
+      "enum": ["off", "sunset", "hours"],
+      "x-ui-enum-titles": ["Off", "Sunset to sunrise", "Between these times"],
+      "default": "off"
+    },
+    "nightFrom": {
+      "type": "string",
+      "title": "Night light from",
+      "description": "When the night light comes on, as HH:MM in local time, where it follows the clock.",
+      "default": "21:00"
+    },
+    "nightTo": {
+      "type": "string",
+      "title": "Night light until",
+      "description": "When it goes off, as HH:MM in local time.",
+      "default": "07:00"
+    },
+    "nightTemperature": {
+      "type": "integer",
+      "title": "Night light warmth",
+      "description": "The color temperature white is shown at while the night light is on, in kelvin: 6500 changes nothing, and lower is warmer.",
+      "minimum": 1900,
+      "maximum": 6500,
+      "default": 3400,
+      "x-ui-unit": "K",
+      "x-ui-control": "slider",
+      "x-ui-step": 100
+    },
     "brightness": {
       "type": "number",
       "title": "Brightness",

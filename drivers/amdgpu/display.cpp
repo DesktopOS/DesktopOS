@@ -559,10 +559,10 @@ void Presenter::setColor(const ColorBlocks &blocks) {
   }
   color_ = blocks;
   if (color_.bypassed()) {
-    base::logInfo("Pipe %u converts nothing of what it shows.", instance_);
+    base::logDebug("Pipe %u converts nothing of what it shows.", instance_);
   } else {
     const auto &c = color_.coefficients;
-    base::logInfo(
+    base::logDebug(
         "Pipe %u converts what it shows: degamma %u, gamut remap %08x %08x %08x %08x %08x "
         "%08x, regamma %u.",
         instance_, color_.degamma, c[0], c[1], c[2], c[3], c[4], c[5], color_.regamma);
