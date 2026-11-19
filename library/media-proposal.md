@@ -176,10 +176,11 @@ revision the Ports repository's Chromium is built from) on 2026-11-19. VP8 and A
 lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes neither. Chromium's
 `VaapiWrapper`, 4,600 lines mostly about ChromeOS, is left behind.
 
-- **Copied, not a submodule.** A script copies the listed files at a recorded Chromium revision
-  into `external/chromium`, as [tools/openbsd-import.py](../tools/openbsd-import.py) copies
-  OpenBSD's into `external/openbsd`, and reports any file that differs from that revision, so the
-  copy stays unmodified and moving to a later revision is a matter of running it again.
+- **Copied, not a submodule.** [tools/chromium-import.py](../tools/chromium-import.py) copies the
+  listed files at a recorded Chromium revision into [external/chromium](../external/chromium/README.md),
+  as [tools/openbsd-import.py](../tools/openbsd-import.py) copies OpenBSD's into `external/openbsd`,
+  and reports any file that differs from that revision, so the copy stays unmodified and moving to
+  a later revision is a matter of running it again. The copy is made; nothing builds it yet.
 - **A compatibility layer.** The copied files compile unmodified against headers of the system's own
   that give them the small part of Chromium's `base`, `ui/gfx` and `media/base` they use (logging
   and checks, checked arithmetic, spans, reference counting, a few geometry, color and buffer
@@ -233,8 +234,8 @@ decoders into sandboxed extensions the same way.
 
 ## Related work
 
-Needed whatever this plan becomes, and independent of it. The registry's container types and the
-memory ceiling are built.
+Needed whatever this plan becomes, and independent of it. The registry's container types,
+Chromium's declarations and the memory ceiling are built.
 
 - **Container types in the registry.** The [registry](../services/open.md#file-types) is part of
   the sealed system volume, so the containers the engine and Chromium play must be in it, read
