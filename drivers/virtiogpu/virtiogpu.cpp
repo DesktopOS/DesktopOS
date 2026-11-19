@@ -2434,6 +2434,7 @@ private:
       auto connector = "Virtual " + std::to_string(scanout.index + 1);
       output.setConnector(connector.c_str());
       output.setConnected(scanout.connected);
+      output.setEmulated(true);
       if (!scanout.edid.empty()) {
         output.setEdid(capnp::Data::Reader(scanout.edid.data(), scanout.edid.size()));
       }

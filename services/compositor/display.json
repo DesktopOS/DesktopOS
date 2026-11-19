@@ -21,7 +21,7 @@
     "displays": {
       "type": "object",
       "title": "Displays",
-      "description": "Each display's own settings, by its identity as the compositor reports it, which Settings' Display page sets. A display without a scale takes the one its EDID's size gives, then the display scaling; one without a mode is lit at its preferred mode.",
+      "description": "Each display's own settings, by its identity as the compositor reports it, which Settings' Display page sets. A display without a scale takes the one its EDID's size gives, then the display scaling; one without a mode is lit at its preferred mode; one without a color is what its EDID says.",
       "x-ui-hidden": true,
       "additionalProperties": {
         "type": "object",
@@ -48,6 +48,12 @@
               "height": {"type": "integer", "minimum": 1, "maximum": 16384},
               "refresh": {"type": "number", "minimum": 0, "maximum": 1000}
             }
+          },
+          "color": {
+            "type": "string",
+            "title": "Color",
+            "description": "What the display shows: automatic, what its EDID says, or the standard space it is set to show, as a monitor set to its sRGB mode on its own menu is. See services/color-proposal.md.",
+            "enum": ["automatic", "sRGB", "Display P3", "Adobe RGB"]
           }
         }
       },

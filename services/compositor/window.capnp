@@ -520,6 +520,64 @@ struct OutputUse {
   # The modes its display offers, its preferred first, which system.display.displays chooses
   # among.
   modes @14 :List(DisplayMode);
+
+  # How its display shows color, as the compositor takes it.
+  color @15 :DisplayColor;
+}
+
+# What a display is taken to show: where that came from, the standard space it is or its own
+# primaries, and how much of two standard spaces' gamuts it covers. See
+# services/color-proposal.md, Characterizing a display, and <display/color.h>.
+struct DisplayColor {
+  source @0 :Source;
+  enum Source {
+    # Nothing describes the display: sRGB.
+    nothing @0;
+    # A window on a host, whose EDID describes no display: sRGB.
+    emulated @1;
+    # A standard space chosen for it in system.display.displays.
+    chosen @2;
+    # Its EDID says it shows sRGB by default.
+    edidSrgb @3;
+    # Its EDID's primaries and white are within 0.03 of sRGB's: sRGB.
+    edidNearSrgb @4;
+    # Its EDID's primaries describe no display: sRGB.
+    edidUnusable @5;
+    # Its EDID's own primaries.
+    edid @6;
+  }
+
+  # The standard space it is taken as, or custom where it is its EDID's own primaries.
+  space @1 :ColorPrimaries;
+  chromaticities @2 :Chromaticities;
+
+  # How much of sRGB's and Display P3's gamuts it covers, in thousandths, by area in the CIE 1976
+  # u'v' diagram.
+  srgbCoverage @3 :UInt16;
+  displayP3Coverage @4 :UInt16;
+}
+
+# Standard spaces' primaries, each with D65's white.
+enum ColorPrimaries {
+  srgb @0;
+  displayP3 @1;
+  adobeRgb @2;
+  bt2020 @3;
+  custom @4;
+}
+
+# A point in the CIE 1931 xy chromaticity diagram.
+struct Chromaticity {
+  x @0 :Float32;
+  y @1 :Float32;
+}
+
+# A color space's primaries and white point.
+struct Chromaticities {
+  red @0 :Chromaticity;
+  green @1 :Chromaticity;
+  blue @2 :Chromaticity;
+  white @3 :Chromaticity;
 }
 
 # A mode a display offers: its size in pixels and its refresh rate, and whether its color is sent

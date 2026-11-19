@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -77,8 +78,68 @@ struct EdidAudio {
   bool operator==(const EdidAudio &) const = default;
 };
 
+// A point in the CIE 1931 xy chromaticity diagram as an EDID gives it, each coordinate in 1024ths.
+struct EdidChromaticity {
+  uint16_t x = 0;
+  uint16_t y = 0;
+
+  bool operator==(const EdidChromaticity &) const = default;
+};
+
+// What a display's EDID says of its colors. See services/color-proposal.md, Characterizing a
+// display, for what is made of it.
+struct EdidColor {
+  // Its primaries and white point, from the base block.
+  EdidChromaticity red;
+  EdidChromaticity green;
+  EdidChromaticity blue;
+  EdidChromaticity white;
+  // Its gamma in hundredths, such as 220, or zero where the base block leaves it to an extension.
+  uint16_t gammaHundredths = 0;
+  // Whether it says its default color space is sRGB, which EDID 1.4 requires its chromaticities
+  // then be.
+  bool srgbDefault = false;
+  // The bits a component its digital input takes, from 6 to 16, as EDID 1.4 gives them, or zero
+  // where it does not say.
+  uint8_t bitsPerComponent = 0;
+  // A CTA-861 colorimetry data block's two flag bytes, the first in the low byte, or zero where
+  // there is none: the extended colorimetries it takes (see edid::kColorimetry*).
+  uint16_t colorimetry = 0;
+  // A CTA-861 video capability data block's quantization flags: whether a source may say which
+  // range it sends RGB in, and YCbCr in.
+  bool rgbRangeSelectable = false;
+  bool ycbcrRangeSelectable = false;
+  // A CTA-861 HDR static metadata data block's transfer functions (see edid::kHdr*), zero where
+  // there is none, and the luminances it would like content kept to, coded as CTA-861.3 codes
+  // them, where it gives them.
+  uint8_t hdrTransfers = 0;
+  std::optional<uint8_t> maxLuminanceCode;
+  std::optional<uint8_t> maxFrameAverageLuminanceCode;
+  std::optional<uint8_t> minLuminanceCode;
+
+  // Those luminances in cd/m², zero where it gives none: the two largest are 50 times two to the
+  // code over 32, and the least is a share of the largest, the code over 255 squared, in
+  // hundredths.
+  float maxLuminance() const { return luminance(maxLuminanceCode); }
+  float maxFrameAverageLuminance() const { return luminance(maxFrameAverageLuminanceCode); }
+  float minLuminance() const {
+    if (!minLuminanceCode) {
+      return 0;
+    }
+    auto share = *minLuminanceCode / 255.0f;
+    return maxLuminance() * share * share / 100.0f;
+  }
+
+  bool operator==(const EdidColor &) const = default;
+
+private:
+  static float luminance(std::optional<uint8_t> code) {
+    return code ? 50.0f * std::exp2(*code / 32.0f) : 0;
+  }
+};
+
 // The parts of an EDID that the system uses: who made the display, which one it is, how large its
-// picture is, the timings it describes in full, and the sound it takes. See parseEdid.
+// picture is, the timings it describes in full, the sound it takes and its colors. See parseEdid.
 struct Edid {
   // The three-letter PNP manufacturer code, such as "DEL".
   std::string manufacturer;
@@ -106,6 +167,7 @@ struct Edid {
   // from EDID 1.4 the base block's feature support byte does.
   bool ycbcr422 = false;
   EdidAudio audio;
+  EdidColor color;
 
   bool hasSerial() const { return serialNumber || !serialText.empty(); }
 
@@ -131,6 +193,24 @@ namespace edid {
 constexpr size_t kBlock = 128;
 constexpr uint8_t kHeader[8] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00};
 constexpr uint8_t kCtaExtension = 0x02;
+
+// EdidColor::colorimetry's flags, as a CTA-861 colorimetry data block gives them.
+constexpr uint16_t kColorimetryXvYcc601 = 1u << 0;
+constexpr uint16_t kColorimetryXvYcc709 = 1u << 1;
+constexpr uint16_t kColorimetrySYcc601 = 1u << 2;
+constexpr uint16_t kColorimetryOpYcc601 = 1u << 3;
+constexpr uint16_t kColorimetryOpRgb = 1u << 4;
+constexpr uint16_t kColorimetryBt2020CYcc = 1u << 5;
+constexpr uint16_t kColorimetryBt2020Ycc = 1u << 6;
+constexpr uint16_t kColorimetryBt2020Rgb = 1u << 7;
+constexpr uint16_t kColorimetryDciP3 = 1u << 15;
+
+// EdidColor::hdrTransfers' flags, as a CTA-861 HDR static metadata data block gives them: SDR's
+// traditional gamma, HDR's, SMPTE ST 2084 (PQ) and HLG.
+constexpr uint8_t kHdrSdr = 1u << 0;
+constexpr uint8_t kHdrGamma = 1u << 1;
+constexpr uint8_t kHdrPq = 1u << 2;
+constexpr uint8_t kHdrHlg = 1u << 3;
 
 inline bool summed(std::span<const uint8_t> block) {
   uint8_t sum = 0;
@@ -277,6 +357,77 @@ inline void ctaAudio(std::span<const uint8_t> block, EdidAudio &audio) {
   }
 }
 
+// What a CTA-861 extension's extended data blocks (tag 7) say of color: the colorimetry data block
+// (extended tag 5), the video capability data block (0) and the HDR static metadata data block (6).
+inline void ctaColor(std::span<const uint8_t> block, EdidColor &color) {
+  if ((block[0] != kCtaExtension) || (block[1] < 3)) {
+    return;
+  }
+  size_t end = block[2];
+  if (end > kBlock - 1) {
+    return;
+  }
+  constexpr uint8_t kExtendedTag = 7;
+  constexpr uint8_t kVideoCapability = 0, kColorimetry = 5, kHdrStatic = 6;
+  constexpr uint8_t kRangeSelectableYcbcr = 0x80, kRangeSelectableRgb = 0x40;
+  for (size_t at = 4; at < end;) {
+    auto tag = block[at] >> 5;
+    size_t length = block[at] & 0x1f;
+    if (at + 1 + length > end) {
+      break;
+    }
+    auto data = block.subspan(at + 1, length);
+    at += 1 + length;
+    if ((tag != kExtendedTag) || (length < 2)) {
+      continue;
+    }
+    if (data[0] == kVideoCapability) {
+      color.rgbRangeSelectable = data[1] & kRangeSelectableRgb;
+      color.ycbcrRangeSelectable = data[1] & kRangeSelectableYcbcr;
+    } else if ((data[0] == kColorimetry) && (length >= 3)) {
+      color.colorimetry = static_cast<uint16_t>(data[1] | (data[2] << 8));
+    } else if (data[0] == kHdrStatic) {
+      color.hdrTransfers = data[1] & 0x3f;
+      // data[2] lists the static metadata descriptor types it takes.
+      if (length >= 4) {
+        color.maxLuminanceCode = data[3];
+      }
+      if (length >= 5) {
+        color.maxFrameAverageLuminanceCode = data[4];
+      }
+      if (length >= 6) {
+        color.minLuminanceCode = data[5];
+      }
+    }
+  }
+}
+
+// What the base block says of color: its chromaticities (bytes 25 to 34, each coordinate's two low
+// bits packed into the first two), its gamma, whether its default color space is sRGB, and from
+// EDID 1.4 a digital input's bits a component.
+inline void baseColor(std::span<const uint8_t> base, bool digital, EdidColor &color) {
+  auto low = [&](size_t at, unsigned shift) { return (base[at] >> shift) & 0x3; };
+  auto point = [&](size_t high, size_t lowAt, unsigned lowShift) {
+    return EdidChromaticity{
+        static_cast<uint16_t>((base[high] << 2) | low(lowAt, lowShift)),
+        static_cast<uint16_t>((base[high + 1] << 2) | low(lowAt, lowShift - 2)),
+    };
+  };
+  color.red = point(27, 25, 6);
+  color.green = point(29, 25, 2);
+  color.blue = point(31, 26, 6);
+  color.white = point(33, 26, 2);
+  constexpr uint8_t kGammaInExtension = 0xff;
+  color.gammaHundredths = base[23] == kGammaInExtension ? 0 : static_cast<uint16_t>(base[23] + 100);
+  constexpr uint8_t kFeatureSrgb = 0x04;
+  color.srgbDefault = base[24] & kFeatureSrgb;
+  if (digital && (base[19] >= 4)) {
+    // 1 to 6 are 6 to 16 bits in steps of two; 0 says nothing and 7 is reserved.
+    auto depth = (base[20] >> 4) & 0x7;
+    color.bitsPerComponent = (depth >= 1) && (depth <= 6) ? static_cast<uint8_t>(4 + depth * 2) : 0;
+  }
+}
+
 // The 18-byte descriptors a CTA-861 extension block holds after its data blocks.
 inline void ctaTimings(std::span<const uint8_t> block, std::vector<Timing> &timings) {
   if ((block[0] != kCtaExtension) || (block[1] < 3)) {
@@ -347,6 +498,7 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
   constexpr uint8_t kCtaYcbcr422 = 0x10;
   auto digital = (base[kVersion] == 1) && (base[kRevision] >= 3) && (base[kVideoInput] & kDigital);
   result.ycbcr422 = digital && (base[kRevision] >= 4) && (base[kFeatures] & kFeatureYcbcr422);
+  baseColor(base, digital, result.color);
 
   auto extensions = base[126];
   for (size_t index = 1; index <= extensions; ++index) {
@@ -358,6 +510,7 @@ inline std::optional<Edid> parseEdid(std::span<const uint8_t> bytes) {
       ctaTimings(block, result.timings);
       ctaHdmi(block, result.maxTmdsKhz, result.scdc);
       ctaAudio(block, result.audio);
+      ctaColor(block, result.color);
       if (digital && (block[0] == kCtaExtension) && (block[1] >= 2) && (block[3] & kCtaYcbcr422)) {
         result.ycbcr422 = true;
       }

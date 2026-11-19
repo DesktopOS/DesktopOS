@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <display/edid.h>
+#include <initializer_list>
 #include <vector>
 
 #include "edid_dell.h"
@@ -194,6 +195,87 @@ int main() {
   auto rounded = parseEdid(centimeters);
   check("a timing giving centimeters leaves the base block's size",
         rounded && (rounded->widthMillimeters == 550) && (rounded->heightMillimeters == 310));
+
+  // Color. The Dell's EDID 1.3 says it shows sRGB by default and gives a gamma of 2.2 and these
+  // chromaticities, in 1024ths, and no bit depth, which EDID 1.4 first gives.
+  if (dell) {
+    const auto &color = dell->color;
+    check("the Dell says it shows sRGB by default", color.srgbDefault);
+    check("the Dell's gamma is 2.2", color.gammaHundredths == 220);
+    check("the Dell's primaries are read", (color.red == EdidChromaticity{677, 340}) &&
+                                               (color.green == EdidChromaticity{309, 628}) &&
+                                               (color.blue == EdidChromaticity{153, 61}) &&
+                                               (color.white == EdidChromaticity{321, 337}));
+    check("the Dell gives no bit depth", color.bitsPerComponent == 0);
+    check("the Dell has no colorimetry, video capability or HDR blocks",
+          !color.colorimetry && !color.rgbRangeSelectable && !color.hdrTransfers &&
+              !color.maxLuminanceCode);
+  }
+
+  // The laptop's panel and the Lenovo T32p-20, as their EDID 1.4 base blocks give bytes 18 to 34
+  // (Linux, 2026-11-18): neither shows sRGB by default; the panel takes 8 bits a component and the
+  // Lenovo 10.
+  auto colored = [&](std::initializer_list<uint8_t> bytes) {
+    auto edited = base;
+    std::copy(bytes.begin(), bytes.end(), edited.begin() + 18);
+    fixChecksum(edited, 0);
+    return parseEdid(edited);
+  };
+  auto panel = colored({0x01, 0x04, 0xa5, 0x1e, 0x11, 0x78, 0x02, 0x78, 0xa5, 0x98, 0x5c, 0x58,
+                        0x8e, 0x28, 0x1b, 0x50, 0x54});
+  check("the panel's colors are read", panel && !panel->color.srgbDefault &&
+                                           (panel->color.bitsPerComponent == 8) &&
+                                           (panel->color.red == EdidChromaticity{609, 371}) &&
+                                           (panel->color.green == EdidChromaticity{354, 568}) &&
+                                           (panel->color.blue == EdidChromaticity{162, 110}) &&
+                                           (panel->color.white == EdidChromaticity{321, 337}));
+  auto lenovo = colored({0x01, 0x04, 0xb5, 0x46, 0x27, 0x78, 0x3a, 0xe5, 0xa5, 0xae, 0x4f, 0x43,
+                         0xab, 0x26, 0x0c, 0x50, 0x54});
+  check("the Lenovo's colors are read", lenovo && !lenovo->color.srgbDefault &&
+                                            (lenovo->color.bitsPerComponent == 10) &&
+                                            (lenovo->color.red == EdidChromaticity{699, 318}) &&
+                                            (lenovo->color.green == EdidChromaticity{269, 685}) &&
+                                            (lenovo->color.blue == EdidChromaticity{154, 50}));
+  auto deferred = colored({0x01, 0x04, 0xa5, 0x1e, 0x11, 0xff});
+  check("a gamma left to an extension reads as none",
+        deferred && (deferred->color.gammaHundredths == 0));
+  auto analog = colored({0x01, 0x04, 0x25});
+  check("an analog input gives no bit depth", analog && (analog->color.bitsPerComponent == 0));
+
+  // An extension with a video capability block (RGB's range selectable), a colorimetry block
+  // (BT.2020 RGB and DCI-P3) and an HDR static metadata block (SDR and PQ, the largest luminance
+  // code 96, the frame average's 80 and the least's 64).
+  {
+    auto bytes = kDell;
+    const uint8_t blocks[] = {0xe2, 0x00, 0x40, 0xe3, 0x05, 0x80, 0x80,
+                              0xe6, 0x06, 0x05, 0x01, 0x60, 0x50, 0x40};
+    std::fill(bytes.begin() + 128 + 4, bytes.begin() + 128 + 0x22, 0);
+    std::copy(std::begin(blocks), std::end(blocks), bytes.begin() + 128 + 4);
+    fixChecksum(bytes, 1);
+    auto hdr = parseEdid(bytes);
+    check("the video capability block is read",
+          hdr && hdr->color.rgbRangeSelectable && !hdr->color.ycbcrRangeSelectable);
+    check("the colorimetry block is read",
+          hdr &&
+              (hdr->color.colorimetry == (edid::kColorimetryBt2020Rgb | edid::kColorimetryDciP3)));
+    check("the HDR block's transfer functions are read",
+          hdr && (hdr->color.hdrTransfers == (edid::kHdrSdr | edid::kHdrPq)));
+    auto close = [](float value, float expected) {
+      return (value > expected * 0.999f) && (value < expected * 1.001f);
+    };
+    // 50 times 2^3, 50 times 2^2.5, and 400 times (64/255)² in hundredths.
+    check("the HDR block's luminances are decoded",
+          hdr && close(hdr->color.maxLuminance(), 400.0f) &&
+              close(hdr->color.maxFrameAverageLuminance(), 282.8427f) &&
+              close(hdr->color.minLuminance(), 0.2519800f));
+    bytes[128 + 4 + 7] = 0xe3;
+    fixChecksum(bytes, 1);
+    auto shorter = parseEdid(bytes);
+    check("an HDR block without luminances gives none",
+          shorter && (shorter->color.hdrTransfers == (edid::kHdrSdr | edid::kHdrPq)) &&
+              !shorter->color.maxLuminanceCode && (shorter->color.maxLuminance() == 0) &&
+              (shorter->color.minLuminance() == 0));
+  }
 
   if (failures) {
     printf("%d EDID check%s failed.\n", failures, failures == 1 ? "" : "s");

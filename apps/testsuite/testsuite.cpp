@@ -16542,6 +16542,28 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
                               expected);
       ++failures;
     }
+    // Each display is taken to show something (services/color-proposal.md): QEMU's are windows on
+    // the host, so sRGB whatever their EDIDs say, and a display taken as sRGB covers all of sRGB
+    // and about four fifths of Display P3.
+    for (auto output :
+         answer.ok() ? answer.results().getOutputs() : capnp::List<::OutputUse>::Reader()) {
+      auto color = output.getColor();
+      auto virtual_ = std::string_view(output.getConnector().cStr()).starts_with("Virtual");
+      if (virtual_ && (color.getSource() != ::DisplayColor::Source::EMULATED)) {
+        desktop::base::logError("  output %u, a window on the host, is not taken as emulated.",
+                                output.getIdentifier());
+        ++failures;
+      }
+      if ((color.getSpace() == ::ColorPrimaries::SRGB) &&
+          ((color.getSrgbCoverage() != 1000) || (color.getDisplayP3Coverage() < 790) ||
+           (color.getDisplayP3Coverage() > 800))) {
+        desktop::base::logError("  output %u, taken as sRGB, covers %u thousandths of sRGB and "
+                                "%u of Display P3.",
+                                output.getIdentifier(), color.getSrgbCoverage(),
+                                color.getDisplayP3Coverage());
+        ++failures;
+      }
+    }
   }
 
   if (!generation) {

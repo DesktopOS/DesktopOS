@@ -1,10 +1,12 @@
 # Proposal: color management
 
-Status: proposal. Nothing described here is built. Today every pixel is taken as the display's
-own: window buffers, the compositor's surfaces and swapchains, the wallpaper and the cursor carry
-no color space, Skia converts nothing, and the display engine passes the bytes through. The one
-conversion in the system is the [Previewer](../library/ui/files.md#previews), which turns a
-picture into sRGB from the profile the file carries.
+Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
+Phase 1 is built ([Characterizing a display](#characterizing-a-display)); the rest is not. Every
+pixel is still taken as the display's own: window buffers, the compositor's surfaces and
+swapchains, the wallpaper and the cursor carry no color space, Skia converts nothing, and the
+display engine passes the bytes through. The one conversion in the system is the
+[Previewer](../library/ui/files.md#previews), which turns a picture into sRGB from the profile the
+file carries.
 
 This plans color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -97,14 +99,27 @@ applies:
 4. **sRGB.** Outputs of the virtio GPU are always sRGB, since QEMU's EDID describes a window on
    the host, not a display; so is FirmwareFb's, which has no EDID.
 
+All but the first and DisplayID are built. [edid.h](../user-include/display/edid.h) reads an EDID's
+colors (`EdidColor`): its chromaticities, gamma, sRGB bit and bits a component, and its CTA-861
+colorimetry, video capability and HDR static metadata blocks. [color.h](../user-include/display/color.h)
+holds the rules (`characterize`) and the gamut coverage, both checked by the `Display color` host
+test against the three displays' EDIDs. VirtioGpu marks its outputs `emulated` in
+[display.capnp](../drivers/display.capnp)'s `OutputInfo`. `system.display.displays.<identity>.color`
+takes `automatic`, which is what no choice means, or one of the three named spaces. The
+compositor characterizes each output when it is described and when the setting changes, logs it
+(`Output 1 (HDMI-A-1) shows sRGB, as its EDID says it shows by default.`) and reports it in
+`Compositor.outputs` (`DisplayColor` in [window.capnp](compositor/window.capnp)), with its
+coverage of sRGB and Display P3. The `displays` command prints what each EDID says of color and
+what it makes of that with no choice. Nothing is converted yet.
+
 A profile is read with skcms, which Skia already includes. A matrix and curves profile, which is
 what nearly every display profile is, is used exactly. A profile built on lookup tables (A2B and
 B2A) is used through skcms's approximation of it as a matrix and curves for the display engine,
 since DCN 1.0 has no 3D lookup table. The `vcgt` tag, where calibration software puts its
 per-channel curves, is not read by skcms; a small parser of ours reads it, and its curves go to the
-display engine. Only the compositor reads display profiles, and only from the two directories, which hold
-what a person installed or the system ships (see [storage.md](storage.md#what-the-user-volume-adds)
-for what the user volume is trusted with).
+display engine. Only the compositor reads display profiles, and only from the two directories,
+which hold what a person installed or the system ships (see
+[storage.md](storage.md#what-the-user-volume-adds) for what the user volume is trusted with).
 
 There is no calibration tool in the system. A profile is made elsewhere, for instance with a
 colorimeter and DisplayCAL under Linux on the same machine, and copied to `/User/Color`. ArgyllCMS,
@@ -351,9 +366,9 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 
 ## Phases
 
-1. **Characterization.** The EDID's chromaticity, sRGB bit and bit depth, and its colorimetry,
-   video capability and HDR blocks for later; the rules; `Compositor.outputs` and `displays`
-   report it; the per-display setting. Nothing changes on the screen.
+1. **Characterization,** built. The EDID's chromaticity, sRGB bit and bit depth, and its
+   colorimetry, video capability and HDR blocks for later; the rules; `Compositor.outputs` and
+   `displays` report it; the per-display setting. Nothing changes on the screen.
 2. **The display engine, standard composition.** `Output.setColor`, DCN's degamma, matrix and
    regamma, and the compositor sending each output's transform. sRGB content, the cursor and
    buffers shown as they are become right on the Lenovo, and on the panel within its gamut.
@@ -372,14 +387,13 @@ Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buf
 matrix, range and chroma siting into the window protocol; HDR; 10-bit links; tagging screen
 captures and copied pictures.
 
-## Questions for review
+## Decisions
 
-1. **Automatic from the EDID,** snapping near-sRGB displays to sRGB, so the panel and the Lenovo
-   are converted without anyone choosing; or sRGB until a person chooses. Recommended: the EDID.
-   On the panel this trades a uniformly paler picture for one whose ordinary colors are right and
-   whose most saturated ones clip together.
-2. **Wide composition** on a wide display, phase 6, at the cost of converting every undescribed
-   window there; or standard composition everywhere, which clips wide content to sRGB.
-   Recommended: wide.
-3. **Parametric descriptions only** from programs, never ICC. Recommended.
-4. **Clipping first,** perceptual mapping later. Recommended.
+Taken on 2026-11-18, each as recommended:
+
+1. **Displays are characterized automatically from their EDIDs,** near-sRGB ones snapped to sRGB,
+   until a person chooses otherwise. On the panel this trades a uniformly paler picture for one
+   whose ordinary colors are right and whose most saturated ones clip together.
+2. **A wide display composes wide** (phase 6), converting every undescribed window there.
+3. **Programs describe their pixels parametrically,** never with an ICC profile.
+4. **Colors outside a gamut are clipped** until a perceptual mapping is built.

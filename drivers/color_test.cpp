@@ -1,0 +1,143 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Display characterization tests
+ *   Desktop Display Drivers
+ **********************************************************/
+#include <algorithm>
+#include <cstdio>
+#include <display/color.h>
+#include <initializer_list>
+#include <vector>
+
+#include "edid_dell.h"
+
+using namespace desktop::display;
+using namespace desktop::display::color;
+
+namespace {
+int failures = 0;
+
+void check(const char *what, bool held) {
+  if (!held) {
+    printf("%s\n", what);
+    ++failures;
+  }
+}
+
+bool close(double value, double expected, double tolerance) {
+  return (value >= expected - tolerance) && (value <= expected + tolerance);
+}
+
+void fixChecksum(std::vector<uint8_t> &bytes) {
+  uint8_t sum = 0;
+  for (size_t index = 0; index < 127; ++index) {
+    sum += bytes[index];
+  }
+  bytes[127] = static_cast<uint8_t>(-sum);
+}
+
+// The Dell's base block with bytes 18 on replaced by `bytes`.
+Edid edited(std::initializer_list<uint8_t> bytes) {
+  std::vector<uint8_t> base(fixtures::kDellU2515h.begin(), fixtures::kDellU2515h.begin() + 128);
+  std::copy(bytes.begin(), bytes.end(), base.begin() + 18);
+  fixChecksum(base);
+  return parseEdid(base).value();
+}
+} // namespace
+
+int main() {
+  // The three displays the laptop has driven, as their EDIDs give bytes 18 to 34 (the panel's and
+  // the Lenovo's from Linux on 2026-11-18).
+  auto dell = parseEdid(fixtures::kDellU2515h).value();
+  auto panel = edited({0x01, 0x04, 0xa5, 0x1e, 0x11, 0x78, 0x02, 0x78, 0xa5, 0x98, 0x5c, 0x58, 0x8e,
+                       0x28, 0x1b, 0x50, 0x54});
+  auto lenovo = edited({0x01, 0x04, 0xb5, 0x46, 0x27, 0x78, 0x3a, 0xe5, 0xa5, 0xae, 0x4f, 0x43,
+                        0xab, 0x26, 0x0c, 0x50, 0x54});
+
+  check("a display with nothing to say is sRGB",
+        characterize(nullptr, false, std::nullopt) == Characterization{});
+  check("the Dell is sRGB, as its EDID says",
+        characterize(&dell.color, false, std::nullopt) ==
+            Characterization{Source::kEdidSrgb, Named::kSrgb, kSrgb});
+
+  auto unsaid = dell;
+  unsaid.color.srgbDefault = false;
+  check("without its sRGB bit, the Dell is near enough to sRGB to be it",
+        characterize(&unsaid.color, false, std::nullopt) ==
+            Characterization{Source::kEdidNearSrgb, Named::kSrgb, kSrgb});
+
+  auto panelColor = characterize(&panel.color, false, std::nullopt);
+  check("the panel is its EDID's primaries",
+        (panelColor.source == Source::kEdid) && !panelColor.named &&
+            (panelColor.primaries == primariesOf(panel.color)));
+  check("the panel's red is about 0.595, 0.362",
+        close(panelColor.primaries.red.x, 0.5947, 0.0001) &&
+            close(panelColor.primaries.red.y, 0.3623, 0.0001));
+  auto lenovoColor = characterize(&lenovo.color, false, std::nullopt);
+  check("the Lenovo is its EDID's primaries", lenovoColor.source == Source::kEdid);
+
+  check("an emulated display is sRGB whatever its EDID says",
+        characterize(&lenovo.color, true, std::nullopt) ==
+            Characterization{Source::kEmulated, Named::kSrgb, kSrgb});
+  check("a chosen space wins, even on an emulated display",
+        characterize(&lenovo.color, true, Named::kDisplayP3) ==
+            Characterization{Source::kChosen, Named::kDisplayP3, kDisplayP3});
+
+  // EDIDs whose chromaticities describe no display.
+  auto unusable = [&](auto edit) {
+    auto broken = lenovo;
+    edit(broken.color);
+    return characterize(&broken.color, false, std::nullopt) ==
+           Characterization{Source::kEdidUnusable, Named::kSrgb, kSrgb};
+  };
+  check("chromaticities of zero describe no display", unusable([](EdidColor &color) {
+          color.red = color.green = color.blue = color.white = {};
+        }));
+  check("red and green swapped describe no display",
+        unusable([](EdidColor &color) { std::swap(color.red, color.green); }));
+  check("a white outside the primaries describes no display",
+        unusable([](EdidColor &color) { color.white = {700, 290}; }));
+  check("a white far from daylight's describes no display",
+        unusable([](EdidColor &color) { color.white = {440, 410}; }));
+  check("a sliver of a gamut describes no display", unusable([](EdidColor &color) {
+          color.green = {500, 400};
+          color.blue = {450, 380};
+        }));
+  check("primaries outside the diagram describe no display",
+        unusable([](EdidColor &color) { color.green = {100, 1000}; }));
+  check("D50's white is a display's",
+        plausible({kSrgb.red, kSrgb.green, kSrgb.blue, {0.3457, 0.3585}}));
+
+  // Coverage, in u'v'.
+  check("a gamut covers itself", close(coverage(kSrgb, kSrgb), 1.0, 1e-9));
+  check("Display P3 covers sRGB", close(coverage(kDisplayP3, kSrgb), 1.0, 1e-9));
+  check("sRGB covers about 80% of Display P3", close(coverage(kSrgb, kDisplayP3), 0.7964, 0.0005));
+  check("the panel covers about 56% of sRGB",
+        close(coverage(panelColor.primaries, kSrgb), 0.5576, 0.0005));
+  check("the Lenovo covers nearly all of sRGB and 97% of Display P3",
+        close(coverage(lenovoColor.primaries, kSrgb), 0.9989, 0.0005) &&
+            close(coverage(lenovoColor.primaries, kDisplayP3), 0.9739, 0.0005));
+  // Display P3's red is a hair outside BT.2020's triangle.
+  check("BT.2020 covers all but a sliver of Display P3",
+        close(coverage(kBt2020, kDisplayP3), 0.99978, 0.00002));
+
+  // Names.
+  for (auto named : {Named::kSrgb, Named::kDisplayP3, Named::kAdobeRgb, Named::kBt2020}) {
+    check("a name reads back as its space", namedFrom(nameOf(named)) == named);
+  }
+  check("an unknown name is no space", !namedFrom("automatic"));
+  check("a description names its source",
+        describe(characterize(&dell.color, false, std::nullopt)) ==
+            "sRGB, as its EDID says it shows by default");
+  check("an EDID's own primaries are described by them",
+        describe(lenovoColor).starts_with("its EDID's primaries: red 0.683 0.311"));
+
+  if (failures) {
+    printf("%d display color check%s failed.\n", failures, failures == 1 ? "" : "s");
+    return 1;
+  }
+  return 0;
+}

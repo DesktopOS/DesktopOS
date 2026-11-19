@@ -58,6 +58,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/color.h>
 #include <display/edid.h>
 #include <drawing/raster.h>
 #include <exception>
@@ -177,6 +178,16 @@ public:
       chosen.refreshMillihertz = static_cast<uint32_t>(std::lround(refresh->asNumber() * 1000));
     }
     return chosen;
+  }
+
+  // The standard space a person chose for that display, or none where they chose none or chose
+  // "automatic", which is what its EDID says. See services/color-proposal.md.
+  std::optional<desktop::display::color::Named> displayColor(const std::string &identity) const {
+    const auto *color = displayValue(identity, "color");
+    if (!color || !color->isString()) {
+      return std::nullopt;
+    }
+    return desktop::display::color::namedFrom(color->asString());
   }
 
   // The brightness as a percentage, or none when the settings could not be read, which leaves the
@@ -1144,16 +1155,18 @@ public:
   // out again and told its scale.
   bool rescale(uint32_t scale);
 
-  // Where a display's own scale and mode come from, system.display.displays, by its identity. See
-  // displayScale and modeFor.
+  // Where a display's own scale, mode and color come from, system.display.displays, by its
+  // identity. See displayScale, modeFor and colorFor.
   void chooseDisplays(
       std::function<std::optional<uint32_t>(const std::string &)> scale,
-      std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode) {
+      std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode,
+      std::function<std::optional<desktop::display::color::Named>(const std::string &)> color) {
     chosenScale_ = std::move(scale);
     chosenMode_ = std::move(mode);
+    chosenColor_ = std::move(color);
   }
-  // Once they change: each output's scale decided again, and each lit output lit again at the mode
-  // chosen for its display if it is not at it.
+  // Once they change: each output's scale and color decided again, and each lit output lit again
+  // at the mode chosen for its display if it is not at it.
   void redisplay();
 
   // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
@@ -1712,9 +1725,13 @@ private:
   // The scale an output's display is drawn at (displayScale), and a change of it applied: the
   // output's caption face, scene and windows done again at the new scale.
   uint32_t scaleFor(const Output &output) const;
+  // What the output's display is taken to show, and setting it, which logs a change.
+  desktop::display::color::Characterization colorFor(const Output &output) const;
+  void applyColor(Output &output, const desktop::display::color::Characterization &color);
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
+  std::function<std::optional<desktop::display::color::Named>(const std::string &)> chosenColor_;
   // The display engine, once followOutputs has it, which outputs are lit through.
   desktop::rpc::Display::Client *engine_ = nullptr;
   // Each output's scale decided again.
@@ -1916,6 +1933,7 @@ private:
     uint32_t pixelHeight;
     uint32_t refreshMillihertz;
     std::vector<desktop::compositor::DisplayMode> modes;
+    desktop::display::color::Characterization color;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -2139,6 +2157,11 @@ private:
     bool builtIn = false;
     // The name its EDID gives the display, such as "DELL U2515H", or empty.
     std::string name;
+    // What its EDID says of its colors, where it gave an EDID, whether it is a window on a host,
+    // and what it is taken to show (colorFor).
+    std::optional<desktop::display::EdidColor> edidColor;
+    bool emulated = false;
+    desktop::display::color::Characterization color;
     // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
     // one it is lit at, as Display.outputs last listed them.
     std::optional<uint32_t> sizeScale;
@@ -4591,6 +4614,71 @@ void Screen::workspaces(desktop::rpc::Compositor::WorkspacesContext context) {
   answerWorkspaces();
 }
 
+namespace {
+// A characterization as Compositor.outputs reports it, with its coverage of sRGB and Display P3.
+void reportColor(::DisplayColor::Builder reported,
+                 const desktop::display::color::Characterization &color) {
+  using desktop::display::color::Named;
+  using desktop::display::color::Source;
+  switch (color.source) {
+  case Source::kNothing:
+    reported.setSource(::DisplayColor::Source::NOTHING);
+    break;
+  case Source::kEmulated:
+    reported.setSource(::DisplayColor::Source::EMULATED);
+    break;
+  case Source::kChosen:
+    reported.setSource(::DisplayColor::Source::CHOSEN);
+    break;
+  case Source::kEdidSrgb:
+    reported.setSource(::DisplayColor::Source::EDID_SRGB);
+    break;
+  case Source::kEdidNearSrgb:
+    reported.setSource(::DisplayColor::Source::EDID_NEAR_SRGB);
+    break;
+  case Source::kEdidUnusable:
+    reported.setSource(::DisplayColor::Source::EDID_UNUSABLE);
+    break;
+  case Source::kEdid:
+    reported.setSource(::DisplayColor::Source::EDID);
+    break;
+  }
+  auto space = ::ColorPrimaries::CUSTOM;
+  if (color.named) {
+    switch (*color.named) {
+    case Named::kSrgb:
+      space = ::ColorPrimaries::SRGB;
+      break;
+    case Named::kDisplayP3:
+      space = ::ColorPrimaries::DISPLAY_P3;
+      break;
+    case Named::kAdobeRgb:
+      space = ::ColorPrimaries::ADOBE_RGB;
+      break;
+    case Named::kBt2020:
+      space = ::ColorPrimaries::BT2020;
+      break;
+    }
+  }
+  reported.setSpace(space);
+  auto chromaticities = reported.initChromaticities();
+  auto set = [](::Chromaticity::Builder point, desktop::display::color::Point at) {
+    point.setX(static_cast<float>(at.x));
+    point.setY(static_cast<float>(at.y));
+  };
+  set(chromaticities.initRed(), color.primaries.red);
+  set(chromaticities.initGreen(), color.primaries.green);
+  set(chromaticities.initBlue(), color.primaries.blue);
+  set(chromaticities.initWhite(), color.primaries.white);
+  auto thousandths = [&](const desktop::display::color::Primaries &of) {
+    return static_cast<uint16_t>(
+        std::lround(desktop::display::color::coverage(color.primaries, of) * 1000));
+  };
+  reported.setSrgbCoverage(thousandths(desktop::display::color::kSrgb));
+  reported.setDisplayP3Coverage(thousandths(desktop::display::color::kDisplayP3));
+}
+} // namespace
+
 void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
   auto since = context.params().getSince();
   outputsWaits_.push_back({std::move(context), since});
@@ -4625,6 +4713,7 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
         modes[at].setRefreshMillihertz(use.modes[at].refreshMillihertz);
         modes[at].setSubsampled(use.modes[at].subsampled);
       }
+      reportColor(list[index].initColor(), use.color);
     }
     results.setGeneration(generation);
     wait.context.reply();
@@ -4645,7 +4734,7 @@ void Screen::noticeOutputs() {
     uses.push_back({output.identifier, output.connector, output.identity, output.name,
                     output.builtIn, used, used ? logicalArea(key) : Rectangle{}, output.scale,
                     used ? size.width : 0, used ? size.height : 0,
-                    used ? output.mode.refreshMillihertz : 0, output.modes});
+                    used ? output.mode.refreshMillihertz : 0, output.modes, output.color});
   }
   if (uses == outputUses_) {
     return;
@@ -6239,6 +6328,22 @@ uint32_t Screen::scaleFor(const Output &output) const {
   return desktop::compositor::displayScale(facts, scale_);
 }
 
+desktop::display::color::Characterization Screen::colorFor(const Output &output) const {
+  auto chosen =
+      chosenColor_ && !output.identity.empty() ? chosenColor_(output.identity) : std::nullopt;
+  return desktop::display::color::characterize(output.edidColor ? &*output.edidColor : nullptr,
+                                               output.emulated, chosen);
+}
+
+void Screen::applyColor(Output &output, const desktop::display::color::Characterization &color) {
+  if (color == output.color) {
+    return;
+  }
+  output.color = color;
+  desktop::base::logInfo("Output %u (%s) shows %s.", output.identifier, output.connector.c_str(),
+                         desktop::display::color::describe(color).c_str());
+}
+
 void Screen::applyScale(Output &output, uint32_t scale) {
   if (scale == output.scale) {
     return;
@@ -6260,7 +6365,9 @@ void Screen::redisplay() {
   rescaleOutputs();
   for (auto &output : outputs_) {
     output->refused.reset();
+    applyColor(*output, colorFor(*output));
   }
+  noticeOutputs();
   executor_.spawn(relight());
 }
 
@@ -8638,6 +8745,13 @@ std::string nameOf(::OutputInfo::Reader described) {
   return edid ? edid->name : std::string();
 }
 
+// What a display's EDID says of its colors, where it gave an EDID that parses.
+std::optional<desktop::display::EdidColor> edidColorOf(::OutputInfo::Reader described) {
+  auto bytes = described.getEdid();
+  auto edid = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
+  return edid ? std::optional(edid->color) : std::nullopt;
+}
+
 // What a display's EDID says of its size gives its scale, at the mode it is lit at (scaleFromSize).
 std::optional<uint32_t> sizeScaleOf(::OutputInfo::Reader described) {
   auto bytes = described.getEdid();
@@ -8691,6 +8805,8 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         known->connector = described.getConnector().cStr();
         known->name = nameOf(described);
         known->sizeScale = sizeScaleOf(described);
+        known->edidColor = edidColorOf(described);
+        known->emulated = described.getEmulated();
         known->modes = std::move(offered);
         known->mode = mode;
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
@@ -8705,6 +8821,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
           }
         }
         applyScale(*known, scaleFor(*known));
+        applyColor(*known, colorFor(*known));
         noticeOutputs();
         // Lit at another mode than the one chosen for its display, as the first output is when
         // its display was lit before the compositor started; tried once until the choice changes.
@@ -8726,9 +8843,15 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.name = nameOf(described);
       output.builtIn = described.getBuiltIn();
       output.sizeScale = sizeScaleOf(described);
+      output.edidColor = edidColorOf(described);
+      output.emulated = described.getEmulated();
       output.modes = std::move(offered);
       output.mode = mode;
       output.scale = scaleFor(output);
+      output.color = colorFor(output);
+      desktop::base::logInfo("Output %u (%s) shows %s.", identifier,
+                             described.getConnector().cStr(),
+                             desktop::display::color::describe(output.color).c_str());
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
                                 described.getConnector().cStr());
@@ -8992,6 +9115,9 @@ int main(int, char *argv[], char *[]) {
       },
       [&displaySettings](const std::string &identity) {
         return displaySettings.displayMode(identity);
+      },
+      [&displaySettings](const std::string &identity) {
+        return displaySettings.displayColor(identity);
       });
   displaySettings.follow(
       executor,

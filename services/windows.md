@@ -27,8 +27,9 @@ the edge; an absolute pointing device, as QEMU's tablet is, reaches only the fir
 (`Seat::extend`, tested on the build machine). The cursor is drawn on the output it is over (see
 [Input](#input)). A display taken away puts its output out, and its workspaces go
 to the primary output; with none other in use, the first keeps its workspaces and its screen's size
-until a display is connected again. `Compositor.outputs` reports each output, its display's identity
-and whether it is in use, and where. [displays.md](displays.md) gives an overview of several
+until a display is connected again. `Compositor.outputs` reports each output, its display's identity,
+whether it is in use, and where, and what its display is taken to show
+([color-proposal.md](color-proposal.md#characterizing-a-display)). [displays.md](displays.md) gives an overview of several
 displays, from the model to the drivers.
 
 | Component | Responsibility |

@@ -418,6 +418,18 @@ edid_test = executable(
 )
 test('EDID', edid_test)
 
+# What the system takes a display to show from its EDID or a person's choice, and gamut coverage.
+display_color_test = executable(
+  'display-color-test',
+  files('color_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('Display color', display_color_test)
+
 # Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
 hda_ring_test = executable(
   'hda-ring-test',
