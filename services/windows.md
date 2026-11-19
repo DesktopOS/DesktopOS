@@ -477,10 +477,12 @@ surfaces use it for their dark, see-through look; blurring what is behind them i
 A window's pixels are sRGB unless it says otherwise with `Window.setColor`, which describes the
 next commit's and later ones' primaries and transfer function, or names the space its output
 composes in, which `configure` reports as `color`. The compositor draws a described window's
-buffers converted into that space, clipping colors outside it, and never shows one as it is. Every
-output composes in sRGB; one whose display engine cannot convert to its display composes in the
-display's own space instead. See [the color proposal](color-proposal.md#windows), which also
-describes the displays' side.
+buffers converted into that space, clipping colors outside it, and never shows one as it is. An
+output composes in sRGB, or in its display's own primaries when the display is wide or its display
+engine cannot convert to it. A program calls it through `Window::setColor`, or for a Vulkan
+swapchain's window, which sets it from the swapchain's color space, `desktop_window_surface_set_color`
+([surface.h](../user-include/window/surface.h)). See [the color proposal](color-proposal.md#windows),
+which also describes the displays' side.
 
 ### Ready fences
 

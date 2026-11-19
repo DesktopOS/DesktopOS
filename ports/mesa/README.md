@@ -209,7 +209,11 @@ does not attach memory to the compositor's context. The loader needs it too; see
 surface makes its own connection through it, and each swapchain another through the surface's,
 with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking calls. The surface
 reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
-formats, FIFO presentation, and opaque or premultiplied composite alpha: a swapchain made with
+formats, in sRGB, or with `VK_EXT_swapchain_colorspace` enabled also in Display P3, BT.709 and
+Adobe RGB, Display P3's and BT.709's primaries linear, and `PASS_THROUGH_EXT`, the space the
+window's output composes in, which a swapchain says through `desktop_window_surface_set_color`
+before its first commit ([window colors](../../services/windows.md#window-colors)), FIFO
+presentation, and opaque or premultiplied composite alpha: a swapchain made with
 premultiplied alpha attaches its images as `argb8888`, which the compositor blends over what is
 beneath the window ([translucent windows](../../services/windows.md#translucent-windows)).
 Swapchain images are made as the display backend's are, in the

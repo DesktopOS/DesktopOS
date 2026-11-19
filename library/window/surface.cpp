@@ -125,6 +125,65 @@ int desktop_window_surface_attach(desktop_window_surface *surface, int descripto
   }
 }
 
+int desktop_window_surface_set_color(desktop_window_surface *surface, uint32_t primaries,
+                                     uint32_t transfer, const float *parameters) {
+  if (!surface || ((transfer == DESKTOP_WINDOW_TRANSFER_PARAMETRIC) && !parameters)) {
+    return -1;
+  }
+  try {
+    auto request = surface->window.setColorRequest();
+    auto description = request.initDescription();
+    if (primaries == DESKTOP_WINDOW_PRIMARIES_PREFERRED) {
+      description.setPreferred();
+    } else {
+      auto described = description.initDescribed();
+      switch (primaries) {
+      case DESKTOP_WINDOW_PRIMARIES_SRGB:
+        described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+        break;
+      case DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3:
+        described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
+        break;
+      case DESKTOP_WINDOW_PRIMARIES_ADOBE_RGB:
+        described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
+        break;
+      case DESKTOP_WINDOW_PRIMARIES_BT2020:
+        described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
+        break;
+      default:
+        return -1;
+      }
+      auto curve = described.getTransfer();
+      switch (transfer) {
+      case DESKTOP_WINDOW_TRANSFER_SRGB:
+        curve.setSrgb();
+        break;
+      case DESKTOP_WINDOW_TRANSFER_LINEAR:
+        curve.setLinear();
+        break;
+      case DESKTOP_WINDOW_TRANSFER_GAMMA22:
+        curve.setGamma22();
+        break;
+      case DESKTOP_WINDOW_TRANSFER_BT1886:
+        curve.setBt1886();
+        break;
+      case DESKTOP_WINDOW_TRANSFER_PARAMETRIC: {
+        auto list = curve.initParametric(7);
+        for (unsigned index = 0; index < 7; ++index) {
+          list.set(index, parameters[index]);
+        }
+        break;
+      }
+      default:
+        return -1;
+      }
+    }
+    return request.send().wait().ok() ? 0 : -1;
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+
 int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buffer) {
   if (!surface) {
     return -1;

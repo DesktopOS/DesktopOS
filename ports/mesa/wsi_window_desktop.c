@@ -181,15 +181,66 @@ static const VkFormat surface_formats[] = {
     VK_FORMAT_B8G8R8A8_UNORM,
 };
 
+/* What a window's pixels may be (Window.setColor), sRGB first: with VK_EXT_swapchain_colorspace
+ * enabled, the spaces the compositor converts from, and PASS_THROUGH_EXT for the space the window's
+ * output composes in, which it shows without converting (services/color-proposal.md). Without the
+ * extension, only sRGB, as Vulkan requires. */
+static const VkColorSpaceKHR surface_color_spaces[] = {
+    VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,    VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT,
+    VK_COLOR_SPACE_DISPLAY_P3_LINEAR_EXT, VK_COLOR_SPACE_BT709_NONLINEAR_EXT,
+    VK_COLOR_SPACE_BT709_LINEAR_EXT,      VK_COLOR_SPACE_ADOBERGB_NONLINEAR_EXT,
+    VK_COLOR_SPACE_PASS_THROUGH_EXT,
+};
+
+static unsigned wsi_window_color_space_count(struct wsi_device *wsi_device) {
+  VK_FROM_HANDLE(vk_physical_device, device, wsi_device->pdevice);
+  return device->instance->enabled_extensions.EXT_swapchain_colorspace
+             ? ARRAY_SIZE(surface_color_spaces)
+             : 1;
+}
+
+/* Window.setColor for a swapchain's color space: BT.709's curve as skcms's parameters for the
+ * BT709 ones, Adobe RGB's 563/256 gamma likewise, and the window's output's own space for
+ * PASS_THROUGH_EXT. */
+static int wsi_window_set_color(desktop_window_surface *connection, VkColorSpaceKHR space) {
+  static const float bt709[7] = {1 / 0.45f, 1 / 1.099f, 0.099f / 1.099f, 1 / 4.5f, 0.081f, 0, 0};
+  static const float adobe[7] = {563.0f / 256, 1, 0, 0, 0, 0, 0};
+  switch (space) {
+  case VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3,
+                                            DESKTOP_WINDOW_TRANSFER_SRGB, NULL);
+  case VK_COLOR_SPACE_DISPLAY_P3_LINEAR_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3,
+                                            DESKTOP_WINDOW_TRANSFER_LINEAR, NULL);
+  case VK_COLOR_SPACE_BT709_NONLINEAR_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_SRGB,
+                                            DESKTOP_WINDOW_TRANSFER_PARAMETRIC, bt709);
+  case VK_COLOR_SPACE_BT709_LINEAR_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_SRGB,
+                                            DESKTOP_WINDOW_TRANSFER_LINEAR, NULL);
+  case VK_COLOR_SPACE_ADOBERGB_NONLINEAR_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_ADOBE_RGB,
+                                            DESKTOP_WINDOW_TRANSFER_PARAMETRIC, adobe);
+  case VK_COLOR_SPACE_PASS_THROUGH_EXT:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_PREFERRED,
+                                            DESKTOP_WINDOW_TRANSFER_SRGB, NULL);
+  default:
+    return desktop_window_surface_set_color(connection, DESKTOP_WINDOW_PRIMARIES_SRGB,
+                                            DESKTOP_WINDOW_TRANSFER_SRGB, NULL);
+  }
+}
+
 static VkResult wsi_window_surface_get_formats(VkIcdSurfaceBase *surface,
                                                struct wsi_device *wsi_device,
                                                uint32_t *pSurfaceFormatCount,
                                                VkSurfaceFormatKHR *pSurfaceFormats) {
   VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
   for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
-    vk_outarray_append_typed(VkSurfaceFormatKHR, &out, format) {
-      format->format = surface_formats[i];
-      format->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device); j++) {
+      vk_outarray_append_typed(VkSurfaceFormatKHR, &out, format) {
+        format->format = surface_formats[i];
+        format->colorSpace = surface_color_spaces[j];
+      }
     }
   }
   return vk_outarray_status(&out);
@@ -202,9 +253,11 @@ static VkResult wsi_window_surface_get_formats2(VkIcdSurfaceBase *surface,
                                                 VkSurfaceFormat2KHR *pSurfaceFormats) {
   VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
   for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
-    vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, format) {
-      format->surfaceFormat.format = surface_formats[i];
-      format->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    for (unsigned j = 0; j < wsi_window_color_space_count(wsi_device); j++) {
+      vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, format) {
+        format->surfaceFormat.format = surface_formats[i];
+        format->surfaceFormat.colorSpace = surface_color_spaces[j];
+      }
     }
   }
   return vk_outarray_status(&out);
@@ -662,6 +715,10 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   result = !chain->queue        ? VK_ERROR_OUT_OF_HOST_MEMORY
            : !chain->connection ? VK_ERROR_SURFACE_LOST_KHR
                                 : VK_SUCCESS;
+  /* The window's pixels are what the swapchain's color space says, from its first commit. */
+  if ((result == VK_SUCCESS) &&
+      wsi_window_set_color(chain->connection, pCreateInfo->imageColorSpace))
+    result = VK_ERROR_SURFACE_LOST_KHR;
 
   uint32_t made = 0;
   for (; (result == VK_SUCCESS) && (made < count); made++) {

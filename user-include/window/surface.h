@@ -59,6 +59,25 @@ Export int desktop_window_surface_attach(desktop_window_surface *surface, int de
                                          const desktop_window_plane *planes, uint32_t plane_count,
                                          int premultiplied, uint32_t *buffer);
 
+// What the pixels of the window's next commit and later ones are (Window.setColor): `primaries`
+// one of the DESKTOP_WINDOW_PRIMARIES_ values and `transfer` one of the DESKTOP_WINDOW_TRANSFER_
+// ones, `parameters` skcms's seven, g, a, b, c, d, e and f, for DESKTOP_WINDOW_TRANSFER_PARAMETRIC
+// and ignored otherwise; or with DESKTOP_WINDOW_PRIMARIES_PREFERRED, the space the window's output
+// composes in, whatever `transfer` says. A window that never says is sRGB. 0 on success, and -1 if
+// the window has gone or refused it. See services/color-proposal.md, Describing a window's pixels.
+#define DESKTOP_WINDOW_PRIMARIES_SRGB 0
+#define DESKTOP_WINDOW_PRIMARIES_DISPLAY_P3 1
+#define DESKTOP_WINDOW_PRIMARIES_ADOBE_RGB 2
+#define DESKTOP_WINDOW_PRIMARIES_BT2020 3
+#define DESKTOP_WINDOW_PRIMARIES_PREFERRED 0xff
+#define DESKTOP_WINDOW_TRANSFER_SRGB 0
+#define DESKTOP_WINDOW_TRANSFER_LINEAR 1
+#define DESKTOP_WINDOW_TRANSFER_GAMMA22 2
+#define DESKTOP_WINDOW_TRANSFER_BT1886 3
+#define DESKTOP_WINDOW_TRANSFER_PARAMETRIC 4
+Export int desktop_window_surface_set_color(desktop_window_surface *surface, uint32_t primaries,
+                                            uint32_t transfer, const float *parameters);
+
 // Disposes of a buffer. -1 while it is shown, and for a buffer the window does not have.
 Export int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buffer);
 

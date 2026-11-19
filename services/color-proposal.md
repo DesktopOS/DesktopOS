@@ -6,8 +6,9 @@ Phases 1 to 6 are built: each display is characterized
 what the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
 the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
 composition converts to the display; and a window may say what its pixels are
-([Windows](#windows)). What runs on the laptop is untried there. Vulkan's and Chromium's color
-spaces (phase 7) are not built.
+([Windows](#windows)), as a Vulkan swapchain does from its color space ([Vulkan](#vulkan)). What
+runs on the laptop is untried there. Chromium's display color spaces, the rest of phase 7, are not
+built.
 
 This plans color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -332,12 +333,17 @@ with the pixels [preview.capnp](../apps/previewer/preview.capnp) carries saying 
 
 ### Vulkan
 
-The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c)) offers only
-`SRGB_NONLINEAR` today, though RADV advertises `VK_EXT_swapchain_colorspace` (as its source and
-build options read; not checked on a running system). It would offer `DISPLAY_P3_NONLINEAR` and
-the linear spaces with the 10-bit formats, and `PASS_THROUGH_EXT`, which means the window's
-preferred description, and set the window's description from the swapchain's. The display surface
-the compositor presents through gains the 10-bit formats.
+Built (phase 7). The Mesa window surface ([wsi_window_desktop.c](../ports/mesa/wsi_window_desktop.c))
+offers, where an application enables `VK_EXT_swapchain_colorspace` (which RADV advertises, as its
+source and build options read; not checked on a running system), `DISPLAY_P3_NONLINEAR`,
+`DISPLAY_P3_LINEAR`, `BT709_NONLINEAR`, `BT709_LINEAR`, `ADOBERGB_NONLINEAR` and
+`PASS_THROUGH_EXT`, which means the window's preferred description; without it, only
+`SRGB_NONLINEAR`, as Vulkan requires. A swapchain sets the window's description from its color
+space before its first commit through `<window/surface.h>`'s `desktop_window_surface_set_color`,
+BT.709's curve and Adobe RGB's gamma as skcms's parameters. The display surface the compositor
+presents through offers the 10-bit format (phase 6). Window surfaces stay 8-bit, since window
+buffers are, so a linear space bands; and nothing has run a swapchain in another space, which only
+the laptop can.
 
 ### Chromium
 
@@ -445,8 +451,8 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
    the display's primaries on wide displays, and the preferred description. Not built: 10-bit
    window buffers, the toolkit drawing in the preferred space, wide previews, and the cursor in the
    composition space.
-7. **Vulkan and Chromium.** The WSI's color spaces, and Chromium's display color spaces (in
-   DesktopOS-Ports).
+7. **Vulkan and Chromium.** The WSI's color spaces, built; Chromium's display color spaces (in
+   DesktopOS-Ports), not.
 
 Later proposals: perceptual gamut mapping; overlay planes, which bring YCbCr buffers and their
 matrix, range and chroma siting into the window protocol; HDR; 10-bit links; tagging screen
