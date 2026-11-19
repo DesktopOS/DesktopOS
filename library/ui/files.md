@@ -406,9 +406,9 @@ AIFF or WAV file's INFO list, or the Vorbis comments FLAC, Vorbis and Opus carry
 and the picture it carries, its front cover where it says which that is, drawn at most 200 logical
 units on its longer side. A recording with more than two channels plays its first two, which are the
 front left and right in the usual layouts. A recording kept in a container the
-[media engine](../media/README.md) reads, AAC or Opus in an MP4 file (fragmented or not) or AAC in
-ADTS frames, is played through the engine instead, named by the MP4 file's tags, with its format the
-codec's, such as `AAC`.
+[media engine](../media/README.md) reads, AAC or Opus in an MP4 file (fragmented or not), AAC, Opus
+or Vorbis in a WebM or Matroska file, or AAC in ADTS frames, is played through the engine instead,
+named by an MP4 file's tags, with its format the codec's, such as `AAC`.
 
 The helper plays it through the [audio service](../../services/audio.md), which the restricted
 launch lets it open, so the samples never reach the program showing the preview; the Files
@@ -433,7 +433,7 @@ ends the helper, and with it the sound.
 ### Films
 
 A file holding a film, in a container the [media engine](../media/README.md) reads and a codec it
-decodes, H.264, HEVC, VP8, VP9 or AV1 in an MP4 or QuickTime file, is shown as its pictures, played by the helper
+decodes, H.264, HEVC, VP8, VP9 or AV1 in an MP4, QuickTime, WebM or Matroska file, is shown as its pictures, played by the helper
 ([movie.cpp](../../apps/previewer/movie.cpp)), which reads the file where it is rather than whole,
 since a film is often far larger than the 128 MiB a picture may be. `open` answers its first
 picture, upright as the file says to turn it and no larger than asked for, its size, how long it

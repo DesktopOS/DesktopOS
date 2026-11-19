@@ -2648,6 +2648,12 @@ media_test_clips = {
   'four-colors.mp4': files('external/chromium/media/test/data/four-colors.mp4')[0],
   'four-colors-hevc.mp4': files('external/chromium/media/test/data/four-colors-hevc.mp4')[0],
   'four-colors-av1.mp4': files('external/chromium/media/test/data/four-colors-av1.mp4')[0],
+  'four-colors-vp9.webm': files('external/chromium/media/test/data/four-colors-vp9.webm')[0],
+  'bear.webm': files('external/chromium/media/test/data/bear.webm')[0],
+  'bear-av1.webm': files('external/chromium/media/test/data/bear-av1.webm')[0],
+  'bear-opus.webm': files('external/chromium/media/test/data/bear-opus.webm')[0],
+  'bear-vorbis.webm': files('external/chromium/media/test/data/bear-320x240-audio-only.webm')[0],
+  'testsrc.mkv': files('external/chromium/media/test/data/testsrc-no-durations-h264.mkv')[0],
 }
 test_data_command = [
   '--fixture',

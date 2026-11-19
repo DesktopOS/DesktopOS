@@ -488,8 +488,10 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     const char *format;
     uint64_t length;
   };
-  for (auto contained : {Contained{"bear-audio-lc-aac.aac", "AAC", 2794},
-                         Contained{"bear-640x360-a_frag.mp4", "AAC", 2803}}) {
+  for (auto contained :
+       {Contained{"bear-audio-lc-aac.aac", "AAC", 2794},
+        Contained{"bear-640x360-a_frag.mp4", "AAC", 2803},
+        Contained{"bear-opus.webm", "Opus", 2741}, Contained{"bear-vorbis.webm", "Vorbis", 2744}}) {
     preview = co_await previewer.decode(media + "/" + contained.name, 2048, 2048, 1);
     auto lengthOkay =
         preview.length + 30 >= contained.length && preview.length <= contained.length + 30;
@@ -521,6 +523,9 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                       Filmed{"bear-av1-opus.mp4", "MP4, AV1, Opus", 320, 240, 2741},
                       Filmed{"bear-320x240-v_frag-hevc.mp4", "MP4, HEVC", 320, 240, 2737},
                       Filmed{"bear-320x240-v_frag-vp9.mp4", "MP4, VP9", 320, 240, 2736},
+                      Filmed{"bear.webm", "WebM, VP8, Vorbis", 320, 180, 1001},
+                      Filmed{"bear-av1.webm", "WebM, AV1", 320, 240, 2702},
+                      Filmed{"testsrc.mkv", "Matroska, H.264", 320, 240, 900},
                       Filmed{"bear_rotate_90.mp4", "QuickTime, H.264", 720, 1280, 3000}}) {
     preview = co_await previewer.decode(media + "/" + filmed.name, 2048, 2048, 1);
     auto lengthOkay = preview.length + 50 >= filmed.length && preview.length <= filmed.length + 50;
@@ -547,14 +552,15 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
       continue;
     }
     checks.check(co_await previewer.play(), "a film plays, with or without sound");
+    // Five, fewer than the shortest clip, the Matroska one, has after its first.
     auto pictures = 0;
-    for (; pictures < 10; ++pictures) {
+    for (; pictures < 5; ++pictures) {
       auto picture = co_await previewer.picture();
       if (!picture || picture->width() != filmed.width || picture->height() != filmed.height) {
         break;
       }
     }
-    checks.check(pictures == 10, "a playing film gives its pictures");
+    checks.check(pictures == 5, "a playing film gives its pictures");
     auto since = before->generation;
     auto reached = Previewer::Played();
     for (int changes = 0; changes < 40 && !reached.playback.ended; ++changes) {
@@ -607,7 +613,8 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     return channel(SkColorGetR(color), red) && channel(SkColorGetG(color), green) &&
            channel(SkColorGetB(color), blue);
   };
-  for (auto name : {"four-colors.mp4", "four-colors-hevc.mp4", "four-colors-av1.mp4"}) {
+  for (auto name :
+       {"four-colors.mp4", "four-colors-hevc.mp4", "four-colors-av1.mp4", "four-colors-vp9.webm"}) {
     preview = co_await previewer.decode(media + "/" + name, 2048, 2048, 1);
     auto yellow = colorAt(preview, 0.25f, 0.25f), red = colorAt(preview, 0.75f, 0.25f);
     auto blue = colorAt(preview, 0.25f, 0.75f), green = colorAt(preview, 0.75f, 0.75f);

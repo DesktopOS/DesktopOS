@@ -1,12 +1,14 @@
 #include <aacdecoder_lib.h>
 #include <algorithm>
+#include <cmath>
 #include <media/media.h>
 #include <opus_multistream.h>
 #include <string>
+#include <vorbis/codec.h>
 
-// Decoding sound: AAC with Fraunhofer's FDK AAC, and Opus with libopus. Each gives one or two
-// channels, mixing or choosing a stream's front left and right where it has more. See
-// library/media/README.md#decoders.
+// Decoding sound: AAC with Fraunhofer's FDK AAC, Opus with libopus and Vorbis with libvorbis. Each
+// gives one or two channels, mixing or choosing a stream's front left and right where it has more.
+// See library/media/README.md#decoders.
 namespace desktop::media {
 namespace {
 
@@ -159,6 +161,117 @@ private:
   uint32_t channelsIn_ = 0, right_ = 1;
   std::vector<opus_int16> buffer_ = std::vector<opus_int16>(kLongestFrame * 8);
 };
+
+// Vorbis, configured by its three header packets, which Matroska keeps in one, laced as Xiph laces
+// Ogg's: how many follow less one, the length of each but the last in bytes of 255 and a byte
+// less, then the packets.
+class Vorbis : public AudioDecoder {
+public:
+  bool open(const Track &track) {
+    const auto &laced = track.config;
+    if (laced.size() < 3 || laced[0] != 2) {
+      return false;
+    }
+    size_t at = 1;
+    size_t sizes[3] = {};
+    for (int packet = 0; packet < 2; ++packet) {
+      while (at < laced.size() && laced[at] == 255) {
+        sizes[packet] += 255;
+        ++at;
+      }
+      if (at >= laced.size()) {
+        return false;
+      }
+      sizes[packet] += laced[at++];
+    }
+    if (sizes[0] + sizes[1] > laced.size() - at) {
+      return false;
+    }
+    sizes[2] = laced.size() - at - sizes[0] - sizes[1];
+    vorbis_info_init(&information_);
+    vorbis_comment_init(&comment_);
+    headers_ = true;
+    auto *bytes = const_cast<unsigned char *>(laced.data() + at);
+    for (int packet = 0; packet < 3; ++packet) {
+      ogg_packet header{};
+      header.packet = bytes;
+      header.bytes = static_cast<long>(sizes[packet]);
+      header.b_o_s = packet == 0;
+      header.packetno = packet;
+      if (vorbis_synthesis_headerin(&information_, &comment_, &header) != 0) {
+        return false;
+      }
+      bytes += sizes[packet];
+    }
+    if (vorbis_synthesis_init(&dsp_, &information_) != 0) {
+      return false;
+    }
+    if (vorbis_block_init(&dsp_, &block_) != 0) {
+      vorbis_dsp_clear(&dsp_);
+      return false;
+    }
+    synthesizing_ = true;
+    channelsIn_ = static_cast<uint32_t>(std::max(information_.channels, 0));
+    if (channelsIn_ == 0 || information_.rate <= 0) {
+      return false;
+    }
+    rate = static_cast<uint32_t>(information_.rate);
+    channels = std::min(channelsIn_, 2u);
+    delay = track.delay;
+    // Vorbis's channel order: the front right is the third channel of three and of five or more.
+    right_ = channelsIn_ == 3 || channelsIn_ >= 5 ? 2 : 1;
+    return true;
+  }
+
+  ~Vorbis() override {
+    if (synthesizing_) {
+      vorbis_block_clear(&block_);
+      vorbis_dsp_clear(&dsp_);
+    }
+    if (headers_) {
+      vorbis_comment_clear(&comment_);
+      vorbis_info_clear(&information_);
+    }
+  }
+
+  bool decode(const Packet &packet, std::vector<int16_t> &into) override {
+    ogg_packet coded{};
+    coded.packet = const_cast<unsigned char *>(packet.data.data());
+    coded.bytes = static_cast<long>(packet.data.size());
+    coded.packetno = packets_++;
+    coded.granulepos = -1;
+    if (vorbis_synthesis(&block_, &coded) != 0 || vorbis_synthesis_blockin(&dsp_, &block_) != 0) {
+      return false;
+    }
+    float **samples = nullptr;
+    int frames = 0;
+    while ((frames = vorbis_synthesis_pcmout(&dsp_, &samples)) > 0) {
+      for (int frame = 0; frame < frames; ++frame) {
+        into.push_back(sample(samples[0][frame]));
+        if (channels == 2) {
+          into.push_back(sample(samples[right_][frame]));
+        }
+      }
+      vorbis_synthesis_read(&dsp_, frames);
+    }
+    return true;
+  }
+
+  void reset() override { vorbis_synthesis_restart(&dsp_); }
+
+private:
+  static int16_t sample(float value) {
+    return static_cast<int16_t>(std::lround(std::clamp(value, -1.0f, 1.0f) * 32767.0f));
+  }
+
+  vorbis_info information_{};
+  vorbis_comment comment_{};
+  vorbis_dsp_state dsp_{};
+  vorbis_block block_{};
+  bool headers_ = false, synthesizing_ = false;
+  uint32_t channelsIn_ = 0, right_ = 1;
+  int64_t packets_ = 3;
+};
 } // namespace
 
 std::unique_ptr<AudioDecoder> openAudio(const Track &track) {
@@ -171,6 +284,10 @@ std::unique_ptr<AudioDecoder> openAudio(const Track &track) {
   }
   if (track.codec == Codec::kOpus) {
     auto decoder = std::make_unique<Opus>();
+    return decoder->open(track) ? std::move(decoder) : nullptr;
+  }
+  if (track.codec == Codec::kVorbis) {
+    auto decoder = std::make_unique<Vorbis>();
     return decoder->open(track) ? std::move(decoder) : nullptr;
   }
   return nullptr;

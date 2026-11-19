@@ -144,6 +144,47 @@ void mp4() {
   }
 }
 
+// A WebM file's tracks, read and sought in, and a Matroska file that says nothing of how long it
+// lasts, which its last block says instead.
+void matroska() {
+  using desktop::media::Codec;
+  auto bear = opened("bear.webm");
+  expect(bool(bear), "bear.webm did not open");
+  if (bear) {
+    describe("bear.webm", *bear);
+    expect(bear->format == "WebM" && bear->tracks.size() == 2,
+           "bear.webm was not WebM's two tracks");
+    for (size_t index = 0; index < bear->tracks.size(); ++index) {
+      const auto &track = bear->tracks[index];
+      auto counted = count(*bear, index);
+      if (track.video) {
+        expect(track.codec == Codec::kVp8 && track.width == 320 && track.height == 180,
+               "bear.webm's video was not VP8");
+        expect(counted.packets > 10 && counted.keys >= 1 && counted.keys < counted.packets,
+               "bear.webm's video did not have key and other frames");
+        auto cursor = bear->cursor(index);
+        auto at = cursor->seek(bear->duration / 2);
+        desktop::media::Packet packet;
+        expect(at <= bear->duration / 2 && cursor->next(packet) && packet.key && packet.pts == at,
+               "a WebM seek did not go to a key frame at or before the time");
+      } else {
+        expect(track.codec == Codec::kVorbis && track.config.size() > 3 && track.config[0] == 2 &&
+                   track.rate == 44100,
+               "bear.webm's sound was not Vorbis with its headers");
+        expect(counted.packets > 10, "bear.webm's sound had no packets");
+      }
+    }
+  }
+  auto undated = opened("testsrc-no-durations-h264.mkv");
+  expect(bool(undated), "testsrc-no-durations-h264.mkv did not open");
+  if (undated) {
+    describe("testsrc-no-durations-h264.mkv", *undated);
+    expect(undated->format == "Matroska" && undated->tracks.size() == 1 &&
+               undated->tracks[0].codec == Codec::kH264 && undated->duration > 500000,
+           "a Matroska file without its length did not take its last block's time");
+  }
+}
+
 void adts() {
   auto aac = opened("bear-audio-lc-aac.aac");
   expect(bool(aac), "bear-audio-lc-aac.aac did not open");
@@ -214,6 +255,7 @@ void drawing() {
 
 int main() {
   mp4();
+  matroska();
   adts();
   drawing();
   return failures ? 1 : 0;

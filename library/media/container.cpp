@@ -105,7 +105,9 @@ std::shared_ptr<Source> fromMemory(std::vector<uint8_t> bytes) {
   return std::make_shared<Memory>(std::move(bytes));
 }
 
-bool recognized(std::span<const uint8_t> head) { return isMp4(head) || isAdts(head); }
+bool recognized(std::span<const uint8_t> head) {
+  return isMp4(head) || isMatroska(head) || isAdts(head);
+}
 
 std::unique_ptr<Container> open(std::shared_ptr<Source> source) {
   if (!source) {
@@ -119,6 +121,9 @@ std::unique_ptr<Container> open(std::shared_ptr<Source> source) {
   std::span<const uint8_t> start(head, size);
   if (isMp4(start)) {
     return openMp4(std::move(source));
+  }
+  if (isMatroska(start)) {
+    return openMatroska(std::move(source));
   }
   if (isAdts(start)) {
     return openAdts(std::move(source));

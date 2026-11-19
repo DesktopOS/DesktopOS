@@ -15,6 +15,10 @@ namespace desktop::media {
 bool isMp4(std::span<const uint8_t> head);
 std::unique_ptr<Container> openMp4(std::shared_ptr<Source> source);
 
+// Matroska and WebM; see matroska.cpp.
+bool isMatroska(std::span<const uint8_t> head);
+std::unique_ptr<Container> openMatroska(std::shared_ptr<Source> source);
+
 // AAC in ADTS frames; see adts.cpp.
 bool isAdts(std::span<const uint8_t> head);
 std::unique_ptr<Container> openAdts(std::shared_ptr<Source> source);

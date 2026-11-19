@@ -89,7 +89,8 @@ struct Packet {
 };
 
 // Reads one stream's packets in decoding order. Each track's cursors are independent of each other
-// and of other tracks', so a sound and a picture can be read on different threads.
+// and of other tracks', so a sound and a picture can be read on different threads. A cursor reads
+// through its container, which outlives it.
 class Cursor {
 public:
   virtual ~Cursor() = default;
@@ -123,7 +124,7 @@ public:
 bool recognized(std::span<const uint8_t> head);
 
 // The container `source` holds, or null for one in no format this reads: MP4 and QuickTime
-// (ISO/IEC 14496-12, fragmented or not) and AAC in ADTS.
+// (ISO/IEC 14496-12, fragmented or not), Matroska and WebM, and AAC in ADTS.
 std::unique_ptr<Container> open(std::shared_ptr<Source> source);
 
 // A decoded picture, valid until the decoder that gave it is next used: planes of 8-bit samples,
@@ -154,7 +155,8 @@ public:
   virtual void reset() = 0;
 };
 
-// A decoder for `track`'s pictures, or null for a codec the system does not decode: H.264 and AV1.
+// A decoder for `track`'s pictures, or null for a codec the system does not decode: H.264, HEVC,
+// VP8, VP9 and AV1.
 // `threads` is how many it may decode with.
 std::unique_ptr<VideoDecoder> openVideo(const Track &track, unsigned threads = 1);
 
@@ -174,8 +176,8 @@ public:
   uint64_t delay = 0;
 };
 
-// A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC and
-// Opus.
+// A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC, Opus
+// and Vorbis.
 std::unique_ptr<AudioDecoder> openAudio(const Track &track);
 
 // Draws `picture` into `into`, `width` by `height` 32-bit pixels in the system's order (Skia's N32)
