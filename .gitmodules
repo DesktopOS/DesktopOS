@@ -172,3 +172,9 @@
 [submodule "external/bzip2"]
 	path = external/bzip2
 	url = https://gitlab.com/bzip2/bzip2.git
+[submodule "external/libavc"]
+	path = external/libavc
+	url = https://github.com/ittiam-systems/libavc
+[submodule "external/fdk-aac"]
+	path = external/fdk-aac
+	url = https://github.com/mstorsjo/fdk-aac

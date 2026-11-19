@@ -758,6 +758,8 @@ subdir('ports/opus')
 subdir('ports/libogg')
 subdir('ports/libvorbis')
 subdir('ports/opusfile')
+subdir('ports/libavc')
+subdir('ports/fdk-aac')
 subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
@@ -1913,6 +1915,8 @@ system_libraries = {
   'libvorbisfile.so': libvorbisfile_shared_library[0],
   'libvorbisenc.so': libvorbisenc_shared_library[0],
   'libopusfile.so': opusfile_shared_library[0],
+  'libavcdec.so': libavc_shared_library[0],
+  'libfdk-aac.so': fdk_aac_shared_library[0],
   'libva.so': libva_shared_library[0],
   'libva-desktop.so': libva_desktop_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
@@ -2330,6 +2334,9 @@ license_files = {
   'openssh': 'external/openssh/LICENCE',
   'opus': 'external/opus/COPYING',
   'opusfile': 'external/opusfile/COPYING',
+  'libavc/LICENSE': 'external/libavc/LICENSE',
+  'libavc/NOTICE': 'external/libavc/NOTICE',
+  'fdk-aac': 'external/fdk-aac/NOTICE',
   'libogg': 'external/libogg/COPYING',
   'libvorbis': 'external/libvorbis/COPYING',
   'pdfium/LICENSE': 'external/pdfium/LICENSE',
