@@ -211,6 +211,8 @@ public:
   }
 
 private:
+  std::optional<::PreviewStatus> openMedia(const char *path, const Asked &asked,
+                                           ::Preview::OpenResults::Builder answer, Pages &pages);
   ::PreviewStatus openPicture(const Asked &asked, ::Preview::OpenResults::Builder answer,
                               Pages &pages);
   ::PreviewStatus decodePicture(::Preview::OpenResults::Builder answer, Pages &pages);
@@ -241,15 +243,93 @@ private:
   std::unique_ptr<Document> document_;
 
 public:
-  // A recording, which plays when asked.
+  // A recording, which plays when asked, or a film, which plays its own.
   std::unique_ptr<Player> player_;
+  std::unique_ptr<Movie> movie_;
 
 private:
   base::Executor &executor_;
 };
 
+// A film or recording in a container the media engine reads, which is read where it is rather than
+// whole, since a film is often far larger than any picture; nothing for anything else.
+std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &asked,
+                                                ::Preview::OpenResults::Builder answer,
+                                                Pages &pages) {
+  auto source = media::openFile(path);
+  if (!source) {
+    return std::nullopt;
+  }
+  uint8_t head[64] = {};
+  auto size = static_cast<size_t>(std::min<uint64_t>(source->length(), sizeof(head)));
+  if (!source->read(0, head, size) || !media::recognized({head, size})) {
+    return std::nullopt;
+  }
+  std::shared_ptr<media::Container> container = media::open(source);
+  if (!container) {
+    return std::nullopt;
+  }
+  std::optional<size_t> video, sound;
+  for (size_t index = 0; index < container->tracks.size(); ++index) {
+    auto &chosen = container->tracks[index].video ? video : sound;
+    if (!chosen) {
+      chosen = index;
+    }
+  }
+  const auto &tags = container->tags;
+  if (video) {
+    // The container and its codecs, such as "MP4, H.264, AAC".
+    auto format = container->format + ", " + media::nameOf(container->tracks[*video].codec);
+    if (sound && container->tracks[*sound].codec != media::Codec::kUnknown) {
+      format += std::string(", ") + media::nameOf(container->tracks[*sound].codec);
+    }
+    answer.setFormat(format);
+    answer.setKind(::PreviewKind::VIDEO);
+    answer.setTitle(tags.title.substr(0, 200));
+    auto threads = std::clamp(std::thread::hardware_concurrency(), 2u, 4u);
+    auto decoder = media::openVideo(container->tracks[*video], threads);
+    if (!decoder) {
+      return ::PreviewStatus::UNKNOWN;
+    }
+    std::unique_ptr<Player> player;
+    if (sound) {
+      if (auto decoded = openContainerSound(container, *sound)) {
+        player = std::make_unique<Player>(executor_, std::move(decoded));
+      }
+    }
+    movie_ = std::make_unique<Movie>(executor_, container, *video, std::move(decoder),
+                                     std::move(player));
+    return movie_->open(asked, answer, pages);
+  }
+  if (!sound) {
+    return std::nullopt;
+  }
+  answer.setKind(::PreviewKind::SOUND);
+  auto decoder = openContainerSound(container, *sound);
+  if (!decoder) {
+    answer.setFormat(container->format + ", " + media::nameOf(container->tracks[*sound].codec));
+    return ::PreviewStatus::UNKNOWN;
+  }
+  answer.setFormat(decoder->format);
+  answer.setTitle(tags.title.substr(0, 200));
+  answer.setArtist(tags.artist.substr(0, 200));
+  answer.setAlbum(tags.album.substr(0, 200));
+  player_ = std::make_unique<Player>(executor_, std::move(decoder));
+  answer.setLength(player_->milliseconds(player_->decoder().frames));
+  SkImageInfo given;
+  if (!tags.picture.empty() && drawCover(tags.picture, asked, given, pages)) {
+    setPixels(answer.initPixels(), given);
+  } else {
+    pages = Pages();
+  }
+  return ::PreviewStatus::DECODED;
+}
+
 ::PreviewStatus Shown::open(const char *path, const Asked &asked,
                             ::Preview::OpenResults::Builder answer, Pages &pages) {
+  if (auto shown = openMedia(path, asked, answer, pages)) {
+    return *shown;
+  }
   auto why = ::PreviewStatus::FAILED;
   uint64_t length = 0;
   encoded_ = readFile(path, why, length);
@@ -551,7 +631,15 @@ public:
   base::rpc::Handled nextFrame(NextFrameContext context) override {
     auto answer = context.results();
     Pages pages;
-    auto status = shown_.nextFrame(answer, pages);
+    ::PreviewStatus status;
+    if (auto *movie = shown_.movie_.get()) {
+      status = co_await movie->next(pages);
+      if (status == ::PreviewStatus::DECODED) {
+        movie->setPixels(answer.initPixels());
+      }
+    } else {
+      status = shown_.nextFrame(answer, pages);
+    }
     answer.setStatus(status);
     if (status == ::PreviewStatus::DECODED) {
       give(context.handles.contents, pages);
@@ -574,13 +662,16 @@ public:
 
   base::rpc::Handled play(PlayContext context) override {
     auto *player = shown_.player_.get();
-    auto played = player && co_await player->play();
+    auto played =
+        shown_.movie_ ? co_await shown_.movie_->play() : player && co_await player->play();
     context.results().setPlayed(played);
     context.reply();
   }
 
   base::rpc::Handled pause(PauseContext context) override {
-    if (shown_.player_) {
+    if (shown_.movie_) {
+      shown_.movie_->pause();
+    } else if (shown_.player_) {
       shown_.player_->pause();
     }
     context.reply();
@@ -588,7 +679,9 @@ public:
   }
 
   base::rpc::Handled seek(SeekContext context) override {
-    if (shown_.player_) {
+    if (shown_.movie_) {
+      shown_.movie_->seek(context.params().getPosition());
+    } else if (shown_.player_) {
       shown_.player_->seek(context.params().getPosition());
     }
     context.reply();
@@ -596,11 +689,15 @@ public:
   }
 
   base::rpc::Handled playback(PlaybackContext context) override {
+    auto since = context.params().getSince();
+    if (shown_.movie_) {
+      shown_.movie_->wait(std::move(context), since);
+      co_return;
+    }
     if (!shown_.player_) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    auto since = context.params().getSince();
     shown_.player_->wait(std::move(context), since);
     co_return;
   }
@@ -609,6 +706,9 @@ public:
 
   // Stops what plays, as the helper ends.
   void stop() {
+    if (shown_.movie_) {
+      shown_.movie_->stop();
+    }
     if (shown_.player_) {
       shown_.player_->stop();
     }

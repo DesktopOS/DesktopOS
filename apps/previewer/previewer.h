@@ -12,18 +12,25 @@
 #include "include/core/SkRefCnt.h"
 #include <algorithm>
 #include <base/async.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/pageset.h>
+#include <base/timer.h>
 #include <base/vmar.h>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <display/color.h>
 #include <exception>
 #include <functional>
+#include <media/media.h>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <preview.capnp.h>
 #include <preview.rpc.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -215,6 +222,12 @@ public:
   uint64_t milliseconds(uint64_t frames) const;
   const Decoder &decoder() const { return *decoder_; }
 
+  // Where playing has got to, in microseconds: the frames the audio service has taken, and the
+  // time since it last took a buffer while it plays, which a film's pictures are timed by. Nothing
+  // while it is not playing, or a seek waits for what was queued before it.
+  std::optional<int64_t> position() const;
+  bool ended() const { return ended_; }
+
 private:
   base::Async<bool> connect();
   base::Task pump();
@@ -235,6 +248,95 @@ private:
   // once what it queued has played.
   uint64_t played_ = 0, shown_ = 0;
   std::optional<uint64_t> seeking_;
+  // When the audio service last took a buffer.
+  base::Deadline taken_{};
+
+  uint64_t generation_ = 1;
+  std::vector<rpc::Preview::PlaybackContext> waiting_;
+};
+
+// A recording kept in a container the media engine reads, its sound `track`, for the Player; or
+// null for one the engine does not decode. It reads through `container`. See movie.cpp.
+std::unique_ptr<Decoder> openContainerSound(std::shared_ptr<media::Container> container,
+                                            size_t track);
+
+// A film: its pictures decoded on a thread of its own, a few ahead, drawn at the size asked for and
+// given as the clock reaches each, its sound played by a Player, whose position is the clock while
+// it plays, and the system's otherwise. Belongs to the executor's thread. See movie.cpp.
+class Movie {
+public:
+  Movie(base::Executor &executor, std::shared_ptr<media::Container> container, size_t track,
+        std::unique_ptr<media::VideoDecoder> decoder, std::unique_ptr<Player> sound);
+  ~Movie();
+  Movie(const Movie &) = delete;
+  Movie &operator=(const Movie &) = delete;
+
+  // Decodes the first picture, upright and no larger than asked, into pages, saying what it is in
+  // `answer`, and starts decoding the rest.
+  ::PreviewStatus open(const Asked &asked, ::Preview::OpenResults::Builder answer, Pages &pages);
+
+  // The next picture, once it is due, or at once after a seek, into pages; FAILED once stopped.
+  base::Async<::PreviewStatus> next(Pages &pages);
+  void setPixels(::PreviewPixels::Builder into) const;
+
+  // Plays from where it is, or from the start once it has ended, with sound where there is an
+  // output to play it on, and silently otherwise; pauses; goes to `milliseconds` into it.
+  base::Async<bool> play();
+  void pause();
+  void seek(uint64_t milliseconds);
+  void stop();
+
+  // As Player::wait.
+  void wait(rpc::Preview::PlaybackContext context, uint64_t since);
+
+  // How long it lasts, in milliseconds.
+  uint64_t length() const;
+
+private:
+  struct Shown {
+    Pages pages;
+    media::Time pts = 0;
+    // Given at once, whatever the clock says: what a seek goes to.
+    bool now = false;
+  };
+
+  void decode();
+  base::Task watch();
+  media::Time clock();
+  void anchor(media::Time time);
+  void changed();
+  void answer(rpc::Preview::PlaybackContext &context);
+
+  base::Executor &executor_;
+  std::shared_ptr<media::Container> container_;
+  size_t track_;
+  std::unique_ptr<media::Cursor> cursor_;
+  std::unique_ptr<media::VideoDecoder> decoder_;
+  std::unique_ptr<Player> sound_;
+  SkImageInfo given_;
+  int rotation_ = 0;
+  media::Time length_ = 0;
+
+  // Shared with the decoding thread, under the lock: the pictures decoded and not yet given, a
+  // seek it is to make, whether it has reached the end, and whether it is to stop.
+  std::mutex lock_;
+  std::condition_variable room_;
+  std::deque<Shown> shown_;
+  std::optional<media::Time> seeking_;
+  uint64_t seeks_ = 0;
+  bool decoded_ = false, stopping_ = false;
+  // Set by either thread to wake next(): a picture came, or playing changed.
+  base::Timer wake_ = base::Timer::create();
+  std::thread decoding_;
+
+  // The clock, on the executor's thread: playing or not, the time it is anchored at and when, and
+  // whether the sound plays and has caught up with the last seek.
+  bool playing_ = false, ended_ = false, sounding_ = false, watching_ = false;
+  base::Timer tick_ = base::Timer::create();
+  media::Time anchored_ = 0, last_ = 0;
+  base::Deadline since_{};
+  std::optional<media::Time> soundSeek_;
+  media::Time reported_ = 0;
 
   uint64_t generation_ = 1;
   std::vector<rpc::Preview::PlaybackContext> waiting_;

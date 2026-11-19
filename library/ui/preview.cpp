@@ -81,6 +81,8 @@ Preview::Kind kindOf(::PreviewKind kind) {
     return Preview::Kind::Listing;
   case ::PreviewKind::CARRIED:
     return Preview::Kind::Carried;
+  case ::PreviewKind::VIDEO:
+    return Preview::Kind::Video;
   case ::PreviewKind::PICTURE:
     break;
   }
@@ -221,9 +223,10 @@ struct Previewer::Running {
   // The size pixels were asked for at, which no frame or page may exceed.
   uint32_t width = 0, height = 0;
 
-  // A document's page count, as the helper answered it, and whether it answered a recording.
+  // A document's page count, as the helper answered it, and whether it answered something that
+  // plays, a recording or a film, and a film.
   uint32_t pages = 0;
-  bool sound = false;
+  bool sound = false, video = false;
 
   // The next frame, asked for when the one before it was given, and when it was asked for; and when
   // it is due.
@@ -445,6 +448,10 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
       }
       running->sound = true;
     }
+    if (preview.kind == Preview::Kind::Video) {
+      preview.length = answer.getLength();
+      running->sound = running->video = true;
+    }
     if (preview.status == Preview::Status::Decoded) {
       auto carried = answered.handles.contents.take();
       if (carried.valid()) {
@@ -577,6 +584,31 @@ base::Async<std::optional<Previewer::Played>> Previewer::playback(uint64_t since
   co_return played;
 }
 
+base::Async<sk_sp<SkImage>> Previewer::picture() {
+  auto running = running_;
+  if (!running || !running->transport || !running->video) {
+    co_return nullptr;
+  }
+  auto generation = generation_;
+  rpc::Preview::Client helper(*running->transport);
+  // Not under the watchdog: a paused film's next picture comes only when it plays or seeks.
+  auto answered = co_await helper.nextFrameRequest().send();
+  if (generation != generation_ || !answered.ok()) {
+    co_return nullptr;
+  }
+  try {
+    auto answer = answered.results();
+    auto carried = answered.handles.contents.take();
+    if (statusOf(answer.getStatus()) != Preview::Status::Decoded || !carried.valid()) {
+      co_return nullptr;
+    }
+    co_return mapped(base::PagesetRef(carried.handle()), answer.getPixels(), running->width,
+                     running->height);
+  } catch (const std::exception &) {
+    co_return nullptr;
+  }
+}
+
 base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
   auto running = running_;
   if (!running || !running->coming) {
@@ -624,6 +656,20 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
 }
 
 namespace {
+// A film's pictures, given to the window as the helper gives them, until the previewer moves on.
+base::Task pictures(Previewer &previewer, WindowHost *host, PreviewWindow *window,
+                    std::weak_ptr<bool> token, uint64_t request) {
+  for (;;) {
+    auto picture = co_await previewer.picture();
+    auto held = token.lock();
+    if (!picture || !held || !*held) {
+      break;
+    }
+    window->frame(request, std::move(picture));
+    host->invalidate();
+  }
+}
+
 base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWindow *window,
                              std::weak_ptr<bool> token, std::string path, Decoding decoding,
                              float scale, display::color::Primaries primaries, uint64_t request) {
@@ -647,10 +693,14 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
   }
   auto decoded = preview.status == Preview::Status::Decoded;
   auto animated = decoded && preview.kind == Preview::Kind::Animation;
-  auto sound = decoded && preview.kind == Preview::Kind::Sound;
+  auto video = decoded && preview.kind == Preview::Kind::Video;
+  auto sound = decoded && (preview.kind == Preview::Kind::Sound || video);
   window->decoded(request, std::move(preview));
+  if (video) {
+    previewer.executor().spawn(pictures(previewer, host, window, token, request));
+  }
   if (sound) {
-    // A recording plays as it is shown, and the window follows it.
+    // A recording or film plays as it is shown, and the window follows it.
     host->invalidate();
     if (!co_await previewer.play() && alive()) {
       window->played(request, {.unavailable = true});

@@ -70,19 +70,25 @@ public:
   // another file is shown, or the helper failed.
   base::Async<sk_sp<SkImage>> nextFrame();
 
+  // The next picture of the film the last decode answered, as the helper gives it: once it is due
+  // while the film plays, and at once after a seek. Waits as long as the film is paused, so no
+  // deadline applies; null once another file is shown or the helper failed.
+  base::Async<sk_sp<SkImage>> picture();
+
   // Page `index` of the document the last decode answered, counting from zero, drawn as the first
   // was; or null when it could not be drawn, another file is shown, or the helper failed.
   base::Async<sk_sp<SkImage>> page(uint32_t index);
 
-  // Plays the recording the last decode answered, from where it is; false when it cannot. Pauses
-  // it, and goes to `milliseconds` into it.
+  // Plays the recording or film the last decode answered, from where it is; false when it cannot,
+  // which a film never answers, since it plays silently without an audio output. Pauses it, and
+  // goes to `milliseconds` into it.
   base::Async<bool> play();
   base::Async<bool> pause();
   base::Async<bool> seek(uint64_t milliseconds);
 
-  // Where playing the recording has got to, once that has changed since `since`, the generation
-  // an earlier answer gave, or at once for 0; or nothing once another file is shown or the helper
-  // failed. Waits as long as nothing changes, so no deadline applies.
+  // Where playing the recording or film has got to, once that has changed since `since`, the
+  // generation an earlier answer gave, or at once for 0; or nothing once another file is shown or
+  // the helper failed. Waits as long as nothing changes, so no deadline applies.
   struct Played {
     uint64_t generation = 0;
     Playback playback;
@@ -107,8 +113,9 @@ inline constexpr uint64_t kSettle = 250000; // microseconds
 // Decodes `path` with `previewer` as a host's asynchronous work, as `decoding` says, at the scale
 // of the host's window and as many pixels as its screen has for 0, and gives what it answers to the
 // window's decoded() unless `owner` has been canceled, drawing it when it arrives; then gives an
-// animation's frames to the window's frame() as each is due, or plays a recording and gives where
-// it has got to to the window's played(), until the previewer moves on. One asked to settle waits
+// animation's frames to the window's frame() as each is due, or plays a recording or film and
+// gives where it has got to to the window's played(), and a film's pictures to its frame(), until
+// the previewer moves on. One asked to settle waits
 // kSettle first, and decodes only if the window still wants it. For
 // PreviewWindow::Options::decode, with the previewer's stop() for its stop.
 Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,

@@ -30758,7 +30758,7 @@ int useSmbVectors();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
 int useWallpaper();
-int usePreviews();
+int usePreviews(std::string media);
 int useLargeReservations();
 int measureReservations();
 int useImageProtection();
@@ -31442,7 +31442,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("usePreviews", usePreviews)) {
+  if (auto result = runTest("usePreviews", [] { return usePreviews(onTestData("/Media")); })) {
     return result;
   }
 

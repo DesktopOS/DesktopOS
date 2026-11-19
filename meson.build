@@ -796,6 +796,7 @@ subdir('icons')
 
 # The SMB client's sources, which programs in services/ and apps/ compile in.
 subdir('library/smb')
+subdir('library/media')
 
 subdir('services')
 subdir('drivers')
@@ -2613,6 +2614,14 @@ avif_test_images = files(
   'external/libavif/tests/data/white_1x1.avif',
   'external/libavif/tests/data/colors-animated-8bpc.avif',
 )
+# Clips the previews play, from Chromium's test data (external/chromium/README.md).
+media_test_clips = {
+  'bear.mp4': files('external/chromium/media/test/data/bear.mp4')[0],
+  'bear-av1-opus.mp4': files('external/chromium/media/test/data/bear-av1-opus.mp4')[0],
+  'bear_rotate_90.mp4': files('external/chromium/media/test/data/bear_rotate_90.mp4')[0],
+  'bear-audio-lc-aac.aac': files('external/chromium/media/test/data/bear-audio-lc-aac.aac')[0],
+  'bear-640x360-a_frag.mp4': files('external/chromium/media/test/data/bear-640x360-a_frag.mp4')[0],
+}
 test_data_command = [
   '--fixture',
   '/Fixture.txt',
@@ -2663,6 +2672,9 @@ test_data_command = [
   '/Apps/LibcTest/LibcTest',
   libc_test[0],
 ]
+foreach name, clip : media_test_clips
+  test_data_command += ['--entry', '/Media/' + name, clip]
+endforeach
 test_data_inputs = [
   rust_fixtures[0],
   libc_test[0],
@@ -2676,7 +2688,7 @@ test_data_inputs = [
   sdk_fixtures[8],
   sdk_fixtures[9],
   sdk_settings_schema,
-] + avif_test_images
+] + avif_test_images + media_test_clips.values()
 
 # The drive the suite plugs in over QMP, and a person by hand with tools/run.py --usb. The same for
 # both modes.

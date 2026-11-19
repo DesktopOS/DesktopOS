@@ -226,7 +226,8 @@ A file is shown as the picture it holds, a pixel of it to a device pixel (an
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
 ([below](#decoding-pictures-and-reading-text)), and a font is shown as a picture of a specimen of
 it ([fonts](#fonts)), a PDF a page at a time ([documents](#documents)), and a recording as a
-card that plays it ([recordings](#recordings)), an archive as a list of what it holds
+card that plays it ([recordings](#recordings)), a film as its pictures, which play
+([films](#films)), an archive as a list of what it holds
 ([archives](#archives)), and a document kept as a Zip archive as the picture it carries of itself
 ([documents that carry a picture](#documents-that-carry-a-picture)). A file holding text is shown as that text
 in a read-only [editor](editor.md), in the fixed-width face, its long lines wrapped and with a
@@ -404,8 +405,10 @@ Vorbis and Ogg Opus through [libvorbisfile](../../ports/libvorbis/README.md) and
 AIFF or WAV file's INFO list, or the Vorbis comments FLAC, Vorbis and Opus carry), how long it plays,
 and the picture it carries, its front cover where it says which that is, drawn at most 200 logical
 units on its longer side. A recording with more than two channels plays its first two, which are the
-front left and right in the usual layouts. AAC, in MP4 or ADTS files, is not played: the system has
-no AAC decoder.
+front left and right in the usual layouts. A recording kept in a container the
+[media engine](../media/README.md) reads, AAC or Opus in an MP4 file (fragmented or not) or AAC in
+ADTS frames, is played through the engine instead, named by the MP4 file's tags, with its format the
+codec's, such as `AAC`.
 
 The helper plays it through the [audio service](../../services/audio.md), which the restricted
 launch lets it open, so the samples never reach the program showing the preview; the Files
@@ -426,6 +429,36 @@ over a status line giving the format, the length and the file's length: `MP3, 4:
 `Options::ask`. Where there is no audio output, as on a machine with no sound device, the controls
 give way to "There is no sound output to play it on." until something plays. Showing another file
 ends the helper, and with it the sound.
+
+### Films
+
+A file holding a film, in a container the [media engine](../media/README.md) reads and a codec it
+decodes, H.264 or AV1 in an MP4 or QuickTime file, is shown as its pictures, played by the helper
+([movie.cpp](../../apps/previewer/movie.cpp)), which reads the file where it is rather than whole,
+since a film is often far larger than the 128 MiB a picture may be. `open` answers its first
+picture, upright as the file says to turn it and no larger than asked for, its size, how long it
+lasts, and its format, the container and codecs (`MP4, H.264, AAC`); a film in a codec the system
+does not decode answers `unknown` with its format, which the card shows.
+
+A thread of the helper's own decodes the pictures that follow, a few ahead, and draws each at the
+first one's size, and `nextFrame` gives each once the film's clock reaches it, a picture the clock
+has passed giving way to the next once that is due too. The clock is the sound's position while it
+plays, as the audio service takes it, and the system's clock otherwise: before the sound has caught
+up with a seek, after it has ended, and where there is no audio output, where the film plays
+silently. The sound plays as a recording's does. `nextFrame` answers only when there is a picture to
+give, so the program asks for a paused film's next picture without a deadline. `seek` goes to the
+last picture decoding can begin with, gives it at once, decodes on to the time asked for, and gives
+that picture at once too, so a slider dragged through a paused film shows where it is. `playback`
+answers as a recording's does, from the film's clock, whether or not the program is asking for
+pictures. A film ends once its length, its pictures' or its sound's, whichever is longer, has
+passed and its sound has stopped, and plays from the start again when asked to.
+
+The window shows a film's picture, a pixel to a device pixel, or smaller to fit, keeping its
+proportions, over a row of a recording's controls and a status line giving its size, format,
+length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` starts
+it playing as soon as it is shown, and gives each picture to the window's `frame` as the helper
+gives it. A person resizing the window makes the pictures larger or smaller as they are drawn
+rather than decoding them again.
 
 ### Documents that carry a picture
 
@@ -493,3 +526,5 @@ a decode another overtakes.
   text. The browser shows no thumbnails.
 - A preview never shows a picture at more than its screen's pixels, nor a picture a document carries
   at more than its own, so zooming in is not possible.
+- A film's pictures are decoded and drawn on the processor, and copied to the program showing them;
+  what the [media engine](../media/README.md#limitations) does not read or decode is not shown.

@@ -1,7 +1,9 @@
 # Proposal: playing video and other media
 
-Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Of it,
-only the [related work](#related-work) marked there is built. What exists today is a preview in Files and the file dialogs that shows pictures,
+Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Built
+so far: the [related work](#related-work) marked there, and the first part of
+[phase 1](#phases), the [media engine](media/README.md) playing H.264 and AV1 films and AAC and
+Opus sound from MP4 and ADTS files in the preview. What exists today is a preview in Files and the file dialogs that shows pictures,
 animations, documents and recordings ([files.md](ui/files.md#previews)), decoding on the laptop's
 video engine through VA-API ([drivers/video.md](../drivers/video.md)), and Chromium, which plays
 video with its own FFmpeg. This page is the plan for the system to play video itself, in both the
@@ -22,7 +24,7 @@ preview and a standalone viewer, and the one place that plan is described.
 
 ## The viewer application
 
-A system application, its name not yet chosen, that opens a file, several files or a folder and
+Viewer, a system application that opens a file, several files or a folder and
 shows each in turn: pictures, animations, video, recordings, documents and anything else
 Previewer shows. A folder becomes a playlist of what in it can be shown, which the viewer can play
 in order or shuffled, repeat, advance on its own after an interval (for pictures) or at each item's
@@ -60,10 +62,9 @@ A video passes through four stages in the helper:
 4. **Presentation**, either pages handed to the program showing the preview, as pictures are
    now, or an [embedded surface](#presentation) the helper commits to itself.
 
-`Preview` ([preview.capnp](../apps/previewer/preview.capnp)) gains a video kind, the streams a
-file holds, a seek that says whether it must be exact, and the position and buffered range for
-the slider. `seek`, `play`, `pause` and `playback` keep their meaning for recordings and gain it
-for video.
+`Preview` ([preview.capnp](../apps/previewer/preview.capnp)) has a video kind, whose `seek`,
+`play`, `pause` and `playback` mean what they do for recordings ([films](ui/files.md#films)); the
+streams a file holds and the buffered range for the slider are still to come.
 
 ### Seeking
 
@@ -252,7 +253,10 @@ Chromium's declarations and the memory ceiling are built.
 Each can be tested and committed by itself.
 
 1. **Software video in the preview.** The container readers, the software decoders and AAC, the
-   clock, seeking, and video through pages at the preview's size. Testable under QEMU.
+   clock, seeking, and video through pages at the preview's size. Testable under QEMU. MP4,
+   QuickTime and ADTS, H.264, AV1, AAC and Opus are built; HEVC (libhevc), VP8 and VP9 (libvpx),
+   WebM and Matroska (libwebm) and Vorbis in a container are next. MPEG-2 waits for the transport
+   and program stream readers that carry it.
 2. **The viewer**, on the control it shares with the preview.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
    the VA-API path read back at the preview's size. Checked on the laptop.
@@ -266,7 +270,11 @@ Made on 2026-11-19:
 - The system plays media itself, with permissively licensed code only: no GPL, no LGPL, so no
   FFmpeg in the system. Patented codecs are acceptable (as decided for Previewer on 2026-11-16 and
   for VA-API on 2026-11-07).
-- One engine, in Previewer, serves the preview and a standalone viewer; the viewer's name is open.
+- One engine, in Previewer, serves the preview and a standalone viewer, named Viewer.
+- AAC is decoded by FDK AAC, whose license is Fraunhofer's own
+  ([ports/fdk-aac](../ports/fdk-aac/README.md#license)).
+- The codec libraries are shared system libraries, as the other codecs are, and the engine is
+  compiled into Previewer, its one user.
 - Hardware decoding through Chromium's stateless decoders, copied at a recorded revision by a
   script, compiled unmodified against a compatibility layer that may define Chromium's namespaces
   ([AGENTS.md](../AGENTS.md)).

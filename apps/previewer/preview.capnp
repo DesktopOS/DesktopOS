@@ -57,6 +57,11 @@ enum PreviewKind {
   # a word processor's, spreadsheet's or presentation program's document (Office Open XML,
   # OpenDocument or iWork), an EPUB book, or a comic book's first page.
   carried @7;
+
+  # A film, which the helper plays itself, as a recording: `play`, `pause`, `seek` and `playback`.
+  # The answer to `open` carries its first picture, and `nextFrame` each after it once it is due, or
+  # at once after a seek, as it plays; it answers only when it has one, so a paused film's waits.
+  video @8;
 }
 
 # A color space with sRGB's curve: its primaries' and white point's CIE 1931 xy chromaticities.
@@ -153,7 +158,8 @@ interface Preview {
 
   # The animation's next frame, after the one last given, in new pages, at the size `open` gave the
   # first at; after the last frame, the first again, for as many times as the animation repeats.
-  # `last` says no frame follows this one. Answers `failed` for a file that is not an animation.
+  # `last` says no frame follows this one. For a film, its next picture, once it is due; see `video`.
+  # Answers `failed` for a file that is neither.
   nextFrame @1 () -> (
     status :PreviewStatus,
     pixels :PreviewPixels,

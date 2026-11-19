@@ -51,6 +51,10 @@ constexpr size_t kChunk = 1024;
 // How often, as the recording plays, the program hears where it has got to.
 constexpr uint64_t kReportEvery = 250; // milliseconds
 
+// The most a position grows between buffers the audio service takes: a little more than a buffer
+// of kChunk frames at the lowest rate played lasts, so a stalled service holds a film's clock.
+constexpr int64_t kBetweenBuffers = 150000; // microseconds
+
 // A cover picture's longest side, in logical units.
 constexpr float kCoverSide = 200;
 
@@ -698,6 +702,20 @@ uint64_t Player::milliseconds(uint64_t frames) const {
   return decoder_->rate ? frames * 1000 / decoder_->rate : 0;
 }
 
+std::optional<int64_t> Player::position() const {
+  if (!playing_ || seeking_ || !decoder_->rate) {
+    return std::nullopt;
+  }
+  auto taken = static_cast<int64_t>(played_ * 1000000 / decoder_->rate);
+  if (taken_ == base::Deadline{}) {
+    return taken;
+  }
+  // The buffers it takes are tens of milliseconds long; between them, time goes on.
+  auto since =
+      std::chrono::duration_cast<std::chrono::microseconds>(base::MonotonicClock::now() - taken_);
+  return taken + std::clamp<int64_t>(since.count(), 0, kBetweenBuffers);
+}
+
 base::Async<bool> Player::connect() {
   if (transport_) {
     co_return true;
@@ -852,6 +870,7 @@ base::Task Player::pump() {
     }
     if (!seeking_) {
       played_ += frames;
+      taken_ = base::MonotonicClock::now();
       if (milliseconds(played_ - std::min(played_, shown_)) >= kReportEvery) {
         shown_ = played_;
         changed();

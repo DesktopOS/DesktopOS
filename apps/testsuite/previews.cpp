@@ -246,7 +246,7 @@ base::Task overtaken(ui::files::Previewer &previewer, std::string path,
 }
 
 base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks &checks,
-               std::string folder) {
+               std::string folder, std::string media) {
   struct Stop {
     base::Executor &executor;
     ~Stop() { executor.stop(); }
@@ -482,6 +482,99 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                  "and goes where it is asked to");
   }
 
+  // A recording kept in a container the media engine reads plays as any other does.
+  struct Contained {
+    const char *name;
+    const char *format;
+    uint64_t length;
+  };
+  for (auto contained : {Contained{"bear-audio-lc-aac.aac", "AAC", 2794},
+                         Contained{"bear-640x360-a_frag.mp4", "AAC", 2803}}) {
+    preview = co_await previewer.decode(media + "/" + contained.name, 2048, 2048, 1);
+    auto lengthOkay =
+        preview.length + 30 >= contained.length && preview.length <= contained.length + 30;
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Sound &&
+                          preview.format == contained.format && lengthOkay,
+                      "a contained recording is shown with its format and length")) {
+      base::logError("%s: status %d, kind %d, format '%s', %llu ms.", contained.name,
+                     static_cast<int>(preview.status), static_cast<int>(preview.kind),
+                     preview.format.c_str(), static_cast<unsigned long long>(preview.length));
+      continue;
+    }
+    auto before = co_await previewer.playback(0);
+    (void)co_await previewer.seek(1000);
+    auto sought = before ? co_await previewer.playback(before->generation) : std::nullopt;
+    checks.check(sought && sought->playback.position >= 990 && sought->playback.position <= 1010,
+                 "a contained recording goes where it is asked to");
+  }
+
+  // A film shows its first picture, upright, named by its container and codecs, and plays: its
+  // pictures come as each is due, silently where there is no sound output, a seek shows the picture
+  // it goes to at once, and it stops at its end.
+  struct Filmed {
+    const char *name;
+    const char *format;
+    int width, height;
+    uint64_t length;
+  };
+  for (auto filmed : {Filmed{"bear.mp4", "MP4, H.264, AAC", 320, 180, 1069},
+                      Filmed{"bear-av1-opus.mp4", "MP4, AV1, Opus", 320, 240, 2741},
+                      Filmed{"bear_rotate_90.mp4", "QuickTime, H.264", 720, 1280, 3000}}) {
+    preview = co_await previewer.decode(media + "/" + filmed.name, 2048, 2048, 1);
+    auto lengthOkay = preview.length + 50 >= filmed.length && preview.length <= filmed.length + 50;
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Video &&
+                          preview.format == filmed.format && lengthOkay &&
+                          int(preview.width) == filmed.width &&
+                          int(preview.height) == filmed.height &&
+                          sized(preview, filmed.width, filmed.height),
+                      "a film is shown with its first picture, format, size and length")) {
+      base::logError(
+          "%s: status %d, kind %d, format '%s', %ux%u, %llu ms, picture %dx%d.", filmed.name,
+          static_cast<int>(preview.status), static_cast<int>(preview.kind), preview.format.c_str(),
+          preview.width, preview.height, static_cast<unsigned long long>(preview.length),
+          preview.image ? preview.image->width() : 0, preview.image ? preview.image->height() : 0);
+      continue;
+    }
+    // The bear is a picture of many colors, not one.
+    checks.check(!near(colorAt(preview, 0.2f, 0.2f), colorAt(preview, 0.5f, 0.5f)) ||
+                     !near(colorAt(preview, 0.8f, 0.8f), colorAt(preview, 0.5f, 0.5f)),
+                 "a film's first picture is drawn");
+    auto before = co_await previewer.playback(0);
+    if (!checks.check(before && !before->playback.playing && before->playback.position == 0,
+                      "a film shown waits at its start")) {
+      continue;
+    }
+    checks.check(co_await previewer.play(), "a film plays, with or without sound");
+    auto pictures = 0;
+    for (; pictures < 10; ++pictures) {
+      auto picture = co_await previewer.picture();
+      if (!picture || picture->width() != filmed.width || picture->height() != filmed.height) {
+        break;
+      }
+    }
+    checks.check(pictures == 10, "a playing film gives its pictures");
+    auto since = before->generation;
+    auto reached = Previewer::Played();
+    for (int changes = 0; changes < 40 && !reached.playback.ended; ++changes) {
+      auto played = co_await previewer.playback(since);
+      if (!played) {
+        break;
+      }
+      since = played->generation;
+      reached = *played;
+    }
+    checks.check(reached.playback.ended && !reached.playback.playing &&
+                     reached.playback.position + 100 >= filmed.length,
+                 "a film plays to its end");
+    (void)co_await previewer.seek(filmed.length / 2);
+    auto shown = co_await previewer.picture();
+    auto sought = co_await previewer.playback(since);
+    checks.check(shown && sought && !sought->playback.playing &&
+                     sought->playback.position + 10 >= filmed.length / 2 &&
+                     sought->playback.position <= filmed.length / 2 + 10,
+                 "a paused film shows the picture a seek goes to");
+  }
+
   // An archive lists what it holds, whatever compression it is in.
   struct Archived {
     const char *name;
@@ -597,7 +690,7 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
 } // namespace
 } // namespace desktop::preview_test
 
-int usePreviews() {
+int usePreviews(std::string media) {
   using namespace desktop;
   using namespace desktop::preview_test;
   Checks checks;
@@ -747,7 +840,7 @@ int usePreviews() {
       return checks.failures;
     }
     ui::files::Previewer previewer(executor);
-    executor.spawn(run(executor, previewer, checks, folder));
+    executor.spawn(run(executor, previewer, checks, folder, std::move(media)));
     executor.run();
     previewer.stop();
     executor.drain();

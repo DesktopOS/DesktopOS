@@ -9,6 +9,9 @@ through VA-API, planned in [library/media-proposal.md](../../library/media-propo
 Nothing builds them yet: the compatibility layer they will compile against, unmodified, providing
 what they include from Chromium's `base`, `ui/gfx` and `media/base`, comes next.
 
+Six of Chromium's test clips (`media/test/data`) are copied too, which the
+[media engine's](../../library/media/README.md) host test and the test suite's previews play.
+
 The files keep their places in Chromium's tree, at the commit in [COMMIT](COMMIT) of
 <https://chromium.googlesource.com/chromium/src>, the revision the Ports repository's Chromium is
 built from (156.0.8078.88). They are copied rather than a submodule, since Chromium's tree is far
@@ -23,4 +26,5 @@ or with `--from` reads them from a local checkout's history, such as the Ports r
 copied by hand.
 
 The files are under Chromium's three-clause BSD license, [LICENSE](LICENSE), which permits
-redistribution in source and binary form with the notice kept.
+redistribution in source and binary form with the notice kept. The clips are placed only in the
+test media's data volume.

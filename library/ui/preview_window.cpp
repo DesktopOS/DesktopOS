@@ -40,6 +40,10 @@ constexpr float kCoverSide = 200;
 constexpr float kIconSide = 64;
 
 // An archive's listing: its width, and the height of its table's header, frame included, and rows.
+// A film's controls, as a recording's, in a row under its picture.
+constexpr float kControlsHeight = 24;
+constexpr float kControlsInset = 6;
+
 constexpr float kListingWidth = 560;
 constexpr float kListingHeader = 26;
 constexpr float kListingRow = 18;
@@ -113,8 +117,10 @@ Decoding PreviewWindow::decoding(bool settle) const {
 // anything scalable that would be drawn at another size. What it shows stays until the answer
 // comes, and if that fails.
 void PreviewWindow::redecode() {
+  // A film is drawn larger or smaller as it plays rather than started again.
   if (!given_ || !item_ || item_->folder || preview_.status != Preview::Status::Decoded ||
-      !preview_.image || preview_.kind == Preview::Kind::Sound) {
+      !preview_.image || preview_.kind == Preview::Kind::Sound ||
+      preview_.kind == Preview::Kind::Video) {
     return;
   }
   // A file still decoding for the first time is looked at again once it answers.
@@ -229,7 +235,8 @@ void PreviewWindow::decoded(uint64_t request, Preview preview) {
 
 void PreviewWindow::frame(uint64_t request, sk_sp<SkImage> image) {
   if (request == 0 || request != answered_ || !image ||
-      preview_.status != Preview::Status::Decoded || preview_.kind != Preview::Kind::Animation) {
+      preview_.status != Preview::Status::Decoded ||
+      (preview_.kind != Preview::Kind::Animation && preview_.kind != Preview::Kind::Video)) {
     return;
   }
   preview_.image = std::move(image);
@@ -267,7 +274,8 @@ void PreviewWindow::turn(int pages) {
 }
 
 void PreviewWindow::played(uint64_t request, Playback playback) {
-  if (request == 0 || request != answered_ || preview_.kind != Preview::Kind::Sound) {
+  if (request == 0 || request != answered_ ||
+      (preview_.kind != Preview::Kind::Sound && preview_.kind != Preview::Kind::Video)) {
     return;
   }
   // A recording that could not play stays so until it does, whatever the helper says of where it
@@ -279,7 +287,8 @@ void PreviewWindow::played(uint64_t request, Playback playback) {
 }
 
 void PreviewWindow::playOrPause() {
-  if (!options_.ask || !answered_ || preview_.kind != Preview::Kind::Sound ||
+  if (!options_.ask || !answered_ ||
+      (preview_.kind != Preview::Kind::Sound && preview_.kind != Preview::Kind::Video) ||
       preview_.status != Preview::Status::Decoded) {
     return;
   }
@@ -323,13 +332,19 @@ Size PreviewWindow::size(const Room &room) {
     auto rows = static_cast<float>(std::max<size_t>(preview_.entries.size(), 3));
     size = held(kListingWidth, kListingHeader + rows * kListingRow + kStatusBarHeight);
   } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
-    // A pixel to a device pixel, made smaller to fit, keeping its proportions.
+    // A pixel to a device pixel, made smaller to fit, keeping its proportions, over a film's
+    // controls.
     auto scale = room.scale > 0 ? room.scale : 1.0f;
     auto width = static_cast<float>(preview_.image->width()) / scale;
     auto height = static_cast<float>(preview_.image->height()) / scale;
-    auto shrink = std::min(
-        {1.0f, room.width / width, std::max(0.0f, room.height - kStatusBarHeight) / height});
-    size = held(width * shrink, height * shrink + kStatusBarHeight);
+    auto below = kStatusBarHeight;
+    if (preview_.kind == Preview::Kind::Video) {
+      below += kControlsHeight + 2 * kControlsInset;
+      width = std::max(width, kSoundWidth);
+    }
+    auto shrink =
+        std::min({1.0f, room.width / width, std::max(0.0f, room.height - below) / height});
+    size = held(width * shrink, height * shrink + below);
   } else if (item_ && document_) {
     // Every line whole, or wrapped at the widest the room allows, and as many rows as that makes.
     auto options = textOptions();
@@ -394,15 +409,18 @@ Element PreviewWindow::card() {
   }
   if (!pending_) {
     auto document = preview_.kind == Preview::Kind::Document;
+    auto film = preview_.kind == Preview::Kind::Video;
     switch (preview_.status) {
     case Preview::Status::TooLarge:
       line("why", document ? "This document is too large to preview."
+                  : film   ? "This film is too large to preview."
                            : "This picture is too large to preview.");
       break;
     case Preview::Status::Failed:
       if (!preview_.format.empty()) {
-        line("why",
-             document ? "This document could not be read." : "This picture could not be read.");
+        line("why", document ? "This document could not be read."
+                    : film   ? "This film could not be played."
+                             : "This picture could not be read.");
       }
       break;
     case Preview::Status::Locked:
@@ -516,30 +534,55 @@ Element PreviewWindow::sound(const Lifetime &owner) {
     parts.push_back(centered(
         "why-row", label("why", "There is no sound output to play it on.", LabelStyle::Secondary)));
   } else {
-    auto length = static_cast<float>(preview_.length) / 1000.0f;
-    auto play = button("play", playback_.playing ? "Pause" : "Play",
-                       {owner.token(), [this] { playOrPause(); }}, bool(options_.ask));
-    play.width = 64;
-    auto position =
-        slider("position", "Position", seconds_.bind(), 0, std::max(length, 1.0f), 1, 10,
-               {owner.token(), [this] {
-                  if (options_.ask && answered_) {
-                    options_.ask(answered_, {.kind = Asking::Kind::Seek,
-                                             .position = static_cast<uint64_t>(
-                                                 std::max(0.0f, seconds_.get()) * 1000.0f)});
-                  }
-                }});
-    position.width = fill();
-    position.enabled = options_.ask && preview_.length > 0;
-    auto time = label("time", clock(playback_.position) + " / " + clock(preview_.length));
-    time.width = content();
-    parts.push_back(row("controls", {std::move(play), std::move(position), std::move(time)}));
+    parts.push_back(controls(owner));
   }
   auto card = column("sound", std::move(parts), {.gap = kSoundGap, .inset = kSoundInset});
   card.height = fill();
   std::string about = preview_.format + (preview_.length ? ", " + clock(preview_.length) : "") +
                       ", " + formatSize(item_->size, locale_);
   return column("preview", {std::move(card), statusBar("status", {label("about", about)})},
+                {.gap = 0});
+}
+
+// A button playing and pausing what plays, beside a slider going through it and the time played
+// and how long it is.
+Element PreviewWindow::controls(const Lifetime &owner) {
+  auto length = static_cast<float>(preview_.length) / 1000.0f;
+  auto play = button("play", playback_.playing ? "Pause" : "Play",
+                     {owner.token(), [this] { playOrPause(); }}, bool(options_.ask));
+  play.width = 64;
+  auto position =
+      slider("position", "Position", seconds_.bind(), 0, std::max(length, 1.0f), 1, 10,
+             {owner.token(), [this] {
+                if (options_.ask && answered_) {
+                  options_.ask(answered_, {.kind = Asking::Kind::Seek,
+                                           .position = static_cast<uint64_t>(
+                                               std::max(0.0f, seconds_.get()) * 1000.0f)});
+                }
+              }});
+  position.width = fill();
+  position.enabled = options_.ask && preview_.length > 0;
+  auto time = label("time", clock(playback_.position) + " / " + clock(preview_.length));
+  time.width = content();
+  return row("controls", {std::move(play), std::move(position), std::move(time)});
+}
+
+// A film: its picture, a pixel to a device pixel or smaller to fit, over its controls and a status
+// line giving its size, its format and its codecs, how long it is and its length. It plays without
+// sound where there is no output to play the sound on.
+Element PreviewWindow::video(const Lifetime &owner) {
+  auto picture = image("picture", preview_.image, title(), ImageSize::Fit);
+  picture.width = fill();
+  picture.height = fill();
+  auto room = column("room", {std::move(picture)});
+  room.height = fill();
+  auto playing = column("playing", {controls(owner)}, {.gap = 0, .inset = kControlsInset});
+  std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
+                      (preview_.format.empty() ? std::string() : " " + preview_.format) +
+                      (preview_.length ? ", " + clock(preview_.length) : "") + ", " +
+                      formatSize(item_->size, locale_);
+  return column("preview",
+                {std::move(room), std::move(playing), statusBar("status", {label("about", about)})},
                 {.gap = 0});
 }
 
@@ -586,6 +629,10 @@ Element PreviewWindow::view(const Lifetime &owner) {
   if (item_ && preview_.status == Preview::Status::Decoded &&
       preview_.kind == Preview::Kind::Sound) {
     return sound(owner);
+  }
+  if (item_ && preview_.status == Preview::Status::Decoded &&
+      preview_.kind == Preview::Kind::Video && preview_.image) {
+    return video(owner);
   }
   if (item_ && preview_.status == Preview::Status::Decoded && document_) {
     return text();

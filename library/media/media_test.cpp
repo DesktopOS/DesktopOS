@@ -1,0 +1,220 @@
+// The media engine's containers and picture drawing, on the build machine, reading the clips in
+// external/chromium/media/test/data. See library/media/README.md.
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <media/media.h>
+#include <string>
+
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const char *what) {
+  if (!condition) {
+    std::fprintf(stderr, "FAILED: %s\n", what);
+    ++failures;
+  }
+}
+
+std::string clip(const char *name) { return std::string(TEST_DATA) + "/" + name; }
+
+std::unique_ptr<desktop::media::Container> opened(const char *name) {
+  return desktop::media::open(desktop::media::openFile(clip(name).c_str()));
+}
+
+void describe(const char *name, const desktop::media::Container &container) {
+  std::fprintf(stderr, "%s: %s, %lld us\n", name, container.format.c_str(),
+               static_cast<long long>(container.duration));
+  for (const auto &track : container.tracks) {
+    std::fprintf(stderr, "  %s %s %ux%u turned %d, %u Hz %u channels, %lld us, delay %llu\n",
+                 track.video ? "video" : "sound", desktop::media::nameOf(track.codec), track.width,
+                 track.height, track.rotation, track.rate, track.channels,
+                 static_cast<long long>(track.duration),
+                 static_cast<unsigned long long>(track.delay));
+  }
+}
+
+// Every packet of `track`, counting them, the key ones, and checking that presentation times are
+// sane and the bytes are there.
+struct Counted {
+  size_t packets = 0, keys = 0;
+  desktop::media::Time first = 0, last = 0;
+};
+
+Counted count(desktop::media::Container &container, size_t track) {
+  Counted counted;
+  auto cursor = container.cursor(track);
+  desktop::media::Packet packet;
+  while (cursor && cursor->next(packet)) {
+    if (counted.packets == 0) {
+      counted.first = packet.pts;
+    }
+    counted.last = std::max(counted.last, packet.pts);
+    ++counted.packets;
+    counted.keys += packet.key;
+    expect(!packet.data.empty(), "a packet held no bytes");
+  }
+  return counted;
+}
+
+void mp4() {
+  using desktop::media::Codec;
+  auto bear = opened("bear.mp4");
+  expect(bool(bear), "bear.mp4 did not open");
+  if (!bear) {
+    return;
+  }
+  describe("bear.mp4", *bear);
+  expect(bear->format == "MP4", "bear.mp4 was not MP4");
+  expect(bear->tracks.size() == 2, "bear.mp4 did not have two tracks");
+  for (size_t index = 0; index < bear->tracks.size(); ++index) {
+    const auto &track = bear->tracks[index];
+    auto counted = count(*bear, index);
+    std::fprintf(stderr, "  track %zu: %zu packets, %zu key, %lld..%lld us\n", index,
+                 counted.packets, counted.keys, static_cast<long long>(counted.first),
+                 static_cast<long long>(counted.last));
+    if (track.video) {
+      expect(track.codec == Codec::kH264 && track.config.size() > 7 && track.config[0] == 1,
+             "bear.mp4's video was not H.264 with its configuration");
+      expect(track.width > 0 && track.height > 0 && track.rotation == 0,
+             "bear.mp4's video had no size");
+      expect(counted.packets > 10 && counted.keys >= 1 && counted.keys < counted.packets,
+             "bear.mp4's video did not have key and other frames");
+      expect(counted.first >= 0 && counted.first < 100000,
+             "bear.mp4's first picture was not presented at the start");
+    } else {
+      expect(track.codec == Codec::kAac && track.config.size() >= 2 && track.rate > 0,
+             "bear.mp4's sound was not AAC with its configuration");
+      expect(counted.packets > 10 && counted.keys == counted.packets,
+             "bear.mp4's sound frames were not all key frames");
+    }
+  }
+  expect(bear->duration > 500000 && bear->duration < 5000000, "bear.mp4 did not last a second");
+
+  // Seeking goes to a key frame at or before the time, and on from there.
+  for (size_t index = 0; index < bear->tracks.size(); ++index) {
+    if (!bear->tracks[index].video) {
+      continue;
+    }
+    auto cursor = bear->cursor(index);
+    auto at = cursor->seek(bear->duration / 2);
+    desktop::media::Packet packet;
+    expect(at <= bear->duration / 2, "a seek went past the time asked for");
+    expect(cursor->next(packet) && packet.key && packet.pts == at,
+           "a seek did not go to a key frame");
+    auto start = cursor->seek(0);
+    expect(cursor->next(packet) && packet.key && packet.pts == start && start < 100000,
+           "a seek to the start did not go to the first key frame");
+  }
+
+  auto turned = opened("bear_rotate_90.mp4");
+  auto upright = opened("bear_rotate_0.mp4");
+  expect(turned && upright, "the turned clips did not open");
+  if (turned && upright) {
+    describe("bear_rotate_90.mp4", *turned);
+    expect(turned->tracks.at(0).rotation == 90 && upright->tracks.at(0).rotation == 0,
+           "a turned clip did not say it was turned a quarter clockwise");
+  }
+
+  auto av1 = opened("bear-av1-opus.mp4");
+  expect(bool(av1), "bear-av1-opus.mp4 did not open");
+  if (av1) {
+    describe("bear-av1-opus.mp4", *av1);
+    bool video = false, sound = false;
+    for (const auto &track : av1->tracks) {
+      video |= track.video && track.codec == Codec::kAv1;
+      sound |= !track.video && track.codec == Codec::kOpus && track.config.size() >= 19 &&
+               std::string(track.config.begin(), track.config.begin() + 8) == "OpusHead";
+    }
+    expect(video && sound, "bear-av1-opus.mp4 was not AV1 with Opus");
+  }
+
+  // A fragmented file's samples are in its fragments.
+  auto fragmented = opened("bear-640x360-a_frag.mp4");
+  expect(bool(fragmented), "bear-640x360-a_frag.mp4 did not open");
+  if (fragmented) {
+    describe("bear-640x360-a_frag.mp4", *fragmented);
+    expect(fragmented->tracks.size() == 1 && !fragmented->tracks[0].video,
+           "bear-640x360-a_frag.mp4 was not one sound");
+    auto counted = count(*fragmented, 0);
+    expect(counted.packets > 10, "bear-640x360-a_frag.mp4's fragments held no samples");
+    expect(fragmented->duration > 500000, "bear-640x360-a_frag.mp4 did not say how long it was");
+  }
+}
+
+void adts() {
+  auto aac = opened("bear-audio-lc-aac.aac");
+  expect(bool(aac), "bear-audio-lc-aac.aac did not open");
+  if (!aac) {
+    return;
+  }
+  describe("bear-audio-lc-aac.aac", *aac);
+  expect(aac->format == "AAC" && aac->tracks.size() == 1, "an ADTS file was not one AAC sound");
+  const auto &track = aac->tracks[0];
+  expect(track.codec == desktop::media::Codec::kAac && track.config.size() == 2 &&
+             (track.config[0] >> 3) == 2,
+         "an ADTS file's configuration was not AAC-LC's");
+  auto counted = count(*aac, 0);
+  expect(counted.packets > 10 && counted.first == 0, "an ADTS file's frames were not read");
+  auto cursor = aac->cursor(0);
+  expect(cursor->seek(aac->duration / 2) <= aac->duration / 2, "an ADTS seek went too far");
+
+  // Neither a picture's boxes nor text is taken for a container.
+  const uint8_t avif[] = {0, 0, 0, 0x1c, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f', 0, 0, 0, 0};
+  const uint8_t text[] = {'h', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd', '\n'};
+  expect(!desktop::media::recognized(avif) && !desktop::media::recognized(text),
+         "a picture or text was taken for a container");
+}
+
+// A picture of gray, with a white top left quarter, drawn turned a quarter clockwise: the white
+// goes to the top right.
+void drawing() {
+  constexpr uint32_t kWidth = 8, kHeight = 4;
+  std::vector<uint8_t> luma(kWidth * kHeight, 128), chroma(kWidth * kHeight / 4, 128);
+  for (uint32_t y = 0; y < kHeight / 2; ++y) {
+    for (uint32_t x = 0; x < kWidth / 2; ++x) {
+      luma[y * kWidth + x] = 235;
+    }
+  }
+  desktop::media::Picture picture;
+  picture.width = kWidth;
+  picture.height = kHeight;
+  picture.planes[0] = luma.data();
+  picture.planes[1] = chroma.data();
+  picture.planes[2] = chroma.data();
+  picture.strides[0] = kWidth;
+  picture.strides[1] = picture.strides[2] = kWidth / 2;
+  picture.matrix = 1;
+
+  std::vector<uint32_t> upright(kWidth * kHeight);
+  desktop::media::draw(picture, 0, upright.data(), kWidth, kHeight, kWidth * 4);
+  auto white = [](uint32_t pixel) { return (pixel & 0xff) > 0xf0 && (pixel >> 24) == 0xff; };
+  auto gray = [](uint32_t pixel) {
+    auto red = (pixel >> 16) & 0xff;
+    return red > 0x70 && red < 0x90 && (pixel >> 24) == 0xff;
+  };
+  expect(white(upright[0]) && gray(upright[kWidth - 1]) && gray(upright[kWidth * kHeight - 1]),
+         "a picture was not drawn as it is");
+
+  std::vector<uint32_t> turned(kWidth * kHeight);
+  desktop::media::draw(picture, 90, turned.data(), kHeight, kWidth, kHeight * 4);
+  expect(white(turned[kHeight - 1]) && gray(turned[0]) && gray(turned[kHeight * kWidth - 1]),
+         "a picture turned a quarter did not have its top left at the top right");
+
+  // Half the size: each pixel the average of the two by two it covers, so the white quarter is
+  // the first two pixels of the first row.
+  std::vector<uint32_t> half(kWidth / 2 * kHeight / 2);
+  desktop::media::draw(picture, 0, half.data(), kWidth / 2, kHeight / 2, kWidth / 2 * 4);
+  expect(white(half[0]) && white(half[1]) && gray(half[2]) && gray(half[kWidth / 2]),
+         "a picture made smaller lost its corner");
+}
+} // namespace
+
+int main() {
+  mp4();
+  adts();
+  drawing();
+  return failures ? 1 : 0;
+}

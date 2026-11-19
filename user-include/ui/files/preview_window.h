@@ -38,6 +38,7 @@ struct Preview {
     Sound,    // A recording, which plays; `image` is the picture it carries, if any.
     Listing,  // An archive, shown as its `entries`.
     Carried,  // The picture a document or book carries of itself: a thumbnail or a cover.
+    Video,    // A film, which plays; `image` is the picture it shows now.
   };
 
   enum class Status : uint8_t {
@@ -79,8 +80,8 @@ struct Preview {
   // How many pages a document has, and which of them `image` shows, counting from zero.
   uint32_t pages = 0, page = 0;
 
-  // A recording's artist and album, and how long it plays, in milliseconds, or 0 when it does not
-  // say.
+  // A recording's artist and album, and how long it or a film plays, in milliseconds, or 0 when it
+  // does not say.
   std::string artist, album;
   uint64_t length = 0;
 
@@ -96,7 +97,7 @@ struct Preview {
   std::vector<Entry> entries;
 };
 
-// Where playing a recording has got to.
+// Where playing a recording or a film has got to.
 struct Playback {
   uint64_t position = 0; // Milliseconds from the start.
   bool playing = false;
@@ -182,8 +183,8 @@ public:
   // Whether `request` is the decode it waits for, which a later one supersedes.
   bool wants(uint64_t request) const { return request != 0 && request == pending_; }
 
-  // An animation's next frame, for the decode `request` answered, shown in place of the last. One
-  // for a request no longer shown is ignored.
+  // An animation's next frame, or a film's next picture, for the decode `request` answered, shown
+  // in place of the last. One for a request no longer shown is ignored.
   void frame(uint64_t request, sk_sp<SkImage> image);
 
   // A document's page `page`, asked for with Asking::Kind::Page, shown in place of the one before;
@@ -194,12 +195,12 @@ public:
   // Shows a document's previous or next page, as its window's buttons do.
   void turn(int pages);
 
-  // Where playing the recording the decode `request` answered has got to. One for a request no
-  // longer shown is ignored.
+  // Where playing the recording or film the decode `request` answered has got to. One for a
+  // request no longer shown is ignored.
   void played(uint64_t request, Playback playback);
   const Playback &playback() const { return playback_; }
 
-  // Plays the recording shown, or pauses it, as its window's button does.
+  // Plays the recording or film shown, or pauses it, as its window's button does.
   void playOrPause();
 
   // How sizes and times are written: en-US by default. See Browser::conventions.
@@ -246,6 +247,8 @@ private:
   Element text();
   Element pictured(const Lifetime &owner);
   Element sound(const Lifetime &owner);
+  Element video(const Lifetime &owner);
+  Element controls(const Lifetime &owner);
   Element listing();
 
   Options options_;
@@ -259,7 +262,7 @@ private:
   // The page asked for and not yet given, while one is.
   std::optional<uint32_t> turning_;
 
-  // A recording's playing, and its position in seconds, which its slider is bound to.
+  // A recording's or film's playing, and its position in seconds, which its slider is bound to.
   Playback playback_;
   State<float> seconds_{0};
 

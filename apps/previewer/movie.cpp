@@ -1,0 +1,483 @@
+#include "include/core/SkColorSpace.h"
+#include "previewer.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+// Films and recordings kept in the containers the media engine reads (library/media/README.md):
+// a recording's sound for the Player, and a film's pictures, decoded on a thread of their own and
+// given to the program as the clock reaches each. See library/ui/files.md#films.
+namespace desktop::ui::files::previewer {
+namespace {
+
+// How many pictures are decoded ahead of the one shown.
+constexpr size_t kAhead = 3;
+
+// A picture this close before the time a seek goes to is the one it shows.
+constexpr media::Time kNear = 20000;
+
+// How often, as a film plays, the program hears where it has got to, in microseconds.
+constexpr media::Time kReportEvery = 250000;
+
+// How often a playing film's clock is looked at, for where it has got to and whether it has ended.
+constexpr auto kWatchEvery = std::chrono::milliseconds(100);
+
+// A sound track's samples, decoded a packet at a time, as the Player reads them: one or two
+// channels, its decoder's, with the samples the stream says come before the presentation dropped.
+class ContainerSound : public Decoder {
+public:
+  ContainerSound(std::shared_ptr<media::Container> container, size_t track,
+                 std::unique_ptr<media::AudioDecoder> decoder)
+      : container_(std::move(container)), decoder_(std::move(decoder)),
+        cursor_(container_->cursor(track)) {
+    const auto &about = container_->tracks[track];
+    duration_ = about.duration ? about.duration : container_->duration;
+    format = media::nameOf(about.codec);
+  }
+
+  // Decodes until it has samples, which say the rate and channels the stream decodes to.
+  bool prime() {
+    skip_ = decoder_->delay;
+    for (int packets = 0; packets < 64 && pending_.empty(); ++packets) {
+      if (!fill()) {
+        break;
+      }
+    }
+    rate = decoder_->rate;
+    channels = decoder_->channels;
+    if (rate == 0 || channels == 0 || channels > 2) {
+      return false;
+    }
+    frames = static_cast<uint64_t>(duration_) * rate / 1000000;
+    return true;
+  }
+
+  size_t read(int16_t *into, size_t count) override {
+    size_t given = 0;
+    while (given < count) {
+      auto left = (pending_.size() - at_) / channels;
+      if (left == 0) {
+        pending_.clear();
+        at_ = 0;
+        if (!fill()) {
+          break;
+        }
+        continue;
+      }
+      auto taken = std::min(left, count - given);
+      std::memcpy(into + given * channels, pending_.data() + at_, taken * channels * 2);
+      at_ += taken * channels;
+      given += taken;
+    }
+    return given;
+  }
+
+  bool seek(uint64_t frame) override {
+    auto time = static_cast<media::Time>(frame * 1000000 / rate);
+    auto start = cursor_->seek(time);
+    decoder_->reset();
+    pending_.clear();
+    at_ = 0;
+    // The packet it goes to begins before the time asked for; what comes between is dropped.
+    skip_ = time > start ? static_cast<uint64_t>(time - start) * rate / 1000000 : 0;
+    return true;
+  }
+
+private:
+  // The next packet's samples, as many channels as were first decoded, less any to skip; false at
+  // the end.
+  bool fill() {
+    media::Packet packet;
+    if (!cursor_->next(packet)) {
+      return false;
+    }
+    std::vector<int16_t> decoded;
+    if (!decoder_->decode(packet, decoded) || decoder_->channels == 0) {
+      return true;
+    }
+    auto has = decoder_->channels;
+    auto wants = channels ? channels : has;
+    auto count = decoded.size() / has;
+    pending_.reserve(count * wants);
+    for (size_t frame = 0; frame < count; ++frame) {
+      const auto *samples = decoded.data() + frame * has;
+      if (wants == has) {
+        pending_.insert(pending_.end(), samples, samples + has);
+      } else if (wants == 1) {
+        pending_.push_back(static_cast<int16_t>((samples[0] + samples[1]) / 2));
+      } else {
+        pending_.push_back(samples[0]);
+        pending_.push_back(samples[0]);
+      }
+    }
+    auto dropped = std::min<uint64_t>(skip_, count);
+    skip_ -= dropped;
+    pending_.erase(pending_.begin(), pending_.begin() + static_cast<ptrdiff_t>(dropped * wants));
+    return true;
+  }
+
+  std::shared_ptr<media::Container> container_;
+  std::unique_ptr<media::AudioDecoder> decoder_;
+  std::unique_ptr<media::Cursor> cursor_;
+  media::Time duration_ = 0;
+  std::vector<int16_t> pending_;
+  size_t at_ = 0;
+  uint64_t skip_ = 0;
+};
+
+media::Time since(base::Deadline then) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(base::MonotonicClock::now() - then)
+      .count();
+}
+} // namespace
+
+std::unique_ptr<Decoder> openContainerSound(std::shared_ptr<media::Container> container,
+                                            size_t track) {
+  if (track >= container->tracks.size()) {
+    return nullptr;
+  }
+  auto decoder = media::openAudio(container->tracks[track]);
+  if (!decoder) {
+    return nullptr;
+  }
+  auto sound = std::make_unique<ContainerSound>(std::move(container), track, std::move(decoder));
+  if (!sound->prime()) {
+    return nullptr;
+  }
+  return sound;
+}
+
+Movie::Movie(base::Executor &executor, std::shared_ptr<media::Container> container, size_t track,
+             std::unique_ptr<media::VideoDecoder> decoder, std::unique_ptr<Player> sound)
+    : executor_(executor), container_(std::move(container)), track_(track),
+      cursor_(container_->cursor(track)), decoder_(std::move(decoder)), sound_(std::move(sound)) {
+  const auto &about = container_->tracks[track_];
+  rotation_ = about.rotation;
+  // The film's, which its sound may make longer than its pictures.
+  length_ = container_->duration ? container_->duration : about.duration;
+}
+
+Movie::~Movie() { stop(); }
+
+::PreviewStatus Movie::open(const Asked &asked, ::Preview::OpenResults::Builder answer,
+                            Pages &pages) {
+  // The first picture, which a few packets may come before.
+  media::Picture picture;
+  auto found = false;
+  for (int packets = 0; packets < 512 && !found; ++packets) {
+    media::Packet packet;
+    if (!cursor_->next(packet)) {
+      decoder_->drain();
+      found = decoder_->receive(picture);
+      break;
+    }
+    decoder_->send(packet);
+    found = decoder_->receive(picture);
+  }
+  if (!found) {
+    return ::PreviewStatus::FAILED;
+  }
+
+  auto turned = rotation_ == 90 || rotation_ == 270;
+  auto width = turned ? picture.height : picture.width;
+  auto height = turned ? picture.width : picture.height;
+  answer.setWidth(width);
+  answer.setHeight(height);
+  // As large as fits what was asked for, and no larger than it is.
+  auto shrink = std::min(
+      {1.0, static_cast<double>(asked.width) / width, static_cast<double>(asked.height) / height});
+  auto across =
+      std::clamp(static_cast<int>(std::lround(width * shrink)), 1, static_cast<int>(asked.width));
+  auto down =
+      std::clamp(static_cast<int>(std::lround(height * shrink)), 1, static_cast<int>(asked.height));
+  given_ = SkImageInfo::MakeN32Premul(across, down, SkColorSpace::MakeSRGB());
+  if (!pages.make(given_.computeMinByteSize())) {
+    return ::PreviewStatus::TOO_LARGE;
+  }
+  media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(pages.address), given_.width(),
+              given_.height(), given_.minRowBytes());
+  setPixels(answer.initPixels());
+  answer.setKind(::PreviewKind::VIDEO);
+  answer.setLength(length());
+  last_ = picture.pts;
+
+  decoding_ = std::thread([this] { decode(); });
+  return ::PreviewStatus::DECODED;
+}
+
+void Movie::setPixels(::PreviewPixels::Builder into) const { previewer::setPixels(into, given_); }
+
+// The decoding thread: keeps kAhead pictures drawn and waiting, and starts again where a seek
+// says, giving at once the key picture it begins with and the one at the time it goes to.
+void Movie::decode() {
+  uint64_t seeks = 0;
+  auto skipBefore = std::numeric_limits<media::Time>::min();
+  bool drained = false, showKey = false, showTarget = false;
+  for (;;) {
+    std::unique_lock held(lock_);
+    room_.wait(held,
+               [&] { return stopping_ || seeking_ || (shown_.size() < kAhead && !decoded_); });
+    if (stopping_) {
+      return;
+    }
+    if (seeking_) {
+      auto target = *seeking_;
+      seeking_.reset();
+      seeks = seeks_;
+      held.unlock();
+      cursor_->seek(target);
+      decoder_->reset();
+      skipBefore = target - kNear;
+      drained = false;
+      showKey = showTarget = true;
+      continue;
+    }
+    held.unlock();
+
+    media::Packet packet;
+    if (cursor_->next(packet)) {
+      decoder_->send(packet);
+    } else if (!drained) {
+      decoder_->drain();
+      drained = true;
+    }
+    auto gave = false;
+    media::Picture picture;
+    while (decoder_->receive(picture)) {
+      gave = true;
+      auto reached = picture.pts >= skipBefore;
+      if (!reached && !showKey) {
+        continue;
+      }
+      Shown shown;
+      shown.pts = picture.pts;
+      shown.now = showKey || (reached && showTarget);
+      if (!shown.pages.make(given_.computeMinByteSize())) {
+        continue;
+      }
+      media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(shown.pages.address),
+                  given_.width(), given_.height(), given_.minRowBytes());
+      showKey = false;
+      showTarget = showTarget && !reached;
+      std::lock_guard guard(lock_);
+      if (seeks != seeks_) {
+        break;
+      }
+      shown_.push_back(std::move(shown));
+      wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+    }
+    if (drained && !gave) {
+      std::lock_guard guard(lock_);
+      if (seeks == seeks_) {
+        decoded_ = true;
+        wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+      }
+    }
+  }
+}
+
+void Movie::anchor(media::Time time) {
+  anchored_ = time;
+  since_ = base::MonotonicClock::now();
+}
+
+// Where the film has got to: the sound's position while it plays, once it has caught up with a
+// seek, and otherwise the time it was anchored at and how long it has played since.
+media::Time Movie::clock() {
+  if (!playing_) {
+    return anchored_;
+  }
+  if (sound_ && sounding_) {
+    if (auto position = sound_->position()) {
+      if (!soundSeek_ || std::abs(*position - *soundSeek_) < 300000) {
+        soundSeek_.reset();
+        anchor(*position);
+        return *position;
+      }
+    }
+  }
+  return anchored_ + since(since_);
+}
+
+base::Async<::PreviewStatus> Movie::next(Pages &pages) {
+  for (;;) {
+    std::unique_lock held(lock_);
+    if (stopping_) {
+      co_return ::PreviewStatus::FAILED;
+    }
+    // The clock stands still while the film is paused or has ended, when the pictures up to it,
+    // such as the last ones of a film that ended before they were decoded, are still given.
+    auto now = clock();
+    // A picture the clock has passed gives way to the next when that is due too.
+    while (shown_.size() >= 2 && !shown_[0].now && !shown_[1].now && shown_[1].pts <= now) {
+      shown_.pop_front();
+      room_.notify_one();
+    }
+    if (!shown_.empty() && (shown_.front().now || shown_.front().pts <= now)) {
+      auto taken = std::move(shown_.front());
+      shown_.pop_front();
+      room_.notify_one();
+      held.unlock();
+      pages = std::move(taken.pages);
+      last_ = std::max(last_, taken.pts);
+      co_return ::PreviewStatus::DECODED;
+    }
+    auto deadline = base::kForever;
+    if (playing_ && !shown_.empty()) {
+      deadline = base::deadlineAfter(
+          std::chrono::microseconds(std::max<media::Time>(0, shown_.front().pts - now)));
+    }
+    wake_.set(deadline);
+    held.unlock();
+    (void)co_await base::Awaitable(executor_, wake_.handle());
+  }
+}
+
+// While it plays, says where it has got to every kReportEvery and ends it at its end: once its
+// length has passed, or its pictures have all been given and the last one's time has, and its
+// sound, if it plays, has ended. Whether or not the program is asking for pictures.
+base::Task Movie::watch() {
+  watching_ = true;
+  while (playing_ && !stopping_) {
+    auto now = clock();
+    if (std::abs(now - reported_) >= kReportEvery) {
+      reported_ = now;
+      changed();
+    }
+    bool given;
+    {
+      std::lock_guard guard(lock_);
+      given = decoded_ && shown_.empty();
+    }
+    auto sounding = sound_ && sounding_ && !sound_->ended();
+    if (!sounding && (now >= length_ || (given && now >= last_))) {
+      playing_ = false;
+      ended_ = true;
+      anchor(std::min(std::max(last_, now), std::max<media::Time>(length_, 0)));
+      if (sound_) {
+        sound_->pause();
+      }
+      changed();
+      break;
+    }
+    tick_.set(base::deadlineAfter(kWatchEvery));
+    (void)co_await base::Awaitable(executor_, tick_.handle());
+  }
+  watching_ = false;
+}
+
+base::Async<bool> Movie::play() {
+  if (playing_) {
+    co_return true;
+  }
+  if (ended_) {
+    seek(0);
+  }
+  playing_ = true;
+  ended_ = false;
+  anchor(anchored_);
+  changed();
+  if (!watching_) {
+    executor_.spawn(watch());
+  }
+  {
+    std::lock_guard guard(lock_);
+    wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  }
+  // Silently where there is no output to play the sound on.
+  sounding_ = false;
+  if (sound_) {
+    auto sounding = co_await sound_->play();
+    sounding_ = sounding && playing_;
+    if (sounding && !playing_) {
+      sound_->pause();
+    }
+  }
+  co_return true;
+}
+
+void Movie::pause() {
+  if (!playing_) {
+    return;
+  }
+  anchor(clock());
+  playing_ = false;
+  if (sound_) {
+    sound_->pause();
+  }
+  changed();
+  std::lock_guard guard(lock_);
+  wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+}
+
+void Movie::seek(uint64_t milliseconds) {
+  auto target = std::clamp<media::Time>(static_cast<media::Time>(milliseconds) * 1000, 0,
+                                        std::max<media::Time>(length_, 0));
+  anchor(target);
+  if (sound_) {
+    sound_->seek(static_cast<uint64_t>(target / 1000));
+    soundSeek_ = target;
+  }
+  ended_ = false;
+  reported_ = target;
+  last_ = target;
+  {
+    std::lock_guard guard(lock_);
+    seeking_ = target;
+    ++seeks_;
+    shown_.clear();
+    decoded_ = false;
+    room_.notify_one();
+    wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  }
+  changed();
+}
+
+void Movie::stop() {
+  {
+    std::lock_guard guard(lock_);
+    stopping_ = true;
+    room_.notify_all();
+    wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  }
+  tick_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  if (decoding_.joinable()) {
+    decoding_.join();
+  }
+  if (sound_) {
+    sound_->stop();
+  }
+}
+
+uint64_t Movie::length() const {
+  return static_cast<uint64_t>(std::max<media::Time>(length_, 0) / 1000);
+}
+
+void Movie::changed() {
+  ++generation_;
+  auto waiting = std::move(waiting_);
+  waiting_.clear();
+  for (auto &context : waiting) {
+    answer(context);
+  }
+}
+
+void Movie::answer(rpc::Preview::PlaybackContext &context) {
+  auto results = context.results();
+  results.setGeneration(generation_);
+  results.setPosition(static_cast<uint64_t>(std::max<media::Time>(clock(), 0) / 1000));
+  results.setPlaying(playing_);
+  results.setEnded(ended_);
+  context.reply();
+}
+
+void Movie::wait(rpc::Preview::PlaybackContext context, uint64_t since) {
+  if (since != generation_) {
+    answer(context);
+    return;
+  }
+  waiting_.push_back(std::move(context));
+}
+} // namespace desktop::ui::files::previewer

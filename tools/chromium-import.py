@@ -26,7 +26,7 @@ REPOSITORY = "https://chromium.googlesource.com/chromium/src.git"
 # Paths in Chromium's tree. Chromium's decoders for H.264, HEVC and VP9, independent of any decoding
 # API, the parsers they read streams with, the VA-API delegates that fill VA's parameters from them,
 # and what those include from media/gpu and media/parsers in turn. Everything else they include,
-# from base, ui/gfx and media/base, the compatibility layer provides.
+# from base, ui/gfx and media/base, the compatibility layer provides. Then test clips.
 PATHS = [
     "LICENSE",
     "media/gpu/accelerated_video_decoder.h",
@@ -92,6 +92,14 @@ PATHS = [
     "media/parsers/vp9_raw_bits_reader.h",
     "media/parsers/vp9_uncompressed_header_parser.cc",
     "media/parsers/vp9_uncompressed_header_parser.h",
+    # Clips the media engine's tests read: H.264 with AAC, AV1 with Opus, a picture turned and not,
+    # AAC in ADTS frames, and AAC alone in a fragmented MP4.
+    "media/test/data/bear.mp4",
+    "media/test/data/bear-av1-opus.mp4",
+    "media/test/data/bear_rotate_0.mp4",
+    "media/test/data/bear_rotate_90.mp4",
+    "media/test/data/bear-audio-lc-aac.aac",
+    "media/test/data/bear-640x360-a_frag.mp4",
 ]
 
 root = Path(__file__).resolve().parent.parent / "external" / "chromium"
