@@ -1,4 +1,5 @@
 #pragma once
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkPixmap.h"
 #include "include/core/SkSurface.h"
 #include "include/gpu/graphite/Context.h"
@@ -171,15 +172,22 @@ class Export VulkanDisplay {
 public:
   // The output whose connector is `connector`, as Display.outputs names it, or with none the first
   // lit, at the mode it is lit at. Null, with `why` saying what was missing, when the context was
-  // not created for the display or that output is not lit.
+  // not created for the display or that output is not lit. Its images are drawn in `space`, sRGB
+  // if null, so Skia converts what is drawn on them into it; with `tenBits`, they have ten bits a
+  // channel where the display offers that (A2R10G10B10), and eight otherwise.
   static std::unique_ptr<VulkanDisplay> open(VulkanContext &context, const std::string &connector,
-                                             std::string &why);
+                                             std::string &why, sk_sp<SkColorSpace> space = nullptr,
+                                             bool tenBits = false);
 
   ~VulkanDisplay();
   VulkanDisplay(const VulkanDisplay &) = delete;
   VulkanDisplay &operator=(const VulkanDisplay &) = delete;
 
   SkISize size() const { return size_; }
+
+  // Whether its images have ten bits a channel, and the space they are drawn in.
+  bool tenBits() const { return tenBits_; }
+  const sk_sp<SkColorSpace> &space() const { return space_; }
 
   // How many images the swapchain has.
   uint32_t imageCount() const;
@@ -231,6 +239,8 @@ private:
 
   VulkanContext &context_;
   SkISize size_;
+  bool tenBits_ = false;
+  sk_sp<SkColorSpace> space_;
   std::unique_ptr<skgpu::graphite::Recorder> recorder_;
   std::unique_ptr<VulkanSwapchain> swapchain_;
 };

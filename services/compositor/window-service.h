@@ -416,8 +416,55 @@ public:
   }
 
   // What the Scene draws for `memory`, as it is now shown.
-  // The buffer as the scene draws it, in the window's color space where it has said one, which only
-  // a composed screen converts from, so such a buffer is not shown as it is.
+  // What the window's output composes in, null for sRGB; what configure prefers, null for sRGB,
+  // which is its display's own space unwarmed where it composes in another, and how configure names
+  // it. See services/color-proposal.md, Composition.
+  struct Composition {
+    sk_sp<SkColorSpace> space;
+    sk_sp<SkColorSpace> preferred;
+    std::optional<desktop::display::color::Named> named = desktop::display::color::Named::kSrgb;
+    desktop::display::color::Primaries primaries = desktop::display::color::kSrgb;
+  };
+
+  // The window's output composes as `composition` says. A change of what it prefers is a new
+  // configuration, and a window drawing in the preferred space is drawn in the new one.
+  void compose(Composition composition) {
+    auto preferredChanged = !sameSpace(composition.preferred, composition_.preferred) ||
+                            (composition.named != composition_.named) ||
+                            (composition.primaries != composition_.primaries);
+    auto spaceChanged = !sameSpace(composition.space, composition_.space);
+    if (!preferredChanged && !spaceChanged) {
+      return;
+    }
+    composition_ = std::move(composition);
+    if (colorPreferred_ && preferredChanged) {
+      color_ = composition_.preferred;
+    }
+    if (const auto *buffer = find(showing_)) {
+      scene_->show(identifier_, sceneBuffer(buffer->memory));
+      scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
+      wake_();
+    }
+    if (preferredChanged) {
+      ++generation_;
+      auto waiting = std::move(configuring_);
+      configuring_.clear();
+      for (auto &context : waiting) {
+        answer(context);
+      }
+    }
+  }
+
+  // Whether two color spaces are one, null being sRGB.
+  static bool sameSpace(const sk_sp<SkColorSpace> &a, const sk_sp<SkColorSpace> &b) {
+    if (!a || !b) {
+      return (!a || a->isSRGB()) && (!b || b->isSRGB());
+    }
+    return SkColorSpace::Equals(a.get(), b.get());
+  }
+
+  // The buffer as the scene draws it, in the window's color space where it has said one. It is
+  // shown as it is only in the space its output composes in.
   Buffer sceneBuffer(const WindowMemory &memory) const {
     auto drawn = buffers_.drawn(memory, *scene_);
     auto image = std::move(drawn.image);
@@ -431,7 +478,7 @@ public:
       image = memory.described;
     }
     Buffer buffer{std::move(image), showingScale_, std::move(drawn.keep), memory.translucent};
-    buffer.scanout = color_ ? nullptr : memory.scanout;
+    buffer.scanout = sameSpace(color_, composition_.space) ? memory.scanout : nullptr;
     return buffer;
   }
 
@@ -1042,12 +1089,18 @@ public:
 
   // Staged until the next commit, as its pixels are what it describes. See show().
   desktop::base::rpc::Handled setColor(SetColorContext context) override {
-    auto space = colorSpaceOf(context.params().getDescription());
+    auto description = context.params().getDescription();
+    if (description.isPreferred()) {
+      stagedColor_ = Staged{true, nullptr};
+      context.reply();
+      co_return;
+    }
+    auto space = colorSpaceOf(description);
     if (!space) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    stagedColor_ = std::move(*space);
+    stagedColor_ = Staged{false, std::move(*space)};
     context.reply();
     co_return;
   }
@@ -1502,8 +1555,10 @@ private:
 
     // A description set since the last commit applies from this one, to all of its pixels.
     if (stagedColor_) {
-      resized = resized || (*stagedColor_ != color_);
-      color_ = std::move(*stagedColor_);
+      colorPreferred_ = stagedColor_->preferred;
+      auto space = colorPreferred_ ? composition_.preferred : std::move(stagedColor_->space);
+      resized = resized || !sameSpace(space, color_);
+      color_ = std::move(space);
       stagedColor_.reset();
     }
 
@@ -1645,9 +1700,34 @@ private:
     context.results().setLargestWidth(bounds_.largestWidth);
     context.results().setLargestHeight(bounds_.largestHeight);
     context.results().setResized(bounds_.resized);
-    // Every output composes in sRGB (see services/color-proposal.md, Composition).
+    // What the output prefers, by name or chromaticities, with sRGB's curve.
     auto described = context.results().initColor().initDescribed();
-    described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+    if (composition_.named) {
+      switch (*composition_.named) {
+      case desktop::display::color::Named::kDisplayP3:
+        described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
+        break;
+      case desktop::display::color::Named::kAdobeRgb:
+        described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
+        break;
+      case desktop::display::color::Named::kBt2020:
+        described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
+        break;
+      default:
+        described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+        break;
+      }
+    } else {
+      auto custom = described.getPrimaries().initCustom();
+      auto set = [](::Chromaticity::Builder point, desktop::display::color::Point at) {
+        point.setX(static_cast<float>(at.x));
+        point.setY(static_cast<float>(at.y));
+      };
+      set(custom.initRed(), composition_.primaries.red);
+      set(custom.initGreen(), composition_.primaries.green);
+      set(custom.initBlue(), composition_.primaries.blue);
+      set(custom.initWhite(), composition_.primaries.white);
+    }
     described.getTransfer().setSrgb();
     context.reply();
   }
@@ -1767,7 +1847,14 @@ private:
   // The color space the window's buffers are drawn in, null for sRGB, and one setColor gave for the
   // next commit.
   sk_sp<SkColorSpace> color_;
-  std::optional<sk_sp<SkColorSpace>> stagedColor_;
+  struct Staged {
+    bool preferred = false;
+    sk_sp<SkColorSpace> space;
+  };
+  std::optional<Staged> stagedColor_;
+  // Whether the window draws in the preferred space, and its output's composition.
+  bool colorPreferred_ = false;
+  Composition composition_;
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;

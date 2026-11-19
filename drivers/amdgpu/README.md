@@ -287,7 +287,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     A `GpuResource`'s `present` flips the pipe of the output it names, the panel's for output
     0 and pipe 1 for a lit connector's (see [Lighting a connector](#lighting-a-connector)),
     to a frame buffer blob that holds that output's mode (its size, 32-bit B8G8R8X8 or
-    B8G8R8A8) at the next vertical sync: linear with the pipe's pitch from a 256-byte-aligned
+    B8G8R8A8, or A2R10G10B10, which the pipe takes as ARGB2101010 and a flip writes into
+    `DCSURF_SURFACE_CONFIG` and `CNVC_SURFACE_PIXEL_FORMAT` when it changes) at the next vertical
+    sync: linear with the pipe's pitch from a 256-byte-aligned
     offset, or in one of the two layouts `capabilities` offers ([surfaces.h](surfaces.h)), in
     whole 64 KB tiles from a tile boundary. They are GFX9's `64K_S_X` tiles, compressed with DCC
     or not; a compressed blob holds the metadata the display reads too, which the present names,

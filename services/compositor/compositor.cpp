@@ -1832,6 +1832,10 @@ private:
   // it. And recolor, which sends the engine's conversion or composes in a new space, redrawn whole.
   sk_sp<SkColorSpace> compositionSpaceOf(const Output &output) const;
   void recolor(Output &output);
+  // What the output's windows are told of its composition (WindowService::compose), and telling
+  // them.
+  desktop::compositor::WindowService::Composition compositionOf(const Output &output) const;
+  void composeWindows(Output &output);
   desktop::base::Task convertColor(uint32_t identifier,
                                    desktop::display::color::Characterization color, double kelvin,
                                    bool announce);
@@ -6000,6 +6004,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     entry.service->reconfigure(logicalFor(sceneContent.width, scale),
                                logicalFor(sceneContent.height, scale), scale, fullscreen,
                                {largestWidth, largestHeight, entry.resized});
+    entry.service->compose(compositionOf(output));
 
     // Its client hears when it comes on screen or goes off, so it can stop drawing what no one
     // sees. A popup's owner hiding withdraws it, so it hears neither.
@@ -6275,8 +6280,11 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
   if (joinsGpu(output)) {
     std::string why;
     if (openGpu(output, width, height, why)) {
-      desktop::base::logInfo("Output %u (%s) composes on the GPU.", output.identifier,
-                             output.connector.c_str());
+      auto wide = desktop::display::color::wide(output.color);
+      desktop::base::logInfo(
+          "Output %u (%s) composes on the GPU%s%s.", output.identifier, output.connector.c_str(),
+          wide ? ", in its display's own primaries" : "",
+          wide ? (output.gpu->tenBits() ? " in ten bits" : " in eight bits") : "");
       auto key = keyOf(output);
       for (auto &entry : windows_) {
         if (entry.placedOn == key) {
@@ -6544,14 +6552,48 @@ void Screen::applyColor(Output &output, const desktop::display::color::Character
 
 sk_sp<SkColorSpace> Screen::compositionSpaceOf(const Output &output) const {
   using namespace desktop::display::color;
-  if (!output.colorTransform) {
-    auto gains = nightKelvin_ != kNeutralKelvin ? nightGains(output.color.primaries, nightKelvin_)
-                                                : std::array<double, 3>{1, 1, 1};
-    if (auto space = desktop::compositor::description::displaySpaceOf(output.color, gains)) {
-      return space;
+  using desktop::compositor::description::displaySpaceOf;
+  if (output.colorTransform) {
+    if (wide(output.color)) {
+      if (auto space = displaySpaceOf(output.color, {1, 1, 1})) {
+        return space;
+      }
     }
+    return SkColorSpace::MakeSRGB();
+  }
+  auto gains = nightKelvin_ != kNeutralKelvin ? nightGains(output.color.primaries, nightKelvin_)
+                                              : std::array<double, 3>{1, 1, 1};
+  if (auto space = displaySpaceOf(output.color, gains)) {
+    return space;
   }
   return SkColorSpace::MakeSRGB();
+}
+
+// The preferred space is what the output composes in, unwarmed: the display's own where the output
+// composes in it, and otherwise sRGB.
+desktop::compositor::WindowService::Composition Screen::compositionOf(const Output &output) const {
+  using namespace desktop::display::color;
+  desktop::compositor::WindowService::Composition composition;
+  composition.space = output.composing;
+  if (output.colorTransform ? wide(output.color) : !(output.color.primaries == kSrgb)) {
+    composition.preferred =
+        desktop::compositor::description::displaySpaceOf(output.color, {1, 1, 1});
+  }
+  if (composition.preferred) {
+    composition.named = output.color.named;
+    composition.primaries = output.color.primaries;
+  }
+  return composition;
+}
+
+void Screen::composeWindows(Output &output) {
+  auto key = keyOf(output);
+  auto composition = compositionOf(output);
+  for (auto &entry : windows_) {
+    if (entry.placedOn == key) {
+      entry.service->compose(composition);
+    }
+  }
 }
 
 void Screen::recolor(Output &output) {
@@ -6564,6 +6606,13 @@ void Screen::recolor(Output &output) {
     return;
   }
   const auto &area = output.scene.output();
+  // A swapchain composes in one space, so another is opened for the new one, as for a new size.
+  if (onGpu(output)) {
+    stopGpu(output, "it composes in another color space now", false);
+    resize(output, area.width, area.height, output.stride);
+    composeWindows(output);
+    return;
+  }
   auto surface =
       desktop::drawing::wrapRaster({output.pixels, area.width, area.height, output.stride}, space);
   if (!surface) {
@@ -6572,6 +6621,7 @@ void Screen::recolor(Output &output) {
   output.composing = std::move(space);
   output.surface = std::move(surface);
   output.scene.damage({0, 0, area.width, area.height});
+  composeWindows(output);
   wake(output);
 }
 
@@ -6601,7 +6651,11 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
   }
   auto request = output->display->setColorRequest();
   auto transform = request.initTransform();
-  auto matrix = desktop::display::color::conversion(kSrgb, color);
+  // A wide output composes in the display's own primaries, so only the night light's gains are left
+  // for the matrix; a standard one composes in sRGB.
+  auto wide = desktop::display::color::wide(color);
+  auto matrix = wide ? std::optional(desktop::display::color::Matrix::identity())
+                     : desktop::display::color::conversion(kSrgb, color);
   auto warm = kelvin != desktop::display::color::kNeutralKelvin;
   if (matrix && warm) {
     auto gains = desktop::display::color::nightGains(color.primaries, kelvin);
@@ -6611,7 +6665,7 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
       }
     }
   }
-  auto converts = ((color.primaries != kSrgb) || warm || color.curve) && matrix;
+  auto converts = ((color.primaries != kSrgb) || warm || color.curve || wide) && matrix;
   if (converts) {
     transform.initDegamma().setSrgb();
     if (color.curve) {
@@ -6642,10 +6696,11 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
   }
   if (converts && announce) {
     const auto &rows = matrix->rows;
-    desktop::base::logInfo("Output %u's display engine converts sRGB to its display%s: "
+    desktop::base::logInfo("Output %u's display engine converts %s to its display%s: "
                            "%.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f.",
-                           identifier, warm ? ", warmed" : "", rows[0][0], rows[0][1], rows[0][2],
-                           rows[1][0], rows[1][1], rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
+                           identifier, wide ? "its own primaries" : "sRGB", warm ? ", warmed" : "",
+                           rows[0][0], rows[0][1], rows[0][2], rows[1][0], rows[1][1], rows[1][2],
+                           rows[2][0], rows[2][1], rows[2][2]);
   }
 }
 
@@ -6783,7 +6838,8 @@ bool Screen::openGpu(Output &output, uint32_t width, uint32_t height, std::strin
   }
   auto backend =
       std::shared_ptr<desktop::compositor::GpuBackend>(desktop::compositor::GpuBackend::open(
-          gpuDevice_, output.identifier, output.connector, width, height, why));
+          gpuDevice_, output.identifier, output.connector, width, height, why, output.composing,
+          desktop::display::color::wide(output.color)));
   if (!backend) {
     return false;
   }

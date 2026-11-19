@@ -1040,7 +1040,8 @@ VulkanDisplay::VulkanDisplay(VulkanContext &context, SkISize size)
     : context_(context), size_(size) {}
 
 std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
-                                                   const std::string &connector, std::string &why) {
+                                                   const std::string &connector, std::string &why,
+                                                   sk_sp<SkColorSpace> space, bool tenBits) {
   auto &device = *context.device_;
   if (!device.presentable) {
     why = device.unpresentable;
@@ -1181,9 +1182,14 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
   getFormats(device.physical, swapchain->surface, &count, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(count);
   getFormats(device.physical, swapchain->surface, &count, formats.data());
-  auto format = std::find_if(formats.begin(), formats.end(), [](const auto &offered) {
-    return offered.format == VK_FORMAT_B8G8R8A8_UNORM;
-  });
+  auto offers = [&](VkFormat wanted) {
+    return std::find_if(formats.begin(), formats.end(),
+                        [wanted](const auto &offered) { return offered.format == wanted; });
+  };
+  auto format = tenBits ? offers(VK_FORMAT_A2R10G10B10_UNORM_PACK32) : formats.end();
+  if (format == formats.end()) {
+    format = offers(VK_FORMAT_B8G8R8A8_UNORM);
+  }
   if (format == formats.end()) {
     why = "the display offers no B8G8R8A8_UNORM format";
     return nullptr;
@@ -1226,6 +1232,8 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
   // the recorder they were made with.
   auto size = SkISize::Make(static_cast<int>(extent.width), static_cast<int>(extent.height));
   auto result = std::unique_ptr<VulkanDisplay>(new VulkanDisplay(context, size));
+  result->tenBits_ = format->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+  result->space_ = space ? std::move(space) : SkColorSpace::MakeSRGB();
   skgpu::graphite::RecorderOptions recorderOptions;
   recorderOptions.fImageProvider = sk_make_sp<UploadingImageProvider>();
   result->recorder_ = context.graphite().makeRecorder(recorderOptions);
@@ -1252,10 +1260,10 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
     // Undefined until the first frame drawn on it; Graphite tracks the layout from then on.
     auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
         size, textureInfo, VK_IMAGE_LAYOUT_UNDEFINED, device.queueFamily, image, {});
-    // Tagged sRGB, the space the screen composes in, so images in other spaces are converted to
-    // it and images in none are taken as it.
-    entry.surface = SkSurfaces::WrapBackendTexture(result->recorder_.get(), texture,
-                                                   SkColorSpace::MakeSRGB(), nullptr);
+    // Tagged with the space the screen composes in, so images in other spaces are converted to it
+    // and images in none are taken as sRGB.
+    entry.surface =
+        SkSurfaces::WrapBackendTexture(result->recorder_.get(), texture, result->space_, nullptr);
     if (!entry.surface) {
       why = "Graphite could not draw on the display's images";
       return nullptr;

@@ -104,13 +104,19 @@ GpuDevice::~GpuDevice() {
 
 const std::string &GpuDevice::name() const { return context_->deviceName(); }
 
+const sk_sp<SkColorSpace> &GpuBackend::space() const { return display_->space(); }
+
+bool GpuBackend::tenBits() const { return display_->tenBits(); }
+
 std::unique_ptr<GpuBackend> GpuBackend::open(std::shared_ptr<GpuDevice> device, uint32_t output,
                                              const std::string &connector, uint32_t width,
-                                             uint32_t height, std::string &why) {
+                                             uint32_t height, std::string &why,
+                                             sk_sp<SkColorSpace> space, bool wide) {
   auto backend = std::unique_ptr<GpuBackend>(new GpuBackend());
   backend->device_ = std::move(device);
   backend->output_ = output;
-  backend->display_ = drawing::VulkanDisplay::open(backend->device_->context(), connector, why);
+  backend->display_ = drawing::VulkanDisplay::open(backend->device_->context(), connector, why,
+                                                   std::move(space), wide);
   if (!backend->display_) {
     return nullptr;
   }
@@ -295,9 +301,8 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
   }
   auto &recorder = display_->recorder();
   // In the space the screen composes in, so described windows are converted once, as on it.
-  auto info =
-      SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
-                        kBGRA_8888_SkColorType, kOpaque_SkAlphaType, SkColorSpace::MakeSRGB());
+  auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                                kBGRA_8888_SkColorType, kOpaque_SkAlphaType, display_->space());
   auto surface = SkSurfaces::RenderTarget(&recorder, info);
   if (!surface) {
     return nullptr;

@@ -437,10 +437,12 @@ static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
   return VK_SUCCESS;
 }
 
-/* The display engine's 32-bit format, blue in the lowest byte. */
+/* The display engine's 32-bit formats, blue in the lowest bits: eight bits a channel, or ten for a
+ * composition wider than sRGB (services/color-proposal.md). */
 static const VkFormat surface_formats[] = {
     VK_FORMAT_B8G8R8A8_SRGB,
     VK_FORMAT_B8G8R8A8_UNORM,
+    VK_FORMAT_A2R10G10B10_UNORM_PACK32,
 };
 
 static VkResult wsi_display_surface_get_formats(VkIcdSurfaceBase *surface,
@@ -515,10 +517,12 @@ struct wsi_desktop_swapchain {
   struct wsi_swapchain base;
   struct wsi_display *wsi;
 
-  /* The output it presents on, and its size, which the output had when the swapchain was made. */
+  /* The output it presents on, and its size, which the output had when the swapchain was made, and
+   * its images' format as <gpu/native.h> numbers it. */
   uint32_t output;
   uint32_t width;
   uint32_t height;
+  uint32_t format;
 
   /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
    * present reaches the screen, a present is queued, or the thread is to stop. */
@@ -656,7 +660,7 @@ static int wsi_desktop_present_thread(void *argument) {
       desktop_gpu_presentation presentation = {
           .width = chain->width,
           .height = chain->height,
-          .format = DESKTOP_GPU_FORMAT_B8G8R8A8,
+          .format = chain->format,
           .stride = image->base.row_pitches[0],
           .offset = (uint32_t)image->base.offsets[0],
           .flags = DESKTOP_GPU_PRESENT_WAIT,
@@ -833,6 +837,9 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
   chain->output = identifier;
   chain->width = width;
   chain->height = height;
+  chain->format = pCreateInfo->imageFormat == VK_FORMAT_A2R10G10B10_UNORM_PACK32
+                      ? DESKTOP_GPU_FORMAT_A2R10G10B10
+                      : DESKTOP_GPU_FORMAT_B8G8R8A8;
   chain->shown = -1;
   chain->status = VK_SUCCESS;
   mtx_init(&chain->lock, mtx_plain);

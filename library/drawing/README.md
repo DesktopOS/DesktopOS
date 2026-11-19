@@ -184,8 +184,10 @@ for each output; each has its own recorder, and draws the context's images, such
 images wrapped on another recorder. `open` fails with a reason anywhere else.
 
 The swapchain has the surface's minimum image count, at least two, in
-`B8G8R8A8_UNORM` with FIFO presentation. Each image is wrapped once as a Graphite surface on
-a recorder the display owns. A frame is `acquire`, drawing on the surface it returns, then
+`B8G8R8A8_UNORM`, or `A2R10G10B10_UNORM_PACK32` where the caller asks for ten bits and the display
+offers them, with FIFO presentation. Each image is wrapped once as a Graphite surface on
+a recorder the display owns, tagged with the color space the caller gives, sRGB by default, so
+Skia converts what is drawn on it into that space. A frame is `acquire`, drawing on the surface it returns, then
 `present`: this snaps the recording and inserts it waiting on a semaphore the acquisition
 signals, moving the image to `PRESENT_SRC_KHR` and signaling a semaphore per image, then
 submits and calls `vkQueuePresentKHR` on the context's one queue. A new acquire semaphore

@@ -1,12 +1,13 @@
 # Proposal: color management
 
 Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phases 1 to 5 are built: each display is characterized
+Phases 1 to 6 are built: each display is characterized
 ([Characterizing a display](#characterizing-a-display)); on the laptop the display engine converts
-the sRGB the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
-the [night light](#night-light), untried there yet; elsewhere composition converts to it; and a
-window may say what its pixels are ([Windows](#windows)). Every output still composes in sRGB:
-wide composition, and Vulkan's and Chromium's color spaces, are not built.
+what the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
+the [night light](#night-light); a wide display composes in its own primaries in ten bits; elsewhere
+composition converts to the display; and a window may say what its pixels are
+([Windows](#windows)). What runs on the laptop is untried there. Vulkan's and Chromium's color
+spaces (phase 7) are not built.
 
 This plans color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -42,7 +43,8 @@ blocks only.
 - **Each output has a composition space**, the description the compositor composes that output's
   frame in. It is **standard**, sRGB at 8 bits, or **wide**, the display's own primaries with
   sRGB's transfer function at 10 bits, for a display whose gamut is meaningfully larger than
-  sRGB's.
+  sRGB's: one that covers at least 97% of sRGB and whose gamut is at least a tenth larger by area
+  in u'v' (`display::color::wide`). The Lenovo is wide; the Dell and the panel are not.
 - **Content is converted twice at most.**
   1. **Into the composition space**, by the compositor as it draws each window, the wallpaper and
      its own decorations. Skia does this when the images and the surface they are drawn into are
@@ -165,9 +167,10 @@ suggests it passes through these blocks too and so must be drawn in the composit
 wants checking on the laptop.
 
 The engine also scans out ARGB2101010, which the wide composition space needs, and FP16, which HDR
-may. The driver accepts only ARGB8888 today. ARGB2101010 is 4 bytes a pixel like ARGB8888, so the
-display reads no more memory for it, and the bandwidth calculation already assumes a 30-bit line
-buffer.
+may. The driver takes ARGB2101010 since phase 6, a present naming it in `<gpu/native.h>`'s
+`DESKTOP_GPU_FORMAT_A2R10G10B10`; FP16 it does not take. ARGB2101010 is 4 bytes a pixel like
+ARGB8888, so the display reads no more memory for it, and the bandwidth calculation already
+assumes a 30-bit line buffer.
 
 For the link:
 
@@ -194,9 +197,10 @@ VirtioGpu and FirmwareFb have no such engine.
   out and sleeping. Drivers without an engine answer `kNoCall`.
 
 Since phase 3 a curve may also be a table, per channel, which the AMD driver takes for the regamma
-alone and turns into its RAM's form. Still to come: the formats an output scans out beyond 32-bit
-XRGB in `OutputInfo`, and 10-bit formats for `GpuResource.present` in
-[gpu.capnp](../drivers/gpu.capnp) (phase 6).
+alone and turns into its RAM's form. Since phase 6 `GpuResource.present` in
+[gpu.capnp](../drivers/gpu.capnp) takes A2R10G10B10 where the display composes wide, and VirtioGpu
+refuses any format but its two. `OutputInfo` does not list the formats an output scans out: a
+display that has an engine is the AMD one, which takes ten bits.
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
@@ -233,22 +237,29 @@ the characterization it chooses the composition space and works out the engine's
 reports both, with the characterization's source and the display's gamut coverage, through
 `Compositor.outputs` for Settings and the `displays` command.
 
-Built so far (phases 2 and 5): every output composes in sRGB, the standard space, and an output
-whose engine converts is given the conversion from sRGB to its display's primaries
-(`Screen::convertColor`), or none for a display taken as sRGB, when it is opened and whenever its
-characterization changes. The log says each, as `Output 1's display engine converts sRGB to its
-display:` and the matrix. An output without an engine composes on the CPU into a surface tagged
+Built (phases 2, 5 and 6): an output whose engine converts composes in sRGB, the standard space,
+or, for a wide display, in the display's own primaries with sRGB's curve, its swapchain in ten bits
+where the display offers them (`Screen::compositionSpaceOf`). Its engine is given the conversion
+from that space to the display (`Screen::convertColor`): from sRGB to its display's primaries, or
+the identity for a wide one, warmed by the night light, or none at all for a display taken as sRGB
+with the night light off; when it is opened and whenever its characterization changes. A change
+between standard and wide opens the output's swapchain again, as a new mode does. The log says
+each, as `Output 1 (HDMI-A-1) composes on the GPU, in its display's own primaries in ten bits.` and
+`Output 1's display engine converts its own primaries to its display:` with the matrix. An output without an engine composes on the CPU into a surface tagged
 with the display's own space, its primaries or profile's matrix with sRGB's curve, warmed by the
 night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
 draw to it; a display taken as sRGB with the night light off is tagged sRGB, which converts nothing
 that says nothing. A change of that space redraws the output. The GPU swapchain and workspace
-snapshots are tagged sRGB. Each window's buffers are drawn through `SkImage::reinterpretColorSpace`
+snapshots are tagged with the composition space. Each window's buffers are drawn through `SkImage::reinterpretColorSpace`
 in the space its description names (`WindowService::sceneBuffer`), kept with each buffer so a
 raster buffer is not uploaded again at every commit; a window that says nothing is drawn as it was.
-The wallpaper is decoded into sRGB from its profile. `Compositor.outputs` reports the
-characterization but not the composition space or the transform. Checked under QEMU on 2026-11-19
-with `drive.py`: the night light warmed the screen, a caption's (33, 59, 125) becoming
-(33, 44, 63), and the golden images were unchanged with it off.
+The wallpaper is decoded into sRGB from its profile. Each window is told what its output prefers
+(`WindowService::compose`): the space it composes in, unwarmed, where that is the display's own,
+and sRGB otherwise; a window drawing in the preferred space follows it. `Compositor.outputs`
+reports the characterization but not the composition space or the transform. Checked under QEMU on
+2026-11-19 with `drive.py`: the night light warmed the screen, a caption's (33, 59, 125) becoming
+(33, 44, 63); choosing Display P3 for the virtual display made it (39, 58, 121), sRGB's colors as
+Display P3 numbers; and the golden images were unchanged with neither.
 
 - **Tagging.** The swapchain's images and the CPU path's raster surface are tagged with the
   composition space, and each window's image with its description, so Skia converts as it draws.
@@ -257,16 +268,19 @@ with `drive.py`: the night light warmed the screen, a caption's (33, 59, 125) be
   in the composition space.
 - **The wallpaper** is decoded with the profile it carries, into the composition space, and
   decoded again when that changes.
-- **A wide output** composes into an A2R10G10B10 swapchain, the same size as today's, and converts
-  every window that does not draw in its space: decoding sRGB, a matrix, encoding again, per pixel.
-  That is arithmetic in a pass whose cost is mostly memory traffic, but it is not measured.
-  Compression (DCC) of 10-bit images needs checking against the display's layouts.
+- **A wide output** composes into an A2R10G10B10 swapchain, the same size as an 8-bit one, and
+  converts every window that does not draw in its space: decoding sRGB, a matrix, encoding again,
+  per pixel. That is arithmetic in a pass whose cost is mostly memory traffic, but it is not
+  measured. Whether compression (DCC) takes 10-bit images on the display is untried. The hardware
+  cursor's image is drawn in sRGB's numbers, which a wide output's engine does not convert; a
+  black and white cursor is the same either way.
 - **On the CPU path,** which QEMU, UTM and FirmwareFb use, the raster surface is tagged with the
   display's characterization itself, so the first conversion does the second's work too, without
   calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
   so this costs nothing unless a person chooses another characterization.
 - **Showing a buffer as it is** ([windows.md](windows.md#showing-a-buffer-as-it-is)) takes only a
-  buffer in the composition space at first. Since DCN's blocks are per pipe, the plane could later
+  buffer in the composition space (built), so on a wide output only a window drawing in the
+  preferred space, in eight bits or ten. Since DCN's blocks are per pipe, the plane could later
   convert any description they can express (degamma by ROM or table, the matrix, the same regamma),
   programmed with the flip that shows it.
 - **Screen capture,** which does not exist, would tag what it captures with the composition space.
@@ -288,9 +302,10 @@ with `drive.py`: the night light warmed the screen, a caption's (33, 59, 125) be
 
 `Window.setColor` sets the description the next commit applies, as Wayland's color management
 protocol does, and a window starts as sRGB. `configure` carries the preferred description with
-the size and scale; every output prefers sRGB until outputs compose wide (phase 6), when it is the
-output's space and changes with a new generation, as when the window moves to another output or
-the person chooses another profile.
+the size and scale: the display's primaries, by name or as chromaticities, with sRGB's curve, on an
+output composing in them, and sRGB otherwise; it changes with a new generation, as when the window
+moves to another output or the person chooses another profile, and a window that described its
+pixels as the preferred space is drawn in the new one.
 
 Descriptions are parametric only. A program with an ICC profile converts with skcms in its own
 process, or finds a parametric description that matches, so the compositor never parses a
@@ -426,8 +441,10 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
    composing in the display's space where nothing else converts (QEMU's night light and chosen
    spaces), the window library, the wallpaper's profile and the AVIF decoder's. Wide content is
    converted correctly, clipped to sRGB. The toolkit's and the Previewer's parts moved to phase 6.
-6. **Wide composition.** 10-bit swapchains and scanout, composing in the display's primaries on
-   wide displays, the preferred description, 10-bit window buffers and wide previews.
+6. **Wide composition,** built; untried on the laptop. 10-bit swapchains and scanout, composing in
+   the display's primaries on wide displays, and the preferred description. Not built: 10-bit
+   window buffers, the toolkit drawing in the preferred space, wide previews, and the cursor in the
+   composition space.
 7. **Vulkan and Chromium.** The WSI's color spaces, and Chromium's display color spaces (in
    DesktopOS-Ports).
 

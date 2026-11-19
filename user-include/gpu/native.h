@@ -210,9 +210,12 @@ Export desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *co
                                                          int descriptor);
 
 // Pixel formats for presentation, as virtio-gpu numbers them: 32 bits a pixel, blue in the lowest
-// byte, with alpha or an unused byte on top.
+// byte, with alpha or an unused byte on top. And one virtio-gpu has no number for: ten bits each of
+// blue, green and red from the lowest, and two of alpha on top (Vulkan's A2R10G10B10_UNORM_PACK32),
+// which the AMD display scans out for a wide composition (services/color-proposal.md).
 #define DESKTOP_GPU_FORMAT_B8G8R8A8 1
 #define DESKTOP_GPU_FORMAT_B8G8R8X8 2
+#define DESKTOP_GPU_FORMAT_A2R10G10B10 0x100
 
 // Returns only once the resource is on the screen, for a caller that cannot read the progress page
 // of the context that made it, as with an import.

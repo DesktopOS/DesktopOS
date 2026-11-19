@@ -143,10 +143,12 @@ void Presenter::setPixelClock(uint32_t pixelClockKhz) {
 }
 
 SurfaceLayout Presenter::readLinear() const {
-  return {mmio_.read(hubp(kHubp0AddrConfig)), mmio_.read(hubp(kHubp0TilingConfig)),
+  return {mmio_.read(hubp(kHubp0AddrConfig)),
+          mmio_.read(hubp(kHubp0TilingConfig)),
           mmio_.read(hubp(kHubp0SurfacePitch)) & ~kMetaPitchMask,
           mmio_.read(hubp(kHubp0RequestSizeConfig)),
-          mmio_.read(hubp(kHubp0SurfaceControl)) & ~kSurfaceDcc};
+          mmio_.read(hubp(kHubp0SurfaceControl)) & ~kSurfaceDcc,
+          mmio_.read(hubp(kHubp0SurfaceConfig)) & kSurfacePixelFormatMask};
 }
 
 void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
@@ -294,6 +296,12 @@ void Presenter::writeDeadlines(const std::vector<Schedule::Setting> &settings) {
 // full update writes hubp1_setup's registers with the surface.
 void Presenter::program(const Surface &surface) {
   const auto &layout = surface.layout;
+  // hubp1_program_pixel_format and dpp1_cnv_setup: a 10-bit composed frame and an 8-bit buffer
+  // shown as it is take turns on one pipe.
+  if (layout.format != programmed_.format) {
+    mmio_.modify(hubp(kHubp0SurfaceConfig), kSurfacePixelFormatMask, layout.format);
+    mmio_.write(dpp(kCnvc0SurfacePixelFormat), layout.format);
+  }
   mmio_.write(hubp(kHubp0SurfaceControl), layout.control);
   mmio_.write(hubp(kHubp0AddrConfig), layout.addrConfig);
   mmio_.write(hubp(kHubp0TilingConfig), layout.tilingConfig);

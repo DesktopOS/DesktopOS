@@ -130,11 +130,17 @@ private:
 // clients and for other outputs' backends, and their raster images let the CPU path draw them.
 class GpuBackend {
 public:
-  // Composition onto the display's output `output`, whose connector is `connector`. Null, with
+  // Composition onto the display's output `output`, whose connector is `connector`, in `space`
+  // (sRGB if null), with ten bits a channel where `wide` and the display offers it. Null, with
   // `why`, where it has no Vulkan display, or it is not `width` by `height`.
   static std::unique_ptr<GpuBackend> open(std::shared_ptr<GpuDevice> device, uint32_t output,
                                           const std::string &connector, uint32_t width,
-                                          uint32_t height, std::string &why);
+                                          uint32_t height, std::string &why,
+                                          sk_sp<SkColorSpace> space = nullptr, bool wide = false);
+
+  // The space it composes in, and whether in ten bits a channel.
+  const sk_sp<SkColorSpace> &space() const;
+  bool tenBits() const;
 
   ~GpuBackend();
   GpuBackend(const GpuBackend &) = delete;

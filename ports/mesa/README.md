@@ -153,7 +153,9 @@ system. Presenting through the standard API means Graphite and other Vulkan prog
 no DesktopOS-specific code to present. It offers `display/0` when its
 GPU speaks the amdgpu native protocol: a `VkDisplayKHR` for each lit output, named by its
 connector and listed again each time a program asks for the displays, each in the one mode it
-is lit at with a plane of its own, `B8G8R8A8` formats and FIFO presentation. A swapchain
+is lit at with a plane of its own, `B8G8R8A8` formats and `A2R10G10B10_UNORM_PACK32`, which the
+compositor composes a wide output in ([color](../../services/color-proposal.md#composition)), and
+FIFO presentation. A swapchain
 presents on the output its surface's mode belongs to. Swapchain images are frame buffer memory made through Mesa's DRM image
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on

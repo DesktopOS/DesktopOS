@@ -135,7 +135,8 @@ interface GpuResource {
 
   # Presents a blob directly on the display's output `output`, an identifier Display.outputs
   # gives, at the mode it is lit at. The four-plane metadata follows SET_SCANOUT_BLOB, including
-  # its format values (1 is B8G8R8A8, 2 is B8G8R8X8); the first version accepts one packed plane
+  # its format values (1 is B8G8R8A8, 2 is B8G8R8X8), and 0x100, A2R10G10B10, which only a display
+  # that composes wide takes (<gpu/native.h>); the first version accepts one packed plane
   # and a full-resource rectangle. kNotReady while Output.blank has the output off, or it is unlit,
   # and kInvalid for an output the display does not have.
   #

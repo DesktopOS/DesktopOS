@@ -70,7 +70,8 @@ constexpr uint32_t kMapCacheUncached = 2;
 constexpr uint32_t kMapCacheWriteCombining = 3;
 
 // Little-endian 0xXXRRGGBB, as <drivers/display.capnp> specifies and QEMU's surface uses: blue in
-// the lowest byte, top byte ignored by the device.
+// the lowest byte, top byte ignored by the device; and the same with alpha on top.
+constexpr uint32_t kFormatB8G8R8A8 = 1;
 constexpr uint32_t kFormatB8G8R8X8 = 2;
 
 // The eventsRead bit signaling a configuration change, the only one the specification defines: a

@@ -271,13 +271,23 @@ inline Characterization characterize(const EdidColor *edid, bool emulated,
   return {Source::kEdid, std::nullopt, primaries};
 }
 
-// The share of `of`'s gamut that `by`'s covers, from 0 to 1, by area in the CIE 1976 u'v' diagram,
-// which is closer to how far apart colors look than xy is. Both must be plausible().
+// A chromaticity in the CIE 1976 u'v' diagram, which is closer to how far apart colors look than
+// xy is.
+inline Point uvOf(Point point) {
+  auto denominator = -2 * point.x + 12 * point.y + 3;
+  return Point{4 * point.x / denominator, 9 * point.y / denominator};
+}
+
+// The area of primaries' gamut in u'v'.
+inline double areaOf(const Primaries &primaries) {
+  auto twice = turn(uvOf(primaries.red), uvOf(primaries.green), uvOf(primaries.blue));
+  return (twice < 0 ? -twice : twice) / 2;
+}
+
+// The share of `of`'s gamut that `by`'s covers, from 0 to 1, by area in u'v'. Both must be
+// plausible().
 inline double coverage(const Primaries &by, const Primaries &of) {
-  auto uv = [](Point point) {
-    auto denominator = -2 * point.x + 12 * point.y + 3;
-    return Point{4 * point.x / denominator, 9 * point.y / denominator};
-  };
+  auto uv = uvOf;
   // A triangle clipped by another keeps at most six corners; each of the three clips adds one.
   struct Polygon {
     std::array<Point, 9> points;
@@ -326,6 +336,17 @@ inline double coverage(const Primaries &by, const Primaries &of) {
     polygon = kept;
   }
   return polygon.count ? area(polygon) / whole : 0;
+}
+
+// Whether a display shows meaningfully more than sRGB: nearly all of it, and a gamut at least a
+// tenth larger in u'v'. Such a display composes in its own primaries where its display engine
+// converts for it (services/color-proposal.md, Composition).
+inline bool wide(const Characterization &color) {
+  if ((color.primaries == kSrgb) && !color.toXyzD50) {
+    return false;
+  }
+  return (coverage(color.primaries, kSrgb) >= 0.97) &&
+         (areaOf(color.primaries) >= 1.1 * areaOf(kSrgb));
 }
 
 // CIE XYZ of a chromaticity at a luminance of one.

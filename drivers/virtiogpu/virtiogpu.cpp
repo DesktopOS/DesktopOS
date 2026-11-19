@@ -1443,8 +1443,13 @@ public:
     auto height = context.params().getHeight();
     auto stride = context.params().getStride();
     auto offset = context.params().getOffset();
-    // Only linear: a virtio-gpu scanout has no other layout, nor compression metadata.
-    if (context.params().getModifier() || context.params().getMetaOffset() ||
+    // Only linear: a virtio-gpu scanout has no other layout, nor compression metadata. And only the
+    // 32-bit formats, which virtio-gpu numbers as <gpu/native.h> does, since the format is passed
+    // on as it is.
+    auto format = context.params().getFormat();
+    if (((format != desktop::virtiogpu::kFormatB8G8R8A8) &&
+         (format != desktop::virtiogpu::kFormatB8G8R8X8)) ||
+        context.params().getModifier() || context.params().getMetaOffset() ||
         context.params().getMetaPitch() || !width || !height || (stride < width * kBytesPerPixel) ||
         (offset > size_) || (static_cast<uint64_t>(stride) * height > size_ - offset)) {
       context.fail(desktop::SystemCallError::kInvalid);

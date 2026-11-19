@@ -161,6 +161,17 @@ int main() {
   check("primaries in a line have no matrix",
         !toXyzD50({{0.3, 0.3}, {0.4, 0.4}, {0.5, 0.5}, kD65}));
 
+  // Wide: the Lenovo, Display P3 and Adobe RGB; not the Dell, as sRGB, its own primaries or the
+  // panel's.
+  check("the Lenovo is wide", wide(lenovoColor));
+  check("Display P3 and Adobe RGB are wide",
+        wide(characterize(nullptr, false, Named::kDisplayP3)) &&
+            wide(characterize(nullptr, false, Named::kAdobeRgb)));
+  check("sRGB is not wide", !wide(characterize(&dell.color, false, std::nullopt)));
+  Characterization dellOwn{Source::kEdid, std::nullopt, primariesOf(dell.color)};
+  check("nor are the Dell's own primaries", !wide(dellOwn));
+  check("nor is the panel", !wide(panelColor));
+
   // Names.
   for (auto named : {Named::kSrgb, Named::kDisplayP3, Named::kAdobeRgb, Named::kBt2020}) {
     check("a name reads back as its space", namedFrom(nameOf(named)) == named);

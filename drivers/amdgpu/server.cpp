@@ -28,6 +28,8 @@ constexpr uint32_t kBlobAlignment = 4096;
 // the display engine's 32-bit ARGB, the format firmware's surface uses, which the pipe keeps.
 constexpr uint32_t kFormatB8G8R8A8 = 1;
 constexpr uint32_t kFormatB8G8R8X8 = 2;
+// And <gpu/native.h>'s 10-bit format, which virtio-gpu has no number for, the pipe's ARGB2101010.
+constexpr uint32_t kFormatA2R10G10B10 = 0x100;
 
 // Where a presented surface may start within its buffer. The display engine's own requirement is
 // not established; 256 bytes is a conservative choice, and the buffers in the laptop's Linux trace
@@ -308,7 +310,8 @@ public:
       sized = false;
     }
     if (!sized || (request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
-        ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8)) ||
+        ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8) &&
+         (format != kFormatA2R10G10B10)) ||
         ((gpu + offset) % alignment) || (offset > size) || (bytes > size - offset)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
@@ -329,6 +332,8 @@ public:
     auto shown = std::make_shared<Shown>(owner_.executor());
     auto &vm = native->vm();
     auto sequence = vm.nextSequence(kPresentTimeline);
+    layout.format =
+        format == kFormatA2R10G10B10 ? kSurfaceFormatArgb2101010 : kSurfaceFormatArgb8888;
     Presenter::Surface surface{gpu + offset, compressed ? gpu + metaOffset : 0, layout};
     auto flipped = co_await presenter->show(surface, &vm, [&vm, sequence, shown] {
       vm.complete(kPresentTimeline, sequence);

@@ -62,6 +62,8 @@ struct SurfaceLayout {
   uint32_t pitch = 0;       // SURFACE_PITCH as written, the metadata's pitch with the surface's.
   uint32_t requestSize = 0; // DCHUBP_REQ_SIZE_CONFIG.
   uint32_t control = 0;     // DCSURF_SURFACE_CONTROL: whether the pipe reads DCC metadata.
+  // The pixel format, as DCSURF_SURFACE_CONFIG and CNVC_SURFACE_PIXEL_FORMAT number it.
+  uint32_t format = kSurfaceFormatArgb8888;
 
   SurfaceTiling tiling() const {
     if (!(tilingConfig & kTilingSwModeMask)) {

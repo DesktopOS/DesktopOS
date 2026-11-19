@@ -215,6 +215,9 @@ inline constexpr Register kHubp0SurfaceConfig{Block::kDce, 2, 0x0559,
                                               "HUBP0_DCSURF_SURFACE_CONFIG"};
 inline constexpr uint32_t kSurfacePixelFormatMask = 0x0000007f;
 inline constexpr uint32_t kSurfaceFormatArgb8888 = 8;
+// ARGB2101010: ten bits each of red, green and blue, blue lowest, two of alpha on top, as
+// hubp1_program_pixel_format and dpp1_cnv_setup number it in the hub and the DPP alike.
+inline constexpr uint32_t kSurfaceFormatArgb2101010 = 10;
 inline constexpr Register kHubp0AddrConfig{Block::kDce, 2, 0x055a, "HUBP0_DCSURF_ADDR_CONFIG"};
 inline constexpr Register kHubp0TilingConfig{Block::kDce, 2, 0x055b, "HUBP0_DCSURF_TILING_CONFIG"};
 inline constexpr uint32_t kTilingSwModeMask = 0x0000001f;
