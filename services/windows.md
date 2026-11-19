@@ -1180,8 +1180,9 @@ Limitations:
 
 Keyboard focus is click-to-focus: a press of any button anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
-it goes away, or its workspace is hidden. A new window is given focus when it is created, and a
-tab when it is shown, and a program a person has just opened again may bring one of its windows
+it goes away, or its workspace is hidden. A new window is given focus when it is created, except
+a panel, which takes it only when nothing has it, so a bar opened for a display plugged in later
+leaves typing where it was; and a tab when it is shown, and a program a person has just opened again may bring one of its windows
 forward ([Activation](#activation)). When the focused window closes, focus goes to the tab its stack shows next,
 or to the newest remaining window on the current output if the stack went with it, or to none
 when that output shows none (`Seat::place`, tested on the build machine). Rearranging the layout

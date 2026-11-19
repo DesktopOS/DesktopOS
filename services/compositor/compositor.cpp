@@ -2880,9 +2880,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
   // typing without being clicked, except a notification, which appears unasked and so takes focus
-  // only when pressed, and a modeless dialog, which never takes it.
+  // only when pressed, a modeless dialog, which never takes it, and a panel, which takes it only
+  // when nothing has it, as the desktop starts: one opened for a display plugged in later leaves
+  // typing where it was.
   if (!tooltip && !modeless &&
-      !(hud && hud->place == desktop::compositor::HudPlace::kNotification)) {
+      !(hud && hud->place == desktop::compositor::HudPlace::kNotification) &&
+      !(panel && previousFocus)) {
     focus(identifier);
   }
 
