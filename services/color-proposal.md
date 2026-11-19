@@ -397,13 +397,12 @@ description (the window library's `Configuration::colorPrimaries`), which reache
 configuration as the scale does, and gives its one screen's display the last window's. Chromium
 then draws web content, pictures with their profiles, CSS's wide colors and video into that space,
 converting video's primaries and transfer as it already does and its YCbCr matrix in the sampler.
-A window Viz composites on the GPU presents through a swapchain in `PASS_THROUGH_EXT`, so its
-commits carry the preferred description. Where Viz composites in software, Chromium rasterizes in
-sRGB whatever the display's space, and its commits are sRGB. The depth stays 8 bits a component,
-though the window surface offers ten: Chromium chooses a 10-bit output buffer where a platform's
-display color spaces name one, as its Wayland and ChromeOS platforms do for HDR, but its Vulkan
-surface (`gpu/vulkan/vulkan_surface.cc`), which this platform presents through, takes only
-`B8G8R8A8` or `R8G8B8A8`. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
+A window Viz composites on the GPU presents through ANGLE's EGL window surface, whose swapchain is
+in `PASS_THROUGH_EXT`, so its commits carry the preferred description. Where Viz composites in
+software, Chromium rasterizes in sRGB whatever the display's space, and its commits are sRGB. The
+depth stays 8 bits a component, though the window surface offers ten: Chromium's EGL surfaces
+choose an 8-bit or RGB565 configuration (`ui/gl/gl_surface_egl.cc`), and its tiles are 8-bit, so
+ten bits would gain little but video's conversion. Chromium tone maps HDR video for an SDR display itself. Only the laptop can
 run the GPU path, and nothing has yet.
 
 Programs that describe nothing, as the ported games and the Terminal do, stay sRGB and are
@@ -477,16 +476,14 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
   a virtio output, exercising the CPU path's conversions. Every virtio output being sRGB keeps the
   golden images as they are.
 - **On the laptop:** by eye, the Lenovo in its own sRGB mode against the system's conversion with
-  the automatic characterization, and the driver's and compositor's log lines. Proposed, not
-  written: checking the engine's transform through the timing generator's CRC of what it sends,
-  which DCN computes. Only values of 0 and 1 are sure to pass through both ROM curves unchanged, so
-  a matrix taking white to pure red must give the CRC of a red frame shown without conversion.
+  the automatic characterization; the night light, which should warm the white pointer with the
+  rest of the screen if the cursor passes through the color blocks, and leave it stark white if it
+  is blended after them; and the driver's and compositor's log lines. The timing generator's CRC of
+  what it sends could check the transform exactly; that is not built, since looking answers what
+  matters.
 
 ## Not built
 
-- **The CRC check** of the display engine's transform described under [Testing](#testing).
-- **Chromium in ten bits:** its Vulkan surface taking `A2R10G10B10`, and the Ozone platform naming
-  a 10-bit buffer format in a wide output's display color spaces ([Chromium](#chromium)).
 - **Half-float window buffers,** for linear spaces and wide translucent windows, should a program
   need them ([Window buffers in ten bits](#window-buffers-in-ten-bits)).
 - **Links in 10 bits** and the explicit full range of [The display engine](#the-display-engine).

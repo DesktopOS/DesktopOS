@@ -1401,8 +1401,9 @@ touched. Each change is logged at debug, as `Pipe 1 converts what it shows: dega
 compositor logs the matrix it asks for at info.
 
 Untried on the laptop. Not yet known: whether the hardware cursor passes through these stages, as
-Linux scaling it for an FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests, and how closely
-the ROM curves follow sRGB's.
+Linux scaling it for an FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests and the
+compositor assumes, which the night light shows (a white pointer warms with the screen if it does),
+and how closely the ROM curves follow sRGB's.
 
 ## Reference data
 
