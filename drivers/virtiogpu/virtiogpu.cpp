@@ -2257,6 +2257,12 @@ public:
     co_return;
   }
 
+  // The host shows the scanout as it is.
+  desktop::base::rpc::Handled setColor(SetColorContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
 private:
   template <typename Context> void answer(Context &context) {
     context.results().setWidth(scanout_.width);

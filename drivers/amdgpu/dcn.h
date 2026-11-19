@@ -503,6 +503,8 @@ inline constexpr uint32_t kIgamLutMode = 0x00000003;
 inline constexpr Register kCm0IcscControl{Block::kDce, 2, 0x0ca9, "CM0_CM_ICSC_CONTROL"};
 inline constexpr Register kCm0GamutRemapControl{Block::kDce, 2, 0x0cb0,
                                                 "CM0_CM_GAMUT_REMAP_CONTROL"};
+inline constexpr Register kCm0GamutRemapC11C12{Block::kDce, 2, 0x0cb1,
+                                               "CM0_CM_GAMUT_REMAP_C11_C12"};
 inline constexpr Register kCm0OcscControl{Block::kDce, 2, 0x0cb7, "CM0_CM_OCSC_CONTROL"};
 inline constexpr Register kCm0OcscC11C12{Block::kDce, 2, 0x0cb8, "CM0_CM_OCSC_C11_C12"};
 inline constexpr Register kCm0BnsValuesR{Block::kDce, 2, 0x0cbe, "CM0_CM_BNS_VALUES_R"};

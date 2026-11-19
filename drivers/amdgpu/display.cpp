@@ -16,7 +16,9 @@
 #include <chrono>
 #include <cstring>
 #include <display/edid.h>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace desktop::amdgpu {
 namespace {
@@ -171,9 +173,14 @@ void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
   enableFlipInterrupt();
   lit_ = true;
 
-  // A pipe lit afresh has the cursor's registers at their defaults.
+  // A pipe lit afresh has the cursor's registers at their defaults, and its color blocks bypassed
+  // (Pipe::showPlane), or as firmware left them; a conversion given before it was lit is
+  // programmed now.
   cursorProgrammed_ = false;
   programCursor();
+  if (!color_.bypassed()) {
+    programColor();
+  }
   settled_.notify();
 }
 
@@ -546,6 +553,48 @@ void Presenter::forgetCursor() {
   cursorImage_ = false;
 }
 
+void Presenter::setColor(const ColorBlocks &blocks) {
+  if (blocks == color_) {
+    return;
+  }
+  color_ = blocks;
+  if (color_.bypassed()) {
+    base::logInfo("Pipe %u converts nothing of what it shows.", instance_);
+  } else {
+    const auto &c = color_.coefficients;
+    base::logInfo(
+        "Pipe %u converts what it shows: degamma %u, gamut remap %08x %08x %08x %08x %08x "
+        "%08x, regamma %u.",
+        instance_, color_.degamma, c[0], c[1], c[2], c[3], c[4], c[5], color_.regamma);
+  }
+  if (lit_ && !suspended_) {
+    programColor();
+  }
+}
+
+// dpp1_set_degamma, dpp1_cm_set_gamut_remap and dpp1_cm_set_regamma_pwl's ROM and coefficient
+// cases, under the update lock so the three change at one vertical update. Pipe::showPlane leaves
+// the color blocks on, each stage bypassed, as Linux does; firmware may have bypassed them all
+// (CM_CONTROL), which a conversion turns on.
+void Presenter::programColor() {
+  lock();
+  if (!color_.bypassed()) {
+    auto control = mmio_.read(dpp(kCm0Control));
+    if (control & kCmBypassEnable) {
+      base::logInfo("Pipe %u's color blocks were bypassed (CM_CONTROL %08x); turning them on.",
+                    instance_, control);
+      mmio_.modify(dpp(kCm0Control), kCmBypassEnable, 0);
+    }
+  }
+  mmio_.modify(dpp(kCm0DgamControl), kCmCurveMask, color_.degamma);
+  for (unsigned index = 0; index < color_.coefficients.size(); ++index) {
+    mmio_.write(at(dpp(kCm0GamutRemapC11C12), index, 1), color_.coefficients[index]);
+  }
+  mmio_.modify(dpp(kCm0GamutRemapControl), kGamutRemapMask, color_.remap);
+  mmio_.modify(dpp(kCm0RgamControl), kCmCurveMask, color_.regamma);
+  unlock();
+}
+
 // Polls until `reached`, or gives up and answers false once a flip would have.
 base::Async<bool> Presenter::until(std::function<bool()> reached) {
   auto timer = base::Timer::create();
@@ -659,12 +708,29 @@ base::Async<bool> Presenter::resume() {
   // The pipe's registers were lost with the rest of the display engine.
   cursorProgrammed_ = false;
   programCursor();
+  if (!color_.bypassed()) {
+    programColor();
+  }
   settled_.notify();
   if (showingAtSuspend_) {
     co_await blank(false);
   }
   co_return true;
 }
+
+namespace {
+// What Output.setColor's transform asks of the color blocks, or nothing for one they cannot hold.
+std::optional<ColorBlocks> blocksOf(::ColorTransform::Reader transform) {
+  auto matrix = transform.getMatrix();
+  std::vector<float> numbers;
+  numbers.reserve(matrix.size());
+  for (auto number : matrix) {
+    numbers.push_back(number);
+  }
+  return colorBlocks(transform.getDegamma() == ::ColorCurve::SRGB, numbers,
+                     transform.getRegamma() == ::ColorCurve::SRGB);
+}
+} // namespace
 
 PanelOutput::PanelOutput(Presenter &presenter, volatile uint8_t *scanout, Backlight *backlight)
     : presenter_(presenter), mode_(presenter.mode()), scanout_(scanout), backlight_(backlight) {
@@ -860,6 +926,16 @@ base::rpc::Handled PanelOutput::moveCursor(MoveCursorContext context) {
   co_await presenter_.moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
   context.reply();
 }
+
+base::rpc::Handled PanelOutput::setColor(SetColorContext context) {
+  auto blocks = blocksOf(context.params().getTransform());
+  if (!blocks) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  presenter_.setColor(*blocks);
+  context.reply();
+}
 ConnectorOutput::ConnectorOutput() {
   constexpr size_t kFrameSize =
       (size_t{kMaxWidth} * kMaxHeight * 4 + kPageSize - 1) & ~(kPageSize - 1);
@@ -896,6 +972,7 @@ void ConnectorOutput::show(uint32_t width, uint32_t height,
   showing_.framebufferShown();
   blanked_ = false;
   if (presenter_) {
+    presenter_->setColor(color_);
     presenter_->onShown([this](const void *owner) {
       if (owner) {
         showing_.imageShown(owner);
@@ -1051,6 +1128,20 @@ base::rpc::Handled ConnectorOutput::moveCursor(MoveCursorContext context) {
   }
   auto parameters = context.params();
   co_await presenter->moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
+  context.reply();
+}
+
+// Kept while dark, and given to the pipe that lights it (show).
+base::rpc::Handled ConnectorOutput::setColor(SetColorContext context) {
+  auto blocks = blocksOf(context.params().getTransform());
+  if (!blocks) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  color_ = *blocks;
+  if (presenter_) {
+    presenter_->setColor(color_);
+  }
   context.reply();
 }
 
@@ -1350,6 +1441,7 @@ void AmdDisplay::describe(OutputsContext &context) const {
     }
   }
   panel.setConnected(true);
+  panel.setColorTransform(true);
   display::setMode(panel.initModes(1)[0], mode.width, mode.height, presenter_.refreshMillihertz());
   panel.setLit(true);
   display::setMode(panel.initMode(), mode.width, mode.height, presenter_.refreshMillihertz());
@@ -1360,6 +1452,7 @@ void AmdDisplay::describe(OutputsContext &context) const {
     auto output = outputs[static_cast<unsigned>(1 + index)];
     output.setIdentifier(connector.identifier);
     output.setConnector(connector.name.c_str());
+    output.setColorTransform(true);
     // Its display is output 0's.
     if (&connector == shown) {
       output.initMode();

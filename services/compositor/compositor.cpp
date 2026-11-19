@@ -1725,9 +1725,16 @@ private:
   // The scale an output's display is drawn at (displayScale), and a change of it applied: the
   // output's caption face, scene and windows done again at the new scale.
   uint32_t scaleFor(const Output &output) const;
-  // What the output's display is taken to show, and setting it, which logs a change.
+  // What the output's display is taken to show, and setting it, which logs a change and has the
+  // display engine convert to it (sendColor).
   desktop::display::color::Characterization colorFor(const Output &output) const;
   void applyColor(Output &output, const desktop::display::color::Characterization &color);
+  // Gives the output's display engine the conversion from sRGB, which the output composes in, to
+  // its display, unless it was given it already or converts nothing. See
+  // services/color-proposal.md, The display engine.
+  void sendColor(Output &output);
+  desktop::base::Task convertColor(uint32_t identifier,
+                                   desktop::display::color::Characterization color);
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
@@ -2158,10 +2165,13 @@ private:
     // The name its EDID gives the display, such as "DELL U2515H", or empty.
     std::string name;
     // What its EDID says of its colors, where it gave an EDID, whether it is a window on a host,
-    // and what it is taken to show (colorFor).
+    // and what it is taken to show (colorFor). Whether its display engine converts what it shows
+    // (Output.setColor), and the characterization the conversion it was last given is for.
     std::optional<desktop::display::EdidColor> edidColor;
     bool emulated = false;
     desktop::display::color::Characterization color;
+    bool colorTransform = false;
+    std::optional<desktop::display::color::Characterization> colorSent;
     // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
     // one it is lit at, as Display.outputs last listed them.
     std::optional<uint32_t> sizeScale;
@@ -6336,12 +6346,63 @@ desktop::display::color::Characterization Screen::colorFor(const Output &output)
 }
 
 void Screen::applyColor(Output &output, const desktop::display::color::Characterization &color) {
-  if (color == output.color) {
+  if (color != output.color) {
+    output.color = color;
+    desktop::base::logInfo("Output %u (%s) shows %s.", output.identifier, output.connector.c_str(),
+                           desktop::display::color::describe(color).c_str());
+  }
+  sendColor(output);
+}
+
+void Screen::sendColor(Output &output) {
+  if (!output.colorTransform || !output.display || (output.colorSent == output.color)) {
     return;
   }
-  output.color = color;
-  desktop::base::logInfo("Output %u (%s) shows %s.", output.identifier, output.connector.c_str(),
-                         desktop::display::color::describe(color).c_str());
+  output.colorSent = output.color;
+  executor_.spawn(convertColor(output.identifier, output.color));
+}
+
+// sRGB is decoded to linear light, converted to the display's primaries keeping white white, and
+// encoded with sRGB's curve again, which is how the display is taken to respond (see Characterizing
+// a display). A display taken as sRGB is given no conversion at all.
+desktop::base::Task Screen::convertColor(uint32_t identifier,
+                                         desktop::display::color::Characterization color) {
+  using desktop::display::color::kSrgb;
+  auto *output = outputFor(identifier);
+  if (!output || !output->display) {
+    co_return;
+  }
+  auto request = output->display->setColorRequest();
+  auto transform = request.initTransform();
+  auto matrix = desktop::display::color::conversion(kSrgb, color.primaries);
+  auto converts = (color.primaries != kSrgb) && matrix;
+  if (converts) {
+    transform.setDegamma(::ColorCurve::SRGB);
+    transform.setRegamma(::ColorCurve::SRGB);
+    auto numbers = transform.initMatrix(12);
+    for (unsigned row = 0; row < 3; ++row) {
+      for (unsigned column = 0; column < 3; ++column) {
+        numbers.set(row * 4 + column, static_cast<float>(matrix->rows[row][column]));
+      }
+      numbers.set(row * 4 + 3, 0);
+    }
+  }
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    desktop::base::logWarning("Output %u's display engine did not take its conversion (%ld).",
+                              identifier, static_cast<long>(answer.status()));
+    if (auto *still = outputFor(identifier); still && (still->colorSent == color)) {
+      still->colorSent.reset();
+    }
+    co_return;
+  }
+  if (converts) {
+    const auto &rows = matrix->rows;
+    desktop::base::logInfo("Output %u's display engine converts sRGB to its display: "
+                           "%.4f %.4f %.4f / %.4f %.4f %.4f / %.4f %.4f %.4f.",
+                           identifier, rows[0][0], rows[0][1], rows[0][2], rows[1][0], rows[1][1],
+                           rows[1][2], rows[2][0], rows[2][1], rows[2][2]);
+  }
 }
 
 void Screen::applyScale(Output &output, uint32_t scale) {
@@ -8807,6 +8868,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         known->sizeScale = sizeScaleOf(described);
         known->edidColor = edidColorOf(described);
         known->emulated = described.getEmulated();
+        known->colorTransform = described.getColorTransform();
         known->modes = std::move(offered);
         known->mode = mode;
         auto builtIn = std::exchange(known->builtIn, described.getBuiltIn());
@@ -8845,6 +8907,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       output.sizeScale = sizeScaleOf(described);
       output.edidColor = edidColorOf(described);
       output.emulated = described.getEmulated();
+      output.colorTransform = described.getColorTransform();
       output.modes = std::move(offered);
       output.mode = mode;
       output.scale = scaleFor(output);
@@ -8855,6 +8918,8 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       if (!co_await open(output, engine)) {
         desktop::base::logError("Output %u (%s) is lit but cannot be composed onto.", identifier,
                                 described.getConnector().cStr());
+      } else if (auto *opened = outputFor(identifier)) {
+        sendColor(*opened);
       }
     }
   }

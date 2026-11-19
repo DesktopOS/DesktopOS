@@ -62,6 +62,31 @@ struct OutputInfo {
   # describes no display and its colors are what the host makes of sRGB. See
   # services/color-proposal.md.
   emulated @8 :Bool;
+
+  # Whether its display engine converts what it shows, so Output.setColor takes a transform.
+  colorTransform @9 :Bool;
+}
+
+# A transfer function a display engine applies: none, or sRGB's (IEC 61966-2-1), decoding it to
+# linear light before the matrix and encoding linear light with it after.
+enum ColorCurve {
+  identity @0;
+  srgb @1;
+}
+
+# How a display engine converts what an output shows on its way to the display: what the picture's
+# numbers are decoded with, a matrix across the three linear values, and what the result is encoded
+# with, as KMS's DEGAMMA_LUT, CTM and GAMMA_LUT are. Values outside what the display shows are
+# clipped. See services/color-proposal.md, The display engine.
+struct ColorTransform {
+  degamma @0 :ColorCurve;
+
+  # Row by row, each row's three coefficients and then its offset, which a red, green and blue
+  # column is multiplied by: twelve numbers, each greater than -4 and less than 4, or none for the
+  # identity.
+  matrix @1 :List(Float32);
+
+  regamma @2 :ColorCurve;
 }
 
 # What Display.configure is asked to make of one output.
@@ -220,4 +245,13 @@ interface Output {
   # Where the cursor's hot spot is, in pixels, which may be off the screen, and whether it is shown.
   # kNoCall as for setCursor.
   moveCursor @9 (x :Int32, y :Int32, visible :Bool) -> ();
+
+  # How the display engine converts the picture, and the cursor with it, from the next vertical
+  # update until another call. The state is the device's and the compositor is the only caller;
+  # it lasts while the output is blanked, put out or the machine sleeps, so the output lit again
+  # converts as before. A transform with neither curve nor matrix converts nothing.
+  #
+  # kNoCall where the output's engine converts nothing (OutputInfo.colorTransform), and kInvalid
+  # for a matrix of other than twelve numbers or none, or with a number out of range.
+  setColor @10 (transform :ColorTransform) -> ();
 }

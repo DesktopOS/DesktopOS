@@ -1,12 +1,13 @@
 # Proposal: color management
 
 Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phase 1 is built ([Characterizing a display](#characterizing-a-display)); the rest is not. Every
-pixel is still taken as the display's own: window buffers, the compositor's surfaces and
-swapchains, the wallpaper and the cursor carry no color space, Skia converts nothing, and the
-display engine passes the bytes through. The one conversion in the system is the
-[Previewer](../library/ui/files.md#previews), which turns a picture into sRGB from the profile the
-file carries.
+Phases 1 and 2 are built: each display is characterized
+([Characterizing a display](#characterizing-a-display)), and on the laptop the display engine
+converts the sRGB the compositor composes to it ([The display engine](#the-display-engine)),
+untried there yet. The rest is not built. Window buffers, the compositor's surfaces and swapchains,
+the wallpaper and the cursor carry no color space and are taken as sRGB, and Skia converts
+nothing. The Previewer turns a picture into sRGB from the profile the file carries
+([files.md](../library/ui/files.md#previews)).
 
 This plans color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -130,9 +131,10 @@ which such tools are built on, is GPL, which the system does not take.
 DCN 1.0 gives each pipe, between its surface and the blending of its planes, a degamma stage, a 3x4
 gamut remap matrix, a regamma stage and an output matrix ([Linux's DPP
 code](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/amd/display/dc/dpp/dcn10/dcn10_dpp_cm.c);
-its capabilities in `dcn10_resource.c`). The driver programs all of them as bypasses today but for
-the output matrix, which converts to YCbCr for the [4:2:2
-fallback](../drivers/amdgpu/README.md#displayport-displays). The second conversion maps onto them:
+its capabilities in `dcn10_resource.c`). The output matrix converts to YCbCr for the [4:2:2
+fallback](../drivers/amdgpu/README.md#displayport-displays). The second conversion maps onto the
+rest, which the driver programs for `Output.setColor` ([Color in the AMD
+README](../drivers/amdgpu/README.md#color)):
 
 - **Degamma** decodes the composition space's sRGB encoding to linear light with its ROM curve
   (`CM_DGAM_CONTROL` mode 1). The ROM has a few other standard curves, and a table takes anything
@@ -140,15 +142,17 @@ fallback](../drivers/amdgpu/README.md#displayport-displays). The second conversi
 - **The gamut remap matrix** converts linear light from the composition space's primaries to the
   display's, and carries the night light's white point. On a wide output it is the identity but for
   the night light.
-- **Regamma** encodes for the display's response, with its calibration curves applied after: a
-  piecewise linear table of 256 points in two RAMs, so a new table is written into the one not in
-  use and switched to at the next update.
+- **Regamma** encodes for the display's response, with its calibration curves applied after. For a
+  display taken to respond as sRGB does, which is every display characterized from its EDID, that
+  is the regamma's ROM sRGB curve (mode 1). A profile's response and curves take its table: a
+  piecewise linear one of 256 points in two RAMs, so a new table is written into the one not in use
+  and switched to at the next update.
 - **The output pipe** already dithers to 8 bits a component (spatial dithering, as Linux sets it),
   so the extra precision these stages carry reaches the screen as dither rather than banding.
 
-The driver would program them under the timing generator's update lock, which it already takes to
-change a surface's layout and which Linux takes for a plane's color too, so a new transform is
-shown with the frame drawn for it. The hardware cursor is blended inside the same pipe, and Linux
+The driver programs them under the timing generator's update lock, which it already takes to
+change a surface's layout and which Linux takes for a plane's color too, so the stages change
+together at a vertical update. The hardware cursor is blended inside the same pipe, and Linux
 scales it to the SDR white level for an FP16 plane (`dcn10_set_cursor_sdr_white_level`), which
 suggests it passes through these blocks too and so must be drawn in the composition space; that
 wants checking on the laptop.
@@ -174,16 +178,17 @@ VirtioGpu and FirmwareFb have no such engine.
 
 ### The display protocol
 
-[display.capnp](../drivers/display.capnp) gains:
+[display.capnp](../drivers/display.capnp) has, since phase 2:
 
-- In `OutputInfo`, whether the output's engine takes a color transform, and the pixel formats it
-  scans out beyond 32-bit XRGB.
-- `Output.setColor`: a degamma curve, a 3x4 matrix and a regamma curve per channel, as KMS's
-  `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` are. Each curve is the identity, sRGB's or a table. The
-  driver turns tables into its hardware's form and uses a ROM curve where the table is that curve.
-  The transform is shown with the output's next present or flush, and at once if none follows
-  within a refresh. Drivers without an engine answer `kNoCall`.
-- In [gpu.capnp](../drivers/gpu.capnp), `GpuResource.present` takes the 10-bit formats.
+- `OutputInfo.colorTransform`: whether the output's engine converts.
+- `Output.setColor` with a `ColorTransform`: a degamma curve, a 3x4 matrix and a regamma curve, as
+  KMS's `DEGAMMA_LUT`, `CTM` and `GAMMA_LUT` are. Each curve is the identity or sRGB's. The
+  transform is shown from the next vertical update and lasts across blanking, putting the output
+  out and sleeping. Drivers without an engine answer `kNoCall`.
+
+Still to come: a table for a curve, per channel, which the driver turns into its hardware's form
+(phase 3); the formats an output scans out beyond 32-bit XRGB in `OutputInfo`, and 10-bit formats
+for `GpuResource.present` in [gpu.capnp](../drivers/gpu.capnp) (phase 6).
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
@@ -209,6 +214,14 @@ The compositor owns each output's color, as it owns the output's mode, scale and
 the characterization it chooses the composition space and works out the engine's transform, and
 reports both, with the characterization's source and the display's gamut coverage, through
 `Compositor.outputs` for Settings and the `displays` command.
+
+Built so far (phase 2): every output composes in sRGB, the standard space, as it always has, and
+an output whose engine converts is given the conversion from sRGB to its display's primaries
+(`Screen::convertColor`), or none for a display taken as sRGB, when it is opened and whenever its
+characterization changes. The log says each, as `Output 1's display engine converts sRGB to its
+display:` and the matrix. An output without an engine, as under QEMU, converts nothing yet, even
+for a space a person chose for it. `Compositor.outputs` reports the characterization but not yet
+the composition space or the transform.
 
 - **Tagging.** The swapchain's images and the CPU path's raster surface are tagged with the
   composition space, and each window's image with its description, so Skia converts as it draws.
@@ -359,20 +372,21 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 - **Under QEMU:** `setColor`'s checks and `configure`'s description; a characterization chosen for
   a virtio output, exercising the CPU path's conversions. Every virtio output being sRGB keeps the
   golden images as they are.
-- **On the laptop:** the engine's transform, through the timing generator's CRC of what it sends,
-  which DCN computes: an identity transform must give the bypass's CRC, and a transform to one
-  color the CRC of a frame of that color. Then by eye, the Lenovo in its own sRGB mode against the
-  system's conversion with the automatic characterization.
+- **On the laptop:** by eye, the Lenovo in its own sRGB mode against the system's conversion with
+  the automatic characterization, and the driver's and compositor's log lines. Proposed, not
+  written: checking the engine's transform through the timing generator's CRC of what it sends,
+  which DCN computes. Only values of 0 and 1 are sure to pass through both ROM curves unchanged, so
+  a matrix taking white to pure red must give the CRC of a red frame shown without conversion.
 
 ## Phases
 
 1. **Characterization,** built. The EDID's chromaticity, sRGB bit and bit depth, and its
    colorimetry, video capability and HDR blocks for later; the rules; `Compositor.outputs` and
    `displays` report it; the per-display setting. Nothing changes on the screen.
-2. **The display engine, standard composition.** `Output.setColor`, DCN's degamma, matrix and
-   regamma, and the compositor sending each output's transform. sRGB content, the cursor and
-   buffers shown as they are become right on the Lenovo, and on the panel within its gamut.
-   Checked by CRC on the laptop.
+2. **The display engine, standard composition,** built and untried on the laptop.
+   `Output.setColor`, DCN's degamma, matrix and regamma, and the compositor sending each output's
+   transform. sRGB content, the cursor and buffers shown as they are become right on the Lenovo,
+   and on the panel within its gamut. The CRC check below is not written.
 3. **Profiles.** ICC files and `vcgt` curves, and Settings' choice.
 4. **Night light.**
 5. **Described windows.** The protocol, the compositor's tagging and first conversion, the window

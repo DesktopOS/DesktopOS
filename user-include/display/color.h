@@ -255,6 +255,113 @@ inline double coverage(const Primaries &by, const Primaries &of) {
   return polygon.count ? area(polygon) / whole : 0;
 }
 
+// A 3x3 matrix, row by row, taking a column of three values to another.
+struct Matrix {
+  std::array<std::array<double, 3>, 3> rows{};
+
+  static constexpr Matrix identity() { return {{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}}; }
+
+  Matrix operator*(const Matrix &other) const {
+    Matrix product;
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) {
+        for (size_t at = 0; at < 3; ++at) {
+          product.rows[row][column] += rows[row][at] * other.rows[at][column];
+        }
+      }
+    }
+    return product;
+  }
+
+  std::array<double, 3> operator*(const std::array<double, 3> &column) const {
+    std::array<double, 3> product{};
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t at = 0; at < 3; ++at) {
+        product[row] += rows[row][at] * column[at];
+      }
+    }
+    return product;
+  }
+
+  // The inverse, or none for a matrix with none.
+  std::optional<Matrix> inverse() const {
+    const auto &m = rows;
+    auto cofactor = [&](size_t row, size_t column) {
+      auto r0 = (row + 1) % 3, r1 = (row + 2) % 3, c0 = (column + 1) % 3, c1 = (column + 2) % 3;
+      return m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    };
+    auto determinant =
+        m[0][0] * cofactor(0, 0) + m[0][1] * cofactor(0, 1) + m[0][2] * cofactor(0, 2);
+    if ((determinant > -1e-12) && (determinant < 1e-12)) {
+      return std::nullopt;
+    }
+    Matrix inverted;
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) {
+        inverted.rows[row][column] = cofactor(column, row) / determinant;
+      }
+    }
+    return inverted;
+  }
+};
+
+// CIE XYZ of a chromaticity at a luminance of one.
+inline std::array<double, 3> xyzOf(Point point) {
+  return {point.x / point.y, 1.0, (1 - point.x - point.y) / point.y};
+}
+
+// Linear RGB in `primaries` to CIE XYZ, its white at a luminance of one, adapted to D50 with the
+// Bradford transform as ICC profiles are (skcms_PrimariesToXYZD50 does the same). None for
+// primaries whose matrix has no inverse. See Lindbloom's "RGB/XYZ Matrices" and "Chromatic
+// Adaptation".
+inline std::optional<Matrix> toXyzD50(const Primaries &primaries) {
+  auto red = xyzOf(primaries.red), green = xyzOf(primaries.green), blue = xyzOf(primaries.blue);
+  Matrix columns{
+      {{{red[0], green[0], blue[0]}, {red[1], green[1], blue[1]}, {red[2], green[2], blue[2]}}}};
+  auto inverted = columns.inverse();
+  if (!inverted) {
+    return std::nullopt;
+  }
+  auto white = xyzOf(primaries.white);
+  auto scale = *inverted * white;
+  Matrix toXyz;
+  for (size_t row = 0; row < 3; ++row) {
+    for (size_t column = 0; column < 3; ++column) {
+      toXyz.rows[row][column] = columns.rows[row][column] * scale[column];
+    }
+  }
+
+  constexpr Matrix kBradford{
+      {{{0.8951, 0.2664, -0.1614}, {-0.7502, 1.7135, 0.0367}, {0.0389, -0.0685, 1.0296}}}};
+  // The ICC profile connection space's illuminant.
+  constexpr std::array<double, 3> kD50{0.9642, 1.0, 0.8249};
+  auto toCone = kBradford;
+  auto fromCone = toCone.inverse().value();
+  auto source = toCone * white;
+  auto destination = toCone * kD50;
+  Matrix gain;
+  for (size_t at = 0; at < 3; ++at) {
+    gain.rows[at][at] = destination[at] / source[at];
+  }
+  return fromCone * gain * toCone * toXyz;
+}
+
+// Linear RGB in `from` to linear RGB in `to`, keeping white white: the conversion a relative
+// colorimetric rendering makes, each white adapted to D50 between them. None if either set of
+// primaries has no matrix.
+inline std::optional<Matrix> conversion(const Primaries &from, const Primaries &to) {
+  auto source = toXyzD50(from);
+  auto destination = toXyzD50(to);
+  if (!source || !destination) {
+    return std::nullopt;
+  }
+  auto back = destination->inverse();
+  if (!back) {
+    return std::nullopt;
+  }
+  return *back * *source;
+}
+
 // What a characterization says, for a person: "sRGB, as its EDID says it shows by default", or its
 // own primaries and white point.
 inline std::string describe(const Characterization &color) {

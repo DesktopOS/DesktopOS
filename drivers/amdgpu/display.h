@@ -10,6 +10,7 @@
 #include "backlight.h"
 #include "bandwidth.h"
 #include "carveout.h"
+#include "colorblocks.h"
 #include "connectors.h"
 #include "cursor.h"
 #include "registers.h"
@@ -201,6 +202,11 @@ public:
   // another. start() otherwise shows the cursor the pipe last had, as waking needs.
   void forgetCursor();
 
+  // Output.setColor for the output the pipe shows: its DPP's degamma, gamut remap and regamma, from
+  // the next vertical update while it is lit and not suspended, and otherwise from start() or
+  // resume(), since lighting or waking the pipe leaves them bypassed.
+  void setColor(const ColorBlocks &blocks);
+
 private:
   struct Flip {
     Surface surface;
@@ -240,6 +246,9 @@ private:
   void programCursor();
   void placeCursorRegisters();
 
+  // color_ into the color blocks, under the update lock.
+  void programColor();
+
   base::Executor &executor_;
   const Mmio &mmio_;
   unsigned instance_;
@@ -270,6 +279,9 @@ private:
   std::optional<Surface> deferred_;
   base::Waiters settled_{executor_};
   std::function<void(const void *)> onShown_;
+
+  // How the color blocks convert what the pipe shows.
+  ColorBlocks color_;
 
   // The cursor's memory, and what it shows. The registers go back to their defaults across a
   // suspend, so a resume writes them all again.
@@ -310,6 +322,7 @@ public:
   base::rpc::Handled setBrightness(SetBrightnessContext context) override;
   base::rpc::Handled setCursor(SetCursorContext context) override;
   base::rpc::Handled moveCursor(MoveCursorContext context) override;
+  base::rpc::Handled setColor(SetColorContext context) override;
 
   // `caller`'s channel has ended: drops the calls it left waiting here, so its server can go idle
   // and be reaped.
@@ -438,6 +451,7 @@ public:
   base::rpc::Handled setBrightness(SetBrightnessContext context) override;
   base::rpc::Handled setCursor(SetCursorContext context) override;
   base::rpc::Handled moveCursor(MoveCursorContext context) override;
+  base::rpc::Handled setColor(SetColorContext context) override;
 
   void forget(const base::rpc::Server &caller);
 
@@ -456,6 +470,8 @@ private:
   Presenter *presenter_ = nullptr;
   std::function<base::Async<bool>(bool on)> link_;
   bool blanked_ = false;
+  // How its picture is converted, which whatever pipe lights it is given (Output.setColor).
+  ColorBlocks color_;
   std::vector<WatchContext> watchers_;
   display::Showing showing_;
 };

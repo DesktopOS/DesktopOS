@@ -334,6 +334,15 @@ amdgpu_cursor_test = executable(
 )
 test('AMD GPU hardware cursor', amdgpu_cursor_test)
 
+# The AMD GPU's display color blocks: S2.13 coefficients and the transform's register values.
+amdgpu_colorblocks_test = executable(
+  'amdgpu-colorblocks-test',
+  files('amdgpu/colorblocks_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('AMD GPU color blocks', amdgpu_colorblocks_test)
+
 # The AMD GPU's scan-out layouts, checked against what amdgpu and Mesa used on the laptop.
 amdgpu_surfaces_test = executable(
   'amdgpu-surfaces-test',

@@ -16421,6 +16421,23 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
+  // A color transform with a matrix of nine numbers, which no engine takes, so the compositor's own
+  // stays: kInvalid where the display engine converts, and kNoCall where it does not, as under
+  // QEMU. See services/color-proposal.md, The display protocol.
+  {
+    auto request = display.setColorRequest();
+    auto transform = request.initTransform();
+    transform.setDegamma(::ColorCurve::SRGB);
+    transform.initMatrix(9);
+    auto answer = co_await request.send();
+    if ((answer.status() != desktop::SystemCallError::kInvalid) &&
+        (answer.status() != desktop::SystemCallError::kNoCall)) {
+      debugf("  a color transform of nine numbers answered %ld, not kInvalid or kNoCall.\n",
+             static_cast<long>(answer.status()));
+      ++failures;
+    }
+  }
+
   // Watching for a mode other than the known one. A caller that is behind is answered immediately,
   // so a terminal does not hang on a change it already learned about another way.
   auto behind = co_await [&] {

@@ -1367,6 +1367,32 @@ The registers are the reason for each step. On the laptop on 2026-11-10 (product
 The mode 2 reset's effect on the display engine is not known either: if it leaves it running,
 switching the panel off is more than the reset needs.
 
+## Color
+
+Each output converts what it shows as `Output.setColor` asks ([display.capnp](../display.capnp);
+why and with what, in [the color proposal](../../services/color-proposal.md#the-display-engine)).
+DCN 1.0's DPP gives each pipe, before its planes are blended, a degamma stage, a 3x4 gamut remap
+matrix and a regamma stage (Linux's `dcn10_dpp_cm.c`). The driver uses their fixed parts only: the
+sRGB curve in the degamma's and the regamma's ROM (`CM_DGAM_CONTROL` and `CM_RGAM_CONTROL` mode 1),
+and the gamut remap's own coefficients (`CM_GAMUT_REMAP_C11_C12` to `C33_C34`, mode 1), S2.13 in
+two's complement, two to a register. The stages' tables in RAM are not programmed.
+[colorblocks.h](colorblocks.h) turns a transform into these values, and `AMD GPU color blocks`
+checks them.
+
+A transform is its output's rather than its pipe's: a connector's output keeps it while dark and
+gives it to the pipe that lights it, and the panel's output gives it to the first pipe. The
+Presenter programs it under the timing generator's update lock, so the three stages change at one
+vertical update, and again whenever the pipe is lit or wakes, since `Pipe::showPlane` and waking
+leave each stage bypassed. A pipe firmware lit may have every block bypassed (`CM_CONTROL`'s
+`CM_BYPASS_EN`), which a conversion turns off and the log says. The output matrix, which converts
+to YCbCr for the [4:2:2 fallback](#verifying-and-lighting-a-link), follows the regamma and is not
+touched. Each change is logged at info, as `Pipe 1 converts what it shows: degamma 1, gamut remap
+...` with the six coefficient registers, or `Pipe 1 converts nothing of what it shows.`
+
+Untried on the laptop. Not yet known: whether the hardware cursor passes through these stages, as
+Linux scaling it for an FP16 plane (`dcn10_set_cursor_sdr_white_level`) suggests, and how closely
+the ROM curves follow sRGB's.
+
 ## Reference data
 
 On 2026-09-27 Linux 7.2.5 was booted on a Ryzen 5 PRO 3500U (Picasso, device `15d8`,

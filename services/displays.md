@@ -51,7 +51,8 @@ in [the AMD driver's README](../drivers/amdgpu/README.md).
 `display/N`: `outputs` describes each output (its connector, whether a display is connected, its
 EDID, the modes it offers, the mode it is lit at, and whether it is a window on a host), `configure` lights, changes and puts out
 outputs all or none, `output` gives a channel speaking `Output`, which carries the per-screen calls,
-and `accelerator` gives the GPU. A display taken away puts its output out, and lighting it again is
+and `accelerator` gives the GPU. `Output.setColor` has an engine that can convert what an output
+shows to its display's colors ([color-proposal.md](color-proposal.md#the-display-engine)). A display taken away puts its output out, and lighting it again is
 the caller's. [display/edid.h](../user-include/display/edid.h) reads EDIDs, and its `identity()`
 names a display by maker, model and serial number; the compositor adds the connector's name for a
 display without a serial number. Each output keeps its framebuffer for the driver's life, since a

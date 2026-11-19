@@ -124,6 +124,41 @@ int main() {
   check("BT.2020 covers all but a sliver of Display P3",
         close(coverage(kBt2020, kDisplayP3), 0.99978, 0.00002));
 
+  // Conversions keep white white. sRGB to Display P3 is the matrix both D65 whites give.
+  auto matrixNear = [](const Matrix &matrix, const Matrix &expected, double tolerance) {
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) {
+        if (!close(matrix.rows[row][column], expected.rows[row][column], tolerance)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  auto whiteKept = [](const Matrix &matrix) {
+    auto white = matrix * std::array<double, 3>{1, 1, 1};
+    return close(white[0], 1, 1e-9) && close(white[1], 1, 1e-9) && close(white[2], 1, 1e-9);
+  };
+  auto same = conversion(kSrgb, kSrgb);
+  check("sRGB to sRGB is the identity", same && matrixNear(*same, Matrix::identity(), 1e-9));
+  auto toP3 = conversion(kSrgb, kDisplayP3);
+  check("sRGB to Display P3 is the known matrix",
+        toP3 &&
+            matrixNear(
+                *toP3,
+                {{{{0.8225, 0.1774, 0.0000}, {0.0332, 0.9669, 0.0000}, {0.0171, 0.0724, 0.9108}}}},
+                0.0005));
+  auto toPanel = conversion(kSrgb, panelColor.primaries);
+  check("sRGB to the panel keeps white", toPanel && whiteKept(*toPanel));
+  // The panel's white is not D65, so its red alone needs more than all of the panel's red.
+  check("sRGB's red is beyond the panel's", toPanel && (toPanel->rows[0][0] > 1));
+  auto back = toP3 ? toP3->inverse() : std::nullopt;
+  auto there = conversion(kDisplayP3, kSrgb);
+  check("a conversion's inverse is the conversion back",
+        back && there && matrixNear(*back, *there, 1e-9));
+  check("primaries in a line have no matrix",
+        !toXyzD50({{0.3, 0.3}, {0.4, 0.4}, {0.5, 0.5}, kD65}));
+
   // Names.
   for (auto named : {Named::kSrgb, Named::kDisplayP3, Named::kAdobeRgb, Named::kBt2020}) {
     check("a name reads back as its space", namedFrom(nameOf(named)) == named);

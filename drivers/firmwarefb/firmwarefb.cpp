@@ -131,6 +131,12 @@ public:
     co_return;
   }
 
+  // Nothing converts what the framebuffer shows.
+  base::rpc::Handled setColor(SetColorContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   // `caller`'s channel has ended: drops the calls it left waiting.
   void forget(const base::rpc::Server &caller) {
     std::erase_if(watchers_, [&caller](const WatchContext &context) {
