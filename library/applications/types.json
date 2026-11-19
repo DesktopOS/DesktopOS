@@ -167,6 +167,42 @@
       "extensions": ["mp3"],
       "magic": [{ "text": "ID3" }]
     },
+    "audio/aiff": {
+      "description": "AIFF sound",
+      "conforms": ["audio/*"],
+      "extensions": ["aiff", "aif", "aifc"],
+      "magic": [
+        [{ "text": "FORM" }, { "offset": 8, "text": "AIFF" }],
+        [{ "text": "FORM" }, { "offset": 8, "text": "AIFC" }]
+      ]
+    },
+    "audio/aac": {
+      "description": "AAC sound",
+      "conforms": ["audio/*"],
+      "extensions": ["aac", "adts"],
+      "magic": [{ "bytes": "fff1" }, { "bytes": "fff9" }, { "bytes": "fff0" }, { "bytes": "fff8" }]
+    },
+    "audio/mp4": {
+      "description": "MPEG-4 sound",
+      "conforms": ["audio/*", "video/mp4"],
+      "extensions": ["m4a", "m4b"],
+      "magic": [{ "offset": 4, "text": "ftypM4A" }, { "offset": 4, "text": "ftypM4B" }]
+    },
+    "audio/x-matroska": {
+      "description": "Matroska sound",
+      "conforms": ["audio/*", "video/x-matroska"],
+      "extensions": ["mka"]
+    },
+    "audio/webm": {
+      "description": "WebM sound",
+      "conforms": ["audio/*", "video/webm"],
+      "extensions": ["weba"]
+    },
+    "audio/x-ms-wma": {
+      "description": "Windows Media sound",
+      "conforms": ["audio/*", "video/x-ms-asf"],
+      "extensions": ["wma"]
+    },
 
     "video/*": {
       "description": "Video",
@@ -176,13 +212,89 @@
       "description": "MP4 video",
       "conforms": ["video/*"],
       "extensions": ["mp4", "m4v"],
-      "magic": [{ "offset": 4, "text": "ftypisom" }, { "offset": 4, "text": "ftypmp4" }]
+      "magic": [
+        { "offset": 4, "text": "ftypiso" },
+        { "offset": 4, "text": "ftypmp4" },
+        { "offset": 4, "text": "ftypavc1" },
+        { "offset": 4, "text": "ftypM4V" },
+        { "offset": 4, "text": "ftypdash" },
+        { "offset": 4, "text": "ftypmmp4" },
+        { "offset": 4, "text": "ftypMSNV" },
+        { "offset": 4, "text": "ftypXAVC" },
+        { "offset": 4, "text": "ftypf4v " }
+      ]
+    },
+    "video/quicktime": {
+      "description": "QuickTime movie",
+      "conforms": ["video/*"],
+      "extensions": ["mov", "qt"],
+      "magic": [
+        { "offset": 4, "text": "ftypqt" },
+        { "offset": 4, "text": "moov" },
+        { "offset": 4, "text": "wide" },
+        { "offset": 4, "text": "mdat" }
+      ]
+    },
+    "video/3gpp": {
+      "description": "3GPP video",
+      "conforms": ["video/*"],
+      "extensions": ["3gp"],
+      "magic": [{ "offset": 4, "text": "ftyp3gp" }]
+    },
+    "video/3gpp2": {
+      "description": "3GPP2 video",
+      "conforms": ["video/*"],
+      "extensions": ["3g2"],
+      "magic": [{ "offset": 4, "text": "ftyp3g2" }]
+    },
+    "video/x-matroska": {
+      "description": "Matroska video",
+      "conforms": ["video/*"],
+      "extensions": ["mkv", "mk3d"],
+      "magic": [{ "bytes": "1a45dfa3" }]
     },
     "video/webm": {
       "description": "WebM video",
+      "conforms": ["video/x-matroska"],
+      "extensions": ["webm"]
+    },
+    "video/ogg": {
+      "description": "Ogg video",
+      "conforms": ["video/*", "audio/ogg"],
+      "extensions": ["ogv"]
+    },
+    "video/mp2t": {
+      "description": "MPEG transport stream",
       "conforms": ["video/*"],
-      "extensions": ["webm", "mkv"],
-      "magic": [{ "bytes": "1a45dfa3" }]
+      "extensions": ["ts", "m2ts", "mts", "m2t"],
+      "magic": [
+        [{ "bytes": "47" }, { "offset": 188, "bytes": "47" }, { "offset": 376, "bytes": "47" }],
+        [{ "offset": 4, "bytes": "47" }, { "offset": 196, "bytes": "47" }, { "offset": 388, "bytes": "47" }]
+      ]
+    },
+    "video/mpeg": {
+      "description": "MPEG video",
+      "conforms": ["video/*"],
+      "extensions": ["mpg", "mpeg", "m1v", "m2v", "vob"],
+      "magic": [{ "bytes": "000001ba" }, { "bytes": "000001b3" }]
+    },
+    "video/x-msvideo": {
+      "description": "AVI video",
+      "conforms": ["video/*"],
+      "extensions": ["avi"],
+      "magic": [[{ "text": "RIFF" }, { "offset": 8, "text": "AVI " }]]
+    },
+    "video/x-flv": {
+      "description": "Flash video",
+      "conforms": ["video/*"],
+      "extensions": ["flv"],
+      "magic": [{ "bytes": "464c5601" }]
+    },
+    "video/x-ms-asf": {
+      "description": "Windows Media video",
+      "conforms": ["video/*"],
+      "extensions": ["wmv", "asf"],
+      "magic": [{ "bytes": "3026b2758e66cf11a6d900aa0062ce6c" }]
     },
 
     "font/*": {

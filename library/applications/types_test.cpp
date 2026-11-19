@@ -152,6 +152,36 @@ void installed(const Types &types) {
                                           12)),
                         "x") == "image/avif",
          "A condition may be past the start.");
+
+  auto boxed = [](std::string_view brand) {
+    return std::string("\0\0\0\x20"
+                       "ftyp",
+                       8) +
+           std::string(brand);
+  };
+  expect(types.identify(bytes(boxed("iso5")), "x") == "video/mp4" &&
+             types.identify(bytes(boxed("M4A ")), "x") == "audio/mp4" &&
+             types.identify(bytes(boxed("qt  ")), "x") == "video/quicktime",
+         "An MP4 file's brand says what it holds.");
+  expect(types.identify(bytes(boxed("isom")), "song.m4a") == "audio/mp4" &&
+             types.conforms("audio/mp4", "audio/*") && types.conforms("audio/mp4", "video/*"),
+         "MPEG-4 sound is sound, and an MP4 container that holds only sound is named so.");
+  const std::string ebml("\x1a\x45\xdf\xa3", 4);
+  expect(types.identify(bytes(ebml), "movie") == "video/x-matroska" &&
+             types.identify(bytes(ebml), "clip.webm") == "video/webm" &&
+             types.identify(bytes(ebml), "song.mka") == "audio/x-matroska",
+         "WebM is Matroska, which its name or what it holds can narrow.");
+  expect(types.identify(bytes("OggS"), "clip.ogv") == "video/ogg" &&
+             types.identify(bytes("OggS"), "song") == "audio/ogg",
+         "Ogg is sound unless its name says it is video.");
+  std::string transport(400, '\0');
+  transport[0] = transport[188] = transport[376] = '\x47';
+  expect(types.identify(bytes(transport), "x") == "video/mp2t" &&
+             types.identify(bytes("let a = 1;\n"), "main.ts") == "text/plain",
+         "A transport stream is known by its packets, so text named .ts stays text.");
+  expect(types.identify(bytes(std::string("\xff\xf1\x50\x80", 4)), "x") == "audio/aac" &&
+             types.identify(bytes(std::string("\xff\xfb\x90\x00", 4)), "x") != "audio/aac",
+         "ADTS is AAC, and an MP3 frame is not.");
   expect(types.identify(bytes(png), "folder.png", true) == "inode/directory",
          "A folder is a folder.");
 
