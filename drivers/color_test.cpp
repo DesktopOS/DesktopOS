@@ -108,6 +108,8 @@ int main() {
         }));
   check("primaries outside the diagram describe no display",
         unusable([](EdidColor &color) { color.green = {100, 1000}; }));
+  check("Display P3 and BT.2020, whose reds have no z, are a display's",
+        plausible(kDisplayP3) && plausible(kBt2020));
   check("D50's white is a display's",
         plausible({kSrgb.red, kSrgb.green, kSrgb.blue, {0.3457, 0.3585}}));
 

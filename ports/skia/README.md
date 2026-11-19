@@ -81,6 +81,12 @@ pipeline used in both kinds of render pass is made twice, and a texture's cached
 only the kind it was made for. The AMD display scans compressed targets out as they are
 ([Compressed surfaces](../../drivers/amdgpu/README.md#compressed-surfaces)).
 
+The AVIF decoder ([SkAvifCodec.cpp.patch](patched/src/codec/SkAvifCodec.cpp.patch)): upstream's,
+over libavif, gives every picture sRGB. The patch takes the file's ICC profile where it has one, as
+the crabbyavif decoder does, and otherwise its CICP primaries and an SDR transfer function Skia can
+describe exactly, so a phone's Display P3 photograph keeps its colors
+([the color proposal](../../services/color-proposal.md#images)).
+
 ## SVG
 
 `libskia.so` holds Skia's SVG renderer, `SkSVGDOM`: the SVG module, the XML parser it reads

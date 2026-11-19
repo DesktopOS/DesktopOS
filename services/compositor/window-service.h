@@ -1,5 +1,6 @@
 #pragma once
 #include "buffers.h"
+#include "description.h"
 #include "include/core/SkData.h"
 #include "include/core/SkImage.h"
 #include "scene.h"
@@ -415,10 +416,22 @@ public:
   }
 
   // What the Scene draws for `memory`, as it is now shown.
+  // The buffer as the scene draws it, in the window's color space where it has said one, which only
+  // a composed screen converts from, so such a buffer is not shown as it is.
   Buffer sceneBuffer(const WindowMemory &memory) const {
     auto drawn = buffers_.drawn(memory, *scene_);
-    Buffer buffer{std::move(drawn.image), showingScale_, std::move(drawn.keep), memory.translucent};
-    buffer.scanout = memory.scanout;
+    auto image = std::move(drawn.image);
+    if (color_ && image) {
+      if (!memory.described || (memory.describedFrom != image->uniqueID()) ||
+          (memory.describedSpace != color_)) {
+        memory.described = image->reinterpretColorSpace(color_);
+        memory.describedFrom = image->uniqueID();
+        memory.describedSpace = color_;
+      }
+      image = memory.described;
+    }
+    Buffer buffer{std::move(image), showingScale_, std::move(drawn.keep), memory.translucent};
+    buffer.scanout = color_ ? nullptr : memory.scanout;
     return buffer;
   }
 
@@ -1027,6 +1040,18 @@ public:
     co_return;
   }
 
+  // Staged until the next commit, as its pixels are what it describes. See show().
+  desktop::base::rpc::Handled setColor(SetColorContext context) override {
+    auto space = colorSpaceOf(context.params().getDescription());
+    if (!space) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    stagedColor_ = std::move(*space);
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setTitle(SetTitleContext context) override {
     auto title = context.params().getTitle();
     if (title.size() > desktop::window::kMaximumTitleBytes) {
@@ -1475,6 +1500,13 @@ private:
                    (showingScale_ != pending.context.params().getScale());
     showing_ = pending.buffer;
 
+    // A description set since the last commit applies from this one, to all of its pixels.
+    if (stagedColor_) {
+      resized = resized || (*stagedColor_ != color_);
+      color_ = std::move(*stagedColor_);
+      stagedColor_.reset();
+    }
+
     showingScale_ = pending.context.params().getScale();
     scene_->show(identifier_, sceneBuffer(buffer->memory));
 
@@ -1613,7 +1645,77 @@ private:
     context.results().setLargestWidth(bounds_.largestWidth);
     context.results().setLargestHeight(bounds_.largestHeight);
     context.results().setResized(bounds_.resized);
+    // Every output composes in sRGB (see services/color-proposal.md, Composition).
+    auto described = context.results().initColor().initDescribed();
+    described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+    described.getTransfer().setSrgb();
     context.reply();
+  }
+
+  // What a ColorDescription names, null for sRGB, or nothing for one that names no color space.
+  static std::optional<sk_sp<SkColorSpace>> colorSpaceOf(::ColorDescription::Reader reader) {
+    using desktop::compositor::description::Description;
+    namespace color = desktop::display::color;
+    Description description;
+    if (reader.isPreferred()) {
+      description.preferred = true;
+      return desktop::compositor::description::colorSpaceOf(description, nullptr);
+    }
+    auto described = reader.getDescribed();
+    auto primaries = described.getPrimaries();
+    if (primaries.isCustom()) {
+      auto chromaticities = primaries.getCustom();
+      auto point = [](::Chromaticity::Reader at) { return color::Point{at.getX(), at.getY()}; };
+      description.custom =
+          color::Primaries{point(chromaticities.getRed()), point(chromaticities.getGreen()),
+                           point(chromaticities.getBlue()), point(chromaticities.getWhite())};
+    } else {
+      switch (primaries.getNamed()) {
+      case ::ColorPrimaries::SRGB:
+        description.named = color::Named::kSrgb;
+        break;
+      case ::ColorPrimaries::DISPLAY_P3:
+        description.named = color::Named::kDisplayP3;
+        break;
+      case ::ColorPrimaries::ADOBE_RGB:
+        description.named = color::Named::kAdobeRgb;
+        break;
+      case ::ColorPrimaries::BT2020:
+        description.named = color::Named::kBt2020;
+        break;
+      default:
+        return std::nullopt;
+      }
+    }
+    auto transfer = described.getTransfer();
+    switch (transfer.which()) {
+    case ::ColorDescription::Described::Transfer::SRGB:
+      description.transfer = Description::Transfer::kSrgb;
+      break;
+    case ::ColorDescription::Described::Transfer::LINEAR:
+      description.transfer = Description::Transfer::kLinear;
+      break;
+    case ::ColorDescription::Described::Transfer::GAMMA22:
+      description.transfer = Description::Transfer::kGamma22;
+      break;
+    case ::ColorDescription::Described::Transfer::BT1886:
+      description.transfer = Description::Transfer::kBt1886;
+      break;
+    case ::ColorDescription::Described::Transfer::PARAMETRIC: {
+      auto parameters = transfer.getParametric();
+      if (parameters.size() != 7) {
+        return std::nullopt;
+      }
+      description.transfer = Description::Transfer::kParametric;
+      for (unsigned index = 0; index < 7; ++index) {
+        description.parameters[index] = parameters[index];
+      }
+      break;
+    }
+    default:
+      return std::nullopt;
+    }
+    return desktop::compositor::description::colorSpaceOf(description, nullptr);
   }
 
   desktop::base::Executor &executor_;
@@ -1662,6 +1764,10 @@ private:
   uint32_t nextBuffer_ = 1;
   uint32_t showing_ = 0;
   uint32_t showingScale_ = kUnitScale;
+  // The color space the window's buffers are drawn in, null for sRGB, and one setColor gave for the
+  // next commit.
+  sk_sp<SkColorSpace> color_;
+  std::optional<sk_sp<SkColorSpace>> stagedColor_;
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;

@@ -472,6 +472,16 @@ chooses the format for later acquisitions, and a [window host](../library/ui/REA
 whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
 surfaces use it for their dark, see-through look; blurring what is behind them is not done.
 
+### Window colors
+
+A window's pixels are sRGB unless it says otherwise with `Window.setColor`, which describes the
+next commit's and later ones' primaries and transfer function, or names the space its output
+composes in, which `configure` reports as `color`. The compositor draws a described window's
+buffers converted into that space, clipping colors outside it, and never shows one as it is. Every
+output composes in sRGB; one whose display engine cannot convert to its display composes in the
+display's own space instead. See [the color proposal](color-proposal.md#windows), which also
+describes the displays' side.
+
 ### Ready fences
 
 A commit may carry `ready`, an event end whose peer is held by whatever is still drawing
@@ -1135,7 +1145,9 @@ the splash; see [the default wallpaper](../artwork/README.md#the-default-wallpap
 
 The Compositor reads the file when the setting names another path, or again after a read that
 failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG, GIF, WebP, AVIF and BMP decoders
-([the port](../ports/skia/README.md)), the first frame of an animated one, turns the picture upright by its EXIF orientation, and
+([the port](../ports/skia/README.md)), the first frame of an animated one, into sRGB from the profile
+the file carries, if it carries one ([color](color-proposal.md#composition)), turns the picture
+upright by its EXIF orientation, and
 composes it over the color into one opaque image the output's size
 ([wallpaper.h](compositor/wallpaper.h)). That happens again only when the output's size or scale,
 the placement or the color changes. The Scene copies the image pixel for pixel wherever it would
@@ -1155,8 +1167,6 @@ Limitations:
   last. How long has not been measured.
 - A file changed in place under the same path shows only once the setting next changes or the
   Compositor restarts.
-- Pixels are taken to be in the display's color space; an embedded profile is ignored. The
-  [color management proposal](color-proposal.md) plans otherwise.
 - On the GPU, the recorder uploads each composed image once and keeps its last 1,024 uploads
   ([vulkan.cpp](../library/drawing/vulkan.cpp)), so a replaced wallpaper's texture stays in GPU
   memory until newer uploads push it out.

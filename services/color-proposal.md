@@ -1,13 +1,12 @@
 # Proposal: color management
 
 Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phases 1 to 4 are built: each display is characterized
-([Characterizing a display](#characterizing-a-display)), and on the laptop the display engine
-converts the sRGB the compositor composes to it ([The display engine](#the-display-engine)) and
-warms it for the [night light](#night-light), all untried there yet. The rest is not built. Window buffers, the compositor's surfaces and swapchains,
-the wallpaper and the cursor carry no color space and are taken as sRGB, and Skia converts
-nothing. The Previewer turns a picture into sRGB from the profile the file carries
-([files.md](../library/ui/files.md#previews)).
+Phases 1 to 5 are built: each display is characterized
+([Characterizing a display](#characterizing-a-display)); on the laptop the display engine converts
+the sRGB the compositor composes to it ([The display engine](#the-display-engine)) and warms it for
+the [night light](#night-light), untried there yet; elsewhere composition converts to it; and a
+window may say what its pixels are ([Windows](#windows)). Every output still composes in sRGB:
+wide composition, and Vulkan's and Chromium's color spaces, are not built.
 
 This plans color management from the file or decoder to the light leaving the display: how a
 display is characterized, where content is converted to it, what the display engine does, how
@@ -223,9 +222,9 @@ ten even steps of mireds. Between changes one timer waits for the next sunrise, 
 most half an hour, since it counts no time the machine sleeps; with the night light off no timer
 runs. The log says `The night light is on, white at 3400 K.` and `The night light is off.`
 
-An output without an engine is not warmed yet, and the log says so once
-(`Output 0 (Virtual 1) cannot be warmed by the night light: nothing converts what it shows.`). The
-first conversion, once windows are tagged (phase 5), is where it would be warmed instead.
+An output without an engine, as under QEMU, is warmed by composing in a warmed space instead
+([Composition](#composition)), which converts every window while the night light is on and redraws
+the screen at each step.
 
 ## Composition
 
@@ -234,13 +233,22 @@ the characterization it chooses the composition space and works out the engine's
 reports both, with the characterization's source and the display's gamut coverage, through
 `Compositor.outputs` for Settings and the `displays` command.
 
-Built so far (phase 2): every output composes in sRGB, the standard space, as it always has, and
-an output whose engine converts is given the conversion from sRGB to its display's primaries
+Built so far (phases 2 and 5): every output composes in sRGB, the standard space, and an output
+whose engine converts is given the conversion from sRGB to its display's primaries
 (`Screen::convertColor`), or none for a display taken as sRGB, when it is opened and whenever its
 characterization changes. The log says each, as `Output 1's display engine converts sRGB to its
-display:` and the matrix. An output without an engine, as under QEMU, converts nothing yet, even
-for a space a person chose for it. `Compositor.outputs` reports the characterization but not yet
-the composition space or the transform.
+display:` and the matrix. An output without an engine composes on the CPU into a surface tagged
+with the display's own space, its primaries or profile's matrix with sRGB's curve, warmed by the
+night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
+draw to it; a display taken as sRGB with the night light off is tagged sRGB, which converts nothing
+that says nothing. A change of that space redraws the output. The GPU swapchain and workspace
+snapshots are tagged sRGB. Each window's buffers are drawn through `SkImage::reinterpretColorSpace`
+in the space its description names (`WindowService::sceneBuffer`), kept with each buffer so a
+raster buffer is not uploaded again at every commit; a window that says nothing is drawn as it was.
+The wallpaper is decoded into sRGB from its profile. `Compositor.outputs` reports the
+characterization but not the composition space or the transform. Checked under QEMU on 2026-11-19
+with `drive.py`: the night light warmed the screen, a caption's (33, 59, 125) becoming
+(33, 44, 63), and the golden images were unchanged with it off.
 
 - **Tagging.** The swapchain's images and the CPU path's raster surface are tagged with the
   composition space, and each window's image with its description, so Skia converts as it draws.
@@ -267,7 +275,7 @@ the composition space or the transform.
 
 ### Describing a window's pixels
 
-[window.capnp](compositor/window.capnp) gains a `ColorDescription`:
+[window.capnp](compositor/window.capnp) has a `ColorDescription` (built in phase 5):
 
 - **Primaries:** sRGB (which BT.709 shares), Display P3, Adobe RGB, BT.2020, or a white point and
   three primaries as chromaticities.
@@ -280,30 +288,32 @@ the composition space or the transform.
 
 `Window.setColor` sets the description the next commit applies, as Wayland's color management
 protocol does, and a window starts as sRGB. `configure` carries the preferred description with
-the size and scale, and a new generation when it changes, as when the window moves to another
-output or the person chooses another profile.
+the size and scale; every output prefers sRGB until outputs compose wide (phase 6), when it is the
+output's space and changes with a new generation, as when the window moves to another output or
+the person chooses another profile.
 
 Descriptions are parametric only. A program with an ICC profile converts with skcms in its own
 process, or finds a parametric description that matches, so the compositor never parses a
 profile a program gave it. Chromium and Skia both convert this way already. The compositor checks
-a description's numbers: finite, primaries around their white, and a curve skcms can invert.
+a description's numbers ([description.h](compositor/description.h), the `Window color descriptions`
+host test): finite, primaries that could be a display's (`display::color::plausible`), and a curve
+skcms takes as sRGB-like and can invert; otherwise `kInvalid`. The suite's window test checks that.
 
-`acquire` and `attach` gain `xrgb2101010` and `argb2101010` buffers, so a wide window's pixels
-are not banded by 8 bits.
+Not built: `acquire` and `attach` gaining `xrgb2101010` and `argb2101010` buffers, so a wide
+window's pixels are not banded by 8 bits (phase 6).
 
 ### The window library and the toolkit
 
-`Window::setColor` sets the description, and a `Frame` carries the preferred one. Toolkit windows
-stay sRGB, the description the interface's colors are chosen in
-([style.md](../library/ui/style.md)), but their raster surfaces are tagged sRGB, so a picture drawn
-into one with a profile of its own is converted rather than taken as bytes. A window host may
-choose to draw in the preferred description instead, in 10 bits on a wide output; Skia then
-converts the interface's sRGB colors as it draws them. The previews in Files and the file dialogs
-are the first to do so.
-
-The Previewer decodes into the description its client asks for, rather than always sRGB, so a
-Display P3 photograph keeps its gamut on the Lenovo, and the pixels
-[preview.capnp](../apps/previewer/preview.capnp) carries say what they are in.
+`Window::setColor` takes a standard space or the preferred one (built). Toolkit windows stay sRGB,
+the description the interface's colors are chosen in ([style.md](../library/ui/style.md)), and
+their surfaces are untagged, which is right while everything they draw is sRGB, as pictures the
+Previewer gives are. Proposed for phase 6, with wide outputs to need it: a frame carrying the
+preferred description; toolkit surfaces tagged sRGB, so a picture with a profile of its own is
+converted rather than taken as bytes; a window host that may draw in the preferred description, in
+10 bits on a wide output, with Skia converting the interface's sRGB colors as it draws them, the
+previews in Files and the file dialogs first; and the Previewer decoding into the description its
+client asks for rather than always sRGB, so a Display P3 photograph keeps its gamut on the Lenovo,
+with the pixels [preview.capnp](../apps/previewer/preview.capnp) carries saying what they are in.
 
 ### Vulkan
 
@@ -332,11 +342,13 @@ converted by the compositor wherever the composition space is wide.
 - **Decoding.** Skia's decoders read the profiles PNG (`iCCP`, `sRGB`, or `gAMA` with `cHRM`),
   JPEG (APP2) and WebP carry; GIF has none and is sRGB. Pictures are decoded in the process that
   shows them, the Previewer's restricted helper above all, with skcms converting.
-- **Gaps in the decoders.** Skia's AVIF decoder, over libavif, reads no profile at all, neither the
-  ICC profile nor the primaries and transfer function (CICP) an AVIF file can carry instead, so a
-  phone's Display P3 photograph is taken as sRGB; libavif gives both, and a Skia patch
-  ([ports/skia](../ports/skia/README.md)) would pass them on. Its PNG decoder, over libpng, does not
-  read `cICP`. A JPEG that marks Adobe RGB only in its EXIF interoperability index is read as sRGB.
+- **AVIF.** Upstream's AVIF decoder, over libavif, reads no profile at all, neither the ICC profile
+  nor the primaries and transfer function (CICP) an AVIF file can carry instead. A Skia patch
+  ([ports/skia](../ports/skia/README.md#patches), built in phase 5) takes the ICC profile, or else
+  the CICP primaries (BT.709, BT.2020, Display P3) and an SDR transfer function Skia describes
+  exactly, so a phone's Display P3 photograph keeps its colors.
+- **Gaps in the decoders.** The PNG decoder, over libpng, does not read `cICP`. A JPEG that marks
+  Adobe RGB only in its EXIF interoperability index is read as sRGB.
 - **Writing.** Skia is built without encoders, and nothing in the system writes pictures. Whatever
   first does, a screen capture or a picture copied to the clipboard, embeds its description: PNG's
   `cICP` for a named one, an ICC profile otherwise, which Skia's `SkWriteICCProfile` writes once
@@ -410,9 +422,10 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 3. **Profiles,** built; untried on the laptop. ICC files and `vcgt` curves, the regamma's table,
    and Settings' choice, with the night light on the same page.
 4. **Night light,** built; untried on the laptop, where only the display engine warms.
-5. **Described windows.** The protocol, the compositor's tagging and first conversion, the window
-   library and toolkit, the wallpaper's profile, the Previewer, and the AVIF decoder's profiles.
-   Wide content is converted correctly, clipped to sRGB.
+5. **Described windows,** built. The protocol, the compositor's tagging and first conversion,
+   composing in the display's space where nothing else converts (QEMU's night light and chosen
+   spaces), the window library, the wallpaper's profile and the AVIF decoder's. Wide content is
+   converted correctly, clipped to sRGB. The toolkit's and the Previewer's parts moved to phase 6.
 6. **Wide composition.** 10-bit swapchains and scanout, composing in the display's primaries on
    wide displays, the preferred description, 10-bit window buffers and wide previews.
 7. **Vulkan and Chromium.** The WSI's color spaces, and Chromium's display color spaces (in

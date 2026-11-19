@@ -1252,8 +1252,10 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context,
     // Undefined until the first frame drawn on it; Graphite tracks the layout from then on.
     auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
         size, textureInfo, VK_IMAGE_LAYOUT_UNDEFINED, device.queueFamily, image, {});
-    entry.surface =
-        SkSurfaces::WrapBackendTexture(result->recorder_.get(), texture, nullptr, nullptr);
+    // Tagged sRGB, the space the screen composes in, so images in other spaces are converted to
+    // it and images in none are taken as it.
+    entry.surface = SkSurfaces::WrapBackendTexture(result->recorder_.get(), texture,
+                                                   SkColorSpace::MakeSRGB(), nullptr);
     if (!entry.surface) {
       why = "Graphite could not draw on the display's images";
       return nullptr;

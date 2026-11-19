@@ -583,6 +583,32 @@ struct Chromaticities {
   white @3 :Chromaticity;
 }
 
+# What a window's pixels are (Window.setColor, and what `configure` prefers).
+struct ColorDescription {
+  union {
+    # The window's configuration's preferred description: its output's composition space, for the
+    # configuration the commit names.
+    preferred @0 :Void;
+
+    described :group {
+      primaries :union {
+        # A standard space's, other than custom.
+        named @1 :ColorPrimaries;
+        custom @2 :Chromaticities;
+      }
+      transfer :union {
+        srgb @3 :Void;
+        linear @4 :Void;
+        gamma22 @5 :Void;
+        # BT.1886's, a gamma of 2.4.
+        bt1886 @6 :Void;
+        # skcms's seven parameters, g, a, b, c, d, e and f: (ax + b)^g + e above d, cx + f below.
+        parametric @7 :List(Float32);
+      }
+    }
+  }
+}
+
 # A mode a display offers: its size in pixels and its refresh rate, and whether its color is sent
 # subsampled, with less detail than its brightness, since the link would not carry it whole (see
 # OutputMode in drivers/display.capnp).
@@ -811,11 +837,14 @@ interface Window {
   # within. `resized` says a person has resized this window by its frame since it opened, for a
   # client that sizes it to what it shows to stop at, as a file's preview does.
   #
+  # `color` is the description the window's output prefers, the space it composes in, which a
+  # window drawing in it is shown in without conversion (see setColor).
+  #
   # Answers immediately if `since` differs from the current generation; otherwise
   # waits for a change. Pass the last received generation to avoid missed updates.
   configure @0 (since :UInt32)
       -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool,
-          largestWidth :UInt32, largestHeight :UInt32, resized :Bool);
+          largestWidth :UInt32, largestHeight :UInt32, resized :Bool, color :ColorDescription);
 
   # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
@@ -1188,4 +1217,14 @@ interface Window {
   # which a person opening the application again does. kAccessDenied otherwise, and kNoCall for the
   # panel, an overlay or a dialog. See services/windows.md, Activation.
   activate @31 () -> ();
+
+  # What the pixels of the window's next commit, and of later ones until another call, are: their
+  # primaries and white point and their transfer function, or the configuration's preferred
+  # description. A window that never calls this is sRGB. The compositor converts each to the space
+  # its output composes in, clipping colors outside it. See services/color-proposal.md, Describing
+  # a window's pixels.
+  #
+  # kInvalid for chromaticities that are no display's, parameters that are not a curve the
+  # compositor can invert, or custom named primaries, which are given as chromaticities instead.
+  setColor @32 (description :ColorDescription) -> ();
 }

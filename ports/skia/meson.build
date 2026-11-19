@@ -26,6 +26,7 @@ skia_patch_program = find_program('patch')
 skia_patched_root = meson.current_build_dir() / 'patched'
 skia_patched_sources = []
 subdir('patched/src/gpu/graphite/vk')
+subdir('patched/src/codec')
 skia_patched_paths = []
 foreach patched : skia_patched_sources
   skia_patched_paths += patched.full_path().replace(skia_patched_root, '')
@@ -70,9 +71,8 @@ skia_codec_sources = files(
   '../../external/skia/src/codec/SkPngCodecBase.cpp',
   '../../external/skia/src/codec/SkPngCompositeChunkReader.cpp',
   '../../external/skia/src/codec/SkWebpCodec.cpp',
-  '../../external/skia/src/codec/SkAvifCodec.cpp',
   '../../external/skia/src/codec/SkWuffsCodec.cpp',
-)
+) + skia_patched_codec_sources
 skia_codec_flags = [
   '-DSK_CODEC_DECODES_ICO',
   '-DSK_CODEC_DECODES_JPEG',

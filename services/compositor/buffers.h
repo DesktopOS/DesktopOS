@@ -66,6 +66,12 @@ struct WindowMemory {
   // buffer, since a client takes turns between its buffers. Mutable, since the buffer is the
   // client's and only this is the compositor's to change as it draws.
   mutable std::shared_ptr<Mirror> mirror;
+
+  // The image last drawn from it in a window's color space (WindowService::sceneBuffer), the image
+  // it was made from and the space, kept so a raster image is not uploaded again at every commit.
+  mutable sk_sp<SkImage> described;
+  mutable uint32_t describedFrom = 0;
+  mutable sk_sp<SkColorSpace> describedSpace;
 };
 
 // A copy, made by the GPU backend composing now, of a buffer with pages that backend cannot sample:

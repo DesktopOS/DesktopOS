@@ -222,8 +222,10 @@ inline bool near(const Primaries &a, const Primaries &b, double tolerance) {
 // and green the highest, a triangle of some size around the white point, and a white near
 // daylight's.
 inline bool plausible(const Primaries &primaries) {
+  // A real chromaticity has no negative z: x and y sum to one at most, as Display P3's and
+  // BT.2020's reds do exactly.
   for (auto point : {primaries.red, primaries.green, primaries.blue, primaries.white}) {
-    if ((point.x <= 0) || (point.y <= 0) || (point.x + point.y >= 1)) {
+    if ((point.x <= 0) || (point.y <= 0) || (point.x + point.y > 1 + 1e-9)) {
       return false;
     }
   }

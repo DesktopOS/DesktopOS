@@ -854,6 +854,21 @@ profile_test = executable(
 )
 test('Display profiles', profile_test)
 
+# What a window's color description is drawn as, and the space an output with nothing to convert
+# for it composes in, with pixels drawn through Skia.
+description_test = executable(
+  'description-test',
+  files('compositor/description_test.cpp'),
+  link_with: skia_native_library,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + skia_public_flags + first_party_warning_flags,
+)
+test('Window color descriptions', description_test)
+
 # When composition goes back to the GPU after falling back to the CPU, with the clock passed in.
 recovery_test = executable(
   'recovery-test',

@@ -299,9 +299,8 @@ the system has: PNG, JPEG, GIF, WebP, AVIF, BMP, WBMP and ICO, and an SVG is dra
 EXIF orientation says, and one larger than asked for is made smaller to fit, keeping its
 proportions: JPEG decodes smaller itself, by eighths, and the rest decode whole and are drawn
 smaller, smoothed through mipmaps. Its colors are converted to sRGB from the color profile the file
-carries, if it carries one, and taken as sRGB otherwise. Skia's AVIF decoder reads neither the ICC
-profile nor the primaries and transfer function an AVIF file can carry, so an AVIF picture is taken
-as sRGB. A damaged file shows what decoded of it. A
+carries, if it carries one, and taken as sRGB otherwise; an AVIF file's primaries and transfer
+function count as its profile ([Skia's patch](../../ports/skia/README.md#patches)). A damaged file shows what decoded of it. A
 file larger than 128 MiB, or a picture of more than 64 Mi pixels as decoded, is too large.
 
 A GIF, WebP or AVIF with more than one frame is an animation. `open` answers its first frame and how

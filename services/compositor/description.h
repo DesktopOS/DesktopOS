@@ -1,0 +1,143 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   What a window's pixels are
+ *   Desktop Compositor
+ **********************************************************/
+#pragma once
+#include <array>
+#include <cmath>
+#include <display/color.h>
+#include <optional>
+
+#include "include/core/SkColorSpace.h"
+#include "modules/skcms/skcms.h"
+
+// A window's color description (Window.setColor's ColorDescription) as the compositor draws its
+// buffers: an SkColorSpace Skia converts from, or none for sRGB, which is what a window that says
+// nothing is. See services/color-proposal.md, Describing a window's pixels.
+namespace desktop::compositor::description {
+
+struct Description {
+  // The window's configuration's preferred description, its output's composition space.
+  bool preferred = false;
+  // Its primaries, by name or as chromaticities.
+  std::optional<display::color::Named> named = display::color::Named::kSrgb;
+  std::optional<display::color::Primaries> custom;
+  enum class Transfer { kSrgb, kLinear, kGamma22, kBt1886, kParametric };
+  Transfer transfer = Transfer::kSrgb;
+  // skcms's seven parameters, g, a, b, c, d, e and f, for kParametric.
+  std::array<float, 7> parameters{};
+};
+
+// The matrix from linear RGB to XYZ adapted to D50 that Skia takes, from ours.
+inline skcms_Matrix3x3 skcmsOf(const display::color::Matrix &matrix) {
+  skcms_Matrix3x3 converted;
+  for (size_t row = 0; row < 3; ++row) {
+    for (size_t column = 0; column < 3; ++column) {
+      converted.vals[row][column] = static_cast<float>(matrix.rows[row][column]);
+    }
+  }
+  return converted;
+}
+
+// The color space `described` names, `preferred` for the preferred description, or nothing for one
+// that names none: custom primaries that are no display's (display::color::plausible), or
+// parameters that are not finite or not a curve Skia can invert as an sRGB-like one. A description
+// that is sRGB gives null.
+inline std::optional<sk_sp<SkColorSpace>> colorSpaceOf(const Description &described,
+                                                       const sk_sp<SkColorSpace> &preferred) {
+  using namespace display::color;
+  if (described.preferred) {
+    return preferred && !preferred->isSRGB() ? preferred : nullptr;
+  }
+  skcms_Matrix3x3 gamut;
+  if (described.custom) {
+    if (!plausible(*described.custom)) {
+      return std::nullopt;
+    }
+    auto matrix = toXyzD50(*described.custom);
+    if (!matrix) {
+      return std::nullopt;
+    }
+    gamut = skcmsOf(*matrix);
+  } else {
+    switch (described.named.value_or(Named::kSrgb)) {
+    case Named::kSrgb:
+      gamut = SkNamedGamut::kSRGB;
+      break;
+    case Named::kDisplayP3:
+      gamut = SkNamedGamut::kDisplayP3;
+      break;
+    case Named::kAdobeRgb:
+      gamut = SkNamedGamut::kAdobeRGB;
+      break;
+    case Named::kBt2020:
+      gamut = SkNamedGamut::kRec2020;
+      break;
+    }
+  }
+  skcms_TransferFunction transfer;
+  switch (described.transfer) {
+  case Description::Transfer::kSrgb:
+    transfer = SkNamedTransferFn::kSRGB;
+    break;
+  case Description::Transfer::kLinear:
+    transfer = SkNamedTransferFn::kLinear;
+    break;
+  case Description::Transfer::kGamma22:
+    transfer = SkNamedTransferFn::k2Dot2;
+    break;
+  case Description::Transfer::kBt1886:
+    transfer = {2.4f, 1, 0, 0, 0, 0, 0};
+    break;
+  case Description::Transfer::kParametric: {
+    for (auto parameter : described.parameters) {
+      if (!std::isfinite(parameter)) {
+        return std::nullopt;
+      }
+    }
+    const auto &p = described.parameters;
+    transfer = {p[0], p[1], p[2], p[3], p[4], p[5], p[6]};
+    skcms_TransferFunction inverse;
+    if ((skcms_TransferFunction_getType(&transfer) != skcms_TFType_sRGBish) ||
+        !skcms_TransferFunction_invert(&transfer, &inverse)) {
+      return std::nullopt;
+    }
+    break;
+  }
+  }
+  auto space = SkColorSpace::MakeRGB(transfer, gamut);
+  if (!space) {
+    return std::nullopt;
+  }
+  return space->isSRGB() ? nullptr : space;
+}
+
+// The color space an output composes in when nothing converts what it shows, so composition
+// converts to the display itself: its primaries, or its profile's matrix, taken as responding as
+// sRGB does, warmed by the night light's `gains` in its linear RGB. Null for a display taken as
+// sRGB with the night light off, which needs nothing.
+inline sk_sp<SkColorSpace> displaySpaceOf(const display::color::Characterization &color,
+                                          const std::array<double, 3> &gains) {
+  using namespace display::color;
+  auto warm = (gains[0] != 1) || (gains[1] != 1) || (gains[2] != 1);
+  if ((color.primaries == kSrgb) && !color.toXyzD50 && !warm) {
+    return nullptr;
+  }
+  auto matrix = color.toXyzD50 ? color.toXyzD50 : toXyzD50(color.primaries);
+  if (!matrix) {
+    return nullptr;
+  }
+  // Warmed linear RGB is the display's times the gains, so XYZ comes from it divided by them.
+  for (size_t column = 0; column < 3; ++column) {
+    auto gain = gains[column] > 1e-3 ? gains[column] : 1e-3;
+    for (size_t row = 0; row < 3; ++row) {
+      matrix->rows[row][column] /= gain;
+    }
+  }
+  return SkColorSpace::MakeRGB(SkNamedTransferFn::kSRGB, skcmsOf(*matrix));
+}
+} // namespace desktop::compositor::description

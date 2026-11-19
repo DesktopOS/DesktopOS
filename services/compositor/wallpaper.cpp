@@ -12,6 +12,7 @@
 #include "include/codec/SkPixmapUtils.h"
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"
+#include "include/core/SkColorSpace.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkSurface.h"
@@ -81,9 +82,11 @@ sk_sp<SkImage> decode(sk_sp<SkData> encoded, const Output &output, Placement pla
     return nullptr;
   }
 
-  // No color space: the pixels are taken as the display's, as everything else drawn here is.
+  // In sRGB, converted from the profile the file carries, if it carries one, as windows that say
+  // nothing are sRGB; composition converts it on from there.
   SkBitmap pixels;
-  if (!pixels.tryAllocPixels(SkImageInfo::MakeN32Premul(size.width(), size.height()))) {
+  if (!pixels.tryAllocPixels(
+          SkImageInfo::MakeN32Premul(size.width(), size.height(), SkColorSpace::MakeSRGB()))) {
     why = "there is no memory for its " + std::to_string(size.width()) + "x" +
           std::to_string(size.height()) + " pixels";
     return nullptr;
@@ -171,7 +174,8 @@ sk_sp<SkImage> composeWallpaper(const sk_sp<SkImage> &picture, const Output &out
                                 Placement placement, uint32_t color) {
   auto width = static_cast<int>(output.width);
   auto height = static_cast<int>(output.height);
-  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32(width, height, kOpaque_SkAlphaType));
+  auto surface = SkSurfaces::Raster(
+      SkImageInfo::MakeN32(width, height, kOpaque_SkAlphaType, SkColorSpace::MakeSRGB()));
   if (!surface) {
     return nullptr;
   }

@@ -11,6 +11,7 @@
 #include "brightness.h"
 #include "buffers.h"
 #include "cursor-plane.h"
+#include "description.h"
 #include "display-scale.h"
 #include "floating.h"
 #include "frame.h"
@@ -1826,6 +1827,11 @@ private:
   // its display, warmed by the night light, unless it was given it already or converts nothing.
   // See services/color-proposal.md, The display engine.
   void sendColor(Output &output);
+  // The space the output's CPU surface composes in: sRGB where its display engine converts to the
+  // display, and otherwise the display's own, warmed by the night light, so composing converts to
+  // it. And recolor, which sends the engine's conversion or composes in a new space, redrawn whole.
+  sk_sp<SkColorSpace> compositionSpaceOf(const Output &output) const;
+  void recolor(Output &output);
   desktop::base::Task convertColor(uint32_t identifier,
                                    desktop::display::color::Characterization color, double kelvin,
                                    bool announce);
@@ -2286,8 +2292,8 @@ private:
     desktop::display::color::Characterization color;
     bool colorTransform = false;
     std::optional<std::pair<desktop::display::color::Characterization, double>> colorSent;
-    // The log has said the night light cannot warm it.
-    bool unwarmed = false;
+    // The space the CPU surface composes in (compositionSpaceOf).
+    sk_sp<SkColorSpace> composing;
     // The scale its EDID's size gives (scaleFor), the modes it offers, preferred first, and the
     // one it is lit at, as Display.outputs last listed them.
     std::optional<uint32_t> sizeScale;
@@ -6252,7 +6258,9 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
             false);
   }
 
-  auto surface = desktop::drawing::wrapRaster({output.pixels, width, height, stride});
+  output.composing = compositionSpaceOf(output);
+  auto surface =
+      desktop::drawing::wrapRaster({output.pixels, width, height, stride}, output.composing);
   if (!surface) {
     desktop::base::logError("A %ux%u mode of stride %u cannot be drawn into.", width, height,
                             stride);
@@ -6531,17 +6539,43 @@ void Screen::applyColor(Output &output, const desktop::display::color::Character
     desktop::base::logInfo("Output %u (%s) shows %s.", output.identifier, output.connector.c_str(),
                            desktop::display::color::describe(color).c_str());
   }
+  recolor(output);
+}
+
+sk_sp<SkColorSpace> Screen::compositionSpaceOf(const Output &output) const {
+  using namespace desktop::display::color;
+  if (!output.colorTransform) {
+    auto gains = nightKelvin_ != kNeutralKelvin ? nightGains(output.color.primaries, nightKelvin_)
+                                                : std::array<double, 3>{1, 1, 1};
+    if (auto space = desktop::compositor::description::displaySpaceOf(output.color, gains)) {
+      return space;
+    }
+  }
+  return SkColorSpace::MakeSRGB();
+}
+
+void Screen::recolor(Output &output) {
   sendColor(output);
+  if (!output.surface) {
+    return;
+  }
+  auto space = compositionSpaceOf(output);
+  if (SkColorSpace::Equals(space.get(), output.composing.get())) {
+    return;
+  }
+  const auto &area = output.scene.output();
+  auto surface =
+      desktop::drawing::wrapRaster({output.pixels, area.width, area.height, output.stride}, space);
+  if (!surface) {
+    return;
+  }
+  output.composing = std::move(space);
+  output.surface = std::move(surface);
+  output.scene.damage({0, 0, area.width, area.height});
+  wake(output);
 }
 
 void Screen::sendColor(Output &output) {
-  if (!output.colorTransform && (nightKelvin_ != desktop::display::color::kNeutralKelvin) &&
-      !output.unwarmed) {
-    output.unwarmed = true;
-    desktop::base::logInfo("Output %u (%s) cannot be warmed by the night light: nothing converts "
-                           "what it shows.",
-                           output.identifier, output.connector.c_str());
-  }
   auto wanted = std::pair(output.color, nightKelvin_);
   if (!output.colorTransform || !output.display || (output.colorSent == wanted)) {
     return;
@@ -7910,7 +7944,7 @@ desktop::base::Task Screen::followNight() {
         nightKelvin_ =
             step == kNightSteps ? target : 1e6 / (from + (to - from) * step / kNightSteps);
         for (auto &output : outputs_) {
-          sendColor(*output);
+          recolor(*output);
         }
         if (step < kNightSteps) {
           nightTimer_.set(desktop::base::Deadline(

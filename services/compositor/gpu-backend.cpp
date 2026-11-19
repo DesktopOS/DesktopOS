@@ -294,8 +294,10 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
     return nullptr;
   }
   auto &recorder = display_->recorder();
-  auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
-                                kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
+  // In the space the screen composes in, so described windows are converted once, as on it.
+  auto info =
+      SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                        kBGRA_8888_SkColorType, kOpaque_SkAlphaType, SkColorSpace::MakeSRGB());
   auto surface = SkSurfaces::RenderTarget(&recorder, info);
   if (!surface) {
     return nullptr;

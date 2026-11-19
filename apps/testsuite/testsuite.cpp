@@ -16583,6 +16583,51 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     }
   }
 
+  // Every output composes in sRGB, which configure prefers; a window may say its pixels are another
+  // space or the preferred one, but not chromaticities that are no display's. See
+  // services/color-proposal.md, Describing a window's pixels.
+  {
+    auto preferred = configured.results().getColor();
+    if (!preferred.isDescribed() || !preferred.getDescribed().getPrimaries().isNamed() ||
+        (preferred.getDescribed().getPrimaries().getNamed() != ::ColorPrimaries::SRGB) ||
+        !preferred.getDescribed().getTransfer().isSrgb()) {
+      desktop::base::logError("  the window's configuration prefers another space than sRGB.");
+      ++failures;
+    }
+    auto describe = [&](auto fill) {
+      auto request = client.setColorRequest();
+      fill(request.initDescription());
+      return request.send();
+    };
+    auto p3 = co_await describe([](::ColorDescription::Builder description) {
+      auto described = description.initDescribed();
+      described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
+      described.getTransfer().setSrgb();
+    });
+    auto again = co_await describe(
+        [](::ColorDescription::Builder description) { description.setPreferred(); });
+    auto impossible = co_await describe([](::ColorDescription::Builder description) {
+      auto described = description.initDescribed();
+      auto custom = described.getPrimaries().initCustom();
+      auto set = [](::Chromaticity::Builder point, float x, float y) {
+        point.setX(x);
+        point.setY(y);
+      };
+      set(custom.initRed(), 0.64f, 0.33f);
+      set(custom.initGreen(), 0.3f, 0.6f);
+      set(custom.initBlue(), 0.15f, 0.06f);
+      set(custom.initWhite(), 0.6f, 0.3f);
+      described.getTransfer().setSrgb();
+    });
+    if (!p3.ok() || !again.ok() || (impossible.status() != desktop::SystemCallError::kInvalid)) {
+      desktop::base::logError("  setColor answered %ld for Display P3, %ld for the preferred space "
+                              "and %ld for a white outside the primaries.",
+                              static_cast<long>(p3.status()), static_cast<long>(again.status()),
+                              static_cast<long>(impossible.status()));
+      ++failures;
+    }
+  }
+
   if (!generation) {
     debugf("  a configuration nobody has ever made, which is a window nothing placed.\n");
     ++failures;

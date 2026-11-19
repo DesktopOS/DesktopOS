@@ -380,6 +380,13 @@ public:
   // configuration and content buffers are unchanged.
   base::Async<bool> setTitle(std::string_view title);
 
+  // What the pixels of the window's next commit and later ones are (Window.setColor): a standard
+  // space's primaries with sRGB's transfer function, or kPreferred, the space its output composes
+  // in. A window that never says is sRGB. False if not open or refused. See
+  // services/color-proposal.md, Describing a window's pixels.
+  enum class Color { kSrgb, kDisplayP3, kAdobeRgb, kBt2020, kPreferred };
+  base::Async<bool> setColor(Color color);
+
   // Requests an overlay's position and size in logical units, and returns where the compositor put
   // it, which may be smaller or moved in to keep it on screen. False for a non-overlay window or a
   // refused request.

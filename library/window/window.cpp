@@ -626,6 +626,36 @@ base::Async<bool> Window::setTitle(std::string_view title) {
   co_return answer.ok() && valid();
 }
 
+base::Async<bool> Window::setColor(Color color) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.setColorRequest();
+  auto description = request.initDescription();
+  if (color == Color::kPreferred) {
+    description.setPreferred();
+  } else {
+    auto described = description.initDescribed();
+    described.getTransfer().setSrgb();
+    switch (color) {
+    case Color::kDisplayP3:
+      described.getPrimaries().setNamed(::ColorPrimaries::DISPLAY_P3);
+      break;
+    case Color::kAdobeRgb:
+      described.getPrimaries().setNamed(::ColorPrimaries::ADOBE_RGB);
+      break;
+    case Color::kBt2020:
+      described.getPrimaries().setNamed(::ColorPrimaries::BT2020);
+      break;
+    default:
+      described.getPrimaries().setNamed(::ColorPrimaries::SRGB);
+      break;
+    }
+  }
+  auto answer = co_await request.send();
+  co_return answer.ok() && valid();
+}
+
 base::Async<bool> Window::setCursor(std::string_view name) {
   if (!state_) {
     co_return false;
