@@ -44,6 +44,7 @@
 #include <ui/files/browser.h>
 #include <unistd.h>
 #include <vector>
+#include <window.rpc.h>
 #include <window/drag.h>
 
 // The broker of security.md: opens programs as themselves, with what their declarations give them
@@ -1058,7 +1059,33 @@ private:
     if (!files.empty()) {
       (void)co_await remember(running.application, files);
     }
+    (void)co_await allowActivation(running.application, running.session);
     co_return SystemCallError::kSuccess;
+  }
+
+  // Lets the running instance bring one of its windows forward, as a person opening it again
+  // expects (services/windows.md, Activation). An instance that cannot still has its opening.
+  base::Async<bool> allowActivation(std::string application, uint64_t session) {
+    auto opened = co_await base::openService(executor_, "windows");
+    if (!opened.ok()) {
+      base::logWarning(
+          "%s may not bring its window forward, as the compositor is unavailable: %ld.",
+          application.c_str(), static_cast<long>(opened.status()));
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Compositor::kInterfaceId);
+    rpc::Compositor::Client compositor(transport);
+    transport.start();
+    auto request = compositor.allowActivationRequest();
+    request.setSession(session);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      base::logWarning("%s may not bring its window forward: %ld.", application.c_str(),
+                       static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
   }
 
   bool readRegistry() {

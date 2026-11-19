@@ -484,6 +484,12 @@ public:
   // services/windows.md, Layout and decorations.
   base::Async<bool> setFullscreen(bool enabled, bool *fullscreen = nullptr);
 
+  // Brings this window forward and gives it focus, showing its workspace and its tab, as a person
+  // choosing it would. Only once the program has been allowed to, which the Open service does as it
+  // gives a running single instance an opening; false otherwise, or for the panel, an overlay or a
+  // dialog. See services/windows.md, Activation.
+  base::Async<bool> activate();
+
   // Sets the cursor shown over this window's content, by name in the Cursors icon set (the
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
   // the compositor has no cursor by that name, leaving the previous one.

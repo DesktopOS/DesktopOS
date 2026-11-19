@@ -550,8 +550,10 @@ struct WorkspaceTarget {
 # setBrightness and changing workspaces. Without it those fail with kAccessDenied.
 # `windows:displays` is what arranges the displays (placeOutput), as Settings does. `windows:trusted`
 # is what makes a trusted window, which only the Policy service is given, and `windows:automate`
-# what lists the windows and reaches their controls (windows and automate). Who a caller is comes
-# from its connection (Provider.connect), never from a message.
+# what lists the windows and reaches their controls (windows and automate). `windows:activate`, which
+# only the Open service is given, lets a program bring one of its windows forward
+# (allowActivation). Who a caller is comes from its connection (Provider.connect), never from a
+# message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -730,6 +732,13 @@ interface Compositor {
   # use, and kAccessDenied without `windows:displays` or `windows:desktop`. See
   # services/windows.md, Workspaces.
   placeOutput @23 (output :UInt32, x :Int32, y :Int32) -> ();
+
+  # Lets the program `session`, as the Loader names it (Provider.connect), bring one of its windows
+  # forward with Window.activate, once, within the next ten seconds, as the Open service does when
+  # it gives a running single instance an opening (services/open.md#single-instances). Allowing it
+  # again replaces what it was allowed. kAccessDenied without `windows:activate`. See
+  # services/windows.md, Activation.
+  allowActivation @24 (session :UInt64) -> ();
 }
 
 interface Window {
@@ -1111,4 +1120,11 @@ interface Window {
   # another while one waits. kNoCall for the trusted window, whose questions only a person may
   # answer, and for a window that takes no input. See services/windows.md, Automation.
   automation @30 () -> (automation :UInt32 $Rpc.handle(channel));
+
+  # Brings this window forward and gives it focus, as a person choosing it would: the workspace it is
+  # on is shown, it is shown in its stack, it is raised if it floats, and another window's
+  # fullscreen there ends. Only once its program has been allowed to (Compositor.allowActivation),
+  # which a person opening the application again does. kAccessDenied otherwise, and kNoCall for the
+  # panel, an overlay or a dialog. See services/windows.md, Activation.
+  activate @31 () -> ();
 }

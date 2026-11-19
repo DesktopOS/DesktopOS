@@ -909,6 +909,18 @@ trusted_test = executable(
 )
 test('trusted path input', trusted_test)
 
+# Which programs may bring a window forward, with the clock passed in.
+activation_test = executable(
+  'activation-test',
+  files('compositor/activation_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('window activation', activation_test)
+
 # Application playback owns one device connection and mixes shared input pools.
 capnp_schemas += {'playback': 'services/audio/playback.capnp'}
 program_libraries += {'Audio': ['settings', 'bar']}

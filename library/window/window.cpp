@@ -581,6 +581,14 @@ base::Async<bool> Window::setFullscreen(bool enabled, bool *fullscreen) {
   co_return true;
 }
 
+base::Async<bool> Window::activate() {
+  if (!state_) {
+    co_return false;
+  }
+  auto answer = co_await state_->window.activateRequest().send();
+  co_return answer.ok();
+}
+
 base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                       Rectangle *granted) {
   if (!state_) {

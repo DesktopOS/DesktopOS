@@ -202,6 +202,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 kRefused, "listing the windows with windows:desktop alone");
   checks.expect(run(loose, {"launch", "--uses", "windows:automate", "windows", "automate"}),
                 kAllowed, "listing the windows with windows:automate");
+  checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "activate"}),
+                kRefused, "letting a program bring a window forward with windows:desktop alone");
+  checks.expect(run(loose, {"launch", "--uses", "windows:activate", "windows", "activate"}),
+                kAllowed, "letting a program bring a window forward with windows:activate");
   checks.expect(run(loose, {"windows", "clipboard"}), kAllowed,
                 "reading the clipboard while a window of its own has focus");
   checks.expect(clipboardBehind(loose), kRefused,

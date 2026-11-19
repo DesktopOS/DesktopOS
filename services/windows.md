@@ -1164,7 +1164,8 @@ Limitations:
 Keyboard focus is click-to-focus: a press of any button anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
 it goes away, or its workspace is hidden. A new window is given focus when it is created, and a
-tab when it is shown. When the focused window closes, focus goes to the tab its stack shows next,
+tab when it is shown, and a program a person has just opened again may bring one of its windows
+forward ([Activation](#activation)). When the focused window closes, focus goes to the tab its stack shows next,
 or to the newest remaining window on the current output if the stack went with it, or to none
 when that output shows none (`Seat::place`, tested on the build machine). Rearranging the layout
 does not change it. Pointer focus follows hit testing and grabs.
@@ -1220,6 +1221,23 @@ generic icon. A press on the icon, or beside it in the caption's padding, asks t
 [menu](#window-menus) and does not move the window. The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
+
+### Activation
+
+`Window.activate` brings a window forward as a person choosing it would: the workspace it is on is
+shown, it becomes the tab its stack shows, it is raised if it floats, another window's fullscreen
+there ends, and it takes focus. A program may do it only just after a person has opened it again:
+the Open service, which alone declares `windows:activate`, calls `Compositor.allowActivation` with
+the program's session as it gives a running [single instance](open.md#single-instances) an opening,
+and the program may then activate one window, once, within ten seconds
+([activation.h](compositor/activation.h), tested on the build machine as `window activation`).
+Otherwise the call fails with `kAccessDenied`, so a program cannot pull the screen to itself
+unasked; the panel, overlays and dialogs get `kNoCall`. The application decides which window an
+opening brings forward, or opens a new one instead, which takes focus as any new window does.
+
+The suite's `useActivation` starts a child of itself whose window is a tab hidden behind the suite's
+own and shows a new workspace: the child's activation is refused until the suite allows its session,
+then shows the first workspace with the child's tab focused, and is refused again.
 
 ### Keyboard text
 

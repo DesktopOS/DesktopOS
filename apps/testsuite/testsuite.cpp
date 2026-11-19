@@ -19554,6 +19554,251 @@ static int openPresented() {
   return failures;
 }
 
+// TestSuite --activation-child: opens a window, writes 'o' on startup handle 1 once it has, and
+// then for each byte written to it asks to bring the window forward, answering 'y' or 'n'. Ends
+// when the channel closes. useActivation drives it, since a program is allowed by its session,
+// which only a launcher learns.
+static int activationChild() {
+  desktop::base::Channel channel(
+      desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
+  desktop::base::Executor executor;
+  if (!channel.valid() || !executor.valid()) {
+    return 1;
+  }
+  desktop::window::Window window(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::base::Channel &channel,
+                    desktop::window::Window &window, int &failures) -> desktop::base::Task {
+    auto send = [&channel](char byte) {
+      try {
+        channel.write(&byte, 1);
+        return true;
+      } catch (const std::exception &) {
+        return false;
+      }
+    };
+    if (!co_await window.open("Activation child") || !send('o')) {
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+    for (;;) {
+      char byte = 0;
+      size_t size = 1;
+      size_t handles = 0;
+      try {
+        if (!channel.tryRead(&byte, &size, nullptr, &handles)) {
+          if (co_await desktop::base::Awaitable(executor, channel.handle()) !=
+              desktop::SystemCallError::kSuccess) {
+            break;
+          }
+          continue;
+        }
+      } catch (const std::exception &) {
+        break;
+      }
+      if (!send(co_await window.activate() ? 'y' : 'n')) {
+        break;
+      }
+    }
+    executor.stop();
+  }(executor, channel, window, failures));
+  executor.run();
+  window.stop();
+  executor.drain();
+  window.close();
+  return failures;
+}
+
+// A program brings one of its windows forward only once it is allowed to, once, as the Open service
+// allows it when it gives a running single instance an opening: the window's workspace is shown and
+// it becomes the tab its stack shows, with focus. A child of the suite owns the window, under a tab
+// of the suite's own, and the suite then shows a new workspace. See services/windows.md,
+// Activation.
+static int useActivation() {
+  debugf("Bringing a window forward:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::base::Channel loaderChannel;
+  desktop::base::Channel windowsChannel;
+  if (auto status = openService("loader", loaderChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+  if (auto status = openService("windows", windowsChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client loaderTransport(executor, std::move(loaderChannel),
+                                             desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(loaderTransport);
+  loaderTransport.start();
+  desktop::base::rpc::Client transport(executor, std::move(windowsChannel),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+  desktop::window::Window cover(executor);
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                    desktop::rpc::Compositor::Client &compositor, desktop::window::Window &cover,
+                    int &failures) -> desktop::base::Task {
+    auto fail = [&failures](const char *what) {
+      debugf("  %s\n", what);
+      ++failures;
+    };
+
+    desktop::base::ChannelPair pair;
+    try {
+      pair = desktop::base::Channel::create();
+    } catch (const std::exception &) {
+      fail("a channel could not be made.");
+      executor.stop();
+      co_return;
+    }
+    auto request = loader.launchRequest();
+    request.setName("TestSuite");
+    auto arguments = request.initArguments(2);
+    arguments.set(0, "TestSuite");
+    arguments.set(1, "--activation-child");
+    request.initHandleIds(1).set(0, 1);
+    request.handles.handles.emplace_back(
+        desktop::base::OwnedHandle(desktop::Handle(static_cast<uint64_t>(pair.second.release()))));
+    auto launched = co_await request.send();
+    if (!launched.ok()) {
+      fail("the child could not be started.");
+      executor.stop();
+      co_return;
+    }
+    auto child = launched.handles.process.take();
+    auto session = launched.results().getSession();
+    auto &channel = pair.first;
+
+    // The child's answer to the last byte written, or 0 once it has gone.
+    auto answer = [&]() -> desktop::base::Async<char> {
+      for (;;) {
+        char byte = 0;
+        size_t size = 1;
+        size_t handles = 0;
+        try {
+          if (channel.tryRead(&byte, &size, nullptr, &handles)) {
+            co_return byte;
+          }
+        } catch (const std::exception &) {
+          co_return 0;
+        }
+        if (co_await desktop::base::Awaitable(executor, channel.handle()) !=
+            desktop::SystemCallError::kSuccess) {
+          co_return 0;
+        }
+      }
+    };
+    auto activate = [&]() -> desktop::base::Async<char> {
+      char byte = 'a';
+      try {
+        channel.write(&byte, 1);
+      } catch (const std::exception &) {
+        co_return 0;
+      }
+      co_return co_await answer();
+    };
+    auto allow = [&]() {
+      auto allowing = compositor.allowActivationRequest();
+      allowing.setSession(session);
+      return allowing.send();
+    };
+    auto shown = [&]() -> desktop::base::Async<uint32_t> {
+      auto listing = compositor.workspacesRequest();
+      listing.setSince(0);
+      auto listed = co_await listing.send();
+      co_return listed.ok() ? listed.results().getShown() : 0;
+    };
+    // Whether the child's window is shown and focused.
+    auto inFront = [&]() -> desktop::base::Async<bool> {
+      auto listing = compositor.windowsRequest();
+      listing.setSince(0);
+      auto listed = co_await listing.send();
+      if (!listed.ok()) {
+        co_return false;
+      }
+      for (auto window : listed.results().getWindows()) {
+        if (std::string_view(window.getTitle().cStr()) == "Activation child") {
+          co_return window.getShown() && window.getFocused();
+        }
+      }
+      co_return false;
+    };
+
+    // Where the suite's windows go back to is forgotten, so both open as tabs of one stack.
+    auto reset = [&](uint32_t workspace) {
+      auto resetting = compositor.resetWorkspaceRequest();
+      resetting.setWorkspace(workspace);
+      return resetting.send();
+    };
+    uint32_t made = 0;
+    auto home = co_await shown();
+    (void)co_await reset(home);
+    if (co_await answer() != 'o') {
+      fail("the child's window did not open.");
+    } else if (co_await activate() != 'n') {
+      fail("a window was brought forward without its program being allowed to.");
+    } else if (!co_await cover.open("Activation cover") || co_await inFront()) {
+      fail("the suite's window did not open as the tab shown over the child's.");
+    } else {
+      auto creating = compositor.createWorkspaceRequest();
+      creating.setName("");
+      auto created = co_await creating.send();
+      made = created.ok() ? created.results().getWorkspace() : 0;
+      if (!made || (co_await shown() != made)) {
+        fail("a new workspace was not made and shown.");
+      } else if (!(co_await allow()).ok()) {
+        fail("the suite, given windows:activate, could not allow the child.");
+      } else if (co_await activate() != 'y') {
+        fail("an allowed window was not brought forward.");
+      } else if ((co_await shown() != home) || !co_await inFront()) {
+        fail("bringing a window forward did not show its workspace and tab and give it focus.");
+      } else if (co_await activate() != 'n') {
+        fail("a window was brought forward twice for one allowance.");
+      }
+    }
+
+    // The child ends as its channel closes.
+    channel = desktop::base::Channel();
+    if (co_await desktop::base::Awaitable(executor, child.handle()) !=
+        desktop::SystemCallError::kSuccess) {
+      fail("waiting for the child failed.");
+    } else {
+      long code = -1;
+      child.tryExitCode(&code);
+      if (code) {
+        fail("the child failed.");
+      }
+    }
+    if (made) {
+      auto erasing = compositor.deleteWorkspaceRequest();
+      erasing.setWorkspace(made);
+      (void)co_await erasing.send();
+    }
+    (void)co_await reset(home);
+    executor.stop();
+  }(executor, loader, compositor, cover, failures));
+  executor.run();
+
+  cover.stop();
+  transport.stop();
+  loaderTransport.stop();
+  executor.drain();
+  cover.close();
+  transport.close();
+  loaderTransport.close();
+  return failures;
+}
+
 // A tab hidden behind another has its commits answered at most about once a second, so an
 // animation no one can see costs little, while the tab shown is answered as before. See
 // services/windows.md.
@@ -30419,6 +30664,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--pseudoterminal-child")) {
     return pseudoterminalChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--activation-child")) {
+    return activationChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--terminal")) {
     return terminalChild();
   }
@@ -31352,6 +31600,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("openPresented", openPresented)) {
+    return result;
+  }
+
+  if (auto result = runTest("useActivation", useActivation)) {
     return result;
   }
 

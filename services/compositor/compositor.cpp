@@ -6,6 +6,7 @@
  *   Compositor
  *   Desktop Core Program
  **********************************************************/
+#include "activation.h"
 #include "arrangement.h"
 #include "brightness.h"
 #include "buffers.h"
@@ -961,6 +962,15 @@ public:
   bool requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
                          desktop::SystemCallError &error);
 
+  // Lets the program `session` bring one of its windows forward, as Compositor.allowActivation
+  // asks.
+  void allowActivation(uint64_t session) { activations_.allow(session, monotonicNow()); }
+
+  // Handles Window.activate for `window`, a window of the program `session`: shows the workspace it
+  // is on and it within its stack, raises it if it floats, and gives it focus, once its program was
+  // allowed to. kAccessDenied otherwise. See services/windows.md, Activation.
+  desktop::SystemCallError activate(uint32_t window, uint64_t session);
+
   // Visibility after workspace, tab and fullscreen filtering, including the panel and overlays.
   bool visible(uint32_t window);
 
@@ -1826,6 +1836,9 @@ private:
   desktop::compositor::Workspaces workspaces_;
   Seat seat_;
   std::vector<Entry> windows_;
+
+  // The programs allowed to bring one of their windows forward. See activate.
+  desktop::compositor::Activations activations_;
   std::vector<Overlay> overlays_;
   uint32_t trusted_ = 0;
   uint32_t nextWindow_ = 1;
@@ -2554,6 +2567,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         [this, identifier](bool enabled, bool &fullscreen, desktop::SystemCallError &error) {
           return requestFullscreen(identifier, enabled, fullscreen, error);
         });
+    service->allowActivate([this, identifier, session] { return activate(identifier, session); });
   }
   if (!overlay) {
     service->setMenu([this, identifier, application, session,
@@ -5238,6 +5252,38 @@ bool Screen::requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
   return true;
 }
 
+desktop::SystemCallError Screen::activate(uint32_t window, uint64_t session) {
+  const auto *entry = entryFor(window);
+  if (!entry || entry->withdrawn) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  if (!activations_.take(session, monotonicNow())) {
+    desktop::base::logInfo("%s asked to bring a window forward, which it was not allowed to.",
+                           entry->application.c_str());
+    return desktop::SystemCallError::kAccessDenied;
+  }
+  if (auto *workspace = workspaces_.holding(window)) {
+    // Another window's fullscreen there ends, as focusing it would end it, and the window is the
+    // tab its stack shows and the one its workspace focuses when shown.
+    if (auto fullscreen = workspace->fullScreen(); fullscreen && fullscreen != window) {
+      workspace->fullScreen(0);
+    }
+    if (workspace->layout.holds(window)) {
+      workspace->layout.select(window);
+    }
+    workspace->focus = window;
+    auto position = workspaces_.find(workspace->identifier);
+    if ((workspace != workspaces_.shownOn(workspace->output)) ||
+        (position != workspaces_.position())) {
+      showWorkspace(position);
+    }
+  }
+  arrange(window);
+  focus(window);
+  wake();
+  return desktop::SystemCallError::kSuccess;
+}
+
 bool Screen::visible(uint32_t window) {
   const auto *entry = entryFor(window);
   if (!entry || entry->withdrawn || entry->hidden) {
@@ -7498,10 +7544,11 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    uint64_t session, bool desktop, bool trusted, bool automate, bool displays)
+                    uint64_t session, bool desktop, bool trusted, bool automate, bool displays,
+                    bool activate)
       : screen_(screen), settings_(settings), application_(std::move(application)),
         session_(session), desktop_(desktop), trusted_(trusted), automate_(automate),
-        displays_(displays) {}
+        displays_(displays), activate_(activate) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -7841,6 +7888,19 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled allowActivation(AllowActivationContext context) override {
+    if (!activate_) {
+      desktop::base::logWarning("%s may not allow a program to bring its windows forward: it was "
+                                "not given windows:activate.",
+                                application_.c_str());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    screen_.allowActivation(context.params().getSession());
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -7878,8 +7938,8 @@ private:
   DisplaySettings &settings_;
 
   // The program this connection is for, as the Loader named it, and whether its manifest gave it
-  // `windows:desktop`, `windows:trusted`, `windows:automate` and `windows:displays`. See
-  // Provider.connect.
+  // `windows:desktop`, `windows:trusted`, `windows:automate`, `windows:displays` and
+  // `windows:activate`. See Provider.connect.
   std::string application_;
   // The program's session, as the Loader names it to its services.
   uint64_t session_ = 0;
@@ -7887,6 +7947,7 @@ private:
   bool trusted_;
   bool automate_;
   bool displays_;
+  bool activate_;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -7960,11 +8021,13 @@ public:
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "automate"; });
     auto displays =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "displays"; });
+    auto activate =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "activate"; });
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
         screen_, settings_, parameters.getApplication().cStr(), parameters.getSession(), desktop,
-        trusted, automate, displays);
+        trusted, automate, displays, activate);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

@@ -194,6 +194,9 @@ public:
   // afterwards, or returns false with the error to report. See Window.setFullscreen.
   using Fullscreen = std::function<bool(bool, bool &, desktop::SystemCallError &)>;
 
+  // Brings this window forward, or returns the error to report. See Window.activate.
+  using Activate = std::function<desktop::SystemCallError()>;
+
   // Starts a drag of this window's (Window.drag) with items and files already checked, its
   // actions, and its icon's size and hotspot in logical units, setting the icon's channel, which is
   // invalid without one; or returns false with the error to report.
@@ -348,6 +351,9 @@ public:
 
   // Lets this window ask to be fullscreen; every window that can be is given this.
   void allowFullscreen(Fullscreen request) { fullscreenRequest_ = std::move(request); }
+
+  // Lets this window ask to be brought forward; every window a program may activate is given this.
+  void allowActivate(Activate request) { activateRequest_ = std::move(request); }
 
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
@@ -973,6 +979,19 @@ public:
       co_return;
     }
     context.results().setFullscreen(fullscreen);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled activate(ActivateContext context) override {
+    if (!activateRequest_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    if (auto error = activateRequest_(); error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -1616,6 +1635,7 @@ private:
   Targets targets_;
   Menu menu_;
   Fullscreen fullscreenRequest_;
+  Activate activateRequest_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;
   Drag drag_;

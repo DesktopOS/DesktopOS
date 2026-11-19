@@ -90,7 +90,8 @@ anywhere else is another application.
   and the arguments the program would have been started with: its own launch entry's, as the
   launcher chose it, or its own claimant's, never anything a caller passes. An empty one is the
   application opened again with nothing to act on, Haiku's silent relaunch, which most answer by
-  bringing their window forward.
+  bringing their window forward. As it writes each opening, the service lets the instance do that
+  once ([activation](windows.md#activation)), which a program cannot do unasked.
 - **The roster forgets an instance that has gone.** It is dropped when its openings channel is
   found closed, as when it ends, or closes the channel as it starts to stop, and the next opening
   starts another. An instance that leaves its openings unread until the channel fills makes later
