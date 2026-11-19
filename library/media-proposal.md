@@ -3,7 +3,7 @@
 Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Built
 so far: the [related work](#related-work) marked there, and the first part of
 [phase 1](#phases), the [media engine](media/README.md) playing H.264 and AV1 films and AAC and
-Opus sound from MP4 and ADTS files in the preview. What exists today is a preview in Files and the file dialogs that shows pictures,
+Opus sound from MP4 and ADTS files in the preview, and HEVC, VP8 and VP9 films. What exists today is a preview in Files and the file dialogs that shows pictures,
 animations, documents and recordings ([files.md](ui/files.md#previews)), decoding on the laptop's
 video engine through VA-API ([drivers/video.md](../drivers/video.md)), and Chromium, which plays
 video with its own FFmpeg. This page is the plan for the system to play video itself, in both the
@@ -254,8 +254,8 @@ Each can be tested and committed by itself.
 
 1. **Software video in the preview.** The container readers, the software decoders and AAC, the
    clock, seeking, and video through pages at the preview's size. Testable under QEMU. MP4,
-   QuickTime and ADTS, H.264, AV1, AAC and Opus are built; HEVC (libhevc), VP8 and VP9 (libvpx),
-   WebM and Matroska (libwebm) and Vorbis in a container are next. MPEG-2 waits for the transport
+   QuickTime and ADTS, H.264, HEVC, VP8, VP9, AV1, AAC and Opus are built; WebM and Matroska
+   (libwebm) and Vorbis in a container are next. MPEG-2 waits for the transport
    and program stream readers that carry it.
 2. **The viewer**, on the control it shares with the preview.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and

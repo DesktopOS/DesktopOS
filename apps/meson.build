@@ -1235,6 +1235,7 @@ program_sources += {
   ) + media_sources,
 }
 program_schemas += {'Previewer': ['preview', 'playback']}
+program_archives += {'Previewer': media_archives}
 program_libraries += {
   'Previewer': [
     'skia',

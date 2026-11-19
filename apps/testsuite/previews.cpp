@@ -519,6 +519,8 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
   };
   for (auto filmed : {Filmed{"bear.mp4", "MP4, H.264, AAC", 320, 180, 1069},
                       Filmed{"bear-av1-opus.mp4", "MP4, AV1, Opus", 320, 240, 2741},
+                      Filmed{"bear-320x240-v_frag-hevc.mp4", "MP4, HEVC", 320, 240, 2737},
+                      Filmed{"bear-320x240-v_frag-vp9.mp4", "MP4, VP9", 320, 240, 2736},
                       Filmed{"bear_rotate_90.mp4", "QuickTime, H.264", 720, 1280, 3000}}) {
     preview = co_await previewer.decode(media + "/" + filmed.name, 2048, 2048, 1);
     auto lengthOkay = preview.length + 50 >= filmed.length && preview.length <= filmed.length + 50;
@@ -573,6 +575,49 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                      sought->playback.position + 10 >= filmed.length / 2 &&
                      sought->playback.position <= filmed.length / 2 + 10,
                  "a paused film shows the picture a seek goes to");
+  }
+
+  // Ten bits a sample are drawn as eight: a picture encoded in ten bits looks as the same picture
+  // encoded in eight does, everywhere across it.
+  auto eight = co_await previewer.decode(media + "/hevc-8bit.mp4", 2048, 2048, 1);
+  preview = co_await previewer.decode(media + "/hevc-10bit.mp4", 2048, 2048, 1);
+  auto alike = true;
+  for (int y = 1; y < 8 && alike; ++y) {
+    for (int x = 1; x < 8 && alike; ++x) {
+      alike = near(colorAt(preview, x / 8.0f, y / 8.0f), colorAt(eight, x / 8.0f, y / 8.0f));
+    }
+  }
+  if (!checks.check(eight.status == Status::Decoded && preview.status == Status::Decoded &&
+                        preview.kind == Kind::Video && preview.format == "MP4, HEVC" &&
+                        sized(preview, 1280, 720) && sized(eight, 1280, 720) && alike,
+                    "a film of ten bits a sample is drawn as one of eight")) {
+    base::logError("hevc-10bit.mp4: status %d and %d, picture %dx%d, %08x and %08x.",
+                   static_cast<int>(eight.status), static_cast<int>(preview.status),
+                   preview.image ? preview.image->width() : 0,
+                   preview.image ? preview.image->height() : 0, colorAt(eight, 0.5f, 0.5f),
+                   colorAt(preview, 0.5f, 0.5f));
+  }
+
+  // Each codec's picture of four blocks, yellow, red, blue and green from the top left, is drawn in
+  // those colors: each block's own channels bright and the others dark. Not exactly them: the HEVC
+  // and AV1 clips' samples were made with BT.601's matrix and are labeled BT.709's, which a player
+  // honors, so their green is (0, 216, 0).
+  auto shows = [](SkColor color, bool red, bool green, bool blue) {
+    auto channel = [](unsigned value, bool lit) { return lit ? value >= 176 : value < 64; };
+    return channel(SkColorGetR(color), red) && channel(SkColorGetG(color), green) &&
+           channel(SkColorGetB(color), blue);
+  };
+  for (auto name : {"four-colors.mp4", "four-colors-hevc.mp4", "four-colors-av1.mp4"}) {
+    preview = co_await previewer.decode(media + "/" + name, 2048, 2048, 1);
+    auto yellow = colorAt(preview, 0.25f, 0.25f), red = colorAt(preview, 0.75f, 0.25f);
+    auto blue = colorAt(preview, 0.25f, 0.75f), green = colorAt(preview, 0.75f, 0.75f);
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Video &&
+                          shows(yellow, true, true, false) && shows(red, true, false, false) &&
+                          shows(blue, false, false, true) && shows(green, false, true, false),
+                      "a film's colors are drawn as they were encoded")) {
+      base::logError("%s: status %d, colors %08x %08x %08x %08x.", name,
+                     static_cast<int>(preview.status), yellow, red, blue, green);
+    }
   }
 
   // An archive lists what it holds, whatever compression it is in.

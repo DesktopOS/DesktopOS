@@ -2,13 +2,29 @@
 # rather than shared. See README.md.
 #
 # media_reading_sources are the containers and drawing, which need nothing but the C++ library and
-# are checked on the build machine; media_sources add the decoders, over libavcdec, libfdk-aac,
-# libdav1d and libopus.
+# are checked on the build machine; media_sources add the decoders, over libavcdec, libhevcdec,
+# libvpx, libfdk-aac, libdav1d and libopus, with media_archives.
 media_reading_sources = files('adts.cpp', 'container.cpp', 'draw.cpp', 'mp4.cpp')
-media_sources = media_reading_sources + files('audio.cpp', 'video.cpp')
-media_libraries = ['libavc', 'fdk-aac', 'dav1d', 'opus']
-media_include = libavc_include + fdk_aac_include + dav1d_include + [
-  '-I' + opus_root / 'include',
+media_sources = media_reading_sources + files('audio.cpp', 'video.cpp', 'vpx.cpp')
+media_libraries = ['libavc', 'libhevc', 'libvpx', 'fdk-aac', 'dav1d', 'opus']
+media_include = fdk_aac_include + dav1d_include + ['-I' + opus_root / 'include', '-I' + libvpx_root]
+
+# The H.264 and HEVC decoders' wrappers, each compiled against its own library's headers alone,
+# since the two define the same structures differently, and linked into the program whole.
+media_ittiam_flags = user_flags + user_include + user_cxx_flags + user_visibility_flags + user_type_visibility_flags + first_party_warning_flags
+media_archives = [
+  static_library(
+    'media-avc',
+    files('avc.cpp'),
+    cpp_args: media_ittiam_flags + libavc_include,
+    pic: true,
+  ),
+  static_library(
+    'media-hevc',
+    files('hevc.cpp'),
+    cpp_args: media_ittiam_flags + libhevc_include,
+    pic: true,
+  ),
 ]
 
 media_test = executable(

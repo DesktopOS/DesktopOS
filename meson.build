@@ -2629,6 +2629,21 @@ media_test_clips = {
   'bear_rotate_90.mp4': files('external/chromium/media/test/data/bear_rotate_90.mp4')[0],
   'bear-audio-lc-aac.aac': files('external/chromium/media/test/data/bear-audio-lc-aac.aac')[0],
   'bear-640x360-a_frag.mp4': files('external/chromium/media/test/data/bear-640x360-a_frag.mp4')[0],
+  'bear-320x240-v_frag-vp9.mp4': files(
+    'external/chromium/media/test/data/bear-320x240-v_frag-vp9.mp4',
+  )[0],
+  'bear-320x240-v_frag-hevc.mp4': files(
+    'external/chromium/media/test/data/bear-320x240-v_frag-hevc.mp4',
+  )[0],
+  'hevc-8bit.mp4': files(
+    'external/chromium/media/test/data/quick-brown-fox-1280x720-hevc-rext-8bit-420-no-audio.mp4',
+  )[0],
+  'hevc-10bit.mp4': files(
+    'external/chromium/media/test/data/quick-brown-fox-1280x720-hevc-rext-10bit-420-no-audio.mp4',
+  )[0],
+  'four-colors.mp4': files('external/chromium/media/test/data/four-colors.mp4')[0],
+  'four-colors-hevc.mp4': files('external/chromium/media/test/data/four-colors-hevc.mp4')[0],
+  'four-colors-av1.mp4': files('external/chromium/media/test/data/four-colors-av1.mp4')[0],
 }
 test_data_command = [
   '--fixture',

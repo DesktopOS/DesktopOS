@@ -433,7 +433,7 @@ ends the helper, and with it the sound.
 ### Films
 
 A file holding a film, in a container the [media engine](../media/README.md) reads and a codec it
-decodes, H.264 or AV1 in an MP4 or QuickTime file, is shown as its pictures, played by the helper
+decodes, H.264, HEVC, VP8, VP9 or AV1 in an MP4 or QuickTime file, is shown as its pictures, played by the helper
 ([movie.cpp](../../apps/previewer/movie.cpp)), which reads the file where it is rather than whole,
 since a film is often far larger than the 128 MiB a picture may be. `open` answers its first
 picture, upright as the file says to turn it and no larger than asked for, its size, how long it
