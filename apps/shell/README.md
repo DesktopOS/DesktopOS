@@ -95,8 +95,9 @@ output constrains their height.
 The machine's power button suspends it without involving the shell; see
 [the buttons](../../services/power.md#the-buttons).
 
-The shell's first presented frame is also how an installed build says it works: if
-the loader is counting the build's boots, the shell runs `sysinstall --confirm`
+The first frame any of the shell's bars presents is also how an installed build says it
+works, whichever output it is on (the home bar's may be the built-in display, dark behind a
+closed lid): if the loader is counting the build's boots, the shell runs `sysinstall --confirm`
 through the Open service, with no window, which stops the count. If the loader
 started this build because the newer one never got this far, the status line says
 so. See [falling back](../../kernel/boot.md#falling-back).

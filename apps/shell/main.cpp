@@ -315,7 +315,10 @@ private:
     };
     options.presented = [this, home, which] {
       reportTargets(home ? homeOutput_ : which);
-      if (!home || presented_) {
+      // Whichever bar is presented first: the home bar's output may have gone dark before it drew,
+      // as the built-in display does when the lid closes with another display in use, and then
+      // only the others' bars are ever presented.
+      if (presented_) {
         return;
       }
       presented_ = true;
