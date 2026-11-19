@@ -92,9 +92,35 @@ PATHS = [
     "media/parsers/vp9_raw_bits_reader.h",
     "media/parsers/vp9_uncompressed_header_parser.cc",
     "media/parsers/vp9_uncompressed_header_parser.h",
+    # How Chromium builds libvpx, which the system's port builds the same way, at the libvpx revision
+    # Chromium's DEPS pins: the sources for each configuration, and the configurations libvpx's
+    # configure script wrote for Linux on 64-bit ARM, with high bit depth, and on x86-64.
+    "third_party/libvpx/libvpx_srcs.gni",
+    "third_party/libvpx/source/config/vpx_version.h",
+    *[
+        f"third_party/libvpx/source/config/linux/{configuration}/{name}"
+        for configuration in ("arm64-highbd", "x64")
+        for name in (
+            "vp8_rtcd.h",
+            "vp9_rtcd.h",
+            "vpx_config.c",
+            "vpx_config.h",
+            "vpx_dsp_rtcd.h",
+            "vpx_scale_rtcd.h",
+        )
+    ],
+    "third_party/libvpx/source/config/linux/x64/vpx_config.asm",
     # Clips the media engine's tests read: H.264 with AAC, AV1 with Opus, a picture turned and not,
-    # AAC in ADTS frames, and AAC alone in a fragmented MP4.
+    # AAC in ADTS frames, AAC alone in a fragmented MP4, HEVC in 8 and 10 bits, VP9, and four blocks
+    # of known colors in each codec.
     "media/test/data/bear.mp4",
+    "media/test/data/bear-320x240-v_frag-hevc.mp4",
+    "media/test/data/bear-320x240-v_frag-vp9.mp4",
+    "media/test/data/quick-brown-fox-1280x720-hevc-rext-8bit-420-no-audio.mp4",
+    "media/test/data/quick-brown-fox-1280x720-hevc-rext-10bit-420-no-audio.mp4",
+    "media/test/data/four-colors.mp4",
+    "media/test/data/four-colors-hevc.mp4",
+    "media/test/data/four-colors-av1.mp4",
     "media/test/data/bear-av1-opus.mp4",
     "media/test/data/bear_rotate_0.mp4",
     "media/test/data/bear_rotate_90.mp4",

@@ -178,3 +178,9 @@
 [submodule "external/fdk-aac"]
 	path = external/fdk-aac
 	url = https://github.com/mstorsjo/fdk-aac
+[submodule "external/libhevc"]
+	path = external/libhevc
+	url = https://github.com/ittiam-systems/libhevc
+[submodule "external/libvpx"]
+	path = external/libvpx
+	url = https://chromium.googlesource.com/webm/libvpx

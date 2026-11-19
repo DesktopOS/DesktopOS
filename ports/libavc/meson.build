@@ -150,3 +150,4 @@ libavc_library = static_library(
   c_args: libavc_flags,
   pic: true,
 )
+libavc_exports = files('libavcdec.map')[0]

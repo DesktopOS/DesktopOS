@@ -760,6 +760,8 @@ subdir('ports/libvorbis')
 subdir('ports/opusfile')
 subdir('ports/libavc')
 subdir('ports/fdk-aac')
+subdir('ports/libhevc')
+subdir('ports/libvpx')
 subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
@@ -1918,6 +1920,8 @@ system_libraries = {
   'libopusfile.so': opusfile_shared_library[0],
   'libavcdec.so': libavc_shared_library[0],
   'libfdk-aac.so': fdk_aac_shared_library[0],
+  'libhevcdec.so': libhevc_shared_library[0],
+  'libvpx.so': libvpx_shared_library[0],
   'libva.so': libva_shared_library[0],
   'libva-desktop.so': libva_desktop_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
@@ -2338,6 +2342,10 @@ license_files = {
   'libavc/LICENSE': 'external/libavc/LICENSE',
   'libavc/NOTICE': 'external/libavc/NOTICE',
   'fdk-aac': 'external/fdk-aac/NOTICE',
+  'libhevc/LICENSE': 'external/libhevc/LICENSE',
+  'libhevc/NOTICE': 'external/libhevc/NOTICE',
+  'libvpx/LICENSE': 'external/libvpx/LICENSE',
+  'libvpx/PATENTS': 'external/libvpx/PATENTS',
   'libogg': 'external/libogg/COPYING',
   'libvorbis': 'external/libvorbis/COPYING',
   'pdfium/LICENSE': 'external/pdfium/LICENSE',

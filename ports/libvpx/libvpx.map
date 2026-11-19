@@ -1,0 +1,10 @@
+# What libvpx.so exports: libvpx's API, the vpx_codec_* and vpx_img_* functions and the codecs'
+# interfaces, as libvpx's own exports lists (vpx/exports_*) name it. Its codecs' functions, many of
+# them named vpx_ too, stay inside the library.
+{
+  global:
+    vpx_codec_*;
+    vpx_img_*;
+  local:
+    *;
+};

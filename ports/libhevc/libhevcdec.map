@@ -1,0 +1,8 @@
+# What libhevcdec.so exports: the decoder's one entry point, which every call goes through. The rest,
+# such as the ithread_* functions libavcdec.so has its own of, stays inside the library.
+{
+  global:
+    ihevcd_cxa_api_function;
+  local:
+    *;
+};

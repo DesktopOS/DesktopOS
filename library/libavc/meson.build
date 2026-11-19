@@ -1,5 +1,5 @@
-# libavcdec.so from the archive ports/libavc compiled. Upstream marks nothing for export, and its
-# own builds export every external name, as this does. See ports/libavc/README.md.
+# libavcdec.so from the archive ports/libavc compiled. Upstream marks nothing for export; this
+# exports only the decoder's entry point, as libavcdec.map says. See ports/libavc/README.md.
 libavc_shared_library = custom_target(
   'libavcdec.so',
   output: ['libavcdec.so', 'libavcdec.so.dbg'],
@@ -8,6 +8,7 @@ libavc_shared_library = custom_target(
     base_shared_library[0],
     compiler_rt_library,
   ],
+  depend_files: libavc_exports,
   build_by_default: true,
   command: [
     link_tool,
@@ -26,6 +27,8 @@ libavc_shared_library = custom_target(
     '-soname',
     'libavcdec.so',
     '--no-undefined',
+    '--version-script',
+    libavc_exports,
     '--whole-archive',
     '@INPUT0@',
     '--no-whole-archive',
