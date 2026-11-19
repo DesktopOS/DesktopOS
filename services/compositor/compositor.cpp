@@ -21,6 +21,7 @@
 #include "night.h"
 #include "pacing.h"
 #include "popup.h"
+#include "profile.h"
 #include "recovery.h"
 #include "scene.h"
 #include "seat.h"
@@ -91,6 +92,7 @@
 #include <ui/appearance.h>
 #include <ui/fonts.h>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
@@ -185,14 +187,12 @@ public:
     return chosen;
   }
 
-  // The standard space a person chose for that display, or none where they chose none or chose
-  // "automatic", which is what its EDID says. See services/color-proposal.md.
-  std::optional<desktop::display::color::Named> displayColor(const std::string &identity) const {
+  // What a person chose that display to be taken to show: empty or "automatic" for what its EDID
+  // says, a standard space's name, or a profile's (Screen::colorFor). See
+  // services/color-proposal.md.
+  std::string displayColor(const std::string &identity) const {
     const auto *color = displayValue(identity, "color");
-    if (!color || !color->isString()) {
-      return std::nullopt;
-    }
-    return desktop::display::color::namedFrom(color->asString());
+    return color && color->isString() ? std::string(color->asString()) : std::string();
   }
 
   // The night light's schedule and warmth (nightLight, nightFrom, nightTo, nightTemperature). A
@@ -1247,7 +1247,7 @@ public:
   void chooseDisplays(
       std::function<std::optional<uint32_t>(const std::string &)> scale,
       std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> mode,
-      std::function<std::optional<desktop::display::color::Named>(const std::string &)> color) {
+      std::function<std::string(const std::string &)> color) {
     chosenScale_ = std::move(scale);
     chosenMode_ = std::move(mode);
     chosenColor_ = std::move(color);
@@ -1832,7 +1832,14 @@ private:
   void applyScale(Output &output, uint32_t scale);
   std::function<std::optional<uint32_t>(const std::string &)> chosenScale_;
   std::function<std::optional<desktop::compositor::ChosenMode>(const std::string &)> chosenMode_;
-  std::function<std::optional<desktop::display::color::Named>(const std::string &)> chosenColor_;
+  std::function<std::string(const std::string &)> chosenColor_;
+  // Display profiles read, by the name chosen, or why each could not be; forgotten when the
+  // displays' settings change, so a profile replaced under the same name is read again then.
+  mutable std::map<std::string,
+                   std::variant<desktop::display::color::Characterization, std::string>>
+      profiles_;
+  const std::variant<desktop::display::color::Characterization, std::string> &
+  profileNamed(const std::string &name) const;
   // The display engine, once followOutputs has it, which outputs are lit through.
   desktop::rpc::Display::Client *engine_ = nullptr;
   // Each output's scale decided again.
@@ -4761,6 +4768,9 @@ void reportColor(::DisplayColor::Builder reported,
   case Source::kEdid:
     reported.setSource(::DisplayColor::Source::EDID);
     break;
+  case Source::kProfile:
+    reported.setSource(::DisplayColor::Source::PROFILE);
+    break;
   }
   auto space = ::ColorPrimaries::CUSTOM;
   if (color.named) {
@@ -6447,11 +6457,72 @@ uint32_t Screen::scaleFor(const Output &output) const {
   return desktop::compositor::displayScale(facts, scale_);
 }
 
+namespace {
+// Where display profiles are, the user volume's before the system's (see services/storage.md).
+constexpr const char *kProfileDirectories[] = {"/User/Color/", "/Desktop/Color/"};
+constexpr size_t kLargestProfile = 4 << 20;
+
+// A file's bytes, or nothing if it cannot be read or is larger than `most`.
+std::optional<std::vector<uint8_t>> readFile(const std::string &path, size_t most) {
+  auto *file = fopen(path.c_str(), "rb");
+  if (!file) {
+    return std::nullopt;
+  }
+  std::vector<uint8_t> bytes;
+  uint8_t block[16384];
+  for (size_t read; (read = fread(block, 1, sizeof(block), file)) > 0;) {
+    bytes.insert(bytes.end(), block, block + read);
+    if (bytes.size() > most) {
+      fclose(file);
+      return std::nullopt;
+    }
+  }
+  fclose(file);
+  return bytes;
+}
+} // namespace
+
+// A name with a slash is a path; any other is looked for in /User/Color and then /Desktop/Color.
+const std::variant<desktop::display::color::Characterization, std::string> &
+Screen::profileNamed(const std::string &name) const {
+  if (auto found = profiles_.find(name); found != profiles_.end()) {
+    return found->second;
+  }
+  std::vector<std::string> paths;
+  if (name.find('/') != std::string::npos) {
+    paths.push_back(name);
+  } else {
+    for (const auto *directory : kProfileDirectories) {
+      paths.push_back(directory + name);
+    }
+  }
+  std::variant<desktop::display::color::Characterization, std::string> read =
+      std::string("no file of that name in /User/Color or /Desktop/Color can be read");
+  for (const auto &path : paths) {
+    if (auto bytes = readFile(path, kLargestProfile)) {
+      read = desktop::compositor::profile::read(*bytes, name);
+      break;
+    }
+  }
+  if (const auto *why = std::get_if<std::string>(&read)) {
+    desktop::base::logWarning("The display profile %s is not used: %s.", name.c_str(),
+                              why->c_str());
+  }
+  return profiles_.emplace(name, std::move(read)).first->second;
+}
+
 desktop::display::color::Characterization Screen::colorFor(const Output &output) const {
   auto chosen =
-      chosenColor_ && !output.identity.empty() ? chosenColor_(output.identity) : std::nullopt;
+      chosenColor_ && !output.identity.empty() ? chosenColor_(output.identity) : std::string();
+  auto named = desktop::display::color::namedFrom(chosen);
+  if (!named && !chosen.empty() && (chosen != "automatic")) {
+    if (const auto *profile =
+            std::get_if<desktop::display::color::Characterization>(&profileNamed(chosen))) {
+      return *profile;
+    }
+  }
   return desktop::display::color::characterize(output.edidColor ? &*output.edidColor : nullptr,
-                                               output.emulated, chosen);
+                                               output.emulated, named);
 }
 
 void Screen::applyColor(Output &output, const desktop::display::color::Characterization &color) {
@@ -6496,7 +6567,7 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
   }
   auto request = output->display->setColorRequest();
   auto transform = request.initTransform();
-  auto matrix = desktop::display::color::conversion(kSrgb, color.primaries);
+  auto matrix = desktop::display::color::conversion(kSrgb, color);
   auto warm = kelvin != desktop::display::color::kNeutralKelvin;
   if (matrix && warm) {
     auto gains = desktop::display::color::nightGains(color.primaries, kelvin);
@@ -6506,10 +6577,17 @@ desktop::base::Task Screen::convertColor(uint32_t identifier,
       }
     }
   }
-  auto converts = ((color.primaries != kSrgb) || warm) && matrix;
+  auto converts = ((color.primaries != kSrgb) || warm || color.curve) && matrix;
   if (converts) {
-    transform.setDegamma(::ColorCurve::SRGB);
-    transform.setRegamma(::ColorCurve::SRGB);
+    transform.initDegamma().setSrgb();
+    if (color.curve) {
+      auto table = transform.initRegamma().initTable(static_cast<unsigned>(color.curve->size()));
+      for (unsigned index = 0; index < table.size(); ++index) {
+        table.set(index, (*color.curve)[index]);
+      }
+    } else {
+      transform.initRegamma().setSrgb();
+    }
     auto numbers = transform.initMatrix(12);
     for (unsigned row = 0; row < 3; ++row) {
       for (unsigned column = 0; column < 3; ++column) {
@@ -6555,6 +6633,7 @@ desktop::base::Async<bool> lightOutput(desktop::rpc::Display::Client &engine, ui
                                        const desktop::compositor::DisplayMode &mode);
 
 void Screen::redisplay() {
+  profiles_.clear();
   rescaleOutputs();
   for (auto &output : outputs_) {
     output->refused.reset();

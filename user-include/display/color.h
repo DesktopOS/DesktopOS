@@ -10,9 +10,11 @@
 #include <array>
 #include <cstdio>
 #include <display/edid.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // A display's characterization: the primaries and white point the system takes it to show, and
 // where they came from, a person's choice or its EDID. Header only, so the compositor, the
@@ -87,6 +89,58 @@ inline std::optional<Named> namedFrom(std::string_view name) {
   return std::nullopt;
 }
 
+// A 3x3 matrix, row by row, taking a column of three values to another.
+struct Matrix {
+  std::array<std::array<double, 3>, 3> rows{};
+
+  static constexpr Matrix identity() { return {{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}}; }
+
+  bool operator==(const Matrix &) const = default;
+
+  Matrix operator*(const Matrix &other) const {
+    Matrix product;
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) {
+        for (size_t at = 0; at < 3; ++at) {
+          product.rows[row][column] += rows[row][at] * other.rows[at][column];
+        }
+      }
+    }
+    return product;
+  }
+
+  std::array<double, 3> operator*(const std::array<double, 3> &column) const {
+    std::array<double, 3> product{};
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t at = 0; at < 3; ++at) {
+        product[row] += rows[row][at] * column[at];
+      }
+    }
+    return product;
+  }
+
+  // The inverse, or none for a matrix with none.
+  std::optional<Matrix> inverse() const {
+    const auto &m = rows;
+    auto cofactor = [&](size_t row, size_t column) {
+      auto r0 = (row + 1) % 3, r1 = (row + 2) % 3, c0 = (column + 1) % 3, c1 = (column + 2) % 3;
+      return m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
+    };
+    auto determinant =
+        m[0][0] * cofactor(0, 0) + m[0][1] * cofactor(0, 1) + m[0][2] * cofactor(0, 2);
+    if ((determinant > -1e-12) && (determinant < 1e-12)) {
+      return std::nullopt;
+    }
+    Matrix inverted;
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t column = 0; column < 3; ++column) {
+        inverted.rows[row][column] = cofactor(column, row) / determinant;
+      }
+    }
+    return inverted;
+  }
+};
+
 // Where a display's characterization came from.
 enum class Source {
   // Nothing describes the display, as for one without an EDID: it is taken as sRGB.
@@ -104,16 +158,33 @@ enum class Source {
   kEdidUnusable,
   // Its EDID's own primaries.
   kEdid,
+  // An ICC profile a person chose for it, which measured it.
+  kProfile,
 };
 
 struct Characterization {
   Source source = Source::kNothing;
-  // The standard space it is taken as, or none where it is its EDID's own primaries.
+  // The standard space it is taken as, or none where it is its EDID's own primaries or a profile.
   std::optional<Named> named = Named::kSrgb;
+  // Its primaries and white point. A profile's are made from its matrix, adapted back to D65.
   Primaries primaries = kSrgb;
+
+  // For a profile: its file's name, its matrix from linear RGB to XYZ adapted to D50, which the
+  // conversion uses rather than the primaries, and what encodes linear values for the display, its
+  // response inverted and its calibration curves after: red's, then green's, then blue's, each
+  // `kCurvePoints` 16-bit fractions of one at evenly spaced values.
+  std::string profile;
+  std::optional<Matrix> toXyzD50;
+  std::shared_ptr<const std::vector<uint16_t>> curve;
+  // Whether skcms approximated the profile as a matrix and curves, and whether it carried
+  // calibration curves.
+  bool approximated = false;
+  bool calibrated = false;
 
   bool operator==(const Characterization &) const = default;
 };
+
+inline constexpr size_t kCurvePoints = 1024;
 
 // How far apart in x or y an EDID's primaries and white may be from sRGB's and still be taken as
 // sRGB: EDIDs round, and a display this close to sRGB is shown better by not converting at all.
@@ -255,56 +326,6 @@ inline double coverage(const Primaries &by, const Primaries &of) {
   return polygon.count ? area(polygon) / whole : 0;
 }
 
-// A 3x3 matrix, row by row, taking a column of three values to another.
-struct Matrix {
-  std::array<std::array<double, 3>, 3> rows{};
-
-  static constexpr Matrix identity() { return {{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}}}; }
-
-  Matrix operator*(const Matrix &other) const {
-    Matrix product;
-    for (size_t row = 0; row < 3; ++row) {
-      for (size_t column = 0; column < 3; ++column) {
-        for (size_t at = 0; at < 3; ++at) {
-          product.rows[row][column] += rows[row][at] * other.rows[at][column];
-        }
-      }
-    }
-    return product;
-  }
-
-  std::array<double, 3> operator*(const std::array<double, 3> &column) const {
-    std::array<double, 3> product{};
-    for (size_t row = 0; row < 3; ++row) {
-      for (size_t at = 0; at < 3; ++at) {
-        product[row] += rows[row][at] * column[at];
-      }
-    }
-    return product;
-  }
-
-  // The inverse, or none for a matrix with none.
-  std::optional<Matrix> inverse() const {
-    const auto &m = rows;
-    auto cofactor = [&](size_t row, size_t column) {
-      auto r0 = (row + 1) % 3, r1 = (row + 2) % 3, c0 = (column + 1) % 3, c1 = (column + 2) % 3;
-      return m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
-    };
-    auto determinant =
-        m[0][0] * cofactor(0, 0) + m[0][1] * cofactor(0, 1) + m[0][2] * cofactor(0, 2);
-    if ((determinant > -1e-12) && (determinant < 1e-12)) {
-      return std::nullopt;
-    }
-    Matrix inverted;
-    for (size_t row = 0; row < 3; ++row) {
-      for (size_t column = 0; column < 3; ++column) {
-        inverted.rows[row][column] = cofactor(column, row) / determinant;
-      }
-    }
-    return inverted;
-  }
-};
-
 // CIE XYZ of a chromaticity at a luminance of one.
 inline std::array<double, 3> xyzOf(Point point) {
   return {point.x / point.y, 1.0, (1 - point.x - point.y) / point.y};
@@ -367,6 +388,46 @@ inline std::optional<Matrix> conversion(const Primaries &from, const Primaries &
   return *back * *source;
 }
 
+// The same to a display as characterized: through a profile's own matrix where it has one.
+inline std::optional<Matrix> conversion(const Primaries &from, const Characterization &to) {
+  if (!to.toXyzD50) {
+    return conversion(from, to.primaries);
+  }
+  auto source = toXyzD50(from);
+  auto back = to.toXyzD50->inverse();
+  if (!source || !back) {
+    return std::nullopt;
+  }
+  return *back * *source;
+}
+
+// The chromaticity of an XYZ.
+inline Point pointOfXyz(const std::array<double, 3> &xyz) {
+  auto sum = xyz[0] + xyz[1] + xyz[2];
+  return sum > 0 ? Point{xyz[0] / sum, xyz[1] / sum} : Point{};
+}
+
+// The primaries of a matrix to XYZ adapted to D50, adapted back to D65 with the Bradford
+// transform: what a profile's white was adapted from is not kept in it, and a display's is near
+// D65.
+inline Primaries primariesOfD50(const Matrix &toXyzD50) {
+  constexpr Matrix kBradford{
+      {{{0.8951, 0.2664, -0.1614}, {-0.7502, 1.7135, 0.0367}, {0.0389, -0.0685, 1.0296}}}};
+  constexpr std::array<double, 3> kD50{0.9642, 1.0, 0.8249};
+  auto cone = kBradford * kD50;
+  auto target = kBradford * xyzOf(kD65);
+  Matrix gain;
+  for (size_t at = 0; at < 3; ++at) {
+    gain.rows[at][at] = target[at] / cone[at];
+  }
+  auto adapt = kBradford.inverse().value() * gain * kBradford;
+  auto column = [&](size_t index) {
+    return adapt * std::array<double, 3>{toXyzD50.rows[0][index], toXyzD50.rows[1][index],
+                                         toXyzD50.rows[2][index]};
+  };
+  return {pointOfXyz(column(0)), pointOfXyz(column(1)), pointOfXyz(column(2)), kD65};
+}
+
 // The chromaticity of a black body at `kelvin`, from 1667 to 25000 K, by Kim et al.'s cubic fit to
 // the Planckian locus ("Design of Advanced Color Temperature Control System for HDTV
 // Applications", 2002). Outside that range it is the nearest end's.
@@ -427,6 +488,9 @@ inline std::string describe(const Characterization &color) {
     return named + ", since its EDID's primaries and white are within 0.03 of sRGB's";
   case Source::kEdidUnusable:
     return named + ", since its EDID's primaries describe no display";
+  case Source::kProfile:
+    return "the profile " + color.profile + (color.approximated ? ", approximated" : "") +
+           (color.calibrated ? ", with its calibration curves" : "");
   case Source::kEdid:
     break;
   }

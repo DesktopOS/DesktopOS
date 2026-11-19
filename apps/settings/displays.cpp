@@ -9,12 +9,15 @@
 #include "displays.h"
 
 #include <algorithm>
+#include <base/layers.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/timer.h>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <dirent.h>
 #include <functional>
 #include <service_registry.rpc.h>
 #include <settings/path.h>
@@ -45,6 +48,83 @@ std::string describe(SystemCallError status) {
 // A scale in 120ths as the page names it, such as "150%".
 std::string percent(uint32_t scale) { return std::to_string((scale * 100 + 60) / 120) + "%"; }
 
+// The color choices the page names, before the profiles: the setting's "automatic" first.
+constexpr const char *kAutomatic = "Automatic";
+constexpr const char *kStandardSpaces[] = {"sRGB", "Display P3", "Adobe RGB"};
+
+// What the compositor takes a display to show, as the page says it.
+std::string shownColor(::DisplayColor::Reader color) {
+  switch (color.getSource()) {
+  case ::DisplayColor::Source::NOTHING:
+    return "sRGB, since nothing describes it";
+  case ::DisplayColor::Source::EMULATED:
+    return "sRGB, as a window on the host";
+  case ::DisplayColor::Source::CHOSEN:
+    switch (color.getSpace()) {
+    case ::ColorPrimaries::DISPLAY_P3:
+      return "Display P3";
+    case ::ColorPrimaries::ADOBE_RGB:
+      return "Adobe RGB";
+    default:
+      return "sRGB";
+    }
+  case ::DisplayColor::Source::EDID_SRGB:
+  case ::DisplayColor::Source::EDID_NEAR_SRGB:
+    return "sRGB, as its EDID says";
+  case ::DisplayColor::Source::EDID_UNUSABLE:
+    return "sRGB, since its EDID's colors describe no display";
+  case ::DisplayColor::Source::EDID:
+    return "the colors its EDID gives";
+  case ::DisplayColor::Source::PROFILE:
+    return "its profile's colors";
+  }
+  return "sRGB";
+}
+
+// The night light's schedules as system.display.nightLight names them and as the page does.
+constexpr std::pair<const char *, const char *> kNightWhen[] = {
+    {"off", "Off"}, {"sunset", "Sunset to sunrise"}, {"hours", "Between these times"}};
+
+// The times the night light's drop-downs offer: every half hour.
+const std::vector<std::string> &halfHours() {
+  static const std::vector<std::string> times = [] {
+    std::vector<std::string> made;
+    for (int minutes = 0; minutes < 24 * 60; minutes += 30) {
+      char text[8];
+      snprintf(text, sizeof(text), "%02d:%02d", minutes / 60, minutes % 60);
+      made.emplace_back(text);
+    }
+    return made;
+  }();
+  return times;
+}
+
+// The ICC profiles in /User/Color and /Desktop/Color, by name, each once.
+std::vector<std::string> findProfiles() {
+  std::vector<std::string> names;
+  for (const auto &root : base::kLayers) {
+    auto directory = std::string(root.path) + "/Color";
+    auto *listing = opendir(directory.c_str());
+    if (!listing) {
+      continue;
+    }
+    while (auto *entry = readdir(listing)) {
+      std::string name = entry->d_name;
+      auto lower = name;
+      for (auto &character : lower) {
+        character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+      }
+      if ((lower.ends_with(".icc") || lower.ends_with(".icm")) &&
+          (std::ranges::find(names, name) == names.end())) {
+        names.push_back(std::move(name));
+      }
+    }
+    closedir(listing);
+  }
+  std::ranges::sort(names);
+  return names;
+}
+
 // The displays the compositor reports, in use first, each group in the order it lists them.
 base::Async<std::optional<std::vector<ShownDisplay>>>
 readDisplays(rpc::Compositor::Client &client) {
@@ -71,6 +151,9 @@ readDisplays(rpc::Compositor::Client &client) {
     display.pixelWidth = output.getPixelWidth();
     display.pixelHeight = output.getPixelHeight();
     display.refreshMillihertz = output.getRefreshMillihertz();
+    display.colorShown = shownColor(output.getColor());
+    display.srgbCoverage = output.getColor().getSrgbCoverage();
+    display.displayP3Coverage = output.getColor().getDisplayP3Coverage();
     for (auto mode : output.getModes()) {
       display.modes.push_back(
           {mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(), mode.getSubsampled()});
@@ -255,12 +338,142 @@ std::vector<ui::Element> DisplaysPage::view() {
               {std::move(caption), comboBox(key + "-scale", std::move(choices), chosen.bind(),
                                             {lifetime_.token(), changed})}));
     }
+    if (display.inUse) {
+      auto shown = display.colorChosen.empty() || (display.colorChosen == "automatic")
+                       ? std::string(kAutomatic)
+                       : display.colorChosen;
+      auto &chosenColor = chosenColor_.try_emplace(display.identity, shown).first->second;
+      std::vector<std::string> colors = {kAutomatic};
+      colors.insert(colors.end(), std::begin(kStandardSpaces), std::end(kStandardSpaces));
+      colors.insert(colors.end(), profiles_.begin(), profiles_.end());
+      if (std::ranges::find(colors, chosenColor.get()) == colors.end()) {
+        colors.push_back(chosenColor.get());
+      }
+      auto changed = [token = lifetime_.token(), this, identity = display.identity] {
+        auto alive = token.lock();
+        auto found = chosenColor_.find(identity);
+        if (alive && *alive && found != chosenColor_.end()) {
+          auto choice = found->second.get();
+          perform({.colored = identity, .color = choice == kAutomatic ? "automatic" : choice});
+        }
+      };
+      auto caption = label(key + "-color-label", "Color");
+      caption.width = fixed(kCaptionWidth);
+      parts.push_back(
+          row(key + "-coloring",
+              {std::move(caption), comboBox(key + "-color", std::move(colors), chosenColor.bind(),
+                                            {lifetime_.token(), changed})}));
+      auto coverage = [](uint16_t thousandths) {
+        return std::to_string((thousandths + 5) / 10) + "%";
+      };
+      parts.push_back(label(key + "-color-about",
+                            "Shown as " + display.colorShown + ": " +
+                                coverage(display.srgbCoverage) + " of sRGB and " +
+                                coverage(display.displayP3Coverage) + " of Display P3.",
+                            LabelStyle::Secondary));
+    }
     sections.push_back(column(key, std::move(parts)));
   }
+  sections.push_back(nightView());
   for (auto &section : sections) {
     section.width = fill().atMost(kWidest);
   }
   return sections;
+}
+
+ui::Element DisplaysPage::nightView() {
+  using namespace ui;
+  std::vector<Element> parts;
+  parts.push_back(label("night-name", "Night light", LabelStyle::Heading));
+  parts.push_back(label("night-about",
+                        "Makes every display's colors warmer at night, where its display engine "
+                        "can.",
+                        LabelStyle::Secondary));
+  auto written = [token = lifetime_.token(), this] {
+    auto alive = token.lock();
+    if (alive && *alive) {
+      writeNight();
+    }
+  };
+  std::vector<std::string> whens;
+  for (const auto &[name, title] : kNightWhen) {
+    whens.emplace_back(title);
+  }
+  auto caption = label("night-when-label", "When");
+  caption.width = fixed(kCaptionWidth);
+  parts.push_back(row("night-when-row", {std::move(caption),
+                                         comboBox("night-when", std::move(whens), nightWhen_.bind(),
+                                                  {lifetime_.token(), written})}));
+  if (nightWhen_.get() == kNightWhen[2].second) {
+    auto times = [&](const ui::State<std::string> &state) {
+      auto offered = halfHours();
+      if (std::ranges::find(offered, state.get()) == offered.end()) {
+        offered.push_back(state.get());
+      }
+      return offered;
+    };
+    auto from = label("night-from-label", "From");
+    from.width = fixed(kCaptionWidth);
+    auto until = label("night-to-label", "until");
+    parts.push_back(row(
+        "night-times",
+        {std::move(from),
+         comboBox("night-from", times(nightFrom_), nightFrom_.bind(), {lifetime_.token(), written}),
+         std::move(until),
+         comboBox("night-to", times(nightTo_), nightTo_.bind(), {lifetime_.token(), written})}));
+  }
+  auto warmth = label("night-warmth-label", "Warmth");
+  warmth.width = fixed(kCaptionWidth);
+  parts.push_back(row("night-warming", {std::move(warmth),
+                                        slider("night-warmth", "Warmth", nightWarmth_.bind(), 1900,
+                                               6500, 100, 500, {lifetime_.token(), written})}));
+  parts.push_back(label("night-warmth-about",
+                        std::to_string(static_cast<int>(std::lround(nightWarmth_.get()))) +
+                            " K: 6500 changes nothing, and lower is warmer.",
+                        LabelStyle::Secondary));
+  return column("night", std::move(parts));
+}
+
+void DisplaysPage::readNight() {
+  Diagnostic error;
+  auto store = domain::open({}, "system.display", error);
+  if (!store) {
+    return;
+  }
+  if (const auto *when = store->get("nightLight"); when && when->isString()) {
+    for (const auto &[name, title] : kNightWhen) {
+      if (when->asString() == name) {
+        nightWhen_.set(title);
+      }
+    }
+  }
+  for (auto [key, state] : {std::pair{"nightFrom", &nightFrom_}, std::pair{"nightTo", &nightTo_}}) {
+    if (const auto *time = store->get(key); time && time->isString()) {
+      state->set(std::string(time->asString()));
+    }
+  }
+  if (const auto *kelvin = store->get("nightTemperature"); kelvin && kelvin->isNumber()) {
+    nightWarmth_.set(static_cast<float>(kelvin->asNumber()));
+  }
+}
+
+// As the brightness is, at each change: the compositor follows the saved settings.
+void DisplaysPage::writeNight() {
+  Diagnostic error;
+  auto store = domain::open({}, "system.display", error);
+  std::string when = "off";
+  for (const auto &[name, title] : kNightWhen) {
+    if (nightWhen_.get() == title) {
+      when = name;
+    }
+  }
+  auto kelvin = static_cast<int64_t>(std::lround(nightWarmth_.get() / 100) * 100);
+  if (!store || !store->set("nightLight", Value(when), error) ||
+      !store->set("nightFrom", Value(nightFrom_.get()), error) ||
+      !store->set("nightTo", Value(nightTo_.get()), error) ||
+      !store->set("nightTemperature", Value(kelvin), error) || !store->save(error)) {
+    status_ = "Could not save the night light: " + error.format();
+  }
 }
 
 void DisplaysPage::perform(Request request) {
@@ -365,6 +578,26 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
   }
 
+  if (request.colored) {
+    auto found = std::ranges::find(displays_, *request.colored, &ShownDisplay::identity);
+    std::string why;
+    if (found == displays_.end()) {
+      status_ = "That display is no longer connected.";
+    } else if (!writeDisplay(*found, "color", Value(request.color), why)) {
+      status_ = "Could not save the color: " + why;
+    } else {
+      status_ = request.color == "automatic"
+                    ? found->title() + "'s colors are what its EDID says."
+                    : found->title() + " is taken to show " + request.color + ".";
+      followed = [identity = *request.colored,
+                  before = found->colorShown](const ShownDisplay &each) {
+        return each.identity == identity && each.colorShown != before;
+      };
+    }
+  }
+
+  readNight();
+
   // The brightness as saved, which the compositor's bar or keys may have changed.
   {
     Diagnostic error;
@@ -385,6 +618,16 @@ base::Async<bool> DisplaysPage::run(Request request) {
     }
     displays_ = std::move(*read);
     loaded_ = true;
+    {
+      Diagnostic error;
+      auto store = domain::open({}, "system.display", error);
+      for (auto &display : displays_) {
+        const auto *color =
+            store ? store->get(path::join({"displays", display.identity, "color"})) : nullptr;
+        display.colorChosen = color && color->isString() ? std::string(color->asString()) : "";
+      }
+    }
+    profiles_ = findProfiles();
     if (!followed || std::ranges::any_of(displays_, followed) || wait >= waits) {
       break;
     }

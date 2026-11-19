@@ -545,9 +545,12 @@ struct DisplayColor {
     edidUnusable @5;
     # Its EDID's own primaries.
     edid @6;
+    # A profile chosen for it in system.display.displays.
+    profile @7;
   }
 
-  # The standard space it is taken as, or custom where it is its EDID's own primaries.
+  # The standard space it is taken as, or custom where it is its EDID's own primaries or a
+  # profile's, whose chromaticities are its matrix's adapted back to D65.
   space @1 :ColorPrimaries;
   chromaticities @2 :Chromaticities;
 

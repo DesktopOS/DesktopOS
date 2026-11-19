@@ -178,6 +178,7 @@ void Presenter::start(Scanout mode, uint32_t pixelClockKhz) {
   // programmed now.
   cursorProgrammed_ = false;
   programCursor();
+  loadedTable_.reset();
   if (!color_.bypassed()) {
     programColor();
   }
@@ -577,6 +578,29 @@ void Presenter::setColor(const ColorBlocks &blocks) {
 // the color blocks on, each stage bypassed, as Linux does; firmware may have bypassed them all
 // (CM_CONTROL), which a conversion turns on.
 void Presenter::programColor() {
+  // A table goes into the regamma RAM not in use, which is written at once rather than at an
+  // update, so the stage switches to it under the lock with the rest. One already there is not
+  // written again.
+  auto regamma = color_.regamma;
+  if (color_.table) {
+    auto current = mmio_.read(dpp(kCm0RgamControl)) & kCmCurveMask;
+    if (!loadedTable_ || (*loadedTable_ != *color_.table) || (current != loadedRam_)) {
+      auto ramB = current == kRgamRamA;
+      mmio_.modify(dpp(kCm0MemPwrCtrl), kRgamMemPowerForce, 0);
+      mmio_.write(dpp(kCm0RgamLutWriteEnMask), kRgamWriteChannels | (ramB ? kRgamWriteRamB : 0));
+      mmio_.write(dpp(kCm0RgamLutIndex), 0);
+      for (auto word : color_.table->data) {
+        mmio_.write(dpp(kCm0RgamLutData), word);
+      }
+      auto settings = dpp(ramB ? kCm0RgamRambStartCntlB : kCm0RgamRamaStartCntlB);
+      for (unsigned index = 0; index < color_.table->settings.size(); ++index) {
+        mmio_.write(at(settings, index, 1), color_.table->settings[index]);
+      }
+      loadedTable_ = color_.table;
+      loadedRam_ = ramB ? kRgamRamB : kRgamRamA;
+    }
+    regamma = loadedRam_;
+  }
   lock();
   if (!color_.bypassed()) {
     auto control = mmio_.read(dpp(kCm0Control));
@@ -591,7 +615,7 @@ void Presenter::programColor() {
     mmio_.write(at(dpp(kCm0GamutRemapC11C12), index, 1), color_.coefficients[index]);
   }
   mmio_.modify(dpp(kCm0GamutRemapControl), kGamutRemapMask, color_.remap);
-  mmio_.modify(dpp(kCm0RgamControl), kCmCurveMask, color_.regamma);
+  mmio_.modify(dpp(kCm0RgamControl), kCmCurveMask, regamma);
   unlock();
 }
 
@@ -708,6 +732,7 @@ base::Async<bool> Presenter::resume() {
   // The pipe's registers were lost with the rest of the display engine.
   cursorProgrammed_ = false;
   programCursor();
+  loadedTable_.reset();
   if (!color_.bypassed()) {
     programColor();
   }
@@ -719,16 +744,40 @@ base::Async<bool> Presenter::resume() {
 }
 
 namespace {
-// What Output.setColor's transform asks of the color blocks, or nothing for one they cannot hold.
+// What Output.setColor's transform asks of the color blocks, or nothing for one they cannot hold: a
+// degamma table, or a regamma table of too few or too many points.
 std::optional<ColorBlocks> blocksOf(::ColorTransform::Reader transform) {
+  auto degamma = transform.getDegamma();
+  auto regamma = transform.getRegamma();
+  if (degamma.isTable()) {
+    return std::nullopt;
+  }
   auto matrix = transform.getMatrix();
   std::vector<float> numbers;
   numbers.reserve(matrix.size());
   for (auto number : matrix) {
     numbers.push_back(number);
   }
-  return colorBlocks(transform.getDegamma() == ::ColorCurve::SRGB, numbers,
-                     transform.getRegamma() == ::ColorCurve::SRGB);
+  auto blocks = colorBlocks(degamma.isSrgb(), numbers, regamma.isSrgb());
+  if (blocks && regamma.isTable()) {
+    constexpr size_t kMostPoints = 4096;
+    auto list = regamma.getTable();
+    if (list.size() > 3 * kMostPoints) {
+      return std::nullopt;
+    }
+    std::vector<uint16_t> curve;
+    curve.reserve(list.size());
+    for (auto value : list) {
+      curve.push_back(value);
+    }
+    auto table = regammaTable(curve);
+    if (!table) {
+      return std::nullopt;
+    }
+    blocks->regamma = kRgamRamA;
+    blocks->table = std::make_shared<const RegammaTable>(std::move(*table));
+  }
+  return blocks;
 }
 } // namespace
 

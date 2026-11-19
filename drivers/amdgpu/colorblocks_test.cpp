@@ -6,6 +6,7 @@
  *   AMD GPU display color block tests
  *   Desktop Drivers
  **********************************************************/
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <vector>
@@ -69,6 +70,85 @@ int main() {
   auto undefined = identity;
   undefined[4] = std::numeric_limits<float>::quiet_NaN();
   check("a coefficient that is not a number is refused", !colorBlocks(true, undefined, true));
+
+  // The 19-bit float: 1 is exponent 31 and no fraction, a half one exponent lower, 1.5 half the
+  // fraction, and the sign above them.
+  check("1.0 is 0x1f000", customFloat(1.0, 6, 12, true) == 0x1f000);
+  check("0.5 is 0x1e000", customFloat(0.5, 6, 12, true) == 0x1e000);
+  check("1.5 is 0x1f800", customFloat(1.5, 6, 12, true) == 0x1f800);
+  check("-0.5 has the sign", customFloat(-0.5, 6, 12, true) == 0x5e000);
+  check("2^-12 is exponent 19", customFloat(1.0 / 4096, 6, 12, false) == 0x13000);
+  check("2 in ten fraction bits is 0x8000", customFloat(2.0, 6, 10, false) == 0x8000);
+  check("too small a value is zero", customFloat(std::ldexp(1.0, -40), 6, 12, true) == 0);
+
+  // sRGB's encoding as a table of 1024 points a channel, as the compositor gives a profile's curve,
+  // then evaluated the way the regamma does: a line below 2^-12, and above it the point a value
+  // falls after plus its share of the step to the next.
+  auto encode = [](double linear) {
+    return linear <= 0.0031308 ? 12.92 * linear : 1.055 * std::pow(linear, 1 / 2.4) - 0.055;
+  };
+  std::vector<uint16_t> curve(3 * 1024);
+  for (size_t channel = 0; channel < 3; ++channel) {
+    for (size_t point = 0; point < 1024; ++point) {
+      curve[channel * 1024 + point] =
+          static_cast<uint16_t>(std::lround(encode(point / 1023.0) * 65535));
+    }
+  }
+  auto table = regammaTable(curve);
+  check("a table of 1024 points a channel is taken", table.has_value());
+  if (table) {
+    check("it has 194 points of six words", table->data.size() == 194 * 6);
+    auto decode = [](uint32_t word, unsigned mantissaBits) {
+      auto mantissa = word & ((1u << mantissaBits) - 1);
+      auto exponent = (word >> mantissaBits) & 0x3f;
+      auto negative = (word >> (mantissaBits + 6)) & 1;
+      if (!exponent && !mantissa) {
+        return 0.0;
+      }
+      auto value = std::ldexp(1.0 + static_cast<double>(mantissa) / (1u << mantissaBits),
+                              static_cast<int>(exponent) - 31);
+      return negative ? -value : value;
+    };
+    // Regions: the first point and segments of each, from REGION_0_1 on.
+    auto region = [&](size_t index) {
+      auto word = table->settings[12 + index / 2] >> ((index % 2) * 16);
+      return std::pair<uint32_t, uint32_t>{word & 0x1ff, (word >> 12) & 0x7};
+    };
+    check("region 0 starts at point 0 with 16 points",
+          region(0) == std::pair<uint32_t, uint32_t>{0, 4});
+    check("region 12 starts at point 192 with 2",
+          region(12) == std::pair<uint32_t, uint32_t>{192, 1});
+    auto evaluate = [&](size_t channel, double x) {
+      auto start = std::ldexp(1.0, -12);
+      if (x < start) {
+        return decode(table->settings[3 + (2 - channel)], 12) * x;
+      }
+      auto power = static_cast<int>(std::floor(std::log2(x)));
+      auto index = static_cast<size_t>(power + 12);
+      auto [first, segments] = region(index);
+      auto position = (x / std::ldexp(1.0, power) - 1) * (1u << segments);
+      auto point = first + static_cast<size_t>(position);
+      auto part = position - std::floor(position);
+      return decode(table->data[point * 6 + channel], 12) +
+             part * decode(table->data[point * 6 + 3 + channel], 12);
+    };
+    double worst = 0;
+    for (int step = 0; step <= 4096; ++step) {
+      auto x = step / 4096.0;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        auto error = std::abs(evaluate(channel, x) - encode(x));
+        worst = error > worst ? error : worst;
+      }
+    }
+    // The table's own steps and the 12-bit fractions: well within an 8-bit step.
+    check("the regamma follows sRGB's curve to within 1/1000", worst < 0.001);
+    if (worst >= 0.001) {
+      printf("  worst error %.6f\n", worst);
+    }
+    check("its end is one", decode(table->settings[7] >> 16, 10) == 1.0);
+  }
+  check("a curve that does not divide in three is refused",
+        !regammaTable(std::vector<uint16_t>(1000, 0)));
 
   if (failures) {
     printf("%d color block check%s failed.\n", failures, failures == 1 ? "" : "s");

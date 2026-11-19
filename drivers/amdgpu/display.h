@@ -280,8 +280,11 @@ private:
   base::Waiters settled_{executor_};
   std::function<void(const void *)> onShown_;
 
-  // How the color blocks convert what the pipe shows.
+  // How the color blocks convert what the pipe shows, and the regamma table written into one of its
+  // RAMs, which a start or resume loses.
   ColorBlocks color_;
+  std::shared_ptr<const RegammaTable> loadedTable_;
+  uint32_t loadedRam_ = kRgamRamA;
 
   // The cursor's memory, and what it shows. The registers go back to their defaults across a
   // suspend, so a resume writes them all again.

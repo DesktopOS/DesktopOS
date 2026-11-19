@@ -1372,18 +1372,26 @@ switching the panel off is more than the reset needs.
 Each output converts what it shows as `Output.setColor` asks ([display.capnp](../display.capnp);
 why and with what, in [the color proposal](../../services/color-proposal.md#the-display-engine)).
 DCN 1.0's DPP gives each pipe, before its planes are blended, a degamma stage, a 3x4 gamut remap
-matrix and a regamma stage (Linux's `dcn10_dpp_cm.c`). The driver uses their fixed parts only: the
-sRGB curve in the degamma's and the regamma's ROM (`CM_DGAM_CONTROL` and `CM_RGAM_CONTROL` mode 1),
-and the gamut remap's own coefficients (`CM_GAMUT_REMAP_C11_C12` to `C33_C34`, mode 1), S2.13 in
-two's complement, two to a register. The stages' tables in RAM are not programmed.
+matrix and a regamma stage (Linux's `dcn10_dpp_cm.c`). The driver uses the sRGB curve in the
+degamma's and the regamma's ROM (`CM_DGAM_CONTROL` and `CM_RGAM_CONTROL` mode 1), the gamut remap's
+own coefficients (`CM_GAMUT_REMAP_C11_C12` to `C33_C34`, mode 1), S2.13 in two's complement, two to
+a register, and for a regamma given as a table, the regamma's RAM. A table is laid out as
+`cm_helper_translate_curve_to_hw_format` lays out an SDR output's: 194 points, sixteen to each power
+of two from 2^-12 to 1 and two from 1 to 2, each point's base and step to the next for each channel
+in a 19-bit float (sign, six exponent bits, twelve fraction bits), written through
+`CM_RGAM_LUT_INDEX` and `CM_RGAM_LUT_DATA`, and the RAM's 29 settings registers (start, slope and end
+of each channel, then where each of the 34 regions starts and how many points it has). It goes into
+whichever of the two RAMs is not in use (`CM_RGAM_LUT_WRITE_EN_MASK`), with the RAMs' memory let
+on (`CM_MEM_PWR_CTRL`), and the stage switches to it (mode 3 or 4). The degamma takes no table.
 [colorblocks.h](colorblocks.h) turns a transform into these values, and `AMD GPU color blocks`
-checks them.
+checks them, a table by evaluating it as the stage would against sRGB's curve it was made from.
 
 A transform is its output's rather than its pipe's: a connector's output keeps it while dark and
 gives it to the pipe that lights it, and the panel's output gives it to the first pipe. The
-Presenter programs it under the timing generator's update lock, so the three stages change at one
-vertical update, and again whenever the pipe is lit or wakes, since `Pipe::showPlane` and waking
-leave each stage bypassed. A pipe firmware lit may have every block bypassed (`CM_CONTROL`'s
+Presenter writes a table into its RAM at once, since the RAMs are not double-buffered, and programs
+the rest under the timing generator's update lock, so the three stages change at one vertical
+update; and again whenever the pipe is lit or wakes, since `Pipe::showPlane` and waking leave each
+stage bypassed and the RAM empty. A pipe firmware lit may have every block bypassed (`CM_CONTROL`'s
 `CM_BYPASS_EN`), which a conversion turns off and the log says. The output matrix, which converts
 to YCbCr for the [4:2:2 fallback](#verifying-and-lighting-a-link), follows the regamma and is not
 touched. Each change is logged at debug, as `Pipe 1 converts what it shows: degamma 1, gamut remap

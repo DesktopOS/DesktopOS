@@ -47,6 +47,7 @@ program_sources += {
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
     'compositor/wallpaper.cpp',
+    'compositor/profile.cpp',
   ) + compositor_frame_source,
   # One program per format, each in its own directory like every service, since the file systems a
   # program reads are declared in its manifest and probed. Reading, caching and paging are shared in
@@ -837,6 +838,21 @@ night_test = executable(
   ] + first_party_warning_flags,
 )
 test('Night light', night_test)
+
+# Display profiles read with skcms into a matrix and the curve that encodes for the display, from
+# profiles written by hand.
+profile_test = executable(
+  'profile-test',
+  files('compositor/profile_test.cpp', 'compositor/profile.cpp'),
+  link_with: skia_native_library,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + skia_public_flags + first_party_warning_flags,
+)
+test('Display profiles', profile_test)
 
 # When composition goes back to the GPU after falling back to the CPU, with the clock passed in.
 recovery_test = executable(

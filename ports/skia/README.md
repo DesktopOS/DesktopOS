@@ -14,7 +14,8 @@ submodule. SkSL's checked-in generated module data is used without regeneration.
 
 The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V generation,
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
-decoding, the bundled skcms color management implementation and the text stack described below.
+decoding, the bundled skcms color management implementation, whose API libskia.so exports
+(`SKCMS_DLL`) for the compositor's display profiles, and the text stack described below.
 Ganesh, the PDF and SVG writers, encoders, other codecs and Perfetto are not enabled.
 
 `libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md), JPEG through

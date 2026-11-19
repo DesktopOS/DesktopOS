@@ -61,6 +61,9 @@ private:
     uint32_t scale = 0;
     std::optional<std::string> moded;
     ShownMode mode;
+    // A color for the display with an identity: "automatic", a standard space or a profile's name.
+    std::optional<std::string> colored;
+    std::string color;
   };
 
   std::vector<ui::Element> view();
@@ -72,6 +75,12 @@ private:
                     std::string &why);
   // Saves the slider's brightness as system.display.brightness, if it moved.
   void writeBrightness();
+  // Saves the night light's settings as its controls show them, and reads them back from the saved
+  // settings.
+  void writeNight();
+  void readNight();
+  // The night light's section of the page.
+  ui::Element nightView();
 
   base::Executor &executor_;
   ui::WindowHost *host_ = nullptr;
@@ -81,8 +90,16 @@ private:
   // Each display's scale and mode as their drop-downs show them, by identity.
   std::map<std::string, ui::State<std::string>> chosen_;
   std::map<std::string, ui::State<std::string>> chosenMode_;
+  // Each display's color as its drop-down shows it, and the profiles found to offer.
+  std::map<std::string, ui::State<std::string>> chosenColor_;
+  std::vector<std::string> profiles_;
   // The built-in display's brightness as its slider shows it, and as last saved.
   ui::State<float> brightness_{100};
+  // The night light as its controls show it: when, from and until, and how warm.
+  ui::State<std::string> nightWhen_{"Off"};
+  ui::State<std::string> nightFrom_{"21:00"};
+  ui::State<std::string> nightTo_{"07:00"};
+  ui::State<float> nightWarmth_{3400};
   double written_ = -1;
   bool loaded_ = false, busy_ = false;
 };

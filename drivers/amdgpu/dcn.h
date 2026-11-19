@@ -510,6 +510,21 @@ inline constexpr Register kCm0OcscC11C12{Block::kDce, 2, 0x0cb8, "CM0_CM_OCSC_C1
 inline constexpr Register kCm0BnsValuesR{Block::kDce, 2, 0x0cbe, "CM0_CM_BNS_VALUES_R"};
 inline constexpr Register kCm0DgamControl{Block::kDce, 2, 0x0cc1, "CM0_CM_DGAM_CONTROL"};
 inline constexpr Register kCm0RgamControl{Block::kDce, 2, 0x0ced, "CM0_CM_RGAM_CONTROL"};
+// The regamma's table: where the next word goes, the word, which RAM and channels it goes to, and
+// each RAM's settings from its blue start (see RegammaTable in colorblocks.h).
+inline constexpr Register kCm0RgamLutIndex{Block::kDce, 2, 0x0cee, "CM0_CM_RGAM_LUT_INDEX"};
+inline constexpr Register kCm0RgamLutData{Block::kDce, 2, 0x0cef, "CM0_CM_RGAM_LUT_DATA"};
+inline constexpr Register kCm0RgamLutWriteEnMask{Block::kDce, 2, 0x0cf0,
+                                                 "CM0_CM_RGAM_LUT_WRITE_EN_MASK"};
+inline constexpr uint32_t kRgamWriteChannels = 0x00000007;
+inline constexpr uint32_t kRgamWriteRamB = 0x00000010;
+inline constexpr Register kCm0RgamRamaStartCntlB{Block::kDce, 2, 0x0cf1,
+                                                 "CM0_CM_RGAM_RAMA_START_CNTL_B"};
+inline constexpr Register kCm0RgamRambStartCntlB{Block::kDce, 2, 0x0d0e,
+                                                 "CM0_CM_RGAM_RAMB_START_CNTL_B"};
+// The color blocks' memories' power: RGAM_MEM_PWR_FORCE at zero lets the regamma's RAM be on.
+inline constexpr Register kCm0MemPwrCtrl{Block::kDce, 2, 0x0d32, "CM0_CM_MEM_PWR_CTRL"};
+inline constexpr uint32_t kRgamMemPowerForce = 0x00000030;
 inline constexpr Register kCm0HdrMultCoef{Block::kDce, 2, 0x0d2b, "CM0_CM_HDR_MULT_COEF"};
 inline constexpr Register kCm0CmoutControl{Block::kDce, 2, 0x0d30, "CM0_CM_CMOUT_CONTROL"};
 

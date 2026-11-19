@@ -67,11 +67,19 @@ struct OutputInfo {
   colorTransform @9 :Bool;
 }
 
-# A transfer function a display engine applies: none, or sRGB's (IEC 61966-2-1), decoding it to
-# linear light before the matrix and encoding linear light with it after.
-enum ColorCurve {
-  identity @0;
-  srgb @1;
+# A transfer function a display engine applies: none, sRGB's (IEC 61966-2-1), decoding it to linear
+# light before the matrix and encoding linear light with it after, or a table.
+struct ColorCurve {
+  union {
+    identity @0 :Void;
+    srgb @1 :Void;
+
+    # What each channel's value from 0 to 1 becomes, at evenly spaced points from 0 to 1: red's,
+    # then green's, then blue's, each from 2 to 4096 points, each a fraction of one in sixteen bits.
+    # As a regamma, it encodes for a display whose own response a profile measured, with its
+    # calibration curves. An engine that takes no table for a stage answers kInvalid.
+    table @2 :List(UInt16);
+  }
 }
 
 # How a display engine converts what an output shows on its way to the display: what the picture's

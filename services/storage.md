@@ -789,6 +789,7 @@ tools that walk a home directory do not walk installed software:
 | `State/` | Not a layer: what programs remember for themselves; see [library/settings.md](../library/settings.md#program-state) |
 | `Apps/<Bundle>/` | A bare name resolves here before `/Desktop/Apps`, and a bundle's own `Libraries/` comes before `/Desktop/Libraries` for its process only; see [library/loader.md](../library/loader.md#application-bundles) |
 | `Fonts/` | A family and style here hides the system's; see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found) |
+| `Color/` | Display profiles, a name here hiding the system's; see [the color proposal](color-proposal.md#characterizing-a-display) |
 
 The VFS creates only `Home/`. A consumer treats a missing directory as empty, and
 whatever installs into one creates it. Each consumer searches `/User` and then

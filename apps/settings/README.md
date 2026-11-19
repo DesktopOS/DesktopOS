@@ -190,11 +190,18 @@ offers, each that the display's driver says it sends with its color subsampled m
 color)" (`subsampled` in `OutputMode`, [display.capnp](../../drivers/display.capnp)), and a Scale
 drop-down of the scales `system.display`'s schema presets, which write its entry
 in `system.display.displays`, by identity
-([windows.md](../../services/windows.md#coordinates-and-scaling)); the built-in display also has a
-Brightness slider, which writes `system.display.brightness` as it moves. The page reads the
-displays each time it is chosen and after each change, waiting up to a second for the compositor to
-take a scale and five for it to light the display at a mode; a display plugged in while it is shown
-appears the next time. It acts at once, as the Privacy page does, and Settings declares
+([windows.md](../../services/windows.md#coordinates-and-scaling)), and a Color drop-down:
+Automatic, which is what its EDID says, sRGB, Display P3, Adobe RGB, and the ICC profiles found in
+`/User/Color` and `/Desktop/Color`, which writes its `color` there; below it, what the compositor
+took the display to show and how much of sRGB and Display P3 that covers (`DisplayColor`). The
+built-in display also has a Brightness slider, which writes `system.display.brightness` as it
+moves. Last, the Night light section: when (off, sunset to sunrise, or between two times chosen by
+the half hour) and a Warmth slider, which write `system.display`'s `nightLight`, `nightFrom`,
+`nightTo` and `nightTemperature` at each change. See
+[the color proposal](../../services/color-proposal.md). The page reads the displays each time it is
+chosen and after each change, waiting up to a second for the compositor to take a scale or color
+and five for it to light the display at a mode; a display plugged in while it is shown appears the
+next time. It acts at once, as the Privacy page does, and Settings declares
 `windows:displays` for it.
 
 ## Privacy

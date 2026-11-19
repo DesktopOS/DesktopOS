@@ -51,6 +51,12 @@ struct ShownDisplay {
   uint32_t pixelHeight = 0;
   uint32_t refreshMillihertz = 0;
   std::vector<ShownMode> modes;
+  // What it is taken to show, as Compositor.outputs says (DisplayColor), and the color chosen for
+  // it in system.display.displays, empty for none.
+  std::string colorShown;
+  uint16_t srgbCoverage = 0;
+  uint16_t displayP3Coverage = 0;
+  std::string colorChosen;
 
   // What the page calls it: its EDID's name, "Built-in display" for one without, and otherwise
   // its connector's name.

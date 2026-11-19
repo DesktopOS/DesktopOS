@@ -46,6 +46,8 @@ skia_public_flags = [
   '-DSK_DISABLE_EFFECT_DESERIALIZATION',
   '-DSKCMS_DISABLE_HSW',
   '-DSKCMS_DISABLE_SKX',
+  # skcms's API is exported from libskia.so, for the compositor's display profiles.
+  '-DSKCMS_DLL',
   '-DSK_CODEC_DECODES_BMP',
   '-DSK_CODEC_DECODES_WBMP',
   '-DSK_GRAPHITE',

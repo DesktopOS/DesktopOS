@@ -16427,7 +16427,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   {
     auto request = display.setColorRequest();
     auto transform = request.initTransform();
-    transform.setDegamma(::ColorCurve::SRGB);
+    transform.initDegamma().setSrgb();
     transform.initMatrix(9);
     auto answer = co_await request.send();
     if ((answer.status() != desktop::SystemCallError::kInvalid) &&

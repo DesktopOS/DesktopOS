@@ -1,7 +1,7 @@
 # Proposal: color management
 
 Status: proposal, accepted 2026-11-18 with the recommendations under [Decisions](#decisions).
-Phases 1, 2 and 4 are built: each display is characterized
+Phases 1 to 4 are built: each display is characterized
 ([Characterizing a display](#characterizing-a-display)), and on the laptop the display engine
 converts the sRGB the compositor composes to it ([The display engine](#the-display-engine)) and
 warms it for the [night light](#night-light), all untried there yet. The rest is not built. Window buffers, the compositor's surfaces and swapchains,
@@ -100,27 +100,35 @@ applies:
 4. **sRGB.** Outputs of the virtio GPU are always sRGB, since QEMU's EDID describes a window on
    the host, not a display; so is FirmwareFb's, which has no EDID.
 
-All but the first and DisplayID are built. [edid.h](../user-include/display/edid.h) reads an EDID's
-colors (`EdidColor`): its chromaticities, gamma, sRGB bit and bits a component, and its CTA-861
-colorimetry, video capability and HDR static metadata blocks. [color.h](../user-include/display/color.h)
-holds the rules (`characterize`) and the gamut coverage, both checked by the `Display color` host
-test against the three displays' EDIDs. VirtioGpu marks its outputs `emulated` in
-[display.capnp](../drivers/display.capnp)'s `OutputInfo`. `system.display.displays.<identity>.color`
-takes `automatic`, which is what no choice means, or one of the three named spaces. The
-compositor characterizes each output when it is described and when the setting changes, logs it
-(`Output 1 (HDMI-A-1) shows sRGB, as its EDID says it shows by default.`) and reports it in
-`Compositor.outputs` (`DisplayColor` in [window.capnp](compositor/window.capnp)), with its
-coverage of sRGB and Display P3. The `displays` command prints what each EDID says of color and
-what it makes of that with no choice. Nothing is converted yet.
+All but DisplayID is built (phases 1 and 3). [edid.h](../user-include/display/edid.h) reads an
+EDID's colors (`EdidColor`): its chromaticities, gamma, sRGB bit and bits a component, and its
+CTA-861 colorimetry, video capability and HDR static metadata blocks.
+[color.h](../user-include/display/color.h) holds the rules (`characterize`) and the gamut coverage,
+both checked by the `Display color` host test against the three displays' EDIDs. VirtioGpu marks
+its outputs `emulated` in [display.capnp](../drivers/display.capnp)'s `OutputInfo`.
+`system.display.displays.<identity>.color` takes `automatic`, which is what no choice means, one of
+the three named spaces, or a profile's file name or path. The compositor characterizes each output
+when it is described and when the setting changes, logs it (`Output 1 (HDMI-A-1) shows sRGB, as
+its EDID says it shows by default.`) and reports it in `Compositor.outputs` (`DisplayColor` in
+[window.capnp](compositor/window.capnp)), with its coverage of sRGB and Display P3. The `displays`
+command prints what each EDID says of color and what it makes of that with no choice. Settings'
+Display page offers each display's color in a drop-down, the profiles it finds among them, and says
+what the compositor took it to show and its coverage
+([Settings](../apps/settings/README.md#display)).
 
-A profile is read with skcms, which Skia already includes. A matrix and curves profile, which is
-what nearly every display profile is, is used exactly. A profile built on lookup tables (A2B and
-B2A) is used through skcms's approximation of it as a matrix and curves for the display engine,
-since DCN 1.0 has no 3D lookup table. The `vcgt` tag, where calibration software puts its
-per-channel curves, is not read by skcms; a small parser of ours reads it, and its curves go to the
-display engine. Only the compositor reads display profiles, and only from the two directories,
-which hold what a person installed or the system ships (see
-[storage.md](storage.md#what-the-user-volume-adds) for what the user volume is trusted with).
+A profile is read with skcms ([profile.cpp](compositor/profile.cpp)), which libskia.so exports for
+it (`SKCMS_DLL`, [the Skia port](../ports/skia/README.md)). A matrix and curves profile, which is
+what nearly every display profile is, is used as it is. One skcms can use as a destination only by
+approximating it, as one built on lookup tables (A2B and B2A) is, is approximated as a matrix and a
+single curve, since DCN 1.0 has no 3D lookup table, and the log says so. The display engine takes
+the profile's own matrix, and for the regamma a table of 1024 points a channel: the profile's
+curves inverted, then its `vcgt` tag's calibration curves, a table or a formula, which skcms does
+not read and a parser of ours does. A file that will not read, or will not do, is logged once, and
+the display is characterized as without a choice. Only the compositor reads display profiles: a
+bare name in `/User/Color`, then `/Desktop/Color`, which hold what a person installed or the system
+ships (see [storage.md](storage.md#what-the-user-volume-adds) for what the user volume is trusted
+with), and any path given. The `Display profiles` host test checks profiles written by hand. The
+system ships none.
 
 There is no calibration tool in the system. A profile is made elsewhere, for instance with a
 colorimeter and DisplayCAL under Linux on the same machine, and copied to `/User/Color`. ArgyllCMS,
@@ -186,9 +194,10 @@ VirtioGpu and FirmwareFb have no such engine.
   transform is shown from the next vertical update and lasts across blanking, putting the output
   out and sleeping. Drivers without an engine answer `kNoCall`.
 
-Still to come: a table for a curve, per channel, which the driver turns into its hardware's form
-(phase 3); the formats an output scans out beyond 32-bit XRGB in `OutputInfo`, and 10-bit formats
-for `GpuResource.present` in [gpu.capnp](../drivers/gpu.capnp) (phase 6).
+Since phase 3 a curve may also be a table, per channel, which the AMD driver takes for the regamma
+alone and turns into its RAM's form. Still to come: the formats an output scans out beyond 32-bit
+XRGB in `OutputInfo`, and 10-bit formats for `GpuResource.present` in
+[gpu.capnp](../drivers/gpu.capnp) (phase 6).
 
 Describing the transform as these three stages, rather than as profiles, keeps profile parsing out
 of drivers and keeps the protocol to what display engines have in common. Overlay planes would need
@@ -367,8 +376,9 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
 - `system.display.displays.<identity>.color`: automatic, sRGB, Display P3, Adobe RGB, or a
   profile's path.
 - `system.display.nightLight`, `nightFrom`, `nightTo` and `nightTemperature`: the night light.
-- Settings' Display page gains a color choice for each display, listing what automatic found and
-  the profiles in `/User/Color` and `/Desktop/Color`, and the night light.
+- Settings' Display page has a color choice for each display, Automatic, the standard spaces and
+  the profiles in `/User/Color` and `/Desktop/Color`, with what the compositor took it to show, and
+  the night light's schedule and warmth.
 - The `displays` command prints each display's characterization and where it came from, its
   primaries, white and coverage, the composition space and the engine's transform.
 
@@ -397,7 +407,8 @@ Nothing at hand can show HDR, so this stays a sketch that the rest leaves room f
    `Output.setColor`, DCN's degamma, matrix and regamma, and the compositor sending each output's
    transform. sRGB content, the cursor and buffers shown as they are become right on the Lenovo,
    and on the panel within its gamut. The CRC check below is not written.
-3. **Profiles.** ICC files and `vcgt` curves, and Settings' choice.
+3. **Profiles,** built; untried on the laptop. ICC files and `vcgt` curves, the regamma's table,
+   and Settings' choice, with the night light on the same page.
 4. **Night light,** built; untried on the laptop, where only the display engine warms.
 5. **Described windows.** The protocol, the compositor's tagging and first conversion, the window
    library and toolkit, the wallpaper's profile, the Previewer, and the AVIF decoder's profiles.

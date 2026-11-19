@@ -52,8 +52,7 @@
           "color": {
             "type": "string",
             "title": "Color",
-            "description": "What the display shows: automatic, what its EDID says, or the standard space it is set to show, as a monitor set to its sRGB mode on its own menu is. See services/color-proposal.md.",
-            "enum": ["automatic", "sRGB", "Display P3", "Adobe RGB"]
+            "description": "What the display shows: automatic, what its EDID says; the standard space it is set to show, sRGB, Display P3 or Adobe RGB, as a monitor set to its sRGB mode on its own menu is; or an ICC profile that measured it, by its file's name in /User/Color or /Desktop/Color, or its path. See services/color-proposal.md."
           }
         }
       },
