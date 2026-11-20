@@ -309,7 +309,9 @@ std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &a
     answer.setFormat(format);
     answer.setKind(::PreviewKind::VIDEO);
     answer.setTitle(tags.title.substr(0, 200));
-    auto threads = std::clamp(std::thread::hardware_concurrency(), 2u, 4u);
+    // As many as the processors run at once, which each decoder caps as it can use: AV1's at eight,
+    // the others at four.
+    auto threads = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
     auto decoder = media::openVideo(container->tracks[*video], threads);
     if (!decoder) {
       return ::PreviewStatus::UNKNOWN;

@@ -6,6 +6,7 @@
 #include <dav1d/dav1d.h>
 #include <deque>
 #include <media/media.h>
+#include <utility>
 
 // Decoding pictures on the processor: AV1 with dav1d here, H.264 and HEVC in avc.cpp and hevc.cpp,
 // and VP8 and VP9 in vpx.cpp. See library/media/README.md#decoders.
@@ -19,8 +20,10 @@ public:
   bool open(const Track &track, unsigned threads) {
     Dav1dSettings settings;
     dav1d_default_settings(&settings);
-    settings.n_threads = static_cast<int>(std::clamp(threads, 1u, 4u));
-    settings.max_frame_delay = 1;
+    // Several pictures in flight at once, as many as dav1d chooses for its threads, which large
+    // pictures need to decode in time on a few cores; the first is given a few packets later.
+    settings.n_threads = static_cast<int>(std::clamp(threads, 1u, 8u));
+    settings.max_frame_delay = 0;
     settings.logger.callback = nullptr;
     matrix_ = track.matrix;
     fullRange_ = track.fullRange;
@@ -47,6 +50,7 @@ public:
     data.m.timestamp = packet.pts;
     while (data.sz > 0) {
       auto result = dav1d_send_data(context_, &data);
+      fresh_ = true;
       if (result == 0) {
         continue;
       }
@@ -54,8 +58,8 @@ public:
         dav1d_data_unref(&data);
         return false;
       }
-      // Its pictures are taken first, to make room.
-      if (!collect()) {
+      // A picture is taken first, to make room.
+      if (!take()) {
         dav1d_data_unref(&data);
         return false;
       }
@@ -66,7 +70,11 @@ public:
   bool receive(Picture &picture) override {
     release();
     if (pending_.empty()) {
-      collect();
+      if (draining_) {
+        collect();
+      } else {
+        (void)take();
+      }
     }
     if (pending_.empty()) {
       return false;
@@ -105,7 +113,10 @@ public:
     return true;
   }
 
-  void drain() override { collect(); }
+  void drain() override {
+    draining_ = true;
+    collect();
+  }
 
   void reset() override {
     release();
@@ -114,10 +125,26 @@ public:
     }
     pending_.clear();
     dav1d_flush(context_);
+    fresh_ = draining_ = false;
   }
 
 private:
-  // The pictures it has finished, until it has none; false on an error.
+  // A picture it has finished, if it has one, asked for once after each packet sent: with several
+  // in flight, dav1d takes a second ask before more data as the stream ending, and waits for every
+  // picture in flight to finish. False on an error.
+  bool take() {
+    if (!std::exchange(fresh_, false)) {
+      return true;
+    }
+    Dav1dPicture picture{};
+    auto result = dav1d_get_picture(context_, &picture);
+    if (result == 0) {
+      pending_.push_back(picture);
+    }
+    return (result == 0) || (result == DAV1D_ERR(EAGAIN));
+  }
+
+  // The pictures it has finished, until it has none, as the stream ends; false on an error.
   bool collect() {
     for (;;) {
       Dav1dPicture picture{};
@@ -143,6 +170,9 @@ private:
   std::deque<Dav1dPicture> pending_;
   Dav1dPicture shown_{};
   bool held_ = false;
+  // Whether a packet was sent since a picture was last asked for, and whether the stream ended.
+  bool fresh_ = false;
+  bool draining_ = false;
   uint8_t matrix_ = 2;
   bool fullRange_ = false;
 };

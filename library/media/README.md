@@ -57,7 +57,7 @@ two channels.
 | H.264 | [libavc](../../ports/libavc/README.md) ([avc.cpp](avc.cpp)) | Units rewritten from MP4's length prefixes to start codes, the configuration record's parameter sets given first and after each reset; up to four threads |
 | HEVC | [libhevc](../../ports/libhevc/README.md) ([hevc.cpp](hevc.cpp)) | As H.264, through the same interface ([ittiam.h](ittiam.h)); 8 and 10 bits in 4:2:0 |
 | VP8, VP9 | [libvpx](../../ports/libvpx/README.md) ([vpx.cpp](vpx.cpp)) | VP9 in 8, 10 and 12 bits and 4:2:0, 4:2:2 and 4:4:4; a seek starts the decoder again, since libvpx has no reset; up to four threads |
-| AV1 | [dav1d](../../ports/dav1d/README.md) ([video.cpp](video.cpp)) | 8, 10 and 12 bits; up to four threads |
+| AV1 | [dav1d](../../ports/dav1d/README.md) ([video.cpp](video.cpp)) | 8, 10 and 12 bits; up to eight threads, with as many pictures in flight as dav1d chooses for them |
 | AAC | [FDK AAC](../../ports/fdk-aac/README.md) ([audio.cpp](audio.cpp)) | Raw frames configured by the audio specific config; SBR and parametric stereo, which may change the rate and channels the first frame decodes to; more than two channels mixed down to two |
 | Opus | [libopus](../../ports/opus/README.md) | Mapping families 0 and 1; of more than two channels, the front left and right |
 | Vorbis | [libvorbis](../../ports/libvorbis/README.md) | Configured by the three headers Matroska keeps laced together; of more than two channels, the front left and right |
