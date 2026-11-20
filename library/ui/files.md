@@ -10,7 +10,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
-| PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window shows one. |
+| PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
 
@@ -252,7 +252,8 @@ no smaller than a frame can be, so a tiny picture or a line of text is centered 
 below it. A person moving it leaves it where they put it.
 
 Once a person resizes it by its frame, which its [room](README.md#declared-popups) says
-(`Room::resized` and `Room::given`), it gives its pane that size (`PreviewPane::give`) and keeps it until it
+(`Room::resized` and `Room::given`), it gives its pane that size (`PreviewPane::give`, as the
+[Viewer](../../apps/viewer/README.md#the-window) gives its pane its window's) and keeps it until it
 is closed, whichever
 file it shows, and shows what it can at that size: text wraps and scrolls within it, and a picture,
 an animation, a page or a specimen is made smaller or larger to fit, keeping its proportions
@@ -275,11 +276,11 @@ that is shown at that size, and the owner gives the answer back to the pane (`de
 animation's later frames one at a time (`frame`), the pages a person turns to, which it asks for
 through `Options::ask` (`paged`), and where a recording has got to (`played`), so the window and
 its pane run in the `declarative controls` host test, which checks their sizes, pages and
-recordings too, and decoding again as a person resizes the window or its owner gives the pane
+recordings too, and decoding again as a person resizes the window or a viewer gives the pane
 another size. An answer for a file no longer shown is dropped, and a folder, or the window closing,
 stops the decode under way (`Options::stop`). The Files application and the Open service's file
-dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work; with
-`decodeAhead` and `present` an owner decodes the file it shows next ahead of showing it.
+dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work; the
+Viewer also decodes the file it shows next ahead of showing it, with `decodeAhead` and `present`.
 
 ### Decoding pictures and reading text
 

@@ -1200,6 +1200,26 @@ program_extra_flags += {'Editor': skia_public_flags}
 app_programs += ['Editor']
 package_manifests += files('editor/editor.json')
 
+# Shows pictures, films, recordings and documents in a window, one at a time, through the same pane
+# and helper as a preview; see apps/viewer/README.md.
+program_sources += {'Viewer': files('viewer/main.cpp', 'viewer/playlist.cpp')}
+program_libraries += {
+  'Viewer': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open', 'applications'],
+}
+program_schemas += {'Viewer': ['keyboard', 'pointer', 'open', 'service_registry']}
+program_extra_flags += {'Viewer': skia_public_flags}
+app_programs += ['Viewer']
+package_manifests += files('viewer/viewer.json')
+
+# The order a Viewer window shows its files in.
+viewer_playlist_test = executable(
+  'viewer-playlist-test',
+  files('viewer/playlist_test.cpp', 'viewer/playlist.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('viewer playlist', viewer_playlist_test)
+
 # Browses folders in a window, and connects shares other machines serve, for which it takes the SMB
 # client's URLs and status codes; see apps/files/README.md.
 program_sources += {

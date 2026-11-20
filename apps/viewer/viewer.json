@@ -1,0 +1,36 @@
+{
+  "program": "Viewer",
+  "uses": ["windows", "open", "audio"],
+  "application": {
+    "launch": [
+      {
+        "name": "Viewer",
+        "keywords": ["pictures", "photos", "images", "films", "video", "movies", "music", "player", "slide show"],
+        "icon": "viewer"
+      }
+    ],
+    "opens": {
+      "types": [
+        "image/*",
+        "font/ttf",
+        "font/otf",
+        "font/collection",
+        "application/pdf",
+        "audio/wav",
+        "audio/aiff",
+        "audio/flac",
+        "audio/mpeg",
+        "audio/ogg",
+        "audio/aac",
+        "audio/mp4",
+        "audio/webm",
+        "audio/x-matroska",
+        "video/mp4",
+        "video/quicktime",
+        "video/webm",
+        "video/x-matroska",
+        "inode/directory"
+      ]
+    }
+  }
+}

@@ -100,6 +100,7 @@ test(
     '../../apps/editor/settings.json',
     '../../apps/files/settings.json',
     '../../apps/install/settings.json',
+    '../../apps/viewer/settings.json',
     '../../services/audio/volume.json',
     '../../services/bluetooth/settings.json',
     '../../services/compositor/display.json',

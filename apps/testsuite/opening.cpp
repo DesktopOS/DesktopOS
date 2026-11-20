@@ -1014,18 +1014,18 @@ uint64_t sleeper(const std::vector<std::string> &view, base::Process &child) {
 
 // Opening files by type: the service finds each file's type with a helper that sees only the files,
 // and opens them with the application the person chose for the type, or the one that opens it most
-// particularly. TypeProbe, a bundle of AccessProbe opening FLAC sound and text, records the intent
+// particularly. TypeProbe, a bundle of AccessProbe opening Flash video and text, records the intent
 // it is opened with. See services/open.md#handlers.
 void handled(Checks &checks, const std::string &root) {
   const std::string bundle = "/User/Apps/TypeProbe";
   const auto program = bundle + "/TypeProbe";
   const auto manifest = bundle + "/Manifest.json";
   const std::string record = "/User/State/TypeProbe/opened";
-  const auto sound = root + "/opening-sound";
-  const auto misnamed = root + "/opening-misnamed.flac";
+  const auto film = root + "/opening-film";
+  const auto misnamed = root + "/opening-misnamed.flv";
   const auto text = root + "/opening-text.txt";
-  const auto subtitles = root + "/opening-sound.srt";
-  const auto notes = root + "/opening-sound.txt";
+  const auto subtitles = root + "/opening-film.srt";
+  const auto notes = root + "/opening-film.txt";
   const std::string choices = "/User/Settings/System/Opening.json";
   auto madeApps = !mkdir("/User/Apps", 0755);
   auto kept = read(kApprovals);
@@ -1034,7 +1034,7 @@ void handled(Checks &checks, const std::string &root) {
   auto hadSettings = access("/User/Settings", F_OK) == 0;
   auto hadSystem = access("/User/Settings/System", F_OK) == 0;
   auto remove = [&] {
-    for (const auto &path : {manifest, program, record, sound, misnamed, text, subtitles, notes}) {
+    for (const auto &path : {manifest, program, record, film, misnamed, text, subtitles, notes}) {
       (void)unlink(path.c_str());
     }
     (void)rmdir(bundle.c_str());
@@ -1046,11 +1046,11 @@ void handled(Checks &checks, const std::string &root) {
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) ||
       !write(manifest, R"({"program": "TypeProbe", "application": {"opens":
-                            {"types": ["audio/flac", "text/plain"], "schemes": ["probe"],
+                            {"types": ["video/x-flv", "text/plain"], "schemes": ["probe"],
                              "related": ["srt"]}}})") ||
       !write(kApprovals,
              R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})") ||
-      !write(sound, std::string("fLaC\0\0\0\x22", 8)) || !write(misnamed, "plain words") ||
+      !write(film, std::string("FLV\x01\x05\0\0\0\x09", 9)) || !write(misnamed, "plain words") ||
       !write(text, "words")) {
     desktop::base::logError("Opening: TypeProbe could not be written (errno %d).", errno);
     ++checks.failures;
@@ -1058,17 +1058,17 @@ void handled(Checks &checks, const std::string &root) {
     return;
   }
 
-  auto sounded = handlers({sound});
-  checks.expect(sounded.status == SystemCallError::kSuccess && sounded.types.size() == 1 &&
-                    sounded.types[0] == "audio/flac" && !sounded.handlers.empty() &&
-                    sounded.handlers[0].first == program && !sounded.handlers[0].second,
+  auto filmed = handlers({film});
+  checks.expect(filmed.status == SystemCallError::kSuccess && filmed.types.size() == 1 &&
+                    filmed.types[0] == "video/x-flv" && !filmed.handlers.empty() &&
+                    filmed.handlers[0].first == program && !filmed.handlers[0].second,
                 true, "the type of a file known by its contents, and the application opening it");
   auto named = handlers({misnamed});
   checks.expect(named.types == std::vector<std::string>{"text/plain"} &&
                     named.handlers.size() >= 3 && named.handlers[0].first == "Editor" &&
                     named.handlers[1].first == "Terminal",
                 true, "a file whose contents contradict its name, opened by the system's handlers");
-  auto mixed = handlers({text, sound});
+  auto mixed = handlers({text, film});
   checks.expect(mixed.type == "application/octet-stream" && mixed.handlers.size() == 1 &&
                     mixed.handlers[0].first == program,
                 true, "only an application opening every file is offered for them together");
@@ -1080,17 +1080,17 @@ void handled(Checks &checks, const std::string &root) {
                 static_cast<int>(SystemCallError::kNotFound),
                 "the type of a file that is not there");
 
-  checks.expect(files({sound}), kAllowed, "opening a file with the application that opens it");
-  checks.expect(read(record) == "\naudio/flac\n" + sound + " 0:0\n", true,
+  checks.expect(files({film}), kAllowed, "opening a file with the application that opens it");
+  checks.expect(read(record) == "\nvideo/x-flv\n" + film + " 0:0\n", true,
                 "the intent an application is opened for a file with");
-  checks.expect(files({sound}, "Terminal"), -static_cast<int>(SystemCallError::kNotFound),
+  checks.expect(files({film}, "Terminal"), -static_cast<int>(SystemCallError::kNotFound),
                 "opening a file with an application that does not open it");
 
   // The files beside it named for it with an extension it declares related are given too, to
   // read, and no others. See services/open.md#related-files.
   checks.expect(write(subtitles, "1") && write(notes, "notes"), true, "writing related files");
-  checks.expect(files({sound}), kAllowed, "opening a file with related files beside it");
-  checks.expect(read(record) == "\naudio/flac\n" + sound + " 0:0\nbeside " + subtitles + "\n", true,
+  checks.expect(files({film}), kAllowed, "opening a file with related files beside it");
+  checks.expect(read(record) == "\nvideo/x-flv\n" + film + " 0:0\nbeside " + subtitles + "\n", true,
                 "the files related to a file opened, given beside it");
   (void)unlink(subtitles.c_str());
   (void)unlink(notes.c_str());
@@ -1124,15 +1124,15 @@ void handled(Checks &checks, const std::string &root) {
   checks.expect(url.status == SystemCallError::kSuccess && url.application == program &&
                     url.exit == kAllowed && read(record) == "probe:hello\n\n",
                 true, "plumbing a URL to the application opening its scheme");
-  auto line = plumb("opening-sound:12:3", root);
+  auto line = plumb("opening-film:12:3", root);
   checks.expect(line.status == SystemCallError::kSuccess && line.exit == kAllowed &&
-                    read(record) == "\naudio/flac\n" + sound + " write 12:3\n",
+                    read(record) == "\nvideo/x-flv\n" + film + " write 12:3\n",
                 true, "plumbing a relative path:line:column, given to write");
-  auto path = plumb("  " + sound + "\n");
+  auto path = plumb("  " + film + "\n");
   checks.expect(path.status == SystemCallError::kSuccess &&
-                    read(record) == "\naudio/flac\n" + sound + " write 0:0\n",
+                    read(record) == "\nvideo/x-flv\n" + film + " write 0:0\n",
                 true, "plumbing an absolute path with space around it");
-  checks.expect(static_cast<int>(plumb("opening-sound:12").status),
+  checks.expect(static_cast<int>(plumb("opening-film:12").status),
                 static_cast<int>(SystemCallError::kNotFound),
                 "plumbing a relative path with no folder");
   checks.expect(static_cast<int>(plumb("word").status),
@@ -1170,16 +1170,16 @@ void handled(Checks &checks, const std::string &root) {
   base::Process blind;
   base::Process seeing;
   auto blindSession = sleeper({"/Desktop"}, blind);
-  auto seeingSession = sleeper({"/Desktop", sound}, seeing);
+  auto seeingSession = sleeper({"/Desktop", film}, seeing);
   checks.expect(blindSession && seeingSession, true, "starting programs to plumb for");
-  checks.expect(static_cast<int>(plumb(sound, {}, blindSession).status),
+  checks.expect(static_cast<int>(plumb(film, {}, blindSession).status),
                 static_cast<int>(SystemCallError::kAccessDenied),
                 "plumbing a file the program named does not see");
-  auto seen = plumb(sound, {}, seeingSession);
+  auto seen = plumb(film, {}, seeingSession);
   checks.expect(seen.status == SystemCallError::kSuccess &&
-                    read(record) == "\naudio/flac\n" + sound + " 0:0\n",
+                    read(record) == "\nvideo/x-flv\n" + film + " 0:0\n",
                 true, "plumbing a file the program named sees only to read");
-  checks.expect(static_cast<int>(plumb(sound, {}, 0x7fffffffffffull).status),
+  checks.expect(static_cast<int>(plumb(film, {}, 0x7fffffffffffull).status),
                 static_cast<int>(SystemCallError::kAccessDenied),
                 "plumbing for a program the caller did not launch");
   for (auto *child : {&blind, &seeing}) {
@@ -1193,10 +1193,10 @@ void handled(Checks &checks, const std::string &root) {
 
   // The helper reads only what its caller sees.
   checks.expect(run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files", "r:/Desktop",
-                             "files", sound}),
+                             "files", film}),
                 kRefused, "opening a file its caller does not see");
   checks.expect(run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files",
-                             "r:/Desktop,r:" + sound, "files", sound}),
+                             "r:/Desktop,r:" + film, "files", film}),
                 kAllowed, "opening a file its caller sees");
 
   remove();

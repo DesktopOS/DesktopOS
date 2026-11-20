@@ -1,12 +1,13 @@
 # Proposal: playing video and other media
 
 Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Built
-so far: the [related work](#related-work) marked there, and [phase 1](#phases) but for MPEG-2: the
+so far: the [related work](#related-work) marked there; [phase 1](#phases) but for MPEG-2, the
 [media engine](media/README.md), which plays films and sound in the preview of Files and the file
-dialogs ([films](ui/files.md#films)), decoding on the processor. Besides it, the laptop's video
-engine decodes through VA-API ([drivers/video.md](../drivers/video.md)) for Chromium, which plays
-video with its own FFmpeg. This page is the plan for the system to play video itself, in both the
-preview and a standalone viewer, and the one place that plan is described.
+dialogs ([films](ui/files.md#films)), decoding on the processor; and phase 2, the
+[Viewer](../apps/viewer/README.md). Besides it, the laptop's video engine decodes through VA-API
+([drivers/video.md](../drivers/video.md)) for Chromium, which plays video with its own FFmpeg. This
+page is the plan for the system to play video itself, in both the preview and the Viewer, and the
+one place that plan is described.
 
 ## Goals
 
@@ -23,22 +24,22 @@ preview and a standalone viewer, and the one place that plan is described.
 
 ## The viewer application
 
-Viewer, a system application that opens a file, several files or a folder and
-shows each in turn: pictures, animations, video, recordings, documents and anything else
-Previewer shows. A folder becomes a playlist of what in it can be shown, which the viewer can play
-in order or shuffled, repeat, advance on its own after an interval (for pictures) or at each item's
-end (for recordings and video), and step through with the keyboard. It has a full-screen mode.
+[Viewer](../apps/viewer/README.md), a system application that opens a file, several files or a
+folder and shows each in turn, is built: a folder becomes a playlist of what in it the Viewer
+declares, played in order or shuffled, repeating or not, moving on after an interval in a slide
+show or at a recording's end, and shown full screen. Its README is the description of it.
 
-- **It shares the preview's parts.** The content the preview window shows, with its transport
-  controls (play, pause, a slider through the item, pages), becomes one control both use, and both
-  decode with `ui::files::decode`. The viewer adds the playlist around it.
+- **It shares the preview's parts.** The preview window and the Viewer each show a
+  `PreviewPane` ([preview_pane.h](../user-include/ui/files/preview_pane.h)), with its transport
+  controls, and decode with `ui::files::decode`.
 - **It reads nothing itself.** It sees what it was opened with, through the
-  [powerbox](../services/open.md#the-powerbox), and declares no folders, so an exploited viewer
-  sees only what a person gave it. File types come from the Open service, which reads contents only
-  in its [sniffer](../services/open.md#the-sniffer). Every item is decoded in a helper of its own.
-- **Switching is immediate.** The viewer starts the next item's helper while the current one
-  plays, so the next item has decoded its first frame by the time it is asked for. A helper started
-  ahead opens nothing on the GPU until its item is shown ([below](#security)).
+  [powerbox](../services/open.md#the-powerbox), and declares no folders. File types come from the
+  Open service's [sniffer](../services/open.md#the-sniffer), and every item is decoded in a helper
+  of its own.
+- **Switching is immediate.** The Viewer decodes the next item in a second helper while the
+  current one shows (`ui::files::decodeAhead`). Once there is [hardware decoding](#hardware-decoding),
+  a helper started ahead is to open nothing on the GPU until its item is shown
+  ([below](#security)).
 
 ## The engine
 
@@ -240,8 +241,9 @@ Chromium's declarations and the memory ceiling are built.
 - **Container types in the registry.** The [registry](../services/open.md#file-types) is part of
   the sealed system volume, so the containers the engine and Chromium play must be in it, read
   or not.
-- **Chromium as a stopgap.** Chromium's [manifest](../../DesktopOS-Ports/chromium/port.py) declares
-  it opens video, PDF and the other formats it shows, so they open in it until the viewer does.
+- **Chromium as a choice.** Chromium's [manifest](../../DesktopOS-Ports/chromium/port.py) declares
+  it opens video, PDF and the other formats it shows, so a person can open them in it; the Viewer,
+  a system program declaring each type it shows, comes first.
 - **One GPU context waiting for another's work**, which ordering a decode before a frame's use
   needs ([video.md](../drivers/video.md#gaps-this-exposes)) and window buffers drawn on a GPU would
   use too.
@@ -255,7 +257,7 @@ Each can be tested and committed by itself.
    clock, seeking, and video through pages at the preview's size. Testable under QEMU. Built:
    MP4, QuickTime, WebM, Matroska and ADTS; H.264, HEVC, VP8, VP9 and AV1; AAC, Opus and Vorbis.
    MPEG-2 waits for the transport and program stream readers that carry it.
-2. **The viewer**, on the control it shares with the preview.
+2. **The viewer**, on the control it shares with the preview. Built.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
    the VA-API path read back at the preview's size. Checked on the laptop.
 4. **Embedded surfaces**, with NV12 and P010, then the GPU waiting across contexts, then overlay

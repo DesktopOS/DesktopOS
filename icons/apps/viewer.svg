@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A framed photograph of a green hill under a blue sky with a yellow sun, a strip of film
+       running down its left side, outlined dark so it holds on a light face or a dark one. -->
+  <rect x="1.5" y="1.5" width="4" height="13" fill="#404040" stroke="#202020"/>
+  <path d="M2.5 3 H4.5 M2.5 5.5 H4.5 M2.5 8 H4.5 M2.5 10.5 H4.5 M2.5 13 H4.5" fill="none"
+        stroke="#e0e0e0"/>
+  <rect x="4.5" y="3.5" width="10" height="9" fill="#ffffff" stroke="#404040"/>
+  <rect x="5.5" y="4.5" width="8" height="7" fill="#7da7d9"/>
+  <path d="M5.5 11.5 V9.5 C7 8 8.5 8 10 9 C11.5 10 12.5 9.5 13.5 9 V11.5 Z" fill="#5a9a4a"/>
+  <circle cx="11.5" cy="6.5" r="1.25" fill="#f2c94c"/>
+</svg>

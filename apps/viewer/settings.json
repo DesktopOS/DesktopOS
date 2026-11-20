@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Viewer",
+  "description": "How Viewer windows go through what they show. A change reaches open windows at once.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "interval": {
+      "type": "integer",
+      "title": "Slide show interval",
+      "description": "How long the slide show shows a picture or a page before going on. A recording or film plays to its end.",
+      "minimum": 1,
+      "maximum": 3600,
+      "x-ui-unit": "seconds",
+      "default": 5,
+      "x-ui-control": "spin"
+    },
+    "shuffle": {
+      "type": "boolean",
+      "title": "Shuffle",
+      "description": "Go through what a window shows in a random order.",
+      "default": false
+    },
+    "repeat": {
+      "type": "boolean",
+      "title": "Repeat",
+      "description": "Go on from the last to the first, and back from the first to the last.",
+      "default": false
+    },
+    "shortcuts": {
+      "type": "object",
+      "title": "Keyboard shortcuts",
+      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"slideshow\": \"Ctrl+F5\". An empty value leaves a command without keys. apps/viewer/README.md lists the commands.",
+      "x-ui-entry-noun": "command",
+      "default": {},
+      "additionalProperties": {
+        "type": "string",
+        "title": "Keys",
+        "maxLength": 64
+      }
+    }
+  }
+}

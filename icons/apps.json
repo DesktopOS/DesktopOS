@@ -6,6 +6,7 @@
     "python": { "source": "apps/python.svg" },
     "settings": { "source": "apps/settings.svg" },
     "terminal": { "source": "apps/terminal.svg" },
-    "top": { "source": "apps/top.svg" }
+    "top": { "source": "apps/top.svg" },
+    "viewer": { "source": "apps/viewer.svg" }
   }
 }

@@ -3,9 +3,9 @@
 [`<media/media.h>`](../../user-include/media/media.h) reads containers into streams of packets
 and decodes the packets into pictures and samples, on the processor. It is compiled into
 Previewer, the one program that parses media files, which plays films and recordings with it in
-the preview of Files and the file dialogs ([films](../ui/files.md#films)). What is planned beyond it
-(more containers and codecs, decoding on the GPU, a standalone Viewer) is in
-[the proposal](../media-proposal.md).
+the preview of Files and the file dialogs ([films](../ui/files.md#films)) and in the
+[Viewer](../../apps/viewer/README.md). What is planned beyond it (more containers and codecs,
+decoding on the GPU) is in [the proposal](../media-proposal.md).
 
 ## Containers
 
