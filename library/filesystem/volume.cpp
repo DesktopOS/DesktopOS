@@ -17,6 +17,8 @@
 #include <base/timer.h>
 #include <base/trace.h>
 #include <base/vmar.h>
+#include <coroutine>
+#include <deque>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -51,6 +53,14 @@ constexpr uint64_t kFlushInterval = 5000000;
 constexpr auto kListingLifetime = std::chrono::seconds(1);
 constexpr auto kHeldListingLifetime = std::chrono::seconds(30);
 
+// Reading ahead (Format::readAhead): the size of the chunks a file is read ahead in, each one
+// fetch(), so one round trip to a share's server; the window a reader starts with, which doubles
+// with each chunk it reaches, up to what the format allows; and how many readers of one file are
+// followed at once, as a film's pictures and sound are read from two places in it.
+constexpr uint64_t kAheadChunk = 1024 * 1024;
+constexpr uint64_t kFirstWindow = 2 * kAheadChunk;
+constexpr size_t kStreams = 4;
+
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
 uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
@@ -76,6 +86,31 @@ struct Volume::State {
   base::Pager pager;
   base::Timer flushTimer;
   bool active = true;
+
+  // Part of a file read ahead into memory of the volume's own before any fault asked for it
+  // (Format::readAhead): where it is in the file, and once fetched whether that worked. The fault
+  // that reaches it waits for it, if it is still being read, and gives the kernel all of it.
+  struct Chunk {
+    uint64_t offset = 0;
+    uint64_t length = 0;
+    base::Pageset pages;
+    base::Vmar reservation;
+    uint8_t *at = nullptr;
+    bool done = false;
+    bool ok = false;
+    std::vector<std::coroutine_handle<>> waiting;
+  };
+
+  // One reader going through a file in order, as its faults show: where its next fault is
+  // expected, and once two came in order, how far past that the file is read ahead for it, how far
+  // that has got, and the chunks read that it has not reached, in order.
+  struct Stream {
+    uint64_t next = 0;
+    uint64_t window = 0;
+    uint64_t fetched = 0;
+    uint64_t used = 0;
+    std::deque<std::shared_ptr<Chunk>> chunks;
+  };
 
   // One open file: its inode, length, and the pageset caching it. Opening a name twice returns the
   // same pageset; that is the whole caching model.
@@ -192,6 +227,13 @@ struct Volume::State {
     // Its byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
     // reference, so the locks are not tied to the cached copy's lifetime.
     std::shared_ptr<LockState> locks;
+
+    // Its readers going through it in order, at most kStreams, and when each was last used, for
+    // reading ahead (Format::readAhead); and how many times what was read ahead was dropped, which
+    // a fault waiting for a chunk checks before giving it to the kernel.
+    std::vector<Stream> streams;
+    uint64_t streamUses = 0;
+    uint64_t aheadDrops = 0;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -369,9 +411,28 @@ struct Volume::State {
   base::Task serve();
   base::Task fill(size_t index, uint64_t offset, uint64_t length);
 
+  // Reading ahead (Format::readAhead). aheadWindow is how far ahead a file's readers are read,
+  // none while it is being written; fillAhead answers a fault from what was read ahead of the
+  // reader that made it, true if it did, and reads further ahead; noted records a fault filled the
+  // ordinary way, which starts reading ahead for the second of a reader's faults in order;
+  // readAhead keeps a reader's chunks coming up to its window; fetchAhead reads one chunk; and
+  // dropAhead forgets everything read ahead of a file, as its pages go or it is written.
+  uint64_t aheadWindow(const File &file) const;
+  base::Async<bool> fillAhead(File &file, uint64_t offset, uint64_t length);
+  void noted(File &file, uint64_t offset, uint64_t length);
+  void readAhead(File &file, Stream &stream);
+  base::Task fetchAhead(size_t index, std::shared_ptr<Chunk> chunk);
+  void dropAhead(File &file);
+
   // Answers a write request: has the format allocate space, then tells the kernel the write may
   // proceed. A full volume is detected here, before the write happens.
   base::Task permit(size_t index, uint64_t offset, uint64_t length);
+
+  // Gives the kernel a run of a file's pages from a buffer. A page already present, which
+  // File.allocate supplies past a file's old end while a fill of the same page can be under way,
+  // is skipped rather than failing the run and leaving its other faulters waiting.
+  bool supplyPages(File &file, uint64_t offset, const base::PagesetRef &from, uint64_t at,
+                   uint64_t length);
 
   // Has the format allocate the pages of a page-aligned run inside the file that no grant covers,
   // and records them as granted. The caller holds the file's write lock and tells the kernel.
@@ -379,11 +440,6 @@ struct Volume::State {
   // If the volume is full, writes the file back and tries again once. A format may hold the blocks
   // its earlier allocations replaced until writeback settles the replacements; see
   // services/storage.md.
-  // Gives the kernel a run of a file's pages from a buffer. A page already present, which
-  // File.allocate supplies past a file's old end while a fill of the same page can be under way,
-  // is skipped rather than failing the run and leaving its other faulters waiting.
-  bool supplyPages(File &file, uint64_t offset, const Held &from, uint64_t at, uint64_t length);
-
   base::Async<bool> allocateUngranted(size_t index, uint64_t offset, uint64_t length);
 
   // Sets a file's modification time to now for a write, unless the volume did within the same
@@ -1729,6 +1785,8 @@ void Volume::State::fileChannelEnded(size_t index) {
   }
   if (!file.channels) {
     file.state.release();
+    // Nothing reads it now, so what was read ahead of its readers goes.
+    dropAhead(file);
   }
 
   reapOrphan(index);
@@ -1794,6 +1852,7 @@ base::Async<bool> Volume::State::releaseOrphan(size_t index) {
 
   // Nothing can read the pages again, so what they hold is dropped rather than written: dirty pages
   // go with the pageset, and a failed write's copy with this.
+  dropAhead(file);
   file.granted.clear();
   file.pending.bytes.clear();
 
@@ -2020,6 +2079,7 @@ base::Task Volume::State::broken(Format::Break done) {
 }
 
 void Volume::State::forgetPages(File &file, uint64_t size) {
+  dropAhead(file);
   if (file.extent) {
     (void)base::pagerDiscardPages(pager.handle(), file.pages.handle(), 0,
                                   static_cast<size_t>(file.extent));
@@ -2235,6 +2295,14 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     co_return;
   }
 
+  // A reader going through the file in order is given what was read ahead of it.
+  if (co_await fillAhead(file, offset, length)) {
+    co_return;
+  }
+  if (!active || file.released) {
+    co_return;
+  }
+
   auto blockSize = reader->blockSize();
 
   // A buffer from this volume, filled and then given to the kernel as the file's pages. From a
@@ -2309,7 +2377,10 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   }
 
   if (ok) {
-    ok = supplyPages(file, offset, scratch, 0, length);
+    ok = supplyPages(file, offset, scratch.pages(), 0, length);
+  }
+  if (ok && active) {
+    noted(file, offset, length);
   }
 
   if (!ok || !active) {
@@ -2332,17 +2403,157 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   co_return;
 }
 
-bool Volume::State::supplyPages(File &file, uint64_t offset, const Held &from, uint64_t at,
-                                uint64_t length) {
-  auto supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset,
-                                         from.pages().handle(), at, length);
+namespace {
+// Waits for a chunk read ahead to have been fetched, however that went.
+template <typename Chunk> struct Fetched {
+  Chunk &chunk;
+  bool await_ready() const { return chunk.done; }
+  void await_suspend(std::coroutine_handle<> waiter) { chunk.waiting.push_back(waiter); }
+  void await_resume() const {}
+};
+} // namespace
+
+uint64_t Volume::State::aheadWindow(const File &file) const {
+  // A file being written is not read ahead: what is read would not hold what is written.
+  if (!file.granted.empty() || !file.pending.bytes.empty()) {
+    return 0;
+  }
+  return format->readAhead(file.inode);
+}
+
+base::Async<bool> Volume::State::fillAhead(File &file, uint64_t offset, uint64_t length) {
+  auto window = aheadWindow(file);
+  if (!window) {
+    dropAhead(file);
+    co_return false;
+  }
+
+  // The reader whose read-ahead reaches the fault takes the chunks up to the one holding it, and
+  // beyond while its run goes on, so that no other fault takes them, and is read further ahead.
+  auto end = offset + length;
+  std::vector<std::shared_ptr<Chunk>> taken;
+  for (auto &stream : file.streams) {
+    if (stream.chunks.empty() || (offset < stream.next) || (offset >= stream.fetched)) {
+      continue;
+    }
+    while (!stream.chunks.empty() && (stream.next < end)) {
+      taken.push_back(std::move(stream.chunks.front()));
+      stream.chunks.pop_front();
+      stream.next = taken.back()->offset + taken.back()->length;
+    }
+    stream.used = ++file.streamUses;
+    stream.window = std::min(window, stream.window * 2);
+    readAhead(file, stream);
+    break;
+  }
+  if (taken.empty()) {
+    co_return false;
+  }
+
+  // Each chunk is given whole, the pages before the fault too, since the reader skipped them and
+  // may come back. One read after its pages were dropped, or that could not be read, is not: the
+  // fault is then filled the ordinary way.
+  auto drops = file.aheadDrops;
+  for (const auto &chunk : taken) {
+    co_await Fetched<Chunk>{*chunk};
+    if (!active || file.released || (file.aheadDrops != drops)) {
+      co_return false;
+    }
+    if (!chunk->ok || !supplyPages(file, chunk->offset, chunk->pages, 0, chunk->length)) {
+      dropAhead(file);
+      co_return false;
+    }
+  }
+  co_return taken.back()->offset + taken.back()->length >= end;
+}
+
+void Volume::State::noted(File &file, uint64_t offset, uint64_t length) {
+  auto window = aheadWindow(file);
+  if (!window) {
+    return;
+  }
+
+  // The second fault in order: the reader is read ahead from here on.
+  auto end = offset + length;
+  for (auto &stream : file.streams) {
+    if (!stream.chunks.empty() || (stream.next != offset)) {
+      continue;
+    }
+    stream.next = end;
+    stream.used = ++file.streamUses;
+    stream.window = std::max(stream.window, std::min(window, kFirstWindow));
+    readAhead(file, stream);
+    return;
+  }
+
+  // A fault where no reader was expected, perhaps a new reader's first, followed in place of the
+  // reader least recently heard from.
+  if (file.streams.size() >= kStreams) {
+    file.streams.erase(std::min_element(
+        file.streams.begin(), file.streams.end(),
+        [](const Stream &one, const Stream &other) { return one.used < other.used; }));
+  }
+  file.streams.push_back(Stream{.next = end, .used = ++file.streamUses});
+}
+
+void Volume::State::readAhead(File &file, Stream &stream) {
+  auto end = roundUp(file.size, kPageSize);
+  stream.fetched = std::max(stream.fetched, stream.next);
+  while ((stream.fetched < end) && (stream.fetched < stream.next + stream.window)) {
+    auto chunk = std::make_shared<Chunk>();
+    chunk->offset = stream.fetched;
+    chunk->length = std::min(kAheadChunk, end - stream.fetched);
+    try {
+      chunk->pages = base::Pageset::create(chunk->length);
+      chunk->pages.alloc(0, chunk->length);
+      chunk->reservation = base::Vmar::reserve(kCurrentAddressSpace, chunk->length);
+      chunk->at = reinterpret_cast<uint8_t *>(
+          chunk->reservation.map(chunk->pages, chunk->length, MemoryPermissions::kReadWrite,
+                                 MemoryCache::kWriteBack, 0, chunk->reservation.start()));
+    } catch (const std::exception &) {
+      // The reader goes on as far as it is read ahead, and is filled the ordinary way past that.
+      break;
+    }
+    stream.fetched += chunk->length;
+    stream.chunks.push_back(chunk);
+    executor.spawn(fetchAhead(file.index, std::move(chunk)));
+  }
+}
+
+base::Task Volume::State::fetchAhead(size_t index, std::shared_ptr<Chunk> chunk) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fetch ahead");
+  auto &file = *files[index];
+  // The chunk's pages begin as zeroes, which bytes past the file's end are.
+  auto ok = active && !file.released &&
+            co_await format->fetch(*reader, file.inode, chunk->offset, chunk->length, chunk->at);
+  if (ok && (file.size < chunk->offset + chunk->length)) {
+    auto kept = (file.size > chunk->offset) ? file.size - chunk->offset : 0;
+    memset(chunk->at + kept, 0, chunk->length - kept);
+  }
+  chunk->ok = ok;
+  chunk->done = true;
+  for (auto waiter : std::exchange(chunk->waiting, {})) {
+    executor.ready(waiter);
+  }
+}
+
+void Volume::State::dropAhead(File &file) {
+  // A fault waiting for a chunk it took sees this and leaves the chunk be.
+  ++file.aheadDrops;
+  file.streams.clear();
+}
+
+bool Volume::State::supplyPages(File &file, uint64_t offset, const base::PagesetRef &from,
+                                uint64_t at, uint64_t length) {
+  auto supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset, from.handle(),
+                                         at, length);
   if (supplied != SystemCallError::kExists) {
     return supplied == SystemCallError::kSuccess;
   }
 
   for (uint64_t done = 0; done < length; done += kPageSize) {
     supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset + done,
-                                      from.pages().handle(), at + done, kPageSize);
+                                      from.handle(), at + done, kPageSize);
     if ((supplied != SystemCallError::kSuccess) && (supplied != SystemCallError::kExists)) {
       return false;
     }
@@ -2352,6 +2563,8 @@ bool Volume::State::supplyPages(File &file, uint64_t offset, const Held &from, u
 
 base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length) {
   auto &file = *files[index];
+  // What was read ahead of the file's readers would not hold what is written here.
+  dropAhead(file);
   auto held = co_await file.writeLock.lock();
   if (file.released) {
     co_return;
@@ -2601,7 +2814,7 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
     for (auto at = fresh; scratch && (at < to);) {
       auto run = std::min<uint64_t>(to - at, reader->claimSize());
       memset(scratch.data(), 0, run);
-      if (!supplyPages(file, at, scratch, 0, run)) {
+      if (!supplyPages(file, at, scratch.pages(), 0, run)) {
         break;
       }
       at += run;
@@ -2929,6 +3142,7 @@ base::Async<SystemCallError> Volume::State::resizeLocked(size_t index, uint64_t 
   if (file.released) {
     co_return SystemCallError::kNoMemory;
   }
+  dropAhead(file);
 
   auto before = file.size;
 
@@ -3166,6 +3380,7 @@ void Volume::detach() {
   state_->filesByInode.clear();
   state_->filesByPlace.clear();
   for (auto &file : state_->files) {
+    state_->dropAhead(*file);
     file->granted.clear();
     file->pending.bytes.clear();
     file->stale = true;

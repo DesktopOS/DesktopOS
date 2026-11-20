@@ -135,7 +135,10 @@ as without them. What the leases are for:
   here rather than what the five-second writeback last sent.
 - **Reads.** Another client changing a file breaks the read caching, and the volume drops the
   file's pages, so a program holding the file open reads it afresh rather than what it read
-  before, and lists its directory again when next used, for its length.
+  before, and lists its directory again when next used, for its length. While the lease lets this
+  machine cache a file's reads, and no break of it is being done, the volume reads up to 8 MiB
+  ahead of a program reading the file in order, in reads of 1 MiB
+  ([reading ahead](files.md#reading-ahead)); without the lease, it reads only what is asked for.
 - **Listings.** A directory whose listing a lease covers has its handle kept open, so the lease
   lasts; up to 16 are. Its listing then serves for 30 seconds rather than one, since the server
   breaks the lease when another client changes the directory.

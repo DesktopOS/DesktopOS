@@ -364,6 +364,17 @@ public:
   // services/files.md#formats-without-a-device.
   virtual bool movesBytes() const { return false; }
 
+  // How far ahead of a reader going through a file in order the volume may read the file into
+  // memory of its own, through fetch(), before any fault asks for it, in bytes; none for zero, the
+  // default. For a format whose every read is a round trip, as a share's is, while what it reads
+  // stays what the file holds: while the server lets it cache the file's reads. Asked at each
+  // fault, so a format that can no longer promise that stops it there. See
+  // services/files.md#reading-ahead.
+  virtual uint64_t readAhead(Inode file) const {
+    (void)file;
+    return 0;
+  }
+
   // Whether what the volume holds also changes without this volume changing it, as a share changes
   // when other machines write to it. Its directories are listed again when used a second or more
   // after they last were, unless the format holds their listings (listingHeld), and an open file

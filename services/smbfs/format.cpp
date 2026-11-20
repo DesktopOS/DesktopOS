@@ -27,6 +27,11 @@ namespace {
 constexpr size_t kHandles = 32;
 constexpr size_t kListings = 16;
 
+// How far the volume reads a file ahead of a reader going through it in order, while a lease lets
+// this machine cache the file's reads (Format::readAhead): at a film's few megabits a second, many
+// seconds of a network that stalls, and as much as Linux's SMB client reads ahead at most.
+constexpr uint64_t kReadAhead = 8 * 1024 * 1024;
+
 // What leases are asked for: a file's reads, writes and handles, and a directory's listing and
 // handles, since nothing is written to a directory itself.
 constexpr uint32_t kFileLease = smb::kLeaseRead | smb::kLeaseWrite | smb::kLeaseHandle;
@@ -1164,6 +1169,17 @@ base::Async<bool> ShareFormat::answer(filesystem::Reader &, const Break &done) {
     }
   }
   co_return true;
+}
+
+uint64_t ShareFormat::readAhead(filesystem::Inode file) const {
+  // What is read ahead stays what the file holds only while the server would break the lease
+  // before another client changed it; not while a break is being done.
+  auto lease = leases_.find(file);
+  if ((lease == leases_.end()) || !(lease->second.state & smb::kLeaseRead) ||
+      lease->second.breaking) {
+    return 0;
+  }
+  return kReadAhead;
 }
 
 bool ShareFormat::listingHeld(filesystem::Inode directory) const {

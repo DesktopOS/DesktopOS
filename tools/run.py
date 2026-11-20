@@ -689,11 +689,12 @@ display_fixture_size = (1280, 800)
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
     /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
-    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change, which changes a
-    file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which restarts its
-    server, /smb/connections, how many connections its server has, /display/unplug/N and /display/plug/N, which take
-    output N's display away and plug it back in, and for --install, /install/, the build as tools/publish.py serves
-    it, and /install/broken/, the same with a manifest naming a kernel that is not the one served."""
+    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /smb/change and /smb/flip, which
+    change a file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which
+    restarts its server, /smb/connections, how many connections its server has, /display/unplug/N and
+    /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
+    as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not the one
+    served."""
 
     protocol_version = "HTTP/1.1"
 
@@ -742,6 +743,11 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/smb/change" and smb_fixture_directory:
             if put_smb_file("changing.txt", SMB_FIXTURE_CHANGED):
                 self.reply(200, b"changed\n")
+            else:
+                self.reply(500, b"smbclient could not change the file\n")
+        elif self.path == "/smb/flip" and smb_fixture_directory:
+            if put_smb_file("flipping.bin", b"\x22" * SMB_FIXTURE_FLIPPING):
+                self.reply(200, b"flipped\n")
             else:
                 self.reply(500, b"smbclient could not change the file\n")
         elif self.path.startswith("/display/") and self.display(self.path[len("/display/") :]):
@@ -887,6 +893,10 @@ SMB_FIXTURE_PASSWORD = "fixture-password"
 # of them. Its byte n is n % 251, which the suite checks.
 SMB_FIXTURE_BIG = 3 * 1024 * 1024 + 12345
 
+# The SMB fixture's flipping.bin: this many bytes of 0x11, which /smb/flip rewrites through Samba as as many of 0x22,
+# for the suite to check that what was read ahead of a reader is not read once another client changes the file.
+SMB_FIXTURE_FLIPPING = 4 * 1024 * 1024
+
 # How the SMB fixture's smbd is started, its program, configuration and port, which /smb/restart starts it with again.
 smb_fixture_server: tuple[str, str, int] | None = None
 
@@ -929,6 +939,8 @@ def start_smb_server() -> str:
         out.write("for encrypted eyes only\n")
     with open(os.path.join(directory, "plain", "changing.txt"), "w") as out:
         out.write("before\n")
+    with open(os.path.join(directory, "plain", "flipping.bin"), "wb") as out:
+        out.write(b"\x11" * SMB_FIXTURE_FLIPPING)
     smb_fixture_directory = directory
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -1021,7 +1033,7 @@ def launch_smbd() -> bool:
     return False
 
 
-def put_smb_file(name: str, contents: str) -> bool:
+def put_smb_file(name: str, contents: str | bytes) -> bool:
     """Writes a file on the SMB fixture's plain share through Samba's own client, as another machine would, so that
     Samba breaks the leases on it and tells whoever waits on the share's changes. It hears nothing of a file written
     into its directory on its own machine: it has no kernel notifications on macOS, and leases cover only what changes
@@ -1029,8 +1041,8 @@ def put_smb_file(name: str, contents: str) -> bool:
     assert smb_fixture_server and smb_fixture_directory
     smbclient = shutil.which("smbclient") or "/opt/homebrew/bin/smbclient"
     local = os.path.join(smb_fixture_directory, "put-" + name)
-    with open(local, "w") as out:
-        out.write(contents)
+    with open(local, "wb") as out:
+        out.write(contents if isinstance(contents, bytes) else contents.encode())
     _, config, port = smb_fixture_server
     added = subprocess.run(
         [

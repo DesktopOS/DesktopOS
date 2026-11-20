@@ -126,6 +126,35 @@ as a failed disk read does; a server that does not answer therefore ends what re
 it, until a read that copies through the kernel, as `pagesetWrite` does for writes, lets
 `read()` report `EIO` instead.
 
+### Reading ahead
+
+The kernel asks a pager for at most 16 pages a fault, and reads nothing further ahead, so
+a file read in order from a share costs a round trip to its server every 64 KiB, and a
+reader waits through each, and through whatever stalls the network meanwhile. A format
+whose reads are round trips may therefore have the volume read a file ahead of a reader
+going through it in order (`Format::readAhead`), into memory of the volume's own, as the
+page caches of Linux's and Windows's SMB clients read ahead of theirs.
+
+The volume follows up to four readers of each file from the faults they make, since
+`read()` copies through a mapping and the volume hears of nothing else. A fault where
+none was expected starts following a reader; its next fault in order starts reading it
+ahead, in chunks of 1 MiB, each one `Format::fetch` and so one request to a share's
+server, several in flight, up to a window of 2 MiB past where the reader is, doubling
+with each chunk it reaches up to what the format allows. A fault in what was read ahead
+is answered from memory: the chunk holding it, and any before it the reader skipped, are
+given to the kernel whole, waiting for one still being fetched, and the reader is read
+further ahead. Its next fault is at the next chunk, so the volume hears how far it has
+got once a chunk. A fault outside every reader's read-ahead is filled as before.
+
+What was read ahead is dropped whenever the file's pages are (a lease's break, or a
+change seen elsewhere), when its length changes, when it is written or holds writes not
+yet stored, when nothing has it open, and when the volume goes. A fault waiting for a
+chunk that was dropped meanwhile is filled as before rather than given the chunk. The
+format is asked at each fault, so it stops reading ahead as soon as it can no longer
+promise that what it reads stays what the file holds: SmbFs reads ahead 8 MiB while a
+lease lets it cache the file's reads ([smb.md](smb.md#leases)). No other format reads
+ahead.
+
 ## Namespace and mounting
 
 `Vfs.root` returns a directory capability, and `Vfs.mounts` lists the mounts; see

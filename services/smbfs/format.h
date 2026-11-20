@@ -95,6 +95,7 @@ public:
   base::Async<std::optional<Break>> awaitBreak(filesystem::Reader &reader) override;
   base::Async<bool> answer(filesystem::Reader &reader, const Break &done) override;
   bool listingHeld(filesystem::Inode directory) const override;
+  uint64_t readAhead(filesystem::Inode file) const override;
   base::Async<bool> commit(filesystem::Reader &reader) override;
   base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 

@@ -9750,6 +9750,45 @@ static int useSmbMount() {
     ++failures;
   }
 
+  // Read in order, a file is read ahead of its reader (services/files.md#reading-ahead); changed by
+  // another client meanwhile, none of what was read ahead is read, but what the server holds now.
+  {
+    constexpr size_t kFlipping = 4 * 1024 * 1024;
+    auto flipping = open((target + "/flipping.bin").c_str(), O_RDONLY);
+    std::vector<char> piece(64 * 1024);
+    auto before = flipping >= 0;
+    for (size_t at = 0; before && (at < 256 * 1024); at += piece.size()) {
+      before = (pread(flipping, piece.data(), piece.size(), static_cast<off_t>(at)) ==
+                static_cast<ssize_t>(piece.size())) &&
+               std::all_of(piece.begin(), piece.end(), [](char byte) { return byte == 0x11; });
+    }
+    check(before, "a file on a share did not read in order as the fixture wrote it");
+    run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/flip"}, 0);
+    auto flipped = false;
+    for (int tries = 0; before && !flipped && (tries < 40); ++tries) {
+      char now = 0;
+      flipped = (pread(flipping, &now, 1, 3 * 1024 * 1024) == 1) && (now == 0x22);
+      if (!flipped) {
+        usleep(50 * 1000);
+      }
+    }
+    std::vector<char> after(kFlipping);
+    auto whole = flipped && (pread(flipping, after.data(), after.size(), 0) ==
+                             static_cast<ssize_t>(after.size()));
+    auto stale = std::count(after.begin(), after.end(), 0x11);
+    auto fresh = whole && !stale &&
+                 std::all_of(after.begin(), after.end(), [](char byte) { return byte == 0x22; });
+    check(fresh, "a file read ahead and changed by another client read what it held before");
+    if (!fresh) {
+      desktop::base::logError("flipping.bin: %s, %zu bytes of what it held before.",
+                              flipped ? "changed" : "never read as changed",
+                              static_cast<size_t>(stale));
+    }
+    if (flipping >= 0) {
+      close(flipping);
+    }
+  }
+
   // A file another machine adds is reported to whatever watches the share's directory, by the
   // server's change notifications, with nothing here using the directory meanwhile.
   {
