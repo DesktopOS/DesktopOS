@@ -146,6 +146,9 @@ public:
   // Draws it as draw() draws a picture; false when the GPU could not.
   virtual bool draw(int rotation, uint32_t *into, uint32_t width, uint32_t height,
                     size_t rowBytes) const = 0;
+  // Reads its samples back as copySamples() copies a picture's; false when the GPU could not.
+  virtual bool copySamples(uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                           size_t chromaStride) const = 0;
 };
 
 // A decoded picture, valid until the decoder that gave it is next used: planes of 8-bit samples,
@@ -209,6 +212,15 @@ public:
 // A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC, Opus
 // and Vorbis.
 std::unique_ptr<AudioDecoder> openAudio(const Track &track);
+
+// Copies a 4:2:0 picture's samples as they are, neither turned nor scaled, into a plane of luma,
+// `picture.width` by `picture.height`, and one of chroma, half as wide and high, rounded up, each
+// pair the blue difference then the red: a byte a sample for a picture of 8 bits, and for a deeper
+// one two, little-endian, of which the `depth` highest bits hold it (NV12 and P010). A picture a
+// GPU decoded is read back as it is. False for a picture of other chroma, or one the GPU could not
+// give.
+bool copySamples(const Picture &picture, uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                 size_t chromaStride);
 
 // Draws `picture` into `into`, `width` by `height` 32-bit pixels in the system's order (Skia's N32)
 // with `rowBytes` between rows, turned `rotation` degrees clockwise and scaled to fill them,

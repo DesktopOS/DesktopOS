@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "samples.h"
+
 namespace desktop::compositor {
 
 // A window buffer the display can show as it is, in place of a composed screen; the GPU backend
@@ -72,7 +74,51 @@ struct WindowMemory {
   mutable sk_sp<SkImage> described;
   mutable uint32_t describedFrom = 0;
   mutable sk_sp<SkColorSpace> describedSpace;
+
+  // For a buffer of video samples rather than pixels (PixelFormat nv12 or p010): how they become
+  // colors, the luma plane's size, and the chroma plane, half as wide and high, and its stride;
+  // `pages` and `stride` are the luma plane's, and `lumaAt` and `chromaAt` where the compositor
+  // maps them. `texture`, where the GPU made it, samples the planes and converts them as it does;
+  // the CPU draws `raster`, which pixelsOf() makes them into. See services/windows.md, Buffers of
+  // video samples.
+  std::optional<Samples> samples;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  desktop::base::Pageset chroma;
+  uint32_t chromaStride = 0;
+  const uint8_t *lumaAt = nullptr;
+  const uint8_t *chromaAt = nullptr;
+
+  // The pixels pixelsOf() made a buffer of samples into, made the first time the CPU draws it.
+  mutable std::shared_ptr<std::vector<uint32_t>> converted;
 };
+
+// The pixels the CPU draws a buffer with: its raster image, or, for a buffer of video samples, an
+// image of them made into pixels, made again from the planes at each call, which is each commit.
+// Null where there are none.
+inline sk_sp<SkImage> pixelsOf(const WindowMemory &memory) {
+  if (!memory.samples) {
+    return memory.raster;
+  }
+  if (!memory.lumaAt || !memory.chromaAt) {
+    return nullptr;
+  }
+  auto pixels = static_cast<size_t>(memory.width) * memory.height;
+  if (!memory.converted || (memory.converted->size() != pixels)) {
+    try {
+      memory.converted = std::make_shared<std::vector<uint32_t>>(pixels);
+    } catch (const std::bad_alloc &) {
+      memory.converted.reset();
+      return nullptr;
+    }
+  }
+  auto stride = memory.width * static_cast<uint32_t>(sizeof(uint32_t));
+  convertSamples(*memory.samples, memory.lumaAt, memory.stride, memory.chromaAt,
+                 memory.chromaStride, memory.width, memory.height, memory.converted->data(),
+                 stride);
+  return desktop::drawing::borrowRaster(
+      {memory.converted->data(), memory.width, memory.height, stride, false});
+}
 
 // A copy, made by the GPU backend composing now, of a buffer with pages that backend cannot sample:
 // one made on the CPU, or by a backend before it. The compositor copies the pages into it before a
@@ -130,6 +176,10 @@ public:
   virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
                                            std::string &why) = 0;
 
+  // Memory for a `width` by `height` buffer of video samples, or nothing with `why`.
+  virtual std::optional<WindowMemory> makeSamples(uint32_t width, uint32_t height,
+                                                  const Samples &samples, std::string &why) = 0;
+
   // The image `scene` draws a buffer with, for the canvas it composes into now, as the buffer is
   // shown: called each time it is, which is how a mirror learns its buffer has changed. Each output
   // has a scene of its own and may compose on a CPU or a GPU, so the image follows the scene.
@@ -179,8 +229,48 @@ public:
     }
   }
 
+  // Two pagesets, one a plane, which the compositor maps.
+  std::optional<WindowMemory> makeSamples(uint32_t width, uint32_t height, const Samples &samples,
+                                          std::string &why) override {
+    auto lumaStride = lumaRowBytes(samples, width);
+    auto chromaStride = chromaRowBytes(samples, width);
+    auto lumaSize = static_cast<size_t>(lumaStride) * height;
+    auto chromaSize = static_cast<size_t>(chromaStride) * chromaRows(height);
+    try {
+      WindowMemory memory;
+      memory.pages = desktop::base::PagesetRef::create(lumaSize);
+      memory.pages.alloc(0, lumaSize);
+      memory.chroma = desktop::base::PagesetRef::create(chromaSize);
+      memory.chroma.alloc(0, chromaSize);
+      struct Mapped {
+        desktop::base::Vmar luma;
+        desktop::base::Vmar chroma;
+      };
+      auto mapped = std::make_shared<Mapped>();
+      mapped->luma = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, lumaSize);
+      mapped->chroma = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, chromaSize);
+      memory.lumaAt = reinterpret_cast<const uint8_t *>(
+          mapped->luma.map(memory.pages, lumaSize, desktop::MemoryPermissions::kRead,
+                           desktop::MemoryCache::kWriteBack, 0, mapped->luma.start()));
+      memory.chromaAt = reinterpret_cast<const uint8_t *>(
+          mapped->chroma.map(memory.chroma, chromaSize, desktop::MemoryPermissions::kRead,
+                             desktop::MemoryCache::kWriteBack, 0, mapped->chroma.start()));
+      memory.keep = std::move(mapped);
+      memory.stride = lumaStride;
+      memory.chromaStride = chromaStride;
+      memory.charged = true;
+      memory.samples = samples;
+      memory.width = width;
+      memory.height = height;
+      return memory;
+    } catch (const std::exception &thrown) {
+      why = thrown.what();
+      return std::nullopt;
+    }
+  }
+
   Drawn drawn(const WindowMemory &memory, const Scene &) override {
-    return {memory.raster, memory.keep};
+    return {pixelsOf(memory), memory.keep};
   }
 };
 } // namespace desktop::compositor

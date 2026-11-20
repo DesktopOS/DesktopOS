@@ -431,7 +431,8 @@ a person gave it.
 `acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
 pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premultiplied
 `argb8888` for a [translucent window](#translucent-windows); `xrgb2101010` is for
-[buffers drawn on a GPU](#buffers-drawn-on-a-gpu) only. The pages cover at least `stride * height` bytes, which is what
+[buffers drawn on a GPU](#buffers-drawn-on-a-gpu) only, and `nv12` and `p010` are
+[video samples](#buffers-of-video-samples). The pages cover at least `stride * height` bytes, which is what
 a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
 
@@ -730,9 +731,31 @@ the window's closing image fades, the surface's last buffer fades with it.
 The suite's window test embeds a surface through the raw protocol, places it, commits a buffer of
 another size at a stale generation, and checks it fills its rectangle and only that.
 
-A surface takes the window's own pixel formats; video's NV12 and P010 are
-[proposed](../library/media-proposal.md#presentation). Drawn over the window, a surface cannot have
-the window's controls drawn over it.
+A surface takes the window's own pixel formats and [video samples](#buffers-of-video-samples),
+which Previewer shows a film's pictures in. Drawn over the window, a surface cannot have the
+window's controls drawn over it.
+
+### Buffers of video samples
+
+A buffer can hold video samples as a decoder gives them, rather than pixels, for the compositor to
+make colors of as it draws them, so a program showing a film converts nothing:
+`acquire(width, height, nv12)`, or `p010` for samples of more than eight bits, with the `matrix`
+the samples become red, green and blue by (BT.601, BT.709 or BT.2020's non-constant luminance) and
+whether they use the `fullRange` rather than video's narrower one. It answers two pagesets: `pages`,
+a plane of luma, `width` by `height` samples `stride` bytes a row, and `chroma`, half as wide and
+high, rounded up, `chromaStride` bytes a row, each pair of samples the blue difference then the red.
+NV12 has a byte a sample, and P010 two, little-endian, ten bits in the highest. Such a buffer is
+committed, released and charged as a window's are, and is never shown as it is; the window
+library's `Window::acquire` with `Samples` gives a `Frame` whose `planes()` are the two.
+
+On the GPU, each plane is a [shared image](../library/drawing/README.md#shared-images) of one or two
+channels, eight or sixteen bits each, and Graphite samples the two as one image, converting and
+scaling as it draws ([gpu-backend.cpp](compositor/gpu-backend.cpp)), so a commit copies nothing.
+On the CPU, and for a GPU that cannot sample the planes, the compositor makes them into pixels at
+each commit ([samples.h](compositor/samples.h)), each its own luma with the chroma of the two by
+two it lies in, and draws those, or mirrors them, as a buffer of pixels. The compositor's host test
+checks that conversion; the previews suite commits films' pictures to a surface as samples and
+checks the colors they fill it with on the CPU. The GPU's path has not been run.
 
 ## Layout and decorations
 

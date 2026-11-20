@@ -128,7 +128,10 @@ to the passes that read.
 a buffer the CPU writes and the GPU samples in place. The context enables
 `VK_KHR_external_memory_fd`, and the memory is exported as an opaque descriptor. RADV
 exports a dma-buf only for DRM format modifier tiling, and on DesktopOS both handle types
-give the same descriptor. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation.
+give the same descriptor. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation,
+or for a plane of video samples (`Shared`), `R8_UNORM`, `R8G8_UNORM`, `R16_UNORM` or
+`R16G16_UNORM`, sampled as opaque; the compositor samples a luma plane and a chroma plane together
+as one YUV image ([buffers of video samples](../../services/windows.md#buffers-of-video-samples)).
 Its memory is the first type that is host-visible, coherent and cached without being device-local,
 which on the laptop is snooped system memory. Failing that it is any host-visible type.
 `exportMemory` gives the memory as a descriptor, which on DesktopOS is the one libgpu's

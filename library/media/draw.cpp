@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <media/media.h>
@@ -271,6 +272,59 @@ void drawHalves(const Picture &picture, const Coefficients &coefficients, int sh
   });
 }
 } // namespace
+
+bool copySamples(const Picture &picture, uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                 size_t chromaStride) {
+  if (picture.width == 0 || picture.height == 0 || !luma || !chroma ||
+      picture.chroma != Picture::Chroma::kHalf420) {
+    return false;
+  }
+  if (picture.frame) {
+    return picture.frame->copySamples(luma, lumaStride, chroma, chromaStride);
+  }
+  if (!picture.planes[0] || !picture.planes[1] || !picture.planes[2]) {
+    return false;
+  }
+  auto chromaWidth = (picture.width + 1) / 2, chromaHeight = (picture.height + 1) / 2;
+  if (picture.depth <= 8) {
+    for (uint32_t y = 0; y < picture.height; ++y) {
+      std::memcpy(luma + y * lumaStride, picture.planes[0] + y * picture.strides[0], picture.width);
+    }
+    for (uint32_t y = 0; y < chromaHeight; ++y) {
+      const auto *blue = picture.planes[1] + y * picture.strides[1];
+      const auto *red = picture.planes[2] + y * picture.strides[2];
+      auto *row = chroma + y * chromaStride;
+      for (uint32_t x = 0; x < chromaWidth; ++x) {
+        row[2 * x] = blue[x];
+        row[2 * x + 1] = red[x];
+      }
+    }
+    return true;
+  }
+
+  // Deeper samples move to the highest bits of their 16, as P010 holds them.
+  auto shift = 16 - std::min<int>(picture.depth, 16);
+  for (uint32_t y = 0; y < picture.height; ++y) {
+    const auto *from =
+        reinterpret_cast<const uint16_t *>(picture.planes[0] + y * picture.strides[0]);
+    auto *row = reinterpret_cast<uint16_t *>(luma + y * lumaStride);
+    for (uint32_t x = 0; x < picture.width; ++x) {
+      row[x] = static_cast<uint16_t>(from[x] << shift);
+    }
+  }
+  for (uint32_t y = 0; y < chromaHeight; ++y) {
+    const auto *blue =
+        reinterpret_cast<const uint16_t *>(picture.planes[1] + y * picture.strides[1]);
+    const auto *red =
+        reinterpret_cast<const uint16_t *>(picture.planes[2] + y * picture.strides[2]);
+    auto *row = reinterpret_cast<uint16_t *>(chroma + y * chromaStride);
+    for (uint32_t x = 0; x < chromaWidth; ++x) {
+      row[2 * x] = static_cast<uint16_t>(blue[x] << shift);
+      row[2 * x + 1] = static_cast<uint16_t>(red[x] << shift);
+    }
+  }
+  return true;
+}
 
 bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
           size_t rowBytes) {

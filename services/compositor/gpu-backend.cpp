@@ -7,7 +7,9 @@
  *   Desktop Core Program
  **********************************************************/
 #include "gpu-backend.h"
+#include "include/core/SkYUVAInfo.h"
 #include "include/gpu/graphite/Context.h"
+#include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recorder.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
@@ -148,55 +150,122 @@ GpuBackend::~GpuBackend() {
   display_.reset();
 }
 
-std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, bool translucent,
-                                            std::string &why) {
+std::shared_ptr<GpuDevice::Plane> GpuDevice::share(SkISize size, bool translucent,
+                                                   drawing::VulkanContext::Shared holds,
+                                                   std::string &why) {
   auto shared = std::make_shared<Shared>();
   shared->device = shared_from_this();
-  shared->image = context_->makeSharedImage(
-      *recorder_, {static_cast<int>(width), static_cast<int>(height)}, why, translucent);
+  shared->image = context_->makeSharedImage(*recorder_, size, why, translucent, holds);
   if (!shared->image) {
-    return std::nullopt;
+    return nullptr;
   }
 
   // Opened again through the compositor's own connection to the driver, which gives the pages.
   auto descriptor = shared->image->exportMemory();
   if (descriptor < 0) {
     why = "its memory could not be exported";
-    return std::nullopt;
+    return nullptr;
   }
   shared->import = desktop_gpu_resource_import(gpu_, descriptor);
   ::close(descriptor);
   uint64_t handle = 0;
-  uint64_t size = 0;
+  uint64_t bytes = 0;
   uint32_t cache = 0;
-  if (!shared->import || desktop_gpu_resource_pages(shared->import, &handle, &size, &cache)) {
+  if (!shared->import || desktop_gpu_resource_pages(shared->import, &handle, &bytes, &cache)) {
     why = shared->import ? "its pages could not be had" : "its memory could not be imported";
+    return nullptr;
+  }
+
+  auto plane = std::make_shared<Plane>();
+  try {
+    plane->pages = desktop::base::Pageset(desktop::PagesetHandle(handle));
+    shared->mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, bytes);
+    plane->at = reinterpret_cast<uint8_t *>(
+        shared->mapping.map(plane->pages, bytes, desktop::MemoryPermissions::kReadWrite,
+                            static_cast<desktop::MemoryCache>(cache), 0, shared->mapping.start()));
+  } catch (const std::exception &thrown) {
+    why = thrown.what();
+    return nullptr;
+  }
+  plane->stride = shared->image->rowBytes();
+  plane->image = shared->image->image();
+  plane->keep = std::move(shared);
+  return plane;
+}
+
+std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, bool translucent,
+                                            std::string &why) {
+  auto plane = share({static_cast<int>(width), static_cast<int>(height)}, translucent,
+                     drawing::VulkanContext::Shared::kPixels, why);
+  if (!plane) {
     return std::nullopt;
   }
 
   WindowMemory memory;
-  auto stride = shared->image->rowBytes();
-  try {
-    memory.pages = desktop::base::Pageset(desktop::PagesetHandle(handle));
-    shared->mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
-    auto *pixels = reinterpret_cast<uint32_t *>(
-        shared->mapping.map(memory.pages, size, desktop::MemoryPermissions::kReadWrite,
-                            static_cast<desktop::MemoryCache>(cache), 0, shared->mapping.start()));
-    memory.raster = drawing::borrowRaster({pixels, width, height, stride, translucent});
-  } catch (const std::exception &thrown) {
-    why = thrown.what();
-    return std::nullopt;
-  }
+  memory.raster = drawing::borrowRaster(
+      {reinterpret_cast<uint32_t *>(plane->at), width, height, plane->stride, translucent});
   if (!memory.raster) {
     why = "no image of its pixels";
     return std::nullopt;
   }
-
-  memory.stride = stride;
+  memory.pages = std::move(plane->pages);
+  memory.stride = plane->stride;
   memory.translucent = translucent;
-  memory.texture = shared->image->image();
+  memory.texture = plane->image;
   memory.maker = maker();
-  memory.keep = std::move(shared);
+  memory.keep = std::move(plane->keep);
+  return memory;
+}
+
+std::optional<WindowMemory> GpuDevice::makeSamples(uint32_t width, uint32_t height,
+                                                   const Samples &samples, std::string &why) {
+  using Shared = drawing::VulkanContext::Shared;
+  SkISize size{static_cast<int>(width), static_cast<int>(height)};
+  SkISize half{static_cast<int>((width + 1) / 2), static_cast<int>(chromaRows(height))};
+  auto luma = share(size, false, samples.tenBits ? Shared::kOne16 : Shared::kOne8, why);
+  auto chroma =
+      luma ? share(half, false, samples.tenBits ? Shared::kTwo16 : Shared::kTwo8, why) : nullptr;
+  if (!chroma) {
+    return std::nullopt;
+  }
+
+  // One image of both planes, which Graphite makes colors of as it samples them.
+  auto space = kRec709_Limited_SkYUVColorSpace;
+  if (samples.matrix == 0) {
+    space = samples.fullRange ? kJPEG_Full_SkYUVColorSpace : kRec601_Limited_SkYUVColorSpace;
+  } else if (samples.matrix == 2) {
+    space = samples.tenBits ? (samples.fullRange ? kBT2020_10bit_Full_SkYUVColorSpace
+                                                 : kBT2020_10bit_Limited_SkYUVColorSpace)
+                            : (samples.fullRange ? kBT2020_8bit_Full_SkYUVColorSpace
+                                                 : kBT2020_8bit_Limited_SkYUVColorSpace);
+  } else if (samples.fullRange) {
+    space = kRec709_Full_SkYUVColorSpace;
+  }
+  SkYUVAInfo info(size, SkYUVAInfo::PlaneConfig::kY_UV, SkYUVAInfo::Subsampling::k420, space);
+  sk_sp<SkImage> planes[] = {luma->image, chroma->image};
+  auto texture = SkImages::TextureFromYUVAImages(recorder_.get(), info, planes, nullptr);
+  if (!texture) {
+    why = "Graphite could not sample its planes as one image";
+    return std::nullopt;
+  }
+
+  struct Kept {
+    std::shared_ptr<void> luma;
+    std::shared_ptr<void> chroma;
+  };
+  WindowMemory memory;
+  memory.samples = samples;
+  memory.width = width;
+  memory.height = height;
+  memory.pages = std::move(luma->pages);
+  memory.stride = luma->stride;
+  memory.lumaAt = luma->at;
+  memory.chroma = std::move(chroma->pages);
+  memory.chromaStride = chroma->stride;
+  memory.chromaAt = chroma->at;
+  memory.texture = std::move(texture);
+  memory.maker = maker();
+  memory.keep = std::make_shared<Kept>(Kept{std::move(luma->keep), std::move(chroma->keep)});
   return memory;
 }
 

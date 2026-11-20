@@ -540,7 +540,7 @@ struct VulkanSharedImage::Owned {
 
 std::unique_ptr<VulkanSharedImage>
 VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size, std::string &why,
-                               bool premultiplied) {
+                               bool premultiplied, Shared holds) {
   auto &device = *device_;
   if (!device.shareType) {
     why = device.unshareable;
@@ -574,13 +574,34 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
     return nullptr;
   }
 
-  constexpr auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  std::string formatName = "B8G8R8A8_UNORM";
+  switch (holds) {
+  case Shared::kPixels:
+    break;
+  case Shared::kOne8:
+    kFormat = VK_FORMAT_R8_UNORM;
+    formatName = "R8_UNORM";
+    break;
+  case Shared::kTwo8:
+    kFormat = VK_FORMAT_R8G8_UNORM;
+    formatName = "R8G8_UNORM";
+    break;
+  case Shared::kOne16:
+    kFormat = VK_FORMAT_R16_UNORM;
+    formatName = "R16_UNORM";
+    break;
+  case Shared::kTwo16:
+    kFormat = VK_FORMAT_R16G16_UNORM;
+    formatName = "R16G16_UNORM";
+    break;
+  }
   constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
   VkFormatProperties format;
   formatProperties(device.physical, kFormat, &format);
   if (!(format.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
-    why = device.name + " cannot sample a linear B8G8R8A8_UNORM image";
+    why = device.name + " cannot sample a linear " + formatName + " image";
     return nullptr;
   }
 
@@ -600,13 +621,13 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
   VkImageFormatProperties2 found{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
                                  .pNext = &externalFound};
   if (auto result = imageFormatProperties(device.physical, &query, &found); result != VK_SUCCESS) {
-    why = device.name + " refuses a shareable linear B8G8R8A8_UNORM image, with " +
+    why = device.name + " refuses a shareable linear " + formatName + " image, with " +
           std::to_string(result);
     return nullptr;
   }
   if (!(externalFound.externalMemoryProperties.externalMemoryFeatures &
         VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
-    why = device.name + " cannot export a linear B8G8R8A8_UNORM image";
+    why = device.name + " cannot export a linear " + formatName + " image";
     return nullptr;
   }
   if (static_cast<uint32_t>(size.width()) > found.imageFormatProperties.maxExtent.width ||
@@ -726,11 +747,15 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
 
   // Unknown asks Graphite to swizzle sampled alpha to one. Opaque would trust the stored alpha,
   // while an opaque window buffer's top byte is unused and may contain whatever the client left
-  // there. A premultiplied one's top byte is its alpha. Graphite owns what was made from here, and
-  // calls the release callback even when wrapping fails.
+  // there. A premultiplied one's top byte is its alpha. A plane of samples has no alpha to trust.
+  // Graphite owns what was made from here, and calls the release callback even when wrapping
+  // fails.
+  auto alpha = premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType;
+  if (holds != Shared::kPixels) {
+    alpha = kOpaque_SkAlphaType;
+  }
   shared->image_ = SkImages::WrapTexture(
-      &recorder, texture, premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType, nullptr,
-      skgpu::Origin::kTopLeft,
+      &recorder, texture, alpha, nullptr, skgpu::Origin::kTopLeft,
       [](void *context) { delete static_cast<VulkanSharedImage::Owned *>(context); },
       owned.release());
   if (!shared->image_) {

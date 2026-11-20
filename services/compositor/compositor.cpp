@@ -867,6 +867,9 @@ public:
 
   std::optional<desktop::compositor::WindowMemory>
   make(uint32_t width, uint32_t height, bool translucent, std::string &why) override;
+  std::optional<desktop::compositor::WindowMemory>
+  makeSamples(uint32_t width, uint32_t height, const desktop::compositor::Samples &samples,
+              std::string &why) override;
   desktop::compositor::Drawn drawn(const desktop::compositor::WindowMemory &memory,
                                    const Scene &scene) override;
   std::optional<desktop::compositor::WindowMemory>
@@ -6997,14 +7000,31 @@ std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, ui
   return rasterBuffers_.make(width, height, translucent, why);
 }
 
+std::optional<desktop::compositor::WindowMemory>
+Screen::makeSamples(uint32_t width, uint32_t height, const desktop::compositor::Samples &samples,
+                    std::string &why) {
+  if (anyOnGpu()) {
+    if (auto memory = gpuDevice_->makeSamples(width, height, samples, why)) {
+      return memory;
+    }
+
+    // As for a buffer of pixels, every window moves to the CPU rather than show this one by
+    // uploading it at each commit.
+    fallBackAll("a " + std::to_string(width) + "x" + std::to_string(height) +
+                " buffer of video samples could not be shared: " + why);
+    wake();
+  }
+  return rasterBuffers_.makeSamples(width, height, samples, why);
+}
+
 desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory &memory,
                                          const Scene &scene) {
-  // An output composing on the CPU draws a buffer's pages, and a buffer drawn on the GPU, which has
-  // none, shows nothing there.
+  // An output composing on the CPU draws a buffer's pages, or for one of video samples, the pixels
+  // made of them, and a buffer drawn on the GPU, which has neither, shows nothing there.
   auto *output = outputWith(scene);
   if (!output || !onGpu(*output)) {
     memory.mirror.reset();
-    return {memory.raster, memory.keep};
+    return {desktop::compositor::pixelsOf(memory), memory.keep};
   }
   auto &gpu = *output->gpu;
   if (memory.texture && (memory.maker == gpu.maker())) {
@@ -7013,29 +7033,32 @@ desktop::compositor::Drawn Screen::drawn(const desktop::compositor::WindowMemory
 
   // Drawn on a GPU before this one, with no pages the CPU could copy: nothing is shown until its
   // client commits another buffer.
-  if (!memory.raster) {
+  auto pixels = desktop::compositor::pixelsOf(memory);
+  if (!pixels) {
     return {};
   }
 
   // Pages this GPU cannot sample, made on the CPU or by a device before this one, are copied into
-  // a buffer it made, since a raster image drawn on the GPU is uploaded once and never again.
+  // a buffer it made, since a raster image drawn on the GPU is uploaded once and never again; for
+  // video samples, the pixels made of them are.
   auto &mirror = memory.mirror;
   if (!mirror || (mirror->memory.maker != gpu.maker())) {
-    auto width = static_cast<uint32_t>(memory.raster->width());
-    auto height = static_cast<uint32_t>(memory.raster->height());
+    auto width = static_cast<uint32_t>(pixels->width());
+    auto height = static_cast<uint32_t>(pixels->height());
     std::string why;
     auto made = gpu.device().make(width, height, memory.translucent, why);
     if (!made) {
       fallBackAll("a " + std::to_string(width) + "x" + std::to_string(height) +
                   " window buffer could not be mirrored: " + why);
-      return {memory.raster, memory.keep};
+      return {pixels, memory.keep};
     }
     mirror = std::make_shared<desktop::compositor::Mirror>();
     mirror->sourceKeep = memory.keep;
-    mirror->source = memory.raster;
     mirror->memory = std::move(*made);
     mirror->stale = false;
   }
+  // The pixels of samples are made afresh at each commit, into the same memory.
+  mirror->source = std::move(pixels);
   if (!mirror->stale) {
     mirror->stale = true;
     output->mirrors.push_back(mirror);

@@ -256,6 +256,82 @@ void drawing() {
   expect(white(half[0]) && white(half[1]) && gray(half[2]) && gray(half[kWidth / 2]),
          "a picture made smaller lost its corner");
 }
+// A 4:2:0 picture's samples copied as a surface takes them: its luma as it is, and its chroma
+// interleaved, blue then red, in a byte each for 8 bits (NV12) and in the highest 10 of 16 for 10
+// (P010), for a picture of odd size, whose chroma rounds up.
+void copyingSamples() {
+  constexpr uint32_t kWidth = 5, kHeight = 3, kChromaWidth = 3, kChromaHeight = 2;
+  std::vector<uint8_t> luma(kWidth * kHeight), blue(kChromaWidth * kChromaHeight),
+      red(kChromaWidth * kChromaHeight);
+  for (size_t at = 0; at < luma.size(); ++at) {
+    luma[at] = static_cast<uint8_t>(at + 1);
+  }
+  for (size_t at = 0; at < blue.size(); ++at) {
+    blue[at] = static_cast<uint8_t>(100 + at);
+    red[at] = static_cast<uint8_t>(200 + at);
+  }
+  desktop::media::Picture picture;
+  picture.width = kWidth;
+  picture.height = kHeight;
+  picture.planes[0] = luma.data();
+  picture.planes[1] = blue.data();
+  picture.planes[2] = red.data();
+  picture.strides[0] = kWidth;
+  picture.strides[1] = picture.strides[2] = kChromaWidth;
+  std::vector<uint8_t> lumaOut(8 * kHeight, 0xee), chromaOut(8 * kChromaHeight, 0xee);
+  auto copied = desktop::media::copySamples(picture, lumaOut.data(), 8, chromaOut.data(), 8);
+  auto right = copied;
+  for (uint32_t y = 0; right && y < kHeight; ++y) {
+    for (uint32_t x = 0; right && x < kWidth; ++x) {
+      right = lumaOut[y * 8 + x] == luma[y * kWidth + x];
+    }
+  }
+  for (uint32_t y = 0; right && y < kChromaHeight; ++y) {
+    for (uint32_t x = 0; right && x < kChromaWidth; ++x) {
+      right = chromaOut[y * 8 + 2 * x] == blue[y * kChromaWidth + x] &&
+              chromaOut[y * 8 + 2 * x + 1] == red[y * kChromaWidth + x];
+    }
+  }
+  expect(right, "a picture's 8-bit samples were not copied as NV12 holds them");
+
+  std::vector<uint16_t> deepLuma(luma.begin(), luma.end()), deepBlue(blue.begin(), blue.end()),
+      deepRed(red.begin(), red.end());
+  for (auto *plane : {&deepLuma, &deepBlue, &deepRed}) {
+    for (auto &sample : *plane) {
+      sample = static_cast<uint16_t>(sample * 4 + 1);
+    }
+  }
+  picture.depth = 10;
+  picture.planes[0] = reinterpret_cast<const uint8_t *>(deepLuma.data());
+  picture.planes[1] = reinterpret_cast<const uint8_t *>(deepBlue.data());
+  picture.planes[2] = reinterpret_cast<const uint8_t *>(deepRed.data());
+  picture.strides[0] = kWidth * 2;
+  picture.strides[1] = picture.strides[2] = kChromaWidth * 2;
+  std::vector<uint16_t> lumaDeep(8 * kHeight), chromaDeep(8 * kChromaHeight);
+  copied = desktop::media::copySamples(picture, reinterpret_cast<uint8_t *>(lumaDeep.data()), 16,
+                                       reinterpret_cast<uint8_t *>(chromaDeep.data()), 16);
+  right = copied;
+  for (uint32_t y = 0; right && y < kHeight; ++y) {
+    for (uint32_t x = 0; right && x < kWidth; ++x) {
+      right = lumaDeep[y * 8 + x] == static_cast<uint16_t>(deepLuma[y * kWidth + x] << 6);
+    }
+  }
+  for (uint32_t y = 0; right && y < kChromaHeight; ++y) {
+    for (uint32_t x = 0; right && x < kChromaWidth; ++x) {
+      right =
+          chromaDeep[y * 8 + 2 * x] == static_cast<uint16_t>(deepBlue[y * kChromaWidth + x] << 6) &&
+          chromaDeep[y * 8 + 2 * x + 1] ==
+              static_cast<uint16_t>(deepRed[y * kChromaWidth + x] << 6);
+    }
+  }
+  expect(right, "a picture's 10-bit samples were not copied as P010 holds them");
+
+  picture.chroma = desktop::media::Picture::Chroma::kHalf422;
+  expect(!desktop::media::copySamples(picture, reinterpret_cast<uint8_t *>(lumaDeep.data()), 16,
+                                      reinterpret_cast<uint8_t *>(chromaDeep.data()), 16),
+         "a 4:2:2 picture's samples were copied as 4:2:0's");
+}
+
 // A picture large enough to be drawn in bands on several threads, its luma rising down it, drawn
 // many times on two threads at once, as two films' decoding threads may: each drawing has every
 // band drawn, the same as the others, and lighter down the picture.
@@ -406,6 +482,7 @@ int main() {
   adts();
   drawing();
   bandedDrawing();
+  copyingSamples();
   readingAhead();
   return failures ? 1 : 0;
 }

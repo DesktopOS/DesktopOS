@@ -123,6 +123,67 @@ public:
     return true;
   }
 
+  // Copies `visible`, the part of `source` the picture shows, as media::copySamples() does: from
+  // the surface itself where the driver can derive an image of it, and through an image it copies
+  // into otherwise. False if the surface does not hold samples of `tenBits` as asked.
+  bool copySamples(VASurfaceID source, const VARectangle &visible, bool tenBits, uint8_t *luma,
+                   size_t lumaStride, uint8_t *chroma, size_t chromaStride) {
+    if (vaSyncSurface(display_, source) != VA_STATUS_SUCCESS) {
+      return false;
+    }
+    auto fourcc = tenBits ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+    VAImage image{};
+    auto derived = vaDeriveImage(display_, source, &image) == VA_STATUS_SUCCESS;
+    if (derived && (image.format.fourcc != fourcc)) {
+      vaDestroyImage(display_, image.image_id);
+      derived = false;
+    }
+    if (!derived) {
+      int count = vaMaxNumImageFormats(display_);
+      std::vector<VAImageFormat> formats(static_cast<size_t>(std::max(count, 0)));
+      if (vaQueryImageFormats(display_, formats.data(), &count) != VA_STATUS_SUCCESS) {
+        return false;
+      }
+      auto found =
+          std::find_if(formats.begin(), formats.begin() + count,
+                       [fourcc](const VAImageFormat &each) { return each.fourcc == fourcc; });
+      auto width = static_cast<int>(visible.x + visible.width);
+      auto height = static_cast<int>(visible.y + visible.height);
+      if (found == formats.begin() + count ||
+          vaCreateImage(display_, &*found, width, height, &image) != VA_STATUS_SUCCESS) {
+        return false;
+      }
+      if (vaGetImage(display_, source, 0, 0, static_cast<unsigned>(width),
+                     static_cast<unsigned>(height), image.image_id) != VA_STATUS_SUCCESS) {
+        vaDestroyImage(display_, image.image_id);
+        return false;
+      }
+    }
+    void *mapped = nullptr;
+    auto read =
+        image.num_planes >= 2 && vaMapBuffer(display_, image.buf, &mapped) == VA_STATUS_SUCCESS;
+    if (read) {
+      // Whole rows, since the mapping may be of memory the processor reads uncached.
+      const auto *base = static_cast<const uint8_t *>(mapped);
+      size_t bytes = tenBits ? 2 : 1;
+      for (uint32_t y = 0; y < visible.height; ++y) {
+        std::memcpy(luma + y * lumaStride,
+                    base + image.offsets[0] + (visible.y + y) * size_t{image.pitches[0]} +
+                        visible.x * bytes,
+                    visible.width * bytes);
+      }
+      for (uint32_t y = 0; y < (visible.height + 1u) / 2; ++y) {
+        std::memcpy(chroma + y * chromaStride,
+                    base + image.offsets[1] + (visible.y / 2 + y) * size_t{image.pitches[1]} +
+                        visible.x / 2 * 2 * bytes,
+                    (visible.width + 1u) / 2 * 2 * bytes);
+      }
+      vaUnmapBuffer(display_, image.buf);
+    }
+    vaDestroyImage(display_, image.image_id);
+    return read;
+  }
+
   // Draws `visible`, the part of `source` the picture shows, into `into` as media::draw() does.
   bool draw(VASurfaceID source, const VARectangle &visible, uint8_t matrix, bool fullRange,
             int rotation, uint32_t *into, uint32_t width, uint32_t height, size_t rowBytes) {
@@ -285,14 +346,20 @@ private:
 class Output : public Frame {
 public:
   Output(Drawer &drawer, std::shared_ptr<Surface> surface, const VARectangle &visible,
-         uint8_t matrix, bool fullRange)
+         uint8_t matrix, bool fullRange, bool tenBits)
       : drawer_(drawer), surface_(std::move(surface)), visible_(visible), matrix_(matrix),
-        fullRange_(fullRange) {}
+        fullRange_(fullRange), tenBits_(tenBits) {}
 
   bool draw(int rotation, uint32_t *into, uint32_t width, uint32_t height,
             size_t rowBytes) const override {
     return drawer_.draw(surface_->id, visible_, matrix_, fullRange_, rotation, into, width, height,
                         rowBytes);
+  }
+
+  bool copySamples(uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                   size_t chromaStride) const override {
+    return drawer_.copySamples(surface_->id, visible_, tenBits_, luma, lumaStride, chroma,
+                               chromaStride);
   }
 
   Time pts = 0;
@@ -307,6 +374,7 @@ private:
   VARectangle visible_;
   uint8_t matrix_;
   bool fullRange_;
+  bool tenBits_;
 };
 
 // The VA-API profile a stream's profile decodes with, or VAProfileNone for one the system does not
@@ -503,7 +571,7 @@ public:
     VARectangle region{static_cast<int16_t>(visible.x()), static_cast<int16_t>(visible.y()),
                        static_cast<uint16_t>(visible.width()),
                        static_cast<uint16_t>(visible.height())};
-    auto output = std::make_unique<Output>(drawer_, *found, region, matrix, fullRange);
+    auto output = std::make_unique<Output>(drawer_, *found, region, matrix, fullRange, depth_ > 8);
     output->pts = stamps_[static_cast<size_t>(bitstream) % kStamps];
     outputs_.push_back(std::move(output));
   }

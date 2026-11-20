@@ -77,13 +77,18 @@ public:
   // readback is not a presentation path.
   bool readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface, const SkPixmap &into);
 
+  // What a shared image holds: four bytes a pixel, BGRA, or for a plane of video samples, one or
+  // two channels of eight or sixteen bits each, unsigned and normalized.
+  enum class Shared { kPixels, kOne8, kTwo8, kOne16, kTwo16 };
+
   // An image another process can map and write while Graphite samples it, wrapped for `recorder`.
-  // Sampled alpha is one unless `premultiplied`, when the stored alpha is used and the color is
-  // premultiplied by it. Null, with `why`, where the device cannot export memory or sample such an
-  // image.
+  // Of pixels, sampled alpha is one unless `premultiplied`, when the stored alpha is used and the
+  // color is premultiplied by it; of samples, it is opaque. Null, with `why`, where the device
+  // cannot export memory or sample such an image.
   std::unique_ptr<VulkanSharedImage> makeSharedImage(skgpu::graphite::Recorder &recorder,
                                                      SkISize size, std::string &why,
-                                                     bool premultiplied = false);
+                                                     bool premultiplied = false,
+                                                     Shared holds = Shared::kPixels);
 
   // An image another process drew, for sampling with Graphite on `recorder`: its memory is the
   // dma-buf `descriptor` stands for, on DesktopOS a descriptor libgpu's desktop_gpu_resource_export

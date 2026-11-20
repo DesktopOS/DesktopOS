@@ -22,13 +22,10 @@
 #include <string>
 #include <vector>
 
+#include <drawing/vulkan.h>
+
 struct desktop_gpu;
 struct desktop_gpu_resource;
-
-namespace desktop::drawing {
-class VulkanContext;
-class VulkanDisplay;
-} // namespace desktop::drawing
 
 namespace skgpu::graphite {
 class Recorder;
@@ -94,6 +91,11 @@ public:
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
                                    std::string &why);
 
+  // A buffer of video samples the same way: two planes, which Graphite samples as one image,
+  // converting them to colors as it does.
+  std::optional<WindowMemory> makeSamples(uint32_t width, uint32_t height, const Samples &samples,
+                                          std::string &why);
+
   // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
   // samples in place: only in a layout without compression metadata, linear or one the display can
   // scan out, and only if the layout fits in the memory, as the driver gives its size. Nothing,
@@ -106,6 +108,18 @@ public:
 
 private:
   GpuDevice() = default;
+
+  // A shared image's memory as the client and the compositor map it: its pages, where the
+  // compositor maps them, their stride, the image Graphite samples, and what keeps it all.
+  struct Plane {
+    desktop::base::Pageset pages;
+    uint8_t *at = nullptr;
+    uint32_t stride = 0;
+    sk_sp<SkImage> image;
+    std::shared_ptr<void> keep;
+  };
+  std::shared_ptr<Plane> share(SkISize size, bool translucent, drawing::VulkanContext::Shared holds,
+                               std::string &why);
 
   desktop_gpu *gpu_ = nullptr;
   std::unique_ptr<drawing::VulkanContext> context_;

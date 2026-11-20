@@ -452,12 +452,15 @@ picture, upright as the file says to turn it and no larger than asked for, its s
 lasts, and its format, the container and codecs (`MP4, H.264, AAC`); a film in a codec the system
 does not decode answers `unknown` with its format, which the card shows.
 
-A thread of the helper's own decodes the pictures that follow, a few ahead, and draws each for the
+A thread of the helper's own decodes the pictures that follow, a few ahead, and keeps each for the
 surface the film is shown on (below), and the helper commits each to it once the film's clock
-reaches it, a picture the clock has passed giving way to the next once that is due too. A picture
-decoded on the processor is drawn at its own size, which takes no scaling arithmetic, and the
-compositor scales it to the surface; one decoded on the GPU is drawn at the surface's size, or its
-own where that is smaller, the GPU scaling it as it makes its colors, so less is read back. A
+reaches it, a picture the clock has passed giving way to the next once that is due too. A 4:2:0
+picture not turned goes to the surface as its samples, at its own size
+([video samples](../../services/windows.md#buffers-of-video-samples)), NV12 or P010 as its depth
+says, with its matrix and range, read back from the GPU's surface as it is where the GPU decoded
+it, and the compositor makes colors of them and scales them as it draws them. Any other is drawn
+into pixels: on the processor at its own size, which takes no scaling arithmetic, and on the GPU at
+the surface's size, or its own where that is smaller, the GPU scaling it as it makes its colors. A
 picture the clock has passed so far that the next is due too is decoded but not drawn, so decoding
 that falls behind catches up by drawing less, still drawing one at least every quarter of a second,
 and a film paused or ended stops at the picture where its clock stands. The clock is the sound's

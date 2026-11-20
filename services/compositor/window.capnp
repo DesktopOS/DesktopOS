@@ -36,6 +36,24 @@ enum PixelFormat {
   # component, as the display takes them, for pixels that eight would band. The unused two bits are
   # ignored. Attached GPU buffers only. See services/color-proposal.md, Window buffers in ten bits.
   xrgb2101010 @2;
+
+  # Video samples rather than pixels, as a decoder gives them: a plane of luma, a byte a sample, and
+  # in pages of their own a plane of chroma, half as wide and high, rounded up, a pair of bytes for
+  # each pair of columns and rows, the blue difference first. How they become colors is what
+  # acquire's `matrix` and `fullRange` say, and the compositor converts them as it draws them.
+  # Window.acquire only. See services/windows.md, Buffers of video samples.
+  nv12 @3;
+
+  # The same, two bytes a sample, little-endian, of which the ten highest bits are used.
+  p010 @4;
+}
+
+# The matrix by which a buffer of video samples' luma and chroma become red, green and blue: one of
+# ITU-T H.273's, BT.2020's being its non-constant luminance.
+enum SampleMatrix {
+  bt601 @0;
+  bt709 @1;
+  bt2020 @2;
 }
 
 # One of a GPU buffer's memory planes after its pixels, as Vulkan's vkGetImageSubresourceLayout
@@ -863,8 +881,15 @@ interface Window {
   #
   # kInvalid for a zero or oversized dimension or a format the compositor does not take, which
   # xrgb2101010 is, and kNoMemory past eight buffers or when it cannot make one.
-  acquire @1 (width :UInt32, height :UInt32, format :PixelFormat = xrgb8888)
-      -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32);
+  #
+  # Of video samples (nv12 or p010), `pages` and `stride` are the luma plane's and `chroma` and
+  # `chromaStride` the chroma plane's, and `matrix` and `fullRange` say how they become colors:
+  # luma from 16 to 235 and chroma from 16 to 240, in eight bits, unless `fullRange`. Ignored for
+  # pixels, which have no `chroma`.
+  acquire @1 (width :UInt32, height :UInt32, format :PixelFormat = xrgb8888,
+              matrix :SampleMatrix = bt709, fullRange :Bool = false)
+      -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32,
+          chroma :UInt32 $Rpc.handle(pageset), chromaStride :UInt32);
 
   # Disposes of a buffer. Returns kNotReady while displayed or referenced by an
   # outstanding commit, and kNotFound for an unknown buffer.

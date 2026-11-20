@@ -303,9 +303,12 @@ private:
   };
 
   struct Shown {
-    // Drawn for the surface, `width` by `height`.
+    // For the surface, `width` by `height`: drawn into pixels, or, for a 4:2:0 picture shown as it
+    // is stored, its samples, `samples` saying how they become colors, a plane of luma and then one
+    // of chroma, each row as narrow as it can be (window::Planes).
     Pixels pixels;
     uint32_t width = 0, height = 0;
+    std::optional<window::Samples> samples;
     media::Time pts = 0;
     // Given at once, whatever the clock says: what a seek goes to.
     bool now = false;

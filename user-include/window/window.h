@@ -253,6 +253,33 @@ struct Surface {
   }
 };
 
+// How a buffer of video samples becomes colors, as a decoder describes its pictures: the matrix,
+// BT.601, BT.709 or BT.2020's non-constant luminance; whether the samples use the whole range
+// rather than video's narrower one; and whether each is two bytes, of which the ten highest bits
+// are used, rather than one. See services/windows.md, Buffers of video samples.
+struct Samples {
+  enum class Matrix : uint8_t { kBt601, kBt709, kBt2020 };
+  Matrix matrix = Matrix::kBt709;
+  bool fullRange = false;
+  bool tenBits = false;
+
+  bool operator==(const Samples &) const = default;
+};
+
+// The memory a buffer of video samples is written into: luma `width` by `height` samples, and
+// chroma half as wide and high, rounded up, each pair of samples the blue difference then the red,
+// each plane's rows `stride` bytes apart.
+struct Planes {
+  uint8_t *luma = nullptr;
+  uint32_t lumaStride = 0;
+  uint8_t *chroma = nullptr;
+  uint32_t chromaStride = 0;
+  uint32_t width = 0;
+  uint32_t height = 0;
+
+  bool valid() const { return luma && chroma; }
+};
+
 // A writable lease. Before committing, initialize every pixel age() does not vouch for: all of them
 // when it is 0. Surface pointers are usable only while this frame owns the lease.
 class Export Frame {
@@ -266,6 +293,8 @@ public:
 
   bool valid() const;
   Surface surface() const;
+  // The planes of a frame of video samples (Window::acquire with Samples); invalid for pixels.
+  Planes planes() const;
   const Configuration &configuration() const { return configuration_; }
 
   // How many of this window's commits ago the surface's contents were presented: 1 for the latest
@@ -599,6 +628,10 @@ public:
   // window (Window::embed), whose buffers the compositor scales to its area whatever their size.
   // Buffers of other sizes are retired as the configuration's are.
   base::Async<Frame> acquire(uint32_t width, uint32_t height);
+  // A frame of video samples rather than pixels, `width` by `height`, which the compositor makes
+  // colors of as `samples` says, as it draws them. For a surface embedded in a window, which shows
+  // a film. Buffers of pixels, or of other samples, are retired as those of another size are.
+  base::Async<Frame> acquire(uint32_t width, uint32_t height, Samples samples);
 
   // Makes later acquisitions premultiplied 0xAARRGGBB buffers, which the compositor blends over
   // what is beneath, or opaque ones again. Buffers of the other kind are not reused. See
@@ -625,8 +658,10 @@ public:
 private:
   base::Async<bool> configure(uint32_t since);
   // Releases available buffers of another size than `width` by `height`, or the configuration's
-  // for zero.
-  base::Async<bool> retire(uint32_t width = 0, uint32_t height = 0);
+  // for zero, or that hold other than `samples`, or pixels for none.
+  base::Async<bool> retire(uint32_t width = 0, uint32_t height = 0,
+                           std::optional<Samples> samples = std::nullopt);
+  base::Async<Frame> acquireAs(uint32_t width, uint32_t height, std::optional<Samples> samples);
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation,
                            uint32_t output);

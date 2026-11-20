@@ -7,7 +7,7 @@ dialogs ([films](ui/files.md#films)); phase 2, the [Viewer](../apps/viewer/READM
 decoding H.264, HEVC and VP9 on the GPU through VA-API with Chromium's decoders
 ([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has yet to be run on the laptop;
 and of phase 4, [embedded surfaces](../services/windows.md#embedded-surfaces) taking the window's
-own pixel formats, which films are shown on.
+own pixel formats and video samples, NV12 and P010, which films are shown on.
 The laptop's video engine also decodes through VA-API ([drivers/video.md](../drivers/video.md)) for
 Chromium, which plays video with its own FFmpeg. This page is the plan for the system to play video
 itself, in both the preview and the Viewer, and the one place that plan is described.
@@ -96,9 +96,9 @@ frame of the size drawn crosses to the processor
 
 The rest of a film's pictures go to an **embedded surface**, part of the
 [window protocol](../services/windows.md#embedded-surfaces). The surfaces are built, taking the
-window's own 32-bit pixels, and Previewer commits each picture to one, drawn at the surface's size
-or the film's where that is smaller ([films](ui/files.md#films)); NV12 and P010, and the GPU's own
-buffers, are not yet:
+window's own 32-bit pixels and [NV12 and P010](../services/windows.md#buffers-of-video-samples),
+and Previewer commits each picture to one as its samples ([films](ui/files.md#films)); the GPU's
+own buffers are not yet:
 
 - A program makes a rectangle of its window into a surface and passes the surface's channel to
   the helper, which attaches and commits buffers to it directly, as a program does to its own
@@ -113,7 +113,7 @@ buffers, are not yet:
   `GpuContext.attach` as [window buffers drawn on a GPU](../services/windows.md#buffers-drawn-on-a-gpu)
   are, and ordered by a [ready fence](../services/windows.md#ready-fences) until one GPU context
   can wait for another's work ([Related work](#related-work)).
-- It takes NV12 and P010 buffers, which the compositor converts as it draws them. Those are what
+- It takes NV12 and P010 buffers, which the compositor converts as it draws them (built). Those are what
   an overlay plane shows, so a video playing in a window could later be shown without composing
   it ([showing a buffer as it is](../services/windows.md#showing-a-buffer-as-it-is) covers only a
   window's own buffer filling an output).
@@ -275,7 +275,8 @@ Each can be tested and committed by itself.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
    the VA-API path read back at the preview's size. Built; to be checked on the laptop.
 4. **Embedded surfaces**, with NV12 and P010, then the GPU waiting across contexts, then overlay
-   planes. Built: the surfaces, in 32-bit pixels, which Previewer shows films on.
+   planes. Built: the surfaces, in 32-bit pixels and in NV12 and P010, which Previewer shows films
+   on as their samples; on the GPU, not yet run.
 
 ## Decisions
 

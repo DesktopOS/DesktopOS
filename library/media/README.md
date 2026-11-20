@@ -129,10 +129,13 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 
 - Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
   x86-64); VP8 and AV1, which the laptop's engine does not decode, are not built for it.
-- Every picture is drawn into 32-bit pixels on the processor, one decoded on the GPU after it is
-  read back, before Previewer commits it to the window's
-  [embedded surface](../../services/windows.md#embedded-surfaces); surfaces taking NV12 and P010,
-  and the GPU's own buffers, are [proposed](../media-proposal.md#presentation).
+- A picture is copied to the window's
+  [embedded surface](../../services/windows.md#embedded-surfaces) as its samples
+  ([`copySamples`](../../user-include/media/media.h)), one decoded on the GPU after it is read back
+  from the GPU's surface, so twice: by the decoding thread into memory of Previewer's, and from there
+  into the surface's buffer. The GPU's own buffers, which would spare both, are
+  [proposed](../media-proposal.md#presentation). A picture of other chroma, or turned, is drawn
+  into 32-bit pixels on the processor.
 - No MPEG transport or program streams, Ogg video or AVI, and no MPEG-2, FLAC or MP3 inside a
   container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
   files with its own decoders.

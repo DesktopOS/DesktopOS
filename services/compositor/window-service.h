@@ -1356,8 +1356,12 @@ public:
     // Ten bits a component is for buffers drawn on the GPU, which the compositor never draws on the
     // CPU; see services/color-proposal.md, Window buffers in ten bits.
     auto format = context.params().getFormat();
+    auto matrix = context.params().getMatrix();
+    auto samples = format == ::PixelFormat::NV12 || format == ::PixelFormat::P010;
     if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent ||
-        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888)) {
+        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888 && !samples) ||
+        (samples && matrix != ::SampleMatrix::BT601 && matrix != ::SampleMatrix::BT709 &&
+         matrix != ::SampleMatrix::BT2020)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -1368,8 +1372,17 @@ public:
     }
 
     std::string why;
-    auto memory = buffers_.make(width, height, format == ::PixelFormat::ARGB8888, why);
+    std::optional<WindowMemory> memory;
+    if (samples) {
+      desktop::compositor::Samples described{static_cast<uint8_t>(matrix),
+                                             context.params().getFullRange(),
+                                             format == ::PixelFormat::P010};
+      memory = buffers_.makeSamples(width, height, described, why);
+    } else {
+      memory = buffers_.make(width, height, format == ::PixelFormat::ARGB8888, why);
+    }
     desktop::PagesetHandle copy;
+    desktop::PagesetHandle chromaCopy;
 
     try {
       if (!memory) {
@@ -1380,14 +1393,18 @@ public:
       // pageset only grows, so they keep covering the stride and height returned here.
       // The client pays for its buffers, so a program drawing many large windows is what a page
       // limit or the out-of-memory killer finds, not the compositor.
+      constexpr auto kRights = desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
+                               desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve;
       if (memory->charged && payer_) {
         memory->pages.charge(payer_->handle());
+        if (memory->samples) {
+          memory->chroma.charge(payer_->handle());
+        }
       }
-
-      copy = memory->pages
-                 .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
-                            desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve)
-                 .release();
+      copy = memory->pages.duplicate(kRights).release();
+      if (memory->samples) {
+        chromaCopy = memory->chroma.duplicate(kRights).release();
+      }
     } catch (const std::exception &thrown) {
       desktop::base::logWarning("Could not give window %u a %ux%u buffer: %s.", identifier_, width,
                                 height, thrown.what());
@@ -1399,6 +1416,10 @@ public:
     context.results().setBuffer(buffer.identifier);
     context.results().setStride(buffer.memory.stride);
     context.handles.pages = desktop::base::Pageset(copy);
+    if (buffer.memory.samples) {
+      context.results().setChromaStride(buffer.memory.chromaStride);
+      context.handles.chroma = desktop::base::Pageset(chromaCopy);
+    }
     storage_.push_back(std::move(buffer));
 
     context.reply();

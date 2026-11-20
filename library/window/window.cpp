@@ -44,10 +44,25 @@ struct Window::State {
 
 struct Frame::Storage {
   uint32_t identifier = 0;
+  // What it holds: pixels, in `surface`, or video samples, in `planes`, `width` by `height` either
+  // way.
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::optional<Samples> samples;
   Surface surface;
+  Planes planes;
   BufferState ownership;
   base::Pageset pages;
   base::Vmar mapping;
+  base::Pageset chromaPages;
+  base::Vmar chromaMapping;
+
+  // Whether it holds what an acquisition asks for.
+  bool holds(uint32_t across, uint32_t down, const std::optional<Samples> &wanted,
+             bool translucent) const {
+    return width == across && height == down && samples == wanted &&
+           (samples || surface.premultiplied == translucent);
+  }
 };
 
 Frame::Frame() = default;
@@ -72,6 +87,7 @@ void Frame::discard() {
 }
 bool Frame::valid() const { return storage_ && storage_->ownership.writable(); }
 Surface Frame::surface() const { return valid() ? storage_->surface : Surface{}; }
+Planes Frame::planes() const { return valid() ? storage_->planes : Planes{}; }
 
 namespace {
 // The program's ordinary windows, oldest first, which an opening of its single instance brings the
@@ -267,13 +283,12 @@ base::Async<bool> Window::attach(base::Channel channel) {
   co_return true;
 }
 
-base::Async<bool> Window::retire(uint32_t width, uint32_t height) {
+base::Async<bool> Window::retire(uint32_t width, uint32_t height, std::optional<Samples> samples) {
   for (size_t index = 0; index < buffers_.size();) {
     auto buffer = buffers_[index];
     if (!buffer->ownership.available() ||
-        (buffer->surface.width == (width ? width : configuration_.pixelWidth()) &&
-         buffer->surface.height == (height ? height : configuration_.pixelHeight()) &&
-         buffer->surface.premultiplied == translucent_)) {
+        buffer->holds(width ? width : configuration_.pixelWidth(),
+                      height ? height : configuration_.pixelHeight(), samples, translucent_)) {
       ++index;
       continue;
     }
@@ -291,6 +306,33 @@ base::Async<bool> Window::retire(uint32_t width, uint32_t height) {
 base::Async<Frame> Window::acquire() { return acquire(0, 0); }
 
 base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
+  return acquireAs(width, height, std::nullopt);
+}
+
+base::Async<Frame> Window::acquire(uint32_t width, uint32_t height, Samples samples) {
+  return acquireAs(width, height, samples);
+}
+
+namespace {
+// Maps `size` bytes of a buffer's pages writable, or returns null.
+uint8_t *mapBuffer(const base::Pageset &pages, base::Vmar &mapping, uint64_t size) {
+  if (!size || size > SIZE_MAX) {
+    return nullptr;
+  }
+  try {
+    mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
+    return reinterpret_cast<uint8_t *>(
+        mapping.map(pages, size, desktop::MemoryPermissions::kReadWrite,
+                    desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+  } catch (const std::exception &thrown) {
+    base::logError("Could not map a window buffer: %s.", thrown.what());
+    return nullptr;
+  }
+}
+} // namespace
+
+base::Async<Frame> Window::acquireAs(uint32_t width, uint32_t height,
+                                     std::optional<Samples> samples) {
   if (!valid() || acquiring_) {
     co_return Frame{};
   }
@@ -314,15 +356,14 @@ base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
   } reset{acquiring_};
 
   for (;;) {
-    if (!co_await retire(width, height) || !valid()) {
+    if (!co_await retire(width, height, samples) || !valid()) {
       co_return Frame{};
     }
     auto configuration = configuration_;
     auto across = width ? width : configuration.pixelWidth();
     auto down = height ? height : configuration.pixelHeight();
     for (auto &buffer : buffers_) {
-      if (buffer->surface.width == across && buffer->surface.height == down &&
-          buffer->surface.premultiplied == translucent_ && buffer->ownership.acquire()) {
+      if (buffer->holds(across, down, samples, translucent_) && buffer->ownership.acquire()) {
         co_return Frame(buffer, configuration,
                         buffer->ownership.age(commits_, configuration.generation));
       }
@@ -331,7 +372,15 @@ base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
     auto request = state_->window.acquireRequest();
     request.setWidth(across);
     request.setHeight(down);
-    request.setFormat(translucent_ ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
+    if (samples) {
+      request.setFormat(samples->tenBits ? ::PixelFormat::P010 : ::PixelFormat::NV12);
+      request.setMatrix(samples->matrix == Samples::Matrix::kBt601    ? ::SampleMatrix::BT601
+                        : samples->matrix == Samples::Matrix::kBt2020 ? ::SampleMatrix::BT2020
+                                                                      : ::SampleMatrix::BT709);
+      request.setFullRange(samples->fullRange);
+    } else {
+      request.setFormat(translucent_ ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
+    }
     auto acquired = co_await request.send();
     if (!acquired.ok()) {
       co_return Frame{};
@@ -339,21 +388,35 @@ base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
 
     auto buffer = std::make_shared<Frame::Storage>();
     buffer->identifier = acquired.results().getBuffer();
+    buffer->width = across;
+    buffer->height = down;
+    buffer->samples = samples;
     auto stride = acquired.results().getStride();
-    auto extent = uint64_t(stride) * down;
     buffer->pages = base::Pageset(acquired.handles.pages.release());
-    bool mapped = false;
+
     // Mapping fails unless the pages cover every row.
-    if (extent <= SIZE_MAX && stride >= uint64_t(across) * 4) {
-      try {
-        buffer->mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-        auto *pixels = reinterpret_cast<uint32_t *>(
-            buffer->mapping.map(buffer->pages, extent, desktop::MemoryPermissions::kReadWrite,
-                                desktop::MemoryCache::kWriteBack, 0, buffer->mapping.start()));
-        buffer->surface = {pixels, across, down, stride, translucent_};
+    bool mapped = false;
+    if (samples) {
+      auto bytes = samples->tenBits ? 2u : 1u;
+      auto chromaStride = acquired.results().getChromaStride();
+      buffer->chromaPages = base::Pageset(acquired.handles.chroma.release());
+      auto chromaDown = (down + 1) / 2;
+      if (stride >= uint64_t(across) * bytes &&
+          chromaStride >= uint64_t((across + 1) / 2) * 2 * bytes && buffer->chromaPages.valid()) {
+        auto *luma = mapBuffer(buffer->pages, buffer->mapping, uint64_t(stride) * down);
+        auto *chroma = luma ? mapBuffer(buffer->chromaPages, buffer->chromaMapping,
+                                        uint64_t(chromaStride) * chromaDown)
+                            : nullptr;
+        if (chroma) {
+          buffer->planes = {luma, stride, chroma, chromaStride, across, down};
+          mapped = true;
+        }
+      }
+    } else if (stride >= uint64_t(across) * 4) {
+      if (auto *pixels = mapBuffer(buffer->pages, buffer->mapping, uint64_t(stride) * down)) {
+        buffer->surface = {reinterpret_cast<uint32_t *>(pixels), across, down, stride,
+                           translucent_};
         mapped = true;
-      } catch (const std::exception &thrown) {
-        base::logError("Could not map a window buffer: %s.", thrown.what());
       }
     }
     if (!mapped) {

@@ -102,7 +102,7 @@ run them.
 - A folder's playlist holds what is directly in it, not what is in the folders within it.
 - Files dropped on the window are not shown.
 - Video is read back from the GPU, where it decodes there ([films](../../library/ui/files.md#films)),
-  and committed as 32-bit pixels to the surface embedded over the picture, as in a preview; [the
-  media proposal](../../library/media-proposal.md#phases) has surfaces taking NV12 and P010, and
-  the GPU's own buffers, still to come.
+  and committed as its samples to the surface embedded over the picture, as in a preview; [the
+  media proposal](../../library/media-proposal.md#phases) has surfaces taking the GPU's own buffers
+  still to come.
 - Full screen keeps the pointer and a film's controls; they do not hide while it plays.

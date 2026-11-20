@@ -140,6 +140,34 @@ private:
   uint64_t skip_ = 0;
 };
 
+// How a picture goes to the surface as its samples, which a 4:2:0 one not turned does, as its
+// matrix and range say, guessing BT.601 below 720 lines and BT.709 at or above where it names none,
+// as media::draw() does; or nothing, to be drawn into pixels.
+std::optional<window::Samples> samplesOf(const media::Picture &picture, int rotation) {
+  if (rotation != 0 || picture.chroma != media::Picture::Chroma::kHalf420) {
+    return std::nullopt;
+  }
+  window::Samples samples;
+  samples.fullRange = picture.fullRange;
+  samples.tenBits = picture.depth > 8;
+  if (picture.matrix == 5 || picture.matrix == 6 || (picture.matrix == 2 && picture.height < 720)) {
+    samples.matrix = window::Samples::Matrix::kBt601;
+  } else if (picture.matrix == 9 || picture.matrix == 10) {
+    samples.matrix = window::Samples::Matrix::kBt2020;
+  }
+  return samples;
+}
+
+// The bytes a row of a picture kept for the surface takes: of its luma and chroma for samples,
+// as narrow as they can be, and of its pixels otherwise, with no chroma.
+template <typename Shown> std::pair<uint32_t, uint32_t> stridesOf(const Shown &shown) {
+  if (!shown.samples) {
+    return {shown.width * 4, 0};
+  }
+  auto bytes = shown.samples->tenBits ? 2u : 1u;
+  return {shown.width * bytes, (shown.width + 1) / 2 * 2 * bytes};
+}
+
 media::Time since(base::Deadline then) {
   return std::chrono::duration_cast<std::chrono::microseconds>(base::MonotonicClock::now() - then)
       .count();
@@ -347,15 +375,17 @@ void Movie::decode() {
         produced_ = picture.pts;
         continue;
       }
-      // Into memory kept from earlier pictures. One decoded on the GPU is drawn at the surface's
-      // size, or the first picture's until it has one, as the GPU scales it while making its
-      // colors; one decoded on the processor at its own, where drawing it takes no scaling
-      // arithmetic, the compositor scaling it to the surface instead.
+      // Into memory kept from earlier pictures. A 4:2:0 picture not turned goes to the surface as
+      // its samples, at its own size, which the compositor makes colors of and scales as it draws
+      // them. Any other is drawn into pixels: one decoded on the GPU at the surface's size, or the
+      // first picture's until it has one, as the GPU scales it while making its colors; one decoded
+      // on the processor at its own, where drawing it takes no scaling arithmetic.
+      shown.samples = samplesOf(picture, rotation_);
       {
         std::lock_guard guard(lock_);
-        if (!picture.frame) {
-          shown.width = filmWidth_;
-          shown.height = filmHeight_;
+        if (shown.samples || !picture.frame) {
+          shown.width = shown.samples ? picture.width : filmWidth_;
+          shown.height = shown.samples ? picture.height : filmHeight_;
         } else {
           shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
           shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
@@ -365,7 +395,11 @@ void Movie::decode() {
           spare_.pop_back();
         }
       }
-      auto size = static_cast<size_t>(shown.width) * shown.height;
+      auto [lumaStride, chromaStride] = stridesOf(shown);
+      auto bytes = shown.samples ? static_cast<size_t>(lumaStride) * shown.height +
+                                       static_cast<size_t>(chromaStride) * ((shown.height + 1) / 2)
+                                 : static_cast<size_t>(shown.width) * shown.height * 4;
+      auto size = (bytes + 3) / 4;
       if (shown.pixels.size < size) {
         shown.pixels.data.reset(new (std::nothrow) uint32_t[size]);
         shown.pixels.size = shown.pixels.data ? size : 0;
@@ -373,8 +407,15 @@ void Movie::decode() {
       if (!shown.pixels.data) {
         continue;
       }
-      if (!media::draw(picture, rotation_, shown.pixels.data.get(), shown.width, shown.height,
-                       static_cast<size_t>(shown.width) * sizeof(uint32_t))) {
+      auto *luma = reinterpret_cast<uint8_t *>(shown.pixels.data.get());
+      auto drew =
+          shown.samples
+              ? media::copySamples(picture, luma, lumaStride,
+                                   luma + static_cast<size_t>(lumaStride) * shown.height,
+                                   chromaStride)
+              : media::draw(picture, rotation_, shown.pixels.data.get(), shown.width, shown.height,
+                            static_cast<size_t>(shown.width) * sizeof(uint32_t));
+      if (!drew) {
         failed = trying;
         if (failed) {
           break;
@@ -473,15 +514,31 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
     if (co_await take(shown) != ::PreviewStatus::DECODED) {
       break;
     }
-    auto frame = co_await surface->acquire(shown.width, shown.height);
+    auto frame = shown.samples
+                     ? co_await surface->acquire(shown.width, shown.height, *shown.samples)
+                     : co_await surface->acquire(shown.width, shown.height);
     if (!frame.valid()) {
       break;
     }
-    auto into = frame.surface();
-    const auto *from = shown.pixels.data.get();
-    for (uint32_t row = 0; row < shown.height; ++row) {
-      std::memcpy(into.rowAt(row), from + static_cast<size_t>(row) * shown.width,
-                  shown.width * sizeof(uint32_t));
+    const auto *from = reinterpret_cast<const uint8_t *>(shown.pixels.data.get());
+    auto [lumaStride, chromaStride] = stridesOf(shown);
+    if (shown.samples) {
+      auto planes = frame.planes();
+      for (uint32_t row = 0; row < shown.height; ++row) {
+        std::memcpy(planes.luma + static_cast<size_t>(row) * planes.lumaStride,
+                    from + static_cast<size_t>(row) * lumaStride, lumaStride);
+      }
+      from += static_cast<size_t>(lumaStride) * shown.height;
+      for (uint32_t row = 0; row < (shown.height + 1) / 2; ++row) {
+        std::memcpy(planes.chroma + static_cast<size_t>(row) * planes.chromaStride,
+                    from + static_cast<size_t>(row) * chromaStride, chromaStride);
+      }
+    } else {
+      auto into = frame.surface();
+      for (uint32_t row = 0; row < shown.height; ++row) {
+        std::memcpy(into.rowAt(row), from + static_cast<size_t>(row) * shown.width * 4,
+                    shown.width * sizeof(uint32_t));
+      }
     }
     {
       std::lock_guard guard(lock_);

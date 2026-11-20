@@ -11,10 +11,12 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkData.h"
 #include "installed_icons_test.h"
+#include "samples.h"
 #include "scene.h"
 #include "wallpaper.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <drawing/raster.h>
 #include <stdio.h>
 #include <vector>
@@ -307,6 +309,62 @@ void embeddedSurfaces() {
 
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not
 // hide, and a change beneath it shows through when only the window below is damaged.
+// A buffer of video samples made into pixels for the CPU: two by two pixels of white, black, a
+// saturated red and mid gray, in eight bits of BT.709's narrow range, the same in ten as P010 holds
+// them, and in BT.601's full range, each pixel taking the chroma of the pair it is in.
+void videoSamples() {
+  using desktop::compositor::Samples;
+  auto near = [](uint32_t got, uint32_t wanted) {
+    for (int shift = 0; shift < 24; shift += 8) {
+      auto a = static_cast<int>((got >> shift) & 0xff),
+           b = static_cast<int>((wanted >> shift) & 0xff);
+      if (std::abs(a - b) > 3) {
+        return false;
+      }
+    }
+    return (got >> 24) == 0xff;
+  };
+  // Four pixels a row, so each pair of columns has its own chroma: white and black share neutral
+  // chroma, red and gray their own.
+  // BT.709 narrow: white Y 235, black 16, gray 126; red (255, 0, 0) is Y 63, Cb 102, Cr 240.
+  uint8_t luma8[] = {235, 16, 63, 126, 235, 16, 63, 126};
+  uint8_t chroma8[] = {128, 128, 102, 240};
+  uint32_t pixels[8] = {};
+  desktop::compositor::convertSamples(Samples{1, false, false}, luma8, 4, chroma8, 4, 4, 2, pixels,
+                                      16);
+  check("eight-bit narrow BT.709 samples make white, black and gray",
+        near(pixels[0], 0xffffffff) && near(pixels[1], 0xff000000) && near(pixels[4], 0xffffffff));
+  // The pair of red and gray share the chroma red was made with, so the red is red.
+  check("and red", near(pixels[2], 0xffff0000));
+
+  // The same samples in ten bits, held in the highest of sixteen, little-endian.
+  uint8_t luma16[16], chroma16[8];
+  for (int i = 0; i < 8; ++i) {
+    auto value = static_cast<uint16_t>((luma8[i] << 2) << 6);
+    luma16[2 * i] = static_cast<uint8_t>(value & 0xff);
+    luma16[2 * i + 1] = static_cast<uint8_t>(value >> 8);
+  }
+  for (int i = 0; i < 4; ++i) {
+    auto value = static_cast<uint16_t>((chroma8[i] << 2) << 6);
+    chroma16[2 * i] = static_cast<uint8_t>(value & 0xff);
+    chroma16[2 * i + 1] = static_cast<uint8_t>(value >> 8);
+  }
+  uint32_t tenBits[8] = {};
+  desktop::compositor::convertSamples(Samples{1, false, true}, luma16, 8, chroma16, 8, 4, 2,
+                                      tenBits, 16);
+  check("ten bits make the same pixels",
+        near(tenBits[0], pixels[0]) && near(tenBits[1], pixels[1]) && near(tenBits[2], pixels[2]));
+
+  // BT.601's full range: Y 255 is white and 0 black with neutral chroma.
+  uint8_t fullLuma[] = {255, 0, 255, 0};
+  uint8_t fullChroma[] = {128, 128, 128, 128};
+  uint32_t full[4] = {};
+  desktop::compositor::convertSamples(Samples{0, true, false}, fullLuma, 4, fullChroma, 4, 4, 1,
+                                      full, 16);
+  check("full-range BT.601 samples make white and black",
+        near(full[0], 0xffffffff) && near(full[1], 0xff000000));
+}
+
 void translucentWindows() {
   using desktop::compositor::kUnitScale;
   using Surface = desktop::compositor::Scene::Surface;
@@ -1192,6 +1250,7 @@ int main() {
   dropHint();
   translucentWindows();
   embeddedSurfaces();
+  videoSamples();
   effectsDamage();
   focusAndModalEffects();
   windowFades();
