@@ -581,25 +581,6 @@ if brew.found()
 endif
 
 if sapphire_native_openssl != ''
-  googletest_root = src_root / 'external' / 'googletest'
-  googletest_flags = [
-    '-I' + googletest_root / 'googletest' / 'include',
-    '-I' + googletest_root / 'googlemock' / 'include',
-  ]
-  googletest_native_library = static_library(
-    'googletest-native',
-    files(
-      googletest_root / 'googletest' / 'src' / 'gtest-all.cc',
-      googletest_root / 'googlemock' / 'src' / 'gmock-all.cc',
-    ),
-    cpp_args: ['-std=gnu++23'] + googletest_flags + [
-      '-I' + googletest_root / 'googletest',
-      '-I' + googletest_root / 'googlemock',
-    ],
-    native: true,
-    build_by_default: false,
-  )
-
   # The build machine's backends: the basic task and fake dispatcher the tests drive, GoogleTest
   # behind pw_unit_test, and its own OpenSSL.
   sapphire_native_flags = ['-std=gnu++23'] + sapphire_common_flags + googletest_flags + [

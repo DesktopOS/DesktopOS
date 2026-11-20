@@ -92,6 +92,32 @@ PATHS = [
     "media/parsers/vp9_raw_bits_reader.h",
     "media/parsers/vp9_uncompressed_header_parser.cc",
     "media/parsers/vp9_uncompressed_header_parser.h",
+    # Intel's VA-API extension for protected content, which the delegates name, under the MIT license.
+    "third_party/libva_protected_content/LICENSE",
+    "third_party/libva_protected_content/va_protected_content.h",
+    # Chromium's tests of the decoders, which drive them through a fake accelerator, and of the
+    # parsers, with the builders of streams they write test streams with.
+    "media/filters/h26x_annex_b_bitstream_builder.cc",
+    "media/filters/h26x_annex_b_bitstream_builder.h",
+    "media/gpu/h264_builder.cc",
+    "media/gpu/h264_builder.h",
+    "media/gpu/h264_decoder_unittest.cc",
+    "media/gpu/h265_builder.cc",
+    "media/gpu/h265_builder.h",
+    "media/gpu/h265_decoder_unittest.cc",
+    "media/parsers/ivf_parser.cc",
+    "media/parsers/ivf_parser.h",
+    "media/parsers/h264_bit_reader_unittest.cc",
+    "media/parsers/h264_parser_unittest.cc",
+    "media/parsers/h264_poc_unittest.cc",
+    "media/parsers/h265_nalu_parser_unittest.cc",
+    "media/parsers/h265_parser_unittest.cc",
+    "media/parsers/h265_poc_unittest.cc",
+    "media/parsers/vp8_bool_decoder_unittest.cc",
+    "media/parsers/vp8_parser_unittest.cc",
+    "media/parsers/vp9_parser_unittest.cc",
+    "media/parsers/vp9_raw_bits_reader_unittest.cc",
+    "media/parsers/vp9_uncompressed_header_parser_unittest.cc",
     # How Chromium builds libvpx, which the system's port builds the same way, at the libvpx revision
     # Chromium's DEPS pins: the sources for each configuration, and the configurations libvpx's
     # configure script wrote for Linux on 64-bit ARM, with high bit depth, and on x86-64.
@@ -133,6 +159,25 @@ PATHS = [
     "media/test/data/bear_rotate_90.mp4",
     "media/test/data/bear-audio-lc-aac.aac",
     "media/test/data/bear-640x360-a_frag.mp4",
+    # Streams the decoders' and parsers' tests read.
+    *[
+        f"media/test/data/{name}"
+        for name in (
+            "bbb.hevc",
+            "bear-1280x720-hevc-10bit-hdr10.hevc",
+            *[f"bear-320x180-10bit-frame-{index}.{kind}" for index in range(4) for kind in ("h264", "hevc")],
+            *[f"bear-320x192-{profile}-frame-{index}.h264" for profile in ("baseline", "high") for index in range(4)],
+            *[f"bear-frame{index}.hevc" for index in range(6)],
+            "bear-sps-pps.hevc",
+            "bear.hevc",
+            "blackwhite_yuv444p-frame.h264",
+            "blackwhite_yuv444p-frame.hevc",
+            "test-25fps.h264",
+            "test-25fps.vp8",
+            "test-25fps.vp9",
+            "test-25fps.vp9_2",
+        )
+    ],
 ]
 
 root = Path(__file__).resolve().parent.parent / "external" / "chromium"

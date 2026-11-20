@@ -1765,3 +1765,28 @@ freetype_warning_flags = [
   '-Wno-unused-parameter',
   '-fmacro-prefix-map=' + freetype + '/=',
 ]
+
+# GoogleTest and GoogleMock on the build machine, for host tests of imported code written against
+# them: Bluetooth's Sapphire stack (drivers/bluetooth/sapphire) and Chromium's video decoders
+# (library/media/chromium).
+googletest_root = src_root / 'external' / 'googletest'
+googletest_flags = [
+  '-I' + googletest_root / 'googletest' / 'include',
+  '-I' + googletest_root / 'googlemock' / 'include',
+]
+googletest_native_library = static_library(
+  'googletest-native',
+  files(
+    googletest_root / 'googletest' / 'src' / 'gtest-all.cc',
+    googletest_root / 'googlemock' / 'src' / 'gmock-all.cc',
+  ),
+  cpp_args: ['-std=gnu++23'] + googletest_flags + [
+    '-I' + googletest_root / 'googletest',
+    '-I' + googletest_root / 'googlemock',
+  ],
+  native: true,
+  # The directories here, such as mlibc's, are not headers for the build machine.
+  implicit_include_directories: false,
+  build_by_default: false,
+)
+googletest_main = files(googletest_root / 'googletest' / 'src' / 'gtest_main.cc')

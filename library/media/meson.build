@@ -50,3 +50,79 @@ media_test = executable(
   ] + first_party_warning_flags,
 )
 test('media containers', media_test)
+
+# Chromium's video decoders and parsers (external/chromium), compiled unmodified against the
+# compatibility layer in chromium/, which gives them what they include from Chromium's base, ui/gfx
+# and media/base. See chromium/README.md.
+chromium_root = src_root / 'external' / 'chromium'
+media_chromium_include = [
+  '-I' + meson.current_source_dir() / 'chromium' / 'include',
+  '-I' + chromium_root,
+]
+# Imported code, compiled with its own warnings, as Chromium compiles it.
+media_chromium_flags = media_chromium_include + ['-w']
+media_chromium_sources = files(
+  'chromium/logging.cpp',
+  chromium_root / 'media/gpu/av1_picture.cc',
+  chromium_root / 'media/gpu/codec_picture.cc',
+  chromium_root / 'media/gpu/h264_decoder.cc',
+  chromium_root / 'media/gpu/h264_dpb.cc',
+  chromium_root / 'media/gpu/h265_decoder.cc',
+  chromium_root / 'media/gpu/h265_dpb.cc',
+  chromium_root / 'media/gpu/vp8_picture.cc',
+  chromium_root / 'media/gpu/vp9_decoder.cc',
+  chromium_root / 'media/gpu/vp9_picture.cc',
+  chromium_root / 'media/gpu/vp9_reference_frame_vector.cc',
+  chromium_root / 'media/parsers/h264_bit_reader.cc',
+  chromium_root / 'media/parsers/h264_level_limits.cc',
+  chromium_root / 'media/parsers/h264_parser.cc',
+  chromium_root / 'media/parsers/h264_poc.cc',
+  chromium_root / 'media/parsers/h265_nalu_parser.cc',
+  chromium_root / 'media/parsers/h265_parser.cc',
+  chromium_root / 'media/parsers/h265_poc.cc',
+  chromium_root / 'media/parsers/h26x_parser.cc',
+  chromium_root / 'media/parsers/vp8_bool_decoder.cc',
+  chromium_root / 'media/parsers/vp8_parser.cc',
+  chromium_root / 'media/parsers/vp9_parser.cc',
+  chromium_root / 'media/parsers/vp9_raw_bits_reader.cc',
+  chromium_root / 'media/parsers/vp9_uncompressed_header_parser.cc',
+)
+
+# Chromium's own tests of the decoders, which drive them through a fake accelerator, and of the
+# parsers, on the build machine.
+media_chromium_native = static_library(
+  'media-chromium-native',
+  media_chromium_sources,
+  native: true,
+  cpp_args: ['-std=gnu++23'] + media_chromium_flags,
+  build_by_default: false,
+)
+media_chromium_test = executable(
+  'media-chromium-test',
+  googletest_main + files(
+    chromium_root / 'media/filters/h26x_annex_b_bitstream_builder.cc',
+    chromium_root / 'media/gpu/h264_builder.cc',
+    chromium_root / 'media/gpu/h264_decoder_unittest.cc',
+    chromium_root / 'media/gpu/h265_builder.cc',
+    chromium_root / 'media/gpu/h265_decoder_unittest.cc',
+    chromium_root / 'media/parsers/h264_bit_reader_unittest.cc',
+    chromium_root / 'media/parsers/h264_parser_unittest.cc',
+    chromium_root / 'media/parsers/h264_poc_unittest.cc',
+    chromium_root / 'media/parsers/h265_nalu_parser_unittest.cc',
+    chromium_root / 'media/parsers/h265_parser_unittest.cc',
+    chromium_root / 'media/parsers/h265_poc_unittest.cc',
+    chromium_root / 'media/parsers/ivf_parser.cc',
+    chromium_root / 'media/parsers/vp8_bool_decoder_unittest.cc',
+    chromium_root / 'media/parsers/vp8_parser_unittest.cc',
+    chromium_root / 'media/parsers/vp9_parser_unittest.cc',
+    chromium_root / 'media/parsers/vp9_raw_bits_reader_unittest.cc',
+    chromium_root / 'media/parsers/vp9_uncompressed_header_parser_unittest.cc',
+  ),
+  link_with: [media_chromium_native, googletest_native_library],
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + meson.current_source_dir() / 'chromium' / 'testing'] + media_chromium_flags + googletest_flags + [
+    '-DTEST_DATA="' + chromium_root / 'media/test/data' + '"',
+  ],
+  build_by_default: false,
+)
+test('Chromium video decoders', media_chromium_test)

@@ -181,15 +181,16 @@ lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes 
   listed files at a recorded Chromium revision into [external/chromium](../external/chromium/README.md),
   as [tools/openbsd-import.py](../tools/openbsd-import.py) copies OpenBSD's into `external/openbsd`,
   and reports any file that differs from that revision, so the copy stays unmodified and moving to
-  a later revision is a matter of running it again. The copy is made; nothing builds it yet.
-- **A compatibility layer.** The copied files compile unmodified against headers of the system's own
+  a later revision is a matter of running it again.
+- **A compatibility layer** ([library/media/chromium](media/chromium/README.md), built). The copied
+  files compile unmodified against headers of the system's own
   that give them the small part of Chromium's `base`, `ui/gfx` and `media/base` they use (logging
   and checks, checked arithmetic, spans, reference counting, a few geometry, color and buffer
   types, and features read as fixed answers), and a `VaapiWrapper` that does only what the
   delegates ask of it, over libva. These headers define Chromium's namespaces, as a compatibility
   layer has to.
 - **Tested without a GPU.** Chromium's own decoder tests drive the decoders through a fake
-  accelerator, so the parsing and the reference pictures are checked as host tests and under QEMU.
+  accelerator, so the parsing and the reference pictures are checked as a host test (built).
   The hardware path is checked on the laptop against FFmpeg's software decoding, as the
   [VA-API phase](../drivers/video.md#phases) was.
 - **Vulkan Video later.** The accelerator interface names no API, so a Vulkan Video back end can

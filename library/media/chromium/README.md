@@ -1,0 +1,53 @@
+# Chromium's decoders' compatibility layer
+
+The headers in [include](include) let the Chromium sources copied into
+[external/chromium](../../../external/chromium/README.md) compile unmodified: its decoders for
+H.264, HEVC and VP9, the parsers they read streams with, and the delegates that fill VA-API's
+parameters from them. Each header stands at the path Chromium includes it from and gives what the
+copied files use of it, written for the system rather than taken from Chromium, so these headers
+define Chromium's namespaces (`base`, `gfx`, `media`, and a little of `logging`, `absl`, `skhdr`
+and `libgav1`), as a compatibility layer may ([AGENTS.md](../../../AGENTS.md)).
+[library/media-proposal.md](../../media-proposal.md#hardware-decoding) is the plan they serve.
+
+## What it gives
+
+- **`base`**: logging and checks ([logging.h](include/base/logging.h), [logging.cpp](logging.cpp)),
+  `span` with Chromium's additions over `std::span`, `CheckedNumeric` and the checked and
+  saturating conversions, byte order conversions, reference counting, `raw_ptr` and `raw_span` as
+  a plain pointer and span, `HeapArray`, `SpanReader`, and features read as fixed answers
+  ([feature_list.h](include/base/feature_list.h)). `circular_deque` is `std::deque` and `flat_map`
+  is `std::map`, whose interfaces they share.
+- **`ui/gfx`**: `Size`, `Rect` and `Point`, the range part of `ColorSpace`, and `HDRMetadata`, with
+  Skia's light level and mastering display structures.
+- **`media/base`**: `DecoderBuffer`, `VideoColorSpace`, the codec profiles and chroma samplings,
+  `BitReader`, `Ranges`, and the subsample and decryption types the parsers name.
+- **VA-API**: the interface of the `VaapiWrapper` the delegates fill a decode context through,
+  and `ScopedID` and `ScopedVABuffer` ([vaapi_wrapper.h](include/media/gpu/vaapi/vaapi_wrapper.h),
+  [vaapi_utils.h](include/media/gpu/vaapi/vaapi_utils.h)), against which the delegates compile.
+  Nothing implements it yet. Chromium's own wrapper, which also encodes, post-processes and shares
+  surfaces, is left behind.
+
+## Choices
+
+- **Checks are on.** `CHECK`, `DCHECK` and `NOTREACHED()` end the program when they fail, as the
+  system's own assertions do, where an official Chromium build compiles `DCHECK` out.
+  `LOG(WARNING)` and above go to standard error; the verbose and debug logs compile, so what they
+  stream is still checked, and never run.
+- **Features are fixed.** Each feature the copied files read is on or off as Chromium has it by
+  default, and the build flags are those of an operating system that is none Chromium names
+  ([build_config.h](include/build/build_config.h)), with HEVC decoding on and Dolby Vision off.
+- **No protected content.** The types for encrypted streams exist, since the parsers and decoders
+  name them, but the system's buffers carry no decryption configuration and `VaapiWrapper` never
+  has a protected session. Only Chromium's tests set one.
+- **No AV1 or VP8 on the GPU.** The laptop's engine decodes neither, so an AV1 picture's frame
+  header is an empty stand-in for libgav1's, and no VP8 delegate is copied. VP8's picture and
+  parser compile because the VA-API pictures name them.
+
+## Tests
+
+Chromium's own tests of the decoders, which drive them through a fake accelerator, and of the
+parsers, with the stream builders they write test streams with, are copied too, and run on the
+build machine as the `Chromium video decoders` host test
+([meson.build](../meson.build)), with GoogleTest and GoogleMock from `external/googletest`. The
+headers only they include, such as reading a test file whole, are in [testing](testing), and their
+streams are among the test clips in `external/chromium/media/test/data`.
