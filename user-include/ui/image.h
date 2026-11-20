@@ -1,10 +1,20 @@
 #pragma once
 #include "include/core/SkImage.h"
 #include "include/core/SkRefCnt.h"
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <ui/controls.h>
 #include <window/geometry.h>
+
+// As <base/channel.h> declares it, which needs the system's headers; the tests built for the build
+// machine include this without them.
+namespace desktop::base {
+template <typename Ref> class Owned;
+class ChannelRef;
+using Channel = Owned<ChannelRef>;
+} // namespace desktop::base
 
 // Pictures an application has in hand, as a decoded file is, rather than the framework's own icons.
 // Separate from controls.h, which names no Skia type. See library/ui/README.md#images.
@@ -25,13 +35,24 @@ enum class ImageSize : uint8_t { Unit, Pixel, Fit };
 Export Element image(std::string key, sk_sp<SkImage> picture, std::string name,
                      ImageSize size = ImageSize::Unit);
 
-// A surface embedded in a host's window (WindowHost::embed) for another program to draw into,
-// which the window places over the picture of the image() given it, wherever that is laid out, and
-// takes off while none is. What the other program draws covers the picture once it has drawn.
+// A surface embedded, for another program to draw into, in the window of whichever host lays out
+// the picture of the image() given it: for a popup's content, the popup's own host, not its
+// owner's. The first time a host lays the picture out it embeds a surface in its window
+// (window::Window::embed) and gives the surface's channel to `offer`, or an invalid channel where
+// its window cannot embed one; then it places the surface over the picture wherever its layouts put
+// that, and takes it off while none does. Laid out by another host later, it is embedded there and
+// offered again. What the other program draws covers the picture once it has drawn. See
+// library/ui/README.md#images.
 struct Embedded {
+  // Called on the executor's thread, from the host's drawing, so it should start work rather than
+  // wait for it.
+  std::function<void(base::Channel channel)> offer;
+
+  // The host's: the host it is embedded in and its surface there; where the last layout put the
+  // picture, in the window's pixels, if it laid it out; and where the window last placed the
+  // surface.
+  uint64_t host = 0;
   uint32_t surface = 0;
-  // Where the last layout put the picture, in the window's pixels, if it laid it out; and where the
-  // window last placed the surface.
   window::Rectangle area;
   bool arranged = false;
   window::Rectangle placed;

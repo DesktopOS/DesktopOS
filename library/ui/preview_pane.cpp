@@ -216,8 +216,7 @@ void PreviewPane::decoded(uint64_t request, Preview preview) {
 
 void PreviewPane::frame(uint64_t request, sk_sp<SkImage> image) {
   if (request == 0 || request != answered_ || !image ||
-      preview_.status != Preview::Status::Decoded ||
-      (preview_.kind != Preview::Kind::Animation && preview_.kind != Preview::Kind::Video)) {
+      preview_.status != Preview::Status::Decoded || preview_.kind != Preview::Kind::Animation) {
     return;
   }
   preview_.image = std::move(image);
@@ -278,7 +277,8 @@ void PreviewPane::played(uint64_t request, Playback playback) {
 bool PreviewPane::playOrPause() {
   if (!options_.ask || !answered_ ||
       (preview_.kind != Preview::Kind::Sound && preview_.kind != Preview::Kind::Video) ||
-      preview_.status != Preview::Status::Decoded) {
+      preview_.status != Preview::Status::Decoded ||
+      (preview_.kind == Preview::Kind::Video && playback_.unavailable)) {
     return false;
   }
   // Shown at once, before the helper says so.
@@ -290,7 +290,8 @@ bool PreviewPane::playOrPause() {
 void PreviewPane::seek(uint64_t milliseconds) {
   if (!options_.ask || !answered_ ||
       (preview_.kind != Preview::Kind::Sound && preview_.kind != Preview::Kind::Video) ||
-      preview_.status != Preview::Status::Decoded) {
+      preview_.status != Preview::Status::Decoded ||
+      (preview_.kind == Preview::Kind::Video && playback_.unavailable)) {
     return;
   }
   if (preview_.length) {
@@ -585,14 +586,19 @@ Element PreviewPane::controls(const Lifetime &owner) {
 
 // A film: its picture, a pixel to a device pixel or smaller to fit, over its controls and a status
 // line giving its size, its format and its codecs, how long it is and its length. It plays without
-// sound where there is no output to play the sound on.
+// sound where there is no output to play the sound on, and not at all, its first picture shown
+// over why, where its pictures have no surface to be shown on.
 Element PreviewPane::video(const Lifetime &owner) {
   auto picture = image("picture", preview_.image, title(), ImageSize::Fit, embedded_);
   picture.width = fill();
   picture.height = fill();
   auto room = column("room", {std::move(picture)});
   room.height = fill();
-  auto playing = column("playing", {controls(owner)}, {.gap = 0, .inset = kControlsInset});
+  auto playing = column("playing",
+                        {playback_.unavailable
+                             ? label("why", "It could not be shown playing.", LabelStyle::Secondary)
+                             : controls(owner)},
+                        {.gap = 0, .inset = kControlsInset});
   std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
                       (preview_.format.empty() ? std::string() : " " + preview_.format) +
                       (preview_.length ? ", " + clock(preview_.length) : "") + ", " +

@@ -611,31 +611,6 @@ base::Async<std::optional<Previewer::Played>> Previewer::playback(uint64_t since
   co_return played;
 }
 
-base::Async<sk_sp<SkImage>> Previewer::picture() {
-  auto running = running_;
-  if (!running || !running->transport || !running->video) {
-    co_return nullptr;
-  }
-  auto generation = generation_;
-  rpc::Preview::Client helper(*running->transport);
-  // Not under the watchdog: a paused film's next picture comes only when it plays or seeks.
-  auto answered = co_await helper.nextFrameRequest().send();
-  if (generation != generation_ || !answered.ok()) {
-    co_return nullptr;
-  }
-  try {
-    auto answer = answered.results();
-    auto carried = answered.handles.contents.take();
-    if (statusOf(answer.getStatus()) != Preview::Status::Decoded || !carried.valid()) {
-      co_return nullptr;
-    }
-    co_return mapped(base::PagesetRef(carried.handle()), answer.getPixels(), running->width,
-                     running->height);
-  } catch (const std::exception &) {
-    co_return nullptr;
-  }
-}
-
 base::Async<bool> Previewer::present(base::Channel surface) {
   auto running = running_;
   if (!running || !running->transport || !running->video || !surface.valid()) {
@@ -698,17 +673,56 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
 }
 
 namespace {
-// A film's pictures, given to the pane as the helper gives them, until the previewer moves on.
-base::Task pictures(Previewer &previewer, WindowHost *host, PreviewPane *pane,
-                    std::weak_ptr<bool> token, uint64_t request) {
-  for (;;) {
-    auto picture = co_await previewer.picture();
+// Plays a recording or film and gives the pane where it has got to, until the previewer moves on.
+base::Async<bool> follow(Previewer &previewer, WindowHost *host, PreviewPane *pane,
+                         std::weak_ptr<bool> token, uint64_t request) {
+  auto alive = [&token] {
     auto held = token.lock();
-    if (!picture || !held || !*held) {
+    return held && *held;
+  };
+  if (!co_await previewer.play() && alive()) {
+    pane->played(request, {.unavailable = true});
+    host->invalidate();
+  }
+  uint64_t since = 0;
+  while (auto played = co_await previewer.playback(since)) {
+    if (!alive()) {
       break;
     }
-    pane->frame(request, std::move(picture));
+    since = played->generation;
+    pane->played(request, played->playback);
     host->invalidate();
+  }
+  co_return true;
+}
+
+// Has the helper show a film's pictures on a surface a window embedded over its picture, and plays
+// it once the first is in place. A window that could not embed one, or a helper that refused it,
+// is an error: the film is not played, and the pane says it cannot be.
+base::Task offered(Previewer &previewer, WindowHost *host, PreviewPane *pane,
+                   std::weak_ptr<bool> token, uint64_t request, std::shared_ptr<bool> playing,
+                   base::Channel surface) {
+  auto alive = [&token] {
+    auto held = token.lock();
+    return held && *held;
+  };
+  auto embedded = surface.valid();
+  auto presenting = embedded && co_await previewer.present(std::move(surface));
+  // Another file is shown now, or the owner has gone.
+  if (!alive() || !pane->shows(request)) {
+    co_return;
+  }
+  if (!presenting) {
+    base::logError(embedded ? "Previewer refused the surface to show a film on."
+                            : "A window could not embed a surface to show a film on.");
+    pane->embed(request, nullptr);
+    pane->played(request, {.unavailable = true});
+    host->invalidate();
+    co_return;
+  }
+  // A surface in another window, as the picture moved there, goes on from where the film is.
+  if (!std::exchange(*playing, true)) {
+    co_await follow(previewer, host, pane, token, request);
   }
 }
 
@@ -743,8 +757,8 @@ Target targetOf(WindowHost &host, Decoding decoding) {
 }
 
 // Gives the pane what `previewer` decoded, then an animation's frames as each is due, or plays a
-// recording or film and gives where it has got to, and a film's pictures, until the previewer
-// moves on.
+// recording and gives where it has got to, until the previewer moves on. A film plays once the
+// window laying out its picture has embedded a surface over it for the helper to show it on.
 base::Async<bool> presentInto(Previewer &previewer, WindowHost *host, PreviewPane *pane,
                               std::weak_ptr<bool> token, uint64_t request, Preview preview) {
   auto alive = [&token] {
@@ -754,39 +768,24 @@ base::Async<bool> presentInto(Previewer &previewer, WindowHost *host, PreviewPan
   auto decoded = preview.status == Preview::Status::Decoded;
   auto animated = decoded && preview.kind == Preview::Kind::Animation;
   auto video = decoded && preview.kind == Preview::Kind::Video;
-  auto sound = decoded && (preview.kind == Preview::Kind::Sound || video);
+  auto sound = decoded && preview.kind == Preview::Kind::Sound;
   pane->decoded(request, std::move(preview));
   if (video) {
-    // The helper shows the pictures on a surface of the window's itself, so the window draws none
-    // of them, or else gives them to be drawn here.
-    auto embedding = co_await host->embed();
-    if (!alive()) {
-      co_return true;
-    }
-    if (embedding.embedded && co_await previewer.present(std::move(embedding.channel)) && alive()) {
-      pane->embed(request, std::move(embedding.embedded));
-      host->invalidate();
-    } else if (alive()) {
-      previewer.executor().spawn(pictures(previewer, host, pane, token, request));
-    }
+    // In whichever window lays out the pane's picture: the preview window's own, not its owner's.
+    auto embedded = std::make_shared<Embedded>();
+    auto playing = std::make_shared<bool>(false);
+    embedded->offer = [&previewer, host, pane, token, request, playing](base::Channel surface) {
+      previewer.executor().spawn(
+          offered(previewer, host, pane, token, request, playing, std::move(surface)));
+    };
+    pane->embed(request, std::move(embedded));
+    host->invalidate();
+    co_return true;
   }
   if (sound) {
-    // A recording or film plays as it is shown, and the pane follows it.
+    // A recording plays as it is shown, and the pane follows it.
     host->invalidate();
-    if (!co_await previewer.play() && alive()) {
-      pane->played(request, {.unavailable = true});
-      host->invalidate();
-    }
-    uint64_t since = 0;
-    while (auto played = co_await previewer.playback(since)) {
-      if (!alive()) {
-        break;
-      }
-      since = played->generation;
-      pane->played(request, played->playback);
-      host->invalidate();
-    }
-    co_return true;
+    co_return co_await follow(previewer, host, pane, token, request);
   }
   if (!animated) {
     co_return true;

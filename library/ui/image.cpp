@@ -29,7 +29,8 @@ public:
   ImageControl(sk_sp<SkImage> picture, ImageSize size, std::shared_ptr<Embedded> embedded = {})
       : picture_(std::move(picture)), size_(size), embedded_(std::move(embedded)) {}
 
-  // Says where the picture is, in the window's pixels, for its embedded surface to go over it.
+  // Says where the picture is, in the window's pixels, for its embedded surface to go over it, and
+  // tells the tree it laid one out, for the host to embed it.
   void arranged(Tree &tree, Node &node) const override {
     if (!embedded_ || !picture_ || node.bounds.width <= 0 || node.bounds.height <= 0) {
       return;
@@ -44,6 +45,7 @@ public:
     auto right = pixel(area.right()), bottom = pixel(area.bottom());
     embedded_->area = {left, top, right > left ? right - left : 0, bottom > top ? bottom - top : 0};
     embedded_->arranged = true;
+    tree.embeds(embedded_);
   }
   Role role() const override { return Role::Icon; }
   bool focusable() const override { return false; }

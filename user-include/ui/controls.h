@@ -244,6 +244,7 @@ enum class Icon : uint8_t {
 enum class Supply : uint8_t { Battery, Charging, Mains };
 
 class Control;
+struct Embedded;
 class Faces;
 struct Popup;
 struct PointerPress;
@@ -1062,6 +1063,10 @@ public:
   // the next layout().
   void scale(float scale) { scale_ = scale > 0 ? scale : 1; }
   float scale() const { return scale_; }
+  // The pictures with a surface embedded over them (ui/image.h) that the last layout placed, as
+  // their controls report them from Control::arranged, for the host to embed and place.
+  void embeds(std::shared_ptr<Embedded> embedded) { embedded_.push_back(std::move(embedded)); }
+  const std::vector<std::shared_ptr<Embedded>> &embedded() const { return embedded_; }
   // The window, in logical units, and where the pointer last pressed or moved in it.
   Rect area() const { return {0, 0, width_, height_}; }
   float pointerX() const { return pointerX_; }
@@ -1188,6 +1193,7 @@ private:
   std::array<std::function<float(std::string_view)>, 5> measureStyled_; // by LabelStyle
   Cell cell_;
   float scale_ = 1;
+  std::vector<std::shared_ptr<Embedded>> embedded_; // reported by the last layout
   float width_ = 0, height_ = 0, padding_ = 8;
   // While a layout runs, what each node's preferred size was at each width asked.
   bool laying_ = false;

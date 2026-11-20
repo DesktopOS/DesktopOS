@@ -102,7 +102,9 @@ struct Playback {
   uint64_t position = 0; // Milliseconds from the start.
   bool playing = false;
   bool ended = false;
-  bool unavailable = false; // It could not play: there is no audio output.
+  // It could not play: for a recording, there is no audio output; for a film, the window showing
+  // it could not embed a surface for its pictures, or the helper refused it.
+  bool unavailable = false;
 };
 
 // How a file is to be decoded: to no more than `width` by `height` pixels, or, for 0, as many as
@@ -172,13 +174,16 @@ public:
 
   // Whether `request` is the decode it waits for, which a later one supersedes.
   bool wants(uint64_t request) const { return request != 0 && request == pending_; }
+  // Whether `request` is the decode whose answer it shows.
+  bool shows(uint64_t request) const { return request != 0 && request == answered_; }
 
-  // An animation's next frame, or a film's next picture, for the decode `request` answered, shown
-  // in place of the last. One for a request no longer shown is ignored.
+  // An animation's next frame, for the decode `request` answered, shown in place of the last. One
+  // for a request no longer shown is ignored.
   void frame(uint64_t request, sk_sp<SkImage> image);
 
-  // A surface the helper shows the film the decode `request` answered on, which the pane places
-  // over its picture (WindowHost::embed). One for a request no longer shown is ignored.
+  // A surface the helper shows the film the decode `request` answered on, which whichever window
+  // lays out the pane's picture embeds and places over it (ui/image.h); null for none, leaving the
+  // first picture. One for a request no longer shown is ignored.
   void embed(uint64_t request, std::shared_ptr<Embedded> embedded);
 
   // A document's page `page`, asked for with Asking::Kind::Page, shown in place of the one before;
@@ -196,7 +201,7 @@ public:
   const Playback &playback() const { return playback_; }
 
   // Plays the recording or film shown, or pauses it, as its button does; false when nothing shown
-  // plays.
+  // plays, as a film that could not be shown playing does not.
   bool playOrPause();
 
   // Goes `milliseconds` into the recording or film shown, as its slider does.

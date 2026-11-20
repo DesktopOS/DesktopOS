@@ -481,15 +481,17 @@ decoding as a seek there does.
 
 The window shows a film's picture, a pixel to a device pixel, or smaller to fit, keeping its
 proportions, over a row of a recording's controls and a status line giving its size, format,
-length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` starts
-it playing as soon as it is shown. It also gives the helper a surface embedded in the window
-(`WindowHost::embed`, [embedded surfaces](../../services/windows.md#embedded-surfaces)), which the
-window places over the picture wherever its layout puts it, and the helper commits each picture
-there as `nextFrame` would have given it (`Preview.present`), drawn at the surface's size, or the
-film's where that is smaller, for the compositor to scale to the surface. So the window draws only
-the first picture, beneath the surface, and none of those that follow, and a person resizing it
-makes the pictures larger or smaller without decoding them again. Where the helper cannot present,
-`decode` asks for each picture with `nextFrame` and gives it to the window's `frame` instead.
+length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` gives
+the pane's picture an `Embedded` ([images](README.md#images)), so whichever window lays the picture
+out, the preview window rather than the browser's that owns it, embeds a surface over it ([embedded
+surfaces](../../services/windows.md#embedded-surfaces)), and hands it to the helper
+(`Preview.present`), then plays the film. The helper commits each picture to the surface as it is
+due, drawn at the surface's size, or the film's where that is smaller, for the compositor to scale
+to the surface. So the window draws only the first picture, beneath the surface, and none of those
+that follow, and a person resizing it makes the pictures larger or smaller without decoding them
+again. The surface is the only way a film's pictures are shown: where the window cannot embed one
+or the helper refuses it, which is an error that the log reports, the film does not play, and the
+pane shows its first picture over a line saying it could not be shown playing.
 
 ### Documents that carry a picture
 

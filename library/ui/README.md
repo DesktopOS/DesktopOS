@@ -589,11 +589,17 @@ column gives it the height its width leaves room for. It takes no input, and an 
 `name`. Damage hashes it by the picture's identity, so a new picture redraws it and the same one
 does not.
 
-Given an `Embedded`, which `WindowHost::embed` makes along with the channel another program draws
-into it through, the window places that [embedded surface](../../services/windows.md#embedded-surfaces)
-over the picture: each layout records where the picture is, in the window's pixels
-(`Control::arranged`), and the host places the surface there before the commit that draws around it,
-or takes it off when no layout puts it anywhere. A [preview](files.md#films) shows a film this way.
+Given an `Embedded`, the picture has an [embedded
+surface](../../services/windows.md#embedded-surfaces) over it for another program to draw into, in
+the window of whichever host lays the picture out: for a popup's content, as the Space preview's
+is, the popup's own host rather than its owner's, which made the `Embedded`. Each layout records
+where the picture is, in the window's pixels, and reports it to the tree (`Control::arranged`,
+`Tree::embeds`). The first time a host's layout puts it anywhere, the host embeds a surface in its
+window and hands the surface's channel to the `Embedded`'s `offer`, or an invalid channel where the
+window cannot embed one, for the owner to pass to the program that draws; then it places the surface
+over the picture before each commit that draws around it, and takes it off when no layout puts it
+anywhere. Laid out by another host later, it is embedded and offered there again. A
+[preview](files.md#films) shows a film this way.
 
 A row shares its remaining width among zero-width children, so `spacer` (an empty
 label) provides right alignment without an alignment property. The desktop bar uses

@@ -1,6 +1,7 @@
 #include "automating.h"
 
 #include <algorithm>
+#include <atomic>
 #include <base/log.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -16,6 +17,11 @@
 #include <utility>
 
 namespace desktop::ui {
+namespace {
+// The hosts made so far, which numbers each (WindowHost::serial_).
+std::atomic<uint64_t> hosts{0};
+} // namespace
+
 // Releases the work reserved when its coroutine was spawned. Reserving before spawning counts a
 // coroutine that has not started yet, since it may first run on a later executor turn.
 struct WindowHost::Work {
@@ -83,7 +89,7 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
                        WindowHost *parent)
     : executor_(executor), view_(std::move(view)), fonts_(fonts), pictures_(pictures),
       colors_(colors), options_(std::move(options)), parent_(parent), window_(executor),
-      automating_(std::make_unique<Automating>(*this)) {
+      serial_(++hosts), automating_(std::make_unique<Automating>(*this)) {
   if (options_.tooltips) {
     tooltip_ = std::make_unique<TooltipPopup>(
         executor, window_, tree_,
@@ -962,29 +968,38 @@ base::Task WindowHost::configure() {
   }
 }
 
-base::Async<WindowHost::Embedding> WindowHost::embed() {
-  if (!running_) {
-    co_return Embedding{};
-  }
-  auto made = co_await window_.embed();
-  if (!made.channel.valid()) {
-    co_return Embedding{};
-  }
-  auto embedded = std::make_shared<Embedded>();
-  embedded->surface = made.surface;
-  embedded_.emplace_back(made.surface, embedded);
-  co_return Embedding{std::move(embedded), std::move(made.channel)};
-}
-
 base::Async<bool> WindowHost::placeEmbedded() {
+  // A surface for each picture laid out here that no window of this host's holds one for: one its
+  // owner has just given, or one another host laid out before. Copied, as a layout while this
+  // waits replaces the tree's list.
+  auto laid = tree_.embedded();
+  for (auto &held : laid) {
+    if (held->host == serial_ || !held->offer) {
+      continue;
+    }
+    held->host = serial_;
+    held->surface = 0;
+    held->placed = {};
+    auto made = co_await window_.embed();
+    if (!running_) {
+      co_return false;
+    }
+    if (made.channel.valid()) {
+      held->surface = made.surface;
+      embedded_.emplace_back(made.surface, held);
+    }
+    held->offer(std::move(made.channel));
+  }
   for (size_t index = 0; index < embedded_.size();) {
     auto [surface, weak] = embedded_[index];
     auto held = weak.lock();
-    auto area = held && held->arranged ? held->area : window::Rectangle{};
-    // One whose owner has let it go is taken off, if it is still there, and forgotten.
-    if (!held || area != held->placed) {
+    auto ours = held && held->host == serial_ && held->surface == surface;
+    auto area = ours && held->arranged ? held->area : window::Rectangle{};
+    // One whose owner has let it go, or that another host has embedded since, is taken off, if it
+    // is still there, and forgotten.
+    if (!ours || area != held->placed) {
       auto placed = co_await window_.placeEmbedded(surface, area);
-      if (held && placed) {
+      if (ours && placed) {
         held->placed = area;
       } else {
         embedded_.erase(embedded_.begin() + static_cast<ptrdiff_t>(index));
@@ -1046,7 +1061,7 @@ base::Task WindowHost::render() {
     tree_.scale(static_cast<float>(configuration.scale) / static_cast<float>(window::kUnitScale));
     // The layout says where each embedded surface's picture is, if it lays one out.
     for (auto &[surface, embedded] : embedded_) {
-      if (auto held = embedded.lock()) {
+      if (auto held = embedded.lock(); held && held->host == serial_) {
         held->arranged = false;
       }
     }
@@ -1114,7 +1129,7 @@ base::Task WindowHost::render() {
                         static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
     }
     base::traceCounter(TraceCategory::kUi, "ui damaged rectangles", damage.size());
-    if (!embedded_.empty()) {
+    if (!embedded_.empty() || !tree_.embedded().empty()) {
       (void)co_await placeEmbedded();
       if (!running_) {
         break;

@@ -261,9 +261,10 @@ private:
 std::unique_ptr<Decoder> openContainerSound(std::shared_ptr<media::Container> container,
                                             size_t track);
 
-// A film: its pictures decoded on a thread of its own, a few ahead, drawn at the size asked for and
-// given as the clock reaches each, its sound played by a Player, whose position is the clock while
-// it plays, and the system's otherwise. Belongs to the executor's thread. See movie.cpp.
+// A film: its pictures decoded on a thread of its own, a few ahead, and drawn for the surface it is
+// presented on, which each is committed to as the clock reaches it; its sound played by a Player,
+// whose position is the clock while it plays, and the system's otherwise. Belongs to the executor's
+// thread. See movie.cpp.
 class Movie {
 public:
   Movie(base::Executor &executor, std::shared_ptr<media::Container> container, size_t track,
@@ -275,13 +276,10 @@ public:
   // Decodes the first picture, upright and no larger than asked, into pages, saying what it is in
   // `answer`, and starts decoding the rest.
   ::PreviewStatus open(const Asked &asked, ::Preview::OpenResults::Builder answer, Pages &pages);
-
-  // The next picture, once it is due, or at once after a seek, into pages; FAILED once stopped.
-  base::Async<::PreviewStatus> next(Pages &pages);
   void setPixels(::PreviewPixels::Builder into) const;
 
   // Shows the pictures from now on on a surface embedded in the program's window, through its
-  // channel, rather than giving them to next(); false where it cannot. See Preview.present.
+  // channel, in place of any surface before; false where it cannot. See Preview.present.
   base::Async<bool> present(base::Channel surface);
 
   // Plays from where it is, or from the start once it has ended, with sound where there is an
@@ -305,12 +303,9 @@ private:
   };
 
   struct Shown {
-    // In pages, for next(), or for the surface in `pixels`; either way `width` by `height`, its
-    // rows `rowBytes` apart.
-    Pages pages;
+    // Drawn for the surface, `width` by `height`.
     Pixels pixels;
     uint32_t width = 0, height = 0;
-    size_t rowBytes = 0;
     media::Time pts = 0;
     // Given at once, whatever the clock says: what a seek goes to.
     bool now = false;
@@ -318,11 +313,12 @@ private:
 
   // The next picture, once it is due, or at once after a seek; FAILED once stopped.
   base::Async<::PreviewStatus> take(Shown &shown);
-  // Keeps a picture's memory for the next, while presenting; called under `lock_`.
+  // Keeps a picture's memory for the next; called under `lock_`.
   void recycle(Shown &shown);
-  // Commits each picture to the surface as take() gives it, and follows the surface's size.
-  base::Task presenting();
-  base::Task following();
+  // Commits each picture to `surface` as take() gives it, and follows its size, while it is the
+  // one shown on.
+  base::Task presenting(std::shared_ptr<window::Window> surface);
+  base::Task following(std::shared_ptr<window::Window> surface);
   // The size pictures are drawn at for the surface: its area's, or the film's where that is
   // smaller, keeping its proportions.
   void retarget();
@@ -346,7 +342,7 @@ private:
   SkImageInfo given_;
   // The film's size upright, and the surface its pictures are shown on, if any.
   uint32_t filmWidth_ = 0, filmHeight_ = 0;
-  std::unique_ptr<window::Window> surface_;
+  std::shared_ptr<window::Window> surface_;
   int rotation_ = 0;
   media::Time length_ = 0;
 
@@ -360,12 +356,11 @@ private:
   bool decoded_ = false, stopping_ = false;
   // A decoder on the GPU, opened as the film first plays, for the decoding thread to change to.
   std::unique_ptr<media::VideoDecoder> arriving_;
-  // Whether pictures go to the surface, the size they are drawn at for it, zero for the first's,
-  // and memory to draw them into.
-  bool presenting_ = false;
+  // The size pictures are drawn at for the surface, zero for the first's until it has one, and
+  // memory to draw them into.
   uint32_t targetWidth_ = 0, targetHeight_ = 0;
   std::vector<Pixels> spare_;
-  // Set by either thread to wake next(): a picture came, or playing changed.
+  // Set by either thread to wake take(): a picture came, or playing changed.
   base::Timer wake_ = base::Timer::create();
   std::thread decoding_;
   std::thread opening_;

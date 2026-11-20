@@ -4019,6 +4019,20 @@ void previewPaneGiven() {
   check(pane.playOrPause() && askings.back().kind == files::Asking::Kind::Play &&
             pane.playback().playing,
         "and played");
+  // Its surface goes in whichever window lays the pane out, as the preview window's own host does
+  // rather than its owner's: the layout placing the picture reports it there.
+  auto surface = std::make_shared<ui::Embedded>();
+  pane.embed(asked.back().second, surface);
+  lay(800, 600);
+  check(tree.embedded().size() == 1 && tree.embedded()[0] == surface && surface->arranged &&
+            surface->area.height == 2 * surface->area.width && surface->area.width > 0,
+        "a film's surface is reported by the layout placing its picture, where it is in pixels");
+  // Without one, it does not play, and says so where its controls were.
+  pane.embed(asked.back().second, nullptr);
+  pane.played(asked.back().second, {.unavailable = true});
+  lay(800, 600);
+  check(tree.embedded().empty() && tree.find("why") && !tree.find("play") && !pane.playOrPause(),
+        "a film with no surface to show it on cannot be played");
   pane.show(&photo);
   check(!pane.playOrPause(), "a picture does not play");
   pane.clear();

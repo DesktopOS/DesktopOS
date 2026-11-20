@@ -72,15 +72,10 @@ public:
   // another file is shown, or the helper failed.
   base::Async<sk_sp<SkImage>> nextFrame();
 
-  // The next picture of the film the last decode answered, as the helper gives it: once it is due
-  // while the film plays, and at once after a seek. Waits as long as the film is paused, so no
-  // deadline applies; null once another file is shown or the helper failed.
-  base::Async<sk_sp<SkImage>> picture();
-
   // Has the helper show the pictures of the film the last decode answered on a surface embedded in
-  // the window showing it, through the surface's channel (WindowHost::embed), rather than giving
-  // them to picture(); false where it cannot, when picture() goes on giving them. See
-  // Preview.present.
+  // the window showing it, through the surface's channel (ui/image.h, Embedded), which is the only
+  // place they are shown; false where it cannot. A later surface, as the film's picture moves to
+  // another window, replaces the one before. See Preview.present.
   base::Async<bool> present(base::Channel surface);
 
   // Page `index` of the document the last decode answered, counting from zero, drawn as the first

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -231,6 +232,60 @@ int inked(const Preview &preview) {
 
 bool sized(const Preview &preview, int width, int height) {
   return preview.image && preview.image->width() == width && preview.image->height() == height;
+}
+
+// A surface embedded in a window, served as the compositor serves one, in a 64 by 64 scene that
+// shows it at (16, 16), 32 by 32, over the window's black buffer: what a film is shown on, through
+// `channel`. Counts the commits it composes.
+struct Surface {
+  explicit Surface(base::Executor &executor) {
+    scene.attach({64, 64, 120});
+    scene.place(1, {0, 0, 64, 64}, {0, 0, 64, 64});
+    scene.show(1, compositor::Buffer(drawing::borrowRaster({window.data(), 64, 64, 64 * 4}), 120));
+    service = std::make_unique<compositor::WindowService>(
+        executor, scene, buffers,
+        [this] {
+          (void)scene.composite(*canvas->getCanvas());
+          ++pass;
+          ++commits;
+          service->carry(0, pass);
+          service->presented(0, pass, 0);
+        },
+        2, std::string());
+    service->serveEmbedded();
+    service->reconfigure(32, 32, 120);
+    scene.embed(1, 2, {16, 16, 32, 32});
+    auto pair = base::Channel::create();
+    channel = std::move(pair.second);
+    server = std::make_unique<rpc::Window::Server>(executor, std::move(pair.first), *service);
+    server->start();
+  }
+  ~Surface() { server->stop(); }
+  Surface(const Surface &) = delete;
+  Surface &operator=(const Surface &) = delete;
+
+  SkColor at(uint32_t x, uint32_t y) const { return SkColor(screen[y * 64 + x]); }
+
+  std::vector<uint32_t> screen = std::vector<uint32_t>(64 * 64);
+  sk_sp<SkSurface> canvas = drawing::wrapRaster({screen.data(), 64, 64, 64 * 4});
+  std::vector<uint32_t> window = std::vector<uint32_t>(64 * 64, 0xff000000);
+  compositor::Scene scene;
+  compositor::RasterBuffers buffers;
+  std::unique_ptr<compositor::WindowService> service;
+  std::unique_ptr<rpc::Window::Server> server;
+  base::Channel channel;
+  unsigned commits = 0;
+  uint64_t pass = 0;
+};
+
+// Waits until `done`, or ten seconds have passed; whether it is done.
+base::Async<bool> until(base::Executor &executor, std::function<bool()> done) {
+  for (int waited = 0; waited < 200 && !done(); ++waited) {
+    auto timer = base::Timer::create();
+    timer.set(base::deadlineAfter(std::chrono::milliseconds(50)));
+    (void)co_await base::Awaitable(executor, timer.handle());
+  }
+  co_return done();
 }
 
 // A decode started and then left to be overtaken by another, as a selection moving on does.
@@ -552,16 +607,14 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                       "a film shown waits at its start")) {
       continue;
     }
-    checks.check(co_await previewer.play(), "a film plays, with or without sound");
+    // Its pictures are shown only on a surface embedded in the window showing it.
+    Surface surface(executor);
+    checks.check(co_await previewer.present(std::move(surface.channel)) &&
+                     co_await previewer.play(),
+                 "a film plays on a surface, with or without sound");
     // Five, fewer than the shortest clip, the Matroska one, has after its first.
-    auto pictures = 0;
-    for (; pictures < 5; ++pictures) {
-      auto picture = co_await previewer.picture();
-      if (!picture || picture->width() != filmed.width || picture->height() != filmed.height) {
-        break;
-      }
-    }
-    checks.check(pictures == 5, "a playing film gives its pictures");
+    checks.check(co_await until(executor, [&surface] { return surface.commits >= 5; }),
+                 "a playing film's pictures are committed to its surface");
     auto since = before->generation;
     auto reached = Previewer::Played();
     for (int changes = 0; changes < 40 && !reached.playback.ended; ++changes) {
@@ -575,8 +628,10 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     checks.check(reached.playback.ended && !reached.playback.playing &&
                      reached.playback.position + 100 >= filmed.length,
                  "a film plays to its end");
+    auto committed = surface.commits;
     (void)co_await previewer.seek(filmed.length / 2);
-    auto shown = co_await previewer.picture();
+    auto shown =
+        co_await until(executor, [&surface, committed] { return surface.commits > committed; });
     auto sought = co_await previewer.playback(since);
     checks.check(shown && sought && !sought->playback.playing &&
                      sought->playback.position + 10 >= filmed.length / 2 &&
@@ -628,56 +683,23 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     }
   }
 
-  // A film shown on a surface embedded in a window draws its pictures there as it plays, rather
-  // than giving them to picture(): here on a surface served as the compositor serves one, in a
-  // scene that shows it over a window's black buffer.
+  // A film's pictures are drawn on its surface, filling it, and nowhere else.
   {
     preview = co_await previewer.decode(media + "/four-colors.mp4", 2048, 2048, 1);
-    std::vector<uint32_t> screen(64 * 64);
-    auto canvas = drawing::wrapRaster({screen.data(), 64, 64, 64 * 4});
-    std::vector<uint32_t> window(64 * 64, 0xff000000);
-    compositor::Scene scene;
-    compositor::RasterBuffers buffers;
-    scene.attach({64, 64, 120});
-    scene.place(1, {0, 0, 64, 64}, {0, 0, 64, 64});
-    scene.show(1, compositor::Buffer(drawing::borrowRaster({window.data(), 64, 64, 64 * 4}), 120));
-    std::unique_ptr<compositor::WindowService> surface;
-    unsigned commits = 0;
-    uint64_t pass = 0;
-    surface = std::make_unique<compositor::WindowService>(
-        executor, scene, buffers,
-        [&] {
-          (void)scene.composite(*canvas->getCanvas());
-          ++pass;
-          ++commits;
-          surface->carry(0, pass);
-          surface->presented(0, pass, 0);
-        },
-        2, std::string());
-    surface->serveEmbedded();
-    surface->reconfigure(32, 32, 120);
-    scene.embed(1, 2, {16, 16, 32, 32});
-    auto pair = base::Channel::create();
-    rpc::Window::Server server(executor, std::move(pair.first), *surface);
-    server.start();
-    auto presenting = co_await previewer.present(std::move(pair.second));
+    Surface surface(executor);
+    auto presenting = co_await previewer.present(std::move(surface.channel));
     checks.check(presenting && co_await previewer.play(), "a film is shown on an embedded surface");
-    for (int waited = 0; presenting && waited < 100 && commits < 2; ++waited) {
-      auto timer = base::Timer::create();
-      timer.set(base::deadlineAfter(std::chrono::milliseconds(50)));
-      (void)co_await base::Awaitable(executor, timer.handle());
-    }
-    auto at = [&](uint32_t x, uint32_t y) { return SkColor(screen[y * 64 + x]); };
-    auto yellow = at(24, 24), red = at(40, 24), blue = at(24, 40), green = at(40, 40);
-    if (!checks.check(commits >= 2 && shows(yellow, true, true, false) &&
+    (void)co_await until(executor, [&] { return !presenting || surface.commits >= 2; });
+    auto yellow = surface.at(24, 24), red = surface.at(40, 24);
+    auto blue = surface.at(24, 40), green = surface.at(40, 40);
+    if (!checks.check(surface.commits >= 2 && shows(yellow, true, true, false) &&
                           shows(red, true, false, false) && shows(blue, false, false, true) &&
-                          shows(green, false, true, false) && at(8, 8) == 0xff000000,
+                          shows(green, false, true, false) && surface.at(8, 8) == 0xff000000,
                       "a playing film's pictures fill its surface")) {
       base::logError("four-colors.mp4 on a surface: %u commits, colors %08x %08x %08x %08x.",
-                     commits, yellow, red, blue, green);
+                     surface.commits, yellow, red, blue, green);
     }
     (void)co_await previewer.pause();
-    server.stop();
   }
 
   // An archive lists what it holds, whatever compression it is in.

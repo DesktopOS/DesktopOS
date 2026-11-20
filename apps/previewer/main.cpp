@@ -631,15 +631,8 @@ public:
   base::rpc::Handled nextFrame(NextFrameContext context) override {
     auto answer = context.results();
     Pages pages;
-    ::PreviewStatus status;
-    if (auto *movie = shown_.movie_.get()) {
-      status = co_await movie->next(pages);
-      if (status == ::PreviewStatus::DECODED) {
-        movie->setPixels(answer.initPixels());
-      }
-    } else {
-      status = shown_.nextFrame(answer, pages);
-    }
+    // A film's pictures go only to the surface it is presented on.
+    auto status = shown_.nextFrame(answer, pages);
     answer.setStatus(status);
     if (status == ::PreviewStatus::DECODED) {
       give(context.handles.contents, pages);

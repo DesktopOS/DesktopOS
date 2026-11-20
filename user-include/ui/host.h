@@ -105,15 +105,6 @@ public:
   window::Window &window() { return window_; }
   Tree &tree() { return tree_; }
 
-  // A surface embedded in this window (window::Window::embed) for another program to draw into
-  // through `channel`, placed over the picture of an image() given it wherever a layout puts that,
-  // with the frame drawn around it, and taken off while none is. Null, with an invalid channel,
-  // where the window cannot embed one. See ui/image.h.
-  struct Embedding {
-    std::shared_ptr<Embedded> embedded;
-    base::Channel channel;
-  };
-  base::Async<Embedding> embed();
   const Tree &tree() const { return tree_; }
 
   // Builds the first declaration and starts drawing and reading input. Call once window() is open.
@@ -204,8 +195,10 @@ private:
   base::Async<bool> renderOverlay();
   base::Task input();
   base::Task render();
-  // Places the embedded surfaces where the last layout put their pictures, before the commit that
-  // draws around them, and forgets those whose owners or channels have gone.
+  // Embeds a surface for each picture the last layout put here that is embedded in no window of
+  // this host's, and places the embedded surfaces where it put their pictures, before the commit
+  // that draws around them, forgetting those whose owners or channels have gone or that another
+  // host has embedded since. See ui/image.h.
   base::Async<bool> placeEmbedded();
   base::Task configure();
   base::Task repeat();
@@ -240,8 +233,10 @@ private:
 
   window::Window window_;
   Tree tree_;
-  // The surfaces embedded in the window, by identifier.
+  // The surfaces embedded in the window, by identifier, and what tells an Embedded this host
+  // embedded it (Embedded::host): unique to the host, as its address may not be once it has gone.
   std::vector<std::pair<uint32_t, std::weak_ptr<Embedded>>> embedded_;
+  uint64_t serial_;
   Damage damage_;
   // Reads the window's input into the tree, with the most recently opened popup's anchor as the
   // trigger whose dismissing press it consumes.

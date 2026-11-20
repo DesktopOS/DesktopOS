@@ -397,6 +397,7 @@ void Tree::layout(float width, float height, float padding) {
     laying_ = false;
     preferred_.clear();
   }
+  embedded_.clear();
   visit(root_, [&](Node &node) {
     if (node.element.control) {
       node.element.control->arranged(*this, node);

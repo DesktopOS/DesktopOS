@@ -59,8 +59,8 @@ enum PreviewKind {
   carried @7;
 
   # A film, which the helper plays itself, as a recording: `play`, `pause`, `seek` and `playback`.
-  # The answer to `open` carries its first picture, and `nextFrame` each after it once it is due, or
-  # at once after a seek, as it plays; it answers only when it has one, so a paused film's waits.
+  # The answer to `open` carries its first picture, and the helper draws the rest on the surface
+  # `present` gives it, each once it is due, or at once after a seek.
   video @8;
 }
 
@@ -158,8 +158,8 @@ interface Preview {
 
   # The animation's next frame, after the one last given, in new pages, at the size `open` gave the
   # first at; after the last frame, the first again, for as many times as the animation repeats.
-  # `last` says no frame follows this one. For a film, its next picture, once it is due; see `video`.
-  # Answers `failed` for a file that is neither.
+  # `last` says no frame follows this one. Answers `failed` for a file that is not an animation,
+  # a film included, whose pictures go to the surface `present` gives.
   nextFrame @1 () -> (
     status :PreviewStatus,
     pixels :PreviewPixels,
@@ -193,10 +193,11 @@ interface Preview {
   playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool);
 
   # Shows a film's pictures on `surface`, a channel to a surface embedded in the window showing it
-  # (Window.embed in services/compositor/window.capnp), rather than giving them to nextFrame: each,
-  # once it is due, is drawn at the surface's size, or the film's where that is smaller, and
-  # committed to it, for the compositor to scale to the surface's area. The picture `open` gave, and
-  # one given by nextFrame before this, is not shown on it. `presenting` is false for a file that is
-  # not a film, or a surface the helper cannot draw into; the program then goes on asking nextFrame.
+  # (Window.embed in services/compositor/window.capnp): each, once it is due, is drawn at the
+  # surface's size, or the film's where that is smaller, and committed to it, for the compositor
+  # to scale to the surface's area. The picture `open` gave is not shown on it. A later surface,
+  # as when the film's picture moves to another window, takes the place of the one before. Until a
+  # surface is given, and once it goes, no picture is shown. `presenting` is false for a file that
+  # is not a film, or a surface the helper cannot draw into.
   present @7 (surface :UInt32 $Rpc.handle(channel)) -> (presenting :Bool);
 }
