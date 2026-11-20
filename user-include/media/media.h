@@ -53,6 +53,18 @@ public:
 std::shared_ptr<Source> openFile(const char *path);
 std::shared_ptr<Source> fromMemory(std::vector<uint8_t> bytes);
 
+// A source read ahead of where it is read, on a thread of its own: up to window() bytes past each
+// of the few places reading goes on are read meanwhile, in blocks, and a read is answered from them
+// where it can be, so a disk or network that stalls holds reading up only once what was read
+// ahead runs out. Reads nothing ahead until given a window. See README.md#reading-ahead.
+class ReadAhead : public Source {
+public:
+  virtual void window(uint64_t bytes) = 0;
+};
+
+// `source` read ahead, or null when the thread could not be started.
+std::shared_ptr<ReadAhead> readAhead(std::shared_ptr<Source> source);
+
 // One stream of a container.
 struct Track {
   bool video = false;

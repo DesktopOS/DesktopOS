@@ -1,7 +1,10 @@
 // The media engine's containers and picture drawing, on the build machine, reading the clips in
 // external/chromium/media/test/data. See library/media/README.md.
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <media/media.h>
@@ -297,6 +300,104 @@ void bandedDrawing() {
   other.join();
   expect(same[0] && same[1], "a large picture drawn on two threads at once came out differently");
 }
+// A source of `size` bytes, byte n being n % 251, that records how far into it has been read and
+// fails reads that touch [failFrom, failTo).
+class Pattern : public desktop::media::Source {
+public:
+  explicit Pattern(uint64_t size) : size_(size) {}
+  uint64_t length() const override { return size_; }
+  bool read(uint64_t offset, void *into, size_t size) const override {
+    if (offset > size_ || size > size_ - offset || (offset < failTo && offset + size > failFrom)) {
+      return false;
+    }
+    auto *bytes = static_cast<uint8_t *>(into);
+    for (size_t at = 0; at < size; ++at) {
+      bytes[at] = static_cast<uint8_t>((offset + at) % 251);
+    }
+    auto end = offset + size;
+    for (auto seen = furthest.load(); seen < end && !furthest.compare_exchange_weak(seen, end);) {
+    }
+    return true;
+  }
+  mutable std::atomic<uint64_t> furthest{0};
+  std::atomic<uint64_t> failFrom{0}, failTo{0};
+
+private:
+  uint64_t size_;
+};
+
+bool patterned(const std::vector<uint8_t> &bytes, uint64_t offset) {
+  for (size_t at = 0; at < bytes.size(); ++at) {
+    if (bytes[at] != (offset + at) % 251) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A source read ahead: reads in small pieces come back as the source has them, it is read ahead of
+// them up to its window and no further, two readers far apart are each read ahead of, and a part
+// of the source that cannot be read fails the reads that reach it without holding up the rest.
+void readingAhead() {
+  constexpr uint64_t kSize = 16 * 1024 * 1024, kWindow = 2 * 1024 * 1024;
+  auto source = std::make_shared<Pattern>(kSize);
+  auto ahead = desktop::media::readAhead(source);
+  expect(ahead && ahead->length() == kSize, "a source read ahead did not keep its length");
+  if (!ahead) {
+    return;
+  }
+
+  // Without a window, reads go straight through.
+  std::vector<uint8_t> piece(1000);
+  expect(ahead->read(5000, piece.data(), piece.size()) && patterned(piece, 5000) &&
+             source->furthest == 6000,
+         "a source with no window read ahead");
+
+  ahead->window(kWindow);
+  auto right = true;
+  for (uint64_t at = 0; at < 64 * 1024 && right; at += piece.size()) {
+    right = ahead->read(at, piece.data(), piece.size()) && patterned(piece, at);
+  }
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (source->furthest < 64 * 1024 + kWindow - 256 * 1024 &&
+         std::chrono::steady_clock::now() < until) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  expect(right, "reads of a source read ahead did not hold its bytes");
+  expect(source->furthest >= 64 * 1024 + kWindow - 256 * 1024 &&
+             source->furthest <= 64 * 1024 + kWindow + 256 * 1024,
+         "a source was not read ahead as far as its window, or was read further");
+
+  // Two readers, as a film's pictures and sound, far apart and at once.
+  bool readers[2] = {true, true};
+  auto reading = [&](int which) {
+    std::vector<uint8_t> bytes(4096 + which * 333);
+    uint64_t from = which ? kSize / 2 : 1024 * 1024;
+    for (uint64_t at = from; at < from + 3 * 1024 * 1024 && readers[which]; at += bytes.size()) {
+      readers[which] = ahead->read(at, bytes.data(), bytes.size()) && patterned(bytes, at);
+    }
+  };
+  std::thread other(reading, 1);
+  reading(0);
+  other.join();
+  expect(readers[0] && readers[1], "two readers of a source read ahead read the wrong bytes");
+
+  // Failing reads, past what either reader was read ahead to: those reaching the part that fails
+  // fail, and those either side of it read.
+  constexpr uint64_t kFails = 14 * 1024 * 1024 + 512 * 1024;
+  source->failFrom = kFails + 100;
+  source->failTo = kFails + 200;
+  std::vector<uint8_t> before(4096), failing(4096), after(4096);
+  expect(ahead->read(kFails - 8192, before.data(), before.size()) &&
+             patterned(before, kFails - 8192),
+         "a read before a part that fails failed");
+  expect(!ahead->read(kFails, failing.data(), failing.size()),
+         "a read of a part of the source that fails did not fail");
+  expect(ahead->read(kFails + 1024 * 1024, after.data(), after.size()) &&
+             patterned(after, kFails + 1024 * 1024),
+         "a read past a part that fails failed");
+}
 } // namespace
 
 int main() {
@@ -305,5 +406,6 @@ int main() {
   adts();
   drawing();
   bandedDrawing();
+  readingAhead();
   return failures ? 1 : 0;
 }

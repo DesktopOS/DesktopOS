@@ -110,6 +110,21 @@ quarter of a million pixels is drawn in bands of rows on up to four threads: the
 to three kept for the life of the process, started the first time a picture needs them and shared
 by every thread that draws.
 
+## Reading ahead
+
+`media::readAhead` wraps a source so that a thread of its own reads it ahead of where it is read
+([ahead.cpp](ahead.cpp)): up to its window past each of up to four places reading goes on, as a
+film's pictures and its sound are read from two, in blocks of 256 KiB, the place nearest to running
+out first. A read is answered from what was read ahead where it can be, waits for a block still
+being read, and reads the rest from the source itself; blocks no place's window reaches are let go.
+A block that cannot be read is left to the reads that reach it, which fail as the source does, and
+nothing more is read ahead until reading moves. With no window it reads nothing ahead.
+
+Previewer reads a film or recording ahead by as many bytes as it plays in ten seconds, on average,
+from its length and the file's, between 4 and 64 MiB, so a share whose network stalls holds up
+neither its pictures nor its sound until that runs out. Below it, the volume serving a share reads
+ahead too ([reading ahead](../../services/files.md#reading-ahead)).
+
 ## Limitations
 
 - Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on

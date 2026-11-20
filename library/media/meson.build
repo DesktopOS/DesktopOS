@@ -5,7 +5,7 @@
 # are checked on the build machine; media_sources add the decoders, over libavcdec, libhevcdec,
 # libvpx, libfdk-aac, libdav1d and libopus, with media_archives, which also hold decoding on the GPU
 # through VA-API with Chromium's decoders (below).
-media_reading_sources = files('adts.cpp', 'container.cpp', 'draw.cpp', 'matroska.cpp', 'mp4.cpp')
+media_reading_sources = files('adts.cpp', 'ahead.cpp', 'container.cpp', 'draw.cpp', 'matroska.cpp', 'mp4.cpp')
 media_sources = media_reading_sources + files('audio.cpp', 'video.cpp', 'vpx.cpp')
 media_libraries = ['libavc', 'libhevc', 'libvpx', 'libwebm', 'fdk-aac', 'dav1d', 'opus', 'libvorbis']
 media_include = fdk_aac_include + dav1d_include + libwebm_include + libvorbis_include + libogg_include + [

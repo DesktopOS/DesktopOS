@@ -49,6 +49,22 @@
 namespace desktop::ui::files::previewer {
 namespace {
 
+// How far a film or recording is read ahead of where it plays (media::ReadAhead): as many bytes as
+// it plays in kAheadFor on average, so a share whose network stalls for a while holds nothing up,
+// but no less than kLeastAhead, nor more than kMostAhead, a few seconds of the densest film.
+constexpr media::Time kAheadFor = 10000000;
+constexpr uint64_t kLeastAhead = 4 * 1024 * 1024;
+constexpr uint64_t kMostAhead = 64 * 1024 * 1024;
+
+uint64_t aheadFor(uint64_t length, media::Time duration) {
+  if (duration <= 0) {
+    return kLeastAhead;
+  }
+  auto perSecond = static_cast<double>(length) * 1000000.0 / static_cast<double>(duration);
+  return std::clamp(static_cast<uint64_t>(perSecond * static_cast<double>(kAheadFor) / 1000000.0),
+                    kLeastAhead, kMostAhead);
+}
+
 const char *nameOf(SkEncodedImageFormat format) {
   switch (format) {
   case SkEncodedImageFormat::kBMP:
@@ -256,18 +272,25 @@ private:
 std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &asked,
                                                 ::Preview::OpenResults::Builder answer,
                                                 Pages &pages) {
-  auto source = media::openFile(path);
-  if (!source) {
+  auto file = media::openFile(path);
+  if (!file) {
     return std::nullopt;
   }
   uint8_t head[64] = {};
-  auto size = static_cast<size_t>(std::min<uint64_t>(source->length(), sizeof(head)));
-  if (!source->read(0, head, size) || !media::recognized({head, size})) {
+  auto size = static_cast<size_t>(std::min<uint64_t>(file->length(), sizeof(head)));
+  if (!file->read(0, head, size) || !media::recognized({head, size})) {
     return std::nullopt;
   }
+  // Read ahead once it plays, as far as its length and how much of the file that takes say, which
+  // reading its container tells.
+  auto ahead = media::readAhead(file);
+  std::shared_ptr<media::Source> source = ahead ? std::shared_ptr<media::Source>(ahead) : file;
   std::shared_ptr<media::Container> container = media::open(source);
   if (!container) {
     return std::nullopt;
+  }
+  if (ahead) {
+    ahead->window(aheadFor(source->length(), container->duration));
   }
   std::optional<size_t> video, sound;
   for (size_t index = 0; index < container->tracks.size(); ++index) {
