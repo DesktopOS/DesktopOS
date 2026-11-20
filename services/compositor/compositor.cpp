@@ -1648,6 +1648,14 @@ private:
     // The window served on other channels, from Window.connect, which go with it.
     std::vector<std::unique_ptr<desktop::rpc::Window::Server>> connections;
 
+    // Surfaces embedded in it (Window.embed), each served on a channel of its own, which go with
+    // it, or when their channels close.
+    struct Embedded {
+      std::unique_ptr<WindowService> service;
+      std::unique_ptr<desktop::rpc::Window::Server> server;
+    };
+    std::vector<Embedded> embedded;
+
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
 
@@ -1759,6 +1767,21 @@ private:
 
   // Serves a window on another channel, for Window.connect.
   desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
+
+  // Embeds a surface in a window, for Window.embed, its buffers paid for by `payer`, setting
+  // `surface` to its identifier; and puts one where a commit of the window's placed it.
+  desktop::ChannelHandle embedSurface(uint32_t window, Payer payer, uint32_t &surface,
+                                      desktop::SystemCallError &error);
+  void placeSurface(uint32_t window, uint32_t surface, Rectangle area);
+
+  // Calls `each` with a window's service and those of the surfaces embedded in it, which go
+  // through the same passes.
+  template <typename Each> static void services(Entry &entry, Each each) {
+    each(*entry.service);
+    for (auto &embedded : entry.embedded) {
+      each(*embedded.service);
+    }
+  }
 
   desktop::base::Executor &executor_;
 
@@ -2755,6 +2778,13 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         });
   }
   service->setClipboardGate([this, application] { return focusedProgram(application); });
+  service->allowEmbedding(
+      [this, identifier, payer](uint32_t &surface, desktop::SystemCallError &error) {
+        return embedSurface(identifier, payer, surface, error);
+      },
+      [this, identifier](uint32_t surface, Rectangle area) {
+        placeSurface(identifier, surface, area);
+      });
 
   // The trusted window's questions are the person's alone to answer, and a tooltip and a drag's
   // icon take no input.
@@ -3234,6 +3264,57 @@ desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::Syste
   }
 }
 
+desktop::ChannelHandle Screen::embedSurface(uint32_t identifier, Payer payer, uint32_t &surface,
+                                            desktop::SystemCallError &error) {
+  auto *entry = entryFor(identifier);
+  if (!entry || entry->server->finished()) {
+    error = desktop::SystemCallError::kNotFound;
+    return {};
+  }
+  if (entry->embedded.size() >= desktop::window::kMaximumEmbedded) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+  try {
+    auto pair = desktop::base::Channel::create();
+    auto &output = outputAt(entry->placedOn);
+    // Numbered among the windows, since the Scene finds both by their identifiers.
+    auto id = nextWindow_++;
+    auto service = std::make_unique<WindowService>(
+        executor_, output.scene, *this, [this] { wake(); }, id, std::string());
+    service->serveEmbedded();
+    service->setPayer(std::move(payer));
+    service->compose(compositionOf(output));
+    auto server =
+        std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
+    // Reaped in the pass wake() starts, as a window's channel is.
+    server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
+    server->start();
+    output.scene.embed(identifier, id, {});
+    entry->embedded.push_back({std::move(service), std::move(server)});
+    surface = id;
+    return pair.second.release();
+  } catch (const std::exception &) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+}
+
+void Screen::placeSurface(uint32_t identifier, uint32_t surface, Rectangle area) {
+  auto *entry = entryFor(identifier);
+  if (!entry) {
+    return;
+  }
+  for (auto &embedded : entry->embedded) {
+    if (embedded.service->identifier() == surface) {
+      outputAt(entry->placedOn).scene.embed(identifier, surface, area);
+      // Its configuration is its area's size in pixels; see Window.embed.
+      embedded.service->reconfigure(area.width, area.height, desktop::window::kUnitScale);
+      return;
+    }
+  }
+}
+
 void Screen::reap() {
   uint32_t successor = 0;
   auto motion = Motion::kSnap;
@@ -3247,6 +3328,17 @@ void Screen::reap() {
         }
         entry->service->disconnected(&connection->transport());
         return connection->idle();
+      });
+      // An embedded surface whose channel has closed leaves the window at once, and goes once no
+      // call on it is still being answered.
+      std::erase_if(entry->embedded, [this, &entry](const auto &embedded) {
+        if (!embedded.server->finished()) {
+          return false;
+        }
+        auto surface = embedded.service->identifier();
+        entry->service->forgetEmbedded(surface);
+        outputAt(entry->placedOn).scene.unembed(surface);
+        return embedded.server->idle();
       });
       ++entry;
       continue;
@@ -5919,7 +6011,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       left.scene.forget(identifier, onGpu(left) ? monotonicNow() : 0);
       entry.placedOn = key;
       scene.place(identifier, {}, {});
-      entry.service->moveTo(scene);
+      services(entry, [&scene](WindowService &service) { service.moveTo(scene); });
     }
 
     auto *workspace = workspaces_.holding(identifier);
@@ -6016,7 +6108,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     entry.service->reconfigure(logicalFor(sceneContent.width, scale),
                                logicalFor(sceneContent.height, scale), scale, fullscreen,
                                {largestWidth, largestHeight, entry.resized});
-    entry.service->compose(compositionOf(output));
+    services(entry, [&](WindowService &service) { service.compose(compositionOf(output)); });
 
     // Its client hears when it comes on screen or goes off, so it can stop drawing what no one
     // sees. A popup's owner hiding withdraws it, so it hears neither.
@@ -6300,7 +6392,7 @@ bool Screen::resize(Output &output, uint32_t width, uint32_t height, uint32_t st
       auto key = keyOf(output);
       for (auto &entry : windows_) {
         if (entry.placedOn == key) {
-          entry.service->reshow();
+          services(entry, [](WindowService &service) { service.reshow(); });
         }
       }
     } else {
@@ -6603,7 +6695,7 @@ void Screen::composeWindows(Output &output) {
   auto composition = compositionOf(output);
   for (auto &entry : windows_) {
     if (entry.placedOn == key) {
-      entry.service->compose(composition);
+      services(entry, [&](WindowService &service) { service.compose(composition); });
     }
   }
 }
@@ -7017,7 +7109,7 @@ void Screen::stopGpu(Output &output, const std::string &why, bool retry) {
   auto key = keyOf(output);
   for (auto &entry : windows_) {
     if (entry.placedOn == key) {
-      entry.service->reshow();
+      services(entry, [](WindowService &service) { service.reshow(); });
     }
   }
 
@@ -7100,7 +7192,7 @@ desktop::base::Task Screen::returnToGpu(Output &output) {
       auto key = keyOf(output);
       for (auto &entry : windows_) {
         if (entry.placedOn == key) {
-          entry.service->reshow();
+          services(entry, [](WindowService &service) { service.reshow(); });
         }
       }
       resize(output, area.width, area.height, output.stride);
@@ -7326,7 +7418,7 @@ desktop::base::Task Screen::present(Output &output) {
     if (!gpu || drew || !output.scene.dirty()) {
       for (auto &entry : windows_) {
         if (entry.placedOn == key && carries(entry, composited)) {
-          entry.service->carry(key, pass.sequence);
+          services(entry, [&](WindowService &service) { service.carry(key, pass.sequence); });
         }
       }
       for (auto &redraw : output.redrawing) {
@@ -7447,7 +7539,9 @@ desktop::base::Task Screen::present(Output &output) {
 
 bool Screen::carries(Entry &entry, uint64_t now) {
   auto identifier = entry.service->identifier();
-  if (visible(identifier) || !entry.service->waiting()) {
+  auto waiting = false;
+  services(entry, [&waiting](WindowService &service) { waiting |= service.waiting(); });
+  if (visible(identifier) || !waiting) {
     return true;
   }
 
@@ -7515,7 +7609,9 @@ void Screen::answer(Output &output, uint64_t pass, uint64_t presented) {
   auto key = keyOf(output);
   for (auto &entry : windows_) {
     auto shown = visible(entry.service->identifier());
-    entry.service->presented(key, pass, shown ? presented : 0, shown ? deadline : 0);
+    services(entry, [&](WindowService &service) {
+      service.presented(key, pass, shown ? presented : 0, shown ? deadline : 0);
+    });
   }
   std::erase_if(output.redrawing, [pass](Redraw &redraw) {
     auto due = redraw.carried && (redraw.carried <= pass);
@@ -7531,7 +7627,8 @@ void Screen::composed(Output &output, uint64_t pass) {
   auto key = keyOf(output);
   for (auto &entry : windows_) {
     auto shown = visible(entry.service->identifier());
-    entry.service->composed(key, pass, shown ? deadline : 0);
+    services(entry,
+             [&](WindowService &service) { service.composed(key, pass, shown ? deadline : 0); });
   }
 }
 

@@ -700,6 +700,40 @@ firmware's framebuffer until the next pass. A buffer the display would show only
 does not cover the screen, as a video playing in a window, would need an overlay plane: a second
 display pipe, which the driver does not program.
 
+### Embedded surfaces
+
+A window can give part of itself to another program to draw into, as a file's preview gives the
+helper decoding a film the rectangle its pictures show in, so the pictures go from the program that
+decodes them to the compositor without passing through the program showing them, which pays nothing
+for them and cannot be attacked through them. `Window.embed` makes a surface and answers a channel to
+it, which the window's program passes to the other; `Window.placeEmbedded` puts it over a rectangle of
+the window's buffer, in the buffer's pixels, from the window's next commit on, so it moves in step
+with what the window draws around it. A window may have `window::kMaximumEmbedded` surfaces at once.
+
+The channel serves the [Window protocol](compositor/window.capnp), of which a surface takes the
+calls that give it buffers and show them: `configure`, `acquire`, `release`, `commit`, `attach` and
+`setColor`. Anything else is refused, since a surface has no title, input, popups or place of its own;
+input over it goes to the window. Its configuration is its rectangle's size in pixels at a scale of
+120, zero while it is not placed. Its commits take a buffer of any size, at any generation, since the
+compositor scales what it shows to fill the rectangle, and are answered as a window's are, through
+the passes that draw the window, at most once a second while the window is hidden. Its buffers are
+paid for by the window's program, and it holds at most four.
+
+The Scene draws a surface over the window's buffer, scaled to its rectangle, with linear filtering on
+the GPU and the nearest pixel on the CPU, and clipped to the window's content (`Scene::embed` in
+[scene.h](compositor/scene.h), tested on the build machine). Its rectangle is in the window's buffer
+pixels, so it scales and moves with the window's buffer, and fades, dims and slides between
+workspaces with it. A window with a surface shown over it is never [shown as it
+is](#showing-a-buffer-as-it-is). The surface goes when its channel closes or the window goes; while
+the window's closing image fades, the surface's last buffer fades with it.
+
+The suite's window test embeds a surface through the raw protocol, places it, commits a buffer of
+another size at a stale generation, and checks it fills its rectangle and only that.
+
+A surface takes the window's own pixel formats; video's NV12 and P010 are
+[proposed](../library/media-proposal.md#presentation). Drawn over the window, a surface cannot have
+the window's controls drawn over it.
+
 ## Layout and decorations
 
 Clients receive content dimensions and do not set screen positions. Layout owns

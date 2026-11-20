@@ -814,6 +814,31 @@ base::Async<base::Channel> Window::connect() {
   co_return answer.handles.window.take();
 }
 
+base::Async<Window::Embedding> Window::embed() {
+  if (!valid()) {
+    co_return Embedding{};
+  }
+  auto answer = co_await state_->window.embedRequest().send();
+  if (!answer.ok() || !valid()) {
+    co_return Embedding{};
+  }
+  co_return Embedding{answer.handles.channel.take(), answer.results().getSurface()};
+}
+
+base::Async<bool> Window::placeEmbedded(uint32_t surface, Rectangle area) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.placeEmbeddedRequest();
+  request.setSurface(surface);
+  request.setX(area.x);
+  request.setY(area.y);
+  request.setWidth(area.width);
+  request.setHeight(area.height);
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<base::Channel> Window::automation() {
   if (!valid()) {
     co_return base::Channel();

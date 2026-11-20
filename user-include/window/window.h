@@ -320,6 +320,9 @@ struct WorkspaceTarget {
 // As many workspace targets as there can be workspaces.
 inline constexpr size_t kMaximumWorkspaceTargets = 32;
 
+// How many surfaces a window may have embedded at once; see Window::embed.
+inline constexpr size_t kMaximumEmbedded = 4;
+
 // One of a window's commands, as Window::setCommands gives it: what the launcher finds and the
 // guide to the keys lists. See services/compositor/window.capnp's WindowCommand and
 // library/ui/commands.md.
@@ -571,6 +574,21 @@ public:
   // Another channel to this window, for code that draws it on its own thread, such as a Vulkan
   // surface (<window/vulkan.h>). Invalid on failure. See Window.connect in window.capnp.
   base::Async<base::Channel> connect();
+
+  // A surface embedded in this window for another program to draw into, as a film's decoder draws
+  // its pictures: the channel, which that program attaches a Window to, and the identifier
+  // placeEmbedded takes. The channel is invalid on failure. The surface shows nothing until it is
+  // placed, and goes when its channel closes or this window does. See Window.embed in window.capnp
+  // and services/windows.md, Embedded surfaces.
+  struct Embedding {
+    base::Channel channel;
+    uint32_t surface = 0;
+  };
+  base::Async<Embedding> embed();
+
+  // Places an embedded surface over `area` of this window's buffer, in its pixels, from the next
+  // commit on; an empty area takes it off. False for a surface that has gone.
+  base::Async<bool> placeEmbedded(uint32_t surface, Rectangle area);
   bool valid() const;
   const Configuration &configuration() const { return configuration_; }
 

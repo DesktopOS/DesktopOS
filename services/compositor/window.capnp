@@ -1233,4 +1233,24 @@ interface Window {
   # kInvalid for chromaticities that are no display's, parameters that are not a curve the
   # compositor can invert, or custom named primaries, which are given as chromaticities instead.
   setColor @32 (description :ColorDescription) -> ();
+
+  # A surface embedded in this window, which another program may draw into, as the program that
+  # decodes a film shown in this window draws its pictures: `channel` serves it as a Window, of which
+  # it takes configure, acquire, release, commit, attach and setColor, and answers anything else
+  # kNoCall. The compositor draws its buffers over this window's own, scaled to fill the rectangle
+  # placeEmbedded gives it, and clipped to the window's content; it takes no input, which goes to
+  # this window. Its configuration gives that rectangle's size in pixels, at a scale of 120, since
+  # what is drawn into it is scaled to the rectangle and has no size in logical units of its own,
+  # and changes as the rectangle changes size; its commits take any size of buffer, generation and
+  # scale. It shows nothing until it is placed and commits a buffer, and goes with this window, or
+  # when its channel closes. `surface` names it to placeEmbedded. kNoCall on an embedded surface's
+  # own channel, and kNoMemory past window::kMaximumEmbedded (4) surfaces a window has open. See
+  # services/windows.md, Embedded surfaces.
+  embed @33 () -> (surface :UInt32, channel :UInt32 $Rpc.handle(channel));
+
+  # Places the embedded surface `surface` over the rectangle `x`, `y`, `width` by `height` of this
+  # window's buffer, in its pixels, from this window's next commit on, so it moves with what the
+  # window draws around it. An empty rectangle takes it off the window until it is placed again.
+  # kNotFound for a surface this window has not embedded, or one whose channel has closed.
+  placeEmbedded @34 (surface :UInt32, x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
 }

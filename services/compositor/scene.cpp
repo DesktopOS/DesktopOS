@@ -52,6 +52,37 @@ Rectangle interpolate(const Rectangle &from, const Rectangle &to, float t) {
   auto right = between(from.right(), to.right()), bottom = between(from.bottom(), to.bottom());
   return {left, top, right - left, bottom - top};
 }
+
+// The pixels of `into` that `what` touches, in the pixels of an image `width` by `height` drawn to
+// fill `into`: its edges mapped and rounded outward, as drawing finds them, so no pixel it changed
+// is left stale. Empty where it touches none.
+Rectangle scaledOut(const Rectangle &what, uint32_t width, uint32_t height, const Rectangle &into) {
+  if (width == 0 || height == 0) {
+    return {};
+  }
+  auto scale = [](uint32_t value, uint32_t from, uint32_t to, bool up) {
+    auto scaled = (static_cast<uint64_t>(value) * to + (up ? from - 1 : 0)) / from;
+    return static_cast<uint32_t>(scaled > to ? to : scaled);
+  };
+  auto left = scale(what.x, width, into.width, false);
+  auto top = scale(what.y, height, into.height, false);
+  auto right = scale(what.x + what.width, width, into.width, true);
+  auto foot = scale(what.y + what.height, height, into.height, true);
+  if (left >= right || top >= foot) {
+    return {};
+  }
+  return {into.x + left, into.y + top, right - left, foot - top};
+}
+
+// `what` and the pixels on each side of it within `width` by `height`, which linear filtering
+// blends into the screen pixels beside it.
+Rectangle widened(const Rectangle &what, uint32_t width, uint32_t height) {
+  auto left = what.x ? what.x - 1 : 0;
+  auto top = what.y ? what.y - 1 : 0;
+  auto right = std::min(what.x + what.width + 1, width);
+  auto foot = std::min(what.y + what.height + 1, height);
+  return {left, top, right > left ? right - left : 0, foot > top ? foot - top : 0};
+}
 } // namespace
 
 void Scene::Transition::set(float next) {
@@ -455,7 +486,77 @@ void Scene::appear(Window &window) {
   }
 }
 
+std::pair<Scene::Window *, Scene::Embedded *> Scene::findEmbedded(uint32_t surface) {
+  for (auto &window : windows_) {
+    if (window.closing) {
+      continue;
+    }
+    for (auto &embedded : window.embedded) {
+      if (embedded.identifier == surface) {
+        return {&window, &embedded};
+      }
+    }
+  }
+  return {nullptr, nullptr};
+}
+
+Rectangle Scene::embeddedOn(const Window &window, const Rectangle &area) const {
+  const auto &buffer = window.buffer;
+  if (!buffer.image || area.empty()) {
+    return {};
+  }
+  const auto &where = window.where;
+  if (!window.resampled()) {
+    return {where.x + area.x, where.y + area.y, area.width, area.height};
+  }
+  return scaledOut(area, buffer.width(), buffer.height(),
+                   {where.x, where.y, window.placed.width, window.placed.height});
+}
+
+void Scene::embed(uint32_t window, uint32_t surface, const Rectangle &area) {
+  auto *owner = find(window);
+  if (!owner) {
+    return;
+  }
+  auto found = std::ranges::find_if(
+      owner->embedded, [surface](const Embedded &each) { return each.identifier == surface; });
+  if (found == owner->embedded.end()) {
+    owner->embedded.push_back({surface, {}, {}});
+    found = owner->embedded.end() - 1;
+  }
+  if (found->area == area) {
+    return;
+  }
+  // What it covered shows the window's own buffer again, and what it covers now shows it.
+  if (found->shown()) {
+    damage(embeddedOn(*owner, found->area).meet(owner->where));
+  }
+  found->area = area;
+  if (found->shown()) {
+    damage(embeddedOn(*owner, found->area).meet(owner->where));
+  }
+}
+
+void Scene::unembed(uint32_t surface) {
+  auto [owner, embedded] = findEmbedded(surface);
+  if (!owner) {
+    return;
+  }
+  if (embedded->shown()) {
+    damage(embeddedOn(*owner, embedded->area).meet(owner->where));
+  }
+  std::erase_if(owner->embedded,
+                [surface](const Embedded &each) { return each.identifier == surface; });
+}
+
 void Scene::show(uint32_t window, const Buffer &buffer) {
+  // An embedded surface's buffer: its commit's damage says what to draw, and its first commit
+  // damages all of it.
+  if (auto [owner, embedded] = findEmbedded(window); embedded) {
+    embedded->buffer = buffer;
+    return;
+  }
+
   auto *existing = find(window);
   if (existing == nullptr) {
     return;
@@ -537,6 +638,17 @@ void Scene::setSmoothResampling(bool smooth) {
 }
 
 void Scene::damageWindow(uint32_t window, const Rectangle &what) {
+  if (auto [owner, embedded] = findEmbedded(window); embedded) {
+    const auto &buffer = embedded->buffer;
+    if (!embedded->shown() || !owner->shown()) {
+      return;
+    }
+    auto target = embeddedOn(*owner, embedded->area);
+    auto changed = smoothResampling_ ? widened(what, buffer.width(), buffer.height()) : what;
+    damage(scaledOut(changed, buffer.width(), buffer.height(), target).meet(owner->where));
+    return;
+  }
+
   const auto *existing = find(window);
   if (existing == nullptr || existing->where.empty()) {
     return;
@@ -563,30 +675,10 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   // Linear filtering blends each screen pixel from the two nearest buffer pixels in each
   // direction, so a changed buffer pixel also changes the screen pixels sampled up to one buffer
   // pixel beyond it.
-  auto changed = what;
-  if (smoothResampling_) {
-    auto left = changed.x ? changed.x - 1 : 0;
-    auto top = changed.y ? changed.y - 1 : 0;
-    auto right = std::min(changed.x + changed.width + 1, buffer.width());
-    auto foot = std::min(changed.y + changed.height + 1, buffer.height());
-    changed = {left, top, right > left ? right - left : 0, foot > top ? foot - top : 0};
-  }
-
-  auto scaleUp = [](uint32_t value, uint32_t from, uint32_t to, bool up) {
-    auto scaled = (static_cast<uint64_t>(value) * to + (up ? from - 1 : 0)) / from;
-    return static_cast<uint32_t>(scaled > to ? to : scaled);
-  };
-
-  auto left = scaleUp(changed.x, buffer.width(), placed.width, false);
-  auto top = scaleUp(changed.y, buffer.height(), placed.height, false);
-  auto right = scaleUp(changed.x + changed.width, buffer.width(), placed.width, true);
-  auto foot = scaleUp(changed.y + changed.height, buffer.height(), placed.height, true);
-
-  if (left >= right || top >= foot) {
-    return;
-  }
-
-  damage(Rectangle{origin.x + left, origin.y + top, right - left, foot - top}.meet(origin));
+  auto changed = smoothResampling_ ? widened(what, buffer.width(), buffer.height()) : what;
+  damage(scaledOut(changed, buffer.width(), buffer.height(),
+                   {origin.x, origin.y, placed.width, placed.height})
+             .meet(origin));
 }
 
 void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
@@ -629,15 +721,19 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
                  effects_ ? window.focus.value : (window.chrome.active ? 1 : 0));
   }
 
-  const auto &buffer = window.buffer;
-  const auto &where = window.where;
-
   // The area inside the chrome. A damage rectangle covers the frame, so the buffer is copied only
   // into the part the content occupies.
-  auto part = where.meet(what);
+  auto part = window.where.meet(what);
   if (part.empty()) {
     return;
   }
+  drawBuffer(canvas, window, part);
+  drawEmbedded(canvas, window, part);
+}
+
+void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
+  const auto &buffer = window.buffer;
+  const auto &where = window.where;
 
   // A resampled buffer fills the placed size, and any other is copied unscaled, both from the
   // top-left corner of where the content is drawn. Only a move draws that at another size than
@@ -665,6 +761,29 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
                                              ? SkFilterMode::kLinear
                                              : SkFilterMode::kNearest),
                        &paint);
+}
+
+void Scene::drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle &part) {
+  for (const auto &embedded : window.embedded) {
+    if (!embedded.shown()) {
+      continue;
+    }
+    auto target = embeddedOn(window, embedded.area);
+    auto piece = target.meet(part);
+    if (piece.empty()) {
+      continue;
+    }
+    const auto &buffer = embedded.buffer;
+    auto resampled = buffer.width() != target.width || buffer.height() != target.height;
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(drawing::rectangle(piece));
+    SkPaint paint;
+    paint.setBlendMode(buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
+    canvas.drawImageRect(buffer.image, drawing::rectangle(target),
+                         SkSamplingOptions(smoothResampling_ && resampled ? SkFilterMode::kLinear
+                                                                          : SkFilterMode::kNearest),
+                         &paint);
+  }
 }
 
 float Scene::cursorFactor() const {
@@ -1148,7 +1267,9 @@ const Buffer *Scene::sole(uint32_t *identifier) const {
     auto alone = !window.closing && window.surface != Surface::kTrusted && window.frame == whole &&
                  window.where == whole && window.opaque() && !window.outdated() &&
                  window.buffer.width() == whole.width && window.buffer.height() == whole.height &&
-                 window.dim.value == 0 && window.attention.value == 0;
+                 window.dim.value == 0 && window.attention.value == 0 &&
+                 std::ranges::none_of(window.embedded,
+                                      [](const Embedded &embedded) { return embedded.shown(); });
     if (!alone) {
       return nullptr;
     }

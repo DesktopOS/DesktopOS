@@ -93,14 +93,16 @@ first way hardware-decoded video reaches the screen, and is built
 ([decoding on the GPU](media/README.md#decoding-on-the-gpu)). It does not carry full-screen 4K, and it passes
 every frame through the program showing it, which for Files is a program that sees every file.
 
-The way that carries both is an **embedded surface** (proposed), part of the
-[window protocol](../services/windows.md):
+The way that carries both is an **embedded surface**, part of the
+[window protocol](../services/windows.md#embedded-surfaces), whose protocol and composition are
+built:
 
 - A program makes a rectangle of its window into a surface and passes the surface's channel to
   the helper, which attaches and commits buffers to it directly, as a program does to its own
-  window. The compositor draws the surface beneath the window's own buffer, which leaves the
-  rectangle transparent and draws its controls over it. Fuchsia's Flatland nests views of other
-  processes this way; Wayland's subsurfaces are the same within one client.
+  window. The compositor draws the surface over the window's own buffer, scaled to fill the
+  rectangle, so the window's controls go beside a film rather than over it; drawing them over it
+  would take the surface beneath a window drawn translucent there. Fuchsia's Flatland nests views
+  of other processes this way; Wayland's subsurfaces are the same within one client.
 - The frames never reach the program showing them, so it cannot be attacked through them and
   does not pay for them.
 - A surface takes page buffers on the CPU compositor, which software decoding commits, and GPU

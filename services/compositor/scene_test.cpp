@@ -242,6 +242,69 @@ void dropHint() {
   check("taking it away restores what was under it", screen.pixels == before);
 }
 
+// A surface embedded in a window is drawn over the window's buffer, scaled to fill its area of the
+// buffer, which moves and scales with the window; its damage is mapped through both, and it goes
+// when it is taken off or unembedded.
+void embeddedSurfaces() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  Picture screen(64, 32, kNothing);
+  Picture window(32, 16, kRed);
+  Picture film(4, 2, kGreen);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {8, 4, 32, 16}, {8, 4, 32, 16});
+  scene.show(1, window.asBuffer(kUnitScale));
+  scene.embed(1, 2, {4, 2, 8, 4});
+  (void)scene.composite();
+  check("a surface without a buffer shows nothing", count(screen, kGreen) == 0);
+
+  scene.show(2, film.asBuffer(kUnitScale));
+  scene.damageWindow(2, {0, 0, 4, 2});
+  auto shown = scene.composite();
+  checkValue("its first buffer is one change", shown.size(), 1);
+  checkRectangle("where its area is in the window", shown[0], Rectangle{12, 6, 8, 4});
+  checkValue("and it fills the area, scaled", count(screen, kGreen), 8u * 4);
+  checkValue("over the window's buffer", count(screen, kRed), 32u * 16 - 8u * 4);
+
+  film.put(3, 1, kBlue);
+  scene.damageWindow(2, {3, 1, 1, 1});
+  shown = scene.composite();
+  checkValue("a pixel of it", shown.size(), 1);
+  checkRectangle("is the screen pixels it was scaled to", shown[0], Rectangle{18, 8, 2, 2});
+  checkValue("which show it", screen.at(19, 9), kBlue);
+
+  // Its area is in the window's buffer pixels, so it scales with a resampled buffer.
+  scene.place(1, {0, 0, 64, 32}, {0, 0, 64, 32});
+  scene.show(1, window.asBuffer(kUnitScale));
+  (void)scene.composite();
+  checkValue("a resampled window scales it too", count(screen, kGreen), 16u * 8 - 4 * 4);
+  checkValue("the pixel that changed as well", count(screen, kBlue), 4u * 4);
+  checkValue("where it now is", screen.at(23, 11), kBlue);
+
+  scene.embed(1, 2, {});
+  (void)scene.composite();
+  checkValue("taken off, the window shows again", count(screen, kRed), 64u * 32);
+  scene.embed(1, 2, {0, 0, 2, 1});
+  (void)scene.composite();
+  checkValue("placed again, it keeps its buffer", count(screen, kGreen) + count(screen, kBlue),
+             4u * 2);
+  scene.unembed(2);
+  (void)scene.composite();
+  checkValue("unembedded, it is gone", count(screen, kRed), 64u * 32);
+  scene.damageWindow(2, {0, 0, 4, 2});
+  check("and its damage is ignored", !scene.dirty());
+
+  // A window with a surface shown over it is not shown as it is.
+  Picture whole(64, 32, kRed);
+  scene.show(1, whole.asBuffer(kUnitScale));
+  (void)scene.composite();
+  check("a window alone makes up the screen", scene.sole() != nullptr);
+  scene.embed(1, 3, {0, 0, 8, 8});
+  scene.show(3, film.asBuffer(kUnitScale));
+  check("but not with a surface over it", scene.sole() == nullptr);
+}
+
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not
 // hide, and a change beneath it shows through when only the window below is damaged.
 void translucentWindows() {
@@ -1128,6 +1191,7 @@ int main() {
   smoothResampling();
   dropHint();
   translucentWindows();
+  embeddedSurfaces();
   effectsDamage();
   focusAndModalEffects();
   windowFades();

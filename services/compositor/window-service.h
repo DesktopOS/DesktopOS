@@ -42,6 +42,7 @@ namespace desktop::compositor {
 class WindowService : public desktop::rpc::Window::Service {
   static constexpr uint32_t kMaximumExtent = 8192;
   static constexpr size_t kMaximumBuffers = 8;
+  static constexpr size_t kMaximumEmbeddedBuffers = 4;
   // A DRM format modifier's memory planes after a GPU buffer's pixels: at most three, since DRM
   // gives a layout four.
   static constexpr size_t kMaximumPlanes = 3;
@@ -176,6 +177,14 @@ public:
   // the error to report. See Window.connect.
   using Connect = std::function<desktop::ChannelHandle(desktop::SystemCallError &)>;
 
+  // Embeds a surface in this window and returns the client's end of its channel and its
+  // identifier, or an invalid handle with the error to report. See Window.embed.
+  using Embed = std::function<desktop::ChannelHandle(uint32_t &, desktop::SystemCallError &)>;
+
+  // Puts an embedded surface of this window's over an area of its buffer, in the window's scene, as
+  // a commit applies Window.placeEmbedded; an empty area takes it off. See Scene::embed.
+  using Placed = std::function<void(uint32_t, Rectangle)>;
+
   // Opens a HUD surface of this window, the panel, at a content size in logical units, changed to
   // the granted rectangle in output coordinates. See Window.hud.
   using Hud =
@@ -304,6 +313,31 @@ public:
 
   // The commands the window last gave with Window.setCommands, in its order.
   const std::vector<desktop::window::Command> &commands() const { return commands_; }
+
+  // Lets this window embed surfaces, which `placed` puts where commits say. Every client window
+  // but a surface embedded in one is given this.
+  void allowEmbedding(Embed embed, Placed placed) {
+    embed_ = std::move(embed);
+    placed_ = std::move(placed);
+  }
+
+  // Serves a surface embedded in a window rather than a window: it takes only the calls that give
+  // it buffers and commit them, at any generation, since they are scaled to its area whatever
+  // their size. See Window.embed.
+  void serveEmbedded() {
+    embedded_ = true;
+    // A configuration of its own from the start, so a client's first configure is answered before
+    // the surface is placed.
+    ++generation_;
+  }
+  bool embedded() const { return embedded_; }
+
+  // The embedded surface `surface` has gone, and is placed no longer.
+  void forgetEmbedded(uint32_t surface) {
+    std::erase(surfaces_, surface);
+    std::erase_if(placements_, [surface](const auto &each) { return each.first == surface; });
+    std::erase_if(staged_, [surface](const auto &each) { return each.first == surface; });
+  }
 
   // Lets this window open HUD surfaces and say where it shows the workspaces; only the panel's
   // service is given these.
@@ -499,6 +533,11 @@ public:
       scene_->show(identifier_, sceneBuffer(buffer->memory));
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
     }
+    // Its embedded surfaces go with it, where its last commit placed them; they show their buffers
+    // there as they move too.
+    for (auto surface : surfaces_) {
+      scene_->embed(identifier_, surface, placement(surface));
+    }
   }
 
   // Marks the commits whose damage pass `pass` of output `output` has taken, which no earlier pass
@@ -654,6 +693,10 @@ public:
   }
 
   desktop::base::rpc::Handled input(InputContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
     if (!context.params().getCount()) {
       context.results().initEvents(0);
       context.reply();
@@ -926,6 +969,10 @@ public:
   }
 
   desktop::base::rpc::Handled setCommands(SetCommandsContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
     auto list = context.params().getCommands();
     if (list.size() > desktop::window::kMaximumCommands) {
       context.fail(desktop::SystemCallError::kInvalid);
@@ -1106,6 +1153,10 @@ public:
   }
 
   desktop::base::rpc::Handled setTitle(SetTitleContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
     auto title = context.params().getTitle();
     if (title.size() > desktop::window::kMaximumTitleBytes) {
       context.fail(desktop::SystemCallError::kInvalid);
@@ -1127,6 +1178,10 @@ public:
   }
 
   desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
     auto name = context.params().getName();
     if (name.size() > kMaximumCursorName) {
       context.fail(desktop::SystemCallError::kInvalid);
@@ -1251,6 +1306,49 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled embed(EmbedContext context) override {
+    if (!embed_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    uint32_t surface = 0;
+    auto error = desktop::SystemCallError::kNoMemory;
+    auto channel = embed_(surface, error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    surfaces_.push_back(surface);
+    context.results().setSurface(surface);
+    context.handles.channel = desktop::base::Channel(channel);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled placeEmbedded(PlaceEmbeddedContext context) override {
+    auto parameters = context.params();
+    auto surface = parameters.getSurface();
+    if (!embed_ || std::ranges::find(surfaces_, surface) == surfaces_.end()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    Rectangle area{parameters.getX(), parameters.getY(), parameters.getWidth(),
+                   parameters.getHeight()};
+    // Kept within what a buffer can be, so the arithmetic placing it cannot overflow.
+    if (area.x > kMaximumExtent || area.y > kMaximumExtent || area.width > kMaximumExtent ||
+        area.height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (area.empty()) {
+      area = {};
+    }
+    std::erase_if(staged_, [surface](const auto &each) { return each.first == surface; });
+    staged_.emplace_back(surface, area);
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled acquire(AcquireContext context) override {
     auto width = context.params().getWidth();
     auto height = context.params().getHeight();
@@ -1264,7 +1362,7 @@ public:
       co_return;
     }
 
-    if (storage_.size() >= kMaximumBuffers) {
+    if (storage_.size() >= mostBuffers()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
@@ -1332,7 +1430,7 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (storage_.size() >= kMaximumBuffers) {
+    if (storage_.size() >= mostBuffers()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
@@ -1423,7 +1521,8 @@ public:
       co_return;
     }
 
-    if (context.params().getGeneration() != generation_ || context.params().getScale() == 0) {
+    if ((!embedded_ && context.params().getGeneration() != generation_) ||
+        context.params().getScale() == 0) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -1572,6 +1671,17 @@ private:
     showingScale_ = pending.context.params().getScale();
     scene_->show(identifier_, sceneBuffer(buffer->memory));
 
+    // Placements asked for since the last commit apply with this one, which drew around them.
+    for (auto &[surface, area] : std::exchange(staged_, {})) {
+      std::erase_if(placements_, [surface](const auto &each) { return each.first == surface; });
+      if (!area.empty()) {
+        placements_.emplace_back(surface, area);
+      }
+      if (placed_) {
+        placed_(surface, area);
+      }
+    }
+
     // A window's first frame is shown in full, as is one of a new size. After that, a commit
     // reports which pixels changed, and a commit that changed none is answered without drawing
     // anything.
@@ -1612,6 +1722,19 @@ private:
       return buffer.orphaned && !inUse(buffer.identifier);
     });
   }
+
+  // Where the last commit placed an embedded surface, empty for nowhere.
+  Rectangle placement(uint32_t surface) const {
+    for (const auto &[each, area] : placements_) {
+      if (each == surface) {
+        return area;
+      }
+    }
+    return {};
+  }
+
+  // An embedded surface holds fewer, since the window it is in pays for them.
+  size_t mostBuffers() const { return embedded_ ? kMaximumEmbeddedBuffers : kMaximumBuffers; }
 
   const Storage *find(uint32_t identifier) const {
     for (const auto &buffer : storage_) {
@@ -1817,6 +1940,8 @@ private:
   Capture keyboard_;
   Repicture repicture_;
   Connect connect_;
+  Embed embed_;
+  Placed placed_;
   Popup popup_;
   PlacePopup placePopup_;
   ShowPopup showPopup_;
@@ -1849,6 +1974,14 @@ private:
 
   std::vector<Storage> storage_;
   uint32_t nextBuffer_ = 1;
+
+  // Whether this serves a surface embedded in a window (serveEmbedded); and, for a window, the
+  // surfaces it has embedded, where its commits have placed them, and where it has asked for them
+  // to go with its next commit.
+  bool embedded_ = false;
+  std::vector<uint32_t> surfaces_;
+  std::vector<std::pair<uint32_t, Rectangle>> placements_;
+  std::vector<std::pair<uint32_t, Rectangle>> staged_;
   uint32_t showing_ = 0;
   uint32_t showingScale_ = kUnitScale;
   // The color space the window's buffers are drawn in, null for sRGB, and one setColor gave for the

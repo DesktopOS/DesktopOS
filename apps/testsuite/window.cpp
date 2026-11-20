@@ -119,6 +119,31 @@ struct Harness {
     connections.back()->start();
     return pair.second.release();
   }
+  // A surface embedded in the window, served as the compositor serves one.
+  std::unique_ptr<compositor::WindowService> embedded;
+  std::unique_ptr<rpc::Window::Server> embeddedServer;
+  desktop::ChannelHandle embed(uint32_t &surface, SystemCallError &error) {
+    if (embedded) {
+      error = SystemCallError::kNoMemory;
+      return {};
+    }
+    auto pair = base::Channel::create();
+    surface = 2;
+    embedded = std::make_unique<compositor::WindowService>(
+        executor, scene, buffers,
+        [this] {
+          if (!hold) {
+            present();
+          }
+        },
+        surface, std::string());
+    embedded->serveEmbedded();
+    embeddedServer =
+        std::make_unique<rpc::Window::Server>(executor, std::move(pair.first), *embedded);
+    embeddedServer->start();
+    scene.embed(1, surface, {});
+    return pair.second.release();
+  }
   base::ChannelPair rawPair = base::Channel::create();
   base::ChannelPair libraryPair = base::Channel::create();
   rpc::Window::Server rawServer{executor, std::move(rawPair.first), service};
@@ -132,6 +157,14 @@ struct Harness {
     scene.attach({128, 96, 120});
     scene.place(1, {0, 0, 128, 96}, {0, 0, 128, 96});
     service.reconfigure(40, 30, 120);
+    service.allowEmbedding(
+        [this](uint32_t &surface, SystemCallError &error) { return embed(surface, error); },
+        [this](uint32_t surface, compositor::Rectangle area) {
+          scene.embed(1, surface, area);
+          if (embedded) {
+            embedded->reconfigure(area.width, area.height, 120);
+          }
+        });
     rawServer.start();
     libraryServer.start();
     transport.start();
@@ -147,6 +180,10 @@ struct Harness {
     ++pass;
     service.carry(0, pass);
     service.presented(0, pass, presentedAt, deadlineAt);
+    if (embedded) {
+      embedded->carry(0, pass);
+      embedded->presented(0, pass, presentedAt, deadlineAt);
+    }
   }
   uint64_t pass = 0;
   // When present() says each pass reached the display.
@@ -159,6 +196,9 @@ struct Harness {
     libraryServer.stop();
     for (auto &connection : connections) {
       connection->stop();
+    }
+    if (embeddedServer) {
+      embeddedServer->stop();
     }
   }
 };
@@ -270,6 +310,120 @@ base::Task gpuBufferTests(Harness &test) {
     test.check(!swept.ok() && swept.status() == SystemCallError::kNotFound,
                "a closed channel's buffer goes once replaced");
   }
+  test.executor.stop();
+}
+
+// Window.embed and Window.placeEmbedded: a surface another client draws into, which configures as
+// its area's pixels, takes buffers of any size at any generation, and shows over the window's
+// buffer, scaled to fill the area, once the window's commit places it.
+base::Task embeddedTests(Harness &test) {
+  auto commitOwner = [&](uint32_t buffer) {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    return request.send();
+  };
+  auto ownerRequest = test.raw.acquireRequest();
+  ownerRequest.setWidth(40);
+  ownerRequest.setHeight(30);
+  auto owner = co_await ownerRequest.send();
+  auto embedded = co_await test.raw.embedRequest().send();
+  test.check(owner.ok() && embedded.ok(), "a window embeds a surface");
+  if (!owner.ok() || !embedded.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset ownerPages{owner.handles.pages.release()};
+  auto surface = embedded.results().getSurface();
+  base::rpc::Client transport{test.executor, embedded.handles.channel.take(),
+                              rpc::Window::kInterfaceId};
+  rpc::Window::Client client{transport};
+  transport.start();
+
+  auto again = co_await test.raw.embedRequest().send();
+  test.check(!again.ok() && again.status() == SystemCallError::kNoMemory,
+             "a window embeds no more surfaces than it may");
+  auto unknown = [&] {
+    auto request = test.raw.placeEmbeddedRequest();
+    request.setSurface(surface + 7);
+    request.setWidth(4);
+    request.setHeight(4);
+    return request.send();
+  }();
+  auto refused = co_await unknown;
+  test.check(!refused.ok() && refused.status() == SystemCallError::kNotFound,
+             "a window places only the surfaces it embedded");
+  auto title = client.setTitleRequest();
+  title.setTitle("Embedded");
+  auto titled = co_await title.send();
+  auto nested = co_await client.embedRequest().send();
+  test.check(!titled.ok() && titled.status() == SystemCallError::kNoCall && !nested.ok() &&
+                 nested.status() == SystemCallError::kNoCall,
+             "an embedded surface takes only the calls that draw it");
+
+  auto configure = [&](uint32_t since) {
+    auto request = client.configureRequest();
+    request.setSince(since);
+    return request.send();
+  };
+  auto first = co_await configure(0);
+  test.check(first.ok() && first.results().getWidth() == 0 && first.results().getScale() == 120,
+             "an embedded surface not yet placed has no area");
+
+  // Placed with the window's next commit, it configures as its area's pixels.
+  auto place = test.raw.placeEmbeddedRequest();
+  place.setSurface(surface);
+  place.setX(10);
+  place.setY(5);
+  place.setWidth(20);
+  place.setHeight(10);
+  test.check((co_await place.send()).ok(), "a window places its surface");
+  auto placed = co_await commitOwner(owner.results().getBuffer());
+  auto reconfigured = co_await configure(first.ok() ? first.results().getGeneration() : 0);
+  test.check(placed.ok() && reconfigured.ok() && reconfigured.results().getWidth() == 20 &&
+                 reconfigured.results().getHeight() == 10,
+             "a placed surface configures as its area's pixels");
+
+  // A buffer of another size, committed at any generation, fills the area.
+  auto bufferRequest = client.acquireRequest();
+  bufferRequest.setWidth(4);
+  bufferRequest.setHeight(2);
+  auto buffer = co_await bufferRequest.send();
+  test.check(buffer.ok(), "an embedded surface allocates");
+  if (buffer.ok()) {
+    base::Pageset pages{buffer.handles.pages.release()};
+    auto stride = buffer.results().getStride();
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, stride * 2);
+    auto *pixels =
+        reinterpret_cast<uint8_t *>(mapping.map(pages, stride * 2, MemoryPermissions::kReadWrite,
+                                                MemoryCache::kWriteBack, 0, mapping.start()));
+    for (uint32_t y = 0; y < 2; ++y) {
+      auto *row = reinterpret_cast<uint32_t *>(pixels + y * stride);
+      std::fill(row, row + 4, 0xff00ff00);
+    }
+    auto request = client.commitRequest();
+    request.setBuffer(buffer.results().getBuffer());
+    request.setScale(120);
+    request.setGeneration(12345);
+    auto committed = co_await request.send();
+    test.check(committed.ok(), "an embedded surface commits at any generation");
+    // The window's 40 by 30 buffer fills the 128 by 96 screen, so the area (10, 5, 20, 10) is
+    // (32, 16) to (96, 48) there.
+    auto at = [&](uint32_t x, uint32_t y) { return test.pixels[y * 128 + x] & 0xffffff; };
+    test.check(at(32, 16) == 0x00ff00 && at(95, 47) == 0x00ff00,
+               "an embedded surface fills its area, scaled");
+    test.check(at(31, 16) != 0x00ff00 && at(96, 47) != 0x00ff00 && at(32, 48) != 0x00ff00,
+               "and only its area");
+
+    // Taken off with the window's next commit, the window shows again.
+    auto off = test.raw.placeEmbeddedRequest();
+    off.setSurface(surface);
+    (void)co_await off.send();
+    (void)co_await commitOwner(owner.results().getBuffer());
+    test.check(at(40, 20) != 0x00ff00, "a surface taken off shows nothing");
+  }
+  transport.stop();
   test.executor.stop();
 }
 
@@ -2283,6 +2437,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(rawTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(embeddedTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();
