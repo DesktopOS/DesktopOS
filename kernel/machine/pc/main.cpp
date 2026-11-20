@@ -9,6 +9,7 @@
 #include "amd_vi.h"
 #include "boot_int.h"
 #include "chipset.h"
+#include "panic_record.h"
 #include <kernel/interrupt.h>
 #include <kernel/random.h>
 #include <machine/firmware_tables.h>
@@ -265,8 +266,10 @@ int initializationThread(void *context) {
   prioritySelfTest();
 #endif
 
-  // Before the watchdog, whose reset this reports among the others.
+  // Before the watchdog, whose reset this reports among the others, and before user space, which
+  // could reach the clock's ports while the panic record is read and written.
   chipset::reportLastReset();
+  panicrecord::report();
   startLockupWatchdog();
 
   DbgPrintf("Desktop has booted");

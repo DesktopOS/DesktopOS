@@ -204,7 +204,7 @@ void warnStuck(unsigned number, Irql interrupted, const TrapFrame *frame) {
            "Processor %u has taken no timer interrupt for %llu seconds, running %s (hard lockup)",
            number, static_cast<unsigned long long>(silent / 1'000'000), running);
   requestPanicSnapshots(~(uint64_t{1} << self));
-  panic(message);
+  panic(message, nullptr, PanicKind::kHardLockup, static_cast<int>(number));
 }
 
 // Starts checking this processor, recording a check first so the others do not take one that just
@@ -373,7 +373,7 @@ uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now) {
              static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000),
              running);
     requestPanicSnapshots(~(uint64_t{1} << block.number));
-    panic(message, frame);
+    panic(message, frame, PanicKind::kSoftLockup);
   } else if (lockup.stuck == kWarnChecks) {
     warnStuck(block.number, interrupted, frame);
   }

@@ -94,6 +94,7 @@ where nothing shows it, and the screen keeps the last frame the display was
 given. On the EliteBook 745 G6, whose memory does not survive a reset either, a
 panic and a machine that stopped without one then look the same: a frozen
 picture, a reset a minute later, and a `Last reset:` that names the watchdog.
+The [panic record](#the-panic-record) tells them apart.
 
 `watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
 never less than 45, longer than the thread's longest interval plus the time a
@@ -132,6 +133,34 @@ chipset.
 The virt board has none the kernel drives, and the Raspberry Pi's is not driven
 yet.
 
+## The panic record
+
+On the PC each boot also says whether the last one panicked, from a record kept
+in the real-time clock's alarm registers, which the clock's battery keeps
+through any reset ([panic_record.cpp](machine/pc/panic_record.cpp)). Before
+user space starts, the kernel prints the record the last boot left, then
+replaces it with one saying this boot is running and has not panicked. A
+panic, once it has stopped the other processors, replaces that with its kind
+(a soft or hard lockup, a machine check, or any other) and the processor it is
+about: the stuck one for a lockup, otherwise the one that panicked. So the line
+after a hang reads one of:
+
+- `Panic record: the last boot panicked, a hard lockup of processor 3.`
+- `Panic record: the last boot ended without a panic.`: the kernel never
+  noticed anything, or noticed but could not finish its panic.
+- `Panic record: none kept, so whether the last boot panicked is not known.`:
+  the clock lost its contents, firmware rewrote the alarm, or the last boot ran
+  a kernel without the record.
+
+The record is a valid alarm time (23:50 plus the kind, the processor's number as
+the seconds), in the clock's own BCD or binary form, since EDK2's clock driver,
+which QEMU's firmware and the EliteBook's are built on, rewrites an alarm that
+is off and does not hold a valid time at every boot. The alarm itself is never
+turned on, and a clock whose alarm interrupt is on, or which keeps a 12-hour
+clock, keeps no record. The kernel writes the clock's ports only while nothing
+else can: at boot before user space, whose ACPI service's AML may use them, and
+in a panic once the other processors are stopped. The virt board keeps none.
+
 ## Machine checks
 
 A machine that stops without a panic leaves nothing in the kernel's log, but the
@@ -167,4 +196,6 @@ run. The harness then boots again in the same machine with the suite's
 `previous log` test, which requires the lockup's panic in what the first boot
 kept, and for a soft lockup the warning before it. A silent processor's warning
 is not required, since a processor that turns busy past the twenty seconds
-panics before any warning.
+panics before any warning. The second boot must also print the panic record
+the lockup left, as a `--power restart` run's second boot must print that the
+first ended without a panic.

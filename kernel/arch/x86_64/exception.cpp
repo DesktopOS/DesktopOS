@@ -116,7 +116,9 @@ extern "C" void invalidOpcodeHandler(TrapFrame *frame) {
 
 extern "C" void invalidTssHandler(TrapFrame *frame) { panic("Invalid TSS exception", frame); }
 
-extern "C" void machineCheckHandler(TrapFrame *frame) { panic("Machine check exception", frame); }
+extern "C" void machineCheckHandler(TrapFrame *frame) {
+  panic("Machine check exception", frame, PanicKind::kMachineCheck);
+}
 
 void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {

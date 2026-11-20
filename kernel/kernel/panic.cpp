@@ -12,6 +12,7 @@
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/power.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
@@ -71,7 +72,7 @@ void printReturnAddresses(const TrapFrame *frame) {
 } // namespace
 #endif
 
-void panic(const char *message, TrapFrame *frame) {
+void panic(const char *message, TrapFrame *frame, PanicKind kind, int processor) {
   InterruptProtection::raise(Irql::kHigh);
 
   if (PanicInProgress.exchange(true, std::memory_order_acq_rel)) {
@@ -114,6 +115,10 @@ void panic(const char *message, TrapFrame *frame) {
 #endif
 
   stopOtherProcessors();
+
+  // Only once the others are stopped: what it writes may share registers with what they use.
+  machineRecordPanic(kind,
+                     (processor < 0) ? currentPcb()->number : static_cast<unsigned>(processor));
 
   haltForever();
 }

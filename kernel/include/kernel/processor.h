@@ -90,7 +90,20 @@ bool allocateMessageInterrupt(uint32_t requester, unsigned &line);
 void releaseMessageInterrupt(uint32_t requester, unsigned line);
 bool messageInterruptTarget(uint32_t requester, unsigned line, unsigned processor,
                             uint64_t &address, uint32_t &data);
-void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
+// What a panic was, for the record a machine keeps across a reset (machineRecordPanic in
+// <kernel/power.h>). The values are the record's, so they stay as they are.
+enum class PanicKind : uint8_t {
+  kOther = 1,
+  kSoftLockup = 2,
+  kHardLockup = 3,
+  kMachineCheck = 4,
+};
+
+// Stops the machine, reporting `message` and, where there is one, the frame of the code that was
+// interrupted. `processor` is the one the panic is about, such as a processor a lockup found stuck,
+// or -1 for the one panicking.
+void panic(const char *message, TrapFrame *frame = nullptr, PanicKind kind = PanicKind::kOther,
+           int processor = -1) NoReturn;
 uint_fast32_t processorCount();
 // Waits `duration` microseconds, and at most `slack` more; kDefaultSlack asks for the calling
 // thread's default (defaultSlack in <kernel/timer.h>).

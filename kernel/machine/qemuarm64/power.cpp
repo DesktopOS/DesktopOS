@@ -33,6 +33,9 @@ const char *machineWatchdogStart(unsigned, bool &fired) {
 }
 
 void machineWatchdogPet() {}
+
+// Nothing on the board survives a reset for the kernel to keep a record in.
+void machineRecordPanic(PanicKind, unsigned) {}
 void machineWatchdogStop() {}
 
 // The virt board has no ACPI sleep registers, and QEMU's PSCI has no SYSTEM_SUSPEND.

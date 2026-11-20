@@ -13,6 +13,7 @@ kernel_cpp_sources += files(
   'firmware_tables.cpp',
   'init.cpp',
   'main.cpp',
+  'panic_record.cpp',
   'power.cpp',
   'watchdog.cpp',
 )

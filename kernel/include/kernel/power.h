@@ -22,6 +22,13 @@ namespace desktop::kernel {
 void machinePowerOff();
 void machineReset();
 
+// Records that the machine panicked, with what kind of panic it was and the processor it is about,
+// somewhere a reset leaves alone, for the next boot to report. Called by panic once it has stopped
+// the other processors, so nothing else touches what it writes. Nothing on a machine with no such
+// place. See kernel/watchdog.md#the-panic-record.
+enum class PanicKind : uint8_t;
+void machineRecordPanic(PanicKind kind, unsigned processor);
+
 // The machine's hardware watchdog, which resets the machine unless petted. See kernel/watchdog.md.
 //
 // machineWatchdogStart arms it to reset the machine `seconds` after the last pet, and returns its
