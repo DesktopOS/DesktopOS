@@ -51,6 +51,10 @@ constexpr unsigned kCompletionSuccess = 1;
 constexpr unsigned kCompletionStall = 6;
 constexpr unsigned kCompletionShort = 13;
 
+// What a command answers when the endpoint is in a state it does not apply to, such as Stop
+// Endpoint for one that is halted (xHCI 1.2, 4.6.9).
+constexpr unsigned kCompletionContextState = 19;
+
 // What a Stop Endpoint command ends a transfer with: stopped partway, before it began, or after a
 // short packet (xHCI 1.2, 4.6.9).
 constexpr unsigned kCompletionStopped = 26;

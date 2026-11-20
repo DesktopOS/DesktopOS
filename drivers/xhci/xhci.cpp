@@ -657,6 +657,13 @@ public:
     if (result.ok && setup.length && input) {
       memcpy(buffer, device.bounce.memory, result.transferred);
     }
+
+    // A request the device refuses with a stall halts the default control endpoint in the
+    // controller, unlike in the device, where the next setup packet clears it (USB 2.0, 8.5.3.4);
+    // until it is reset the controller runs nothing more on it, and every later request times out.
+    if ((result.stalled || result.timedOut) && device.connected) {
+      (void)co_await skipTransfer(device, device.control, result.stalled);
+    }
     co_return result;
   }
 
@@ -725,7 +732,57 @@ public:
     if (result.ok) {
       noteActive(device);
     }
+
+    // A stall halts this endpoint in the device as well as the controller, and stays for the class
+    // driver to clear with clearHalt, which resets both.
+    if (result.timedOut && device.connected) {
+      (void)co_await skipTransfer(device, endpoint, false);
+    }
     co_return result;
+  }
+
+  // Takes back from the controller a transfer that ended without its transfer descriptor
+  // finishing: one that timed out, which the controller still owns and may yet run, or a control
+  // request the device stalled, which halted the endpoint. The endpoint is stopped, or reset if
+  // halted, and its dequeue pointer moved past everything queued, so that the next transfer neither
+  // waits behind the abandoned one nor is completed by the abandoned one's late event. The caller
+  // holds the lock the transfer was made under. Commands bypass a suspend in progress, which waits
+  // for this transfer to finish.
+  base::Async<bool> skipTransfer(Device &device, Endpoint &endpoint, bool halted) {
+    auto target = (endpoint.dci << 16) | (device.slot << 24);
+    if (!halted) {
+      auto stopped = co_await command({0, 0, trbType(kTrbStopEndpoint) | target}, true);
+
+      // Halted after all, by an error whose event the timeout overtook.
+      halted = !stopped.ok && (stopped.code == kCompletionContextState);
+      if (!stopped.ok && !halted) {
+        base::logWarning("%s: could not stop endpoint %02x of USB %04x:%04x after a transfer it "
+                         "did not finish: completion code %u.",
+                         name_.c_str(), endpoint.address, device.vendor, device.product,
+                         stopped.code);
+        co_return false;
+      }
+    }
+    if (halted) {
+      auto reset = co_await command({0, 0, trbType(kTrbResetEndpoint) | target}, true);
+      if (!reset.ok) {
+        base::logWarning("%s: could not reset halted endpoint %02x of USB %04x:%04x: completion "
+                         "code %u.",
+                         name_.c_str(), endpoint.address, device.vendor, device.product,
+                         reset.code);
+        co_return false;
+      }
+    }
+
+    auto pointed =
+        co_await command({endpoint.ring.next(), 0, trbType(kTrbSetDequeue) | target}, true);
+    if (!pointed.ok) {
+      base::logWarning("%s: could not move endpoint %02x of USB %04x:%04x past a transfer it did "
+                       "not finish: completion code %u.",
+                       name_.c_str(), endpoint.address, device.vendor, device.product,
+                       pointed.code);
+    }
+    co_return pointed.ok;
   }
 
   // The buffer an endpoint copies through: its own if it has one. See Endpoint::bounce.

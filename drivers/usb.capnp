@@ -46,6 +46,8 @@ struct UsbInterface {
 interface UsbDevice {
   info @0 () -> (interface :UsbInterface);
 
+  # A request the device stalls fails with kNotReady, and one it does not answer with kTimedOut
+  # after five seconds; either way the next request goes ahead.
   control @1 (requestType :UInt8,
               request     :UInt8,
               value       :UInt16,
@@ -72,6 +74,8 @@ interface UsbDevice {
                patient  :Bool)
            -> (transferred :UInt32, time :UInt64);
 
+  # After a transfer fails with kNotReady, which a stall on the endpoint answers: clears the halt in
+  # the device and the controller, so that transfers on the endpoint run again.
   clearHalt @3 (endpoint :UInt8) -> ();
 
   # Lets the controller suspend the device (USB 2.0, 9.1.1.6) once nothing has moved on it for two

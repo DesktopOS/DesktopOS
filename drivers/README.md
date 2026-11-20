@@ -695,7 +695,14 @@ the expected TRB, request size, controller status and software event dequeue add
 
 Control and bulk transfers share a device-wide bounce buffer and lock, and time out
 after five seconds, through one timer per controller that is disarmed while nothing is
-under way, so a transfer that finished wakes nothing later. Interrupt endpoints instead have a page of their own and a lock of
+under way, so a transfer that finished wakes nothing later. A timed-out transfer's
+endpoint is stopped and its dequeue pointer moved past it before the lock is released,
+since the controller still owns the abandoned TRBs and would otherwise run the next
+transfer behind them, or complete it with their late event. A control request the device
+stalls halts the default control endpoint in the controller, though not in the device
+(USB 2.0, 8.5.3.4), so Xhci resets the endpoint and skips the request at once; a class
+driver sees kNotReady and may go on. A stall on another endpoint halts it in the device
+too, and is left for the class driver's `clearHalt`. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,
 so a deadline would abandon a queued TRB the controller still owns, and a device-wide
 lock would let one waiting endpoint block every other transfer to the same device. A
