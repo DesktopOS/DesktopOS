@@ -16,8 +16,8 @@ namespace desktop::ui {
 Export std::vector<std::string> installedFamilies(bool fixedPitch);
 
 // The text ui::paint draws with at one scale: regular labels, the same with tabular figures for
-// numbers that line up (drawing::Figures), same-sized bold headings, and smaller bold figures for
-// numbers inside pictures, such as the battery's percentage.
+// numbers that line up (drawing::Figures), same-sized bold headings, bold display text at twice the
+// size, and smaller bold figures for numbers inside pictures, such as the battery's percentage.
 class Export Faces {
 public:
   // The figures' size in logical units. Fixed rather than an appearance setting, because it is the
@@ -34,6 +34,7 @@ public:
   drawing::Text &text() { return *text_; }
   drawing::Text &tabular() { return *tabular_; }
   drawing::Text &heading() { return *heading_; }
+  drawing::Text &display() { return *display_; }
   drawing::Text *figures() { return figures_.get(); }
   drawing::Text *monospace() { return monospace_.get(); }
   uint32_t scale() const { return scale_; }
@@ -48,9 +49,9 @@ public:
 
   // The width of `value` in logical units, as Tree::measure takes it.
   float measure(std::string_view value) const;
-  // The same in the tabular face, and in the heading face.
+  // The same in the tabular face, and in the face of a label `style`.
   float measureTabular(std::string_view value) const;
-  float measureHeading(std::string_view value) const;
+  float measure(std::string_view value, LabelStyle style) const;
 
 private:
   Faces() = default;
@@ -58,6 +59,7 @@ private:
   std::unique_ptr<drawing::Text> text_;
   std::unique_ptr<drawing::Text> tabular_;
   std::unique_ptr<drawing::Text> heading_;
+  std::unique_ptr<drawing::Text> display_;
   std::unique_ptr<drawing::Text> figures_;
   std::unique_ptr<drawing::Text> monospace_;
   uint32_t scale_ = 0;

@@ -72,9 +72,9 @@ What a child gets along each axis is its [`Length`](../../user-include/ui/contro
 one), or a fill with a weight. Every length keeps to its `minimum` and `maximum`. Content is the
 natural width when the control has one, as a button, check box, radio button or combo box does
 once the application gives the tree a text measure with `Tree::measure`; without one, content
-fills. A label of `LabelStyle::Heading` is measured in the heading face, by the measure
-`Tree::measureHeadings` gives, which the window host sets with the other, or by the text measure
-without one. A button is as wide as its label plus 8 either side, at least 72.
+fills. A label of `LabelStyle::Heading` or `LabelStyle::Display` is measured in its own face, by the
+measure `Tree::measureStyle` gives for the style, which the window host sets with the other, or by
+the text measure without one; a display label's line is 36 units tall rather than 18. A button is as wide as its label plus 8 either side, at least 72.
 
 A row gives its fixed and content children their widths, shrinking them in proportion when they
 do not fit, and shares what is left among its fills by weight, after the gap its `Arrangement`
@@ -89,9 +89,11 @@ scroll instead. A fill gets its share and keeps to its limits; what a limit hold
 given to the others. A label clips its text, and a `ui::paragraph` breaks its text at spaces
 with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
 which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
-text, a same-sized bold heading, secondary text in the `secondaryText` color, or normal text with
-tabular figures, for numbers that hold still as they change, as the shell's clock does. Headings fall back
-to regular text when bold is unavailable.
+text, a same-sized bold heading, secondary text in the `secondaryText` color, normal text with
+tabular figures, for numbers that hold still as they change, as the shell's clock does, or display
+text, bold with tabular figures at twice the size on a 36-unit line, for what a person reads off the
+screen to act on, as the [pairing sheet](../../services/policy.md#bluetooth-pairing)'s passkey is.
+Headings fall back to regular text when bold is unavailable.
 
 `ui::labelled` makes a row of a label and the controls it names. In a `ui::grid`, the first
 children of its rows share one column, as wide as the widest of their content plus 4 (two fifths

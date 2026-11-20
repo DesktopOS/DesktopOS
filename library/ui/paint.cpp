@@ -152,6 +152,7 @@ struct Writer {
 drawing::Text &faceFor(Faces &faces, LabelStyle style) {
   return style == LabelStyle::Heading   ? faces.heading()
          : style == LabelStyle::Tabular ? faces.tabular()
+         : style == LabelStyle::Display ? faces.display()
                                         : faces.text();
 }
 } // namespace

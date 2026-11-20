@@ -24,6 +24,7 @@ constexpr uint32_t kWidth = 460;
 constexpr uint32_t kPadding = 16;
 constexpr uint32_t kLine = 18;
 constexpr uint32_t kHeading = 18;
+constexpr uint32_t kDisplay = 36;
 constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
 } // namespace
@@ -97,7 +98,7 @@ ui::Element PairingSheet::view() {
   std::vector<ui::Element> rows;
   rows.push_back(ui::label("title", title(), ui::LabelStyle::Heading));
   rows.push_back(ui::paragraph("introduction", introduction()));
-  rows.push_back(ui::label("passkey", passkeyText(prompt_.passkey), ui::LabelStyle::Heading));
+  rows.push_back(ui::label("passkey", passkeyText(prompt_.passkey), ui::LabelStyle::Display));
   rows.push_back(ui::paragraph("footnote", footnote()));
   // No default button, as on the review sheet: a key typed on the keyboard being paired, or meant
   // for another window, must not answer it.
@@ -112,7 +113,7 @@ ui::Element PairingSheet::view() {
 }
 
 uint32_t PairingSheet::height() const {
-  return 2 * kPadding + 2 * kHeading +
+  return 2 * kPadding + kHeading + kDisplay +
          kLine * (look_.lines(introduction()) + look_.lines(footnote())) + kButtons + 5 * kGap;
 }
 

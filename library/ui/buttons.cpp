@@ -30,15 +30,18 @@ public:
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     const auto &e = node.element;
     const auto &measure = tree.measurer();
-    float width = !measure                        ? 0
-                  : style_ == LabelStyle::Heading ? std::ceil(tree.measureHeading(e.label))
-                                                  : std::ceil(measure(e.label));
+    auto styled = (style_ == LabelStyle::Heading) || (style_ == LabelStyle::Display);
+    float width = !measure ? 0
+                  : styled ? std::ceil(tree.measureStyled(style_, e.label))
+                           : std::ceil(measure(e.label));
+    auto line = style_ == LabelStyle::Display ? kDisplayLine : kLine;
     if (!wrap_ || !std::isfinite(constraints.maxWidth)) {
-      return {width, kLine};
+      return {width, line};
     }
-    auto lines = wrapLines(e.label, constraints.maxWidth,
-                           [&](std::string_view text) { return tree.measureText(text); });
-    return {width, kLine * static_cast<float>(std::max<size_t>(1, lines.size()))};
+    auto lines = wrapLines(e.label, constraints.maxWidth, [&](std::string_view text) {
+      return styled ? tree.measureStyled(style_, text) : tree.measureText(text);
+    });
+    return {width, line * static_cast<float>(std::max<size_t>(1, lines.size()))};
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     const auto &e = node.element;
@@ -50,16 +53,20 @@ public:
       return;
     }
     // Broken with the tree's measure, as measure broke it, so the lines are the ones it counted.
+    auto styled = (style_ == LabelStyle::Heading) || (style_ == LabelStyle::Display);
+    auto height = style_ == LabelStyle::Display ? kDisplayLine : kLine;
     float top = node.bounds.y;
-    for (auto line : wrapLines(e.label, node.bounds.width,
-                               [&](std::string_view text) { return tree.measureText(text); })) {
-      p.styled(line, node.bounds.x, top, kLine, color, style_);
-      top += kLine;
+    for (auto line : wrapLines(e.label, node.bounds.width, [&](std::string_view text) {
+           return styled ? tree.measureStyled(style_, text) : tree.measureText(text);
+         })) {
+      p.styled(line, node.bounds.x, top, height, color, style_);
+      top += height;
     }
   }
 
 private:
   static constexpr float kLine = 18;
+  static constexpr float kDisplayLine = 2 * kLine;
   LabelStyle style_;
   bool wrap_;
 };
@@ -576,7 +583,7 @@ public:
 };
 
 const std::shared_ptr<const Control> &labelControl(LabelStyle style, bool wrap) {
-  static const std::shared_ptr<const Control> made[4][2] = {
+  static const std::shared_ptr<const Control> made[5][2] = {
       {std::make_shared<const LabelControl>(LabelStyle::Normal, false),
        std::make_shared<const LabelControl>(LabelStyle::Normal, true)},
       {std::make_shared<const LabelControl>(LabelStyle::Heading, false),
@@ -584,7 +591,9 @@ const std::shared_ptr<const Control> &labelControl(LabelStyle style, bool wrap) 
       {std::make_shared<const LabelControl>(LabelStyle::Secondary, false),
        std::make_shared<const LabelControl>(LabelStyle::Secondary, true)},
       {std::make_shared<const LabelControl>(LabelStyle::Tabular, false),
-       std::make_shared<const LabelControl>(LabelStyle::Tabular, true)}};
+       std::make_shared<const LabelControl>(LabelStyle::Tabular, true)},
+      {std::make_shared<const LabelControl>(LabelStyle::Display, false),
+       std::make_shared<const LabelControl>(LabelStyle::Display, true)}};
   return made[static_cast<size_t>(style)][wrap ? 1 : 0];
 }
 Element text(std::string key, std::string text, LabelStyle style, bool wrap) {

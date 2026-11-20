@@ -684,11 +684,12 @@ std::function<float(std::string_view)> kept(std::function<float(std::string_view
 void Tree::measure(std::function<float(std::string_view)> width) {
   measure_ = kept(std::move(width));
 }
-void Tree::measureHeadings(std::function<float(std::string_view)> width) {
-  measureHeading_ = kept(std::move(width));
+void Tree::measureStyle(LabelStyle style, std::function<float(std::string_view)> width) {
+  measureStyled_.at(static_cast<size_t>(style)) = kept(std::move(width));
 }
-float Tree::measureHeading(std::string_view text) const {
-  return measureHeading_ ? measureHeading_(text) : measureText(text);
+float Tree::measureStyled(LabelStyle style, std::string_view text) const {
+  const auto &measure = measureStyled_.at(static_cast<size_t>(style));
+  return measure ? measure(text) : measureText(text);
 }
 float Tree::measureText(std::string_view text) const {
   return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;

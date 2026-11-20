@@ -11,7 +11,9 @@ std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint3
   faces->text_ = drawing::Text::open(family, false, pixels);
   faces->tabular_ = drawing::Text::open(family, false, pixels, drawing::Figures::Tabular);
   faces->heading_ = drawing::Text::open(family, true, pixels);
-  if (!faces->text_ || !faces->tabular_ || !faces->heading_) {
+  faces->display_ = drawing::Text::open(family, true, window::pixelsFor(2 * size, scale),
+                                        drawing::Figures::Tabular);
+  if (!faces->text_ || !faces->tabular_ || !faces->heading_ || !faces->display_) {
     return nullptr;
   }
   if (figures) {
@@ -45,7 +47,11 @@ float Faces::measureTabular(std::string_view value) const {
   return scale_ ? static_cast<float>(tabular_->measure(value)) * 120.0f / scale_ : 0.0f;
 }
 
-float Faces::measureHeading(std::string_view value) const {
-  return scale_ ? static_cast<float>(heading_->measure(value)) * 120.0f / scale_ : 0.0f;
+float Faces::measure(std::string_view value, LabelStyle style) const {
+  auto &face = style == LabelStyle::Heading   ? *heading_
+               : style == LabelStyle::Tabular ? *tabular_
+               : style == LabelStyle::Display ? *display_
+                                              : *text_;
+  return scale_ ? static_cast<float>(face.measure(value)) * 120.0f / scale_ : 0.0f;
 }
 } // namespace desktop::ui

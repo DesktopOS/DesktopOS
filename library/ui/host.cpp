@@ -1000,10 +1000,12 @@ base::Task WindowHost::render() {
         auto *current = fonts_.current();
         return current ? current->measure(value) : 0.0f;
       });
-      tree_.measureHeadings([this](std::string_view value) {
-        auto *current = fonts_.current();
-        return current ? current->measureHeading(value) : 0.0f;
-      });
+      for (auto style : {LabelStyle::Heading, LabelStyle::Display}) {
+        tree_.measureStyle(style, [this, style](std::string_view value) {
+          auto *current = fonts_.current();
+          return current ? current->measure(value, style) : 0.0f;
+        });
+      }
       tree_.cell(faces->cell());
     }
     tree_.scale(static_cast<float>(configuration.scale) / static_cast<float>(window::kUnitScale));
