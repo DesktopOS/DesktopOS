@@ -67,6 +67,9 @@ interface UsbDevice {
   # removing the device ends it with kCanceled. A patient transfer copies through a page of the
   # endpoint's own, so it moves at most a page, and from then on so does every transfer on that
   # endpoint; it holds up no other endpoint. `patient` means nothing for other endpoints.
+  #
+  # A stall fails with kNotReady and leaves the endpoint halted until `clearHalt`. Another error,
+  # such as a transaction error, fails with kUnexpected, and the next transfer on the endpoint runs.
   transfer @2 (endpoint :UInt8,
                buffer   :UInt32 $Rpc.handle(pageset),
                offset   :UInt64,

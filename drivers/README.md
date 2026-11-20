@@ -702,7 +702,12 @@ transfer behind them, or complete it with their late event. A control request th
 stalls halts the default control endpoint in the controller, though not in the device
 (USB 2.0, 8.5.3.4), so Xhci resets the endpoint and skips the request at once; a class
 driver sees kNotReady and may go on. A stall on another endpoint halts it in the device
-too, and is left for the class driver's `clearHalt`. Interrupt endpoints instead have a page of their own and a lock of
+too, and is left for the class driver's `clearHalt`. Any other error that halts an
+endpoint, such as a transaction error, halts it in the controller only, so Xhci resets the
+endpoint and skips the transfer at once, which then fails with kUnexpected; the next
+transfer on the endpoint runs. The reset starts the controller's data toggle again at DATA0
+and leaves the device's alone, as Linux's hard reset of an endpoint does, so a device whose
+next packet carries DATA1 has it ignored as a repeat. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,
 so a deadline would abandon a queued TRB the controller still owns, and a device-wide
 lock would let one waiting endpoint block every other transfer to the same device. A

@@ -661,7 +661,8 @@ public:
     // A request the device refuses with a stall halts the default control endpoint in the
     // controller, unlike in the device, where the next setup packet clears it (USB 2.0, 8.5.3.4);
     // until it is reset the controller runs nothing more on it, and every later request times out.
-    if ((result.stalled || result.timedOut) && device.connected) {
+    // A transaction error halts it the same way (xHCI 1.2, 4.10.2.1).
+    if (!result.ok && !result.canceled && device.connected) {
       (void)co_await skipTransfer(device, device.control, result.stalled);
     }
     co_return result;
@@ -734,20 +735,32 @@ public:
     }
 
     // A stall halts this endpoint in the device as well as the controller, and stays for the class
-    // driver to clear with clearHalt, which resets both.
-    if (result.timedOut && device.connected) {
+    // driver to clear with clearHalt, which resets both. Any other error that halts it, such as a
+    // transaction error (xHCI 1.2, 4.10.2.1), does so in the controller only, so the endpoint is
+    // reset here, as one that timed out is stopped, and the class driver may simply try again; left
+    // halted, the controller would run nothing more on it, and a waiting transfer would wait
+    // forever. Resetting it starts the controller's data toggle again at DATA0 and leaves the
+    // device's alone, as Linux's hard reset of an endpoint does, so a device that had sent a packet
+    // with DATA1 has its next one ignored as a repeat.
+    if (!result.ok && !result.stalled && !result.canceled && device.connected) {
+      if (!result.timedOut) {
+        base::logWarning("%s: a transfer on endpoint %02x of USB %04x:%04x failed with completion "
+                         "code %u.",
+                         name_.c_str(), endpoint.address, device.vendor, device.product,
+                         result.code);
+      }
       (void)co_await skipTransfer(device, endpoint, false);
     }
     co_return result;
   }
 
   // Takes back from the controller a transfer that ended without its transfer descriptor
-  // finishing: one that timed out, which the controller still owns and may yet run, or a control
-  // request the device stalled, which halted the endpoint. The endpoint is stopped, or reset if
-  // halted, and its dequeue pointer moved past everything queued, so that the next transfer neither
-  // waits behind the abandoned one nor is completed by the abandoned one's late event. The caller
-  // holds the lock the transfer was made under. Commands bypass a suspend in progress, which waits
-  // for this transfer to finish.
+  // finishing: one that timed out, which the controller still owns and may yet run, or one that
+  // failed, such as a control request the device stalled, which halted the endpoint. The endpoint
+  // is stopped, or reset if halted, and its dequeue pointer moved past everything queued, so that
+  // the next transfer neither waits behind the abandoned one nor is completed by the abandoned
+  // one's late event. The caller holds the lock the transfer was made under. Commands bypass a
+  // suspend in progress, which waits for this transfer to finish.
   base::Async<bool> skipTransfer(Device &device, Endpoint &endpoint, bool halted) {
     auto target = (endpoint.dci << 16) | (device.slot << 24);
     if (!halted) {
