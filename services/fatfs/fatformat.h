@@ -45,6 +45,10 @@ public:
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
+  // Nothing but this volume changes what a file holds, so a reader going through one in order is
+  // always read ahead: in fewer, larger device reads, the next while it reads the last, which a
+  // USB stick or memory card, slow to answer each, gains most from.
+  uint64_t readAhead(Inode) const override { return 4 * 1024 * 1024; }
 
   base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
                              uint64_t modified, Entry &into) override;

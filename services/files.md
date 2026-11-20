@@ -129,31 +129,35 @@ it, until a read that copies through the kernel, as `pagesetWrite` does for writ
 ### Reading ahead
 
 The kernel asks a pager for at most 16 pages a fault, and reads nothing further ahead, so
-a file read in order from a share costs a round trip to its server every 64 KiB, and a
-reader waits through each, and through whatever stalls the network meanwhile. A format
-whose reads are round trips may therefore have the volume read a file ahead of a reader
-going through it in order (`Format::readAhead`), into memory of the volume's own, as the
-page caches of Linux's and Windows's SMB clients read ahead of theirs.
+a file read in order costs the volume a request every 64 KiB, and the reader waits through
+each: a round trip to a share's server, and through whatever stalls the network
+meanwhile, or a request through the block driver to a disk. A format may therefore have
+the volume read a file ahead of a reader going through it in order (`Format::readAhead`),
+into memory of the volume's own, as Linux's page cache reads ahead of its readers.
 
 The volume follows up to four readers of each file from the faults they make, since
 `read()` copies through a mapping and the volume hears of nothing else. A fault where
 none was expected starts following a reader; its next fault in order starts reading it
-ahead, in chunks of 1 MiB, each one `Format::fetch` and so one request to a share's
-server, several in flight, up to a window of 2 MiB past where the reader is, doubling
-with each chunk it reaches up to what the format allows. A fault in what was read ahead
-is answered from memory: the chunk holding it, and any before it the reader skipped, are
-given to the kernel whole, waiting for one still being fetched, and the reader is read
-further ahead. Its next fault is at the next chunk, so the volume hears how far it has
-got once a chunk. A fault outside every reader's read-ahead is filled as before.
+ahead, in chunks of 1 MiB, several in flight, up to a window of 2 MiB past where the
+reader is, doubling with each chunk it reaches up to what the format allows. A share's
+chunk is one `Format::fetch` and so one request to its server; a disk's is read into the
+volume's claimed buffers, the only memory the block driver reads into, 256 KiB at a time,
+and copied into the chunk. A fault in what was read ahead is answered from memory: the
+chunk holding it, and any before it the reader skipped, are given to the kernel whole,
+waiting for one still being read, and the reader is read further ahead. Its next fault is
+at the next chunk, so the volume hears how far it has got once a chunk. A fault outside
+every reader's read-ahead is filled as before. A volume holds at most 32 MiB read ahead of
+all its readers at once; a reader past that goes on being filled as before beyond what it
+was read ahead.
 
 What was read ahead is dropped whenever the file's pages are (a lease's break, or a
 change seen elsewhere), when its length changes, when it is written or holds writes not
 yet stored, when nothing has it open, and when the volume goes. A fault waiting for a
 chunk that was dropped meanwhile is filled as before rather than given the chunk. The
-format is asked at each fault, so it stops reading ahead as soon as it can no longer
-promise that what it reads stays what the file holds: SmbFs reads ahead 8 MiB while a
-lease lets it cache the file's reads ([smb.md](smb.md#leases)). No other format reads
-ahead.
+format is asked at each fault, so one that can no longer promise that what it reads
+stays what the file holds stops reading ahead there: SmbFs reads ahead 8 MiB while a lease
+lets it cache the file's reads ([smb.md](smb.md#leases)), and desktopfs and FAT, whose
+files nothing else changes, always read ahead 4 MiB.
 
 ## Namespace and mounting
 

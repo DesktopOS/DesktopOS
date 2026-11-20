@@ -54,12 +54,18 @@ constexpr auto kListingLifetime = std::chrono::seconds(1);
 constexpr auto kHeldListingLifetime = std::chrono::seconds(30);
 
 // Reading ahead (Format::readAhead): the size of the chunks a file is read ahead in, each one
-// fetch(), so one round trip to a share's server; the window a reader starts with, which doubles
+// fetch(), so one round trip to a share's server, or for a device four of the volume's claimed
+// buffers, read one after another; the window a reader starts with, which doubles
 // with each chunk it reaches, up to what the format allows; and how many readers of one file are
 // followed at once, as a film's pictures and sound are read from two places in it.
 constexpr uint64_t kAheadChunk = 1024 * 1024;
 constexpr uint64_t kFirstWindow = 2 * kAheadChunk;
 constexpr size_t kStreams = 4;
+
+// The most a volume holds read ahead of all its files' readers at once, so that many readers of
+// many files cost the volume's process a bounded amount of memory; a reader past it is filled the
+// ordinary way beyond what it was read ahead.
+constexpr uint64_t kAheadMemory = 32 * 1024 * 1024;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -99,7 +105,19 @@ struct Volume::State {
     bool done = false;
     bool ok = false;
     std::vector<std::coroutine_handle<>> waiting;
+
+    // What the volume's chunks hold in all, which this counts in while it lasts.
+    std::shared_ptr<uint64_t> held;
+    ~Chunk() {
+      if (held) {
+        *held -= length;
+      }
+    }
   };
+
+  // What every chunk read ahead of the volume's files holds, at most kAheadMemory. Shared with the
+  // chunks, which a fetch can keep past the volume.
+  std::shared_ptr<uint64_t> aheadHeld = std::make_shared<uint64_t>(0);
 
   // One reader going through a file in order, as its faults show: where its next fault is
   // expected, and once two came in order, how far past that the file is read ahead for it, how far
@@ -427,6 +445,13 @@ struct Volume::State {
   // Answers a write request: has the format allocate space, then tells the kernel the write may
   // proceed. A full volume is detected here, before the write happens.
   base::Task permit(size_t index, uint64_t offset, uint64_t length);
+
+  // Reads `length` bytes of a file at `offset`, a page boundary, into `into`, zeroed first, with
+  // what lies past the file's end left zero: from the format for a compressed file or a format that
+  // moves its bytes itself, and otherwise from the device into `device`, a buffer of the reader's
+  // that `into` is the memory of. False if they could not be read.
+  base::Async<bool> readBytes(File &file, uint64_t offset, uint64_t length, uint8_t *into,
+                              const Held *device);
 
   // Gives the kernel a run of a file's pages from a buffer. A page already present, which
   // File.allocate supplies past a file's old end while a fill of the same page can be under way,
@@ -2303,78 +2328,11 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     co_return;
   }
 
-  auto blockSize = reader->blockSize();
-
   // A buffer from this volume, filled and then given to the kernel as the file's pages. From a
   // separate pool from the format's reads, since filling asks the format where the bytes are, and
   // that read must not wait for a buffer this fill holds.
   auto scratch = co_await reader->claim();
-  auto ok = static_cast<bool>(scratch);
-
-  if (ok && active) {
-    // Covers what the reads below do not: holes, short files, and the slack at the end of the last
-    // cluster. map() promises bytes past the file's length read as zero, and volumes do not clear
-    // slack, so zero here.
-    memset(scratch.data(), 0, length);
-  }
-
-  // A file whose bytes are not stored in their final form, or a format that moves bytes itself.
-  // There is no location to ask for, so the format produces them into the buffer, which is why
-  // this is a separate entry point. See services/files.md.
-  if (ok && (file.compressed || format->movesBytes())) {
-    ok = co_await format->fetch(*reader, file.inode, offset, length, scratch.data());
-  } else if (ok) {
-    for (uint64_t done = 0; done < length;) {
-      auto at = offset + done;
-      if (at >= file.size) {
-        break;
-      }
-
-      auto where = co_await format->extent(*reader, file.inode, at, ExtentUse::kRead);
-      if (!where.length) {
-        break;
-      }
-
-      auto want = length - done;
-      if (where.length < want) {
-        want = where.length;
-      }
-
-      // Whole blocks, since that is what the device transfers; the run started on a page boundary
-      // and so on a block boundary.
-      auto blocks = static_cast<uint32_t>(want / blockSize);
-      if (!blocks) {
-        ok = false;
-        break;
-      }
-
-      // A hole: the format names no block. The bytes are zero and already zeroed in the buffer, so
-      // skip it.
-      //
-      // Skip rather than stop: data can follow a hole in a sparse file, and stopping would deliver
-      // the rest of the run as zeroes.
-      if (!where.block) {
-        done += uint64_t{blocks} * blockSize;
-        continue;
-      }
-
-      if (!co_await reader->readInto(where.block, blocks, scratch, done)) {
-        ok = false;
-        break;
-      }
-
-      done += uint64_t{blocks} * blockSize;
-    }
-  }
-
-  // Zero the tail again, since the last block read contains whatever the volume holds after the
-  // file's last byte.
-  if (ok && (file.size > offset)) {
-    auto tail = file.size - offset;
-    if (tail < length) {
-      memset(scratch.data() + tail, 0, length - tail);
-    }
-  }
+  auto ok = scratch && active && co_await readBytes(file, offset, length, scratch.data(), &scratch);
 
   if (ok) {
     ok = supplyPages(file, offset, scratch.pages(), 0, length);
@@ -2401,6 +2359,77 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   }
 
   co_return;
+}
+
+base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t length,
+                                           uint8_t *into, const Held *device) {
+  // Covers what the reads below do not: holes, short files, and the slack at the end of the last
+  // cluster. map() promises bytes past the file's length read as zero, and volumes do not clear
+  // slack, so zero here.
+  memset(into, 0, length);
+
+  // A file whose bytes are not stored in their final form, or a format that moves bytes itself.
+  // There is no location to ask for, so the format produces them into the buffer, which is why
+  // this is a separate entry point. See services/files.md.
+  auto ok = true;
+  if (file.compressed || format->movesBytes()) {
+    ok = co_await format->fetch(*reader, file.inode, offset, length, into);
+  } else if (!device) {
+    ok = false;
+  } else {
+    auto blockSize = reader->blockSize();
+    for (uint64_t done = 0; done < length;) {
+      auto at = offset + done;
+      if (at >= file.size) {
+        break;
+      }
+
+      auto where = co_await format->extent(*reader, file.inode, at, ExtentUse::kRead);
+      if (!where.length) {
+        break;
+      }
+
+      auto want = length - done;
+      if (where.length < want) {
+        want = where.length;
+      }
+
+      // Whole blocks, since that is what the device transfers; the run started on a page
+      // boundary and so on a block boundary.
+      auto blocks = static_cast<uint32_t>(want / blockSize);
+      if (!blocks) {
+        ok = false;
+        break;
+      }
+
+      // A hole: the format names no block. The bytes are zero and already zeroed in the buffer, so
+      // skip it.
+      //
+      // Skip rather than stop: data can follow a hole in a sparse file, and stopping would deliver
+      // the rest of the run as zeroes.
+      if (!where.block) {
+        done += uint64_t{blocks} * blockSize;
+        continue;
+      }
+
+      if (!co_await reader->readInto(where.block, blocks, *device, done)) {
+        ok = false;
+        break;
+      }
+
+      done += uint64_t{blocks} * blockSize;
+    }
+  }
+
+  // Zero the tail again, since the last block read contains whatever the volume holds after the
+  // file's last byte.
+  if (ok && (file.size > offset)) {
+    auto tail = file.size - offset;
+    if (tail < length) {
+      memset(into + tail, 0, length - tail);
+    }
+  }
+  co_return ok;
 }
 
 namespace {
@@ -2499,7 +2528,8 @@ void Volume::State::noted(File &file, uint64_t offset, uint64_t length) {
 void Volume::State::readAhead(File &file, Stream &stream) {
   auto end = roundUp(file.size, kPageSize);
   stream.fetched = std::max(stream.fetched, stream.next);
-  while ((stream.fetched < end) && (stream.fetched < stream.next + stream.window)) {
+  while ((stream.fetched < end) && (stream.fetched < stream.next + stream.window) &&
+         (*aheadHeld + kAheadChunk <= kAheadMemory)) {
     auto chunk = std::make_shared<Chunk>();
     chunk->offset = stream.fetched;
     chunk->length = std::min(kAheadChunk, end - stream.fetched);
@@ -2514,6 +2544,8 @@ void Volume::State::readAhead(File &file, Stream &stream) {
       // The reader goes on as far as it is read ahead, and is filled the ordinary way past that.
       break;
     }
+    chunk->held = aheadHeld;
+    *aheadHeld += chunk->length;
     stream.fetched += chunk->length;
     stream.chunks.push_back(chunk);
     executor.spawn(fetchAhead(file.index, std::move(chunk)));
@@ -2523,12 +2555,23 @@ void Volume::State::readAhead(File &file, Stream &stream) {
 base::Task Volume::State::fetchAhead(size_t index, std::shared_ptr<Chunk> chunk) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fetch ahead");
   auto &file = *files[index];
-  // The chunk's pages begin as zeroes, which bytes past the file's end are.
-  auto ok = active && !file.released &&
-            co_await format->fetch(*reader, file.inode, chunk->offset, chunk->length, chunk->at);
-  if (ok && (file.size < chunk->offset + chunk->length)) {
-    auto kept = (file.size > chunk->offset) ? file.size - chunk->offset : 0;
-    memset(chunk->at + kept, 0, chunk->length - kept);
+  auto ok = active && !file.released;
+  if (ok && (file.compressed || format->movesBytes())) {
+    // Produced by the format into the chunk itself.
+    ok = co_await readBytes(file, chunk->offset, chunk->length, chunk->at, nullptr);
+  } else {
+    // Read by the device into one of the volume's buffers at a time, which only the device's own
+    // buffers can be, and copied into the chunk.
+    for (uint64_t done = 0; ok && (done < chunk->length);) {
+      auto scratch = co_await reader->claim();
+      ok = scratch && active && !file.released;
+      auto piece = std::min<uint64_t>(reader->claimSize(), chunk->length - done);
+      ok = ok && co_await readBytes(file, chunk->offset + done, piece, scratch.data(), &scratch);
+      if (ok) {
+        memcpy(chunk->at + done, scratch.data(), piece);
+      }
+      done += piece;
+    }
   }
   chunk->ok = ok;
   chunk->done = true;

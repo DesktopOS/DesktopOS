@@ -29457,7 +29457,8 @@ static desktop::base::Task withdrawVolume(desktop::base::Executor &executor,
 // afterward applies the intent log (services/storage.md#the-intent-log). A file is made and
 // committed, then rewritten in place, grown and shortened, each followed by fsync, which the log
 // records, and the volume is withdrawn at once. The writeback timer could commit first, which this
-// cannot tell apart, but it comes once in five seconds and this takes a fraction of one.
+// cannot tell apart, but it comes once in five seconds and this takes a fraction of one. A larger
+// file synced beside it reads back whole too, from the device, read ahead of its reader.
 static int keepsWhatFsyncLogged(const char *target) {
   int failures = 0;
   auto path = std::string(target) + "/Logged.bin";
@@ -29503,6 +29504,26 @@ static int keepsWhatFsyncLogged(const char *target) {
   if (!ok) {
     desktop::base::logError("Formatting: writing and syncing %s failed (errno %d).", path.c_str(),
                             errno);
+    return 1;
+  }
+
+  // A larger file, which once the volume is mounted again is read from the device in order, and so
+  // read ahead of its reader (services/files.md#reading-ahead): byte n is n % 251.
+  auto bigPath = std::string(target) + "/Ahead.bin";
+  std::string big(3 * 1024 * 1024 + 4321, '\0');
+  for (size_t at = 0; at < big.size(); ++at) {
+    big[at] = static_cast<char>(at % 251);
+  }
+  auto bigDescriptor = open(bigPath.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  ok = (bigDescriptor >= 0) &&
+       (write(bigDescriptor, big.data(), big.size()) == static_cast<ssize_t>(big.size())) &&
+       !fsync(bigDescriptor);
+  if (bigDescriptor >= 0) {
+    close(bigDescriptor);
+  }
+  if (!ok) {
+    desktop::base::logError("Formatting: writing and syncing %s failed (errno %d).",
+                            bigPath.c_str(), errno);
     return 1;
   }
 
@@ -29561,6 +29582,22 @@ static int keepsWhatFsyncLogged(const char *target) {
     desktop::base::logError("Formatting: %s read back %zu bytes, not the %zu fsync made durable, "
                             "after the volume was withdrawn.",
                             path.c_str(), read.size(), expected.size());
+    ++failures;
+  }
+
+  std::string bigRead;
+  {
+    std::ifstream back(bigPath, std::ios::binary);
+    bigRead.assign(std::istreambuf_iterator<char>(back), std::istreambuf_iterator<char>());
+  }
+  if (bigRead != big) {
+    size_t first = 0;
+    while ((first < std::min(bigRead.size(), big.size())) && (bigRead[first] == big[first])) {
+      ++first;
+    }
+    desktop::base::logError("Formatting: %s read back %zu bytes, differing from what was written "
+                            "from byte %zu, after the volume was withdrawn.",
+                            bigPath.c_str(), bigRead.size(), first);
     ++failures;
   }
   return failures;

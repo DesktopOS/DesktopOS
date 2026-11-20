@@ -58,6 +58,9 @@ public:
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
+  // Nothing but this volume changes what a file holds, so a reader going through one in order is
+  // always read ahead: in fewer, larger device reads, the next while it reads the last.
+  uint64_t readAhead(Inode) const override { return 4 * 1024 * 1024; }
 
   base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
                              uint64_t modified, Entry &into) override;
