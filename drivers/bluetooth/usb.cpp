@@ -199,6 +199,9 @@ base::Task UsbController::readEvents() {
       co_return;
     }
     if (got.ok()) {
+      if (failures) {
+        base::logInfo("%s: events arrive again.", name_.c_str());
+      }
       failures = 0;
       events_.take(memory_ + kEventOffset, got.transferred,
                    [this](const uint8_t *bytes, size_t length) { deliverEvent(bytes, length); });
@@ -212,6 +215,10 @@ base::Task UsbController::readEvents() {
       fail("its event endpoint keeps failing");
       co_return;
     }
+
+    // The packet that failed may have been part of an event, whose rest would otherwise be read as
+    // the start of the next.
+    events_.clear();
     base::logWarning("%s: reading events failed with %ld.", name_.c_str(),
                      static_cast<long>(got.status));
     if (got.status == SystemCallError::kNotReady) {

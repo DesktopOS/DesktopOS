@@ -723,7 +723,8 @@ driver sees kNotReady and may go on. A stall on another endpoint halts it in the
 too, and is left for the class driver's `clearHalt`. Any other error that halts an
 endpoint, such as a transaction error, halts it in the controller only, so Xhci resets the
 endpoint and skips the transfer at once, which then fails with kUnexpected; the next
-transfer on the endpoint runs. The reset starts the controller's data toggle again at DATA0
+transfer on the endpoint runs. A waiting transfer that fails as [selective
+suspend](#selective-suspend) stops its endpoint stays pending instead. The reset starts the controller's data toggle again at DATA0
 and leaves the device's alone, as Linux's hard reset of an endpoint does, so a device whose
 next packet carries DATA1 has it ignored as a repeat. Interrupt endpoints instead have a page of their own and a lock of
 their own, and never time out: an interrupt IN stays pending until the device reports,
@@ -782,7 +783,13 @@ A hub that wakes with devices behind it still suspended waits the two seconds. T
   signal a remote wakeup, and is not suspended if its configuration says it cannot.
   Each endpoint with a waiting transfer is stopped and pointed back at the transfer,
   since a controller may move past a stopped one (QEMU's does); a transfer the stop
-  ends partway completes with what it moved. Then the port is suspended: a root
+  ends partway completes with what it moved. The stop can instead find the endpoint
+  halted by an error, answering with a context state error: on the laptop, twice
+  after waking from S3, the Bluetooth controller's event endpoint, a full-speed
+  device's polled with split transactions through a hub, halted as it was stopped,
+  the second time with a split transaction error. As Linux does, the endpoint is then
+  reset, the device's data toggle is cleared with `ClearFeature(ENDPOINT_HALT)`, and
+  the transfer stays pending with no error for the class driver. Then the port is suspended: a root
   port's link goes to U3, and a hub port is given `PORT_SUSPEND`.
 - **Remote wakeup.** A root port whose device signals moves to Resume and reports a
   port status change. Xhci drives the resume for 40 ms, Linux's `USB_RESUME_TIMEOUT`

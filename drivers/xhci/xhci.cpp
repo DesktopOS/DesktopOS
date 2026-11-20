@@ -105,6 +105,11 @@ struct Endpoint {
   DmaPool::Allocation bounce;
   std::unique_ptr<base::AsyncMutex> lock;
 
+  // While suspendDevice stops the endpoint: a transfer event with an error then leaves the waiting
+  // transfer pending, and `stopError` keeps its completion code. See suspendDevice.
+  bool stopping = false;
+  unsigned stopError = 0;
+
   unsigned transferType() const { return attributes & 3; }
   bool pollsIndefinitely() const { return transferType() == kTransferInterrupt; }
 };
@@ -784,13 +789,16 @@ public:
     if (!halted) {
       auto stopped = co_await command({0, 0, trbType(kTrbStopEndpoint) | target}, true);
 
-      // Halted after all, by an error whose event the timeout overtook.
-      halted = !stopped.ok && (stopped.code == kCompletionContextState);
-      if (!stopped.ok && !halted) {
+      // Not running: halted after all, by an error whose event the timeout overtook, or stopped
+      // already, which needs only the dequeue pointer moved.
+      auto state = stopped.ok ? kEndpointStopped : endpointState(device, endpoint);
+      halted = state == kEndpointHalted;
+      if (!stopped.ok &&
+          ((stopped.code != kCompletionContextState) || (!halted && (state != kEndpointStopped)))) {
         base::logWarning("%s: could not stop endpoint %02x of USB %04x:%04x after a transfer it "
-                         "did not finish: completion code %u.",
+                         "did not finish: completion code %u, endpoint %s.",
                          name_.c_str(), endpoint.address, device.vendor, device.product,
-                         stopped.code);
+                         stopped.code, endpointStateName(state));
         co_return false;
       }
     }
@@ -1323,12 +1331,22 @@ private:
 
             auto pointer = event.parameter & ~uint64_t{0xf};
             auto residual = event.status & 0xffffff;
+            auto stopped = (code == kCompletionStopped) ||
+                           (code == kCompletionStoppedLengthInvalid) ||
+                           (code == kCompletionStoppedShort);
+
+            // Stopping an endpoint can instead cut the transaction under way short with an error
+            // that halts it, which suspendDevice resets; the waiting transfer stays pending.
+            if (endpoint->stopping && endpoint->completion.waits && !stopped &&
+                (code != kCompletionSuccess) && (code != kCompletionShort)) {
+              endpoint->stopError = code;
+              continue;
+            }
 
             // Stopping an endpoint for a selective suspend ends what it was doing. A waiting
             // transfer that had moved nothing stays pending, and suspendDevice points the endpoint
             // back at it; one that had moved something completes with that, as if short.
-            if ((code == kCompletionStopped) || (code == kCompletionStoppedLengthInvalid) ||
-                (code == kCompletionStoppedShort)) {
+            if (stopped) {
               auto requested = endpoint->completion.requested;
               auto moved = (code == kCompletionStoppedLengthInvalid)
                                ? 0u
@@ -1539,6 +1557,20 @@ private:
 
   uint32_t *deviceContext(Device &device, unsigned index) {
     return reinterpret_cast<uint32_t *>(device.deviceContext.memory + index * contextSize_);
+  }
+
+  // The endpoint's state as the controller keeps it in the output device context (xHCI 1.2,
+  // 6.2.3), which says why a command answered kCompletionContextState.
+  static constexpr unsigned kEndpointRunning = 1;
+  static constexpr unsigned kEndpointHalted = 2;
+  static constexpr unsigned kEndpointStopped = 3;
+  unsigned endpointState(Device &device, const Endpoint &endpoint) {
+    return deviceContext(device, endpoint.dci)[0] & 7;
+  }
+
+  static const char *endpointStateName(unsigned state) {
+    static const char *const kNames[] = {"disabled", "running", "halted", "stopped", "in error"};
+    return (state < std::size(kNames)) ? kNames[state] : "in a reserved state";
   }
 
   void buildSlotContext(Device &device, uint32_t *slot, unsigned entries) {
@@ -2590,20 +2622,52 @@ private:
       if (!completion.active || completion.done || !completion.waits) {
         continue;
       }
-      auto stop = co_await command(
-          {0, 0,
-           trbType(kTrbStopEndpoint) | (endpoint.dci << 16) | (1u << 23) | (device.slot << 24)},
-          true);
+      auto target = (endpoint.dci << 16) | (device.slot << 24);
+      endpoint.stopping = true;
+      endpoint.stopError = 0;
+      auto stop = co_await command({0, 0, trbType(kTrbStopEndpoint) | (1u << 23) | target}, true);
+
+      // The stop can instead find the endpoint halted by an error in the transaction under way,
+      // and answer that it was not running. On the laptop the Bluetooth controller's event
+      // endpoint, polled with split transactions through a hub, has halted so as it was stopped. As
+      // Linux does (xhci_handle_cmd_stop_ep), the endpoint is reset, which starts the controller's
+      // data toggle again at DATA0; ClearFeature(ENDPOINT_HALT) starts the device's again too (USB
+      // 2.0, 9.4.5), so that neither side takes the other's next packet for a repeat. The transfer
+      // stays pending, as a stopped one does, and the class driver never hears of it.
+      auto state = stop.ok ? kEndpointStopped : endpointState(device, endpoint);
+      if (!stop.ok && (stop.code == kCompletionContextState) && (state == kEndpointHalted)) {
+        auto reset = co_await command({0, 0, trbType(kTrbResetEndpoint) | target}, true);
+        if (reset.ok) {
+          stop = reset;
+          SetupPacket clear{0x02, kRequestClearFeature, kFeatureEndpointHalt, endpoint.address, 0};
+          auto cleared = co_await controlTransfer(device, clear, nullptr, true);
+          base::logInfo("%s: stopping endpoint %02x of USB %04x:%04x to suspend it halted it, its "
+                        "transfer ending with completion code %u; reset it%s%s.",
+                        name_.c_str(), endpoint.address, device.vendor, device.product,
+                        endpoint.stopError, cleared.ok ? "" : ", but the device's toggle was not: ",
+                        cleared.ok ? "" : cleared.why().c_str());
+        }
+      }
+
       auto pointer = (completion.active && !completion.done)
                          ? endpoint.ring.pointerTo(completion.expected)
                          : endpoint.ring.next();
-      auto pointed = co_await command(
-          {pointer, 0, trbType(kTrbSetDequeue) | (endpoint.dci << 16) | (device.slot << 24)}, true);
+      auto pointed = co_await command({pointer, 0, trbType(kTrbSetDequeue) | target}, true);
+      endpoint.stopping = false;
       if (!stop.ok || !pointed.ok) {
         base::logWarning("%s: could not stop endpoint %02x of USB %04x:%04x to suspend it: "
-                         "completion codes %u and %u.",
+                         "completion codes %u and %u, endpoint %s.",
                          name_.c_str(), endpoint.address, device.vendor, device.product, stop.code,
-                         pointed.code);
+                         pointed.code, endpointStateName(endpointState(device, endpoint)));
+
+        // An error the stop kept from the transfer goes to it after all, so that endpointTransfer
+        // resets the endpoint and the class driver tries again, rather than waiting forever on an
+        // endpoint the controller has halted.
+        if (endpoint.stopError && completion.active && !completion.done) {
+          completion.code = endpoint.stopError;
+          complete(completion);
+          activeTransfers_[device.slot][endpoint.dci] = nullptr;
+        }
         stopped = false;
         break;
       }
