@@ -749,13 +749,13 @@ private:
   ui::files::PreviewWindow preview_{
       {.decode =
            [this](std::string path, ui::files::Decoding decoding, uint64_t request) {
-             ui::files::decode(previewer_, host, preview_, lifetime_, std::move(path), decoding,
-                               request);
+             ui::files::decode(previewer_, host, preview_.pane(), lifetime_, std::move(path),
+                               decoding, request);
            },
        .stop = [this] { previewer_.stop(); },
        .ask =
            [this](uint64_t request, ui::files::Asking asking) {
-             ui::files::ask(previewer_, host, preview_, lifetime_, request, asking);
+             ui::files::ask(previewer_, host, preview_.pane(), lifetime_, request, asking);
            }}};
   ui::Commands commands_;
 

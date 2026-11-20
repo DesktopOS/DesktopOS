@@ -112,19 +112,29 @@ inline constexpr uint64_t kSettle = 250000; // microseconds
 
 // Decodes `path` with `previewer` as a host's asynchronous work, as `decoding` says, at the scale
 // of the host's window and as many pixels as its screen has for 0, and gives what it answers to the
-// window's decoded() unless `owner` has been canceled, drawing it when it arrives; then gives an
-// animation's frames to the window's frame() as each is due, or plays a recording or film and
-// gives where it has got to to the window's played(), and a film's pictures to its frame(), until
-// the previewer moves on. One asked to settle waits
-// kSettle first, and decodes only if the window still wants it. For
-// PreviewWindow::Options::decode, with the previewer's stop() for its stop.
-Export void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window,
-                   const Lifetime &owner, std::string path, Decoding decoding, uint64_t request);
+// pane's decoded() unless `owner` has been canceled, drawing it when it arrives; then gives an
+// animation's frames to the pane's frame() as each is due, or plays a recording or film and gives
+// where it has got to to the pane's played(), and a film's pictures to its frame(), until the
+// previewer moves on. One asked to settle waits kSettle first, and decodes only if the pane still
+// wants it. For PreviewPane::Options::decode, with the previewer's stop() for its stop.
+Export void decode(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
+                   std::string path, Decoding decoding, uint64_t request);
+
+// Decodes `path` with `previewer` for the host's window as decode() does, without giving it to a
+// pane: for a viewer decoding the file it shows next while it shows another. The helper waits,
+// neither playing nor giving frames, until present() gives its answer to a pane.
+Export base::Async<Preview> decodeAhead(Previewer &previewer, WindowHost &host, std::string path,
+                                        Decoding decoding);
+
+// Gives `preview`, the answer to the decode `previewer` made last with decodeAhead(), to the pane
+// as the answer to its `request`, as a host's asynchronous work, and goes on as decode() does.
+Export void present(Previewer &previewer, WindowHost &host, PreviewPane &pane,
+                    const Lifetime &owner, uint64_t request, Preview preview);
 
 // Does what a person asked of what the decode `request` answered with `previewer`, as a host's
-// asynchronous work, and gives the answer to the window unless `owner` has been canceled: a page to
+// asynchronous work, and gives the answer to the pane unless `owner` has been canceled: a page to
 // paged(), or a recording that cannot play to played(). Where a recording has got to reaches the
-// window through decode(), which follows it. For PreviewWindow::Options::ask.
-Export void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window,
-                const Lifetime &owner, uint64_t request, Asking asking);
+// pane through decode(), which follows it. For PreviewPane::Options::ask.
+Export void ask(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
+                uint64_t request, Asking asking);
 } // namespace desktop::ui::files

@@ -28,7 +28,7 @@
 #include <window/window.h>
 
 // Showing a file through Previewer (apps/previewer/main.cpp), which decodes it, and showing what it
-// answers. See library/ui/files.md#previews.
+// answers in a pane. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 namespace {
 
@@ -656,8 +656,8 @@ base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
 }
 
 namespace {
-// A film's pictures, given to the window as the helper gives them, until the previewer moves on.
-base::Task pictures(Previewer &previewer, WindowHost *host, PreviewWindow *window,
+// A film's pictures, given to the pane as the helper gives them, until the previewer moves on.
+base::Task pictures(Previewer &previewer, WindowHost *host, PreviewPane *pane,
                     std::weak_ptr<bool> token, uint64_t request) {
   for (;;) {
     auto picture = co_await previewer.picture();
@@ -665,45 +665,63 @@ base::Task pictures(Previewer &previewer, WindowHost *host, PreviewWindow *windo
     if (!picture || !held || !*held) {
       break;
     }
-    window->frame(request, std::move(picture));
+    pane->frame(request, std::move(picture));
     host->invalidate();
   }
 }
 
-base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWindow *window,
-                             std::weak_ptr<bool> token, std::string path, Decoding decoding,
-                             float scale, display::color::Primaries primaries, uint64_t request) {
+// How a file is decoded for `host`'s window: at its scale, in the space it draws in, and at as many
+// pixels as its screen has where `decoding` says none.
+struct Target {
+  Decoding decoding;
+  float scale = 1;
+  display::color::Primaries primaries = display::color::kSrgb;
+};
+
+Target targetOf(WindowHost &host, Decoding decoding) {
+  const auto &configuration = host.window().configuration();
+  auto configured = configuration.scale ? configuration.scale : window::kUnitScale;
+  Target target;
+  target.scale = static_cast<float>(configured) / static_cast<float>(window::kUnitScale);
+  // As many pixels as the screen has, as the most a window there may show, or a 4K screen's before
+  // the compositor has said.
+  if (decoding.width == 0 || decoding.height == 0) {
+    decoding.width = configuration.largestWidth
+                         ? window::pixelsFor(configuration.largestWidth, configured)
+                         : kUnknownScreenWidth;
+    decoding.height = configuration.largestHeight
+                          ? window::pixelsFor(configuration.largestHeight, configured)
+                          : kUnknownScreenHeight;
+  }
+  target.decoding = decoding;
+  // In the space the window draws in, where its output composes wide, so a picture keeps its
+  // gamut; one shown after the window moves to another output is converted as it is drawn.
+  target.primaries = configuration.colorPrimaries;
+  return target;
+}
+
+// Gives the pane what `previewer` decoded, then an animation's frames as each is due, or plays a
+// recording or film and gives where it has got to, and a film's pictures, until the previewer
+// moves on.
+base::Async<bool> presentInto(Previewer &previewer, WindowHost *host, PreviewPane *pane,
+                              std::weak_ptr<bool> token, uint64_t request, Preview preview) {
   auto alive = [&token] {
     auto held = token.lock();
     return held && *held;
   };
-  if (decoding.settle) {
-    // Each step of a resize asks again, superseding this, so only the last decodes.
-    auto timer = base::Timer::create();
-    timer.set(base::deadlineAfter(std::chrono::microseconds(kSettle)));
-    (void)co_await base::Awaitable(previewer.executor(), timer.handle());
-    if (!alive() || !window->wants(request)) {
-      co_return true;
-    }
-  }
-  auto preview = co_await previewer.decode(std::move(path), decoding.width, decoding.height, scale,
-                                           decoding.fill, decoding.page, primaries);
-  if (!alive()) {
-    co_return true;
-  }
   auto decoded = preview.status == Preview::Status::Decoded;
   auto animated = decoded && preview.kind == Preview::Kind::Animation;
   auto video = decoded && preview.kind == Preview::Kind::Video;
   auto sound = decoded && (preview.kind == Preview::Kind::Sound || video);
-  window->decoded(request, std::move(preview));
+  pane->decoded(request, std::move(preview));
   if (video) {
-    previewer.executor().spawn(pictures(previewer, host, window, token, request));
+    previewer.executor().spawn(pictures(previewer, host, pane, token, request));
   }
   if (sound) {
-    // A recording or film plays as it is shown, and the window follows it.
+    // A recording or film plays as it is shown, and the pane follows it.
     host->invalidate();
     if (!co_await previewer.play() && alive()) {
-      window->played(request, {.unavailable = true});
+      pane->played(request, {.unavailable = true});
       host->invalidate();
     }
     uint64_t since = 0;
@@ -712,7 +730,7 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
         break;
       }
       since = played->generation;
-      window->played(request, played->playback);
+      pane->played(request, played->playback);
       host->invalidate();
     }
     co_return true;
@@ -725,15 +743,42 @@ base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewWind
     if (!alive()) {
       break;
     }
-    window->frame(request, std::move(frame));
+    pane->frame(request, std::move(frame));
     host->invalidate();
   }
   co_return true;
 }
+
+base::Async<bool> decodeInto(Previewer &previewer, WindowHost *host, PreviewPane *pane,
+                             std::weak_ptr<bool> token, std::string path, Decoding decoding,
+                             uint64_t request) {
+  auto alive = [&token] {
+    auto held = token.lock();
+    return held && *held;
+  };
+  if (decoding.settle) {
+    // Each step of a resize asks again, superseding this, so only the last decodes.
+    auto timer = base::Timer::create();
+    timer.set(base::deadlineAfter(std::chrono::microseconds(kSettle)));
+    (void)co_await base::Awaitable(previewer.executor(), timer.handle());
+    if (!alive() || !pane->wants(request)) {
+      co_return true;
+    }
+  }
+  // Read once the wait is over, so the window's screen and space are the latest.
+  auto target = targetOf(*host, decoding);
+  auto preview = co_await previewer.decode(
+      std::move(path), target.decoding.width, target.decoding.height, target.scale,
+      target.decoding.fill, target.decoding.page, target.primaries);
+  if (!alive()) {
+    co_return true;
+  }
+  co_return co_await presentInto(previewer, host, pane, token, request, std::move(preview));
+}
 } // namespace
 
 namespace {
-base::Async<bool> askInto(Previewer &previewer, PreviewWindow *window, std::weak_ptr<bool> token,
+base::Async<bool> askInto(Previewer &previewer, PreviewPane *pane, std::weak_ptr<bool> token,
                           uint64_t request, Asking asking) {
   auto alive = [&token] {
     auto held = token.lock();
@@ -743,13 +788,13 @@ base::Async<bool> askInto(Previewer &previewer, PreviewWindow *window, std::weak
   case Asking::Kind::Page: {
     auto image = co_await previewer.page(asking.page);
     if (alive()) {
-      window->paged(request, asking.page, std::move(image));
+      pane->paged(request, asking.page, std::move(image));
     }
     break;
   }
   case Asking::Kind::Play:
     if (!co_await previewer.play() && alive()) {
-      window->played(request, {.unavailable = true});
+      pane->played(request, {.unavailable = true});
     }
     break;
   case Asking::Kind::Pause:
@@ -763,34 +808,34 @@ base::Async<bool> askInto(Previewer &previewer, PreviewWindow *window, std::weak
 }
 } // namespace
 
-void ask(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
+void ask(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
          uint64_t request, Asking asking) {
-  host.perform([&previewer, window = &window, token = owner.token(), request, asking] {
-    return askInto(previewer, window, token, request, asking);
+  host.perform([&previewer, pane = &pane, token = owner.token(), request, asking] {
+    return askInto(previewer, pane, token, request, asking);
   });
 }
 
-void decode(Previewer &previewer, WindowHost &host, PreviewWindow &window, const Lifetime &owner,
+void decode(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
             std::string path, Decoding decoding, uint64_t request) {
-  const auto &configuration = host.window().configuration();
-  auto configured = configuration.scale ? configuration.scale : window::kUnitScale;
-  auto scale = static_cast<float>(configured) / static_cast<float>(window::kUnitScale);
-  // As many pixels as the screen has, as the most a window there may show, or a 4K screen's before
-  // the compositor has said.
-  if (decoding.width == 0 || decoding.height == 0) {
-    decoding.width = configuration.largestWidth
-                         ? window::pixelsFor(configuration.largestWidth, configured)
-                         : kUnknownScreenWidth;
-    decoding.height = configuration.largestHeight
-                          ? window::pixelsFor(configuration.largestHeight, configured)
-                          : kUnknownScreenHeight;
-  }
-  // In the space the window draws in, where its output composes wide, so a picture keeps its
-  // gamut; one shown after the window moves to another output is converted as it is drawn.
-  auto primaries = configuration.colorPrimaries;
-  host.perform([&previewer, host = &host, window = &window, token = owner.token(),
-                path = std::move(path), decoding, scale, primaries, request] {
-    return decodeInto(previewer, host, window, token, path, decoding, scale, primaries, request);
+  host.perform([&previewer, host = &host, pane = &pane, token = owner.token(),
+                path = std::move(path), decoding, request] {
+    return decodeInto(previewer, host, pane, token, path, decoding, request);
+  });
+}
+
+base::Async<Preview> decodeAhead(Previewer &previewer, WindowHost &host, std::string path,
+                                 Decoding decoding) {
+  auto target = targetOf(host, decoding);
+  co_return co_await previewer.decode(std::move(path), target.decoding.width,
+                                      target.decoding.height, target.scale, target.decoding.fill,
+                                      target.decoding.page, target.primaries);
+}
+
+void present(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
+             uint64_t request, Preview preview) {
+  host.perform([&previewer, host = &host, pane = &pane, token = owner.token(), request,
+                preview = std::move(preview)]() mutable {
+    return presentInto(previewer, host, pane, token, request, std::move(preview));
   });
 }
 

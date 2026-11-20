@@ -10,8 +10,9 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste, a drop or a delete. |
-| PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection, which Space opens and closes and which follows the selection. |
-| Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a picture for a preview in a helper restricted to reading that one file. |
+| PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window shows one. |
+| PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
+| Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
@@ -239,7 +240,7 @@ unreadable, or no longer there. With nothing selected it says so. Each file but 
 and its contents, not its name, decide what it is; until its answer comes, the window shows nothing,
 at the size it had.
 
-The window sizes itself to what it shows (`PreviewWindow::size`, a [fitted dialog](README.md#declared-popups)):
+The window sizes itself to what it shows (`PreviewWindow::size`, a [fitted dialog](README.md#declared-popups), from `PreviewPane::fit`):
 a picture at its size in device pixels, and text wide enough for its longest line and tall enough
 for all of it, each with the status line below, or a card 360 by 280 units for anything else. It
 first opens once the first file's answer has come (`ready`), at that size, and takes each new size
@@ -251,13 +252,14 @@ no smaller than a frame can be, so a tiny picture or a line of text is centered 
 below it. A person moving it leaves it where they put it.
 
 Once a person resizes it by its frame, which its [room](README.md#declared-popups) says
-(`Room::resized` and `Room::given`), it keeps the size they gave it until it is closed, whichever
+(`Room::resized` and `Room::given`), it gives its pane that size (`PreviewPane::give`) and keeps it until it
+is closed, whichever
 file it shows, and shows what it can at that size: text wraps and scrolls within it, and a picture,
 an animation, a page or a specimen is made smaller or larger to fit, keeping its proportions
 (`ImageSize::Fit`). Each file shown from then on is decoded for that size, the window's content
 but for the status line in device pixels, and anything scalable, an SVG, a page or a specimen, is
 drawn to fill it rather than at its own size (`Decoding::fill`). What is shown is decoded again
-as the size changes where that shows it better (`PreviewWindow::redecode`): anything scalable that
+as the size changes where that shows it better (`PreviewPane::redecode`): anything scalable that
 would be drawn two pixels or more larger or smaller, on the page it shows, and a picture decoded
 smaller than it is that would be shown larger than it was decoded, never past its own size. Since
 each step of a person's drag asks again, the owner waits a quarter of a second first
@@ -267,14 +269,17 @@ answer fails; an animation decoded again starts from its first frame. A picture 
 of itself is only ever as large as it is. Opened again, the window sizes itself to what it shows
 once more.
 
-The window decodes nothing itself: it asks its owner to decode each file (`Options::decode`), for
-the size a person gave it or otherwise for as many pixels as the screen has, so a picture larger
-than that is shown at that size, and the owner gives the answer back (`decoded`), an animation's later frames one at a time (`frame`), the pages a
-person turns to, which it asks for through `Options::ask` (`paged`), and where a recording has got
-to (`played`), so the window runs in the `declarative controls` host test, which checks its sizes,
-pages and recordings too, and its decoding again as a person resizes it. An answer for a file no longer shown is dropped, and a folder, or the window
-closing, stops the decode under way (`Options::stop`). The Files application and the Open service's
-file dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work.
+The pane decodes nothing itself: it asks its owner to decode each file (`Options::decode`), for
+the size it was given or otherwise for as many pixels as the screen has, so a picture larger than
+that is shown at that size, and the owner gives the answer back to the pane (`decoded`), an
+animation's later frames one at a time (`frame`), the pages a person turns to, which it asks for
+through `Options::ask` (`paged`), and where a recording has got to (`played`), so the window and
+its pane run in the `declarative controls` host test, which checks their sizes, pages and
+recordings too, and decoding again as a person resizes the window or its owner gives the pane
+another size. An answer for a file no longer shown is dropped, and a folder, or the window closing,
+stops the decode under way (`Options::stop`). The Files application and the Open service's file
+dialogs decode with `ui::files::decode`, which runs `Previewer` as the window host's work; with
+`decodeAhead` and `present` an owner decodes the file it shows next ahead of showing it.
 
 ### Decoding pictures and reading text
 
@@ -382,7 +387,7 @@ again at a new size, and the last for one past it), the number of pages and the 
 document's information gives, and `page` draws any other, which
 `Previewer::page` asks for. The window shows the page as it shows a picture, with its status line
 saying which page it is, `Page 2 of 12, PDF, 1.2 MB`, after buttons going to the page before and
-the page after (`PreviewWindow::turn`), each enabled while there is one. They ask the owner through
+the page after (`PreviewPane::turn`), each enabled while there is one. They ask the owner through
 `Options::ask`, which `ui::files::ask` answers with the page, given to `paged`; a person pressing
 again before a page arrives asks for the one after that, and only the page asked for last is shown.
 A page that could not be drawn leaves the one before.

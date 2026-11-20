@@ -3599,8 +3599,8 @@ void previewing() {
   pixels.allocN32Pixels(800, 400);
   pixels.eraseColor(SK_ColorRED);
   pixels.setImmutable();
-  window.decoded(asked[0].request,
-                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  window.pane().decoded(asked[0].request,
+                        {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
   check(window.ready(), "and then opens");
   ui::Tree tree;
   auto popup = declared(tree);
@@ -3626,13 +3626,13 @@ void previewing() {
   check(asked.size() == 2 && asked[1].path == "/Pictures/notes.txt" &&
             window.title() == "notes.txt",
         "it follows the selection");
-  window.decoded(asked[0].request,
-                 {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
+  window.pane().decoded(asked[0].request,
+                        {files::Preview::Status::Decoded, "PNG", 640, 320, pixels.asImage()});
   declared(tree);
   check(window.ready() && !tree.find("picture") && !tree.find("name") &&
             sized(800, 400 + ui::kStatusBarHeight),
         "an earlier answer is ignored, and the window shows nothing at its size meanwhile");
-  window.decoded(asked[1].request, {files::Preview::Status::Unknown});
+  window.pane().decoded(asked[1].request, {files::Preview::Status::Unknown});
   declared(tree);
   check(text(tree, "name") == "notes.txt" && text(tree, "kind") == "12 bytes" &&
             !tree.find("why") &&
@@ -3650,9 +3650,9 @@ void previewing() {
                                           {"Album", true, 0, 0}}});
   browser.select("notes.txt");
   window.follow(browser.selection());
-  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
-                                        .format = "Text",
-                                        .text = "First line\nsecond, which is longer\n"});
+  window.pane().decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
+                                               .format = "Text",
+                                               .text = "First line\nsecond, which is longer\n"});
   declared(tree);
   const auto *shown = tree.find("text");
   check(shown && ui::editor::Editor::options(*shown).readOnly &&
@@ -3673,7 +3673,7 @@ void previewing() {
                                           {"Album", true, 0, 0}}});
   browser.select("notes.txt");
   window.follow(browser.selection());
-  window.decoded(
+  window.pane().decoded(
       asked.back().request,
       {.status = files::Preview::Status::Decoded, .format = "Text", .text = wide, .partial = true});
   declared(tree);
@@ -3696,52 +3696,53 @@ void previewing() {
   second.allocN32Pixels(80, 40);
   second.eraseColor(SK_ColorBLUE);
   second.setImmutable();
-  window.decoded(animation, {.status = files::Preview::Status::Decoded,
-                             .format = "GIF",
-                             .width = 80,
-                             .height = 40,
-                             .image = first.asImage(),
-                             .kind = files::Preview::Kind::Animation});
+  window.pane().decoded(animation, {.status = files::Preview::Status::Decoded,
+                                    .format = "GIF",
+                                    .width = 80,
+                                    .height = 40,
+                                    .image = first.asImage(),
+                                    .kind = files::Preview::Kind::Animation});
   declared(tree);
   check(text(tree, "about") == "80 × 40 GIF, animated, 1.5 KB", "an animation says it is one");
   auto secondFrame = second.asImage();
-  window.frame(animation, secondFrame);
-  check(window.preview().image == secondFrame && sized(80, 40 + ui::kStatusBarHeight),
+  window.pane().frame(animation, secondFrame);
+  check(window.pane().preview().image == secondFrame && sized(80, 40 + ui::kStatusBarHeight),
         "and shows each frame in place of the last, at the same size");
   browser.select("notes.txt");
   window.follow(browser.selection());
-  window.frame(animation, first.asImage());
-  check(!window.preview().image, "a frame of a file no longer shown is ignored");
+  window.pane().frame(animation, first.asImage());
+  check(!window.pane().preview().image, "a frame of a file no longer shown is ignored");
 
   // A document shows a page at a time, with buttons asking for the one before it and after it.
   browser.select("photo.png");
   window.follow(browser.selection());
   auto document = asked.back().request;
-  window.decoded(document, {.status = files::Preview::Status::Decoded,
-                            .format = "PDF",
-                            .width = 612,
-                            .height = 792,
-                            .image = first.asImage(),
-                            .kind = files::Preview::Kind::Document,
-                            .pages = 3});
+  window.pane().decoded(document, {.status = files::Preview::Status::Decoded,
+                                   .format = "PDF",
+                                   .width = 612,
+                                   .height = 792,
+                                   .image = first.asImage(),
+                                   .kind = files::Preview::Kind::Document,
+                                   .pages = 3});
   declared(tree);
   check(text(tree, "about") == "Page 1 of 3, PDF, 1.5 KB" && tree.find("next") &&
             !tree.find("previous")->element.enabled && tree.find("next")->element.enabled,
         "a document says which of its pages it shows, and can go only forward from the first");
-  window.turn(1);
-  window.turn(1);
+  window.pane().turn(1);
+  window.pane().turn(1);
   declared(tree);
   check(askings.size() == 2 && askings[1].first == document &&
             askings[1].second.kind == files::Asking::Kind::Page && askings[1].second.page == 2 &&
             text(tree, "about") == "Page 3 of 3, PDF, 1.5 KB" &&
             !tree.find("next")->element.enabled,
         "the next page is asked for, from the one asked for last");
-  window.paged(document, 1, second.asImage());
-  check(window.preview().page == 0, "a page asked for before the last is not shown");
+  window.pane().paged(document, 1, second.asImage());
+  check(window.pane().preview().page == 0, "a page asked for before the last is not shown");
   auto third = second.asImage();
-  window.paged(document, 2, third);
-  check(window.preview().page == 2 && window.preview().image == third, "the last one asked for is");
-  window.turn(1);
+  window.pane().paged(document, 2, third);
+  check(window.pane().preview().page == 2 && window.pane().preview().image == third,
+        "the last one asked for is");
+  window.pane().turn(1);
   check(askings.size() == 2, "and there is none after the last");
   browser.select("notes.txt");
   window.follow(browser.selection());
@@ -3750,28 +3751,28 @@ void previewing() {
   browser.select("photo.png");
   window.follow(browser.selection());
   auto recording = asked.back().request;
-  window.decoded(recording, {.status = files::Preview::Status::Decoded,
-                             .format = "MP3",
-                             .kind = files::Preview::Kind::Sound,
-                             .title = "A Song",
-                             .artist = "Someone",
-                             .album = "Somewhere",
-                             .length = 245000});
-  window.played(recording, {.position = 65000, .playing = true});
+  window.pane().decoded(recording, {.status = files::Preview::Status::Decoded,
+                                    .format = "MP3",
+                                    .kind = files::Preview::Kind::Sound,
+                                    .title = "A Song",
+                                    .artist = "Someone",
+                                    .album = "Somewhere",
+                                    .length = 245000});
+  window.pane().played(recording, {.position = 65000, .playing = true});
   declared(tree);
   check(text(tree, "name") == "A Song" && text(tree, "by") == "Someone — Somewhere" &&
             text(tree, "about") == "MP3, 4:05, 1.5 KB" && text(tree, "time") == "1:05 / 4:05" &&
             text(tree, "play") == "Pause" && tree.find("position"),
         "a recording shows its tags, its length, where it has got to and a button pausing it");
   auto asks = askings.size();
-  window.playOrPause();
+  window.pane().playOrPause();
   declared(tree);
   check(askings.size() == asks + 1 && askings.back().second.kind == files::Asking::Kind::Pause &&
             text(tree, "play") == "Play",
         "which asks for it to pause, and then offers to play it");
-  window.played(recording, {.unavailable = true});
+  window.pane().played(recording, {.unavailable = true});
   declared(tree);
-  window.played(recording, {.position = 0});
+  window.pane().played(recording, {.position = 0});
   declared(tree);
   check(text(tree, "why") == "There is no sound output to play it on." && !tree.find("play"),
         "one that cannot play says why, until it plays");
@@ -3781,12 +3782,13 @@ void previewing() {
   // An archive lists its entries in a table, under its format and how many there are.
   browser.select("photo.png");
   window.follow(browser.selection());
-  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
-                                        .format = "tar archive, gzip",
-                                        .partial = true,
-                                        .kind = files::Preview::Kind::Listing,
-                                        .entries = {{"docs/", true, std::nullopt, 1700000000},
-                                                    {"docs/readme.txt", false, 2048, 1700000000}}});
+  window.pane().decoded(asked.back().request,
+                        {.status = files::Preview::Status::Decoded,
+                         .format = "tar archive, gzip",
+                         .partial = true,
+                         .kind = files::Preview::Kind::Listing,
+                         .entries = {{"docs/", true, std::nullopt, 1700000000},
+                                     {"docs/readme.txt", false, 2048, 1700000000}}});
   declared(tree);
   check(text(tree, "about") == "tar archive, gzip, the first 2 items, 1.5 KB" &&
             tree.find("entries") && sized(560, 26 + 3 * 18 + ui::kStatusBarHeight),
@@ -3797,20 +3799,20 @@ void previewing() {
   // A document shows the picture it carries under its title and kind, or, carrying none, its kind.
   browser.select("photo.png");
   window.follow(browser.selection());
-  window.decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
-                                        .format = "Word document",
-                                        .width = 80,
-                                        .height = 40,
-                                        .image = first.asImage(),
-                                        .kind = files::Preview::Kind::Carried,
-                                        .title = "Report"});
+  window.pane().decoded(asked.back().request, {.status = files::Preview::Status::Decoded,
+                                               .format = "Word document",
+                                               .width = 80,
+                                               .height = 40,
+                                               .image = first.asImage(),
+                                               .kind = files::Preview::Kind::Carried,
+                                               .title = "Report"});
   declared(tree);
   check(text(tree, "about") == "Report, Word document, 1.5 KB",
         "a document's picture is named by its title and kind");
   browser.select("notes.txt");
   window.follow(browser.selection());
-  window.decoded(asked.back().request,
-                 {.status = files::Preview::Status::Unknown, .format = "Excel workbook"});
+  window.pane().decoded(asked.back().request,
+                        {.status = files::Preview::Status::Unknown, .format = "Excel workbook"});
   declared(tree);
   check(text(tree, "kind") == "Excel workbook, 4.4 KB", "one carrying none says what it is");
 
@@ -3820,7 +3822,8 @@ void previewing() {
 
   browser.select("photo.png");
   window.follow(browser.selection());
-  window.decoded(asked.back().request, {files::Preview::Status::TooLarge, "PNG", 90000, 90000});
+  window.pane().decoded(asked.back().request,
+                        {files::Preview::Status::TooLarge, "PNG", 90000, 90000});
   declared(tree);
   check(text(tree, "why") == "This picture is too large to preview.",
         "a picture that could not be decoded says why");
@@ -3848,20 +3851,20 @@ void previewing() {
   played.status = files::Preview::Status::Decoded;
   played.kind = files::Preview::Kind::Sound;
   played.format = "WAV";
-  window.decoded(asked.back().request, std::move(played));
+  window.pane().decoded(asked.back().request, std::move(played));
   command = window.command(browser, false);
   check(command.enabled && command.checked == true, "while it is open, Preview closes it");
   before = stopped;
   command.run();
-  check(!window.shown() && !window.item(), "and closes it");
+  check(!window.shown() && !window.pane().item(), "and closes it");
   check(stopped == before + 1, "stopping the helper kept for what it showed, which may be playing");
 
   // Once a person resizes it, files are decoded for the size they gave it, and what is shown again
   // where that would show it better, once they stop.
   browser.select("photo.png");
   window.show(browser.selection());
-  window.decoded(asked.back().request,
-                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  window.pane().decoded(asked.back().request,
+                        {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
   declared(tree);
   count = asked.size();
   room.resized = true;
@@ -3871,27 +3874,30 @@ void previewing() {
             asked.back().decoding.width == 1200 && asked.back().decoding.height == 600 &&
             asked.back().decoding.fill && asked.back().decoding.settle,
         "made larger than the picture was decoded, it asks for it again at that size");
-  check(window.preview().image && window.preview().image->width() == 800 && tree.find("picture"),
+  check(window.pane().preview().image && window.pane().preview().image->width() == 800 &&
+            tree.find("picture"),
         "showing what it has meanwhile");
   room.given = {1400, 700 + ui::kStatusBarHeight};
   declared(tree);
   auto settled = asked.back().request;
-  check(asked.size() == count + 2 && !window.wants(asked[count].request) && window.wants(settled),
+  check(asked.size() == count + 2 && !window.pane().wants(asked[count].request) &&
+            window.pane().wants(settled),
         "each step of a resize supersedes the last");
   SkBitmap larger;
   larger.allocN32Pixels(1400, 700);
   larger.eraseColor(SK_ColorRED);
   larger.setImmutable();
-  window.decoded(settled, {files::Preview::Status::Decoded, "PNG", 1600, 800, larger.asImage()});
+  window.pane().decoded(settled,
+                        {files::Preview::Status::Decoded, "PNG", 1600, 800, larger.asImage()});
   room.given = {1000, 500 + ui::kStatusBarHeight};
   declared(tree);
-  check(window.preview().image->width() == 1400 && asked.size() == count + 2,
+  check(window.pane().preview().image->width() == 1400 && asked.size() == count + 2,
         "made smaller, a picture is not decoded again");
   room.given = {2000, 1000 + ui::kStatusBarHeight};
   declared(tree);
   check(asked.size() == count + 3, "made larger still, it is");
-  window.decoded(asked.back().request,
-                 {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
+  window.pane().decoded(asked.back().request,
+                        {files::Preview::Status::Decoded, "PNG", 1600, 800, pixels.asImage()});
   declared(tree);
   check(asked.size() == count + 3, "but never past its own size");
 
@@ -3909,16 +3915,16 @@ void previewing() {
   page.allocN32Pixels(1000, 1000);
   page.eraseColor(SK_ColorWHITE);
   page.setImmutable();
-  window.decoded(paged, {.status = files::Preview::Status::Decoded,
-                         .format = "PDF",
-                         .width = 612,
-                         .height = 612,
-                         .image = page.asImage(),
-                         .scalable = true,
-                         .kind = files::Preview::Kind::Document,
-                         .pages = 3});
-  window.turn(1);
-  window.paged(paged, 1, page.asImage());
+  window.pane().decoded(paged, {.status = files::Preview::Status::Decoded,
+                                .format = "PDF",
+                                .width = 612,
+                                .height = 612,
+                                .image = page.asImage(),
+                                .scalable = true,
+                                .kind = files::Preview::Kind::Document,
+                                .pages = 3});
+  window.pane().turn(1);
+  window.pane().paged(paged, 1, page.asImage());
   count = asked.size();
   room.given = {800, 800 + ui::kStatusBarHeight};
   declared(tree);
@@ -3926,12 +3932,12 @@ void previewing() {
             asked.back().decoding.width == 800 && asked.back().decoding.fill,
         "a page made smaller is drawn again at that size, on the page shown");
   auto turnings = askings.size();
-  window.turn(1);
+  window.pane().turn(1);
   check(askings.size() == turnings && asked.size() == count + 2 &&
             asked.back().decoding.page == 2 && !asked.back().decoding.settle,
         "a page turned to meanwhile is the one drawn again");
-  window.decoded(asked.back().request, {.status = files::Preview::Status::Failed});
-  check(window.preview().image && window.preview().page == 1,
+  window.pane().decoded(asked.back().request, {.status = files::Preview::Status::Failed});
+  check(window.pane().preview().image && window.pane().preview().page == 1,
         "and if that fails, what was shown stays");
 
   window.close();
@@ -3945,6 +3951,80 @@ void previewing() {
   without.show(browser.selection());
   check(!without.available() && !without.shown() && !without.command(browser, true).enabled,
         "a window no one decodes for never opens");
+}
+
+// A pane shown as a viewer shows it, at the size its window gives it: each file decoded for the
+// pane's pixels but for its status line, or all of them when bare, and decoded again as either
+// changes; and a film sought through as its slider does.
+void previewPaneGiven() {
+  namespace files = ui::files;
+  std::vector<std::pair<files::Decoding, uint64_t>> asked;
+  std::vector<files::Asking> askings;
+  files::PreviewPane pane(
+      {.decode = [&](std::string, files::Decoding decoding,
+                     uint64_t request) { asked.emplace_back(decoding, request); },
+       .ask = [&](uint64_t, files::Asking asking) { askings.push_back(asking); }});
+  pane.give({800, 600 + ui::kStatusBarHeight}, 2);
+  files::Item photo;
+  photo.name = "photo.png";
+  photo.path = "/Pictures/photo.png";
+  pane.show(&photo);
+  check(asked.size() == 1 && asked[0].first.width == 1600 && asked[0].first.height == 1200 &&
+            asked[0].first.fill && !asked[0].first.settle,
+        "a pane given a size decodes for its pixels but for the status line");
+  // A tall picture, which the pane's height limits.
+  SkBitmap pixels;
+  pixels.allocN32Pixels(600, 1200);
+  pixels.eraseColor(SK_ColorRED);
+  pixels.setImmutable();
+  pane.decoded(asked[0].second,
+               {files::Preview::Status::Decoded, "PNG", 1600, 3200, pixels.asImage()});
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto lay = [&](float width, float height) {
+    tree.update(pane.view(owner));
+    tree.scale(2);
+    tree.layout(width, height, 0);
+  };
+  lay(800, 600 + ui::kStatusBarHeight);
+  const auto *picture = tree.find("picture");
+  check(picture && picture->bounds.width == 800 && picture->bounds.height == 600 &&
+            tree.find("about"),
+        "and shows the picture filling the room above its status line");
+  pane.bare(true);
+  lay(800, 600 + ui::kStatusBarHeight);
+  check(!tree.find("about") && asked.size() == 2 && asked[1].first.height == 1244 &&
+            asked[1].first.settle,
+        "bare, it has no status line, and decodes for the room it leaves");
+  pane.give({1000, 700}, 2);
+  check(asked.size() == 3 && asked[2].first.width == 2000 && asked[2].first.height == 1400 &&
+            pane.wants(asked[2].second) && !pane.wants(asked[1].second),
+        "given another size, it decodes for that, superseding the decode before");
+
+  files::Item film;
+  film.name = "film.mp4";
+  film.path = "/Videos/film.mp4";
+  pane.show(&film);
+  pane.decoded(asked.back().second, {.status = files::Preview::Status::Decoded,
+                                     .format = "MP4, H.264",
+                                     .width = 1600,
+                                     .height = 800,
+                                     .image = pixels.asImage(),
+                                     .kind = files::Preview::Kind::Video,
+                                     .length = 60000});
+  pane.seek(90000);
+  check(askings.size() == 1 && askings[0].kind == files::Asking::Kind::Seek &&
+            askings[0].position == 60000,
+        "a film is sought through, no further than its end");
+  check(pane.playOrPause() && askings.back().kind == files::Asking::Kind::Play &&
+            pane.playback().playing,
+        "and played");
+  pane.show(&photo);
+  check(!pane.playOrPause(), "a picture does not play");
+  pane.clear();
+  pane.show(&photo);
+  check(!asked.back().first.fill && asked.back().first.width == 0,
+        "cleared, it forgets the size it was given");
 }
 
 // The Display page's picture of the displays: dragging one reports where it was let go, in logical
@@ -4004,6 +4084,7 @@ int tests(const char *output) {
   tableDrags();
   browsing();
   previewing();
+  previewPaneGiven();
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;

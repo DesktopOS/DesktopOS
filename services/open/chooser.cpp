@@ -25,13 +25,14 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
           "/Home",
           {.decode =
                [this](std::string path, ui::files::Decoding decoding, uint64_t asked) {
-                 ui::files::decode(previewer_, host, dialog_.preview(), lifetime_, std::move(path),
-                                   decoding, asked);
+                 ui::files::decode(previewer_, host, dialog_.preview().pane(), lifetime_,
+                                   std::move(path), decoding, asked);
                },
            .stop = [this] { previewer_.stop(); },
            .ask =
                [this](uint64_t request, ui::files::Asking asking) {
-                 ui::files::ask(previewer_, host, dialog_.preview(), lifetime_, request, asking);
+                 ui::files::ask(previewer_, host, dialog_.preview().pane(), lifetime_, request,
+                                asking);
                }}),
       waiters_(executor), host(
                               executor, [this] { return dialog_.view(); }, look.fonts,
