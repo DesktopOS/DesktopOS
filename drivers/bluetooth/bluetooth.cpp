@@ -202,30 +202,48 @@ private:
 struct Controller;
 base::Task keepBackgroundScan(Controller &controller);
 
-// Accepts a pairing only while `pair` asked for one with that peer, and only as Just Works, since
-// the driver has nowhere to show or enter a passkey. See drivers/bluetooth.md#pairing.
+// Accepts a pairing only while `pair` asked for one with that peer. It declares a display and a
+// yes or no, the service's pairing sheet, so a keyboard is given a passkey to type and a peer with
+// a display one to compare; `prompts` hands each passkey to the service, and `answer` takes the
+// person's answer. It never takes a passkey typed here, which only a peer with a display and no
+// keys would ask for. See drivers/bluetooth.md#pairing.
 class PairingAgent final : public bt::gap::PairingDelegate {
 public:
   explicit PairingAgent(Controller &controller) : controller_(controller) {}
 
   bt::sm::IOCapability io_capability() const override {
-    return bt::sm::IOCapability::kNoInputNoOutput;
+    return bt::sm::IOCapability::kDisplayYesNo;
   }
-  void CompletePairing(bt::PeerId, bt::sm::Result<>) override {}
+  void CompletePairing(bt::PeerId peer, bt::sm::Result<>) override;
   void ConfirmPairing(bt::PeerId peer, ConfirmCallback confirm) override;
-  void DisplayPasskey(bt::PeerId, uint32_t, DisplayMethod, ConfirmCallback confirm) override {
-    confirm(false);
-  }
+  void DisplayPasskey(bt::PeerId peer, uint32_t passkey, DisplayMethod method,
+                      ConfirmCallback confirm) override;
   void RequestPasskey(bt::PeerId, PasskeyResponseCallback respond) override { respond(-1); }
 
 private:
   Controller &controller_;
 };
 
+// A pairing `pair` asked for, until it answers.
+struct Pairing {
+  // The peer, by the address `pair` was given, and its name.
+  bt::DeviceAddress address;
+  std::string name;
+
+  // The passkey shown to the person while one is, and whether it is compared; a comparison's
+  // answer goes to `confirm`.
+  std::optional<uint32_t> passkey;
+  bool compare = false;
+  bt::gap::PairingDelegate::ConfirmCallback confirm;
+
+  // Whether the person refused it.
+  bool refused = false;
+};
+
 struct Controller {
   Controller(base::Executor &executor, Dispatcher &dispatcher, Leases &leases)
       : executor(executor), dispatcher(dispatcher), leases(leases), ready(executor), idle(executor),
-        changes(executor), agent(*this) {}
+        changes(executor), agent(*this), prompts(executor) {}
 
   base::Executor &executor;
   Dispatcher &dispatcher;
@@ -269,8 +287,12 @@ struct Controller {
   // devices' calls may still be in flight; and the pairings `pair` asked for, until it answers.
   std::map<uint64_t, std::unique_ptr<HidPeer>> peers;
   std::vector<std::unique_ptr<HidPeer>> retired;
-  std::set<uint64_t> pairing;
+  std::map<uint64_t, Pairing> pairing;
   PairingAgent agent;
+
+  // Counts prompts appearing and going, for `prompts`.
+  uint64_t prompted = 1;
+  base::Waiters prompts;
 
   // A passive scan, kept while a bonded peer is disconnected: how Sapphire hears one advertising,
   // to connect to it again. The controller reports only bonded peers to it.
@@ -291,6 +313,26 @@ struct Controller {
   std::unique_ptr<HidPeer> peerFor(bt::PeerId id, std::string peerName) {
     return std::make_unique<HidPeer>(executor, *gatt, id, std::move(peerName),
                                      [this] { changed(); });
+  }
+
+  void promptsChanged() {
+    ++prompted;
+    prompts.notify();
+  }
+
+  // Ends a pairing `pair` asked for, answering whether the person refused it.
+  bool endPairing(bt::PeerId id) {
+    auto found = pairing.find(id.value());
+    if (found == pairing.end()) {
+      return false;
+    }
+    auto refused = found->second.refused;
+    auto prompted = found->second.passkey.has_value();
+    pairing.erase(found);
+    if (prompted) {
+      promptsChanged();
+    }
+    return refused;
   }
 
   // Destroys the forgotten peers no call reaches any longer.
@@ -315,14 +357,60 @@ private:
   Controller &controller_;
 };
 
+// A Just Works pairing goes ahead without the person, who asked for it by choosing the peer.
 void PairingAgent::ConfirmPairing(bt::PeerId peer, ConfirmCallback confirm) {
-  auto asked = controller_.pairing.count(peer.value()) != 0;
+  auto asked = controller_.pairing.contains(peer.value());
   if (!asked) {
     base::logWarning("%s refused a pairing nothing asked for, from peer %s.",
                      controller_.name.c_str(), bt_str(peer));
   }
   confirm(asked);
 }
+
+void PairingAgent::DisplayPasskey(bt::PeerId peer, uint32_t passkey, DisplayMethod method,
+                                  ConfirmCallback confirm) {
+  auto found = controller_.pairing.find(peer.value());
+  if (found == controller_.pairing.end()) {
+    base::logWarning("%s refused a pairing nothing asked for, from peer %s.",
+                     controller_.name.c_str(), bt_str(peer));
+    confirm(false);
+    return;
+  }
+  auto &pairing = found->second;
+  pairing.passkey = passkey;
+  pairing.compare = method == DisplayMethod::kComparison;
+  base::logInfo("%s: %s has a passkey to %s.", controller_.name.c_str(), pairing.name.c_str(),
+                pairing.compare ? "compare" : "type on it");
+  if (pairing.compare) {
+    pairing.confirm = std::move(confirm);
+  } else {
+    // Typed on the peer, which answers for itself; refusing disconnects it.
+    confirm(true);
+  }
+  controller_.promptsChanged();
+}
+
+void PairingAgent::CompletePairing(bt::PeerId peer, bt::sm::Result<>) {
+  auto found = controller_.pairing.find(peer.value());
+  if ((found != controller_.pairing.end()) && found->second.passkey) {
+    found->second.passkey.reset();
+    found->second.confirm = nullptr;
+    controller_.promptsChanged();
+  }
+}
+
+// The appearance a peer gave, from the GAP service once connected, else from its advertisement;
+// zero if it has not said.
+uint16_t appearanceOf(const bt::gap::Peer &peer) {
+  auto appearance = peer.appearance();
+  if (!appearance && peer.le() && peer.le()->parsed_advertising_data()) {
+    appearance = peer.le()->parsed_advertising_data()->get().appearance();
+  }
+  return appearance.value_or(0);
+}
+
+// The GAP appearance of a keyboard.
+constexpr uint16_t kKeyboardAppearance = 0x03c1;
 
 void fillAddress(::BluetoothAddress::Builder into, const bt::DeviceAddressBytes &address,
                  bool random) {
@@ -516,11 +604,12 @@ base::Task keepBackgroundScan(Controller &controller) {
 
 enum class Served { kServed, kInsecure, kNoHid };
 
-// Takes a link to a peer: encrypts it, pairing if `pair` asked for that or else with the bond's
-// key, then reads and subscribes to its HID service. A link it cannot serve is dropped, which
-// disconnects it.
+// Takes a link to a peer: encrypts it, pairing at `level` if `pair` asked for that or else with the
+// bond's key, then reads and subscribes to its HID service. A link it cannot serve is dropped,
+// which disconnects it.
 base::Async<Served> serve(Controller &controller, HidPeer &hid,
-                          std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link) {
+                          std::unique_ptr<bt::gap::LowEnergyConnectionHandle> link,
+                          bt::sm::SecurityLevel level = bt::sm::SecurityLevel::kEncrypted) {
   auto id = hid.peer();
   hid.connection = std::move(link);
   hid.connection->set_closed_callback([&controller, &hid] {
@@ -531,7 +620,7 @@ base::Async<Served> serve(Controller &controller, HidPeer &hid,
 
   auto secured = std::make_shared<Answer<bool>>(controller.executor);
   controller.adapter->le()->Pair(
-      id, bt::sm::SecurityLevel::kEncrypted, bt::sm::BondableMode::Bondable,
+      id, level, bt::sm::BondableMode::Bondable,
       [secured](bt::sm::Result<> status) { secured->set(status.is_ok()); });
   auto encrypted = co_await secured->wait();
   auto served = !encrypted                ? Served::kInsecure
@@ -743,7 +832,10 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
   for (auto &entry : std::exchange(controller.peers, {})) {
     (void)co_await withdraw(controller, std::move(entry.second));
   }
-  controller.pairing.clear();
+  if (!controller.pairing.empty()) {
+    controller.pairing.clear();
+    controller.promptsChanged();
+  }
   controller.background.reset();
 
   if (reset && controller.hci && controller.hci->command_channel()) {
@@ -897,12 +989,7 @@ public:
         list[i].setName(name->c_str());
       }
       list[i].setRssi(peer.rssi());
-      // From the GAP service once connected, else from its advertisement.
-      auto appearance = peer.appearance();
-      if (!appearance && peer.le() && peer.le()->parsed_advertising_data()) {
-        appearance = peer.le()->parsed_advertising_data()->get().appearance();
-      }
-      list[i].setAppearance(appearance.value_or(0));
+      list[i].setAppearance(appearanceOf(peer));
       list[i].setConnectable(peer.connectable());
       std::vector<uint16_t> services;
       if (peer.le() && peer.le()->parsed_advertising_data()) {
@@ -939,6 +1026,12 @@ public:
     }
     auto id = peer->identifier();
     auto bonded = peer->bonded();
+    // A keyboard can always type a passkey, so it must: a peer that says it is one and offers Just
+    // Works, which protects against eavesdropping but not impersonation, is refused.
+    auto level = (appearanceOf(*peer) == kKeyboardAppearance)
+                     ? bt::sm::SecurityLevel::kAuthenticated
+                     : bt::sm::SecurityLevel::kEncrypted;
+    auto peerName = peer->name() ? *peer->name() : addressName(*address);
     Busy busy(controller_);
     controller_.reap();
 
@@ -961,9 +1054,9 @@ public:
       slot = controller_.peerFor(id, addressName(*address));
     }
     auto &hid = *slot;
-    controller_.pairing.insert(id.value());
-    auto served = co_await serve(controller_, hid, std::move(link));
-    controller_.pairing.erase(id.value());
+    controller_.pairing.insert_or_assign(id.value(), Pairing{*address, peerName});
+    auto served = co_await serve(controller_, hid, std::move(link), level);
+    auto refused = controller_.endPairing(id);
     if (served != Served::kServed) {
       // A peer never published is not one this serves, so it is not taken back if it reconnects.
       if (hid.device.empty()) {
@@ -979,8 +1072,9 @@ public:
         }
       }
       controller_.changed();
-      context.fail(served == Served::kInsecure ? SystemCallError::kAccessDenied
-                                               : SystemCallError::kBadFormat);
+      context.fail(refused                       ? SystemCallError::kCanceled
+                   : served == Served::kInsecure ? SystemCallError::kAccessDenied
+                                                 : SystemCallError::kBadFormat);
       co_return;
     }
     controller_.changed();
@@ -1122,6 +1216,64 @@ public:
     if (on && !controller_.initialized) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled prompts(PromptsContext context) override {
+    auto since = context.params().getSince();
+    while (since && (since == controller_.prompted)) {
+      co_await controller_.prompts;
+    }
+    std::vector<const Pairing *> waiting;
+    for (const auto &[identifier, pairing] : controller_.pairing) {
+      if (pairing.passkey) {
+        waiting.push_back(&pairing);
+      }
+    }
+    context.results().setGeneration(controller_.prompted);
+    auto list = context.results().initPrompts(static_cast<unsigned>(waiting.size()));
+    for (unsigned i = 0; i < waiting.size(); ++i) {
+      fillAddress(list[i].initAddress(), waiting[i]->address);
+      list[i].setName(waiting[i]->name.c_str());
+      list[i].setPasskey(*waiting[i]->passkey);
+      list[i].setCompare(waiting[i]->compare);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled answer(AnswerContext context) override {
+    auto address = peerAddress(context.params().getAddress());
+    if (!address) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto found = std::ranges::find_if(controller_.pairing, [&](const auto &entry) {
+      return entry.second.passkey && (entry.second.address == *address);
+    });
+    if (found == controller_.pairing.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto id = bt::PeerId(found->first);
+    auto &pairing = found->second;
+    auto accept = context.params().getAccept();
+    pairing.refused = !accept;
+    base::logInfo("%s: the person %s the pairing with %s.", controller_.name.c_str(),
+                  accept ? "confirmed" : "refused", pairing.name.c_str());
+    if (pairing.confirm) {
+      // Answered, the comparison has nothing more to show.
+      auto confirm = std::move(pairing.confirm);
+      pairing.confirm = nullptr;
+      pairing.passkey.reset();
+      controller_.promptsChanged();
+      confirm(accept);
+    } else if (!accept) {
+      // A passkey typed on the peer has no answer here, so the pairing ends with the link, which
+      // fails the pairing and drops any bond it made.
+      controller_.adapter->le()->Disconnect(id);
     }
     context.reply();
     co_return;

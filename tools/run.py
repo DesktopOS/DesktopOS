@@ -1960,10 +1960,11 @@ def main() -> int:
             ).strip()
             command = add_wireless_uplink(command)
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
-            # With Bluetooth, the suite steers the simulated mouse at btmouse; without, it skips those checks.
+            # With Bluetooth, the suite steers the simulated mouse at btmouse and the keyboard at btkeyboard;
+            # without, it skips those checks.
             if bluetooth := start_bluetooth(directory):
                 command = add_bluetooth(command, bluetooth[0])
-                line = (line + f" btmouse={bluetooth[1]}").strip()
+                line = (line + f" btmouse={bluetooth[1]} btkeyboard={bluetooth[2]}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
         if drive := format_drive(command, make_format_disk(directory)):
             command = command[: command.index("-m")] + drive + command[command.index("-m") :]
@@ -2181,10 +2182,11 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def start_bluetooth(output: str) -> tuple[int, int] | None:
-    """Starts RootCanal and the simulated mouse, logging to rootcanal.log and mouse.log beside run.log. Returns
-    RootCanal's HCI port, for QEMU's console port to connect to, and the mouse's control port, for the suite to steer
-    it through; nothing if either did not start. Both end with this program."""
+def start_bluetooth(output: str) -> tuple[int, int, int] | None:
+    """Starts RootCanal and the simulated mouse and keyboard, logging to rootcanal.log, mouse.log and keyboard.log
+    beside run.log. Returns RootCanal's HCI port, for QEMU's console port to connect to, and the mouse's and the
+    keyboard's control ports, for the suite to steer them through; nothing if any did not start. All end with this
+    program."""
     python = bluetooth_python()
     if not python:
         return None
@@ -2214,21 +2216,24 @@ def start_bluetooth(output: str) -> tuple[int, int] | None:
                 return None
             time.sleep(0.2)
 
-    with open(os.path.join(output, "mouse.log"), "w") as log:
-        script = os.path.join(ROOT, "tools", "bluetooth", "mouse.py")
-        mouse = subprocess.Popen(
-            [python, "-I", script, "--controller", f"tcp-client:127.0.0.1:{hci}"],
-            stdout=subprocess.PIPE,
-            stderr=log,
-            text=True,
-            start_new_session=True,
-        )
-    atexit.register(stop, mouse)
-    ready = mouse.stdout.readline().split()
-    if len(ready) != 2 or ready[0] != "ready":
-        print("The simulated mouse did not start; see mouse.log.", file=sys.stderr)
-        return None
-    return hci, int(ready[1])
+    ports = []
+    for peripheral in ("mouse", "keyboard"):
+        with open(os.path.join(output, f"{peripheral}.log"), "w") as log:
+            script = os.path.join(ROOT, "tools", "bluetooth", f"{peripheral}.py")
+            started = subprocess.Popen(
+                [python, "-I", script, "--controller", f"tcp-client:127.0.0.1:{hci}"],
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                start_new_session=True,
+            )
+        atexit.register(stop, started)
+        ready = started.stdout.readline().split()
+        if len(ready) != 2 or ready[0] != "ready":
+            print(f"The simulated {peripheral} did not start; see {peripheral}.log.", file=sys.stderr)
+            return None
+        ports.append(int(ready[1]))
+    return hci, ports[0], ports[1]
 
 
 def add_bluetooth(command: list[str], hci_port: int) -> list[str]:

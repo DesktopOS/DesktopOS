@@ -27,7 +27,9 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <functional>
+#include <memory>
 #include <netinet/in.h>
+#include <optional>
 #include <spawn.h>
 #include <string>
 #include <string_view>
@@ -45,9 +47,11 @@
 // the bar item lists it connected with its battery, which follows the mouse's notifications, the
 // mouse's reports arrive, and once it sleeps and wakes it connects again under the same device.
 // Then Bluetooth is turned off and on, and the service hands the controller the bond it kept, so
-// the mouse connects again without pairing; `bt` lists it, and `bt forget` drops it. Runs where
-// tools/run.py started them and named the mouse's control port with btmouse=. See
-// drivers/bluetooth.md.
+// the mouse connects again without pairing; `bt` lists it, and `bt forget` drops it. Then the
+// simulated keyboard (tools/bluetooth/keyboard.py) pairs by passkey entry, which the person
+// refusing cancels, and by numeric comparison, with the passkey read from the driver as the
+// service's pairing sheet shows it. Runs where tools/run.py started them and named their control
+// ports with btmouse= and btkeyboard=. See drivers/bluetooth.md.
 
 namespace desktop::bluetooth_test {
 namespace {
@@ -55,15 +59,16 @@ constexpr int kReadyAttempts = 100;
 constexpr auto kReadyInterval = std::chrono::milliseconds(200);
 constexpr uint32_t kScanMilliseconds = 4000;
 constexpr const char *kMouseName = "MX Master 3S";
+constexpr const char *kKeyboardName = "Test Keyboard";
 
 // How long the mouse may take to connect again once it wakes: its directed advertising against the
 // driver's slow passive scan (drivers/bluetooth.md#reconnection).
 constexpr int kReconnectAttempts = 150;
 
-// The simulated mouse's control connection: a command a line, answered by one line.
-class Mouse {
+// A simulated peripheral's control connection: a command a line, answered by one line.
+class Peripheral {
 public:
-  explicit Mouse(uint16_t port) {
+  explicit Peripheral(uint16_t port) {
     descriptor_ = socket(AF_INET, SOCK_STREAM, 0);
     timeval limit{10, 0};
     setsockopt(descriptor_, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
@@ -76,7 +81,7 @@ public:
       descriptor_ = -1;
     }
   }
-  ~Mouse() {
+  ~Peripheral() {
     if (descriptor_ >= 0) {
       close(descriptor_);
     }
@@ -120,10 +125,12 @@ base::Async<bool> until(base::Executor &executor, int attempts,
   co_return false;
 }
 
-// The pointer device HidPointer made of a peer's published HID device, polled until it binds, or
-// empty. The mouse has a vendor collection beside its mouse collection, so its mouse is published
-// as a function under the peer's name.
-base::Async<std::string> pointerOf(base::Executor &executor, const std::string &device) {
+// The device a class driver made of a peer's published HID device, in the class `kind`, polled
+// until it binds, or empty: HidPointer's `pointer`, by default, or HidKeyboard's `keyboard`. The
+// mouse has a vendor collection beside its mouse collection, so its mouse is published as a
+// function under the peer's name.
+base::Async<std::string> pointerOf(base::Executor &executor, const std::string &device,
+                                   const char *kind = "pointer") {
   for (int attempt = 0; attempt < kReadyAttempts; ++attempt) {
     auto registryChannel = co_await base::openService(executor, "devices");
     if (registryChannel.ok()) {
@@ -132,7 +139,7 @@ base::Async<std::string> pointerOf(base::Executor &executor, const std::string &
       rpc::DeviceRegistry::Client registry(transport);
       transport.start();
       auto request = registry.describeRequest();
-      request.setClass("pointer");
+      request.setClass(kind);
       auto described = co_await request.send();
       transport.stop();
       if (described.ok()) {
@@ -210,7 +217,8 @@ struct Listed {
   bool up = false;
 };
 
-base::Async<Listed> listed(rpc::BluetoothDevices::Client &bluetooth, const std::string &name) {
+base::Async<Listed> listed(rpc::BluetoothDevices::Client &bluetooth, const std::string &name,
+                           std::string_view wanted = kMouseName) {
   Listed result;
   auto status = co_await bluetooth.statusRequest().send();
   if (status.ok()) {
@@ -220,7 +228,7 @@ base::Async<Listed> listed(rpc::BluetoothDevices::Client &bluetooth, const std::
           result.up || ((std::string_view(found.getName().cStr()) == name) && found.getUp());
     }
     for (auto device : status.results().getDevices()) {
-      if (std::string_view(device.getName().cStr()) == kMouseName) {
+      if (std::string_view(device.getName().cStr()) == wanted) {
         auto bytes = device.getAddress().getBytes();
         result.found = true;
         result.address.assign(bytes.begin(), bytes.end());
@@ -265,18 +273,257 @@ base::Async<BarEntry> barEntry(rpc::BarItem::Client &item, std::string_view menu
   co_return found;
 }
 
-// Input reports the driver has received from the mouse.
-base::Async<uint64_t> reports(rpc::Bluetooth::Client &controller) {
+// Input reports the driver has received from the mouse, or another peer.
+base::Async<uint64_t> reports(rpc::Bluetooth::Client &controller,
+                              std::string_view peer = kMouseName) {
   uint64_t count = 0;
   auto devices = co_await controller.devicesRequest().send();
   if (devices.ok()) {
     for (auto device : devices.results().getDevices()) {
-      if (std::string_view(device.getName().cStr()) == kMouseName) {
+      if (std::string_view(device.getName().cStr()) == peer) {
         count = device.getReports();
       }
     }
   }
   co_return count;
+}
+
+// A pairing through the service, which runs while the steps answering its prompt do.
+struct Pairing {
+  bool done = false;
+  SystemCallError status = SystemCallError::kSuccess;
+};
+
+base::Task pairThrough(rpc::BluetoothDevices::Client &bluetooth, std::string controller,
+                       std::vector<uint8_t> address, ::BluetoothAddressType type,
+                       std::shared_ptr<Pairing> pairing) {
+  auto request = bluetooth.pairRequest();
+  request.setController(controller.c_str());
+  auto into = request.initAddress();
+  into.setBytes(capnp::Data::Reader(address.data(), address.size()));
+  into.setType(type);
+  auto answered = co_await request.send();
+  pairing->status = answered.status();
+  pairing->done = true;
+}
+
+// The passkey the driver shows for a pairing with `address`, and whether it is compared, once it
+// asks for the person.
+struct Asked {
+  uint32_t passkey = 0;
+  bool compare = false;
+};
+
+base::Async<std::optional<Asked>> promptFor(base::Executor &executor,
+                                            rpc::Bluetooth::Client &controller,
+                                            const std::vector<uint8_t> &address) {
+  std::optional<Asked> found;
+  (void)co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+    auto answered = co_await controller.promptsRequest().send();
+    if (answered.ok()) {
+      for (auto prompt : answered.results().getPrompts()) {
+        auto bytes = prompt.getAddress().getBytes();
+        if (std::vector<uint8_t>(bytes.begin(), bytes.end()) == address) {
+          found = Asked{prompt.getPasskey(), prompt.getCompare()};
+        }
+      }
+    }
+    co_return found.has_value();
+  });
+  co_return found;
+}
+
+// The keyboard pairs by passkey: refused, typed, and compared. A keyboard must pair by a passkey,
+// so its bond is authenticated.
+base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client &controller,
+                               rpc::BluetoothDevices::Client &bluetooth, const std::string &name,
+                               const std::function<void(const char *)> &fail) {
+  auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btkeyboard")->c_str()));
+  Peripheral keys(port);
+  if (!keys.valid()) {
+    fail("the keyboard's control port would not connect");
+    co_return false;
+  }
+  if (auto stale = co_await listed(bluetooth, name, kKeyboardName); stale.found) {
+    auto forget = bluetooth.forgetRequest();
+    auto address = forget.initAddress();
+    address.setBytes(capnp::Data::Reader(stale.address.data(), stale.address.size()));
+    address.setType(stale.type);
+    (void)co_await forget.send();
+  }
+
+  // Each pairing that fails drops the peer, so each is heard afresh first.
+  std::vector<uint8_t> address;
+  auto type = ::BluetoothAddressType::PUBLIC;
+  auto hear = [&]() -> base::Async<bool> {
+    auto scan = bluetooth.scanRequest();
+    scan.setController(name.c_str());
+    scan.setMilliseconds(kScanMilliseconds / 2);
+    auto scanned = co_await scan.send();
+    if (scanned.ok()) {
+      for (auto peer : scanned.results().getPeers()) {
+        if ((std::string_view(peer.getName().cStr()) == kKeyboardName) &&
+            (peer.getAppearance() == 0x03c1)) {
+          auto bytes = peer.getAddress().getBytes();
+          address.assign(bytes.begin(), bytes.end());
+          type = peer.getAddress().getType();
+          co_return true;
+        }
+      }
+    }
+    co_return false;
+  };
+  // Whether the controller holds a bond for the keyboard, and its long-term key is authenticated.
+  auto bond = [&]() -> base::Async<std::pair<bool, bool>> {
+    auto bonds = co_await controller.bondsRequest().send();
+    if (bonds.ok()) {
+      for (auto held : bonds.results().getBonds()) {
+        auto bytes = held.getAddress().getBytes();
+        if (std::vector<uint8_t>(bytes.begin(), bytes.end()) == address) {
+          co_return std::pair{true, held.hasPeerLongTermKey() &&
+                                        held.getPeerLongTermKey().getAuthenticated() &&
+                                        held.getPeerLongTermKey().getSecureConnections()};
+        }
+      }
+    }
+    co_return std::pair{false, false};
+  };
+  auto start = [&]() {
+    auto pairing = std::make_shared<Pairing>();
+    executor.spawn(pairThrough(bluetooth, name, address, type, pairing));
+    return pairing;
+  };
+  auto finished = [&](std::shared_ptr<Pairing> pairing) -> base::Async<bool> {
+    co_return co_await until(executor, kReconnectAttempts,
+                             [pairing]() -> base::Async<bool> { co_return pairing->done; });
+  };
+  auto answer = [&](bool accept) -> base::Async<bool> {
+    auto request = controller.answerRequest();
+    auto into = request.initAddress();
+    into.setBytes(capnp::Data::Reader(address.data(), address.size()));
+    into.setType(type);
+    request.setAccept(accept);
+    co_return (co_await request.send()).ok();
+  };
+
+  // Refused: the person cancels the passkey, which fails the pairing and keeps nothing.
+  if (!(co_await hear())) {
+    fail("a scan did not hear the keyboard as a keyboard");
+    co_return false;
+  }
+  auto refused = start();
+  auto asked = co_await promptFor(executor, controller, address);
+  if (!asked || asked->compare) {
+    fail("the driver gave no passkey to type on the keyboard");
+    co_return false;
+  }
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        co_return keys.ask("asked").starts_with("ok passkey=1");
+      }))) {
+    fail("the keyboard was not asked for a passkey");
+  }
+  if (!(co_await answer(false))) {
+    fail("the driver would not take the person's refusal");
+  }
+  if (!(co_await finished(refused)) || (refused->status != SystemCallError::kCanceled)) {
+    base::logError("Refusing the keyboard's pairing gave %ld.", static_cast<long>(refused->status));
+    fail("refusing the keyboard's passkey did not cancel the pairing");
+  }
+  if ((co_await bond()).first || (co_await listed(bluetooth, name, kKeyboardName)).found) {
+    fail("a refused pairing with the keyboard kept a bond");
+  }
+
+  // Typed: the passkey the driver shows, typed on the keyboard, pairs it, authenticated.
+  if (!(co_await hear())) {
+    fail("a scan did not hear the keyboard after the refused pairing");
+    co_return false;
+  }
+  auto typed = start();
+  asked = co_await promptFor(executor, controller, address);
+  if (!asked || asked->compare) {
+    fail("the driver gave no passkey to type on the keyboard");
+    co_return false;
+  }
+  char typing[16];
+  snprintf(typing, sizeof(typing), "type %06u", asked->passkey);
+  if (!(co_await until(executor, kReadyAttempts,
+                       [&]() -> base::Async<bool> { co_return keys.ask(typing) == "ok"; }))) {
+    fail("the keyboard would not take the passkey");
+  }
+  if (!(co_await finished(typed)) || (typed->status != SystemCallError::kSuccess)) {
+    base::logError("Pairing with the keyboard gave %ld.", static_cast<long>(typed->status));
+    fail("the keyboard did not pair by the passkey typed on it");
+    co_return false;
+  }
+  if (!(co_await bond()).second) {
+    fail("the keyboard's bond is not an authenticated LE Secure Connections bond");
+  }
+  auto keyboard = co_await listed(bluetooth, name, kKeyboardName);
+  if (!keyboard.found || !keyboard.connected || keyboard.device.empty()) {
+    fail("the service does not list the paired keyboard connected, with its device");
+  } else if ((co_await pointerOf(executor, keyboard.device, "keyboard")).empty()) {
+    fail("no keyboard driver bound the keyboard's HID device");
+  }
+  if (auto state = keys.ask("state");
+      state != "ok connected=1 encrypted=1 authenticated=1 subscribed=1 bonded=1") {
+    base::logError("The keyboard says: %s", state.c_str());
+    fail("the keyboard is not connected, authenticated, subscribed and bonded");
+  }
+  // A report with no keys down, which types nothing.
+  auto before = co_await reports(controller, kKeyboardName);
+  if ((keys.ask("report 0 0") != "ok") ||
+      !(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        co_return (co_await reports(controller, kKeyboardName)) > before;
+      }))) {
+    fail("the keyboard's report did not arrive");
+  }
+  printf("  Paired with the keyboard by a passkey typed on it, as %s; refused, it did not pair.\n",
+         keyboard.device.c_str());
+
+  // Compared: a keyboard with a display shows the same number, and the person confirms it.
+  auto forgetKeyboard = [&]() -> base::Async<bool> {
+    auto forget = bluetooth.forgetRequest();
+    auto into = forget.initAddress();
+    into.setBytes(capnp::Data::Reader(address.data(), address.size()));
+    into.setType(type);
+    auto forgot = (co_await forget.send()).ok();
+    auto said = keys.ask("forget");
+    if (said != "ok") {
+      base::logError("The keyboard, told to forget, says: %s", said.c_str());
+    }
+    co_return (said == "ok") && forgot;
+  };
+  if (!(co_await forgetKeyboard()) || (keys.ask("display 1") != "ok") || !(co_await hear())) {
+    fail("the keyboard could not be forgotten and heard again");
+    co_return false;
+  }
+  auto compared = start();
+  asked = co_await promptFor(executor, controller, address);
+  if (!asked || !asked->compare) {
+    fail("the driver gave no passkey to compare with the keyboard's");
+    co_return false;
+  }
+  auto shown = std::to_string(asked->passkey);
+  if (!(co_await until(executor, kReadyAttempts, [&]() -> base::Async<bool> {
+        co_return keys.ask("asked").ends_with(" compared=" + shown);
+      }))) {
+    fail("the keyboard did not show the passkey the driver did");
+  }
+  if (!(co_await answer(true))) {
+    fail("the driver would not take the person's confirmation");
+  }
+  if (!(co_await finished(compared)) || (compared->status != SystemCallError::kSuccess)) {
+    base::logError("Comparing with the keyboard gave %ld.", static_cast<long>(compared->status));
+    fail("the keyboard did not pair by comparison");
+  } else if (!(co_await bond()).second) {
+    fail("the compared keyboard's bond is not an authenticated LE Secure Connections bond");
+  } else {
+    printf("  Paired with the keyboard by comparing passkeys.\n");
+  }
+
+  (void)co_await forgetKeyboard();
+  (void)keys.ask("display 0");
+  co_return true;
 }
 
 base::Task exercise(base::Executor &executor, int &failures) {
@@ -521,7 +768,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
   }
 
   auto port = static_cast<uint16_t>(atoi(desktop::base::commandLineOption("btmouse")->c_str()));
-  Mouse steer(port);
+  Peripheral steer(port);
   if (!steer.valid()) {
     fail("the mouse's control port would not connect");
     stop();
@@ -664,6 +911,10 @@ base::Task exercise(base::Executor &executor, int &failures) {
   }
   if (!(co_await barEntry(item, "devices", kMouseName)).identifier.empty()) {
     fail("the bar item still lists the forgotten mouse");
+  }
+
+  if (desktop::base::commandLineOption("btkeyboard")) {
+    (void)co_await pairKeyboard(executor, controller, bluetooth, name, fail);
   }
 
   stop();

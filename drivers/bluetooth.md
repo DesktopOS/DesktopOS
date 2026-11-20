@@ -12,7 +12,8 @@ GATT are implemented, with the bluetooth service that keeps bonds across boots, 
 [bar item](#the-bar-item), and the [background scan](#reconnection) a bonded mouse reconnects
 through: under QEMU the driver brings up a virtual controller, pairs with a simulated mouse from
 the bar, publishes its HID device and connects to it again when it wakes, and the service keeps
-the bond and hands it back. On the laptop, the driver loads the Intel controller's firmware and the
+the bond and hands it back; a simulated keyboard pairs by a passkey shown on the trusted path
+([Pairing](#pairing)). On the laptop, the driver loads the Intel controller's firmware and the
 MX Master 3S pairs, moves the pointer and reconnects ([On the laptop](#on-the-laptop)). What is
 still to try there is in the [phases](#phases), and the rest is under [Later](#later) or marked
 proposed.
@@ -268,8 +269,8 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB or 
   ([sapphire/system](bluetooth/sapphire/system)), since pw_async_basic's admits only its own
   dispatchers.
 - **The class.** Each controller is `bluetooth/<n>`, through [bluetooth.capnp](bluetooth.capnp):
-  what the controller is, scanning, pairing, the devices it serves, its bonds, forgetting a peer,
-  and turning it off and on ([Mechanism in the driver](#mechanism-in-the-driver-policy-in-a-bluetooth-service)).
+  what the controller is, scanning, pairing and the passkeys it waits on, the devices it serves,
+  its bonds, forgetting a peer, and turning it off and on ([Mechanism in the driver](#mechanism-in-the-driver-policy-in-a-bluetooth-service)).
 - **Off and on.** Turning a controller off resets it, which ends its scans and drops its links,
   withdraws its peers' devices and drops Sapphire's transport, GATT and adapter, and with them
   every bond. Turning it on makes them afresh, as binding does. The transport's link to the
@@ -342,6 +343,8 @@ it publishes `bluetooth/<n>`, whose interface in [bluetooth.capnp](bluetooth.cap
 
 - **Describes** the controller, and **scans** for a fixed time.
 - **Pairs** with a peer a scan heard, and lists the **devices** it serves.
+- **Hands out passkeys**, as a long poll, for the pairings waiting on the person, and takes their
+  **answers** ([Pairing](#pairing)).
 - **Hands out bonds**, as a long poll that answers whenever one is made, changed or forgotten, with
   every bond the controller holds: each peer's identity address, its long-term keys, identity
   resolving key and signature key, and how the pairing protected them.
@@ -354,7 +357,6 @@ The proposal adds:
 
 - **Discovery:** peers found, as a long poll, the way `WirelessNetworks.status` works.
 - **Connections:** connect and disconnect.
-- **Pairing requests:** a long poll that the service answers.
 
 The policy is the bluetooth service, `BluetoothDevices` ([bluetooth.cpp](../services/bluetooth/bluetooth.cpp)),
 reached by opening `bluetooth` and speaking
@@ -368,6 +370,10 @@ follows the `bluetooth` class, as the wireless service follows radios:
 - **Keys** are the key agent's, behind `keys:bluetooth`, which only this service declares: each
   bond as the driver gives it, by controller and peer address
   ([Bluetooth bonds](../services/keys.md#bluetooth-bonds)).
+- **Passkeys** are shown on the Policy service's pairing sheet, behind `policy:bluetooth`, which
+  only this service declares. The service follows each controller's `prompts`, asks
+  `Policy.pairDevice` for each, answers the controller with what the person chose, and closes the
+  sheet with `Policy.endPairing` once the pairing no longer waits ([Pairing](#pairing)).
 - **Keeping bonds.** The service follows each controller's `devices`, whose generation counts
   bonds made and changed, and keeps every bond the controller holds that the key agent does not
   hold as it is, adding the device to the settings. Its `pair` keeps the bond before it replies.
@@ -384,8 +390,8 @@ follows the `bluetooth` class, as the wireless service follows radios:
 - **The `bt` command** ([bt.cpp](../apps/bluetooth/bt.cpp)) speaks to the service: on its own it
   lists the controllers and the paired devices, whether each is connected, as what device and with
   what battery; `bt scan` lists what a controller hears, the strongest first, with each device's
-  address as `bt pair` takes it; `bt forget` forgets a device; and `bt off` and `bt on` turn
-  Bluetooth off and on.
+  address as `bt pair` takes it, which pairs with it, showing a passkey as the bar does; `bt forget`
+  forgets a device; and `bt off` and `bt on` turn Bluetooth off and on.
 
 Still proposed:
 
@@ -411,7 +417,8 @@ The service publishes Bluetooth on the bar as `bar.bluetooth`, a
   those already paired. The driver serves only HID devices, so phones, watches and headphones are
   left out, as are devices that give only a name, such as the ceiling fans near the laptop, which
   advertise nothing else. Choosing one pairs with it as `bt pair` does; the menu stays open, saying
-  it is pairing and then what happened. A HID device that advertises neither can still be paired
+  it is pairing and then what happened, and a keyboard's passkey appears on the
+  [pairing sheet](#pairing), never in the menu. A HID device that advertises neither can still be paired
   with `bt pair`, by the address `bt scan` shows.
 
 Choosing a device is the person asking for the pairing, which [Pairing](#pairing) requires.
@@ -503,15 +510,40 @@ their last device, which is why a hub suspends along with its last device
 
 ### Pairing
 
-A mouse pairs as "Just Works": it has no display or keys, so LE Secure Connections and Classic
-secure simple pairing both proceed without confirmation. That protects against eavesdropping but
-not against impersonation. So pairing happens only while the person has asked for it, through
-`bt pair`, which asks `BluetoothDevices.pair`, and never in the background. The driver's
-pairing delegate declares no input and no output, confirms a Just Works pairing only for the peer
-a `pair` call is connecting to, and refuses every passkey. Keyboards come later, with passkey
-entry shown somewhere a program cannot imitate.
+Pairing happens only while the person has asked for it, by choosing a device in the bar's pairing
+menu or through `bt pair`, both of which ask `BluetoothDevices.pair`, and never in the background:
+the driver's pairing delegate refuses a pairing for any peer a `pair` call is not connecting to.
+How the pairing goes is decided by what each side can show and enter. The driver declares a display
+and a yes or no, which the [pairing sheet](../services/policy.md#bluetooth-pairing) is, and never
+takes a passkey typed into the computer:
 
-`pair` connects, has Sapphire pair at the encrypted level and bond, reads the HID service and
+- **A mouse** has no display or keys, so it pairs as "Just Works", which protects against
+  eavesdropping but not against impersonation. The person choosing it is the confirmation, and the
+  delegate gives it without asking again.
+- **A keyboard** has keys, so it pairs by passkey entry: the security manager makes a six-digit
+  passkey, the sheet shows it, the person types it on the keyboard and presses Return, and the
+  keyboard's answer completes the pairing. A wrong passkey fails it. The sheet stays until the
+  pairing ends, and its Cancel ends the pairing, by disconnecting the keyboard.
+- **A peer with a display and yes or no**, such as a keyboard with a screen, pairs by numeric
+  comparison under LE Secure Connections: both show the same six digits, and the sheet's Pair or
+  Cancel answers whether they match. A peer with only a display, which would need a passkey typed
+  here, falls back to Just Works, which fails if either side asked for protection against
+  impersonation.
+
+A peer advertising the keyboard appearance (`0x03c1`) is paired at the authenticated level, which
+sets the request for protection against impersonation, so a keyboard that offers only Just Works
+is refused rather than accepted unauthenticated; a keyboard can always take a passkey. Other peers
+pair at the encrypted level, and use a passkey when they ask for that protection themselves.
+
+The passkey goes from the security manager through the driver's `prompts` to the bluetooth service,
+and from there only to the Policy service, which shows it in the compositor's trusted window. A
+passkey another program could read would let it relay the passkey to a device of its own nearby,
+and a comparison another program could answer would let it accept one; neither the bar nor the
+program asking for the pairing sees it. The driver confirms a passkey to type at once, since the
+keyboard answers for itself, and holds a comparison until `answer`; a refusal fails `pair` with
+`kCanceled`. Sapphire's 30-second pairing timeout bounds how long the person has to type.
+
+`pair` connects, has Sapphire pair and bond, reads the HID service and
 publishes the device, and replies once it is published. From then on, while the peer is
 disconnected, the driver keeps a [passive scan](#reconnection) running, through which Sapphire
 connects to the bonded peer again when it advertises; the driver encrypts that link with the bond's
@@ -533,7 +565,7 @@ two channels is untested. If it doesn't, the fallback is an LE identity address 
 
 QEMU removed its Bluetooth emulation (`-bt`, `usb-bt-dongle`) in 5.0, and nothing replaced it.
 Virtio reserves device ID 40 for Bluetooth but specifies no such device, and no VMM implements
-one. So the controller and the mouse are both host programs, and neither is ours:
+one. So the controller and the peripherals are all host programs, and none is ours:
 
 ```text
 guest: Bluetooth driver (H4) ── virtio-console port ── chardev socket ──┐
@@ -541,8 +573,8 @@ guest: Bluetooth driver (H4) ── virtio-console port ── chardev socket �
                                          RootCanal on the Mac: one virtual controller per connection,
                                          and a simulated radio between them
                                                                         ^
-Bumble mouse script (HOGP) ── TCP ──────────────────────────────────────┘
-      ^ the suite steers it over TCP at 10.0.2.2
+Bumble mouse and keyboard scripts (HOGP) ── TCP ────────────────────────┘
+      ^ the suite steers them over TCP at 10.0.2.2
 ```
 
 - **[RootCanal](https://github.com/google/rootcanal)** is the virtual controller the Android
@@ -555,7 +587,11 @@ Bumble mouse script (HOGP) ── TCP ──────────────
   controller of RootCanal and plays the MX Master 3S: its services, Report Map, Report References,
   PnP ID, Battery Level and preferred connection parameters, pairing as Just Works with LE Secure Connections,
   and directed advertising when it wakes bonded.
-- **Independent implementations.** Because the controller and the mouse aren't ours, a misreading
+  [tools/bluetooth/keyboard.py](../tools/bluetooth/keyboard.py), a third controller, is a plain
+  keyboard, with no real one's data behind it: a boot-style report, attributes that need an
+  authenticated link, and LE Secure Connections with protection against impersonation, so it pairs
+  by passkey entry, or by numeric comparison when told it has a display.
+- **Independent implementations.** Because the controller and the peripherals aren't ours, a misreading
   of the specification in our host shows up as a failure. A simulator we wrote, as `WirelessSim`
   is, would share our misreadings.
 - **The guest's side is a virtio-console port** named `bluetooth-h4`: a `virtio-serial-device`
@@ -565,13 +601,14 @@ Bumble mouse script (HOGP) ── TCP ──────────────
   finds its controller by name, with no configuration. The alternative was a second UART: QEMU's
   `virt` board has one since 9.1, and q35 has COM2. That needs a PL011 driver and a 16550 driver,
   and the port's name would still have to come from somewhere.
-- **run.py starts both in test mode** with a network, as it starts the echo and DNS servers, on
-  ports it chooses, logging to `rootcanal.log` and `mouse.log` beside `run.log`. They are pinned
+- **run.py starts them in test mode** with a network, as it starts the echo and DNS servers, on
+  ports it chooses, logging to `rootcanal.log`, `mouse.log` and `keyboard.log` beside `run.log`. They are pinned
   by [tools/bluetooth/requirements.txt](../tools/bluetooth/requirements.txt) in
   `build/bluetooth-venv`, which run.py makes on first use and again when the file changes; without
   it, as with no way to reach PyPI, the run goes on without Bluetooth. The suite reaches the
   mouse's control port at `10.0.2.2`, which run.py passes as `btmouse=`, and steers it: reports,
-  its battery, sleep and wake.
+  its battery, sleep and wake; and the keyboard's, passed as `btkeyboard=`, which types the
+  passkey the suite gives it.
 
 What the suite's `useBluetooth` checks, on both architectures, where run.py passed `btmouse=`, through
 the bluetooth service and the driver beneath it:
@@ -597,15 +634,27 @@ the bluetooth service and the driver beneath it:
 - `bt` lists the mouse as connected, as its device, with its battery.
 - `bt forget` drops the mouse from the service's list, the bar item's and the controller's bonds,
   and disconnects it.
+- Where run.py passed `btkeyboard=`, a scan hears the keyboard by its appearance, and pairing with
+  it through the service gives the driver a passkey to type on it, which the keyboard is waiting
+  for. The person refusing it through `answer` fails the pairing with `kCanceled`, keeping no bond.
+  Paired again, the passkey typed on the keyboard pairs it, with an authenticated LE Secure
+  Connections bond; the service lists it connected, `HidKeyboard` binds its device, the keyboard
+  says its link is authenticated and subscribed, and an empty report reaches the driver. Forgotten
+  and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
+  shows, and confirming it pairs it, authenticated.
 
-A mouse an earlier run left in the service, since the test media's data volume outlasts a run, is
-forgotten first. The suite counts reports at the driver rather than reading `PointerEvent`s,
+A mouse or keyboard an earlier run left in the service, since the test media's data volume outlasts
+a run, is forgotten first. The suite reads the passkey from the driver, as the service does, and the
+service shows the pairing sheet meanwhile; the sheet itself needs a person, and was seen drawn in a
+test run on aarch64 on 2026-11-19, from a QMP screen dump taken while the suite waited, for both a
+passkey to type and a comparison. A pairing the sheet could not be shown for would be refused, and
+the suite would see it canceled. The suite counts reports at the driver rather than reading `PointerEvent`s,
 because the compositor reads pointers in test runs too. Turning Bluetooth off and on stands in for
 a restart: the service hands the bonds back from the key agent by the path it takes at boot. A
 guest restart itself is not tested.
 
 What QEMU can't check, the laptop does: the USB transport, the Intel firmware, a real radio and
-the real mouse, coexistence with Wi-Fi, and power.
+the real mouse and keyboards, coexistence with Wi-Fi, and power.
 
 ## On the laptop
 
@@ -659,6 +708,8 @@ Still to try, each compared against the Linux trace of the same step:
 6. The mouse moved after a reconnection that failed while the laptop woke: the log should show
    `auto-connecting again when heard` and the mouse connecting as soon as it is moved
    ([Reconnection](#reconnection)).
+7. A real LE keyboard paired from the bar: the passkey sheet, typing it, and the keyboard typing
+   once paired and after it reconnects ([Pairing](#pairing)).
 
 ## Data from Linux
 
@@ -696,7 +747,8 @@ long-term key to the controller. Keep the trace within this work.
 
 - **Classic HID:** secure simple pairing, the SDP query and HIDP, for Classic mice and keyboards
   such as Apple's. Bumble's Classic HID device tests it in the suite.
-- **Keyboards:** passkey pairing in a trusted surface, and output reports for their lights.
+- **Keyboard lights:** output reports, which HOGP carries as Report characteristic writes and the
+  HID layer has no call for yet, so Caps Lock's light stays off.
 - **HID++** for Logitech devices: the wheel at high resolution, the thumb wheel's and buttons'
   settings, and the battery's charging state. Linux's `hid-logitech-hidpp` and Solaar (both GPL)
   are references for reading only.

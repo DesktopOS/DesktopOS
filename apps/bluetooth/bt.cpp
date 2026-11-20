@@ -46,8 +46,9 @@ int usage(int status) {
   fprintf(out, "  scan lists the LE devices a controller hears in SECONDS (default 5, at most\n");
   fprintf(out, "  60), the strongest first.\n");
   fprintf(out, "  pair pairs with a device a scan heard, by its address as scan shows it, keeps\n");
-  fprintf(out, "  its bond and publishes it, as a mouse. Its address is random or public as\n");
-  fprintf(out, "  scan shows it; without saying, one with the two highest bits set is random.\n");
+  fprintf(out, "  its bond and publishes it, as a mouse or keyboard. A keyboard's passkey is\n");
+  fprintf(out, "  shown on the screen, to type on it. Its address is random or public as scan\n");
+  fprintf(out, "  shows it; without saying, one with the two highest bits set is random.\n");
   fprintf(out, "  forget forgets a paired device, which then pairs afresh.\n");
   fprintf(out, "  off turns Bluetooth off until on, across restarts.\n");
   fprintf(out,
@@ -130,7 +131,10 @@ const char *failureText(SystemCallError status) {
   case SystemCallError::kTimedOut:
     return "the device did not connect";
   case SystemCallError::kAccessDenied:
-    return "pairing failed; if the device was paired before, forget it first";
+    return "pairing failed; if the device was paired before, forget it first, and check the "
+           "passkey typed";
+  case SystemCallError::kCanceled:
+    return "pairing was canceled";
   case SystemCallError::kBadFormat:
     return "the device has nothing this serves";
   case SystemCallError::kInvalid:

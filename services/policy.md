@@ -9,7 +9,9 @@ the [Open service](open.md) declares, lets it ask what an application may have, 
 forget its [recent documents](#recent-documents), and keep and read the folders chosen for one
 ([chosen folders](#chosen-folders)); `policy:keys`, which only the
 [key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
-keys ([Keys](#keys)); `policy:manage`, which only Settings declares, lets it list and take back what
+keys ([Keys](#keys)); `policy:bluetooth`, which only the bluetooth service declares, lets it show a
+pairing's passkey ([Bluetooth pairing](#bluetooth-pairing)); `policy:manage`, which only Settings
+declares, lets it list and take back what
 is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is not attack
 surface for one.
 
@@ -118,7 +120,7 @@ fingerprint, or `password:` and the login's URL) and by its name.
 - **Escape** and the sheet closing refuse the one use and keep nothing, so the next use asks again.
   When no sheet can be shown, such as with no display, the use is refused.
 
-Only one sheet of either kind is shown at a time; a use waiting behind another is answered by what
+Only one sheet of any kind is shown at a time; a use waiting behind another is answered by what
 that one kept, if it was the same. The answers are in `/User/State/Policy/Keys.json`, beside the
 approvals, which no file view lets be written, and are read for every use, so the test suite answers
 the sheet by writing them, as `useKeyAgent` does ([testsuite.cpp](../apps/testsuite/testsuite.cpp)).
@@ -126,6 +128,28 @@ the sheet by writing them, as `useKeyAgent` does ([testsuite.cpp](../apps/testsu
 checks. The sheet itself needs a person; it was checked by hand on aarch64 on 2026-10-30, with
 `tools/drive.py` on a production build: a sandbox's first use showed it, Allow let the signature go
 ahead, a second use asked nothing, and the Privacy page listed the answer.
+
+## Bluetooth pairing
+
+The bluetooth service asks `Policy.pairDevice` when a pairing the person asked for, from the bar or
+`bt pair`, waits for them ([drivers/bluetooth.md](../drivers/bluetooth.md#pairing)). The pairing
+sheet ([pairingsheet.cpp](policy/pairingsheet.cpp)) shows the device by the name it advertises and
+a six-digit passkey in two groups of three:
+
+- **To type on the device**, as a keyboard pairs: the passkey, "then press Return", and Cancel. It
+  stays until the bluetooth service calls `endPairing` on the same connection, once the device took
+  the passkey or the pairing failed, and `pairDevice` then answers true. Cancel answers false, and
+  the service ends the pairing.
+- **To compare** with the number the device shows: Cancel and Pair, with no default button, as on
+  the other sheets, so Return typed on the keyboard being paired answers nothing.
+
+Escape and the window closing are Cancel. Nothing is kept. The sheet waits its turn behind a review
+or key sheet, and one ended before its turn is never shown. When none can be shown, `pairDevice`
+fails with `kNoCall` and the service refuses the pairing. The passkey is in no other window and no
+log, and the call is marked secret, so message tracing leaves it out; a program that could read it
+could relay it to a device of its own within range, and one that could answer a comparison could
+accept an impostor. The suite's `useBluetooth` pairs through it, reading the passkey from the
+driver as the service does.
 
 ## The Privacy page
 

@@ -93,6 +93,22 @@ interface Policy {
   # from the application's next start. kAccessDenied without `policy:manage`; kNotFound if it is not
   # kept.
   forgetFolder @11 (application :Text, path :Text) -> ();
+
+  # Shows the pairing sheet on the trusted path for a Bluetooth pairing the person asked for with
+  # `device`, named as it advertises itself: `passkey`, six digits, to type on the device, with
+  # Cancel, or with `compare`, to compare with the number the device shows, with Cancel and Pair.
+  # Answers true for Pair, or once endPairing closes the sheet; false for Cancel, Escape or the
+  # sheet closing. The passkey is shown nowhere else. See services/policy.md#bluetooth-pairing.
+  #
+  # kAccessDenied unless the caller was given `policy:bluetooth`, which only the bluetooth service
+  # is; kInvalid for a passkey above 999999; kBusy while this connection's sheet is open; kNoCall
+  # when no sheet could be shown.
+  pairDevice @12 (device :Text, passkey :UInt32, compare :Bool) -> (paired :Bool) $Rpc.secret;
+
+  # Closes the sheet pairDevice showed on this connection, or is about to, as its pairing ended:
+  # the device took the passkey, or the pairing failed. Nothing happens without one.
+  # kAccessDenied without `policy:bluetooth`.
+  endPairing @13 () -> ();
 }
 
 # A folder a person chose for an application, which it sees whenever it is opened.

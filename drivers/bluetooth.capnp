@@ -94,6 +94,23 @@ struct BluetoothDevice {
   battery @6 :Int8 = -1;
 }
 
+# A pairing `pair` is making that waits for the person: a passkey they type on the peer, as a
+# keyboard takes one, or compare with the one the peer shows.
+struct BluetoothPrompt {
+  # The peer, by the address `pair` was given.
+  address @0 :BluetoothAddress;
+
+  # Empty if it has not said.
+  name @1 :Text;
+
+  # Six digits, from 0 to 999999.
+  passkey @2 :UInt32;
+
+  # Whether the peer shows the passkey too, so the person says whether the two match, through
+  # `answer`. Otherwise they type it on the peer, which then answers for itself.
+  compare @3 :Bool;
+}
+
 interface Bluetooth {
   # The controller's own address and Bluetooth version (the HCI version number: 10 is 5.1), and
   # which transports it supports. Waits while the controller is coming up or being turned on or
@@ -103,12 +120,16 @@ interface Bluetooth {
   # Scans actively for LE peers for `milliseconds`, then returns every peer heard meanwhile.
   scan @1 (milliseconds :UInt32) -> (peers :List(BluetoothPeer));
 
-  # Connects to a peer a scan heard, pairs with it as Just Works and bonds, and publishes its HID
-  # device; replies once the device is published. Only a pairing asked for here is accepted, so a
-  # peer cannot pair by approaching. kNotFound for an address no scan heard, kTimedOut if it does
-  # not connect, kAccessDenied if pairing fails, and kBadFormat for a peer with no HID service this
-  # reads; a bond the failed pairing made is dropped. A bonded peer is connected again whenever it
-  # advertises to this controller.
+  # Connects to a peer a scan heard, pairs with it and bonds, and publishes its HID device; replies
+  # once the device is published. A peer with no keys or display pairs as Just Works; one with keys
+  # or a display, by a passkey the person types on it or compares, which `prompts` gives and
+  # `answer` answers. A peer advertising itself as a keyboard must pair by a passkey. Only a pairing
+  # asked for here is accepted, so a peer cannot pair by approaching. kNotFound for an address no
+  # scan heard, kTimedOut if it does not connect, kCanceled if the person refused the pairing
+  # through `answer`, kAccessDenied if pairing fails otherwise, as when the passkey typed was
+  # wrong, and kBadFormat for a peer with no HID service this reads; a bond the failed pairing made
+  # is dropped. A bonded peer is connected again whenever it advertises to this controller. See
+  # drivers/bluetooth.md#pairing.
   pair @2 (address :BluetoothAddress) -> ();
 
   # The peers paired with or restored since the controller was last turned on. Generations start at
@@ -143,6 +164,16 @@ interface Bluetooth {
   # driver ends, across turning the controller off and on. A serial controller has no such suspend,
   # and accepts this to no effect.
   setSuspend @8 (when :Suspend) -> ();
+
+  # The pairings `pair` is making that wait for the person, each until the peer took the passkey,
+  # the person answered a comparison, or the pairing ended. Generations start at 1 and count
+  # prompts appearing and going; 0 reads now, and a matching generation waits for the next change.
+  prompts @9 (since :UInt64) -> (generation :UInt64, prompts :List(BluetoothPrompt)) $Rpc.secret;
+
+  # Answers the prompt of the peer `pair` was given `address` for: whether the passkeys of a
+  # comparison match, or, with false, that the person refused the pairing, which then fails.
+  # kNotFound when no prompt waits for that address.
+  answer @10 (address :BluetoothAddress, accept :Bool) -> ();
 
   enum Suspend {
     # While the controller has no connection and nothing has crossed the bus for two seconds, as

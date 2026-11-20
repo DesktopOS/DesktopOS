@@ -36,6 +36,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <policy.capnp.h>
+#include <policy.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <set>
@@ -48,8 +50,9 @@
 // The devices each Bluetooth controller pairs with, kept across boots: the policy over the
 // controllers' Bluetooth interfaces. Controllers are found by following the bluetooth class. A
 // bond's keys are the key agent's, under keys:bluetooth, and the devices, and whether Bluetooth is
-// off, the system.bluetooth settings. It publishes Bluetooth on the bar as `bar.bluetooth`
-// (item.h). See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
+// off, the system.bluetooth settings. A pairing's passkey is shown on the Policy service's pairing
+// sheet, under policy:bluetooth. It publishes Bluetooth on the bar as `bar.bluetooth` (item.h).
+// See drivers/bluetooth.md#mechanism-in-the-driver-policy-in-a-bluetooth-service.
 namespace desktop::bluetooth_service {
 namespace {
 // Scans are bounded, as the driver bounds them.
@@ -301,6 +304,29 @@ private:
 
 class Manager;
 
+// A pairing waiting for the person, as the controller's `prompts` gives it.
+struct Prompt {
+  Address address;
+  std::string name;
+  uint32_t passkey = 0;
+  bool compare = false;
+
+  bool operator==(const Prompt &) const = default;
+};
+
+// The Policy service's pairing sheet for one prompt, over a connection of its own, the one
+// endPairing closes the sheet through. Held by the task asking and while the prompt waits.
+struct PromptSheet {
+  explicit PromptSheet(Prompt prompt) : prompt(std::move(prompt)) {}
+
+  Prompt prompt;
+  std::unique_ptr<base::rpc::Client> transport;
+  std::unique_ptr<rpc::Policy::Client> policy;
+
+  // The pairing ended, so the sheet is closed and its answer is not given.
+  bool ended = false;
+};
+
 // One controller the service found: its Bluetooth interface, and what it last said of itself and
 // its devices.
 class Adapter {
@@ -318,6 +344,11 @@ public:
   // Turns the controller as Bluetooth is, handing it its bonds when on, then follows its devices,
   // keeping each bond it makes, until its channel closes.
   static base::Task run(std::shared_ptr<Adapter> self);
+
+  // Follows its pairings waiting for the person, showing each on a pairing sheet, answering it with
+  // what the person chose, and closing the sheet once the pairing no longer waits, until its
+  // channel closes.
+  static base::Task prompt(std::shared_ptr<Adapter> self);
 
   // Turns it on or off. On, once it is up, it is given its bonds.
   base::Async<bool> power(bool on);
@@ -339,6 +370,12 @@ private:
   // Keeps every bond it holds that is not kept as it is.
   base::Async<bool> keepBonds();
 
+  // Shows a prompt's sheet and gives the controller the person's answer.
+  static base::Task ask(std::shared_ptr<Adapter> self, std::shared_ptr<PromptSheet> sheet);
+
+  // Closes a prompt's sheet, as its pairing ended.
+  static base::Task close(std::shared_ptr<PromptSheet> sheet);
+
   Manager &manager_;
   std::string name_;
   base::rpc::Client transport_;
@@ -347,6 +384,9 @@ private:
   bool up_ = false;
   std::optional<ControllerAddress> address_;
   std::vector<Device> devices_;
+
+  // The sheets of the prompts waiting now.
+  std::vector<std::shared_ptr<PromptSheet>> sheets_;
 };
 
 // Every controller, the settings, the bonds the key agent keeps, and the generation callers follow.
@@ -783,7 +823,97 @@ base::Async<bool> Adapter::keepBonds() {
   co_return kept;
 }
 
+base::Task Adapter::prompt(std::shared_ptr<Adapter> self) {
+  uint64_t generation = 0;
+  for (;;) {
+    auto request = self->client_.promptsRequest();
+    request.setSince(generation);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      break;
+    }
+    generation = answered.results().getGeneration();
+    std::vector<Prompt> waiting;
+    for (auto prompt : answered.results().getPrompts()) {
+      if (auto address = addressOf(prompt.getAddress())) {
+        waiting.push_back(
+            {*address, prompt.getName().cStr(), prompt.getPasskey(), prompt.getCompare()});
+      }
+    }
+    std::erase_if(self->sheets_, [&](const std::shared_ptr<PromptSheet> &sheet) {
+      if (std::ranges::find(waiting, sheet->prompt) != waiting.end()) {
+        return false;
+      }
+      self->manager_.executor().spawn(close(sheet));
+      return true;
+    });
+    for (auto &prompt : waiting) {
+      if (std::ranges::none_of(self->sheets_, [&](const std::shared_ptr<PromptSheet> &sheet) {
+            return sheet->prompt == prompt;
+          })) {
+        auto sheet = std::make_shared<PromptSheet>(std::move(prompt));
+        self->sheets_.push_back(sheet);
+        self->manager_.executor().spawn(ask(self, sheet));
+      }
+    }
+  }
+  for (auto &sheet : std::exchange(self->sheets_, {})) {
+    self->manager_.executor().spawn(close(sheet));
+  }
+}
+
+base::Task Adapter::ask(std::shared_ptr<Adapter> self, std::shared_ptr<PromptSheet> sheet) {
+  auto &executor = self->manager_.executor();
+  const auto &prompt = sheet->prompt;
+  auto device = prompt.name.empty() ? text(prompt.address.bytes) : prompt.name;
+  auto accept = false;
+  auto opened = co_await base::openService(executor, "policy");
+  if (!opened.ok()) {
+    base::logWarning("The Policy service could not be reached to pair with %s: %ld.",
+                     device.c_str(), static_cast<long>(opened.status()));
+  } else {
+    sheet->transport = std::make_unique<base::rpc::Client>(executor, opened.handles.service.take(),
+                                                           rpc::Policy::kInterfaceId);
+    sheet->policy = std::make_unique<rpc::Policy::Client>(*sheet->transport);
+    sheet->transport->start();
+    if (sheet->ended) {
+      sheet->transport->stop();
+      co_return;
+    }
+    auto request = sheet->policy->pairDeviceRequest();
+    request.setDevice(device.c_str());
+    request.setPasskey(prompt.passkey);
+    request.setCompare(prompt.compare);
+    auto answered = co_await request.send();
+    sheet->transport->stop();
+    if (!answered.ok()) {
+      base::logWarning("The pairing sheet for %s could not be shown: %ld.", device.c_str(),
+                       static_cast<long>(answered.status()));
+    } else {
+      accept = answered.results().getPaired();
+    }
+  }
+  // Once the pairing ended there is nothing to answer, and a passkey typed on the device needs no
+  // answer but a refusal.
+  if (sheet->ended || (accept && !prompt.compare)) {
+    co_return;
+  }
+  auto request = self->client_.answerRequest();
+  fill(request.initAddress(), prompt.address.bytes, prompt.address.random);
+  request.setAccept(accept);
+  (void)co_await request.send();
+}
+
+base::Task Adapter::close(std::shared_ptr<PromptSheet> sheet) {
+  sheet->ended = true;
+  if (!sheet->policy) {
+    co_return;
+  }
+  (void)co_await sheet->policy->endPairingRequest().send();
+}
+
 base::Task Adapter::run(std::shared_ptr<Adapter> self) {
+  self->manager_.executor().spawn(prompt(self));
   if (co_await self->describe()) {
     base::logInfo("Found %s, controller %s.", self->name_.c_str(), text(*self->address_).c_str());
   }
@@ -942,6 +1072,8 @@ std::string pairFailure(SystemCallError error, const std::string &name) {
     return name + " did not answer";
   case SystemCallError::kAccessDenied:
     return name + " would not pair";
+  case SystemCallError::kCanceled:
+    return "Did not pair with " + name;
   case SystemCallError::kBadFormat:
     return name + " is not a device Bluetooth can use yet";
   case SystemCallError::kNotReady:

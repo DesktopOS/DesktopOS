@@ -11,6 +11,7 @@
 #include "folders.h"
 #include "keyanswers.h"
 #include "keysheet.h"
+#include "pairingsheet.h"
 #include "recents.h"
 #include "sheet.h"
 
@@ -46,11 +47,16 @@ namespace {
 
 // The scope of `policy` that lets a caller ask what an application may have, which only the Open
 // service holds, the one that lets it ask whether a sandbox may use one of the person's keys, which
-// only the key agent holds, and the one that lets it list and take back what is kept, which only
+// only the key agent holds, the one that lets it show a Bluetooth pairing's passkey, which only the
+// bluetooth service holds, and the one that lets it list and take back what is kept, which only
 // Settings holds for its Privacy page.
 constexpr const char *kOpenScope = "open";
 constexpr const char *kKeysScope = "keys";
+constexpr const char *kBluetoothScope = "bluetooth";
 constexpr const char *kManageScope = "manage";
+
+// The largest passkey, which has six digits.
+constexpr uint32_t kLargestPasskey = 999999;
 
 // Where the answers are kept, which no file view lets be written (kProtected in
 // services/vfs/vfs.cpp).
@@ -345,6 +351,29 @@ public:
     co_return status;
   }
 
+  // Shows a Bluetooth pairing's sheet once no other sheet is shown, unless it ended meanwhile, and
+  // waits for its answer; `shown` says whether it was shown.
+  base::Async<bool> pairDevice(PairingSheet &sheet, bool &shown) {
+    shown = false;
+    while (busy_ && !sheet.ended()) {
+      co_await turn_;
+    }
+    if (sheet.ended()) {
+      co_return true;
+    }
+    busy_ = true;
+    auto paired = co_await sheet.run(shown);
+    busy_ = false;
+    turn_.notify();
+    co_return paired;
+  }
+
+  // Wakes the sheets waiting for their turn, to see whether they ended.
+  void nudge() { turn_.notify(); }
+
+  base::Executor &executor() { return executor_; }
+  Look &look() { return look_; }
+
   // Every answer about the person's keys.
   KeyAnswers keyAnswers() { return loadKeys(); }
 
@@ -593,9 +622,10 @@ private:
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
 class Connection final : public rpc::Policy::Service {
 public:
-  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayManage)
+  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayBluetooth,
+             bool mayManage)
       : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
-        mayManage_(mayManage) {}
+        mayBluetooth_(mayBluetooth), mayManage_(mayManage) {}
 
   base::rpc::Handled review(ReviewContext context) override {
     if (!mayOpen(context)) {
@@ -761,6 +791,52 @@ public:
     co_return;
   }
 
+  base::rpc::Handled pairDevice(PairDeviceContext context) override {
+    if (!mayBluetooth(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    if (params.getPasskey() > kLargestPasskey) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (pairing_) {
+      context.fail(SystemCallError::kBusy);
+      co_return;
+    }
+    // Made before anything waits, so an endPairing that follows at once finds it.
+    std::string device = params.getDevice().cStr();
+    auto sheet = std::make_shared<PairingSheet>(
+        keeper_.executor(), keeper_.look(),
+        PairingPrompt{device, params.getPasskey(), params.getCompare()});
+    pairing_ = sheet;
+    auto shown = false;
+    auto paired = co_await keeper_.pairDevice(*sheet, shown);
+    pairing_.reset();
+    base::logInfo("Pairing with %s %s.", device.c_str(),
+                  sheet->ended() ? "ended" : (paired ? "confirmed" : "canceled"));
+    if (!shown && !sheet->ended()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setPaired(paired);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled endPairing(EndPairingContext context) override {
+    if (!mayBluetooth(context)) {
+      co_return;
+    }
+    if (pairing_) {
+      pairing_->end();
+      // It may be waiting for another sheet.
+      keeper_.nudge();
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled forgetKey(ForgetKeyContext context) override {
     if (!mayManage(context)) {
       co_return;
@@ -829,6 +905,16 @@ private:
     return mayOpen_;
   }
 
+  // Whether the caller was given policy:bluetooth, failing the call if not.
+  template <typename Context> bool mayBluetooth(Context &context) {
+    if (!mayBluetooth_) {
+      base::logWarning("%s asked to show a pairing without policy:bluetooth.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+    }
+    return mayBluetooth_;
+  }
+
   // Whether the caller was given policy:manage, failing the call if not.
   template <typename Context> bool mayManage(Context &context) {
     if (!mayManage_) {
@@ -843,7 +929,11 @@ private:
   const std::string application_;
   const bool mayOpen_;
   const bool mayKeys_;
+  const bool mayBluetooth_;
   const bool mayManage_;
+
+  // The pairing sheet pairDevice is showing, or waiting to show.
+  std::shared_ptr<PairingSheet> pairing_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -856,16 +946,18 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayKeys = false, mayManage = false;
+    auto mayOpen = false, mayKeys = false, mayBluetooth = false, mayManage = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
       mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
+      mayBluetooth = mayBluetooth || (std::string_view(scope.cStr()) == kBluetoothScope);
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
     }
 
     Caller caller;
-    caller.connection = std::make_unique<Connection>(
-        keeper_, context.params().getApplication().cStr(), mayOpen, mayKeys, mayManage);
+    caller.connection =
+        std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen,
+                                     mayKeys, mayBluetooth, mayManage);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

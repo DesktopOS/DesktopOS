@@ -1,6 +1,6 @@
 {
   "program": "BluetoothDevices",
   "services": ["bluetooth", "bar.bluetooth"],
-  "uses": ["devices:bluetooth", "keys:bluetooth"],
+  "uses": ["devices:bluetooth", "keys:bluetooth", "policy:bluetooth"],
   "start": "boot"
 }
