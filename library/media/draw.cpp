@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <media/media.h>
+#include <thread>
+#include <vector>
 
 // Drawing a decoded picture into 32-bit pixels: turned upright, scaled to the size asked for, and
 // its samples made into colors. Each pixel is the average of the samples it covers when the picture
@@ -94,6 +96,83 @@ struct Plane {
 uint32_t clamp8(int32_t value) {
   return static_cast<uint32_t>(std::clamp(value >> kShift, 0, 255));
 }
+
+uint32_t pixel(const Coefficients &coefficients, int luma, int blueDifference, int redDifference) {
+  int32_t value = (luma - coefficients.offset) * coefficients.luma;
+  auto red = clamp8(value + coefficients.redCr * redDifference);
+  auto green =
+      clamp8(value - coefficients.greenCb * blueDifference - coefficients.greenCr * redDifference);
+  auto blue = clamp8(value + coefficients.blueCb * blueDifference);
+  return 0xff000000u | (red << 16) | (green << 8) | blue;
+}
+
+// The fewest pixels a picture is drawn in before its rows are shared among threads, and the most
+// threads, as many as the decoders use.
+constexpr size_t kThreadedPixels = 256 * 1024;
+constexpr unsigned kMostThreads = 4;
+
+// Calls `rows` with bands of [0, height), on up to kMostThreads threads for a large picture.
+template <typename Rows> void banded(uint32_t width, uint32_t height, Rows rows) {
+  auto threads = static_cast<size_t>(width) * height < kThreadedPixels
+                     ? 1u
+                     : std::clamp(std::thread::hardware_concurrency(), 1u, kMostThreads);
+  if (threads <= 1 || height < threads * 2) {
+    rows(0u, height);
+    return;
+  }
+  // Even rows to each, so a band of a 4:2:0 picture starts on a pair of rows.
+  auto band = (height / threads + 1) & ~1u;
+  std::vector<std::thread> helpers;
+  for (uint32_t from = band; from < height; from += band) {
+    try {
+      helpers.emplace_back(rows, from, std::min(height, from + band));
+    } catch (const std::exception &) {
+      rows(from, std::min(height, from + band));
+    }
+  }
+  rows(0u, std::min(height, band));
+  for (auto &helper : helpers) {
+    helper.join();
+  }
+}
+
+// A 4:2:0 picture drawn upright at its own size, as draw() would draw it, without the arithmetic
+// that scaling takes: each pixel its own luma sample, and the chroma of the samples its footprint
+// halved touches, one to four of them, averaged.
+template <typename Sample>
+void drawHalves(const Picture &picture, const Coefficients &coefficients, int shift, uint32_t *into,
+                size_t rowBytes) {
+  auto width = picture.width, height = picture.height;
+  auto chromaWidth = (width + 1) / 2, chromaHeight = (height + 1) / 2;
+  auto sample = [shift](Sample value) {
+    return shift ? std::min(255, static_cast<int>(value) >> shift) : static_cast<int>(value);
+  };
+  auto rowOf = [&](int plane, uint32_t y) {
+    return reinterpret_cast<const Sample *>(picture.planes[plane] + y * picture.strides[plane]);
+  };
+  banded(width, height, [&](uint32_t from, uint32_t to) {
+    // Each chroma column's two rows summed, for the row being drawn.
+    std::vector<int> blue(chromaWidth), red(chromaWidth);
+    for (auto y = from; y < to; ++y) {
+      auto first = y / 2, second = (y & 1) && first + 1 < chromaHeight ? first + 1 : first;
+      const auto *cb0 = rowOf(1, first), *cb1 = rowOf(1, second);
+      const auto *cr0 = rowOf(2, first), *cr1 = rowOf(2, second);
+      for (uint32_t x = 0; x < chromaWidth; ++x) {
+        blue[x] = sample(cb0[x]) + sample(cb1[x]);
+        red[x] = sample(cr0[x]) + sample(cr1[x]);
+      }
+      const auto *luma = rowOf(0, y);
+      auto *row = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(into) + y * rowBytes);
+      for (uint32_t x = 0; x < width; ++x) {
+        auto left = x / 2, right = (x & 1) && left + 1 < chromaWidth ? left + 1 : left;
+        // Four taps, some the same, averaged as draw() averages the distinct ones.
+        auto blueDifference = ((blue[left] + blue[right]) >> 2) - 128;
+        auto redDifference = ((red[left] + red[right]) >> 2) - 128;
+        row[x] = pixel(coefficients, sample(luma[x]), blueDifference, redDifference);
+      }
+    }
+  });
+}
 } // namespace
 
 bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
@@ -129,41 +208,52 @@ bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
   auto gray = picture.chroma == Picture::Chroma::kGray || !picture.planes[1] || !picture.planes[2];
   auto coefficients = coefficientsFor(picture.matrix, picture.fullRange, picture.height);
 
-  for (uint32_t y = 0; y < height; ++y) {
-    auto *row = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(into) + y * rowBytes);
-    // The rectangle this row covers upright.
-    auto top = static_cast<float>(y) * scaleY;
-    auto bottom = top + std::max(scaleY, 1.0f);
-    for (uint32_t x = 0; x < width; ++x) {
-      auto left = static_cast<float>(x) * scaleX;
-      auto right = left + std::max(scaleX, 1.0f);
-      // The same rectangle in the picture as it is stored.
-      float x0 = left, x1 = right, y0 = top, y1 = bottom;
-      if (rotation == 90) {
-        x0 = top, x1 = bottom;
-        y0 = picture.height - right, y1 = picture.height - left;
-      } else if (rotation == 180) {
-        x0 = picture.width - right, x1 = picture.width - left;
-        y0 = picture.height - bottom, y1 = picture.height - top;
-      } else if (rotation == 270) {
-        x0 = picture.width - bottom, x1 = picture.width - top;
-        y0 = left, y1 = right;
+  // Rows `from` to `to`, a pixel at a time, each the average of the samples its footprint covers.
+  auto drawRows = [&](uint32_t from, uint32_t to) {
+    for (auto y = from; y < to; ++y) {
+      auto *row = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(into) + y * rowBytes);
+      // The rectangle this row covers upright.
+      auto top = static_cast<float>(y) * scaleY;
+      auto bottom = top + std::max(scaleY, 1.0f);
+      for (uint32_t x = 0; x < width; ++x) {
+        auto left = static_cast<float>(x) * scaleX;
+        auto right = left + std::max(scaleX, 1.0f);
+        // The same rectangle in the picture as it is stored.
+        float x0 = left, x1 = right, y0 = top, y1 = bottom;
+        if (rotation == 90) {
+          x0 = top, x1 = bottom;
+          y0 = picture.height - right, y1 = picture.height - left;
+        } else if (rotation == 180) {
+          x0 = picture.width - right, x1 = picture.width - left;
+          y0 = picture.height - bottom, y1 = picture.height - top;
+        } else if (rotation == 270) {
+          x0 = picture.width - bottom, x1 = picture.width - top;
+          y0 = left, y1 = right;
+        }
+        int32_t blueDifference = 0, redDifference = 0;
+        if (!gray) {
+          auto cx0 = x0 / chromaX, cx1 = std::max(x1 / chromaX, cx0 + 1);
+          auto cy0 = y0 / chromaY, cy1 = std::max(y1 / chromaY, cy0 + 1);
+          blueDifference = cb.average(cx0, cx1, cy0, cy1) - 128;
+          redDifference = cr.average(cx0, cx1, cy0, cy1) - 128;
+        }
+        row[x] = pixel(coefficients, luma.average(x0, x1, y0, y1), blueDifference, redDifference);
       }
-      int32_t value = (luma.average(x0, x1, y0, y1) - coefficients.offset) * coefficients.luma;
-      int32_t blueDifference = 0, redDifference = 0;
-      if (!gray) {
-        auto cx0 = x0 / chromaX, cx1 = std::max(x1 / chromaX, cx0 + 1);
-        auto cy0 = y0 / chromaY, cy1 = std::max(y1 / chromaY, cy0 + 1);
-        blueDifference = cb.average(cx0, cx1, cy0, cy1) - 128;
-        redDifference = cr.average(cx0, cx1, cy0, cy1) - 128;
-      }
-      auto red = clamp8(value + coefficients.redCr * redDifference);
-      auto green = clamp8(value - coefficients.greenCb * blueDifference -
-                          coefficients.greenCr * redDifference);
-      auto blue = clamp8(value + coefficients.blueCb * blueDifference);
-      row[x] = 0xff000000u | (red << 16) | (green << 8) | blue;
     }
+  };
+
+  // At its own size and upright, as a film is drawn for a surface no smaller than it, without the
+  // arithmetic of scaling.
+  if (rotation == 0 && !gray && picture.chroma == Picture::Chroma::kHalf420 &&
+      width == picture.width && height == picture.height) {
+    if (wide) {
+      drawHalves<uint16_t>(picture, coefficients, shift, into, rowBytes);
+    } else {
+      drawHalves<uint8_t>(picture, coefficients, 0, into, rowBytes);
+    }
+    return true;
   }
+  banded(width, height, drawRows);
   return true;
 }
 } // namespace desktop::media

@@ -221,7 +221,24 @@ private:
       auto swap = image.format.fourcc == VA_FOURCC_RGBA || image.format.fourcc == VA_FOURCC_RGBX;
       const auto *base = static_cast<const uint8_t *>(mapped) + image.offsets[0];
       auto pitch = image.pitches[0];
-      for (uint32_t y = 0; y < height; ++y) {
+      // Upright, whole rows are copied, since the mapping may be of memory the processor reads
+      // uncached, where a read a pixel at a time is many times slower; the pixels are then made
+      // right in the copy.
+      if (rotation == 0) {
+        for (uint32_t y = 0; y < height; ++y) {
+          auto *row =
+              reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(into) + y * rowBytes);
+          std::memcpy(row, base + y * pitch, width * 4);
+          for (uint32_t x = 0; x < width; ++x) {
+            auto pixel = row[x];
+            if (swap) {
+              pixel = (pixel & 0x0000ff00) | ((pixel & 0xff) << 16) | ((pixel >> 16) & 0xff);
+            }
+            row[x] = pixel | 0xff000000u;
+          }
+        }
+      }
+      for (uint32_t y = 0; rotation != 0 && y < height; ++y) {
         auto *row = reinterpret_cast<uint32_t *>(reinterpret_cast<uint8_t *>(into) + y * rowBytes);
         for (uint32_t x = 0; x < width; ++x) {
           // Where this pixel of the upright picture is in the stored one, as draw.cpp turns it.

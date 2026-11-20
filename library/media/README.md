@@ -104,6 +104,10 @@ the stream or container names (BT.709, BT.601 or BT.2020's non-constant luminanc
 as sRGB's, which BT.709's primaries are; BT.2020's wider primaries and HDR's curves are not
 converted.
 
+A 4:2:0 picture drawn upright at its own size, as a film is for a surface no smaller than it, takes
+a path without the scaling's arithmetic that gives the same pixels, and a picture of more than a
+quarter of a million pixels is drawn in bands of rows on up to four threads.
+
 ## Limitations
 
 - Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
@@ -117,4 +121,4 @@ converted.
   files with its own decoders.
 - A track's edit list is read for its start alone; a later edit that skips part of the media is not.
 - Pixels are taken as square: an aspect ratio a container or stream gives is ignored.
-- Drawing is plain C++, a pixel at a time.
+- Drawing is plain C++, without vector instructions.
