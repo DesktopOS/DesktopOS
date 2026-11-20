@@ -3,9 +3,11 @@
 Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Built
 so far: the [related work](#related-work) marked there; [phase 1](#phases) but for MPEG-2, the
 [media engine](media/README.md), which plays films and sound in the preview of Files and the file
-dialogs ([films](ui/files.md#films)); phase 2, the [Viewer](../apps/viewer/README.md); and phase 3,
+dialogs ([films](ui/files.md#films)); phase 2, the [Viewer](../apps/viewer/README.md); phase 3,
 decoding H.264, HEVC and VP9 on the GPU through VA-API with Chromium's decoders
-([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has yet to be run on the laptop.
+([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has yet to be run on the laptop;
+and of phase 4, [embedded surfaces](../services/windows.md#embedded-surfaces) taking the window's
+own pixel formats, which films are shown on.
 The laptop's video engine also decodes through VA-API ([drivers/video.md](../drivers/video.md)) for
 Chromium, which plays video with its own FFmpeg. This page is the plan for the system to play video
 itself, in both the preview and the Viewer, and the one place that plan is described.
@@ -86,16 +88,17 @@ The engine owns seeking, so every program showing media behaves alike:
 ## Presentation
 
 Pictures, pages, text and listings keep going to the program showing them in pages, as
-[files.md](ui/files.md#decoding-pictures-and-reading-text) describes. Video at the preview's size
-can go the same way: on the GPU, VA-API's post-processing scales a frame and converts it to RGB
-before it is read back, so only a frame of the window's size crosses to the processor. That is the
-first way hardware-decoded video reaches the screen, and is built
-([decoding on the GPU](media/README.md#decoding-on-the-gpu)). It does not carry full-screen 4K, and it passes
-every frame through the program showing it, which for Files is a program that sees every file.
+[files.md](ui/files.md#decoding-pictures-and-reading-text) describes. A film's first picture does
+too, and a film's pictures go that way where the helper cannot show them itself. On the GPU,
+VA-API's post-processing scales a frame and converts it to RGB before it is read back, so only a
+frame of the size drawn crosses to the processor
+([decoding on the GPU](media/README.md#decoding-on-the-gpu)).
 
-The way that carries both is an **embedded surface**, part of the
-[window protocol](../services/windows.md#embedded-surfaces), whose protocol and composition are
-built:
+The rest of a film's pictures go to an **embedded surface**, part of the
+[window protocol](../services/windows.md#embedded-surfaces). The surfaces are built, taking the
+window's own 32-bit pixels, and Previewer commits each picture to one, drawn at the surface's size
+or the film's where that is smaller ([films](ui/files.md#films)); NV12 and P010, and the GPU's own
+buffers, are not yet:
 
 - A program makes a rectangle of its window into a surface and passes the surface's channel to
   the helper, which attaches and commits buffers to it directly, as a program does to its own
@@ -114,12 +117,15 @@ built:
   an overlay plane shows, so a video playing in a window could later be shown without composing
   it ([showing a buffer as it is](../services/windows.md#showing-a-buffer-as-it-is) covers only a
   window's own buffer filling an output).
-- The helper paces its commits by their answers and needs to know when each picture reached the
-  screen to keep the sound in step; commit answers may need to carry that time.
+- The helper paces its commits by their answers, which it awaits before committing the next. To
+  keep the sound in step to the refresh it would need to know when each picture reached the
+  screen; commit answers may need to carry that time.
 - What the compositor does to a window, dimming, fading and moving it between workspaces, it does
   to the surfaces in it.
 - The helper can draw only into its rectangle, cannot read the window around it and gets no input:
-  the program showing it does. Its buffers count against its own GPU context, as a window's do.
+  the program showing it does. GPU buffers it attaches count against its own GPU context, as a
+  window's do; page buffers it acquires are charged to the program showing it, as the window's are,
+  at most four of them.
 
 ## Codecs
 
@@ -269,7 +275,7 @@ Each can be tested and committed by itself.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
    the VA-API path read back at the preview's size. Built; to be checked on the laptop.
 4. **Embedded surfaces**, with NV12 and P010, then the GPU waiting across contexts, then overlay
-   planes.
+   planes. Built: the surfaces, in 32-bit pixels, which Previewer shows films on.
 
 ## Decisions
 

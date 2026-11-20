@@ -25,6 +25,7 @@
 
 #include <archive.h>
 
+#include "../../services/compositor/window-service.h"
 #include "pictures.h"
 #include "recordings.h"
 
@@ -625,6 +626,58 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
       base::logError("%s: status %d, colors %08x %08x %08x %08x.", name,
                      static_cast<int>(preview.status), yellow, red, blue, green);
     }
+  }
+
+  // A film shown on a surface embedded in a window draws its pictures there as it plays, rather
+  // than giving them to picture(): here on a surface served as the compositor serves one, in a
+  // scene that shows it over a window's black buffer.
+  {
+    preview = co_await previewer.decode(media + "/four-colors.mp4", 2048, 2048, 1);
+    std::vector<uint32_t> screen(64 * 64);
+    auto canvas = drawing::wrapRaster({screen.data(), 64, 64, 64 * 4});
+    std::vector<uint32_t> window(64 * 64, 0xff000000);
+    compositor::Scene scene;
+    compositor::RasterBuffers buffers;
+    scene.attach({64, 64, 120});
+    scene.place(1, {0, 0, 64, 64}, {0, 0, 64, 64});
+    scene.show(1, compositor::Buffer(drawing::borrowRaster({window.data(), 64, 64, 64 * 4}), 120));
+    std::unique_ptr<compositor::WindowService> surface;
+    unsigned commits = 0;
+    uint64_t pass = 0;
+    surface = std::make_unique<compositor::WindowService>(
+        executor, scene, buffers,
+        [&] {
+          (void)scene.composite(*canvas->getCanvas());
+          ++pass;
+          ++commits;
+          surface->carry(0, pass);
+          surface->presented(0, pass, 0);
+        },
+        2, std::string());
+    surface->serveEmbedded();
+    surface->reconfigure(32, 32, 120);
+    scene.embed(1, 2, {16, 16, 32, 32});
+    auto pair = base::Channel::create();
+    rpc::Window::Server server(executor, std::move(pair.first), *surface);
+    server.start();
+    auto presenting = co_await previewer.present(std::move(pair.second));
+    checks.check(presenting && co_await previewer.play(), "a film is shown on an embedded surface");
+    for (int waited = 0; presenting && waited < 100 && commits < 2; ++waited) {
+      auto timer = base::Timer::create();
+      timer.set(base::deadlineAfter(std::chrono::milliseconds(50)));
+      (void)co_await base::Awaitable(executor, timer.handle());
+    }
+    auto at = [&](uint32_t x, uint32_t y) { return SkColor(screen[y * 64 + x]); };
+    auto yellow = at(24, 24), red = at(40, 24), blue = at(24, 40), green = at(40, 40);
+    if (!checks.check(commits >= 2 && shows(yellow, true, true, false) &&
+                          shows(red, true, false, false) && shows(blue, false, false, true) &&
+                          shows(green, false, true, false) && at(8, 8) == 0xff000000,
+                      "a playing film's pictures fill its surface")) {
+      base::logError("four-colors.mp4 on a surface: %u commits, colors %08x %08x %08x %08x.",
+                     commits, yellow, red, blue, green);
+    }
+    (void)co_await previewer.pause();
+    server.stop();
   }
 
   // An archive lists what it holds, whatever compression it is in.

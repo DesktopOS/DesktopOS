@@ -163,6 +163,7 @@ void PreviewPane::release() {
   pending_ = 0;
   answered_ = 0;
   redrawing_ = false;
+  embedded_.reset();
 }
 
 void PreviewPane::clear() {
@@ -193,6 +194,7 @@ void PreviewPane::decoded(uint64_t request, Preview preview) {
   auto turning = redrawn ? turning_ : std::nullopt;
   answered_ = request;
   preview_ = std::move(preview);
+  embedded_.reset();
   turning_.reset();
   if (preview_.status == Preview::Status::Decoded && !preview_.image && !preview_.text.empty()) {
     document_ = std::make_shared<editor::Document>(preview_.text);
@@ -219,6 +221,13 @@ void PreviewPane::frame(uint64_t request, sk_sp<SkImage> image) {
     return;
   }
   preview_.image = std::move(image);
+}
+
+void PreviewPane::embed(uint64_t request, std::shared_ptr<Embedded> embedded) {
+  if (request == 0 || request != answered_ || preview_.kind != Preview::Kind::Video) {
+    return;
+  }
+  embedded_ = std::move(embedded);
 }
 
 void PreviewPane::paged(uint64_t request, uint32_t page, sk_sp<SkImage> image) {
@@ -578,7 +587,7 @@ Element PreviewPane::controls(const Lifetime &owner) {
 // line giving its size, its format and its codecs, how long it is and its length. It plays without
 // sound where there is no output to play the sound on.
 Element PreviewPane::video(const Lifetime &owner) {
-  auto picture = image("picture", preview_.image, title(), ImageSize::Fit);
+  auto picture = image("picture", preview_.image, title(), ImageSize::Fit, embedded_);
   picture.width = fill();
   picture.height = fill();
   auto room = column("room", {std::move(picture)});

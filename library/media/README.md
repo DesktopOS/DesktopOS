@@ -40,7 +40,8 @@ whole as it reads a picture.
 [media_test.cpp](media_test.cpp), the `media containers` host test, reads Chromium's test clips
 in [external/chromium](../../external/chromium/README.md): plain and fragmented MP4, a turned
 picture, AV1 with Opus, WebM, a Matroska file without its length, and ADTS, and seeks in them. The test suite's previews decode and play
-them, and check each codec's colors against a picture of four known blocks.
+them, check each codec's colors against a picture of four known blocks, and check those blocks fill
+an embedded surface a playing film is shown on.
 
 ## Decoders
 
@@ -107,9 +108,10 @@ converted.
 
 - Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
   x86-64); VP8 and AV1, which the laptop's engine does not decode, are not built for it.
-- A picture decoded on the GPU is read back at the size drawn, so a film shown that way still passes
-  every picture through the processor; [embedded surfaces](../media-proposal.md#presentation) are
-  proposed.
+- Every picture is drawn into 32-bit pixels on the processor, one decoded on the GPU after it is
+  read back, before Previewer commits it to the window's
+  [embedded surface](../../services/windows.md#embedded-surfaces); surfaces taking NV12 and P010,
+  and the GPU's own buffers, are [proposed](../media-proposal.md#presentation).
 - No MPEG transport or program streams, Ogg video or AVI, and no MPEG-2, FLAC or MP3 inside a
   container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
   files with its own decoders.

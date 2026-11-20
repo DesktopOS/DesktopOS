@@ -20,6 +20,10 @@
 // preview window (preview_window.h) and the Viewer application (apps/viewer) show one. It decodes
 // nothing itself: it asks its owner to (see ui/files/preview.h), and the owner gives the answer
 // back, so it runs in the build machine's tests. See library/ui/files.md#previews.
+namespace desktop::ui {
+struct Embedded;
+}
+
 namespace desktop::ui::files {
 
 // A picture decoded for a preview, or the text a file holds, or why there is neither.
@@ -173,6 +177,10 @@ public:
   // in place of the last. One for a request no longer shown is ignored.
   void frame(uint64_t request, sk_sp<SkImage> image);
 
+  // A surface the helper shows the film the decode `request` answered on, which the pane places
+  // over its picture (WindowHost::embed). One for a request no longer shown is ignored.
+  void embed(uint64_t request, std::shared_ptr<Embedded> embedded);
+
   // A document's page `page`, asked for with Asking::Kind::Page, shown in place of the one before;
   // null when it could not be drawn, which leaves that one. One for a request no longer shown is
   // ignored.
@@ -257,6 +265,8 @@ private:
   bool bare_ = false;
   std::optional<Item> item_;
   Preview preview_;
+  // The surface the film shown is shown on, if it is.
+  std::shared_ptr<Embedded> embedded_;
   // The last request made, the one not yet answered, if any, and the one whose answer is shown.
   uint64_t requests_ = 0, pending_ = 0, answered_ = 0;
 

@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 
 // Films and recordings kept in the containers the media engine reads (library/media/README.md):
 // a recording's sound for the Player, and a film's pictures, decoded on a thread of their own and
@@ -194,6 +195,8 @@ Movie::~Movie() { stop(); }
   auto turned = rotation_ == 90 || rotation_ == 270;
   auto width = turned ? picture.height : picture.width;
   auto height = turned ? picture.width : picture.height;
+  filmWidth_ = width;
+  filmHeight_ = height;
   answer.setWidth(width);
   answer.setHeight(height);
   // As large as fits what was asked for, and no larger than it is.
@@ -343,11 +346,38 @@ void Movie::decode() {
         produced_ = picture.pts;
         continue;
       }
-      if (!shown.pages.make(given_.computeMinByteSize())) {
+      // For the surface, at its size, into memory kept from earlier pictures; otherwise at the
+      // first picture's, into pages next() gives the program.
+      uint32_t *into = nullptr;
+      {
+        std::lock_guard guard(lock_);
+        if (presenting_) {
+          shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
+          shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
+          if (!spare_.empty()) {
+            shown.pixels = std::move(spare_.back());
+            spare_.pop_back();
+          }
+        }
+      }
+      if (shown.width) {
+        auto size = static_cast<size_t>(shown.width) * shown.height;
+        if (shown.pixels.size < size) {
+          shown.pixels.data.reset(new (std::nothrow) uint32_t[size]);
+          shown.pixels.size = shown.pixels.data ? size : 0;
+        }
+        into = shown.pixels.data.get();
+        shown.rowBytes = static_cast<size_t>(shown.width) * sizeof(uint32_t);
+      } else if (shown.pages.make(given_.computeMinByteSize())) {
+        into = reinterpret_cast<uint32_t *>(shown.pages.address);
+        shown.width = static_cast<uint32_t>(given_.width());
+        shown.height = static_cast<uint32_t>(given_.height());
+        shown.rowBytes = given_.minRowBytes();
+      }
+      if (!into) {
         continue;
       }
-      if (!media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(shown.pages.address),
-                       given_.width(), given_.height(), given_.minRowBytes())) {
+      if (!media::draw(picture, rotation_, into, shown.width, shown.height, shown.rowBytes)) {
         failed = trying;
         if (failed) {
           break;
@@ -406,6 +436,77 @@ void Movie::openHardware() {
   });
 }
 
+base::Async<bool> Movie::present(base::Channel surface) {
+  if (surface_) {
+    co_return false;
+  }
+  surface_ = std::make_unique<window::Window>(executor_);
+  if (!co_await surface_->attach(std::move(surface))) {
+    surface_.reset();
+    co_return false;
+  }
+  retarget();
+  {
+    // Those drawn already, at the first picture's size, are shown at it, the compositor scaling
+    // them.
+    std::lock_guard guard(lock_);
+    presenting_ = true;
+  }
+  executor_.spawn(presenting());
+  executor_.spawn(following());
+  co_return true;
+}
+
+void Movie::retarget() {
+  const auto &configuration = surface_->configuration();
+  auto width = configuration.pixelWidth();
+  auto height = configuration.pixelHeight();
+  uint32_t across = 0, down = 0;
+  if (width && height && filmWidth_ && filmHeight_) {
+    auto shrink = std::min(
+        {1.0, static_cast<double>(width) / filmWidth_, static_cast<double>(height) / filmHeight_});
+    across = std::clamp(static_cast<uint32_t>(std::lround(filmWidth_ * shrink)), 1u, width);
+    down = std::clamp(static_cast<uint32_t>(std::lround(filmHeight_ * shrink)), 1u, height);
+  }
+  std::lock_guard guard(lock_);
+  targetWidth_ = across;
+  targetHeight_ = down;
+}
+
+base::Task Movie::presenting() {
+  while (surface_->valid()) {
+    Shown shown;
+    if (co_await take(shown) != ::PreviewStatus::DECODED) {
+      break;
+    }
+    const auto *from = shown.pixels.data
+                           ? reinterpret_cast<const uint8_t *>(shown.pixels.data.get())
+                           : reinterpret_cast<const uint8_t *>(shown.pages.address);
+    auto frame = co_await surface_->acquire(shown.width, shown.height);
+    if (!frame.valid()) {
+      break;
+    }
+    auto into = frame.surface();
+    for (uint32_t row = 0; row < shown.height; ++row) {
+      std::memcpy(into.rowAt(row), from + row * shown.rowBytes, shown.width * sizeof(uint32_t));
+    }
+    {
+      std::lock_guard guard(lock_);
+      recycle(shown);
+    }
+    window::Rectangle all{0, 0, shown.width, shown.height};
+    if (co_await surface_->commit(std::move(frame), &all, 1) == window::CommitResult::kFailed) {
+      break;
+    }
+  }
+}
+
+base::Task Movie::following() {
+  while (co_await surface_->reconfigured()) {
+    retarget();
+  }
+}
+
 void Movie::anchor(media::Time time) {
   anchored_ = time;
   since_ = base::MonotonicClock::now();
@@ -437,6 +538,30 @@ media::Time Movie::clock() {
 
 base::Async<::PreviewStatus> Movie::next(Pages &pages) {
   for (;;) {
+    Shown shown;
+    auto status = co_await take(shown);
+    if (status != ::PreviewStatus::DECODED) {
+      co_return status;
+    }
+    // One drawn for the surface before present() failed, which the program cannot be given.
+    if (!shown.pages.pageset.valid()) {
+      std::lock_guard guard(lock_);
+      recycle(shown);
+      continue;
+    }
+    pages = std::move(shown.pages);
+    co_return status;
+  }
+}
+
+void Movie::recycle(Shown &shown) {
+  if (presenting_ && shown.pixels.data && spare_.size() <= kAhead) {
+    spare_.push_back(std::move(shown.pixels));
+  }
+}
+
+base::Async<::PreviewStatus> Movie::take(Shown &shown) {
+  for (;;) {
     std::unique_lock held(lock_);
     if (stopping_) {
       co_return ::PreviewStatus::FAILED;
@@ -446,16 +571,16 @@ base::Async<::PreviewStatus> Movie::next(Pages &pages) {
     auto now = clock();
     // A picture the clock has passed gives way to the next when that is due too.
     while (shown_.size() >= 2 && !shown_[0].now && !shown_[1].now && shown_[1].pts <= now) {
+      recycle(shown_.front());
       shown_.pop_front();
       room_.notify_one();
     }
     if (!shown_.empty() && (shown_.front().now || shown_.front().pts <= now)) {
-      auto taken = std::move(shown_.front());
+      shown = std::move(shown_.front());
       shown_.pop_front();
       room_.notify_one();
       held.unlock();
-      pages = std::move(taken.pages);
-      last_ = std::max(last_, taken.pts);
+      last_ = std::max(last_, shown.pts);
       co_return ::PreviewStatus::DECODED;
     }
     auto deadline = base::kForever;
@@ -583,6 +708,9 @@ void Movie::stop() {
     wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
   }
   tick_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  if (surface_) {
+    surface_->stop();
+  }
   if (opening_.joinable()) {
     opening_.join();
   }

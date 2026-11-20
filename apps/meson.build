@@ -1266,7 +1266,7 @@ program_sources += {
     'previewer/movie.cpp',
   ) + media_sources,
 }
-program_schemas += {'Previewer': ['preview', 'playback']}
+program_schemas += {'Previewer': ['preview', 'playback', 'window']}
 program_archives += {'Previewer': media_archives}
 program_libraries += {
   'Previewer': [
@@ -1279,6 +1279,7 @@ program_libraries += {
     'libogg',
     'libarchive',
     'expat',
+    'window',
   ] + media_libraries,
 }
 program_extra_flags += {

@@ -25,6 +25,7 @@
 #include <string_view>
 #include <ui/files/preview.h>
 #include <ui/host.h>
+#include <ui/image.h>
 #include <vector>
 #include <window/window.h>
 
@@ -635,6 +636,21 @@ base::Async<sk_sp<SkImage>> Previewer::picture() {
   }
 }
 
+base::Async<bool> Previewer::present(base::Channel surface) {
+  auto running = running_;
+  if (!running || !running->transport || !running->video || !surface.valid()) {
+    co_return false;
+  }
+  auto generation = generation_;
+  rpc::Preview::Client helper(*running->transport);
+  auto request = helper.presentRequest();
+  request.handles.surface = std::move(surface);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto response = co_await request.send();
+  running->settled();
+  co_return generation == generation_ &&response.ok() && response.results().getPresenting();
+}
+
 base::Async<sk_sp<SkImage>> Previewer::nextFrame() {
   auto running = running_;
   if (!running || !running->coming) {
@@ -741,7 +757,18 @@ base::Async<bool> presentInto(Previewer &previewer, WindowHost *host, PreviewPan
   auto sound = decoded && (preview.kind == Preview::Kind::Sound || video);
   pane->decoded(request, std::move(preview));
   if (video) {
-    previewer.executor().spawn(pictures(previewer, host, pane, token, request));
+    // The helper shows the pictures on a surface of the window's itself, so the window draws none
+    // of them, or else gives them to be drawn here.
+    auto embedding = co_await host->embed();
+    if (!alive()) {
+      co_return true;
+    }
+    if (embedding.embedded && co_await previewer.present(std::move(embedding.channel)) && alive()) {
+      pane->embed(request, std::move(embedding.embedded));
+      host->invalidate();
+    } else if (alive()) {
+      previewer.executor().spawn(pictures(previewer, host, pane, token, request));
+    }
   }
   if (sound) {
     // A recording or film plays as it is shown, and the pane follows it.

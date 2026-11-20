@@ -267,12 +267,13 @@ base::Async<bool> Window::attach(base::Channel channel) {
   co_return true;
 }
 
-base::Async<bool> Window::retire() {
+base::Async<bool> Window::retire(uint32_t width, uint32_t height) {
   for (size_t index = 0; index < buffers_.size();) {
     auto buffer = buffers_[index];
-    if (!buffer->ownership.available() || (buffer->surface.width == configuration_.pixelWidth() &&
-                                           buffer->surface.height == configuration_.pixelHeight() &&
-                                           buffer->surface.premultiplied == translucent_)) {
+    if (!buffer->ownership.available() ||
+        (buffer->surface.width == (width ? width : configuration_.pixelWidth()) &&
+         buffer->surface.height == (height ? height : configuration_.pixelHeight()) &&
+         buffer->surface.premultiplied == translucent_)) {
       ++index;
       continue;
     }
@@ -287,7 +288,9 @@ base::Async<bool> Window::retire() {
   co_return true;
 }
 
-base::Async<Frame> Window::acquire() {
+base::Async<Frame> Window::acquire() { return acquire(0, 0); }
+
+base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
   if (!valid() || acquiring_) {
     co_return Frame{};
   }
@@ -311,13 +314,14 @@ base::Async<Frame> Window::acquire() {
   } reset{acquiring_};
 
   for (;;) {
-    if (!co_await retire() || !valid()) {
+    if (!co_await retire(width, height) || !valid()) {
       co_return Frame{};
     }
     auto configuration = configuration_;
+    auto across = width ? width : configuration.pixelWidth();
+    auto down = height ? height : configuration.pixelHeight();
     for (auto &buffer : buffers_) {
-      if (buffer->surface.width == configuration.pixelWidth() &&
-          buffer->surface.height == configuration.pixelHeight() &&
+      if (buffer->surface.width == across && buffer->surface.height == down &&
           buffer->surface.premultiplied == translucent_ && buffer->ownership.acquire()) {
         co_return Frame(buffer, configuration,
                         buffer->ownership.age(commits_, configuration.generation));
@@ -325,8 +329,8 @@ base::Async<Frame> Window::acquire() {
     }
 
     auto request = state_->window.acquireRequest();
-    request.setWidth(configuration.pixelWidth());
-    request.setHeight(configuration.pixelHeight());
+    request.setWidth(across);
+    request.setHeight(down);
     request.setFormat(translucent_ ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
     auto acquired = co_await request.send();
     if (!acquired.ok()) {
@@ -336,18 +340,17 @@ base::Async<Frame> Window::acquire() {
     auto buffer = std::make_shared<Frame::Storage>();
     buffer->identifier = acquired.results().getBuffer();
     auto stride = acquired.results().getStride();
-    auto extent = uint64_t(stride) * configuration.pixelHeight();
+    auto extent = uint64_t(stride) * down;
     buffer->pages = base::Pageset(acquired.handles.pages.release());
     bool mapped = false;
     // Mapping fails unless the pages cover every row.
-    if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4) {
+    if (extent <= SIZE_MAX && stride >= uint64_t(across) * 4) {
       try {
         buffer->mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
         auto *pixels = reinterpret_cast<uint32_t *>(
             buffer->mapping.map(buffer->pages, extent, desktop::MemoryPermissions::kReadWrite,
                                 desktop::MemoryCache::kWriteBack, 0, buffer->mapping.start()));
-        buffer->surface = {pixels, configuration.pixelWidth(), configuration.pixelHeight(), stride,
-                           translucent_};
+        buffer->surface = {pixels, across, down, stride, translucent_};
         mapped = true;
       } catch (const std::exception &thrown) {
         base::logError("Could not map a window buffer: %s.", thrown.what());

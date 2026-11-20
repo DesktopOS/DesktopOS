@@ -702,6 +702,14 @@ public:
     co_return;
   }
 
+  base::rpc::Handled present(PresentContext context) override {
+    auto surface = context.paramHandles.surface.take();
+    auto presenting =
+        shown_.movie_ && surface.valid() && co_await shown_.movie_->present(std::move(surface));
+    context.results().setPresenting(presenting);
+    context.reply();
+  }
+
   explicit Service(base::Executor &executor) : shown_(executor) {}
 
   // Stops what plays, as the helper ends.

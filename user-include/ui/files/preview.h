@@ -2,6 +2,7 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkRefCnt.h"
 #include <base/async.h>
+#include <base/channel.h>
 #include <base/executor.h>
 #include <cstdint>
 #include <desktop/export.h>
@@ -75,6 +76,12 @@ public:
   // while the film plays, and at once after a seek. Waits as long as the film is paused, so no
   // deadline applies; null once another file is shown or the helper failed.
   base::Async<sk_sp<SkImage>> picture();
+
+  // Has the helper show the pictures of the film the last decode answered on a surface embedded in
+  // the window showing it, through the surface's channel (WindowHost::embed), rather than giving
+  // them to picture(); false where it cannot, when picture() goes on giving them. See
+  // Preview.present.
+  base::Async<bool> present(base::Channel surface);
 
   // Page `index` of the document the last decode answered, counting from zero, drawn as the first
   // was; or null when it could not be drawn, another file is shown, or the helper failed.

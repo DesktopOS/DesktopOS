@@ -17,6 +17,8 @@
 #include <window/window.h>
 
 namespace desktop::ui {
+struct Embedded;
+
 // Shows a declared control tree in a window and keeps it current: it routes the window's input to
 // the tree, shows an overlay in a popup when its control asks, rebuilds the declaration from `view`
 // after every event that changed anything, follows the cursor the tree wants, repeats held scroll
@@ -102,6 +104,16 @@ public:
 
   window::Window &window() { return window_; }
   Tree &tree() { return tree_; }
+
+  // A surface embedded in this window (window::Window::embed) for another program to draw into
+  // through `channel`, placed over the picture of an image() given it wherever a layout puts that,
+  // with the frame drawn around it, and taken off while none is. Null, with an invalid channel,
+  // where the window cannot embed one. See ui/image.h.
+  struct Embedding {
+    std::shared_ptr<Embedded> embedded;
+    base::Channel channel;
+  };
+  base::Async<Embedding> embed();
   const Tree &tree() const { return tree_; }
 
   // Builds the first declaration and starts drawing and reading input. Call once window() is open.
@@ -192,6 +204,9 @@ private:
   base::Async<bool> renderOverlay();
   base::Task input();
   base::Task render();
+  // Places the embedded surfaces where the last layout put their pictures, before the commit that
+  // draws around them, and forgets those whose owners or channels have gone.
+  base::Async<bool> placeEmbedded();
   base::Task configure();
   base::Task repeat();
   void exportCommands();
@@ -225,6 +240,8 @@ private:
 
   window::Window window_;
   Tree tree_;
+  // The surfaces embedded in the window, by identifier.
+  std::vector<std::pair<uint32_t, std::weak_ptr<Embedded>>> embedded_;
   Damage damage_;
   // Reads the window's input into the tree, with the most recently opened popup's anchor as the
   // trigger whose dismissing press it consumes.

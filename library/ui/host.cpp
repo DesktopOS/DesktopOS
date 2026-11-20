@@ -11,6 +11,7 @@
 #include <open.rpc.h>
 #include <ui/control.h>
 #include <ui/host.h>
+#include <ui/image.h>
 #include <unordered_set>
 #include <utility>
 
@@ -961,6 +962,40 @@ base::Task WindowHost::configure() {
   }
 }
 
+base::Async<WindowHost::Embedding> WindowHost::embed() {
+  if (!running_) {
+    co_return Embedding{};
+  }
+  auto made = co_await window_.embed();
+  if (!made.channel.valid()) {
+    co_return Embedding{};
+  }
+  auto embedded = std::make_shared<Embedded>();
+  embedded->surface = made.surface;
+  embedded_.emplace_back(made.surface, embedded);
+  co_return Embedding{std::move(embedded), std::move(made.channel)};
+}
+
+base::Async<bool> WindowHost::placeEmbedded() {
+  for (size_t index = 0; index < embedded_.size();) {
+    auto [surface, weak] = embedded_[index];
+    auto held = weak.lock();
+    auto area = held && held->arranged ? held->area : window::Rectangle{};
+    // One whose owner has let it go is taken off, if it is still there, and forgotten.
+    if (!held || area != held->placed) {
+      auto placed = co_await window_.placeEmbedded(surface, area);
+      if (held && placed) {
+        held->placed = area;
+      } else {
+        embedded_.erase(embedded_.begin() + static_cast<ptrdiff_t>(index));
+        continue;
+      }
+    }
+    ++index;
+  }
+  co_return true;
+}
+
 base::Task WindowHost::render() {
   Work held(*this);
   if (showsOverlay_) {
@@ -1009,6 +1044,12 @@ base::Task WindowHost::render() {
       tree_.cell(faces->cell());
     }
     tree_.scale(static_cast<float>(configuration.scale) / static_cast<float>(window::kUnitScale));
+    // The layout says where each embedded surface's picture is, if it lays one out.
+    for (auto &[surface, embedded] : embedded_) {
+      if (auto held = embedded.lock()) {
+        held->arranged = false;
+      }
+    }
     {
       base::TraceScope span(TraceCategory::kUi, "ui layout");
       tree_.layout(configuration.width,
@@ -1073,6 +1114,12 @@ base::Task WindowHost::render() {
                         static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
     }
     base::traceCounter(TraceCategory::kUi, "ui damaged rectangles", damage.size());
+    if (!embedded_.empty()) {
+      (void)co_await placeEmbedded();
+      if (!running_) {
+        break;
+      }
+    }
     auto committing = base::traceAsyncBegin(TraceCategory::kUi, "ui commit");
     auto outcome = co_await window_.commit(std::move(frame), damage.data(), damage.size());
     base::traceAsyncEnd(TraceCategory::kUi, "ui commit", committing);

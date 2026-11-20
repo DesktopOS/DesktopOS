@@ -595,6 +595,10 @@ public:
   // Returns an invalid frame on failure or overlapping acquisition. Dropping a
   // frame without submitting it makes its buffer available for another acquisition.
   base::Async<Frame> acquire();
+  // A frame `width` by `height` pixels rather than the configuration's, for a surface embedded in a
+  // window (Window::embed), whose buffers the compositor scales to its area whatever their size.
+  // Buffers of other sizes are retired as the configuration's are.
+  base::Async<Frame> acquire(uint32_t width, uint32_t height);
 
   // Makes later acquisitions premultiplied 0xAARRGGBB buffers, which the compositor blends over
   // what is beneath, or opaque ones again. Buffers of the other kind are not reused. See
@@ -620,7 +624,9 @@ public:
 
 private:
   base::Async<bool> configure(uint32_t since);
-  base::Async<bool> retire();
+  // Releases available buffers of another size than `width` by `height`, or the configuration's
+  // for zero.
+  base::Async<bool> retire(uint32_t width = 0, uint32_t height = 0);
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation,
                            uint32_t output);

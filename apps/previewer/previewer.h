@@ -33,6 +33,7 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#include <window/window.h>
 
 namespace desktop::base::rpc {
 class Client;
@@ -279,6 +280,10 @@ public:
   base::Async<::PreviewStatus> next(Pages &pages);
   void setPixels(::PreviewPixels::Builder into) const;
 
+  // Shows the pictures from now on on a surface embedded in the program's window, through its
+  // channel, rather than giving them to next(); false where it cannot. See Preview.present.
+  base::Async<bool> present(base::Channel surface);
+
   // Plays from where it is, or from the start once it has ended, with sound where there is an
   // output to play it on, and silently otherwise; pauses; goes to `milliseconds` into it.
   base::Async<bool> play();
@@ -293,12 +298,34 @@ public:
   uint64_t length() const;
 
 private:
+  // Memory a picture is drawn into for the surface, reused from one picture to the next.
+  struct Pixels {
+    std::unique_ptr<uint32_t[]> data;
+    size_t size = 0;
+  };
+
   struct Shown {
+    // In pages, for next(), or for the surface in `pixels`; either way `width` by `height`, its
+    // rows `rowBytes` apart.
     Pages pages;
+    Pixels pixels;
+    uint32_t width = 0, height = 0;
+    size_t rowBytes = 0;
     media::Time pts = 0;
     // Given at once, whatever the clock says: what a seek goes to.
     bool now = false;
   };
+
+  // The next picture, once it is due, or at once after a seek; FAILED once stopped.
+  base::Async<::PreviewStatus> take(Shown &shown);
+  // Keeps a picture's memory for the next, while presenting; called under `lock_`.
+  void recycle(Shown &shown);
+  // Commits each picture to the surface as take() gives it, and follows the surface's size.
+  base::Task presenting();
+  base::Task following();
+  // The size pictures are drawn at for the surface: its area's, or the film's where that is
+  // smaller, keeping its proportions.
+  void retarget();
 
   void decode();
   void openHardware();
@@ -317,6 +344,9 @@ private:
   std::unique_ptr<media::VideoDecoder> decoder_;
   std::unique_ptr<Player> sound_;
   SkImageInfo given_;
+  // The film's size upright, and the surface its pictures are shown on, if any.
+  uint32_t filmWidth_ = 0, filmHeight_ = 0;
+  std::unique_ptr<window::Window> surface_;
   int rotation_ = 0;
   media::Time length_ = 0;
 
@@ -330,6 +360,11 @@ private:
   bool decoded_ = false, stopping_ = false;
   // A decoder on the GPU, opened as the film first plays, for the decoding thread to change to.
   std::unique_ptr<media::VideoDecoder> arriving_;
+  // Whether pictures go to the surface, the size they are drawn at for it, zero for the first's,
+  // and memory to draw them into.
+  bool presenting_ = false;
+  uint32_t targetWidth_ = 0, targetHeight_ = 0;
+  std::vector<Pixels> spare_;
   // Set by either thread to wake next(): a picture came, or playing changed.
   base::Timer wake_ = base::Timer::create();
   std::thread decoding_;

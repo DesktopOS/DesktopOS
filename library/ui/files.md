@@ -482,9 +482,14 @@ decoding as a seek there does.
 The window shows a film's picture, a pixel to a device pixel, or smaller to fit, keeping its
 proportions, over a row of a recording's controls and a status line giving its size, format,
 length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` starts
-it playing as soon as it is shown, and gives each picture to the window's `frame` as the helper
-gives it. A person resizing the window makes the pictures larger or smaller as they are drawn
-rather than decoding them again.
+it playing as soon as it is shown. It also gives the helper a surface embedded in the window
+(`WindowHost::embed`, [embedded surfaces](../../services/windows.md#embedded-surfaces)), which the
+window places over the picture wherever its layout puts it, and the helper commits each picture
+there as `nextFrame` would have given it (`Preview.present`), drawn at the surface's size, or the
+film's where that is smaller, for the compositor to scale to the surface. So the window draws only
+the first picture, beneath the surface, and none of those that follow, and a person resizing it
+makes the pictures larger or smaller without decoding them again. Where the helper cannot present,
+`decode` asks for each picture with `nextFrame` and gives it to the window's `frame` instead.
 
 ### Documents that carry a picture
 

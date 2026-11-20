@@ -191,4 +191,12 @@ interface Preview {
   # earlier answer gave, or at once for 0. As it plays, a change is a quarter of a second more played;
   # playing, pausing, seeking and reaching the end are changes too.
   playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool);
+
+  # Shows a film's pictures on `surface`, a channel to a surface embedded in the window showing it
+  # (Window.embed in services/compositor/window.capnp), rather than giving them to nextFrame: each,
+  # once it is due, is drawn at the surface's size, or the film's where that is smaller, and
+  # committed to it, for the compositor to scale to the surface's area. The picture `open` gave, and
+  # one given by nextFrame before this, is not shown on it. `presenting` is false for a file that is
+  # not a film, or a surface the helper cannot draw into; the program then goes on asking nextFrame.
+  present @7 (surface :UInt32 $Rpc.handle(channel)) -> (presenting :Bool);
 }

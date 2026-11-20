@@ -1,8 +1,10 @@
 #pragma once
 #include "include/core/SkImage.h"
 #include "include/core/SkRefCnt.h"
+#include <memory>
 #include <string>
 #include <ui/controls.h>
+#include <window/geometry.h>
 
 // Pictures an application has in hand, as a decoded file is, rather than the framework's own icons.
 // Separate from controls.h, which names no Skia type. See library/ui/README.md#images.
@@ -22,5 +24,21 @@ enum class ImageSize : uint8_t { Unit, Pixel, Fit };
 // accessibility provider, which sees an icon that does nothing.
 Export Element image(std::string key, sk_sp<SkImage> picture, std::string name,
                      ImageSize size = ImageSize::Unit);
+
+// A surface embedded in a host's window (WindowHost::embed) for another program to draw into,
+// which the window places over the picture of the image() given it, wherever that is laid out, and
+// takes off while none is. What the other program draws covers the picture once it has drawn.
+struct Embedded {
+  uint32_t surface = 0;
+  // Where the last layout put the picture, in the window's pixels, if it laid it out; and where the
+  // window last placed the surface.
+  window::Rectangle area;
+  bool arranged = false;
+  window::Rectangle placed;
+};
+
+// As image(), with `embedded` placed over the picture where it is drawn.
+Export Element image(std::string key, sk_sp<SkImage> picture, std::string name, ImageSize size,
+                     std::shared_ptr<Embedded> embedded);
 
 } // namespace desktop::ui
