@@ -55,6 +55,10 @@ public:
   // Writes a feature report's body through Set_Report. False if the device refuses.
   base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body);
 
+  // Sends an output report's body, such as a keyboard's lights, through Set_Report. False if the
+  // device refuses.
+  base::Async<bool> setOutput(uint8_t id, const std::vector<uint8_t> &body);
+
   const std::string &name() const { return name_; }
   const std::vector<uint8_t> &descriptor() const { return descriptor_; }
   const ReportMap &reports() const { return reports_; }
@@ -71,6 +75,9 @@ public:
   base::Async<bool> resume();
 
 private:
+  // Set_Report of `type`, output or feature, with the ID first where the descriptor declares IDs.
+  base::Async<bool> setReport(uint16_t type, uint8_t id, const std::vector<uint8_t> &body);
+
   struct Io {
     SystemCallError status = SystemCallError::kUnexpected;
     uint32_t transferred = 0;

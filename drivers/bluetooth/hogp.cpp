@@ -31,6 +31,7 @@ const bt::UUID kBatteryLevel(uint16_t{0x2a19});
 
 // The Report Reference's report types (HOGP 1.0, 3.3.2.1).
 constexpr uint8_t kInputReport = 1;
+constexpr uint8_t kOutputReport = 2;
 
 // HOGP limits a report map to 512 bytes.
 constexpr size_t kLongestReportMap = 512;
@@ -159,11 +160,16 @@ base::Async<bool> HidPeer::attach() {
   }
   auto identified = reports_.identified();
 
-  // Each input report it can notify, by the ID its Report Reference gives.
+  // Each input report it can notify, and each output report it can be written, by the ID its
+  // Report Reference gives.
   unsigned subscribed = 0;
+  service_ = hid;
+  outputs_.clear();
   for (const auto &[handle, entry] : *characteristics) {
     const auto &[data, descriptors] = entry;
-    if ((data.type != kReport) || !(data.properties & bt::gatt::Property::kNotify)) {
+    auto writable =
+        data.properties & (bt::gatt::Property::kWrite | bt::gatt::Property::kWriteWithoutResponse);
+    if ((data.type != kReport) || (!(data.properties & bt::gatt::Property::kNotify) && !writable)) {
       continue;
     }
 
@@ -178,7 +184,13 @@ base::Async<bool> HidPeer::attach() {
         reference.emplace((*value)[0], (*value)[1]);
       }
     }
-    if (!reference || (reference->second != kInputReport)) {
+    if (reference && (reference->second == kOutputReport) && writable) {
+      outputs_.insert_or_assign(
+          reference->first, std::pair{handle, (data.properties & bt::gatt::Property::kWrite) != 0});
+      continue;
+    }
+    if (!reference || (reference->second != kInputReport) ||
+        !(data.properties & bt::gatt::Property::kNotify)) {
       continue;
     }
 
@@ -220,6 +232,11 @@ base::Async<bool> HidPeer::attach() {
     co_return false;
   }
   connected_ = true;
+
+  // The lights it lost while away.
+  for (const auto &[id, body] : sent_) {
+    (void)co_await write(id, body);
+  }
 
   // The battery after the reports, which the peer sends from the moment of encryption.
   if (battery.is_alive()) {
@@ -281,6 +298,34 @@ base::Async<bool> HidPeer::followBattery(bt::gatt::RemoteService::WeakPtr servic
   co_return false;
 }
 
+base::Async<bool> HidPeer::output(uint8_t reportId, std::vector<uint8_t> body) {
+  sent_[reportId] = body;
+  if (!connected_) {
+    co_return true;
+  }
+  co_return co_await write(reportId, body);
+}
+
+base::Async<bool> HidPeer::write(uint8_t reportId, const std::vector<uint8_t> &body) {
+  auto found = outputs_.find(reportId);
+  if ((found == outputs_.end()) || !service_.is_alive()) {
+    co_return false;
+  }
+  auto [handle, request] = found->second;
+  auto written = std::make_shared<Answer<bool>>(executor_);
+  auto done = [written](bt::att::Result<> status) { written->set(status.is_ok()); };
+  if (request) {
+    service_->WriteCharacteristic(handle, body, std::move(done));
+  } else {
+    service_->WriteCharacteristicWithoutResponse(handle, body, std::move(done));
+  }
+  auto ok = co_await written->wait();
+  if (!ok) {
+    base::logWarning("%s would not take output report %u.", name_.c_str(), reportId);
+  }
+  co_return ok;
+}
+
 void HidPeer::detach() {
   connected_ = false;
   battery_ = -1;
@@ -340,6 +385,21 @@ base::rpc::Handled HidPeerService::getFeature(GetFeatureContext context) {
 
 base::rpc::Handled HidPeerService::setFeature(SetFeatureContext context) {
   context.fail(SystemCallError::kUnexpected);
+  co_return;
+}
+
+base::rpc::Handled HidPeerService::setOutput(SetOutputContext context) {
+  if (peer_.gone()) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  auto body = context.params().getReport();
+  if (!(co_await peer_.output(context.params().getReportId(),
+                              std::vector<uint8_t>(body.begin(), body.end())))) {
+    context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
+  context.reply();
   co_return;
 }
 } // namespace desktop::bluetooth

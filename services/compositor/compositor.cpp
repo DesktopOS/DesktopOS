@@ -1363,6 +1363,10 @@ public:
   // Like brightness, the volume and mute keys are system controls and are kept from windows.
   void onVolumeKey(std::function<void(VolumeKey)> pressed) { volumeKey_ = std::move(pressed); }
 
+  // The seat's Caps Lock, which every keyboard's light shows, and who hears it turn over.
+  bool capsLock() const { return keymap_.capsLock(); }
+  void onCapsLock(std::function<void(bool on)> changed) { capsLocked_ = std::move(changed); }
+
   // Requests a composition pass. One pass runs at a time and repeats for anything that arrived
   // meanwhile, so calling this during a pass does nothing extra. On the GPU a pass that would draw
   // waits until no present is queued and then until the Pacing says, so that one pass a refresh
@@ -2076,6 +2080,7 @@ private:
 
   std::function<void(bool)> brightnessKey_;
   std::function<void(VolumeKey)> volumeKey_;
+  std::function<void(bool)> capsLocked_;
   std::function<void()> brightened_;
 
   // Whether the display has a backlight, which is unknown until it answers the probe.
@@ -4038,7 +4043,11 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 
 void Screen::key(uint16_t code, uint8_t action) {
   // Before anything can keep the key, so Shift and Caps Lock are followed whatever they did.
+  auto wasLocked = keymap_.capsLock();
   auto text = keymap_.key(code, action);
+  if ((keymap_.capsLock() != wasLocked) && capsLocked_) {
+    capsLocked_(keymap_.capsLock());
+  }
   auto down = action != static_cast<uint8_t>(::KeyAction::RELEASE);
   switch (static_cast<::Key>(code)) {
   case ::Key::LEFT_SHIFT:
@@ -8949,6 +8958,13 @@ public:
   }
 
   void follow() {
+    screen_.onCapsLock([this](bool on) {
+      for (auto &attached : attached_) {
+        if (attached->keyboard) {
+          executor_.spawn(light(*attached, on));
+        }
+      }
+    });
     executor_.spawn(followClass("pointer"));
     executor_.spawn(followClass("touchpad"));
     executor_.spawn(followClass("keyboard"));
@@ -8958,11 +8974,25 @@ private:
   // One opened device: its channel's client and the typed client over it, kept for the life of the
   // program.
   struct Attached {
+    std::string name;
     std::unique_ptr<desktop::base::rpc::Client> transport;
     std::unique_ptr<desktop::rpc::Pointer::Client> pointer;
     std::unique_ptr<desktop::rpc::Touchpad::Client> touchpad;
     std::unique_ptr<desktop::rpc::Keyboard::Client> keyboard;
   };
+
+  // Lights or puts out a keyboard's Caps Lock light. A keyboard gone, or without the light, is no
+  // matter; a refusal is logged.
+  static desktop::base::Task light(Attached &keyboard, bool on) {
+    auto request = keyboard.keyboard->setLightsRequest();
+    request.setCapsLock(on);
+    auto answered = co_await request.send();
+    if (!answered.ok() && (answered.status() != desktop::SystemCallError::kCanceled) &&
+        (answered.status() != desktop::SystemCallError::kPeerClosed)) {
+      desktop::base::logWarning("%s would not light Caps Lock: %ld.", keyboard.name.c_str(),
+                                static_cast<long>(answered.status()));
+    }
+  }
 
   desktop::base::Task followClass(std::string deviceClass) {
     uint64_t generation = 0;
@@ -9017,7 +9047,12 @@ private:
           executor_, opened.handles.device.take(), desktop::rpc::Keyboard::kInterfaceId);
       attached->keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*attached->transport);
       attached->transport->start();
+      attached->name = name;
       executor_.spawn(readKeyboard(name, *attached->keyboard, screen_));
+      // A keyboard plugged in while Caps Lock is on shows it too.
+      if (screen_.capsLock()) {
+        executor_.spawn(light(*attached, true));
+      }
     }
 
     attached_.push_back(std::move(attached));

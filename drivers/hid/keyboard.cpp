@@ -62,4 +62,27 @@ bool KeyboardLayout::decode(uint8_t reportId, const uint8_t *body, size_t length
   }
   return keyboard;
 }
+
+std::optional<OutputReport> KeyboardLayout::lights(bool capsLock) const {
+  if (!reports_) {
+    return std::nullopt;
+  }
+  const Field *light = nullptr;
+  for (const auto &field : reports_->outputs()) {
+    if ((field.usagePage == kPageLeds) && field.variable && (field.usage == kUsageCapsLockLight)) {
+      light = &field;
+      break;
+    }
+  }
+  if (!light) {
+    return std::nullopt;
+  }
+  OutputReport report{light->reportId,
+                      std::vector<uint8_t>(reports_->outputLength(light->reportId), 0)};
+  // A light is on at its logical maximum and off at its minimum, which for every keyboard seen is
+  // one bit, 1 and 0.
+  setFieldValue(*light, report.body.data(), report.body.size(),
+                capsLock ? light->logicalMaximum : light->logicalMinimum);
+  return report;
+}
 } // namespace desktop::hid

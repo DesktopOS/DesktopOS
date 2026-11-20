@@ -359,10 +359,47 @@ void testKeyboard() {
   assert(down.none());
   assert(!layout.decode(0, shiftA, 4, down));
 
+  // Its lights are one output byte: Num Lock, Caps Lock, Scroll Lock, Compose and Kana, then
+  // padding. Caps Lock is the second bit, and the input report's offsets are unaffected.
+  assert(reports.outputs().size() == 5);
+  assert(reports.outputLength(0) == 1);
+  auto lit = layout.lights(true);
+  assert(lit && (lit->reportId == 0) && (lit->body == std::vector<uint8_t>{0x02}));
+  auto out = layout.lights(false);
+  assert(out && (out->body == std::vector<uint8_t>{0x00}));
+
+  // The keyboard and mouse has no lights, and its keyboard report is the first, with ID 1.
+  ReportMap both;
+  auto map = keyboardAndMouse();
+  assert(both.parse(map.data(), map.size()));
+  KeyboardLayout combined;
+  assert(combined.describe(both));
+  assert(!combined.lights(true));
+
   // The mouse has no keys, and its reports carry none.
   ReportMap mouse;
   assert(mouse.parse(kMxMaster3s, sizeof(kMxMaster3s)));
   assert(!layout.describe(mouse));
+  assert(!layout.lights(true));
+}
+
+// A keyboard whose lights are report 1's output, as the Bluetooth test keyboard declares them
+// (tools/bluetooth/keyboard.py): the ID goes beside the body, not in it.
+void testIdentifiedLights() {
+  const uint8_t map[] = {
+      0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29,
+      0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01,
+      0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29,
+      0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08,
+      0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
+  };
+  ReportMap reports;
+  assert(reports.parse(map, sizeof(map)));
+  assert(reports.identified() && (reports.length(1) == 8) && (reports.outputLength(1) == 1));
+  KeyboardLayout layout;
+  assert(layout.describe(reports));
+  auto lit = layout.lights(true);
+  assert(lit && (lit->reportId == 1) && (lit->body == std::vector<uint8_t>{0x02}));
 }
 } // namespace
 
@@ -374,5 +411,6 @@ int main() {
   testMouse();
   testTablet();
   testKeyboard();
+  testIdentifiedLights();
   return 0;
 }

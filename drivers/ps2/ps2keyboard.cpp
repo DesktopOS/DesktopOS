@@ -47,6 +47,10 @@ constexpr uint32_t kResetResponses = 1;
 // which this file decodes.
 constexpr uint8_t kScanCodeSet2 = 0x02;
 
+// Set LEDs, whose parameter byte holds Scroll Lock, Num Lock and Caps Lock in its low three bits.
+constexpr uint8_t kSetLights = 0xed;
+constexpr uint8_t kCapsLockLight = 0x04;
+
 // Set 1, as the controller's translation produces it. A make code is the code; a break is the same
 // code with the top bit set; 0xe0 prefixes keys added after the original layout.
 constexpr uint8_t kBreak = 0x80;
@@ -310,9 +314,17 @@ struct BufferedEvent {
 };
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : port(executor), ready(executor) {}
+  explicit BoundDevice(base::Executor &executor)
+      : port(executor), sequence(executor), ready(executor) {}
 
   Port port;
+
+  // Held across a sequence of commands, so starting the keyboard and setting its lights do not
+  // interleave their bytes.
+  base::AsyncMutex sequence;
+
+  // The Caps Lock light as the compositor last asked, set again after a reset.
+  bool capsLock = false;
   std::deque<BufferedEvent> events;
 
   // Reads waiting for an event, woken when one is queued and when the port is detached.
@@ -455,10 +467,19 @@ void releaseHeld(BoundDevice &device) {
   signalEvents(device);
 }
 
+// Set LEDs and its parameter. Sent while the keyboard reports, unlike the commands start sends: the
+// controller takes only an acknowledgement as a command's first reply byte and passes a key that
+// arrives first to the stream (drivers/i8042).
+base::Async<bool> light(BoundDevice &device) {
+  co_return (co_await device.port.command(kSetLights)) &&
+      (co_await device.port.command(device.capsLock ? kCapsLockLight : 0));
+}
+
 // Reset, then the scan code set, then enable reporting. Reset comes first since it restores
 // defaults and would undo the set; reporting comes last since a reporting device can interleave
-// keys with replies to later commands.
+// keys with replies to later commands. A reset puts the lights out, so they are set again after.
 base::Async<bool> start(BoundDevice &device) {
+  auto held = co_await device.sequence.lock();
   if (!(co_await device.port.reset(kResetResponses))) {
     co_return false;
   }
@@ -470,7 +491,14 @@ base::Async<bool> start(BoundDevice &device) {
     co_return false;
   }
 
-  co_return co_await device.port.command(kEnableReporting);
+  if (!(co_await device.port.command(kEnableReporting))) {
+    co_return false;
+  }
+  if (device.capsLock && !(co_await light(device))) {
+    base::logWarning("%s would not light Caps Lock: %s.", device.port.name().c_str(),
+                     device.port.failure().c_str());
+  }
+  co_return true;
 }
 } // namespace
 
@@ -508,6 +536,19 @@ public:
       device_.events.pop_front();
     }
 
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setLights(SetLightsContext context) override {
+    device_.capsLock = context.params().getCapsLock();
+    auto held = co_await device_.sequence.lock();
+    if (!(co_await light(device_))) {
+      base::logWarning("%s would not take its lights: %s.", device_.port.name().c_str(),
+                       device_.port.failure().c_str());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
     context.reply();
     co_return;
   }

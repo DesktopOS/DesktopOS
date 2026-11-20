@@ -115,6 +115,10 @@ constexpr uint8_t kConfigTranslate = 1u << 6;
 
 constexpr uint8_t kSelfTestPassed = 0x55;
 
+// The lowest byte a device's reply to a command starts with: 0xfa acknowledges, 0xfc and 0xfd
+// report a failure, 0xfe asks for the byte again, and 0xff reports an error.
+constexpr uint8_t kFirstReply = 0xfa;
+
 // How long a register may stay busy before the controller is considered dead. Reaching either means
 // no 8042 responded, and the device is declined rather than waited on.
 constexpr unsigned kBusyPolls = 100000;
@@ -546,8 +550,12 @@ private:
       return;
     }
 
+    // A command's reply starts with its acknowledgement, a refusal or an error, all from 0xfa up. A
+    // byte below that, arriving before any of them, was sent before the device read the command: a
+    // key from a keyboard sent a command while it reports, as Set LEDs is. It goes to the stream,
+    // as Linux's libps2 passes it on, rather than failing the command and losing the key.
     auto &port = ports_[index];
-    if (port.collecting) {
+    if (port.collecting && (!port.response.empty() || (byte >= kFirstReply))) {
       port.response.push_back(byte);
       return;
     }

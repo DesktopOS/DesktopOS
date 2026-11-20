@@ -9,6 +9,7 @@
 #include "../hid/keyboard.h"
 
 #include <algorithm>
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -320,6 +321,10 @@ struct BoundDevice {
   uint32_t repeating = 0;
   uint64_t generation = 0;
 
+  // The Caps Lock light as the compositor last asked, sent again after a resume, since the keyboard
+  // comes back from losing power with its lights out.
+  bool capsLock = false;
+
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
 };
@@ -402,6 +407,24 @@ void releaseHeld(BoundDevice &device) {
   device.ready.notify();
 }
 
+// Sends the lights the device last asked for, if it has a Caps Lock light. False if the transport
+// refused the report.
+base::Async<bool> light(BoundDevice &device) {
+  auto report = device.layout.lights(device.capsLock);
+  if (!report || !device.online) {
+    co_return true;
+  }
+  auto request = device.hid.setOutputRequest();
+  request.setReportId(report->reportId);
+  request.setReport(capnp::Data::Reader(report->body.data(), report->body.size()));
+  auto sent = co_await request.send();
+  if (!sent.ok()) {
+    base::logWarning("%s would not take its lights: %ld.", device.name.c_str(),
+                     static_cast<long>(sent.status()));
+  }
+  co_return sent.ok();
+}
+
 // Reads reports from the transport until it goes away.
 base::Task pump(base::Executor &executor, BoundDevice &device) {
   auto identified = device.reports.identified();
@@ -475,6 +498,16 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setLights(SetLightsContext context) override {
+    device_.capsLock = context.params().getCapsLock();
+    if (!(co_await light(device_))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   BoundDevice &device_;
 };
@@ -509,8 +542,12 @@ public:
     co_return;
   }
 
-  // The transport brought the device back before this, as the manager resumes a bus first.
+  // The transport brought the device back before this, as the manager resumes a bus first, and
+  // the keyboard woke with its lights out.
   base::rpc::Handled resume(ResumeContext context) override {
+    if (device_.capsLock) {
+      (void)co_await light(device_);
+    }
     context.reply();
     co_return;
   }

@@ -12,6 +12,8 @@
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 // Which keys a keyboard collection's report says are down. HID reports state, not presses: a
 // driver compares successive reports to find what changed. Kept apart from any driver so it can be
@@ -19,6 +21,12 @@
 namespace desktop::hid {
 // Keyboard page usages, one bit each. Usages from 0xe0 are the modifiers.
 using KeysDown = std::bitset<256>;
+
+// An output report to send: its ID, or zero for a descriptor declaring none, and its body.
+struct OutputReport {
+  uint8_t reportId = 0;
+  std::vector<uint8_t> body;
+};
 
 class KeyboardLayout {
 public:
@@ -34,6 +42,10 @@ public:
   // carrying no keyboard fields, such as a keyboard's media keys, or shorter than the descriptor
   // says: taken literally, either would release every key held.
   bool decode(uint8_t reportId, const uint8_t *body, size_t length, KeysDown &down) const;
+
+  // The output report that lights the Caps Lock light as `capsLock` says, with the report's other
+  // lights out: nothing follows Num Lock or Scroll Lock. Nothing for a keyboard without the light.
+  std::optional<OutputReport> lights(bool capsLock) const;
 
 private:
   const ReportMap *reports_ = nullptr;

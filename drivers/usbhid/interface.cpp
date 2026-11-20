@@ -33,6 +33,7 @@ constexpr uint8_t kRequestSetIdle = 0x0a;
 constexpr uint8_t kRequestSetProtocol = 0x0b;
 
 // Get_Report's and Set_Report's report types, in the high byte of the request's value.
+constexpr uint16_t kReportOutput = 2;
 constexpr uint16_t kReportFeature = 3;
 
 constexpr uint8_t kDescriptorConfiguration = 2;
@@ -180,6 +181,17 @@ base::Async<std::optional<std::vector<uint8_t>>> Interface::getFeature(uint8_t i
 }
 
 base::Async<bool> Interface::setFeature(uint8_t id, const std::vector<uint8_t> &body) {
+  co_return co_await setReport(kReportFeature, id, body);
+}
+
+// An output report goes through Set_Report too, which every HID device takes, rather than through
+// an interrupt OUT endpoint the interface may not have; output reports are rare and small.
+base::Async<bool> Interface::setOutput(uint8_t id, const std::vector<uint8_t> &body) {
+  co_return co_await setReport(kReportOutput, id, body);
+}
+
+base::Async<bool> Interface::setReport(uint16_t type, uint8_t id,
+                                       const std::vector<uint8_t> &body) {
   auto identified = reports_.identified() ? 1u : 0u;
   if (body.size() + identified > kControlSize) {
     co_return false;
@@ -191,8 +203,8 @@ base::Async<bool> Interface::setFeature(uint8_t id, const std::vector<uint8_t> &
     bytes[0] = id;
   }
   std::copy(body.begin(), body.end(), bytes + identified);
-  auto put = co_await control(0x21, kRequestSetReport, (kReportFeature << 8) | id, number_,
-                              kControlOffset, body.size() + identified);
+  auto put = co_await control(0x21, kRequestSetReport, static_cast<uint16_t>((type << 8) | id),
+                              number_, kControlOffset, body.size() + identified);
   co_return put.ok();
 }
 

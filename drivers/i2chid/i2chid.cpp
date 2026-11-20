@@ -70,6 +70,7 @@ constexpr uint8_t kOpcodeSetReport = 0x03;
 constexpr uint8_t kOpcodeSetPower = 0x08;
 constexpr uint8_t kPowerOn = 0x00;
 constexpr uint8_t kPowerSleep = 0x01;
+constexpr uint8_t kReportOutput = 0x02;
 constexpr uint8_t kReportFeature = 0x03;
 
 // Without an interrupt, how often input is polled: often while the device is reporting, so no frame
@@ -284,9 +285,18 @@ public:
     co_return std::vector<uint8_t>(answer->begin() + header, answer->end());
   }
 
-  // SET_REPORT for a feature (7.2.3): the command, then the data register, then the report with
-  // its length first.
+  // SET_REPORT for a feature or an output report (7.2.3): the command, then the data register, then
+  // the report with its length first. An output report goes this way rather than to the output
+  // register, which a device need not have.
   base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body) {
+    co_return co_await setReport(kReportFeature, id, body);
+  }
+
+  base::Async<bool> setOutput(uint8_t id, const std::vector<uint8_t> &body) {
+    co_return co_await setReport(kReportOutput, id, body);
+  }
+
+  base::Async<bool> setReport(uint8_t type, uint8_t id, const std::vector<uint8_t> &body) {
     std::vector<uint8_t> arguments;
     appendLittle16(arguments, descriptor_.dataRegister);
     appendLittle16(arguments, static_cast<uint16_t>(2 + (id ? 1 : 0) + body.size()));
@@ -296,7 +306,7 @@ public:
     arguments.insert(arguments.end(), body.begin(), body.end());
 
     auto held = co_await lock_.lock();
-    co_return co_await command(reportOpcode(kReportFeature, id, kOpcodeSetReport), arguments);
+    co_return co_await command(reportOpcode(type, id, kOpcodeSetReport), arguments);
   }
 
 private:
@@ -719,6 +729,18 @@ public:
     auto body = context.params().getReport();
     std::vector<uint8_t> bytes(body.begin(), body.end());
     if (!(co_await device_.setFeature(context.params().getReportId(), bytes))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setOutput(SetOutputContext context) override {
+    auto body = context.params().getReport();
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    if (!(co_await device_.setOutput(context.params().getReportId(), bytes))) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }

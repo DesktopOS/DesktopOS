@@ -15534,8 +15534,10 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   }
 
   // One keyboard, whichever the device set provides: virtio on the machine's transport, USB on
-  // xHCI, or the PC's PS/2 controller. Opening it is enough; a read correctly waits for a person,
-  // which an automated test must not do.
+  // xHCI, or the PC's PS/2 controller. It is opened, and takes its Caps Lock light and puts it out
+  // again, which reaches a USB keyboard as Set_Report and a PS/2 one as Set LEDs, and does nothing
+  // for virtio's; QEMU shows no light, so what is checked is that the keyboard accepts both. A read
+  // correctly waits for a person, which an automated test must not do.
   auto keyboardRequest = devices.listRequest();
   keyboardRequest.setClass("keyboard");
   auto keyboardList = co_await keyboardRequest.send();
@@ -15553,7 +15555,21 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
       debugf("  opening %s failed with %ld.\n", name.cStr(), static_cast<long>(keyboard.status()));
       ++failures;
     } else {
-      desktop::base::handleClose(keyboard.handles.device.release());
+      desktop::base::rpc::Client keyboardTransport(executor, keyboard.handles.device.take(),
+                                                   desktop::rpc::Keyboard::kInterfaceId);
+      desktop::rpc::Keyboard::Client lights(keyboardTransport);
+      keyboardTransport.start();
+      for (auto on : {true, false}) {
+        auto request = lights.setLightsRequest();
+        request.setCapsLock(on);
+        auto lit = co_await request.send();
+        if (!lit.ok()) {
+          debugf("  %s refused to %s its Caps Lock light: %ld.\n", name.cStr(),
+                 on ? "light" : "put out", static_cast<long>(lit.status()));
+          ++failures;
+        }
+      }
+      keyboardTransport.close();
     }
   }
 

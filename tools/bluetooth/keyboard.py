@@ -15,6 +15,8 @@ The suite steers it over TCP, one command a line, each answered by one line star
     type PASSKEY           types the passkey a pairing waits for, then Return
     display 0|1            whether it has a display, for the next pairing
     report MODIFIERS KEY   sends one input report, with KEY in the first slot; 0 0 releases everything
+    lights                 its lights as the host last wrote them: 2 is Caps Lock; they go out on disconnecting
+    disconnect             drops the link, after which it advertises again, as when it wakes
     forget                 drops its bonds and disconnects, so it pairs afresh
 
     tools/bluetooth/keyboard.py --controller tcp-client:127.0.0.1:PORT --control PORT
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import struct
 import sys
@@ -115,6 +118,10 @@ class Keyboard:
         authenticated = gatt.Characteristic.Permissions.READ_REQUIRES_AUTHENTICATION
         properties = gatt.Characteristic.Properties
         self.input = report_characteristic(KEYBOARD_REPORT, INPUT, properties.READ | properties.NOTIFY, 8)
+        # Its lights, as the host last wrote them.
+        self.lights = report_characteristic(
+            KEYBOARD_REPORT, OUTPUT, properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE, 1
+        )
         services = [
             gatt.Service(
                 gatt.GATT_GENERIC_ACCESS_SERVICE,
@@ -162,12 +169,7 @@ class Keyboard:
                         gatt.GATT_REPORT_MAP_CHARACTERISTIC, properties.READ, authenticated, REPORT_MAP
                     ),
                     self.input,
-                    report_characteristic(
-                        KEYBOARD_REPORT,
-                        OUTPUT,
-                        properties.READ | properties.WRITE | properties.WRITE_WITHOUT_RESPONSE,
-                        1,
-                    ),
+                    self.lights,
                     gatt.Characteristic(
                         gatt.GATT_HID_CONTROL_POINT_CHARACTERISTIC,
                         properties.WRITE_WITHOUT_RESPONSE,
@@ -213,6 +215,8 @@ class Keyboard:
 
     def disconnected(self) -> None:
         self.connection = None
+        # Its lights go out with the link, as a keyboard's do when it sleeps.
+        self.lights.value = bytes(1)
         if self.typed and not self.typed.done():
             self.typed.cancel()
         # Advertising again, as a keyboard does, so a pairing that failed can be tried again.
@@ -268,11 +272,19 @@ class Keyboard:
             modifiers, key = (int(word, 0) for word in words[1:])
             await self.device.notify_subscribers(self.input, bytes([modifiers, 0, key, 0, 0, 0, 0, 0]))
             return "ok"
+        if words[0] == "lights":
+            return f"ok lights={self.lights.value[0] if self.lights.value else 0}"
+        if words[0] == "disconnect":
+            if self.connection:
+                await self.connection.disconnect()
+            return "ok"
         if words[0] == "forget":
             if self.device.keystore:
                 await self.device.keystore.delete_all()
             if self.connection:
-                await self.connection.disconnect()
+                # The host may be dropping the link already, as when it forgot the keyboard first.
+                with contextlib.suppress(hci.HCI_Error):
+                    await self.connection.disconnect()
             await self.advertise()
             return "ok"
         return "error unknown command"

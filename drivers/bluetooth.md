@@ -308,8 +308,12 @@ claim collections, so nothing above the transport knows a device is Bluetooth.
   notifications become `read`'s reports, with the report ID from each characteristic's Report
   Reference descriptor put in front when the map declares IDs, since HOGP leaves it out. The vendor,
   product and version come from the Device Information service's PnP ID, and are zero without one.
-  Feature reports would be characteristic reads and writes; until a device needs them,
-  `getFeature` and `setFeature` fail with `kUnexpected`.
+  Output reports, such as a keyboard's [lights](README.md#keyboard-lights), are writes to the
+  Report characteristics whose Report Reference says output, as a write request where the
+  characteristic takes one. The last of each ID is kept and written again each time the peer
+  connects, since it comes back from a disconnection with its lights out. Feature reports would be
+  characteristic reads and writes too; until a device needs them, `getFeature` and `setFeature`
+  fail with `kUnexpected`.
 - **The battery.** A peer with a Battery service, as HOGP asks a HID device to have, has its Battery
   Level read once its input reports are subscribed to on each connection, and followed through
   its notifications while it stays connected. `devices` gives it, and a change counts as a change
@@ -639,7 +643,10 @@ the bluetooth service and the driver beneath it:
   for. The person refusing it through `answer` fails the pairing with `kCanceled`, keeping no bond.
   Paired again, the passkey typed on the keyboard pairs it, with an authenticated LE Secure
   Connections bond; the service lists it connected, `HidKeyboard` binds its device, the keyboard
-  says its link is authenticated and subscribed, and an empty report reaches the driver. Forgotten
+  says its link is authenticated and subscribed, and an empty report reaches the driver. Caps Lock
+  pressed on it lights its Caps Lock light, through the compositor; disconnected, the keyboard puts
+  its lights out, and once it connects again the light is written again; pressed again, it goes
+  out. Forgotten
   and given a display, it pairs by comparison: the driver's passkey is the number the keyboard
   shows, and confirming it pairs it, authenticated.
 
@@ -747,8 +754,6 @@ long-term key to the controller. Keep the trace within this work.
 
 - **Classic HID:** secure simple pairing, the SDP query and HIDP, for Classic mice and keyboards
   such as Apple's. Bumble's Classic HID device tests it in the suite.
-- **Keyboard lights:** output reports, which HOGP carries as Report characteristic writes and the
-  HID layer has no call for yet, so Caps Lock's light stays off.
 - **HID++** for Logitech devices: the wheel at high resolution, the thumb wheel's and buttons'
   settings, and the battery's charging state. Linux's `hid-logitech-hidpp` and Solaar (both GPL)
   are references for reading only.

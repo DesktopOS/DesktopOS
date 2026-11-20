@@ -1265,7 +1265,9 @@ Each `key` event carries `text`: the UTF-8 the key types, from the compositor's 
 ([window/keymap.h](../user-include/window/keymap.h)), which the seat keeps and which sees every key,
 including those the compositor keeps from windows. The layout is US. Shift and Caps Lock are
 followed by the keymap, so Caps Lock is one state for the seat rather than one per window, and
-it reverses Shift for letters only. The keypad types digits and operators, as with Num Lock on. A
+it reverses Shift for letters only. Every keyboard's Caps Lock light shows it: the compositor calls
+`Keyboard.setLights` on each keyboard when it turns over and on each keyboard it opens while it is
+on ([Keyboard lights](../drivers/README.md#keyboard-lights)). The keypad types digits and operators, as with Num Lock on. A
 release, a modifier, and a key whose meaning is not text (Enter, Tab, Backspace, Escape, the
 arrows, the function keys) carry none. Control and Alt do not change the text, so a client sees
 which letter Control+C is and decides what Control means: text fields ignore text typed with

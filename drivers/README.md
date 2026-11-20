@@ -238,9 +238,9 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | RAM disk | Nothing | Nothing |
 | xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
-| USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again |
+| USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again, and a keyboard's [lights](#keyboard-lights) |
 | i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off | Initializes the controller again, multiplexing as before |
-| PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again |
+| PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again, and a keyboard's [lights](#keyboard-lights) |
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
@@ -311,6 +311,27 @@ made to arm it anyway, the function reached `Acpi.suspend`, which found no `_PRW
 it or the host bridge in QEMU's namespace, and everything resumed. QEMU's xHCI moves a
 suspended port to Resume on a keypress but never wakes the guest, so the wake itself
 has not run.
+
+## Keyboard lights
+
+The compositor follows Caps Lock for the seat ([Keyboard text](../services/windows.md#keyboard-text)),
+so it lights the keyboards: it calls [`Keyboard.setLights`](keyboard.capnp) on every keyboard when
+Caps Lock turns over, and on a keyboard it opens while Caps Lock is on. Each driver keeps what it
+was last told and lights the keyboard again when the keyboard comes back with its lights out.
+Nothing follows Num Lock or Scroll Lock, so their lights stay out.
+
+| Keyboard | How it is lit | Lit again |
+|---|---|---|
+| HID: USB, I2C and Bluetooth | `HidKeyboard` finds the Caps Lock usage on the LED page among the descriptor's output fields and sends that output report, its other lights out, through [`HidDevice.setOutput`](hid.capnp): Set_Report over USB's control endpoint and I2C's command register, and a Report characteristic write over Bluetooth | After a resume; Bluetooth's transport writes the last report again each time the peer connects |
+| PS/2 | `Ps2Keyboard` sends Set LEDs (0xed) and the lights byte, while the keyboard reports; the 8042 passes a key that arrives before the acknowledgement to the stream ([PS/2](#ps2)) | After the reset that waking and every setup begin with |
+| Virtio | Not lit: the device is the host's keyboard, whose lights are its own | |
+
+The `HID reports` host test checks the output report a boot keyboard and an identified one are
+lit with. `useRegistryChannels` lights and puts out the one keyboard each device set has, which
+QEMU accepts without showing anything: USB's under aarch64's `--hardware` set and PS/2's under
+x86-64's. `useBluetooth` presses Caps Lock on the simulated Bluetooth keyboard and reads its light
+from the keyboard, across a reconnection
+([Testing under QEMU](bluetooth.md#testing-under-qemu)). No real keyboard has been checked yet.
 
 ## Authority and binding
 
@@ -872,7 +893,11 @@ arrive than it asked for, so drivers request exactly the number their command
 returns. Bytes are routed to a port by the status register's auxiliary bit, and its
 source bits while multiplexing, rather than by which interrupt fired, so one drain
 serves both lines and a command can distinguish its reply from another device's
-reports.
+reports. A reply starts with an acknowledgement, a refusal or an error, all from 0xfa
+up, so a byte below that which arrives before any of them was sent before the device
+read the command, such as a key from a keyboard sent Set LEDs while it reports, and goes
+to the port's stream, as Linux's libps2 passes it on; once a reply has started, every
+byte is the reply's.
 
 Translation stays enabled: the keyboard is set to scan code set 2 and the
 controller translates it to set 1, which `Ps2Keyboard` decodes. A make code for a
@@ -923,8 +948,8 @@ modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen 
 SysRq), Scroll Lock, Pause (and Break), laptop
 [brightness keys](../services/windows.md#brightness), and standard
 [volume and mute keys](../services/windows.md#volume-keys). Pause sends no break code, so its
-press is reported with a release at once. Keyboard LEDs are unsupported, so Num Lock
-and Caps Lock are only keys. The first press of each code with no key is logged
+press is reported with a release at once. Of the lights, only Caps Lock's is lit
+([Keyboard lights](#keyboard-lights)). The first press of each code with no key is logged
 at info, so a laptop's own keys can be identified from a log. Keyboard hot plug,
 `Resend` and horizontal scrolling are unsupported.
 The virt board has no 8042 and no I/O space.

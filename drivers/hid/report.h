@@ -19,6 +19,7 @@ namespace desktop::hid {
 // it, and a control's meaning is the pair.
 constexpr uint16_t kPageGenericDesktop = 0x01;
 constexpr uint16_t kPageKeyboard = 0x07;
+constexpr uint16_t kPageLeds = 0x08;
 constexpr uint16_t kPageButton = 0x09;
 constexpr uint16_t kPageDigitizer = 0x0d;
 constexpr uint16_t kPageConsumer = 0x0c;
@@ -29,6 +30,11 @@ constexpr uint32_t kUsageKeyboard = 0x06;
 constexpr uint32_t kUsageX = 0x30;
 constexpr uint32_t kUsageY = 0x31;
 constexpr uint32_t kUsageWheel = 0x38;
+
+// The keyboard lights, on the LED page.
+constexpr uint32_t kUsageNumLockLight = 0x01;
+constexpr uint32_t kUsageCapsLockLight = 0x02;
+constexpr uint32_t kUsageScrollLockLight = 0x03;
 
 // Horizontal scrolling, which is on the consumer page rather than beside the wheel.
 constexpr uint32_t kUsageAcPan = 0x0238;
@@ -96,6 +102,10 @@ public:
   // field's offset is within its feature report's body, after any ID.
   const std::vector<Field> &features() const { return features_; }
 
+  // Output report fields, which the host sends the device, such as a keyboard's lights. A field's
+  // offset is within its output report's body, after any ID.
+  const std::vector<Field> &outputs() const { return outputs_; }
+
   const std::vector<Application> &applications() const { return applications_; }
   const std::vector<Collection> &collections() const { return collections_; }
 
@@ -114,9 +124,12 @@ public:
   // Bytes in a feature report's body, excluding the ID. Zero for an ID with no feature fields.
   size_t featureLength(uint8_t reportId) const;
 
-  // Parses a report descriptor's input and feature items and its application collections. Output
-  // items are skipped, since nothing here sends output reports. False if the descriptor is
-  // malformed or larger than this driver supports.
+  // Bytes in an output report's body, excluding the ID. Zero for an ID with no output fields.
+  size_t outputLength(uint8_t reportId) const;
+
+  // Parses a report descriptor's input, output and feature items and its application collections.
+  // False if the descriptor is malformed, has no input fields, or is larger than this driver
+  // supports.
   bool parse(const uint8_t *bytes, size_t length);
 
 private:
@@ -130,10 +143,12 @@ private:
 
   std::vector<Field> fields_;
   std::vector<Field> features_;
+  std::vector<Field> outputs_;
   std::vector<Application> applications_;
   std::vector<Collection> collections_;
   std::vector<ReportLength> lengths_;
   std::vector<ReportLength> featureLengths_;
+  std::vector<ReportLength> outputLengths_;
   bool identified_ = false;
 };
 
@@ -141,6 +156,11 @@ private:
 // allows negative values. `report` is a report body, after any ID. Zero if the report is too short
 // to contain the field, which devices may legitimately send.
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index = 0);
+
+// Writes `value` into `field`'s `index`th slot of the report body `report`, leaving its other bits
+// as they are. Nothing happens if the report is too short to contain the field.
+void setFieldValue(const Field &field, uint8_t *report, size_t length, int32_t value,
+                   unsigned index = 0);
 
 // One part of a HID device that a transport publishes as a device of its own, so that a class
 // driver binds each part: a keyboard that is also a mouse is bound by both drivers. See

@@ -22,6 +22,7 @@ constexpr unsigned kTypeGlobal = 1;
 constexpr unsigned kTypeLocal = 2;
 
 constexpr unsigned kMainInput = 8;
+constexpr unsigned kMainOutput = 9;
 constexpr unsigned kMainFeature = 11;
 constexpr unsigned kMainCollection = 10;
 constexpr unsigned kMainEndCollection = 12;
@@ -120,6 +121,10 @@ size_t ReportMap::length(uint8_t reportId) const { return lengthOf(lengths_, rep
 
 size_t ReportMap::featureLength(uint8_t reportId) const {
   return lengthOf(featureLengths_, reportId);
+}
+
+size_t ReportMap::outputLength(uint8_t reportId) const {
+  return lengthOf(outputLengths_, reportId);
 }
 
 bool ReportMap::parse(const uint8_t *bytes, size_t length) {
@@ -286,22 +291,24 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       continue;
     }
 
-    if ((tag != kMainInput) && (tag != kMainFeature)) {
-      // Output items belong to their own reports, so they do not advance any offset here, but they
-      // still reset the local state.
+    if ((tag != kMainInput) && (tag != kMainOutput) && (tag != kMainFeature)) {
       local.clear();
       continue;
     }
 
-    auto feature = tag == kMainFeature;
-    auto &fields = feature ? features_ : fields_;
+    // Input, output and feature reports are separate reports, each with its own offsets, even
+    // where they share an ID.
+    auto &fields = (tag == kMainFeature) ? features_ : (tag == kMainOutput) ? outputs_ : fields_;
+    auto &lengths = (tag == kMainFeature)  ? featureLengths_
+                    : (tag == kMainOutput) ? outputLengths_
+                                           : lengths_;
 
     if (!global.reportSize || !global.reportCount || (global.reportSize > 32)) {
       local.clear();
       continue;
     }
 
-    auto &bits = bitsOf(feature ? featureLengths_ : lengths_, global.reportId);
+    auto &bits = bitsOf(lengths, global.reportId);
     auto span = global.reportSize * global.reportCount;
     if ((span > kMaximumReportBits) || (bits > kMaximumReportBits - span)) {
       return false;
@@ -387,6 +394,27 @@ int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, uns
   }
   return static_cast<int32_t>(value);
 }
+void setFieldValue(const Field &field, uint8_t *report, size_t length, int32_t value,
+                   unsigned index) {
+  if (!field.size || (field.size > 32) || (index >= field.count)) {
+    return;
+  }
+  auto start = field.offset + index * field.size;
+  if (start + field.size > 8 * length) {
+    return;
+  }
+  auto bits = static_cast<uint32_t>(value);
+  for (unsigned i = 0; i < field.size; ++i) {
+    auto bit = start + i;
+    auto mask = static_cast<uint8_t>(1u << (bit % 8));
+    if (bits & (1u << i)) {
+      report[bit / 8] |= mask;
+    } else {
+      report[bit / 8] &= static_cast<uint8_t>(~mask);
+    }
+  }
+}
+
 uint16_t ReportMap::outermost(uint16_t index) const {
   // Parents come before their children, so a walk up ends; the bound guards a corrupt table.
   for (size_t steps = 0; (index < collections_.size()) && (steps <= collections_.size()); ++steps) {

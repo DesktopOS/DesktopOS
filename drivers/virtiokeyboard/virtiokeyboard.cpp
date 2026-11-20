@@ -525,6 +525,13 @@ public:
     co_return;
   }
 
+  // A virtio keyboard is the host's, whose lights are its own; the device's status queue, which
+  // would carry them, is not driven.
+  base::rpc::Handled setLights(SetLightsContext context) override {
+    context.reply();
+    co_return;
+  }
+
 private:
   BoundDevice &device_;
 };

@@ -175,4 +175,11 @@ struct KeyEvent {
 # One keyboard. Reads consume one shared FIFO in event order and remain pending while it is empty.
 interface Keyboard {
   read @0 (count :UInt32) -> (events :List(KeyEvent));
+
+  # Lights the keyboard's Caps Lock light, or puts it out, as the compositor's Caps Lock is; the
+  # compositor, which follows Caps Lock for the seat, calls this on every keyboard when it changes and
+  # on each keyboard it opens. The driver lights it again after the keyboard loses power, as across a
+  # suspend, or reconnects. A keyboard without the light, or one the driver cannot reach, accepts it
+  # to no effect. See drivers/README.md#keyboard-lights.
+  setLights @1 (capsLock :Bool) -> ();
 }

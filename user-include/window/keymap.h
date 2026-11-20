@@ -27,6 +27,9 @@ public:
   // Forgets the held Shift keys, as when input is lost. Caps Lock stays as it was.
   void reset();
 
+  // Whether Caps Lock is on: each press of it, from any keyboard, turns it over.
+  bool capsLock() const { return capsLock_; }
+
 private:
   bool leftShift_ = false;
   bool rightShift_ = false;

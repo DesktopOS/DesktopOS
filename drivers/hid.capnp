@@ -33,4 +33,10 @@ interface HidDevice {
 
   # Writes a feature report. `report` is the body, after its ID, as long as the descriptor says.
   setFeature @3 (reportId :UInt8, report :Data) -> ();
+
+  # Sends an output report, such as a keyboard's lights. `report` is the body, after its ID, as long
+  # as the descriptor says. A transport whose device is away for a while, as a Bluetooth peer is
+  # between connections, keeps the last report of each ID and sends it again when the device is
+  # back. kUnexpected if the device refuses it.
+  setOutput @4 (reportId :UInt8, report :Data) -> ();
 }

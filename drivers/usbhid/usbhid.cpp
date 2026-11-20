@@ -151,6 +151,17 @@ public:
     co_return;
   }
 
+  base::rpc::Handled setOutput(SetOutputContext context) override {
+    auto body = context.params().getReport();
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    if (!(co_await device_.interface.setOutput(context.params().getReportId(), bytes))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   Device &device_;
   size_t function_;

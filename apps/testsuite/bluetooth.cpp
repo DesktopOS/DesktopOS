@@ -480,6 +480,34 @@ base::Async<bool> pairKeyboard(base::Executor &executor, rpc::Bluetooth::Client 
   printf("  Paired with the keyboard by a passkey typed on it, as %s; refused, it did not pair.\n",
          keyboard.device.c_str());
 
+  // Caps Lock pressed on it lights its light, through the compositor, HidKeyboard and its output
+  // report; the light comes back when the keyboard reconnects with it out; pressed again, it goes
+  // out. The second press leaves the seat's Caps Lock as it was for the rest of the suite.
+  auto lit = [&](const char *want) -> base::Async<bool> {
+    co_return co_await until(executor, kReconnectAttempts,
+                             [&]() -> base::Async<bool> { co_return keys.ask("lights") == want; });
+  };
+  auto capsLock = [&]() {
+    return (keys.ask("report 0 0x39") == "ok") && (keys.ask("report 0 0") == "ok");
+  };
+  if (!capsLock() || !(co_await lit("ok lights=2"))) {
+    fail("Caps Lock pressed on the keyboard did not light its light");
+  } else {
+    if ((keys.ask("disconnect") != "ok") || !(co_await lit("ok lights=0")) ||
+        !(co_await until(executor, kReconnectAttempts, [&]() -> base::Async<bool> {
+          co_return (co_await listed(bluetooth, name, kKeyboardName)).connected;
+        }))) {
+      fail("the keyboard did not disconnect and connect again");
+    } else if (!(co_await lit("ok lights=2"))) {
+      fail("the keyboard's Caps Lock light was not lit again when it reconnected");
+    }
+    if (!capsLock() || !(co_await lit("ok lights=0"))) {
+      fail("Caps Lock pressed again did not put the keyboard's light out");
+    } else {
+      printf("  Caps Lock lit the keyboard's light, again after it reconnected, and put it out.\n");
+    }
+  }
+
   // Compared: a keyboard with a display shows the same number, and the person confirms it.
   auto forgetKeyboard = [&]() -> base::Async<bool> {
     auto forget = bluetooth.forgetRequest();

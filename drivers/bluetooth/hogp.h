@@ -22,6 +22,7 @@
 #include <functional>
 #include <hid.capnp.h>
 #include <hid.rpc.h>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@ public:
   base::rpc::Handled read(ReadContext context) override;
   base::rpc::Handled getFeature(GetFeatureContext context) override;
   base::rpc::Handled setFeature(SetFeatureContext context) override;
+  base::rpc::Handled setOutput(SetOutputContext context) override;
 
 private:
   HidPeer &peer_;
@@ -51,7 +53,10 @@ private:
 // functions, so the class driver for each function's collections binds it as one over USB or I2C.
 //
 // Its battery's charge comes from the Battery service, when it has one: read as it attaches and
-// followed through notifications while it stays connected.
+// followed through notifications while it stays connected. Output reports, such as a keyboard's
+// lights, are writes to the Report characteristics whose Report Reference says output; the last of
+// each ID is kept and written again on each attach, since a peer comes back from a disconnection
+// with its lights out.
 //
 // A bonded peer keeps its device across disconnections: reads wait for the next connection, which
 // attaches again, so the device keeps one name through every sleep and wake. A peer the driver
@@ -76,6 +81,10 @@ public:
 
   // The link went away. Reads wait for the next attach, and the battery's charge is unknown.
   void detach();
+
+  // Sends an output report's body, or keeps it for the next attach while disconnected. False if
+  // the peer has no such report, or refused the write.
+  base::Async<bool> output(uint8_t reportId, std::vector<uint8_t> body);
 
   // The peer is forgotten: its link goes, reads fail, and the devices' servers close, so their
   // class drivers see the devices end. Kept until finished, since calls may still be in flight.
@@ -116,6 +125,9 @@ public:
   std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers;
 
 private:
+  // Writes an output report to the characteristic the current attach found for its ID.
+  base::Async<bool> write(uint8_t reportId, const std::vector<uint8_t> &body);
+
   // Reads the Battery Level and subscribes to it, for the attach numbered `generation`.
   base::Async<bool> followBattery(bt::gatt::RemoteService::WeakPtr service, uint64_t generation);
   void charged(const uint8_t *value, size_t size);
@@ -141,5 +153,12 @@ private:
 
   // Incremented each attach, so a notification arriving for a link already replaced is dropped.
   uint64_t generation_ = 0;
+
+  // The HID service and its output Report characteristics by ID, with whether each takes a write
+  // request rather than only a write command, as the current attach found them; and the last
+  // output report of each ID sent.
+  bt::gatt::RemoteService::WeakPtr service_;
+  std::map<uint8_t, std::pair<bt::gatt::CharacteristicHandle, bool>> outputs_;
+  std::map<uint8_t, std::vector<uint8_t>> sent_;
 };
 } // namespace desktop::bluetooth
