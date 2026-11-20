@@ -347,12 +347,19 @@ void Movie::decode() {
         produced_ = picture.pts;
         continue;
       }
-      // At the surface's size, or the first picture's until it has one, into memory kept from
-      // earlier pictures.
+      // Into memory kept from earlier pictures. One decoded on the GPU is drawn at the surface's
+      // size, or the first picture's until it has one, as the GPU scales it while making its
+      // colors; one decoded on the processor at its own, where drawing it takes no scaling
+      // arithmetic, the compositor scaling it to the surface instead.
       {
         std::lock_guard guard(lock_);
-        shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
-        shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
+        if (!picture.frame) {
+          shown.width = filmWidth_;
+          shown.height = filmHeight_;
+        } else {
+          shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
+          shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
+        }
         if (!spare_.empty()) {
           shown.pixels = std::move(spare_.back());
           spare_.pop_back();

@@ -193,9 +193,10 @@ interface Preview {
   playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool);
 
   # Shows a film's pictures on `surface`, a channel to a surface embedded in the window showing it
-  # (Window.embed in services/compositor/window.capnp): each, once it is due, is drawn at the
-  # surface's size, or the film's where that is smaller, and committed to it, for the compositor
-  # to scale to the surface's area. The picture `open` gave is not shown on it. A later surface,
+  # (Window.embed in services/compositor/window.capnp): each, once it is due, is drawn and
+  # committed to it, for the compositor to scale to the surface's area; one decoded on the GPU at
+  # the surface's size, or the film's where that is smaller, and one decoded on the processor at
+  # its own. The picture `open` gave is not shown on it. A later surface,
   # as when the film's picture moves to another window, takes the place of the one before. Until a
   # surface is given, and once it goes, no picture is shown. `presenting` is false for a file that
   # is not a film, or a surface the helper cannot draw into.

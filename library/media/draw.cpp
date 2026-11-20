@@ -1,6 +1,12 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <functional>
 #include <media/media.h>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -111,6 +117,105 @@ uint32_t pixel(const Coefficients &coefficients, int luma, int blueDifference, i
 constexpr size_t kThreadedPixels = 256 * 1024;
 constexpr unsigned kMostThreads = 4;
 
+// Threads kept for drawing large pictures' bands, started the first time one is drawn and kept for
+// the life of the process, so that drawing a picture starts none. Any thread may draw at once: each
+// drawing's bands go to whichever kept threads are free and to the thread drawing, which draws
+// them all itself where none is.
+class Bands {
+public:
+  static Bands &shared() {
+    // Never destroyed, as its threads wait for work for as long as the process lasts.
+    static auto *bands = new Bands;
+    return *bands;
+  }
+
+  // Calls `band` once with each of [0, count), on this thread and the kept ones, and returns once
+  // every call has.
+  void run(unsigned count, const std::function<void(unsigned)> &band) {
+    auto job = std::make_shared<Job>(count, band);
+    {
+      std::lock_guard guard(lock_);
+      start();
+      jobs_.push_back(job);
+    }
+    waiting_.notify_all();
+    job->work();
+    {
+      std::unique_lock held(job->lock);
+      job->finished.wait(held, [&job] { return job->done == job->count; });
+    }
+    std::lock_guard guard(lock_);
+    std::erase(jobs_, job);
+  }
+
+private:
+  struct Job {
+    Job(unsigned count, const std::function<void(unsigned)> &band) : count(count), band(band) {}
+
+    // Draws the bands no thread has taken yet, until none is left.
+    void work() {
+      for (;;) {
+        auto index = next.fetch_add(1);
+        if (index >= count) {
+          return;
+        }
+        band(index);
+        std::lock_guard guard(lock);
+        if (++done == count) {
+          finished.notify_all();
+        }
+      }
+    }
+
+    const unsigned count;
+    // The drawing's, which outlives every call, since it waits for them all.
+    const std::function<void(unsigned)> &band;
+    std::atomic<unsigned> next{0};
+    std::mutex lock;
+    std::condition_variable finished;
+    unsigned done = 0;
+  };
+
+  // Starts the kept threads, the first time; under lock_.
+  void start() {
+    if (started_) {
+      return;
+    }
+    started_ = true;
+    auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, kMostThreads);
+    for (unsigned made = 1; made < threads; ++made) {
+      try {
+        std::thread([this] { serve(); }).detach();
+      } catch (const std::exception &) {
+        break;
+      }
+    }
+  }
+
+  // A kept thread: takes bands from the oldest drawing that has any left.
+  void serve() {
+    std::unique_lock held(lock_);
+    for (;;) {
+      while (!jobs_.empty() && jobs_.front()->next.load() >= jobs_.front()->count) {
+        jobs_.pop_front();
+      }
+      if (jobs_.empty()) {
+        waiting_.wait(held);
+        continue;
+      }
+      auto job = jobs_.front();
+      held.unlock();
+      job->work();
+      held.lock();
+    }
+  }
+
+  std::mutex lock_;
+  std::condition_variable waiting_;
+  std::deque<std::shared_ptr<Job>> jobs_;
+  bool started_ = false;
+};
+
 // Calls `rows` with bands of [0, height), on up to kMostThreads threads for a large picture.
 template <typename Rows> void banded(uint32_t width, uint32_t height, Rows rows) {
   auto threads = static_cast<size_t>(width) * height < kThreadedPixels
@@ -122,18 +227,10 @@ template <typename Rows> void banded(uint32_t width, uint32_t height, Rows rows)
   }
   // Even rows to each, so a band of a 4:2:0 picture starts on a pair of rows.
   auto band = (height / threads + 1) & ~1u;
-  std::vector<std::thread> helpers;
-  for (uint32_t from = band; from < height; from += band) {
-    try {
-      helpers.emplace_back(rows, from, std::min(height, from + band));
-    } catch (const std::exception &) {
-      rows(from, std::min(height, from + band));
-    }
-  }
-  rows(0u, std::min(height, band));
-  for (auto &helper : helpers) {
-    helper.join();
-  }
+  Bands::shared().run((height + band - 1) / band, [&](unsigned index) {
+    auto from = index * band;
+    rows(from, std::min(height, from + band));
+  });
 }
 
 // A 4:2:0 picture drawn upright at its own size, as draw() would draw it, without the arithmetic

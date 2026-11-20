@@ -106,7 +106,9 @@ converted.
 
 A 4:2:0 picture drawn upright at its own size, as a film is for a surface no smaller than it, takes
 a path without the scaling's arithmetic that gives the same pixels, and a picture of more than a
-quarter of a million pixels is drawn in bands of rows on up to four threads.
+quarter of a million pixels is drawn in bands of rows on up to four threads: the one drawing and up
+to three kept for the life of the process, started the first time a picture needs them and shared
+by every thread that draws.
 
 ## Limitations
 

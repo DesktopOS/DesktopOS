@@ -319,8 +319,8 @@ private:
   // one shown on.
   base::Task presenting(std::shared_ptr<window::Window> surface);
   base::Task following(std::shared_ptr<window::Window> surface);
-  // The size pictures are drawn at for the surface: its area's, or the film's where that is
-  // smaller, keeping its proportions.
+  // The size pictures decoded on the GPU are drawn at for the surface: its area's, or the film's
+  // where that is smaller, keeping its proportions.
   void retarget();
 
   void decode();
@@ -356,8 +356,8 @@ private:
   bool decoded_ = false, stopping_ = false;
   // A decoder on the GPU, opened as the film first plays, for the decoding thread to change to.
   std::unique_ptr<media::VideoDecoder> arriving_;
-  // The size pictures are drawn at for the surface, zero for the first's until it has one, and
-  // memory to draw them into.
+  // The size pictures decoded on the GPU are drawn at for the surface, zero for the first's until
+  // it has one, and memory to draw pictures into.
   uint32_t targetWidth_ = 0, targetHeight_ = 0;
   std::vector<Pixels> spare_;
   // Set by either thread to wake take(): a picture came, or playing changed.

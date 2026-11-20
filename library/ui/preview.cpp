@@ -354,14 +354,17 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   launch.initArguments(1).set(0, "Previewer");
   // Nothing but the one file, and the system's fonts for a document naming fonts it does not
   // embed, to read, and the audio service; not even the log.
+  auto film = namesFilm(path);
   auto restriction = launch.initRestriction();
-  auto uses = restriction.initUses(2);
+  auto uses = restriction.initUses(film ? 3 : 2);
   uses.set(0, "vfs");
   // A recording plays from the helper, which alone has its samples.
   uses.set(1, "audio");
   // A film's may decode it on the GPU, where its launcher may pass that on, and decodes it on the
-  // processor otherwise.
-  if (namesFilm(path)) {
+  // processor otherwise. libva loads the driver with dlopen, which the Loader serves, so it may
+  // also start programs, though none able to do more than it.
+  if (film) {
+    uses.set(2, "loader");
     restriction.initOptional(1).set(0, "devices:gpu");
   }
   restriction.setView(true);

@@ -6,6 +6,8 @@
 #include <iterator>
 #include <media/media.h>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -251,6 +253,50 @@ void drawing() {
   expect(white(half[0]) && white(half[1]) && gray(half[2]) && gray(half[kWidth / 2]),
          "a picture made smaller lost its corner");
 }
+// A picture large enough to be drawn in bands on several threads, its luma rising down it, drawn
+// many times on two threads at once, as two films' decoding threads may: each drawing has every
+// band drawn, the same as the others, and lighter down the picture.
+void bandedDrawing() {
+  constexpr uint32_t kWidth = 1024, kHeight = 576;
+  std::vector<uint8_t> luma(kWidth * kHeight), chroma(kWidth * kHeight / 4, 128);
+  for (uint32_t y = 0; y < kHeight; ++y) {
+    for (uint32_t x = 0; x < kWidth; ++x) {
+      luma[y * kWidth + x] = static_cast<uint8_t>(16 + y * 219 / kHeight);
+    }
+  }
+  desktop::media::Picture picture;
+  picture.width = kWidth;
+  picture.height = kHeight;
+  picture.planes[0] = luma.data();
+  picture.planes[1] = chroma.data();
+  picture.planes[2] = chroma.data();
+  picture.strides[0] = kWidth;
+  picture.strides[1] = picture.strides[2] = kWidth / 2;
+  picture.matrix = 1;
+
+  std::vector<uint32_t> first(kWidth * kHeight);
+  desktop::media::draw(picture, 0, first.data(), kWidth, kHeight, kWidth * 4);
+  auto rising = true;
+  for (uint32_t y = 1; y < kHeight && rising; ++y) {
+    rising = (first[y * kWidth] & 0xff) >= (first[(y - 1) * kWidth] & 0xff) &&
+             first[y * kWidth + kWidth - 1] == first[y * kWidth];
+  }
+  expect(rising && (first[0] >> 24) == 0xff && (first.back() & 0xff) > 0xf0,
+         "a large picture was not drawn whole");
+
+  bool same[2] = {true, true};
+  auto drawing = [&](int which) {
+    for (int times = 0; times < 20; ++times) {
+      std::vector<uint32_t> drawn(kWidth * kHeight);
+      desktop::media::draw(picture, 0, drawn.data(), kWidth, kHeight, kWidth * 4);
+      same[which] = same[which] && drawn == first;
+    }
+  };
+  std::thread other(drawing, 1);
+  drawing(0);
+  other.join();
+  expect(same[0] && same[1], "a large picture drawn on two threads at once came out differently");
+}
 } // namespace
 
 int main() {
@@ -258,5 +304,6 @@ int main() {
   matroska();
   adts();
   drawing();
+  bandedDrawing();
   return failures ? 1 : 0;
 }

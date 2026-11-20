@@ -293,7 +293,9 @@ file and the system's fonts, to read, with the audio service, and with at most 1
 file whose name gives it a `video/` type in the [registry](../../services/open.md#file-types) may
 also open the GPU (`devices:gpu`), to decode the film there ([films](#films)); the entry is
 optional, so one whose launcher does not declare it, as Files, the Open service and the Viewer do,
-decodes on the processor. The Files application
+decodes on the processor. Such a helper also keeps `loader`, since libva loads the GPU's VA-API
+driver with `dlopen`, which the Loader serves; it may then start programs too, though none able to
+do more than it ([bounded launches](../loader.md#bounded-launches)). The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a
@@ -450,21 +452,23 @@ picture, upright as the file says to turn it and no larger than asked for, its s
 lasts, and its format, the container and codecs (`MP4, H.264, AAC`); a film in a codec the system
 does not decode answers `unknown` with its format, which the card shows.
 
-A thread of the helper's own decodes the pictures that follow, a few ahead, and draws each at the
-first one's size, and `nextFrame` gives each once the film's clock reaches it, a picture the clock
-has passed giving way to the next once that is due too. A picture the clock has passed so far that
-the next is due too is decoded but not drawn, so decoding that falls behind catches up by drawing
-less, still drawing one at least every quarter of a second, and a film paused or ended stops at the
-picture where its clock stands. The clock is the sound's position while it
-plays, as the audio service takes it, and the system's clock otherwise: before the sound has caught
-up with a seek, after it has ended, and where there is no audio output, where the film plays
-silently. The sound plays as a recording's does. `nextFrame` answers only when there is a picture to
-give, so the program asks for a paused film's next picture without a deadline. `seek` goes to the
-last picture decoding can begin with, gives it at once, decodes on to the time asked for, and gives
-that picture at once too, so a slider dragged through a paused film shows where it is. `playback`
-answers as a recording's does, from the film's clock, whether or not the program is asking for
-pictures. A film ends once its length, its pictures' or its sound's, whichever is longer, has
-passed and its sound has stopped, and plays from the start again when asked to.
+A thread of the helper's own decodes the pictures that follow, a few ahead, and draws each for the
+surface the film is shown on (below), and the helper commits each to it once the film's clock
+reaches it, a picture the clock has passed giving way to the next once that is due too. A picture
+decoded on the processor is drawn at its own size, which takes no scaling arithmetic, and the
+compositor scales it to the surface; one decoded on the GPU is drawn at the surface's size, or its
+own where that is smaller, the GPU scaling it as it makes its colors, so less is read back. A
+picture the clock has passed so far that the next is due too is decoded but not drawn, so decoding
+that falls behind catches up by drawing less, still drawing one at least every quarter of a second,
+and a film paused or ended stops at the picture where its clock stands. The clock is the sound's
+position while it plays, as the audio service takes it, and the system's clock otherwise: before
+the sound has caught up with a seek, after it has ended, and where there is no audio output, where
+the film plays silently. The sound plays as a recording's does. `seek` goes to the last picture
+decoding can begin with, shows it at once, decodes on to the time asked for, and shows that picture
+at once too, so a slider dragged through a paused film shows where it is. `playback` answers as a
+recording's does, from the film's clock. A film ends once its length, its pictures' or its
+sound's, whichever is longer, has passed and its sound has stopped, and plays from the start again
+when asked to.
 
 The first picture, and those that follow until the film first plays, are decoded on the processor.
 As it first plays, the helper opens a decoder on the GPU
@@ -485,9 +489,8 @@ length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::fi
 the pane's picture an `Embedded` ([images](README.md#images)), so whichever window lays the picture
 out, the preview window rather than the browser's that owns it, embeds a surface over it ([embedded
 surfaces](../../services/windows.md#embedded-surfaces)), and hands it to the helper
-(`Preview.present`), then plays the film. The helper commits each picture to the surface as it is
-due, drawn at the surface's size, or the film's where that is smaller, for the compositor to scale
-to the surface. So the window draws only the first picture, beneath the surface, and none of those
+(`Preview.present`), then plays the film, whose pictures the helper commits to the surface as
+they are due. So the window draws only the first picture, beneath the surface, and none of those
 that follow, and a person resizing it makes the pictures larger or smaller without decoding them
 again. The surface is the only way a film's pictures are shown: where the window cannot embed one
 or the helper refuses it, which is an error that the log reports, the film does not play, and the
