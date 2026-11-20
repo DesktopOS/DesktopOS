@@ -12,6 +12,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/system/system.h>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -295,6 +296,51 @@ void armWake(const std::vector<WakeDevice> &devices, bool arm) {
     }
   }
 }
+
+// Says what may have woken the machine: the wake sources the fixed PM1 status register records,
+// and the events in the FADT's blocks still signaled, naming the device each armed one is for. Run
+// before _WAK, which on the HP clears the PCI Express wake status, and before the runtime events
+// are enabled again and handled. An event a device keeps signaling until its driver clears it, as
+// a PME does, shows even if something else woke the machine.
+void reportWake(const std::vector<WakeDevice> &armed) {
+  struct Fixed {
+    UINT32 bit;
+    const char *what;
+  };
+  const Fixed fixed[] = {{ACPI_BITREG_POWER_BUTTON_STATUS, "the power button"},
+                         {ACPI_BITREG_SLEEP_BUTTON_STATUS, "the sleep button"},
+                         {ACPI_BITREG_RT_CLOCK_STATUS, "the clock's alarm"},
+                         {ACPI_BITREG_PCIEXP_WAKE_STATUS, "PCI Express wake"}};
+  std::string sources;
+  for (const auto &one : fixed) {
+    UINT32 value = 0;
+    if (ACPI_SUCCESS(AcpiReadBitRegister(one.bit, &value)) && value) {
+      sources += (sources.empty() ? "" : ", ") + std::string(one.what);
+    }
+  }
+
+  std::string events;
+  for (UINT32 gpe = 0; gpe < 256; ++gpe) {
+    ACPI_EVENT_STATUS status = 0;
+    if (ACPI_FAILURE(AcpiGetGpeStatus(nullptr, gpe, &status)) ||
+        !(status & ACPI_EVENT_FLAG_STATUS_SET)) {
+      continue;
+    }
+    char number[16];
+    snprintf(number, sizeof(number), "%#x", gpe);
+    events += (events.empty() ? "" : ", ") + std::string(number);
+    for (const auto &device : armed) {
+      if (!device.gpeBlock && (device.gpe == gpe)) {
+        events += " (" + device.what + ")";
+        break;
+      }
+    }
+  }
+
+  base::logInfo("Woke with %s set in the status register, and %s%s signaled.",
+                sources.empty() ? "nothing" : sources.c_str(),
+                events.empty() ? "no event" : "events ", events.c_str());
+}
 } // namespace
 
 ACPI_STATUS enterSuspend(UINT32 pm1aControl, UINT32 pm1bControl) {
@@ -325,6 +371,8 @@ SystemCallError suspend(const std::vector<PciFunction> &wakers) {
     status = AcpiEnterSleepState(ACPI_STATE_S3);
     if (ACPI_FAILURE(status)) {
       base::logError("Suspending failed: %s", AcpiFormatException(status));
+    } else {
+      reportWake(waking);
     }
   } else {
     base::logError("Preparing to suspend failed: %s", AcpiFormatException(status));

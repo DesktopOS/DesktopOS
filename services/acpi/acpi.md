@@ -404,6 +404,12 @@ around it is in [services/power.md](../power.md#suspending).
    before the write and so must make it itself; `AE_CTRL_TERMINATE` then tells
    ACPICA the write is done. See [kernel/suspend.md](../../kernel/suspend.md). For
    S5, ACPICA writes the registers itself.
+   Once the machine wakes, `Woke with ...` logs the wake sources PM1 status sets
+   (the power and sleep buttons, the clock's alarm, PCI Express wake) and every
+   general purpose event still signaled, naming the device of each armed one. It is
+   read before `_WAK`, which on the HP EliteBook 745 G6 clears the PCI Express wake
+   status. An event signaled is not proof it woke the machine: a PME stays signaled
+   until PciBus clears it, so one raised as the machine was already waking shows too.
 5. Whether or not the machine slept, `AcpiLeaveSleepStatePrep` and
    `AcpiLeaveSleepState` run `_WAK` and bring the runtime events back. `SCI_EN` is
    set in between, for firmware that wakes with ACPI mode off and would otherwise
