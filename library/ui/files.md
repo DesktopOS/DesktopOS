@@ -452,7 +452,10 @@ does not decode answers `unknown` with its format, which the card shows.
 
 A thread of the helper's own decodes the pictures that follow, a few ahead, and draws each at the
 first one's size, and `nextFrame` gives each once the film's clock reaches it, a picture the clock
-has passed giving way to the next once that is due too. The clock is the sound's position while it
+has passed giving way to the next once that is due too. A picture the clock has passed so far that
+the next is due too is decoded but not drawn, so decoding that falls behind catches up by drawing
+less, still drawing one at least every quarter of a second, and a film paused or ended stops at the
+picture where its clock stands. The clock is the sound's position while it
 plays, as the audio service takes it, and the system's clock otherwise: before the sound has caught
 up with a seek, after it has ended, and where there is no audio output, where the film plays
 silently. The sound plays as a recording's does. `nextFrame` answers only when there is a picture to

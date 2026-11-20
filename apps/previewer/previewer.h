@@ -305,6 +305,8 @@ private:
   base::Task watch();
   media::Time clock();
   void anchor(media::Time time);
+  // Tells the decoding thread where the clock is anchored and whether it runs (`paced_`).
+  void publish();
   void changed();
   void answer(rpc::Preview::PlaybackContext &context);
 
@@ -349,5 +351,16 @@ private:
 
   uint64_t generation_ = 1;
   std::vector<rpc::Preview::PlaybackContext> waiting_;
+
+  // The clock as the decoding thread reads it, to leave undrawn the pictures it has already passed:
+  // whether it runs, and the time it was anchored at and when. Under a lock of its own, since the
+  // executor's thread anchors it while holding `lock_`.
+  struct Paced {
+    bool playing = false;
+    media::Time anchored = 0;
+    base::Deadline since{};
+  };
+  std::mutex pacedLock_;
+  Paced paced_;
 };
 } // namespace desktop::ui::files::previewer

@@ -28,6 +28,13 @@ constexpr auto kWatchEvery = std::chrono::milliseconds(100);
 // drawn one, until it is taken to have failed.
 constexpr int kMostSilent = 128;
 
+// The longest a playing film goes without a picture drawn while decoding is behind its clock and
+// leaves the pictures it has passed undrawn.
+constexpr auto kLongestUndrawn = std::chrono::milliseconds(250);
+
+// The time between pictures taken until two have been decoded: 30 a second.
+constexpr media::Time kFirstInterval = 33333;
+
 // A sound track's samples, decoded a packet at a time, as the Player reads them: one or two
 // channels, its decoder's, with the samples the stream says come before the presentation dropped.
 class ContainerSound : public Decoder {
@@ -217,10 +224,33 @@ void Movie::setPixels(::PreviewPixels::Builder into) const { previewer::setPixel
 // says, giving at once the key picture it begins with and the one at the time it goes to. It
 // changes to a decoder on the GPU when one arrives, going on from the last picture it gave, and
 // back to the software decoder if that fails before drawing a picture.
+//
+// A picture the clock has passed, so that the next is due too, is decoded but not drawn, since
+// next() would give way to the next one anyway: decoding that falls behind the clock catches up by
+// drawing less, a paused film stops at the picture where it paused, and one that ended shows its
+// last. While it plays, one is still drawn every kLongestUndrawn.
 void Movie::decode() {
   uint64_t seeks = 0;
   auto skipBefore = std::numeric_limits<media::Time>::min();
   bool drained = false, showKey = false, showTarget = false;
+  // The time between the last two pictures, and the last one's, which say when the next is due;
+  // and when a picture was last drawn.
+  auto interval = kFirstInterval;
+  std::optional<media::Time> previous;
+  auto drawn = base::MonotonicClock::now();
+  // Whether the clock has passed the picture after one presented at `pts`.
+  auto passed = [&](media::Time pts) {
+    Paced paced;
+    {
+      std::lock_guard guard(pacedLock_);
+      paced = paced_;
+    }
+    auto now = paced.anchored + (paced.playing ? since(paced.since) : 0);
+    if (pts + interval > now) {
+      return false;
+    }
+    return !paced.playing || base::MonotonicClock::now() - drawn < kLongestUndrawn;
+  };
   // Whether the decoder is the GPU's, which has yet to draw a picture, and how many packets it has
   // taken since it last gave one.
   auto trying = false;
@@ -259,6 +289,7 @@ void Movie::decode() {
       produced_ = skipBefore - 1;
       drained = false;
       showKey = showTarget = true;
+      previous.reset();
       continue;
     }
     if (arriving_) {
@@ -292,6 +323,10 @@ void Movie::decode() {
     while (decoder_->receive(picture)) {
       gave = true;
       silent = 0;
+      if (previous && picture.pts > *previous && picture.pts - *previous < 1000000) {
+        interval = picture.pts - *previous;
+      }
+      previous = picture.pts;
       auto reached = picture.pts >= skipBefore;
       if (!reached && !showKey) {
         continue;
@@ -299,6 +334,15 @@ void Movie::decode() {
       Shown shown;
       shown.pts = picture.pts;
       shown.now = showKey || (reached && showTarget);
+      // A decoder on the GPU draws each until one shows it works.
+      if (!shown.now && !trying && passed(picture.pts)) {
+        std::lock_guard guard(lock_);
+        if (seeks != seeks_) {
+          break;
+        }
+        produced_ = picture.pts;
+        continue;
+      }
       if (!shown.pages.make(given_.computeMinByteSize())) {
         continue;
       }
@@ -317,6 +361,7 @@ void Movie::decode() {
       }
       showKey = false;
       showTarget = showTarget && !reached;
+      drawn = base::MonotonicClock::now();
       std::lock_guard guard(lock_);
       if (seeks != seeks_) {
         break;
@@ -364,6 +409,12 @@ void Movie::openHardware() {
 void Movie::anchor(media::Time time) {
   anchored_ = time;
   since_ = base::MonotonicClock::now();
+  publish();
+}
+
+void Movie::publish() {
+  std::lock_guard guard(pacedLock_);
+  paced_ = {.playing = playing_, .anchored = anchored_, .since = since_};
 }
 
 // Where the film has got to: the sound's position while it plays, once it has caught up with a
@@ -492,6 +543,7 @@ void Movie::pause() {
   }
   anchor(clock());
   playing_ = false;
+  publish();
   if (sound_) {
     sound_->pause();
   }
