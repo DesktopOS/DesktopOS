@@ -24,6 +24,10 @@ constexpr media::Time kReportEvery = 250000;
 // How often a playing film's clock is looked at, for where it has got to and whether it has ended.
 constexpr auto kWatchEvery = std::chrono::milliseconds(100);
 
+// How many packets in a row a decoder on the GPU may take without giving a picture, before it has
+// drawn one, until it is taken to have failed.
+constexpr int kMostSilent = 128;
+
 // A sound track's samples, decoded a packet at a time, as the Player reads them: one or two
 // channels, its decoder's, with the samples the stream says come before the presentation dropped.
 class ContainerSound : public Decoder {
@@ -201,7 +205,7 @@ Movie::~Movie() { stop(); }
   setPixels(answer.initPixels());
   answer.setKind(::PreviewKind::VIDEO);
   answer.setLength(length());
-  last_ = picture.pts;
+  last_ = produced_ = picture.pts;
 
   decoding_ = std::thread([this] { decode(); });
   return ::PreviewStatus::DECODED;
@@ -210,15 +214,36 @@ Movie::~Movie() { stop(); }
 void Movie::setPixels(::PreviewPixels::Builder into) const { previewer::setPixels(into, given_); }
 
 // The decoding thread: keeps kAhead pictures drawn and waiting, and starts again where a seek
-// says, giving at once the key picture it begins with and the one at the time it goes to.
+// says, giving at once the key picture it begins with and the one at the time it goes to. It
+// changes to a decoder on the GPU when one arrives, going on from the last picture it gave, and
+// back to the software decoder if that fails before drawing a picture.
 void Movie::decode() {
   uint64_t seeks = 0;
   auto skipBefore = std::numeric_limits<media::Time>::min();
   bool drained = false, showKey = false, showTarget = false;
+  // Whether the decoder is the GPU's, which has yet to draw a picture, and how many packets it has
+  // taken since it last gave one.
+  auto trying = false;
+  auto silent = 0;
+  // Goes on from the picture after the last given, with `decoder`.
+  auto resume = [&](std::unique_ptr<media::VideoDecoder> decoder) {
+    decoder_ = std::move(decoder);
+    decoder_->reset();
+    cursor_->seek(produced_);
+    skipBefore = produced_ + 1;
+    drained = showKey = showTarget = false;
+  };
+  auto fallBack = [&] {
+    trying = false;
+    resume(std::move(software_));
+    std::lock_guard guard(lock_);
+    decoded_ = false;
+  };
   for (;;) {
     std::unique_lock held(lock_);
-    room_.wait(held,
-               [&] { return stopping_ || seeking_ || (shown_.size() < kAhead && !decoded_); });
+    room_.wait(held, [&] {
+      return stopping_ || seeking_ || arriving_ || (shown_.size() < kAhead && !decoded_);
+    });
     if (stopping_) {
       return;
     }
@@ -230,23 +255,43 @@ void Movie::decode() {
       cursor_->seek(target);
       decoder_->reset();
       skipBefore = target - kNear;
+      // Where a decoder changed to now goes on from, until a picture is given.
+      produced_ = skipBefore - 1;
       drained = false;
       showKey = showTarget = true;
+      continue;
+    }
+    if (arriving_) {
+      auto arriving = std::move(arriving_);
+      decoded_ = false;
+      held.unlock();
+      software_ = std::move(decoder_);
+      trying = true;
+      silent = 0;
+      resume(std::move(arriving));
       continue;
     }
     held.unlock();
 
     media::Packet packet;
     if (cursor_->next(packet)) {
-      decoder_->send(packet);
+      if (!decoder_->send(packet) && trying) {
+        fallBack();
+        continue;
+      }
+      if (trying && ++silent > kMostSilent) {
+        fallBack();
+        continue;
+      }
     } else if (!drained) {
       decoder_->drain();
       drained = true;
     }
-    auto gave = false;
+    auto gave = false, failed = false;
     media::Picture picture;
     while (decoder_->receive(picture)) {
       gave = true;
+      silent = 0;
       auto reached = picture.pts >= skipBefore;
       if (!reached && !showKey) {
         continue;
@@ -257,18 +302,39 @@ void Movie::decode() {
       if (!shown.pages.make(given_.computeMinByteSize())) {
         continue;
       }
-      media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(shown.pages.address),
-                  given_.width(), given_.height(), given_.minRowBytes());
+      if (!media::draw(picture, rotation_, reinterpret_cast<uint32_t *>(shown.pages.address),
+                       given_.width(), given_.height(), given_.minRowBytes())) {
+        failed = trying;
+        if (failed) {
+          break;
+        }
+        continue;
+      }
+      // The GPU's decoder works: the software one goes, with the memory it holds.
+      if (trying) {
+        trying = false;
+        software_.reset();
+      }
       showKey = false;
       showTarget = showTarget && !reached;
       std::lock_guard guard(lock_);
       if (seeks != seeks_) {
         break;
       }
+      produced_ = shown.pts;
       shown_.push_back(std::move(shown));
       wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
     }
+    if (failed) {
+      fallBack();
+      continue;
+    }
     if (drained && !gave) {
+      if (trying) {
+        // It ended without drawing a picture past the last given: nothing is lost by keeping it.
+        trying = false;
+        software_.reset();
+      }
       std::lock_guard guard(lock_);
       if (seeks == seeks_) {
         decoded_ = true;
@@ -276,6 +342,23 @@ void Movie::decode() {
       }
     }
   }
+}
+
+// Opens a decoder on the GPU for the film, on a thread of its own, since that loads the driver, and
+// hands it to the decoding thread. Where there is none, as without a GPU this helper may use, the
+// software decoder goes on.
+void Movie::openHardware() {
+  opening_ = std::thread([this] {
+    auto decoder = media::openHardwareVideo(container_->tracks[track_]);
+    if (!decoder) {
+      return;
+    }
+    std::lock_guard guard(lock_);
+    if (!stopping_) {
+      arriving_ = std::move(decoder);
+      room_.notify_one();
+    }
+  });
 }
 
 void Movie::anchor(media::Time time) {
@@ -378,6 +461,11 @@ base::Async<bool> Movie::play() {
   playing_ = true;
   ended_ = false;
   anchor(anchored_);
+  // The GPU is opened only for a film that plays, and so is shown, not for one decoded ahead.
+  if (!opened_) {
+    opened_ = true;
+    openHardware();
+  }
   changed();
   if (!watching_) {
     executor_.spawn(watch());
@@ -443,6 +531,9 @@ void Movie::stop() {
     wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
   }
   tick_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  if (opening_.joinable()) {
+    opening_.join();
+  }
   if (decoding_.joinable()) {
     decoding_.join();
   }

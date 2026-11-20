@@ -1,4 +1,3 @@
-#include "bytes.h"
 #include "decoders.h"
 
 extern "C" {
@@ -39,30 +38,10 @@ struct Hevc {
   static uint8_t depth(const ivd_video_decode_op_t &output) {
     return output.u4_bit_depth > 8 ? static_cast<uint8_t>(output.u4_bit_depth) : 8;
   }
-
-  // An HEVC decoder configuration record's parameter sets, as start-coded units, and how long the
-  // samples' length prefixes are: 22 bytes of profile and level, then arrays, each the type of its
-  // units and how many there are.
+  // The configuration record's parameter sets (units.h).
   static bool parameters(const std::vector<uint8_t> &config, std::vector<uint8_t> &header,
                          int &lengthSize) {
-    Bytes record(config);
-    record.skip(21);
-    lengthSize = (record.u8() & 0x3) + 1;
-    auto arrays = record.u8();
-    for (int array = 0; array < arrays; ++array) {
-      record.skip(1);
-      auto units = record.u16();
-      for (int index = 0; index < units; ++index) {
-        auto size = record.u16();
-        auto unit = record.bytes(size);
-        if (record.failed()) {
-          return false;
-        }
-        header.insert(header.end(), {0, 0, 0, 1});
-        header.insert(header.end(), unit.begin(), unit.end());
-      }
-    }
-    return !record.failed() && !header.empty();
+    return hevcParameters(config, header, lengthSize);
   }
 };
 } // namespace

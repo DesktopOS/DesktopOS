@@ -127,9 +127,19 @@ bool recognized(std::span<const uint8_t> head);
 // (ISO/IEC 14496-12, fragmented or not), Matroska and WebM, and AAC in ADTS.
 std::unique_ptr<Container> open(std::shared_ptr<Source> source);
 
+// A picture a GPU decoded, which stays on the GPU until it is drawn.
+class Frame {
+public:
+  virtual ~Frame() = default;
+  // Draws it as draw() draws a picture; false when the GPU could not.
+  virtual bool draw(int rotation, uint32_t *into, uint32_t width, uint32_t height,
+                    size_t rowBytes) const = 0;
+};
+
 // A decoded picture, valid until the decoder that gave it is next used: planes of 8-bit samples,
 // or of 16-bit ones holding `depth` bits, with chroma at half the width and height for 4:2:0, half
-// the width for 4:2:2, or the full size for 4:4:4.
+// the width for 4:2:2, or the full size for 4:4:4. A picture a GPU decoded has no planes, only its
+// `frame`.
 struct Picture {
   enum class Chroma : uint8_t { kGray, kHalf420, kHalf422, kFull444 };
   Time pts = 0;
@@ -140,6 +150,7 @@ struct Picture {
   size_t strides[3] = {};
   uint8_t matrix = 2;
   bool fullRange = false;
+  const Frame *frame = nullptr;
 };
 
 class VideoDecoder {
@@ -159,6 +170,13 @@ public:
 // VP8, VP9 and AV1.
 // `threads` is how many it may decode with.
 std::unique_ptr<VideoDecoder> openVideo(const Track &track, unsigned threads = 1);
+
+// A decoder for `track`'s pictures on the GPU, through VA-API, or null where there is none to use:
+// no GPU with a VA-API driver this program may open, or a codec it does not decode there, which
+// may be learned only from the stream, so a decoder can fail on its first packets too. H.264, HEVC
+// and VP9, on a GPU that decodes them. Opening one loads the driver and makes a GPU context, which
+// lasts as long as the decoder. See library/media/README.md#decoding-on-the-gpu.
+std::unique_ptr<VideoDecoder> openHardwareVideo(const Track &track);
 
 class AudioDecoder {
 public:
@@ -182,7 +200,8 @@ std::unique_ptr<AudioDecoder> openAudio(const Track &track);
 
 // Draws `picture` into `into`, `width` by `height` 32-bit pixels in the system's order (Skia's N32)
 // with `rowBytes` between rows, turned `rotation` degrees clockwise and scaled to fill them,
-// converting its samples to sRGB's primaries and curve as BT.709 and BT.601 define them.
-void draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
+// converting its samples to sRGB's primaries and curve as BT.709 and BT.601 define them. A picture
+// a GPU decoded is scaled and converted there; false when that failed.
+bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
           size_t rowBytes);
 } // namespace desktop::media

@@ -301,6 +301,7 @@ private:
   };
 
   void decode();
+  void openHardware();
   base::Task watch();
   media::Time clock();
   void anchor(media::Time time);
@@ -325,13 +326,21 @@ private:
   std::optional<media::Time> seeking_;
   uint64_t seeks_ = 0;
   bool decoded_ = false, stopping_ = false;
+  // A decoder on the GPU, opened as the film first plays, for the decoding thread to change to.
+  std::unique_ptr<media::VideoDecoder> arriving_;
   // Set by either thread to wake next(): a picture came, or playing changed.
   base::Timer wake_ = base::Timer::create();
   std::thread decoding_;
+  std::thread opening_;
+
+  // The decoding thread's: the software decoder while a GPU's has yet to draw a picture, which it
+  // goes back to if that fails first, and the time of the last picture it gave.
+  std::unique_ptr<media::VideoDecoder> software_;
+  media::Time produced_ = 0;
 
   // The clock, on the executor's thread: playing or not, the time it is anchored at and when, and
   // whether the sound plays and has caught up with the last seek.
-  bool playing_ = false, ended_ = false, sounding_ = false, watching_ = false;
+  bool playing_ = false, ended_ = false, sounding_ = false, watching_ = false, opened_ = false;
   base::Timer tick_ = base::Timer::create();
   media::Time anchored_ = 0, last_ = 0;
   base::Deadline since_{};

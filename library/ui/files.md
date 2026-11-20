@@ -289,7 +289,11 @@ A preview decodes the picture a file holds, or reads its text, in Previewer
 a helper without a manifest that `Previewer` starts for each file shown through a
 [restricted launch](../loader.md#restricted-launch) that keeps only `vfs` and whose view is that one
 file and the system's fonts, to read, with the audio service, and with at most 1 GiB of memory
-(`kPreviewerMemory`): it cannot open the log, start a program or see any other file. The Files application
+(`kPreviewerMemory`): it cannot open the log, start a program or see any other file. A helper for a
+file whose name gives it a `video/` type in the [registry](../../services/open.md#file-types) may
+also open the GPU (`devices:gpu`), to decode the film there ([films](#films)); the entry is
+optional, so one whose launcher does not declare it, as Files, the Open service and the Viewer do,
+decodes on the processor. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a
@@ -458,6 +462,19 @@ that picture at once too, so a slider dragged through a paused film shows where 
 answers as a recording's does, from the film's clock, whether or not the program is asking for
 pictures. A film ends once its length, its pictures' or its sound's, whichever is longer, has
 passed and its sound has stopped, and plays from the start again when asked to.
+
+The first picture, and those that follow until the film first plays, are decoded on the processor.
+As it first plays, the helper opens a decoder on the GPU
+([decoding on the GPU](../media/README.md#decoding-on-the-gpu)), where its codec and the GPU allow,
+on a thread of its own, since that loads the VA-API driver, and the decoding thread changes to it:
+it decodes again from the key picture before the last picture it gave, showing none up to that one,
+and goes on from there. A decoder on the GPU that refuses a packet, fails to draw a picture, or
+takes 128 packets in a row without giving one, before it has drawn a picture, is replaced by the
+processor's again the same way; once it has drawn one, the processor's decoder goes, with the
+memory it holds. So a film decoded ahead and never played, as the Viewer's next, opens nothing on
+the GPU, and one that plays holds a GPU context until its helper ends. Changing over from a
+position far after a key picture, as after seeking a paused film before playing it, costs as much
+decoding as a seek there does.
 
 The window shows a film's picture, a pixel to a device pixel, or smaller to fit, keeping its
 proportions, over a row of a recording's controls and a status line giving its size, format,

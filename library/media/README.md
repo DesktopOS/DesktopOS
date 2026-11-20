@@ -45,7 +45,8 @@ them, and check each codec's colors against a picture of four known blocks.
 ## Decoders
 
 `media::openVideo` and `media::openAudio` give a decoder for a track, or none for a codec the system
-does not decode. A video decoder takes packets in decoding order and gives pictures in presentation
+does not decode, on the processor; `media::openHardwareVideo` gives one on the GPU
+([below](#decoding-on-the-gpu)). A video decoder takes packets in decoding order and gives pictures in presentation
 order, each valid until the decoder is next used; `drain` gives what it held back at the end, and
 `reset` forgets everything, as a seek does. A sound decoder gives interleaved 16-bit samples, one or
 two channels.
@@ -60,6 +61,38 @@ two channels.
 | Opus | [libopus](../../ports/opus/README.md) | Mapping families 0 and 1; of more than two channels, the front left and right |
 | Vorbis | [libvorbis](../../ports/libvorbis/README.md) | Configured by the three headers Matroska keeps laced together; of more than two channels, the front left and right |
 
+## Decoding on the GPU
+
+`media::openHardwareVideo` ([vaapi.cpp](vaapi.cpp)) decodes H.264, HEVC and VP9 through VA-API with
+Chromium's decoders, which parse the stream and keep its reference pictures, and Chromium's
+delegates, which fill VA-API's parameters from them. They are copied unmodified into
+[external/chromium](../../external/chromium/README.md) and compiled against the
+[compatibility layer](chromium/README.md), whose `VaapiWrapper` is the system's own over libva.
+
+- **Opening** initializes the VA-API display of the GPU the program may use
+  (`vaGetDisplayDesktop`, [ports/libva](../../ports/libva/README.md#the-display)), which loads the
+  driver, and makes a decode configuration for the codec's first profile and one for
+  post-processing. It gives no decoder without a GPU a driver serves, as under QEMU, or where the
+  program may not open one, and the context the display makes lasts as long as the decoder.
+- **Decoding** gives Chromium's decoder each packet as start-coded units, with an MP4 or Matroska
+  record's parameter sets first and after each reset. When the decoder reads a stream's profile,
+  size and depth, the engine makes a context for them: H.264's constrained baseline, main and high
+  profiles, HEVC's Main and Main 10, and VP9's profiles 0 and 2, in 4:2:0. Any other, and a stream
+  the decoder cannot decode, fails the packet, as a software decoder's failing would.
+- **Surfaces** are made as the decoder asks for them, up to its reference pictures and four more for
+  the pictures given out, and reused once nothing holds them. A picture holds its surface until the
+  decoder is next used, so the decoder stops while every surface is held and goes on as pictures
+  are received.
+- **Drawing** a picture it gave (`Picture::frame`, which `media::draw` follows) has VA-API's
+  post-processing scale it to the size asked for and convert it to 32-bit BGRA on the GPU, with the
+  matrix and range the stream says, or else the container, BT.601 below 720 lines and BT.709 at or
+  above as `draw` guesses, and reads back only that, turning it as it copies. The driver orders the
+  decode before the post-processing; the reader waits for both.
+
+[videocheck](../../apps/video/videocheck.cpp) decodes a file's pictures both ways and reports the
+PSNR between each pair of drawings and the time each took, for checking on the laptop, since QEMU
+has no GPU VA-API decodes on.
+
 ## Drawing
 
 `media::draw` ([draw.cpp](draw.cpp)) draws a picture into 32-bit pixels, turned upright and scaled
@@ -72,8 +105,11 @@ converted.
 
 ## Limitations
 
-- Everything is decoded on the processor. Decoding on the GPU is planned in
-  [the proposal](../media-proposal.md#hardware-decoding).
+- Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
+  x86-64); VP8 and AV1, which the laptop's engine does not decode, are not built for it.
+- A picture decoded on the GPU is read back at the size drawn, so a film shown that way still passes
+  every picture through the processor; [embedded surfaces](../media-proposal.md#presentation) are
+  proposed.
 - No MPEG transport or program streams, Ogg video or AVI, and no MPEG-2, FLAC or MP3 inside a
   container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
   files with its own decoders.

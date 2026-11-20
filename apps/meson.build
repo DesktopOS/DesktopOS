@@ -623,6 +623,17 @@ program_extra_flags += {'vainfo': libva_include}
 app_programs += ['vainfo']
 package_manifests += files('video/vainfo.json')
 
+# Checks the media engine's decoding on the GPU against its decoding on the processor, picture by
+# picture, for the files it is given; for the laptop, since QEMU has no GPU VA-API decodes on. It
+# compiles the engine in, as Previewer does.
+program_sources += {'videocheck': files('video/videocheck.cpp') + media_sources}
+program_schemas += {'videocheck': ['service_registry', 'terminal', 'logger']}
+program_archives += {'videocheck': media_archives}
+program_libraries += {'videocheck': media_libraries}
+program_extra_flags += {'videocheck': media_include}
+app_programs += ['videocheck']
+package_manifests += files('video/videocheck.json')
+
 # Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
 # Like vkinfo, it opens the loader at run time and says so where there is no display to present to.
 program_sources += {'vkpresent': files('vulkan/vkpresent.cpp')}

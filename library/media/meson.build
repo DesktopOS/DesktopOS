@@ -3,7 +3,8 @@
 #
 # media_reading_sources are the containers and drawing, which need nothing but the C++ library and
 # are checked on the build machine; media_sources add the decoders, over libavcdec, libhevcdec,
-# libvpx, libfdk-aac, libdav1d and libopus, with media_archives.
+# libvpx, libfdk-aac, libdav1d and libopus, with media_archives, which also hold decoding on the GPU
+# through VA-API with Chromium's decoders (below).
 media_reading_sources = files('adts.cpp', 'container.cpp', 'draw.cpp', 'matroska.cpp', 'mp4.cpp')
 media_sources = media_reading_sources + files('audio.cpp', 'video.cpp', 'vpx.cpp')
 media_libraries = ['libavc', 'libhevc', 'libvpx', 'libwebm', 'fdk-aac', 'dav1d', 'opus', 'libvorbis']
@@ -87,6 +88,39 @@ media_chromium_sources = files(
   chromium_root / 'media/parsers/vp9_raw_bits_reader.cc',
   chromium_root / 'media/parsers/vp9_uncompressed_header_parser.cc',
 )
+
+# On the target, the decoders and parsers with the VA-API delegates and the wrapper they fill a
+# decode context through (chromium/vaapi_wrapper.cpp), and the engine's decoder over them
+# (vaapi.cpp), which sees Chromium's headers as system headers. Both are linked into the program
+# whole, with libva.
+media_chromium_target_flags = user_flags + media_chromium_include + user_include + user_cxx_flags + user_visibility_flags + user_type_visibility_flags + libva_include
+media_archives += [
+  static_library(
+    'media-chromium',
+    media_chromium_sources + files(
+      'chromium/vaapi_wrapper.cpp',
+      chromium_root / 'media/gpu/vaapi/h264_vaapi_video_decoder_delegate.cc',
+      chromium_root / 'media/gpu/vaapi/h265_vaapi_video_decoder_delegate.cc',
+      chromium_root / 'media/gpu/vaapi/vaapi_common.cc',
+      chromium_root / 'media/gpu/vaapi/vaapi_video_decoder_delegate.cc',
+      chromium_root / 'media/gpu/vaapi/vp9_vaapi_video_decoder_delegate.cc',
+    ) + libva_version_header,
+    cpp_args: media_chromium_target_flags + ['-w'],
+    pic: true,
+  ),
+  static_library(
+    'media-vaapi',
+    files('vaapi.cpp') + libva_version_header,
+    cpp_args: user_flags + user_include + user_cxx_flags + user_visibility_flags + user_type_visibility_flags + libva_include + first_party_warning_flags + [
+      '-isystem',
+      meson.current_source_dir() / 'chromium' / 'include',
+      '-isystem',
+      chromium_root,
+    ],
+    pic: true,
+  ),
+]
+media_libraries += ['libva', 'libva-desktop']
 
 # Chromium's own tests of the decoders, which drive them through a fake accelerator, and of the
 # parsers, on the build machine.

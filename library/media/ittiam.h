@@ -7,6 +7,7 @@
  *   Desktop Libraries
  **********************************************************/
 #pragma once
+#include "units.h"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -53,7 +54,7 @@ public:
     if (!codec_) {
       return false;
     }
-    auto stream = lengthSize_ ? startCodes(packet.data) : packet.data;
+    auto stream = lengthSize_ ? startCodes(packet.data, lengthSize_) : packet.data;
     if (stream.empty()) {
       return false;
     }
@@ -148,26 +149,6 @@ private:
   // until four more calls have been made.
   static constexpr size_t kBufferSets = 4;
   static constexpr size_t kSlots = 64;
-
-  std::vector<uint8_t> startCodes(const std::vector<uint8_t> &sample) const {
-    std::vector<uint8_t> stream;
-    stream.reserve(sample.size() + 16);
-    size_t at = 0;
-    while (sample.size() - at > static_cast<size_t>(lengthSize_)) {
-      size_t size = 0;
-      for (int index = 0; index < lengthSize_; ++index) {
-        size = (size << 8) | sample[at++];
-      }
-      if (size == 0 || size > sample.size() - at) {
-        break;
-      }
-      stream.insert(stream.end(), {0, 0, 0, 1});
-      stream.insert(stream.end(), sample.begin() + static_cast<ptrdiff_t>(at),
-                    sample.begin() + static_cast<ptrdiff_t>(at + size));
-      at += size;
-    }
-    return stream;
-  }
 
   bool create() {
     typename Api::Create input{};

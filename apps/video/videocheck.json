@@ -1,0 +1,1 @@
+{ "program": "videocheck", "uses": ["devices:gpu"] }

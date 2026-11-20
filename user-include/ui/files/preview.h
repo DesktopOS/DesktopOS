@@ -42,10 +42,11 @@ inline constexpr size_t kLargestPreviewText = 1u << 20;
 inline constexpr uint64_t kPreviewerMemory = 1ull << 30;
 
 // Shows files, one at a time, each in Previewer started restricted to reading that one file and the
-// system's fonts, with no other service, so that what a file does to the decoder reaches nothing
-// else. The helper stays while the file is shown, to give an animation's frames, and ends when the
-// next file is shown or stop() is called. A helper that has not answered within kTimeout of being
-// asked is ended. Belongs to the executor's thread; stop it before the executor drains.
+// system's fonts, with no other service but audio, and the GPU for a file named as a film, so that
+// what a file does to the decoder reaches nothing else. The helper stays while the file is shown,
+// to give an animation's frames, and ends when the next file is shown or stop() is called. A helper
+// that has not answered within kTimeout of being asked is ended. Belongs to the executor's thread;
+// stop it before the executor drains.
 class Export Previewer {
 public:
   static constexpr uint64_t kTimeout = 10000000; // microseconds

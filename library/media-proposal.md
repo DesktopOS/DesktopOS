@@ -3,11 +3,12 @@
 Status: proposal, accepted on 2026-11-19 with the decisions under [Decisions](#decisions). Built
 so far: the [related work](#related-work) marked there; [phase 1](#phases) but for MPEG-2, the
 [media engine](media/README.md), which plays films and sound in the preview of Files and the file
-dialogs ([films](ui/files.md#films)), decoding on the processor; and phase 2, the
-[Viewer](../apps/viewer/README.md). Besides it, the laptop's video engine decodes through VA-API
-([drivers/video.md](../drivers/video.md)) for Chromium, which plays video with its own FFmpeg. This
-page is the plan for the system to play video itself, in both the preview and the Viewer, and the
-one place that plan is described.
+dialogs ([films](ui/files.md#films)); phase 2, the [Viewer](../apps/viewer/README.md); and phase 3,
+decoding H.264, HEVC and VP9 on the GPU through VA-API with Chromium's decoders
+([decoding on the GPU](media/README.md#decoding-on-the-gpu)), which has yet to be run on the laptop.
+The laptop's video engine also decodes through VA-API ([drivers/video.md](../drivers/video.md)) for
+Chromium, which plays video with its own FFmpeg. This page is the plan for the system to play video
+itself, in both the preview and the Viewer, and the one place that plan is described.
 
 ## Goals
 
@@ -37,9 +38,8 @@ show or at a recording's end, and shown full screen. Its README is the descripti
   Open service's [sniffer](../services/open.md#the-sniffer), and every item is decoded in a helper
   of its own.
 - **Switching is immediate.** The Viewer decodes the next item in a second helper while the
-  current one shows (`ui::files::decodeAhead`). Once there is [hardware decoding](#hardware-decoding),
-  a helper started ahead is to open nothing on the GPU until its item is shown
-  ([below](#security)).
+  current one shows (`ui::files::decodeAhead`). A helper started ahead opens nothing on the GPU
+  until its item plays ([below](#security)).
 
 ## The engine
 
@@ -55,8 +55,9 @@ A video passes through four stages in the helper:
    stream's compressed packets in order, with an index of where decoding can start
    ([Containers](#containers)).
 2. **A decoder per stream**: the GPU's through VA-API where it decodes the codec and the helper may
-   use the GPU, a software decoder otherwise ([Codecs](#codecs)). A decoder that fails on the GPU
-   at its first picture is replaced by the software one for that file.
+   use the GPU, a software decoder otherwise ([Codecs](#codecs)). The first picture is decoded in
+   software, and a film changes to the GPU's decoder as it first plays; one that fails before
+   drawing a picture is replaced by the software one again ([films](ui/files.md#films)).
 3. **A clock**, which is the sound's position when there is sound and the system's otherwise. A
    picture late against the clock is dropped rather than shown.
 4. **Presentation**, either pages handed to the program showing the preview, as pictures are
@@ -88,7 +89,8 @@ Pictures, pages, text and listings keep going to the program showing them in pag
 [files.md](ui/files.md#decoding-pictures-and-reading-text) describes. Video at the preview's size
 can go the same way: on the GPU, VA-API's post-processing scales a frame and converts it to RGB
 before it is read back, so only a frame of the window's size crosses to the processor. That is the
-first way hardware-decoded video reaches the screen. It does not carry full-screen 4K, and it passes
+first way hardware-decoded video reaches the screen, and is built
+([decoding on the GPU](media/README.md#decoding-on-the-gpu)). It does not carry full-screen 4K, and it passes
 every frame through the program showing it, which for Files is a program that sees every file.
 
 The way that carries both is an **embedded surface** (proposed), part of the
@@ -191,8 +193,8 @@ lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes 
   layer has to.
 - **Tested without a GPU.** Chromium's own decoder tests drive the decoders through a fake
   accelerator, so the parsing and the reference pictures are checked as a host test (built).
-  The hardware path is checked on the laptop against FFmpeg's software decoding, as the
-  [VA-API phase](../drivers/video.md#phases) was.
+  The hardware path is to be checked on the laptop against the engine's software decoding, with
+  [videocheck](../apps/video/videocheck.cpp).
 - **Vulkan Video later.** The accelerator interface names no API, so a Vulkan Video back end can
   follow, decoding into images of the driver the compositor draws with. RADV decodes video on this
   engine only experimentally ([video.md](../drivers/video.md#the-decoding-api-va-api-through-radeonsi)),
@@ -203,14 +205,17 @@ lines, and AV1 needs libgav1's parser (Apache-2.0); the laptop's engine decodes 
 What changes from the preview's model ([files.md](ui/files.md#decoding-pictures-and-reading-text),
 [security.md](../security.md#services-acting-for-clients)):
 
-- **The GPU for video only.** A helper decoding video is given `devices:gpu`, so Files and the
-  Open service declare it to be able to pass it on. Any other helper is not. Thumbnails, once there
-  are any, decode in software: a picture shown only because its folder is open must not reach the
-  video engine, a bad message to which resets the whole GPU
+- **The GPU for video only** (built). A helper for a file whose name gives it a `video/` type in the
+  [registry](../services/open.md#file-types) is given `devices:gpu`, as an optional entry of its
+  restriction, which Files, the Open service and the Viewer declare to be able to pass on. Any
+  other helper is not, and a film named otherwise is decoded on the processor. Thumbnails, once
+  there are any, decode in software: a picture shown only because its folder is open must not
+  reach the video engine, a bad message to which resets the whole GPU
   ([video.md](../drivers/video.md#gaps-this-exposes)).
 - **GPU contexts are scarce.** Each VA-API display is a GPU context holding one of the fourteen
-  VMIDs for its life. A helper opens one only while its video is shown, and closes it when it
-  stops; a helper started ahead by the viewer opens none.
+  VMIDs for its life. A helper opens one when its film first plays, so a helper started ahead by
+  the Viewer opens none, and holds it until the helper ends, as the preview moves on, rather than
+  closing it while the film is paused.
 - **Reset blame.** The AMD driver stops serving a program it blames for more than three resets in
   a minute until the machine restarts ([GPU](../security.md#gpu)), and every Previewer has the
   same name, so one hostile file could leave previews decoding in software until then. Blame kept
@@ -260,7 +265,7 @@ Each can be tested and committed by itself.
    MPEG-2 waits for the transport and program stream readers that carry it.
 2. **The viewer**, on the control it shares with the preview. Built.
 3. **Hardware decoding.** The copy of Chromium's decoders, its compatibility layer and tests, and
-   the VA-API path read back at the preview's size. Checked on the laptop.
+   the VA-API path read back at the preview's size. Built; to be checked on the laptop.
 4. **Embedded surfaces**, with NV12 and P010, then the GPU waiting across contexts, then overlay
    planes.
 

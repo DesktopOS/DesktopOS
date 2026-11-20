@@ -1,6 +1,7 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
 #include <algorithm>
+#include <applications/types.h>
 #include <base/channel.h>
 #include <base/clock.h>
 #include <base/log.h>
@@ -46,6 +47,26 @@ constexpr size_t kLongestTitle = 200;
 
 // The pixels decoded for a window whose screen the compositor has not yet described.
 constexpr uint32_t kUnknownScreenWidth = 3840, kUnknownScreenHeight = 2160;
+
+// Whether `path` names a film, by the type the registry gives its extension
+// (services/open.md#file-types). Only a film's helper may use the GPU, to decode it there
+// (library/media-proposal.md#security), so that what a file shown for any other reason does to its
+// helper cannot reach the GPU; a film named otherwise is decoded on the processor. The registry is
+// read once, the first time a preview asks.
+bool namesFilm(std::string_view path) {
+  static const auto types = [] {
+    auto read = std::make_unique<applications::Types>();
+    std::string why;
+    if (!read->read(applications::kTypesPath, why)) {
+      base::logWarning("The registry of file types could not be read: %s", why.c_str());
+      read.reset();
+    }
+    return read;
+  }();
+  auto slash = path.rfind('/');
+  auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+  return types && types->byExtension(name).starts_with("video/");
+}
 
 Preview::Status statusOf(::PreviewStatus status) {
   switch (status) {
@@ -337,6 +358,11 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   uses.set(0, "vfs");
   // A recording plays from the helper, which alone has its samples.
   uses.set(1, "audio");
+  // A film's may decode it on the GPU, where its launcher may pass that on, and decodes it on the
+  // processor otherwise.
+  if (namesFilm(path)) {
+    restriction.initOptional(1).set(0, "devices:gpu");
+  }
   restriction.setView(true);
   restriction.setMemory(kPreviewerMemory);
   auto view = restriction.initFiles(2);

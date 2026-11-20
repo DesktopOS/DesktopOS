@@ -21,11 +21,13 @@ and `libgav1`), as a compatibility layer may ([AGENTS.md](../../../AGENTS.md)).
   Skia's light level and mastering display structures.
 - **`media/base`**: `DecoderBuffer`, `VideoColorSpace`, the codec profiles and chroma samplings,
   `BitReader`, `Ranges`, and the subsample and decryption types the parsers name.
-- **VA-API**: the interface of the `VaapiWrapper` the delegates fill a decode context through,
-  and `ScopedID` and `ScopedVABuffer` ([vaapi_wrapper.h](include/media/gpu/vaapi/vaapi_wrapper.h),
-  [vaapi_utils.h](include/media/gpu/vaapi/vaapi_utils.h)), against which the delegates compile.
-  Nothing implements it yet. Chromium's own wrapper, which also encodes, post-processes and shares
-  surfaces, is left behind.
+- **VA-API**: the `VaapiWrapper` the delegates fill a decode context through, over libva
+  ([vaapi_wrapper.h](include/media/gpu/vaapi/vaapi_wrapper.h),
+  [vaapi_wrapper.cpp](vaapi_wrapper.cpp)), and `ScopedID` and `ScopedVABuffer`
+  ([vaapi_utils.h](include/media/gpu/vaapi/vaapi_utils.h)). It does only what the delegates ask of
+  it, and makes and destroys the decode context for the [media engine](../README.md#decoding-on-the-gpu),
+  which makes the surfaces and post-processes them itself. Chromium's own wrapper, which also
+  encodes, post-processes and shares surfaces, is left behind.
 
 ## Choices
 

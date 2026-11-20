@@ -96,10 +96,13 @@ uint32_t clamp8(int32_t value) {
 }
 } // namespace
 
-void draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
+bool draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, uint32_t height,
           size_t rowBytes) {
   if (!into || width == 0 || height == 0 || picture.width == 0 || picture.height == 0) {
-    return;
+    return true;
+  }
+  if (picture.frame) {
+    return picture.frame->draw(rotation, into, width, height, rowBytes);
   }
   auto turned = rotation == 90 || rotation == 270;
   // The picture's size upright, which the pixels are scaled from.
@@ -161,5 +164,6 @@ void draw(const Picture &picture, int rotation, uint32_t *into, uint32_t width, 
       row[x] = 0xff000000u | (red << 16) | (green << 8) | blue;
     }
   }
+  return true;
 }
 } // namespace desktop::media

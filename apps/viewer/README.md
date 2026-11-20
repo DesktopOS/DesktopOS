@@ -101,7 +101,7 @@ run them.
 
 - A folder's playlist holds what is directly in it, not what is in the folders within it.
 - Files dropped on the window are not shown.
-- Video is decoded on the processor and drawn through the window's own buffer, as in a preview;
-  [the media proposal](../../library/media-proposal.md#phases) has hardware decoding and embedded
-  surfaces still to come.
+- Video is read back from the GPU, where it decodes there ([films](../../library/ui/files.md#films)),
+  and drawn through the window's own buffer, as in a preview; [the media
+  proposal](../../library/media-proposal.md#phases) has embedded surfaces still to come.
 - Full screen keeps the pointer and a film's controls; they do not hide while it plays.

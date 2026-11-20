@@ -1,4 +1,3 @@
-#include "bytes.h"
 #include "decoders.h"
 
 extern "C" {
@@ -33,30 +32,10 @@ struct Avc {
   static void creating(Create &) {}
   static uint8_t matrix(const VuiGot &vui) { return vui.u1_matrix_coeffs; }
   static uint8_t depth(const ivd_video_decode_op_t &) { return 8; }
-
-  // An AVC decoder configuration record's sequence and picture parameter sets, as start-coded
-  // units, and how long the samples' length prefixes are.
+  // The configuration record's parameter sets (units.h).
   static bool parameters(const std::vector<uint8_t> &config, std::vector<uint8_t> &header,
                          int &lengthSize) {
-    Bytes record(config);
-    if (record.u8() != 1) {
-      return false;
-    }
-    record.skip(3);
-    lengthSize = (record.u8() & 0x3) + 1;
-    for (int kind = 0; kind < 2; ++kind) {
-      auto count = kind == 0 ? record.u8() & 0x1f : record.u8();
-      for (int index = 0; index < count; ++index) {
-        auto size = record.u16();
-        auto unit = record.bytes(size);
-        if (record.failed()) {
-          return false;
-        }
-        header.insert(header.end(), {0, 0, 0, 1});
-        header.insert(header.end(), unit.begin(), unit.end());
-      }
-    }
-    return !header.empty();
+    return avcParameters(config, header, lengthSize);
   }
 };
 } // namespace

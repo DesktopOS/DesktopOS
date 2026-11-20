@@ -1,6 +1,6 @@
 {
   "program": "Viewer",
-  "uses": ["windows", "open", "audio"],
+  "uses": ["windows", "open", "audio", "devices:gpu"],
   "application": {
     "launch": [
       {
