@@ -1,6 +1,7 @@
 // Chromium's logging and checks for the code taken from it (external/chromium): LOG(WARNING) and
 // above go to standard error, LOG(FATAL) ends the program, the verbose and debug logs compile to
-// nothing, and CHECK and DCHECK end the program when they fail.
+// nothing, CHECK and NOTREACHED() end the program when they fail, and DCHECK is never evaluated, as
+// in an official Chromium build.
 #pragma once
 #include <base/compiler_specific.h>
 #include <ostream>
@@ -90,18 +91,21 @@ struct Voidify {
 #define CHECK_GE(a, b) CHECK_OP(GE, >=, a, b)
 #define CHECK_GT(a, b) CHECK_OP(GT, >, a, b)
 
-// Checked as CHECK is, as the system checks its own assertions.
-#define DCHECK_IS_ON() 1
-#define DCHECK(condition) CHECK(condition)
-#define DPCHECK(condition) CHECK(condition)
-#define DCHECK_EQ(a, b) CHECK_EQ(a, b)
-#define DCHECK_NE(a, b) CHECK_NE(a, b)
-#define DCHECK_LE(a, b) CHECK_LE(a, b)
-#define DCHECK_LT(a, b) CHECK_LT(a, b)
-#define DCHECK_GE(a, b) CHECK_GE(a, b)
-#define DCHECK_GT(a, b) CHECK_GT(a, b)
+// Off, as in an official Chromium build: the condition and what is streamed compile, so they are
+// still checked, and are never evaluated.
+#define DCHECK_IS_ON() 0
+#define DCHECK(condition)                                                                          \
+  (true || (condition)) ? (void)0 : ::logging::Voidify() & ::logging::Discard()
+#define DPCHECK(condition) DCHECK(condition)
+#define DCHECK_EQ(a, b) DCHECK((a) == (b))
+#define DCHECK_NE(a, b) DCHECK((a) != (b))
+#define DCHECK_LE(a, b) DCHECK((a) <= (b))
+#define DCHECK_LT(a, b) DCHECK((a) < (b))
+#define DCHECK_GE(a, b) DCHECK((a) >= (b))
+#define DCHECK_GT(a, b) DCHECK((a) > (b))
 
 #define NOTREACHED() ::logging::FatalMessage(__FILE__, __LINE__, "NOTREACHED()").stream()
 #define NOTIMPLEMENTED() DISCARDED_LOG
-#define DUMP_WILL_BE_CHECK(condition) CHECK(condition)
-#define DUMP_WILL_BE_NOTREACHED() NOTREACHED()
+// Chromium reports these without ending the program; here nothing is reported.
+#define DUMP_WILL_BE_CHECK(condition) DCHECK(condition)
+#define DUMP_WILL_BE_NOTREACHED() DISCARDED_LOG

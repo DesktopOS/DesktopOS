@@ -31,9 +31,10 @@ and `libgav1`), as a compatibility layer may ([AGENTS.md](../../../AGENTS.md)).
 
 ## Choices
 
-- **Checks are on.** `CHECK`, `DCHECK` and `NOTREACHED()` end the program when they fail, as the
-  system's own assertions do, where an official Chromium build compiles `DCHECK` out.
-  `LOG(WARNING)` and above go to standard error; the verbose and debug logs compile, so what they
+- **Checks as in an official Chromium build.** `CHECK` and `NOTREACHED()` end the program when they
+  fail; `DCHECK` and its comparisons compile, so their conditions are still checked by the compiler,
+  and are never evaluated, in the system and in the host test alike. `LOG(WARNING)` and above go to
+  standard error; the verbose and debug logs compile, so what they
   stream is still checked, and never run.
 - **Features are fixed.** Each feature the copied files read is on or off as Chromium has it by
   default, and the build flags are those of an operating system that is none Chromium names
