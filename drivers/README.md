@@ -236,11 +236,11 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
 | RAM disk | Nothing | Nothing |
-| xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine), halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| xHCI | Holds transfers and commands, waits out those under way, resumes the devices it had [selectively suspended](#selective-suspend), arms the devices that should [wake the machine](#waking-the-machine) and its empty root ports to wake it when something is plugged in, halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a pointer not to | Sets report protocol and the idle rate again, and a keyboard's [lights](#keyboard-lights) |
-| i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off | Initializes the controller again, multiplexing as before |
-| PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again, and a keyboard's [lights](#keyboard-lights) |
+| i8042 | Takes the command lock, stops both ports, turns [multiplexing](#multiplexing) off, and lets the keyboard port run again if its keyboard should [wake the machine](#waking-the-machine) | Initializes the controller again, multiplexing as before |
+| PS/2 keyboard and mouse | Releases what is held; a keyboard asks to [wake the machine](#waking-the-machine), a mouse not to | Resets and configures the device again, and a keyboard's [lights](#keyboard-lights) |
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
@@ -269,8 +269,9 @@ Wi-Fi back.
 
 ## Waking the machine
 
-A USB keyboard wakes a suspended machine; a mouse or touchpad does not, whether moved
-or clicked. A USB device signals a remote wakeup for whatever it would report, and
+A USB keyboard wakes a suspended machine, and so does plugging something into a USB
+port; a mouse or touchpad does not, whether moved or clicked. The laptop's PS/2
+keyboard is left able to wake it, if its firmware does that. A USB device signals a remote wakeup for whatever it would report, and
 nothing in USB or HID lets the host choose which reports, so a mouse cannot be woken
 for clicks alone. Each answer to `DeviceProvider.suspend` says whether the device
 should wake the machine, and the Device Manager passes the answers to the device's bus,
@@ -278,6 +279,7 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
 
 - HidKeyboard answers `wake`, unless its device's report descriptor has a mouse,
   pointer or digitizer application as well. HidPointer and HidTouchpad answer `never`.
+  So do Ps2Keyboard and Ps2Mouse.
 - UsbHid passes its one child's answer on.
 - xHCI arms each device with an interface that answered `wake` and none that answered
   `never`, since a device's interfaces share one remote wakeup: a receiver presenting a
@@ -287,7 +289,21 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
   the port to Resume, which the halted controller reports as a PME. It skips a device or
   hub whose configuration does not offer remote wakeup, and any SuperSpeed link, which
   signals a function wake differently. A wakeup signaled before the controller halts is
-  lost, and the machine sleeps until something else wakes it.
+  lost, and the machine sleeps until something else wakes it. Every root port with
+  nothing on it is set to wake on a connection (PORTSC's Wake on Connect Enable), so
+  that plugging in a keyboard, or a hub or dock with one, wakes the machine, which a
+  keyboard plugged in while it slept could not do otherwise, having never been told it
+  may. A device plugged into a hub that was there already does not wake it, and nor does
+  unplugging one. xHCI answers `wake` whenever it armed a port or a device.
+- I8042 stops both ports, then lets the keyboard port run again, its clock and interrupt
+  on, if the keyboard answered `wake`, and answers `wake` itself. That is how Linux
+  leaves the controller for firmware, which restores the configuration firmware had. A
+  laptop's 8042 is usually its embedded controller, which may wake the machine for a
+  key the port would have reported with nothing to arm: the HP EliteBook 745 G6's
+  keyboard (`KBC0`) has no `_PRW`, and its lid, which wakes the machine, has none
+  either. The auxiliary port stays stopped, so that a pointing stick or touchpad cannot
+  wake it. Nothing arms a keyboard's own `_PRW` where the namespace gives one, since the
+  ACPI service arms only PCI functions besides the lid and buttons.
 - PciBus clears PME_Status on each function that answered `wake`, sets PME_En and
   moves it to D3hot, where it can also signal from D3cold, as it will be once power is
   removed; on resume it clears both bits and returns the function to D0 if the machine
@@ -299,9 +315,11 @@ which is asked after its children ([device.capnp](../services/devicemanager/devi
 
 Waking resets the controller, so the keypress that woke the machine is not reported,
 and the remote wakeup feature goes with the devices' reset. Other transports answer
-nothing, and their keyboards do not wake the machine: the laptop's PS/2 keyboard, HID
-over I2C and Bluetooth. Whether firmware keeps a USB port powered through S3 is the
-firmware's choice, and may be a setup option.
+nothing, and their keyboards do not wake the machine: HID over I2C and Bluetooth.
+Whether firmware keeps a USB port powered through S3 is the firmware's choice, and may
+be a setup option. On the HP EliteBook 745 G6 it is: both xHCI controllers' `_PRW`
+offer S3 only when the firmware's `USWE` field is 1, and otherwise the ACPI service
+logs that the controller cannot wake the machine.
 
 The suite does not run this: x86-64's device sets have no USB keyboard, and the virt
 board cannot suspend. It was run once under QEMU 11.1.3 with `usb-kbd` and `usb-tablet`

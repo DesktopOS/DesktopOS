@@ -177,12 +177,13 @@ A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
 
 ### Waking
 
-The lid, the power button and a USB keyboard wake the machine. A lid is armed
-through its `_PRW` general purpose event, and a power button the FADT declares a
-fixed event wakes it through its enable bit, which stays set through the sleep; see
-[acpi/acpi.md](acpi/acpi.md#suspending). A keyboard's driver asks to wake the
-machine when it suspends, and each bus on its way to the firmware arms the next
-link; mice and touchpads ask not to, so moving or clicking one wakes nothing. See
+The lid, the power button, a USB keyboard and plugging something into a USB port
+wake the machine, and a PS/2 keyboard where firmware wakes it for one. A lid is armed
+through its `_PRW` general purpose event, where it has one, and a power button the
+FADT declares a fixed event wakes it through its enable bit, which stays set through
+the sleep; see [acpi/acpi.md](acpi/acpi.md#suspending). A keyboard's driver asks to
+wake the machine when it suspends, and each bus on its way to the firmware arms the
+next link; mice and touchpads ask not to, so moving or clicking one wakes nothing. See
 [drivers/README.md](../drivers/README.md#waking-the-machine). QEMU wakes a guest
 through QMP's `system_wakeup`.
 

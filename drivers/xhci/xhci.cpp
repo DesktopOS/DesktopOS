@@ -355,8 +355,11 @@ public:
   // may signal a remote wakeup (USB 2.0, 9.4.5), and the root port is suspended (U3), so that a
   // wakeup the device signals moves the port to Resume, which a halted controller reports to the
   // platform as a PME once its bus has enabled one. SuperSpeed links signal a function wake
-  // differently, and are not armed. True if any device was. Waking resets the controller, so
-  // resume undoes none of it.
+  // differently, and are not armed. Every root port with nothing on it wakes the machine when
+  // something is plugged in (its PORTSC Wake on Connect Enable, xHCI 1.2, 4.15.2.3), so that a
+  // keyboard, or a hub or dock with one, can be plugged in to wake the machine; a device plugged
+  // into a hub that was already there does not. True if any device or port was armed. Waking
+  // resets the controller, so resume undoes none of it.
   base::Async<bool> armWake(const std::vector<uint64_t> &wakers,
                             const std::vector<uint64_t> &quiet) {
     auto named = [](const std::vector<uint64_t> &ids, const Device &device) {
@@ -449,6 +452,21 @@ public:
         }
         (void)co_await delay(kSuspendPoll);
       }
+    }
+
+    std::string empty;
+    for (unsigned number = 1; number <= ports_; ++number) {
+      auto status = port(number);
+      if (status & kPortConnected) {
+        continue;
+      }
+      writePort(number, (status & kPortNeutral) | kPortWakeOnConnect);
+      empty += (empty.empty() ? "" : ", ") + std::to_string(number);
+    }
+    if (!empty.empty()) {
+      base::logInfo("%s: plugging into root port(s) %s may wake the machine.", name_.c_str(),
+                    empty.c_str());
+      armed = true;
     }
     co_return armed;
   }
@@ -874,6 +892,7 @@ private:
   static constexpr uint64_t kSuspendPoll = 1000;
   static constexpr uint64_t kSuspendDeadline = 50000;
   static constexpr unsigned kLinkCompliance = 10;
+  static constexpr uint32_t kPortWakeOnConnect = 1u << 25;
   static constexpr uint32_t kPortWarmReset = 1u << 31;
   static constexpr uint32_t kPortChangeBits = 0x00fe0000;
   static constexpr uint32_t kPortNeutral = 0x0e00c3e0;

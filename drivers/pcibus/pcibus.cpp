@@ -393,8 +393,10 @@ public:
       auto capability = powerCapability(space);
       auto support = capability ? Configuration::read16(space, capability + kPowerCapabilities) : 0;
       if (!(support & (kPmeFromD3Hot | kPmeFromD3Cold))) {
-        desktop::base::logWarning("%s cannot signal a wake from D3, so cannot wake the machine.",
-                                  child.name.c_str());
+        // Information rather than a warning: every xHCI asks, for its empty ports, and QEMU's
+        // cannot.
+        desktop::base::logInfo("%s cannot signal a wake from D3, so cannot wake the machine.",
+                               child.name.c_str());
         continue;
       }
 

@@ -282,9 +282,10 @@ interface DeviceProvider {
   # `wake` says whether the device's input should wake the machine, and the manager passes that to
   # its bus: `wakers` are the children this device published that answered `wake`, and `quiet`
   # those that answered `never`. A bus arms what it can for its wakers, without waking for a quiet
-  # child, and answers `wake` if it armed any, so its own bus arms the next link; it answers `never`
-  # if it left a waker unarmed only because of a quiet child sharing its wake. Every child has
-  # suspended before its bus is asked. See drivers/README.md#waking-the-machine.
+  # child, and answers `wake` if it armed any, or armed something of its own to wake the machine,
+  # as xHCI arms an empty port to wake on a connection, so its own bus arms the next link; it
+  # answers `never` if it left a waker unarmed only because of a quiet child sharing its wake.
+  # Every child has suspended before its bus is asked. See drivers/README.md#waking-the-machine.
   suspend @5 (wakers :List(UInt64), quiet :List(UInt64)) -> (wake :Wake);
 
   # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring

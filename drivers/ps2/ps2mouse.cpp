@@ -565,6 +565,7 @@ public:
 
   base::rpc::Handled suspend(SuspendContext context) override {
     releaseHeld(device_);
+    context.results().setWake(::Wake::NEVER);
     context.reply();
     co_return;
   }

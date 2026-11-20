@@ -265,15 +265,31 @@ public:
 
   // Holds every port command until resume, which also waits out the one under way, and quiets the
   // controller: both ports stopped and their interrupts off. Firmware may reset it while the
-  // machine sleeps. The controller and its auxiliary port are two devices, so this is asked twice.
-  base::Async<bool> suspend() {
-    if (suspendHeld_) {
-      co_return true;
+  // machine sleeps. The controller and its auxiliary port are two devices, so this is asked twice,
+  // and only the controller's call says whether its keyboard should wake the machine.
+  //
+  // A keyboard that should is then let run again, its port's clock and interrupt on, as Linux
+  // leaves the controller for firmware (i8042_controller_reset restores the configuration firmware
+  // had). A laptop's 8042 is usually its embedded controller, which may wake the machine for a key
+  // the port would have reported, with nothing in the namespace to arm. The auxiliary port stays
+  // stopped, since a pointer must not wake the machine. True if the keyboard was left running.
+  base::Async<bool> suspend(bool keyboardWakes) {
+    if (!suspendHeld_) {
+      suspendHeld_.emplace(co_await commandLock_.lock());
+      handBack();
     }
 
-    suspendHeld_.emplace(co_await commandLock_.lock());
-    handBack();
-    co_return true;
+    if (keyboardWakes && ports_[0].present && !keyboardWakes_) {
+      uint8_t configuration = 0;
+      if (readConfiguration(configuration) &&
+          writeConfiguration(static_cast<uint8_t>((configuration & ~kConfigKeyboardDisabled) |
+                                                  kConfigKeyboardInterrupt))) {
+        keyboardWakes_ = true;
+      } else {
+        base::logWarning("The PS/2 keyboard port could not be left running to wake the machine.");
+      }
+    }
+    co_return keyboardWakes_;
   }
 
   // The machine is stopping: the controller goes back to the mode firmware expects, as Linux leaves
@@ -295,6 +311,7 @@ public:
     }
 
     auto started = restore();
+    keyboardWakes_ = false;
     suspendHeld_.reset();
     co_return started;
   }
@@ -687,6 +704,9 @@ private:
 
   // The command lock, held from suspend to resume.
   std::optional<base::AsyncMutex::Guard> suspendHeld_;
+
+  // The keyboard port was left running through a suspend, to wake the machine.
+  bool keyboardWakes_ = false;
   bool drainLimitReported_ = false;
 };
 
@@ -811,7 +831,13 @@ public:
   }
 
   base::rpc::Handled suspend(SuspendContext context) override {
-    (void)co_await controller_.suspend();
+    auto keyboard = controller_.port(0).publication;
+    auto wakers = context.params().getWakers();
+    auto keyboardWakes =
+        keyboard && std::find(wakers.begin(), wakers.end(), keyboard) != wakers.end();
+    if (co_await controller_.suspend(keyboardWakes)) {
+      context.results().setWake(::Wake::WAKE);
+    }
     context.reply();
     co_return;
   }
