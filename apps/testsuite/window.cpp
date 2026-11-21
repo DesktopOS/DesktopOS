@@ -48,7 +48,7 @@ struct Signal {
 // a GPU. Attaching is refused, as by the CPU path, until `attaching` is set.
 class AttachingBuffers : public compositor::RasterBuffers {
 public:
-  std::optional<compositor::WindowMemory> attach(base::Channel resource,
+  std::optional<compositor::WindowMemory> attach(base::Channel resource, base::Channel chroma,
                                                  const compositor::GpuLayout &layout,
                                                  std::string &why,
                                                  SystemCallError &error) override {
@@ -59,6 +59,7 @@ public:
     premultiplied = layout.premultiplied;
     tenBits = layout.tenBits;
     samples = layout.samples;
+    chromaApart = chroma.valid();
     if (layout.samples) {
       return makeSamples(layout.width, layout.height, *layout.samples, why);
     }
@@ -71,6 +72,8 @@ public:
   bool premultiplied = false;
   bool tenBits = false;
   std::optional<compositor::Samples> samples;
+  // Whether the last buffer of samples had its chroma's memory given apart.
+  bool chromaApart = false;
 };
 
 struct Harness {
@@ -505,6 +508,15 @@ base::Task attachedSampleTests(Harness &test) {
   test.check(deepBuffer != 0 && test.buffers.samples && test.buffers.samples->matrix == 2 &&
                  test.buffers.samples->fullRange && test.buffers.samples->tenBits,
              "samples attach in ten bits as their matrix and range say");
+  test.check(!test.buffers.chromaApart, "chroma given with the luma comes with it");
+  auto apart = layout;
+  if (!files->wrapHandle(base::Channel::create().first.release(), HandleRights(ChannelRights::kAll),
+                         &apart.chromaMemory)) {
+    auto apartBuffer = co_await surface.attachSamples(descriptor, apart);
+    test.check(apartBuffer != 0 && test.buffers.chromaApart,
+               "chroma given in memory of its own comes apart");
+    ::close(apart.chromaMemory);
+  }
   ::close(descriptor);
 
   window::Rectangle all{0, 0, 64, 32};

@@ -102,13 +102,18 @@ public:
   // with `why` and the error Window.attach answers, otherwise. An opaque buffer of pixels the size
   // of one of `showable`, the outputs composing on the GPU, also gets a Scanout, so its output can
   // show it as it is. One of video samples is two images on the memory, sampled as one, as
-  // makeSamples makes them.
-  std::optional<WindowMemory> attach(desktop::base::Channel resource, const GpuLayout &layout,
-                                     std::span<const SkISize> showable, std::string &why,
-                                     desktop::SystemCallError &error);
+  // makeSamples makes them, the chroma's on `chroma`'s memory where that is valid.
+  std::optional<WindowMemory> attach(desktop::base::Channel resource, desktop::base::Channel chroma,
+                                     const GpuLayout &layout, std::span<const SkISize> showable,
+                                     std::string &why, desktop::SystemCallError &error);
 
 private:
   GpuDevice() = default;
+
+  // A descriptor for a client's GpuResource, which the driver says is this GPU's, and its size in
+  // `available`; -1, with `why` and the error Window.attach answers, otherwise.
+  int opened(desktop::base::Channel resource, uint64_t &available, std::string &why,
+             desktop::SystemCallError &error);
 
   // A shared image's memory as the client and the compositor map it: its pages, where the
   // compositor maps them, their stride, the image Graphite samples, and what keeps it all.

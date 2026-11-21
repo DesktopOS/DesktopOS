@@ -1085,8 +1085,11 @@ interface Window {
   # made presentable, as Vulkan's present layout makes it.
   #
   # Of video samples (nv12 or p010), as a decoder on the GPU leaves a picture, `stride` and `offset`
-  # are the luma plane's, the one plane in `planes` is the chroma, and `matrix` and `fullRange` say
-  # how they become colors, as for acquire, which ignores them for pixels. Their layout is linear.
+  # are the luma plane's, the one plane in `planes` is the chroma, in `chroma` where that is given,
+  # a channel to the GpuResource holding it as `resource` is, and in `resource` otherwise; `matrix`
+  # and `fullRange` say how they become colors, as for acquire, and are ignored for pixels. Their
+  # layout is linear. A driver may give each plane through a resource of its own, even where both
+  # lie in the same memory.
   #
   # kNoCall where the compositor composes on the CPU or its GPU cannot share memory, kNotFound for a
   # resource of another GPU, kInvalid for a zero or oversized dimension, rows narrower than the
@@ -1095,7 +1098,8 @@ interface Window {
   # a window, window::kMaximumEmbeddedAttached attached ones.
   attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
               format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64,
-              planes :List(BufferPlane), matrix :SampleMatrix = bt709, fullRange :Bool = false)
+              planes :List(BufferPlane), matrix :SampleMatrix = bt709, fullRange :Bool = false,
+              chroma :UInt32 $Rpc.handle(channel))
       -> (buffer :UInt32);
 
   # Opens a HUD surface of the panel: an overlay with no frame that the compositor places by

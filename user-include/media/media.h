@@ -141,12 +141,15 @@ std::unique_ptr<Container> open(std::shared_ptr<Source> source);
 
 // Where a picture's samples lie in the GPU's memory, linear, in bytes: luma `stride` bytes a row
 // from `offset`, and chroma `chromaStride` bytes a row from `chromaOffset`, laid out as
-// copySamples() lays them out.
+// copySamples() lays them out. The chroma lies in the memory `chromaMemory` stands for, a
+// descriptor the caller closes, where the driver gives it apart from the luma's, as it may even
+// for the same memory, and in the luma's for -1.
 struct SampleLayout {
   uint32_t offset = 0;
   uint32_t stride = 0;
   uint32_t chromaOffset = 0;
   uint32_t chromaStride = 0;
+  int chromaMemory = -1;
 };
 
 // A picture's samples in the memory a GPU decoded them into, finished, for a compositor to sample
@@ -160,8 +163,8 @@ public:
   // has gone: what memory a buffer attached for an earlier picture holds.
   virtual std::shared_ptr<const void> memory() const = 0;
   // A descriptor standing for the memory (libgpu's desktop_gpu_resource_export), the caller's to
-  // close, with how the picture's samples lie in it; -1 where they cannot be given so.
-  virtual int exportMemory(SampleLayout &layout) const = 0;
+  // close, with how the picture's samples lie in it; -1, with `why`, where they cannot be given so.
+  virtual int exportMemory(SampleLayout &layout, std::string &why) const = 0;
   // Copies them out as copySamples() copies a picture's, for where they cannot be sampled in
   // place; false when the GPU could not give them.
   virtual bool copy(uint8_t *luma, size_t lumaStride, uint8_t *chroma,

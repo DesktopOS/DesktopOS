@@ -189,11 +189,12 @@ public:
   // has a scene of its own and may compose on a CPU or a GPU, so the image follows the scene.
   virtual Drawn drawn(const WindowMemory &memory, const Scene &scene) = 0;
 
-  // A buffer of memory the client drew on the GPU, given by a channel to its GpuResource, or
-  // nothing with `why` and the error Window.attach answers.
+  // A buffer of memory the client drew on the GPU, given by a channel to its GpuResource, and for
+  // video samples, by one to the chroma plane's where that is given apart, or nothing with `why`
+  // and the error Window.attach answers.
   virtual std::optional<WindowMemory> attach(desktop::base::Channel resource,
-                                             const GpuLayout &layout, std::string &why,
-                                             desktop::SystemCallError &error) {
+                                             desktop::base::Channel chroma, const GpuLayout &layout,
+                                             std::string &why, desktop::SystemCallError &error) {
     why = "the compositor composes on the CPU";
     error = desktop::SystemCallError::kNoCall;
     return std::nullopt;

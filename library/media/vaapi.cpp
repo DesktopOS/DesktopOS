@@ -1,9 +1,11 @@
 #include "units.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <media/media.h>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <unistd.h>
@@ -153,34 +155,62 @@ public:
 
   std::shared_ptr<const void> memory() const override { return surface_; }
 
-  // The surface's memory as one object holding both planes in one layer, linear, as the driver
-  // makes a surface to be exported: the laptop's video engine decodes into no other layout. Only
-  // for a picture at the surface's top left corner, since an image of a plane must begin where the
-  // driver aligned it: the GPU takes an image's address in units of 256 bytes.
-  int exportMemory(SampleLayout &layout) const override {
-    VADRMPRIMESurfaceDescriptor described{};
-    if (vaExportSurfaceHandle(surface_->display->get(), surface_->id,
-                              VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                              VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
-                              &described) != VA_STATUS_SUCCESS) {
+  // The surface's memory, both planes in one layer, linear, as the laptop's video engine decodes,
+  // each plane in an object of its own or both in one. The driver gives a plane an object of its
+  // own whenever it cannot tell that two descriptors stand for the same memory, which on DesktopOS
+  // it never can. Only for a picture at the surface's top left corner, since an image of a plane
+  // must begin where the driver aligned it: the GPU takes an image's address in units of 256
+  // bytes.
+  int exportMemory(SampleLayout &layout, std::string &why) const override {
+    if (visible_.x != 0 || visible_.y != 0) {
+      why = "the picture is not at its surface's top left corner";
       return -1;
     }
-    const auto &layer = described.layers[0];
-    auto usable = described.num_objects == 1 && described.num_layers == 1 &&
-                  layer.num_planes == 2 && layer.object_index[0] == 0 &&
-                  layer.object_index[1] == 0 && described.objects[0].drm_format_modifier == 0 &&
-                  described.fourcc == (tenBits_ ? VA_FOURCC_P010 : VA_FOURCC_NV12) &&
-                  visible_.x == 0 && visible_.y == 0;
-    if (!usable) {
+    VADRMPRIMESurfaceDescriptor described{};
+    auto status = vaExportSurfaceHandle(
+        surface_->display->get(), surface_->id, VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+        VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS, &described);
+    if (status != VA_STATUS_SUCCESS) {
+      why = std::string("the driver could not export its surface: ") + vaErrorStr(status);
+      return -1;
+    }
+    auto closeAll = [&described] {
       for (uint32_t index = 0; index < described.num_objects; ++index) {
         ::close(described.objects[index].fd);
       }
+    };
+    const auto &layer = described.layers[0];
+    if (described.fourcc != (tenBits_ ? VA_FOURCC_P010 : VA_FOURCC_NV12) ||
+        described.num_layers != 1 || layer.num_planes != 2) {
+      why = "its surface is not one layer of two planes as its depth says";
+      closeAll();
       return -1;
+    }
+    if (described.num_objects < 1 || described.num_objects > 2 || layer.object_index[0] != 0 ||
+        layer.object_index[1] >= described.num_objects) {
+      why = "its surface's planes are in " + std::to_string(described.num_objects) + " objects";
+      closeAll();
+      return -1;
+    }
+    for (uint32_t index = 0; index < described.num_objects; ++index) {
+      if (described.objects[index].drm_format_modifier != 0) {
+        char modifier[24];
+        std::snprintf(
+            modifier, sizeof(modifier), "%llx",
+            static_cast<unsigned long long>(described.objects[index].drm_format_modifier));
+        why = std::string("its surface is not linear but in layout 0x") + modifier;
+        closeAll();
+        return -1;
+      }
     }
     layout.stride = layer.pitch[0];
     layout.offset = layer.offset[0];
     layout.chromaStride = layer.pitch[1];
     layout.chromaOffset = layer.offset[1];
+    layout.chromaMemory = layer.object_index[1] == 1 ? described.objects[1].fd : -1;
+    if (described.num_objects == 2 && layer.object_index[1] == 0) {
+      ::close(described.objects[1].fd);
+    }
     return described.objects[0].fd;
   }
 

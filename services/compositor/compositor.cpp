@@ -873,8 +873,9 @@ public:
   desktop::compositor::Drawn drawn(const desktop::compositor::WindowMemory &memory,
                                    const Scene &scene) override;
   std::optional<desktop::compositor::WindowMemory>
-  attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
-         std::string &why, desktop::SystemCallError &error) override;
+  attach(desktop::base::Channel resource, desktop::base::Channel chroma,
+         const desktop::compositor::GpuLayout &layout, std::string &why,
+         desktop::SystemCallError &error) override;
 
   bool valid() const { return out().pixels != nullptr; }
   uint32_t scale() const { return scale_; }
@@ -7097,8 +7098,9 @@ void Screen::refreshMirrors(Output &output) {
 // Only while some output composes on the GPU: a buffer drawn there has no pages the CPU could read,
 // so an output composing on the CPU shows nothing of it.
 std::optional<desktop::compositor::WindowMemory>
-Screen::attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
-               std::string &why, desktop::SystemCallError &error) {
+Screen::attach(desktop::base::Channel resource, desktop::base::Channel chroma,
+               const desktop::compositor::GpuLayout &layout, std::string &why,
+               desktop::SystemCallError &error) {
   if (!anyOnGpu()) {
     why = "the compositor composes on the CPU";
     error = desktop::SystemCallError::kNoCall;
@@ -7111,7 +7113,7 @@ Screen::attach(desktop::base::Channel resource, const desktop::compositor::GpuLa
                                        static_cast<int>(output->gpu->height())));
     }
   }
-  return gpuDevice_->attach(std::move(resource), layout, showable, why, error);
+  return gpuDevice_->attach(std::move(resource), std::move(chroma), layout, showable, why, error);
 }
 
 void Screen::stopGpu(Output &output, const std::string &why, bool retry) {

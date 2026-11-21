@@ -602,12 +602,13 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
           }
         }
         media::SampleLayout layout;
-        auto descriptor = shown.shared->exportMemory(layout);
+        std::string why;
+        auto descriptor = shown.shared->exportMemory(layout, why);
         auto error = SystemCallError::kInvalid;
         for (int tries = 0; descriptor >= 0 && !buffer && tries < 2; ++tries) {
-          window::GpuSamples given{shown.width,   shown.height,        layout.offset,
-                                   layout.stride, layout.chromaOffset, layout.chromaStride,
-                                   *shown.samples};
+          window::GpuSamples given{shown.width,    shown.height,        layout.offset,
+                                   layout.stride,  layout.chromaOffset, layout.chromaStride,
+                                   *shown.samples, layout.chromaMemory};
           buffer = co_await surface->attachSamples(descriptor, given, &error);
           if (buffer || error != SystemCallError::kNoMemory) {
             break;
@@ -626,16 +627,22 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
         if (descriptor >= 0) {
           ::close(descriptor);
         }
+        if (layout.chromaMemory >= 0) {
+          ::close(layout.chromaMemory);
+        }
         if (buffer) {
           attachments.push_back({memory, buffer, ++shows});
         } else if (error != SystemCallError::kNoMemory) {
           // Where the compositor composes on the CPU, or cannot sample this memory, the rest are
           // copied; this one is copied below.
           if (error != SystemCallError::kNoCall) {
-            base::logWarning("Pictures decoded on the GPU cannot be shown where they lie (%s); "
-                             "copying them.",
-                             descriptor < 0 ? "they could not be exported"
-                                            : "the compositor refused them");
+            if (descriptor >= 0) {
+              why = "the compositor refused them, with error " +
+                    std::to_string(static_cast<int>(error));
+            }
+            base::logWarning("Pictures decoded on the GPU cannot be shown where they lie: %s. "
+                             "Copying them.",
+                             why.c_str());
           }
           std::lock_guard guard(lock_);
           sharing_ = false;

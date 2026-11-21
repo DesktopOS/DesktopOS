@@ -269,7 +269,9 @@ struct Samples {
 // GPU memory holding video samples, as a decoder on the GPU leaves a picture: `width` by `height`
 // samples of luma, `stride` bytes a row from `offset` bytes into the memory, and chroma half as
 // wide and high, rounded up, `chromaStride` bytes a row from `chromaOffset`, laid out as Planes
-// are, linear, becoming colors as `samples` says. See Window::attachSamples.
+// are, linear, becoming colors as `samples` says. The chroma lies in the memory `chromaMemory`
+// stands for, as the luma's descriptor does, where a driver gives it so, and in the luma's for -1.
+// See Window::attachSamples.
 struct GpuSamples {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -278,6 +280,7 @@ struct GpuSamples {
   uint32_t chromaOffset = 0;
   uint32_t chromaStride = 0;
   Samples samples;
+  int chromaMemory = -1;
 };
 
 // The memory a buffer of video samples is written into: luma `width` by `height` samples, and
@@ -653,7 +656,8 @@ public:
   base::Async<Frame> acquire(uint32_t width, uint32_t height, Samples samples);
 
   // Makes the GPU memory `descriptor` stands for (libgpu's desktop_gpu_resource_export), which is
-  // left open, a buffer of this window holding video samples as `layout` says, which the compositor
+  // left open, as is `layout.chromaMemory`, a buffer of this window holding video samples as
+  // `layout` says, which the compositor
   // samples in place as it draws them: for a surface embedded in a window, showing a film decoded
   // on the GPU. The buffer's identifier, which commit(uint32_t) shows, or 0 on failure, with
   // `error`, if given, the reason: kNoCall where the compositor composes on the CPU, and kNoMemory

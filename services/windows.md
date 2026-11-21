@@ -763,9 +763,11 @@ checks the colors they fill it with on the CPU. The GPU's path has not been run.
 Samples a decoder on the GPU left in its own memory are [attached](#buffers-drawn-on-a-gpu) rather
 than copied: `Window.attach` with `nv12` or `p010` and the same `matrix` and `fullRange`, its
 `stride` and `offset` the luma plane's and its one plane after them the chroma's, linear, as the
-laptop's video engine decodes. The compositor imports each plane as an image of its own on the
-memory ([imported images](../library/drawing/README.md#imported-images)) and samples the two as
-it does an acquired buffer's. Like any attached buffer, these are refused where the compositor
+laptop's video engine decodes. The chroma may come through a resource of its own, `chroma`, as
+Mesa's VA-API driver exports a surface's planes even where they share memory. The compositor
+imports each plane as an image of its own ([imported images](../library/drawing/README.md#imported-images)),
+each checked against the size of the memory it lies in, and samples the two as it does an
+acquired buffer's. Like any attached buffer, these are refused where the compositor
 composes on the CPU, where the client copies the samples into a buffer it acquires instead. The
 window library's `Window::attachSamples` attaches them, `commit` with the buffer's identifier
 shows one, and `released` says which the compositor has stopped reading. The suite's window test

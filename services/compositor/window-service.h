@@ -1474,7 +1474,8 @@ public:
 
     std::string why;
     auto error = desktop::SystemCallError::kInvalid;
-    auto memory = buffers_.attach(std::move(resource), layout, why, error);
+    auto chroma = samples ? context.paramHandles.chroma.take() : desktop::base::Channel();
+    auto memory = buffers_.attach(std::move(resource), std::move(chroma), layout, why, error);
     if (!memory) {
       if (error != desktop::SystemCallError::kNoCall) {
         desktop::base::logWarning("Could not give window %u a %ux%u GPU buffer: %s.", identifier_,

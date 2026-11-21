@@ -85,10 +85,13 @@ delegates, which fill VA-API's parameters from them. They are copied unmodified 
   decoder is next used, so the decoder stops while every surface is held and goes on as pictures
   are received.
 - **Sharing** a picture (`media::shareSamples`) gives its samples where they were decoded, once
-  decoding has finished, for a compositor to sample in place: a descriptor for the surface's memory
-  and where its planes lie, which the driver gives (`vaExportSurfaceHandle`) as one linear buffer,
-  the layout the laptop's engine decodes into, and only for a picture at the surface's top left
-  corner. Surfaces are made to be exported, so the driver never moves one to export it. The shared
+  decoding has finished, for a compositor to sample in place: descriptors for the surface's memory
+  and where its planes lie, as the driver exports them (`vaExportSurfaceHandle`), linear, the
+  layout the laptop's engine decodes into, and only for a picture at the surface's top left corner.
+  The driver exports each plane as an object of its own whenever it cannot tell that two
+  descriptors stand for the same memory, which on DesktopOS, where each export is a channel of its
+  own, it never can; the chroma's descriptor then comes apart. Surfaces are made to be exported,
+  so the driver never moves one to export it. The shared
   samples hold the surface out of the pool for as long as they are held, outlasting the decoder if
   need be; a decoder whose surfaces are all held this way says so (`full`), and nothing more is sent
   it until some are let go. They can also be copied out, as `copySamples` copies a picture.

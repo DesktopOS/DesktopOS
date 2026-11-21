@@ -324,12 +324,19 @@ base::Async<uint32_t> Window::attachSamples(int descriptor, const GpuSamples &la
   };
   const auto *files = base::fileOperations();
   Handle held;
+  Handle chroma;
   HandleRights rights;
   if (!valid() || !files || !files->readHandle || files->readHandle(descriptor, &held, &rights)) {
     co_return failed(SystemCallError::kInvalid);
   }
   auto request = state_->window.attachRequest();
   request.handles.resource = base::Channel(ChannelHandle(static_cast<uint64_t>(held)));
+  if (layout.chromaMemory >= 0) {
+    if (files->readHandle(layout.chromaMemory, &chroma, &rights)) {
+      co_return failed(SystemCallError::kInvalid);
+    }
+    request.handles.chroma = base::Channel(ChannelHandle(static_cast<uint64_t>(chroma)));
+  }
   request.setWidth(layout.width);
   request.setHeight(layout.height);
   request.setFormat(layout.samples.tenBits ? ::PixelFormat::P010 : ::PixelFormat::NV12);

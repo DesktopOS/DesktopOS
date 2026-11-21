@@ -271,7 +271,35 @@ sk_sp<SkImage> GpuDevice::sampled(SkISize size, const Samples &samples, sk_sp<Sk
   return SkImages::TextureFromYUVAImages(recorder_.get(), info, planes, nullptr);
 }
 
+int GpuDevice::opened(desktop::base::Channel resource, uint64_t &available, std::string &why,
+                      desktop::SystemCallError &error) {
+  // Vulkan imports a descriptor, which the C library makes of the channel.
+  const auto *files = desktop::base::fileOperations();
+  int descriptor = -1;
+  if (!files || !files->wrapHandle ||
+      files->wrapHandle(resource.release(), desktop::HandleRights(desktop::ChannelRights::kAll),
+                        &descriptor)) {
+    why = "no descriptor could stand for the resource";
+    error = desktop::SystemCallError::kNoMemory;
+    return -1;
+  }
+
+  // The memory's size is the driver's, through the compositor's own connection, which also says
+  // whether the resource is this GPU's at all.
+  auto *probe = desktop_gpu_resource_import(gpu_, descriptor);
+  if (!probe) {
+    ::close(descriptor);
+    why = "the resource is not this GPU's";
+    error = desktop::SystemCallError::kNotFound;
+    return -1;
+  }
+  available = desktop_gpu_resource_size(probe);
+  desktop_gpu_resource_destroy(probe);
+  return descriptor;
+}
+
 std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
+                                              desktop::base::Channel chroma,
                                               const GpuLayout &layout,
                                               std::span<const SkISize> showable, std::string &why,
                                               desktop::SystemCallError &error) {
@@ -291,31 +319,16 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
     return std::nullopt;
   }
 
-  // Vulkan imports a descriptor, which the C library makes of the channel.
-  const auto *files = desktop::base::fileOperations();
-  int descriptor = -1;
-  if (!files || !files->wrapHandle ||
-      files->wrapHandle(resource.release(), desktop::HandleRights(desktop::ChannelRights::kAll),
-                        &descriptor)) {
-    why = "no descriptor could stand for the resource";
-    error = desktop::SystemCallError::kNoMemory;
+  uint64_t available = 0;
+  auto descriptor = opened(std::move(resource), available, why, error);
+  if (descriptor < 0) {
     return std::nullopt;
   }
 
-  // The memory's size is the driver's, through the compositor's own connection, which also says
-  // whether the resource is this GPU's at all.
-  auto *probe = desktop_gpu_resource_import(gpu_, descriptor);
-  if (!probe) {
-    ::close(descriptor);
-    why = "the resource is not this GPU's";
-    error = desktop::SystemCallError::kNotFound;
-    return std::nullopt;
-  }
-  auto available = desktop_gpu_resource_size(probe);
-  desktop_gpu_resource_destroy(probe);
-
-  // Video samples: each plane an image of its own on the memory, each import taking a descriptor
-  // of its own, sampled as one image as an acquired buffer's are. Never shown as it is.
+  // Video samples: each plane an image of its own on its memory, the chroma's through a resource of
+  // its own where the client gave one, and otherwise through another descriptor for the luma's,
+  // since each import takes one. Sampled as one image as an acquired buffer's are, and never shown
+  // as it is.
   if (layout.samples) {
     using drawing::Texels;
     // The GPU takes an image's address in units of 256 bytes, so a plane must begin on one.
@@ -328,7 +341,7 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
     SkISize size{static_cast<int>(layout.width), static_cast<int>(layout.height)};
     drawing::VulkanImageLayout luma{
         size, layout.stride, layout.offset, 0, {}, false, tenBits ? Texels::kOne16 : Texels::kOne8};
-    drawing::VulkanImageLayout chroma{
+    drawing::VulkanImageLayout chromaPlane{
         {static_cast<int>((layout.width + 1) / 2), static_cast<int>(chromaRows(layout.height))},
         layout.planes.front().pitch,
         layout.planes.front().offset,
@@ -336,11 +349,16 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
         {},
         false,
         tenBits ? Texels::kTwo16 : Texels::kTwo8};
-    auto second = ::dup(descriptor);
+    auto chromaAvailable = available;
+    auto apart = chroma.valid();
+    auto second =
+        apart ? opened(std::move(chroma), chromaAvailable, why, error) : ::dup(descriptor);
     if (second < 0) {
       ::close(descriptor);
-      why = "no second descriptor could stand for the resource";
-      error = desktop::SystemCallError::kNoMemory;
+      if (!apart) {
+        why = "no second descriptor could stand for the resource";
+        error = desktop::SystemCallError::kNoMemory;
+      }
       return std::nullopt;
     }
     auto lumaImage = context_->importImage(*recorder_, descriptor, luma, available, why);
@@ -349,7 +367,7 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
       ::close(second);
       return std::nullopt;
     }
-    auto chromaImage = context_->importImage(*recorder_, second, chroma, available, why);
+    auto chromaImage = context_->importImage(*recorder_, second, chromaPlane, chromaAvailable, why);
     if (!chromaImage) {
       ::close(second);
       return std::nullopt;
