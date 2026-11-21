@@ -24,14 +24,14 @@ void Layout::halve(const Node &node, const Rectangle &area, Rectangle &first, Re
     auto width =
         static_cast<uint32_t>((static_cast<uint64_t>(area.width) * node.ratio) / kRatioUnit);
     first = {area.x, area.y, width, area.height};
-    second = {area.x + width, area.y, area.width - width, area.height};
+    second = {area.x + static_cast<int32_t>(width), area.y, area.width - width, area.height};
     return;
   }
 
   auto height =
       static_cast<uint32_t>((static_cast<uint64_t>(area.height) * node.ratio) / kRatioUnit);
   first = {area.x, area.y, area.width, height};
-  second = {area.x, area.y + height, area.width, area.height - height};
+  second = {area.x, area.y + static_cast<int32_t>(height), area.width, area.height - height};
 }
 
 void Layout::share(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second) {
@@ -530,7 +530,7 @@ Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
   std::vector<std::pair<const Node *, Rectangle>> all;
   stacks(*root_, {0, 0, width_, height_}, all);
 
-  auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  auto point = Rectangle{x, y, 1, 1};
   for (const auto &[node, area] : all) {
     if (!area.holds(point)) {
       continue;
@@ -596,7 +596,7 @@ uint32_t Layout::at(int32_t x, int32_t y) const {
   std::vector<std::pair<const Node *, Rectangle>> all;
   stacks(*root_, {0, 0, width_, height_}, all);
   for (const auto &[node, area] : all) {
-    if (area.holds({static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1})) {
+    if (area.holds({x, y, 1, 1})) {
       return node->selected;
     }
   }

@@ -764,8 +764,7 @@ base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint
   }
 
   if (granted) {
-    *granted = {static_cast<uint32_t>(std::max(answer.results().getX(), 0)),
-                static_cast<uint32_t>(std::max(answer.results().getY(), 0)),
+    *granted = {std::max(answer.results().getX(), 0), std::max(answer.results().getY(), 0),
                 answer.results().getWidth(), answer.results().getHeight()};
   }
 

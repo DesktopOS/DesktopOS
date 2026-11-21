@@ -696,7 +696,9 @@ private:
     for (const auto &[workspace, area] : model_.workspaceTargets(host.tree(), height)) {
       auto left = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x)));
       auto right = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x + area.width)));
-      targets.push_back({workspace, {left, 0, right - left, static_cast<uint32_t>(height)}});
+      targets.push_back(
+          {workspace,
+           {static_cast<int32_t>(left), 0, right - left, static_cast<uint32_t>(height)}});
     }
     if (targets == sending.wanted) {
       return;

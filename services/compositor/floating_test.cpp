@@ -22,7 +22,7 @@ int failures = 0;
 
 void check(const char *what, const Rectangle &got, const Rectangle &wanted) {
   if (got != wanted) {
-    printf("%s: expected %ux%u at %u,%u, got %ux%u at %u,%u\n", what, wanted.width, wanted.height,
+    printf("%s: expected %ux%u at %d,%d, got %ux%u at %d,%d\n", what, wanted.width, wanted.height,
            wanted.x, wanted.y, got.width, got.height, got.x, got.y);
     ++failures;
   }
@@ -66,24 +66,56 @@ int main() {
     check("from the order", floating.order() == std::vector<uint32_t>{3, 1});
   }
 
-  // Moving holds a window inside, and a smaller area holds every window again.
+  // Moving keeps a window within reach: partly past any edge but the top, with its caption and
+  // kReach of its width still inside.
   {
+    constexpr int32_t kCaption = Frame::kRing * Frame::kRings + Frame::kCaptionHeight;
+    constexpr int32_t kReach = Floating::kReach;
     Floating floating;
     floating.resize(1000, 800);
     floating.add(1, {100, 100, 400, 300});
     floating.move(1, 300, 200);
     check("a window moves", floating.areaOf(1), {300, 200, 400, 300});
-    floating.move(1, -40, 900);
-    check("but not out of the area", floating.areaOf(1), {0, 500, 400, 300});
+    floating.move(1, -250, 100);
+    check("partly past the left edge", floating.areaOf(1), {-250, 100, 400, 300});
+    floating.move(1, -1000, 100);
+    check("but no further than leaves it within reach", floating.areaOf(1),
+          {kReach - 400, 100, 400, 300});
+    floating.move(1, 2000, 100);
+    check("and so past the right", floating.areaOf(1), {1000 - kReach, 100, 400, 300});
+    floating.move(1, 0, 2000);
+    check("its caption stays above the bottom", floating.areaOf(1), {0, 800 - kCaption, 400, 300});
+    floating.move(1, 0, -50);
+    check("and never goes above the top", floating.areaOf(1), {0, 0, 400, 300});
+  }
 
+  // A new area, or a smaller floating area, holds a window inside along an axis it was inside
+  // along, and keeps one a person moved partly past an edge where it is, within reach.
+  {
+    Floating floating;
+    floating.resize(1000, 800);
+    floating.add(1, {300, 200, 400, 300});
     floating.reshape(1, {700, 0, 500, 200});
-    check("a new area is held too", floating.areaOf(1), {500, 0, 500, 200});
-    floating.reshape(1, {0, 500, 400, 300});
+    check("a new area is held inside", floating.areaOf(1), {500, 0, 500, 200});
 
+    floating.move(1, -100, 100);
+    floating.reshape(1, {-150, 100, 500, 300});
+    check("unless it was past the edge", floating.areaOf(1), {-150, 100, 500, 300});
+    floating.reshape(1, {-150, 600, 500, 300});
+    check("along that axis alone", floating.areaOf(1), {-150, 500, 500, 300});
+
+    floating.reshape(1, {0, 500, 400, 300});
     floating.resize(600, 400);
     check("a smaller area holds it", floating.areaOf(1), {0, 100, 400, 300});
     floating.resize(300, 100);
     check("shrinking it if it must", floating.areaOf(1), {0, 0, 300, 100});
+
+    floating.resize(1000, 800);
+    floating.reshape(1, {0, 100, 400, 300});
+    floating.move(1, 800, 100);
+    floating.resize(600, 400);
+    check("one partly past an edge stays past it, within reach", floating.areaOf(1),
+          {600 - static_cast<int32_t>(Floating::kReach), 100, 400, 300});
   }
 
   // Every edge stretches; the edge opposite stays, and the frame keeps its minimum.
@@ -103,6 +135,20 @@ int main() {
     check("and at the area's edge", floating.areaOf(1).bottom() == 800);
     floating.stretch(1, Part::kCaption, 0, 0);
     check("a caption stretches nothing", floating.areaOf(1).bottom() == 800);
+  }
+
+  // A window partly past an edge keeps that edge where it is as the others stretch, and is no
+  // wider than the area.
+  {
+    Floating floating;
+    floating.resize(1000, 800);
+    floating.add(1, {0, 100, 400, 300});
+    floating.move(1, -100, 100);
+    floating.stretch(1, Part::kRight, 2000, 0);
+    check("the edge inside stops where the window would be wider than the area", floating.areaOf(1),
+          {-100, 100, 1000, 300});
+    floating.stretch(1, Part::kLeft, 50, 0);
+    check("and the edge past it can be brought back", floating.areaOf(1), {50, 100, 850, 300});
   }
 
   // A modeless dialog goes beside its parent, where it covers least of it.

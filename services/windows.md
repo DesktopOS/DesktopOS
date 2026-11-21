@@ -870,15 +870,22 @@ caption of the stack it is already a tab of, or onto an edge of a stack it has a
 leaves it where it was. `Layout::dropAt` decides, tested on the build machine. Over another
 output, the stacks are those of the workspace shown there, and the window goes to that workspace
 on release, with its dialogs. A floating window being moved goes there as the pointer crosses,
-held inside that output's area, and a dialog stays on its parent's output.
+held within reach of that output's area (see [Floating windows](#floating-windows)), and a
+dialog stays on its parent's output.
 
 ### Floating windows
 
 A floating window is out of the tree, framed like any other, above every stack and
 below the overlays ([floating.h](compositor/floating.h), tested on the build
 machine). Floating windows overlap in the order they were last pressed or focused,
-and the one in front is raised by either. Each is held wholly inside the area below
-the panel, shrunk if it must be, but no smaller than a tile can be dragged to.
+and the one in front is raised by either. None is larger than the area below the panel or
+smaller than a tile can be dragged to. A window floats wholly inside that area when it starts
+to, moved back and then shrunk if it must be, but a person can move one partly past any of its
+edges but the top. It is kept within reach there: its caption stays below the panel and above
+the bottom, and at least `Floating::kReach` (100 units) of its width stays on the screen, which
+leaves some of the caption beside the buttons to drag it back by. The part past the edge is
+drawn nowhere, even where another output is beside it, and the pointer finds the window only on
+its own output.
 
 A window floats when Super+F is pressed on it or its float button is clicked, over the
 middle of the stack it leaves, or when its caption or tab is dropped in the middle of a
@@ -907,12 +914,16 @@ can still put it in the tree. Only a tiled window can ask; the panel or an overl
 asking is refused.
 
 `Window.setSize` asks for a content size while floating, which the compositor grants
-held inside the area and no smaller than a frame can be. A floating window takes it at
-once, about its middle; a tiled one keeps it, and floats at that size later. A fullscreen
+no larger than the area and no smaller than a frame can be. A floating window takes it at
+once, about its middle, held inside the area along each axis it was inside along and within
+reach along one a person moved it partly past, so a client resizing itself neither pushes it
+off the screen nor pulls it back on; a tiled one keeps the size, and floats at it later. A
+display or panel change holds each floating window again the same way. A fullscreen
 window returns its display content size and keeps its normal placement and preferred size.
 
-Dragging a floating window's caption moves it, and dragging any edge or corner
-resizes it. While it is moved, only a stack's caption is a target: dropped there, it
+Dragging a floating window's caption moves it, within reach as above, and dragging any edge or
+corner resizes it: a dragged edge stops at the area's edge, at the frame's minimum size, and
+where the window would be larger than the area, and an edge past the area's stays where it is. While it is moved, only a stack's caption is a target: dropped there, it
 joins that stack as a tab, and dropped anywhere else it stays where it was moved to,
 so moving one across the stacks does not tile it.
 

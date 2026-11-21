@@ -977,8 +977,9 @@ interface Window {
   dialog @7 (title :Text, modeless :Bool) -> (window :UInt32 $Rpc.handle(channel));
 
   # The content size this window would like while it floats, in logical units, and the size
-  # granted: held inside the screen, and no smaller than a frame can be. A floating window or dialog
-  # takes it at once about its middle, which a configure reports, but a modeless dialog is placed
+  # granted: no larger than the screen, and no smaller than a frame can be. A floating window or
+  # dialog takes it at once about its middle, which a configure reports, held as services/windows.md
+  # describes under Floating windows, but a modeless dialog is placed
   # beside its parent again, until a person moves or resizes it; a tiled window keeps it for when it
   # is floated.
   #

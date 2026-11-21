@@ -155,9 +155,9 @@ void insets() {
 
     // The caption sits inside the border with the content directly below it.
     auto caption = frame.captionOf(whole);
-    checkRectangle(
-        "the caption strip", caption,
-        {frame.border(), frame.border(), whole.width - 2 * frame.border(), frame.caption()});
+    checkRectangle("the caption strip", caption,
+                   {static_cast<int32_t>(frame.border()), static_cast<int32_t>(frame.border()),
+                    whole.width - 2 * frame.border(), frame.caption()});
     check("the content begins where the caption ends", content.y == caption.bottom());
     check("the content is inset by the border", content.x == frame.border());
     check("the content stops short of the border",
@@ -335,12 +335,15 @@ void painting() {
 
   Picture part(400, 300, kNothing);
   auto half = part.asRaster();
-  Rectangle right{caption.x + caption.width / 2, caption.y, caption.width / 2, caption.height};
+  Rectangle right{caption.x + static_cast<int32_t>(caption.width / 2), caption.y, caption.width / 2,
+                  caption.height};
   paint(frame, half, whole, chrome, right);
   auto same = true;
   for (uint32_t y = 0; y < part.height; ++y) {
     for (uint32_t x = 0; x < part.width; ++x) {
-      auto wanted = right.holds(Rectangle{x, y, 1, 1}) ? picture.at(x, y) : kNothing;
+      auto wanted = right.holds(Rectangle{static_cast<int32_t>(x), static_cast<int32_t>(y), 1, 1})
+                        ? picture.at(x, y)
+                        : kNothing;
       same &= part.at(x, y) == wanted;
     }
   }
@@ -348,7 +351,8 @@ void painting() {
 
   // Caption buttons are drawn like push buttons, with a face of their own whatever the caption.
   auto close = frame.buttonOf(whole, Part::kClose);
-  auto inside = Rectangle{close.x + frame.border() / 2, close.y + close.height / 2, 1, 1};
+  auto inside = Rectangle{close.x + static_cast<int32_t>(frame.border() / 2),
+                          close.y + static_cast<int32_t>(close.height / 2), 1, 1};
   check("a resting button wears a flat rule",
         picture.at(close.x, close.y + close.height / 2) == kFlat);
   check("and a face of its own", picture.at(inside.x, inside.y) == kFace);
@@ -388,7 +392,7 @@ void painting() {
   // extent.
   for (uint32_t y = 0; y < 300; ++y) {
     for (uint32_t x = 0; x < 400; ++x) {
-      if (!close.meet({x, y, 1, 1}).empty()) {
+      if (!close.meet({static_cast<int32_t>(x), static_cast<int32_t>(y), 1, 1}).empty()) {
         continue;
       }
 
@@ -403,7 +407,8 @@ void painting() {
   // A floating window's float button is latched: sunk on its own color, and on the face while
   // pointed at.
   auto floats = frame.buttonOf(whole, Part::kFloat);
-  auto within = Rectangle{floats.x + frame.border() / 2, floats.y + floats.height / 2, 1, 1};
+  auto within = Rectangle{floats.x + static_cast<int32_t>(frame.border() / 2),
+                          floats.y + static_cast<int32_t>(floats.height / 2), 1, 1};
   check("a tiled window's float button rests", picture.at(within.x, within.y) == kFace);
   Picture latched(400, 300, kNothing);
   auto sunk = latched.asRaster();
@@ -505,7 +510,7 @@ void clipping() {
 
   paint(frame, everything, whole, chrome, whole);
   for (uint32_t top = 0; top < 300; top += 17) {
-    paint(frame, strips, whole, chrome, {0, top, 400, 17});
+    paint(frame, strips, whole, chrome, {0, static_cast<int32_t>(top), 400, 17});
   }
 
   for (uint32_t y = 0; y < 300; ++y) {
@@ -748,9 +753,9 @@ void splitters() {
         draw({&lower, &upper, &left})->pixels == picture->pixels);
 
   checkRectangle("a tile gives the splitter on its right one unit", frame.content(left),
-                 {3, 3 + frame.caption(), 296, 394 - frame.caption()});
+                 {3, static_cast<int32_t>(3 + frame.caption()), 296, 394 - frame.caption()});
   checkRectangle("and the tile on its other side two", frame.content(lower),
-                 {302, 202 + frame.caption(), 295, 195 - frame.caption()});
+                 {302, static_cast<int32_t>(202 + frame.caption()), 295, 195 - frame.caption()});
 
   check("the content left of the splitter is the client's", picture->at(298, 300) == kNothing);
   check("the splitter begins with the face", picture->at(299, 300) == kFace);

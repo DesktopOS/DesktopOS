@@ -16695,8 +16695,9 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   // has its own window). What holds regardless is that this is a real tile: its frame fits on the
   // display and is no smaller than a frame can be dragged to.
   desktop::compositor::Frame frame(scale);
-  auto around =
-      frame.around({frame.border(), frame.border() + frame.caption(), pixelWidth, pixelHeight});
+  auto around = frame.around({static_cast<int32_t>(frame.border()),
+                              static_cast<int32_t>(frame.border() + frame.caption()), pixelWidth,
+                              pixelHeight});
 
   if (around.empty() || around.width > displayWidth || around.height > displayHeight ||
       around.width < frame.minimumWidth() || around.height < frame.minimumHeight()) {
@@ -17151,8 +17152,7 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
       co_return desktop::window::Rectangle{};
     }
 
-    co_return desktop::window::Rectangle{static_cast<uint32_t>(answered.results().getX()),
-                                         static_cast<uint32_t>(answered.results().getY()),
+    co_return desktop::window::Rectangle{answered.results().getX(), answered.results().getY(),
                                          answered.results().getWidth(),
                                          answered.results().getHeight()};
   };
@@ -20241,10 +20241,11 @@ static int measureComposition() {
         auto side = std::min({surface.width, surface.height, 32u});
         desktop::window::Rectangle damage{0, 0, surface.width, surface.height};
         if (change == Change::kLine) {
-          damage = {0, (index * line) % (surface.height - line + 1), surface.width, line};
+          damage = {0, static_cast<int32_t>((index * line) % (surface.height - line + 1)),
+                    surface.width, line};
         } else if (change == Change::kSquare) {
-          damage = {(index * side) % (surface.width - side + 1),
-                    (index * side) % (surface.height - side + 1), side, side};
+          damage = {static_cast<int32_t>((index * side) % (surface.width - side + 1)),
+                    static_cast<int32_t>((index * side) % (surface.height - side + 1)), side, side};
         }
 
         auto started = Clock::now();

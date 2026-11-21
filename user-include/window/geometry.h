@@ -24,6 +24,14 @@ constexpr uint32_t pixelsFor(uint32_t logical, uint32_t scale) {
                                kUnitScale);
 }
 
+// Pixels for a logical position, rounded up as pixelsFor is on either side of zero, so a window's
+// edges keep their order however far it is past the left or top of the screen.
+constexpr int32_t pixelsAt(int32_t logical, uint32_t scale) {
+  auto product = static_cast<int64_t>(logical) * scale;
+  return static_cast<int32_t>(product >= 0 ? (product + kUnitScale - 1) / kUnitScale
+                                           : product / static_cast<int64_t>(kUnitScale));
+}
+
 // Logical units for a pixel extent, rounded down, so a logical size always fits in its pixels. The
 // remainder belongs to the compositor.
 constexpr uint32_t logicalFor(uint32_t pixels, uint32_t scale) {
@@ -31,20 +39,31 @@ constexpr uint32_t logicalFor(uint32_t pixels, uint32_t scale) {
                     : static_cast<uint32_t>((static_cast<uint64_t>(pixels) * kUnitScale) / scale);
 }
 
+// Logical units for a pixel position, rounded down as logicalFor is on either side of zero.
+constexpr int32_t logicalAt(int32_t pixels, uint32_t scale) {
+  if (scale == 0) {
+    return 0;
+  }
+  auto product = static_cast<int64_t>(pixels) * kUnitScale;
+  auto divisor = static_cast<int64_t>(scale);
+  return static_cast<int32_t>((product >= 0 ? product : product - divisor + 1) / divisor);
+}
+
 // A rectangle. The caller tracks which space it is in: a window's damage is in its buffer's pixels,
 // the compositor's scene in the output's, and layout in logical units. Nothing here converts
-// between them.
+// between them. Its position is signed, since a floating window can be partly past the left or top
+// of its screen.
 struct Rectangle {
-  uint32_t x = 0;
-  uint32_t y = 0;
+  int32_t x = 0;
+  int32_t y = 0;
   uint32_t width = 0;
   uint32_t height = 0;
 
   constexpr bool operator==(const Rectangle &) const = default;
 
   constexpr bool empty() const { return width == 0 || height == 0; }
-  constexpr uint32_t right() const { return x + width; }
-  constexpr uint32_t bottom() const { return y + height; }
+  constexpr int32_t right() const { return x + static_cast<int32_t>(width); }
+  constexpr int32_t bottom() const { return y + static_cast<int32_t>(height); }
 
   // The intersection with `other`, empty if they do not overlap.
   constexpr Rectangle meet(const Rectangle &other) const {
@@ -57,7 +76,7 @@ struct Rectangle {
       return {};
     }
 
-    return {left, top, edge - left, foot - top};
+    return {left, top, static_cast<uint32_t>(edge - left), static_cast<uint32_t>(foot - top)};
   }
 
   // The smallest rectangle containing both. Empty operands contribute nothing.
@@ -74,7 +93,7 @@ struct Rectangle {
     auto edge = right() > other.right() ? right() : other.right();
     auto foot = bottom() > other.bottom() ? bottom() : other.bottom();
 
-    return {left, top, edge - left, foot - top};
+    return {left, top, static_cast<uint32_t>(edge - left), static_cast<uint32_t>(foot - top)};
   }
 
   constexpr bool holds(const Rectangle &other) const {

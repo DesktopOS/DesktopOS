@@ -1607,12 +1607,12 @@ desktop::base::Async<bool> Screen::flush() {
       auto top = first * cellHeight();
       auto bottom = (row == rows_) ? height_ : row * cellHeight();
 
-      damage.push_back({0, top, textWidth_, bottom - top});
+      damage.push_back({0, static_cast<int32_t>(top), textWidth_, bottom - top});
     }
 
     if (dirtyBar_) {
       dirtyBar_ = false;
-      damage.push_back({textWidth_, 0, width_ - textWidth_, height_});
+      damage.push_back({static_cast<int32_t>(textWidth_), 0, width_ - textWidth_, height_});
     }
     damage.insert(damage.end(), overlayDamage_.begin(), overlayDamage_.end());
     overlayDamage_.clear();
@@ -1676,10 +1676,12 @@ void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle
   std::vector<std::pair<uint32_t, uint32_t>> spans(height_, {width_, 0});
   auto cover = [&](const std::vector<window::Rectangle> &areas) {
     for (const auto &area : areas) {
-      auto right = std::min(area.x + area.width, width_);
-      auto bottom = std::min(area.y + area.height, height_);
-      for (auto y = area.y; y < bottom; ++y) {
-        spans[y].first = std::min(spans[y].first, area.x);
+      // A screen's damage is never left of or above it.
+      auto left = static_cast<uint32_t>(area.x);
+      auto right = std::min(left + area.width, width_);
+      auto bottom = std::min(static_cast<uint32_t>(area.y) + area.height, height_);
+      for (auto y = static_cast<uint32_t>(area.y); y < bottom; ++y) {
+        spans[y].first = std::min(spans[y].first, left);
         spans[y].second = std::max(spans[y].second, right);
       }
     }
@@ -1726,13 +1728,14 @@ SkCanvas *Screen::placeOverlay(Overlay &overlay, uint32_t x, uint32_t y, uint32_
   overlay.height = height;
   overlay.pixels.assign(static_cast<size_t>(width) * height, 0);
   overlay.surface = drawing::wrapRaster({overlay.pixels.data(), width, height, width * 4});
-  overlayDamage_.push_back({x, y, width, height});
+  overlayDamage_.push_back({static_cast<int32_t>(x), static_cast<int32_t>(y), width, height});
   return overlay.surface ? overlay.surface->getCanvas() : nullptr;
 }
 
 void Screen::removeOverlay(Overlay &overlay) {
   if (overlay.width) {
-    overlayDamage_.push_back({overlay.x, overlay.y, overlay.width, overlay.height});
+    overlayDamage_.push_back({static_cast<int32_t>(overlay.x), static_cast<int32_t>(overlay.y),
+                              overlay.width, overlay.height});
   }
   overlay.width = overlay.height = 0;
   overlay.surface.reset();

@@ -1120,13 +1120,13 @@ base::Task WindowHost::render() {
     std::vector<window::Rectangle> damage;
     for (SkRegion::Iterator part(changed); !part.done(); part.next()) {
       const auto &r = part.rect();
-      damage.push_back({static_cast<uint32_t>(r.x()), static_cast<uint32_t>(r.y()),
-                        static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
+      damage.push_back(
+          {r.x(), r.y(), static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
     }
     if (damage.size() > kDamageRectangles) {
       const auto &r = changed.getBounds();
-      damage.assign(1, {static_cast<uint32_t>(r.x()), static_cast<uint32_t>(r.y()),
-                        static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
+      damage.assign(
+          1, {r.x(), r.y(), static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
     }
     base::traceCounter(TraceCategory::kUi, "ui damaged rectangles", damage.size());
     if (!embedded_.empty() || !tree_.embedded().empty()) {

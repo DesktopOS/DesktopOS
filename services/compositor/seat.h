@@ -236,6 +236,10 @@ std::string_view cursorFor(Part part);
 // `keyless` says it never takes keyboard focus, as a modeless dialog does not: a press on it
 // reaches it, or grabs its frame, without focusing it, and focus passing on from a window that went
 // never lands on it.
+//
+// `within` is the output the window is drawn on, when it is not empty. A floating window can be
+// partly past its output's edges, and a part past them is drawn nowhere, so the pointer finds it
+// only within the output, not on another output beside it.
 struct Placement {
   uint32_t window = 0;
   Bounds frame;
@@ -248,6 +252,10 @@ struct Placement {
   uint32_t popupOwner = 0;
   bool dialog = false;
   bool keyless = false;
+  Rectangle within;
+
+  // The part of the frame that is shown.
+  Rectangle shown() const { return within.empty() ? Rectangle(frame) : frame.meet(within); }
 };
 
 // One pointer, one keyboard, one focus.

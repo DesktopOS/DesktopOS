@@ -35,13 +35,23 @@ std::optional<uint32_t> unsignedOf(const Value *value, uint32_t low = 0,
   return static_cast<uint32_t>(value->asInteger());
 }
 
+// A whole number a position can be, or none.
+std::optional<int32_t> signedOf(const Value *value) {
+  if (value == nullptr || !value->isInteger() ||
+      value->asInteger() < std::numeric_limits<int32_t>::min() ||
+      value->asInteger() > std::numeric_limits<int32_t>::max()) {
+    return std::nullopt;
+  }
+  return static_cast<int32_t>(value->asInteger());
+}
+
 std::optional<Rectangle> rectangleOf(const Value *value) {
   if (value == nullptr || !value->isArray() || value->asArray().size() != 4) {
     return std::nullopt;
   }
   const auto &parts = value->asArray();
-  auto x = unsignedOf(&parts[0]);
-  auto y = unsignedOf(&parts[1]);
+  auto x = signedOf(&parts[0]);
+  auto y = signedOf(&parts[1]);
   auto width = unsignedOf(&parts[2], 1);
   auto height = unsignedOf(&parts[3], 1);
   if (!x || !y || !width || !height) {
@@ -562,7 +572,7 @@ const WorkspaceTarget *Workspaces::targetAt(std::span<const WorkspaceTarget> tar
   if (from == nullptr || x < 0 || y < 0) {
     return nullptr;
   }
-  Rectangle point{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  Rectangle point{x, y, 1, 1};
   for (const auto &target : targets) {
     if (target.area.holds(point) && target.workspace != from->identifier &&
         find(target.workspace) < workspaces_.size()) {
@@ -1010,7 +1020,8 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
   ++generation_;
 
   // A window that floats by its application's choice floats in the middle, at half the size.
-  Rectangle middle{first.width / 4, first.height / 4, first.width / 2, first.height / 2};
+  Rectangle middle{static_cast<int32_t>(first.width / 4), static_cast<int32_t>(first.height / 4),
+                   first.width / 2, first.height / 2};
   for (const auto &window : placing) {
     if (window.floats) {
       shown().floating.add(window.window, window.area);

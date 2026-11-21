@@ -142,10 +142,10 @@ uint32_t Seat::windowAt(int32_t x, int32_t y) const {
     return 0;
   }
 
-  auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  auto point = Rectangle{x, y, 1, 1};
   for (auto index = windows_.size(); index > 0; --index) {
     const auto &placement = windows_[index - 1];
-    if (!placement.frame.meet(point).empty()) {
+    if (!placement.shown().meet(point).empty()) {
       return placement.window;
     }
   }
@@ -211,7 +211,7 @@ uint32_t Seat::insideOf(int32_t x, int32_t y) const {
     return 0;
   }
 
-  auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  auto point = Rectangle{x, y, 1, 1};
   return placement->content.meet(point).empty() ? 0 : window;
 }
 
@@ -310,7 +310,8 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
     if (const auto *named = placementOf(successor); !named || named->keyless) {
       auto newest =
           std::find_if(windows_.rbegin(), windows_.rend(), [&within](const Placement &placement) {
-            return !placement.keyless && (within.empty() || !placement.frame.meet(within).empty());
+            return !placement.keyless &&
+                   (within.empty() || !placement.shown().meet(within).empty());
           });
       successor = newest == windows_.rend() ? 0 : newest->window;
     }

@@ -1041,7 +1041,8 @@ public:
     targets.reserve(list.size());
     for (auto target : list) {
       targets.push_back({target.getWorkspace(),
-                         {target.getX(), target.getY(), target.getWidth(), target.getHeight()}});
+                         {static_cast<int32_t>(target.getX()), static_cast<int32_t>(target.getY()),
+                          target.getWidth(), target.getHeight()}});
     }
     targets_(std::move(targets));
     context.reply();
@@ -1332,14 +1333,14 @@ public:
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
-    Rectangle area{parameters.getX(), parameters.getY(), parameters.getWidth(),
-                   parameters.getHeight()};
     // Kept within what a buffer can be, so the arithmetic placing it cannot overflow.
-    if (area.x > kMaximumExtent || area.y > kMaximumExtent || area.width > kMaximumExtent ||
-        area.height > kMaximumExtent) {
+    if (parameters.getX() > kMaximumExtent || parameters.getY() > kMaximumExtent ||
+        parameters.getWidth() > kMaximumExtent || parameters.getHeight() > kMaximumExtent) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
+    Rectangle area{static_cast<int32_t>(parameters.getX()), static_cast<int32_t>(parameters.getY()),
+                   parameters.getWidth(), parameters.getHeight()};
     if (area.empty()) {
       area = {};
     }
@@ -1710,8 +1711,14 @@ private:
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
     } else {
       for (auto damage : pending.context.params().getDamage()) {
-        scene_->damageWindow(identifier_,
-                             {damage.getX(), damage.getY(), damage.getWidth(), damage.getHeight()});
+        // Past what a buffer can be is past the buffer, and would overflow placing it.
+        if (damage.getX() > kMaximumExtent || damage.getY() > kMaximumExtent) {
+          continue;
+        }
+        scene_->damageWindow(identifier_, {static_cast<int32_t>(damage.getX()),
+                                           static_cast<int32_t>(damage.getY()),
+                                           std::min(damage.getWidth(), kMaximumExtent),
+                                           std::min(damage.getHeight(), kMaximumExtent)});
       }
     }
 

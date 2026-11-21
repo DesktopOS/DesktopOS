@@ -24,12 +24,19 @@ Rectangle besideArea(const Rectangle &parent, uint32_t width, uint32_t height, u
 // The floating layer: framed windows above the tiled ones, each where the person put it and as
 // large as they made it, overlapping in the order they were last raised. See services/windows.md.
 //
-// Logical units within the area below the panel, like Layout. Every window is held wholly inside
-// that area: moved back first, and shrunk only if it still does not fit, never below the frame's
-// minimum size unless the area itself is smaller.
+// Logical units within the area below the panel, like Layout. No window is larger than that area or
+// smaller than the frame's minimum size, unless the area itself is smaller. A window is placed
+// wholly inside the area, moved back first and shrunk only if it still does not fit. Moving or
+// stretching one keeps it within reach instead: its caption below the area's top and above its
+// bottom, and at least kReach of it across the area, so it can be partly past any edge but the top.
 class Floating {
 public:
-  // The area windows float in. Every window is held inside it again.
+  // How much of a window's width a move leaves inside the area, in logical units: enough of its
+  // caption beside the buttons to drag it back by.
+  static constexpr uint32_t kReach = 100;
+
+  // The area windows float in. Each window is held again, inside along an axis it was wholly
+  // inside along, and within reach along one it was partly past.
   void resize(uint32_t width, uint32_t height);
 
   // Adds a window on top at `area`, held inside. Adding an existing window does nothing.
@@ -43,15 +50,16 @@ public:
   // Puts a window on top. True if that changed the order.
   bool raise(uint32_t window);
 
-  // Gives a window a new area, held inside, keeping its place in the order.
+  // Gives a window a new area, keeping its place in the order. It is held as resize() holds it, so
+  // one a person moved partly past an edge is not pulled back by its client resizing it.
   void reshape(uint32_t window, const Rectangle &area);
 
-  // Moves a window's top-left corner, held inside.
+  // Moves a window's top-left corner, held within reach.
   void move(uint32_t window, int32_t x, int32_t y);
 
   // Moves the edges `grip` names to `x` and `y`, as Layout::divide does for dividers: every edge of
-  // a floating window moves. The opposite edges stay put, and the window keeps the frame's minimum
-  // size and stays inside.
+  // a floating window moves. The opposite edges stay put, and a moving edge stops at the area's
+  // edge, at the frame's minimum size and at the area's size. The window is held within reach.
   void stretch(uint32_t window, Part grip, int32_t x, int32_t y);
 
   // Bottom to top.
@@ -68,6 +76,19 @@ private:
 
   // `area` moved and, if need be, shrunk to lie inside the floating area.
   Rectangle hold(int64_t x, int64_t y, int64_t width, int64_t height) const;
+
+  // `area` shrunk as hold() shrinks it, and moved only as far as keeps it within reach.
+  Rectangle reach(int64_t x, int64_t y, int64_t width, int64_t height) const;
+
+  // Along which axes a window lies wholly inside the floating area.
+  struct Inside {
+    bool across;
+    bool down;
+  };
+  Inside inside(const Rectangle &area) const;
+
+  // `area` held inside along each axis `before` says, and within reach along the others.
+  Rectangle keep(Inside before, const Rectangle &area) const;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

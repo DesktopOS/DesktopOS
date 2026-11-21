@@ -25,7 +25,7 @@ Rectangle pixels(int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t
   if (right <= left || bottom <= top) {
     return {};
   }
-  return {uint32_t(left), uint32_t(top), uint32_t(right - left), uint32_t(bottom - top)};
+  return {int32_t(left), int32_t(top), uint32_t(right - left), uint32_t(bottom - top)};
 }
 
 } // namespace

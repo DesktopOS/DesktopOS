@@ -23,7 +23,9 @@ namespace desktop::compositor {
 // Geometry and scale arithmetic are shared with clients, so they live in <window/geometry.h> beside
 // the client library, and are imported into this namespace here.
 using desktop::window::kUnitScale;
+using desktop::window::logicalAt;
 using desktop::window::logicalFor;
+using desktop::window::pixelsAt;
 using desktop::window::pixelsFor;
 using desktop::window::Rectangle;
 
@@ -73,7 +75,7 @@ struct Sides {
 struct Bounds : Rectangle {
   constexpr Bounds() = default;
   constexpr Bounds(const Rectangle &area, Sides shared = {}) : Rectangle(area), shared(shared) {}
-  constexpr Bounds(uint32_t x, uint32_t y, uint32_t width, uint32_t height, Sides shared = {})
+  constexpr Bounds(int32_t x, int32_t y, uint32_t width, uint32_t height, Sides shared = {})
       : Rectangle{x, y, width, height}, shared(shared) {}
 
   Sides shared;

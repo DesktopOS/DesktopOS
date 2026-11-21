@@ -43,7 +43,8 @@ public:
     };
     auto left = pixel(area.left()), top = pixel(area.top());
     auto right = pixel(area.right()), bottom = pixel(area.bottom());
-    embedded_->area = {left, top, right > left ? right - left : 0, bottom > top ? bottom - top : 0};
+    embedded_->area = {static_cast<int32_t>(left), static_cast<int32_t>(top),
+                       right > left ? right - left : 0, bottom > top ? bottom - top : 0};
     embedded_->arranged = true;
     tree.embeds(embedded_);
   }

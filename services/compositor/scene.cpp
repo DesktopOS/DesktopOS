@@ -44,44 +44,47 @@ float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) 
 }
 
 Rectangle interpolate(const Rectangle &from, const Rectangle &to, float t) {
-  auto between = [t](uint32_t a, uint32_t b) {
-    return static_cast<uint32_t>(
+  auto between = [t](int32_t a, int32_t b) {
+    return static_cast<int32_t>(
         std::lround(static_cast<double>(a) + (static_cast<double>(b) - a) * t));
   };
   auto left = between(from.x, to.x), top = between(from.y, to.y);
   auto right = between(from.right(), to.right()), bottom = between(from.bottom(), to.bottom());
-  return {left, top, right - left, bottom - top};
+  return {left, top, static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
 }
 
 // The pixels of `into` that `what` touches, in the pixels of an image `width` by `height` drawn to
 // fill `into`: its edges mapped and rounded outward, as drawing finds them, so no pixel it changed
 // is left stale. Empty where it touches none.
-Rectangle scaledOut(const Rectangle &what, uint32_t width, uint32_t height, const Rectangle &into) {
-  if (width == 0 || height == 0) {
+Rectangle scaledOut(const Rectangle &asked, uint32_t width, uint32_t height,
+                    const Rectangle &into) {
+  auto what = asked.meet({0, 0, width, height});
+  if (what.empty()) {
     return {};
   }
   auto scale = [](uint32_t value, uint32_t from, uint32_t to, bool up) {
     auto scaled = (static_cast<uint64_t>(value) * to + (up ? from - 1 : 0)) / from;
     return static_cast<uint32_t>(scaled > to ? to : scaled);
   };
-  auto left = scale(what.x, width, into.width, false);
-  auto top = scale(what.y, height, into.height, false);
-  auto right = scale(what.x + what.width, width, into.width, true);
-  auto foot = scale(what.y + what.height, height, into.height, true);
+  auto left = scale(static_cast<uint32_t>(what.x), width, into.width, false);
+  auto top = scale(static_cast<uint32_t>(what.y), height, into.height, false);
+  auto right = scale(static_cast<uint32_t>(what.right()), width, into.width, true);
+  auto foot = scale(static_cast<uint32_t>(what.bottom()), height, into.height, true);
   if (left >= right || top >= foot) {
     return {};
   }
-  return {into.x + left, into.y + top, right - left, foot - top};
+  return {into.x + static_cast<int32_t>(left), into.y + static_cast<int32_t>(top), right - left,
+          foot - top};
 }
 
 // `what` and the pixels on each side of it within `width` by `height`, which linear filtering
 // blends into the screen pixels beside it.
 Rectangle widened(const Rectangle &what, uint32_t width, uint32_t height) {
-  auto left = what.x ? what.x - 1 : 0;
-  auto top = what.y ? what.y - 1 : 0;
-  auto right = std::min(what.x + what.width + 1, width);
-  auto foot = std::min(what.y + what.height + 1, height);
-  return {left, top, right > left ? right - left : 0, foot > top ? foot - top : 0};
+  if (what.empty()) {
+    return {};
+  }
+  return Rectangle{what.x - 1, what.y - 1, what.width + 2, what.height + 2}.meet(
+      {0, 0, width, height});
 }
 } // namespace
 
@@ -258,15 +261,10 @@ Rectangle Scene::shadowBounds(const Rectangle &area) const {
   }
   // The broad shadow is offset three units down with sigma four. Sixteen units include its
   // three-sigma support and offset, rounded outward and held inside the screen.
-  auto margin = pixelsFor(16, output_.scale);
-  auto left = area.x > margin ? area.x - margin : 0;
-  auto top = area.y > margin ? area.y - margin : 0;
-  auto right = std::min(uint64_t{output_.width}, uint64_t{area.right()} + margin);
-  auto bottom = std::min(uint64_t{output_.height}, uint64_t{area.bottom()} + margin);
-  if (right <= left || bottom <= top) {
-    return {};
-  }
-  return {left, top, static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
+  auto margin = static_cast<int32_t>(pixelsFor(16, output_.scale));
+  return Rectangle{area.x - margin, area.y - margin, area.width + 2 * margin,
+                   area.height + 2 * margin}
+      .meet({0, 0, output_.width, output_.height});
 }
 
 Rectangle Scene::footprint(const Window &window) const {
@@ -831,7 +829,7 @@ Rectangle Scene::cursor() const {
     return {};
   }
 
-  return Rectangle{static_cast<uint32_t>(left), static_cast<uint32_t>(top),
+  return Rectangle{static_cast<int32_t>(left), static_cast<int32_t>(top),
                    static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}
       .meet({0, 0, output_.width, output_.height});
 }
@@ -952,11 +950,12 @@ void Scene::drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha) {
   SkPaint edge;
   edge.setColor(
       SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0xff * alpha))));
+  auto inset = static_cast<int32_t>(rule);
   const Rectangle sides[] = {
       {area.x, area.y, area.width, rule},
-      {area.x, area.bottom() - rule, area.width, rule},
-      {area.x, area.y + rule, rule, area.height - 2 * rule},
-      {area.right() - rule, area.y + rule, rule, area.height - 2 * rule},
+      {area.x, area.bottom() - inset, area.width, rule},
+      {area.x, area.y + inset, rule, area.height - 2 * rule},
+      {area.right() - inset, area.y + inset, rule, area.height - 2 * rule},
   };
   for (const auto &side : sides) {
     canvas.drawRect(drawing::rectangle(side), edge);

@@ -43,7 +43,7 @@ inline Rectangle popupArea(Rectangle output, int32_t x, int32_t y, uint32_t anch
   width = std::min(width, output.width);
   auto top = besideAnchor(y, int64_t(y) + anchorHeight, output.height, height);
   auto left = std::clamp<int64_t>(x, 0, output.width - width);
-  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+  return {static_cast<int32_t>(left), static_cast<int32_t>(top), width, height};
 }
 
 // A submenu's placement in logical output coordinates: right of the anchor, or left of it where
@@ -54,7 +54,7 @@ inline Rectangle besideArea(Rectangle output, int32_t x, int32_t y, uint32_t anc
   height = std::min(height, output.height);
   auto start = besideAnchor(x, int64_t(x) + anchorWidth, output.width, width, left);
   auto top = std::clamp<int64_t>(y, 0, output.height - height);
-  return {static_cast<uint32_t>(start), static_cast<uint32_t>(top), width, height};
+  return {static_cast<int32_t>(start), static_cast<int32_t>(top), width, height};
 }
 
 // Where the compositor places a HUD surface, as Window.hud's placement names it. hudArea places the
@@ -80,7 +80,7 @@ inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_
     x = width + kMargin <= output.width ? output.width - width - kMargin : 0;
   }
   y = std::min<uint64_t>(y, output.height - height);
-  return {static_cast<uint32_t>(x), static_cast<uint32_t>(y), width, height};
+  return {static_cast<int32_t>(x), static_cast<int32_t>(y), width, height};
 }
 
 // A trusted window's area in logical output coordinates, for content `width` by `height`: centered
@@ -88,6 +88,7 @@ inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_
 inline Rectangle trustedArea(Rectangle output, uint32_t width, uint32_t height) {
   width = std::min(width, output.width);
   height = std::min(height, output.height);
-  return {(output.width - width) / 2, (output.height - height) / 2, width, height};
+  return {static_cast<int32_t>((output.width - width) / 2),
+          static_cast<int32_t>((output.height - height) / 2), width, height};
 }
 } // namespace desktop::compositor

@@ -461,6 +461,35 @@ int main() {
     checkValue("with the second output gone, the cursor stops at the first's edge", seat.x(), 99);
   }
 
+  // A window partly past its output's edges is found only on that output, where it is drawn: not on
+  // the output beside it, even above that output's windows.
+  {
+    Seat seat;
+    seat.attach(100, 100, 120);
+    seat.axes(false, 0, 0);
+    seat.extend({{0, 0, 100, 100}, {100, 0, 50, 40}});
+    std::vector<Delivery> out;
+
+    Rectangle first{0, 0, 100, 100};
+    Rectangle second{100, 0, 50, 40};
+    Rectangle over{60, 10, 80, 60};
+    Rectangle past{-50, 50, 100, 40};
+    auto beside = Placement{2, second, second, 120};
+    beside.within = second;
+    auto across = Placement{1, over, over, 120};
+    across.within = first;
+    auto left = Placement{3, past, past, 120};
+    left.within = first;
+    seat.place({beside, across, left}, out);
+
+    seat.pointer(kRelative, 80, 20, 0, 0, 0, 0, out);
+    checkValue("on its own output the window is found", seat.under(), 1);
+    seat.pointer(kRelative, 40, 0, 0, 0, 0, 0, out);
+    checkValue("on the other, the window drawn there", seat.under(), 2);
+    seat.pointer(kRelative, -110, 40, 0, 0, 0, 0, out);
+    checkValue("a window partly past the left edge is found on the part left", seat.under(), 3);
+  }
+
   // Keyboard focus is requested and then stays put.
   {
     Seat seat;
@@ -739,6 +768,17 @@ int main() {
     checkValue("and the client is pointed at", seat.over(), 1);
     checkDelivery("which is told it was entered", out, 0, 1, Input::kEnter);
     checkValue("at its own origin plus ten", out[0].event.x, 10);
+
+    // Partly past the left of the screen, the caption is still the caption rather than an edge.
+    Rectangle past{-200, 100, 400, 300};
+    seat.place({Placement{1, past, chrome.content(past), 120}}, out);
+    auto strip = chrome.captionOf(past);
+    seat.pointer(kAbsolute, 20, strip.y + 2, 0, 0, 0, 0, out);
+    checkValue("a window partly past the left is under the pointer", seat.under(), 1);
+    check("by its caption", seat.part() == Part::kCaption);
+    seat.place({Placement{1, frame, content, 120}}, out);
+    seat.pointer(kAbsolute, static_cast<int32_t>(content.x + 10),
+                 static_cast<int32_t>(content.y + 10), 0, 0, 0, 0, out);
 
     // A press on the border reaches no client and grabs the pointer.
     out.clear();

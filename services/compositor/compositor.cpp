@@ -2487,7 +2487,8 @@ uint32_t Screen::reservedOn(uint32_t key) const {
 Rectangle Screen::logicalArea(uint32_t key) const {
   using desktop::compositor::logicalFor;
   const auto &output = outputAt(key);
-  return {logicalFor(output.x, scale_), logicalFor(output.y, scale_),
+  return {static_cast<int32_t>(logicalFor(output.x, scale_)),
+          static_cast<int32_t>(logicalFor(output.y, scale_)),
           logicalFor(output.scene.output().width, output.scale),
           logicalFor(output.scene.output().height, output.scale)};
 }
@@ -2506,23 +2507,20 @@ int32_t Screen::toOwn(const Output &output, int32_t shared) const {
 }
 
 Rectangle Screen::toShared(const Output &output, const Rectangle &own) const {
-  auto left = toShared(output, static_cast<int32_t>(own.x));
-  auto top = toShared(output, static_cast<int32_t>(own.y));
-  auto right = toShared(output, static_cast<int32_t>(own.x + own.width));
-  auto bottom = toShared(output, static_cast<int32_t>(own.y + own.height));
-  return {output.x + static_cast<uint32_t>(left), output.y + static_cast<uint32_t>(top),
+  auto left = toShared(output, own.x);
+  auto top = toShared(output, own.y);
+  auto right = toShared(output, own.right());
+  auto bottom = toShared(output, own.bottom());
+  return {static_cast<int32_t>(output.x) + left, static_cast<int32_t>(output.y) + top,
           static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
 }
 
 Rectangle Screen::toOwn(const Output &output, const Rectangle &shared) const {
-  auto left = toOwn(output, static_cast<int32_t>(shared.x) - static_cast<int32_t>(output.x));
-  auto top = toOwn(output, static_cast<int32_t>(shared.y) - static_cast<int32_t>(output.y));
-  auto right =
-      toOwn(output, static_cast<int32_t>(shared.x + shared.width) - static_cast<int32_t>(output.x));
-  auto bottom = toOwn(output, static_cast<int32_t>(shared.y + shared.height) -
-                                  static_cast<int32_t>(output.y));
-  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top),
-          static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
+  auto left = toOwn(output, shared.x - static_cast<int32_t>(output.x));
+  auto top = toOwn(output, shared.y - static_cast<int32_t>(output.y));
+  auto right = toOwn(output, shared.right() - static_cast<int32_t>(output.x));
+  auto bottom = toOwn(output, shared.bottom() - static_cast<int32_t>(output.y));
+  return {left, top, static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
 }
 
 Rectangle Screen::sharedArea(const Output &output) const {
@@ -2606,7 +2604,7 @@ Rectangle Screen::hold(uint32_t key, int32_t x, int32_t y, uint32_t width, uint3
   auto top = std::max<int64_t>(y, screen.y);
   left = std::min<int64_t>(left, int64_t{screen.right()} - width);
   top = std::min<int64_t>(top, int64_t{screen.bottom()} - height);
-  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+  return {static_cast<int32_t>(left), static_cast<int32_t>(top), width, height};
 }
 
 bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width,
@@ -2872,8 +2870,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     }
     auto width = std::min(kDialogStartWidth, over.width);
     auto height = std::min(kDialogStartHeight, over.height);
-    home->floating.add(identifier, {over.x + (over.width - width) / 2,
-                                    over.y + (over.height - height) / 2, width, height});
+    home->floating.add(identifier,
+                       {over.x + static_cast<int32_t>((over.width - width) / 2),
+                        over.y + static_cast<int32_t>((over.height - height) / 2), width, height});
   } else if (panel) {
     windows_.back().panelOutput = panelOutput;
   } else if (trusted) {
@@ -2893,7 +2892,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     auto width = layout().width();
     auto height = layout().height();
     using desktop::compositor::Frame;
-    Rectangle middle{width / 4, height / 4, std::max(width / 2, Frame::kMinimumWidth),
+    Rectangle middle{static_cast<int32_t>(width / 4), static_cast<int32_t>(height / 4),
+                     std::max(width / 2, Frame::kMinimumWidth),
                      std::max(height / 2, Frame::kMinimumHeight)};
     using Request = desktop::compositor::Workspaces::Request;
     auto request = presentation == ::Presentation::FULLSCREEN ? Request::kFullscreen
@@ -2946,8 +2946,8 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
     error = desktop::SystemCallError::kInvalid;
     return {};
   }
-  auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
-  auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
+  auto ox = desktop::compositor::logicalAt(entry->content.x, scale_);
+  auto oy = desktop::compositor::logicalAt(entry->content.y, scale_);
   // The popups the replaced one opened go with it at the arrangement createWindow makes.
   replacePopup(owner, tooltip);
   error = desktop::SystemCallError::kNoMemory;
@@ -2975,8 +2975,8 @@ std::optional<Rectangle> Screen::popupAreaFor(uint32_t key, const Rectangle &con
   }
   // Placed in the output's own logical units, then moved to where it is among the others.
   auto screen = logicalArea(key);
-  auto x = int32_t(logicalFor(content.x, scale_)) + request.x - int32_t(screen.x);
-  auto y = int32_t(logicalFor(content.y, scale_)) + request.y - int32_t(screen.y);
+  auto x = desktop::compositor::logicalAt(content.x, scale_) + request.x - int32_t(screen.x);
+  auto y = desktop::compositor::logicalAt(content.y, scale_) + request.y - int32_t(screen.y);
   Rectangle output{0, 0, screen.width, screen.height};
   auto area = request.placement == ::PopupPlacement::BELOW
                   ? desktop::compositor::popupArea(output, x, y, request.anchorHeight,
@@ -3021,8 +3021,8 @@ bool Screen::placePopup(uint32_t popup, const PopupRequest &request, int32_t &x,
     entry->popupScale = outputAt(owner->placedOn).scale;
   }
   overlay->area = *area;
-  x = int32_t(area->x) - int32_t(desktop::compositor::logicalFor(owner->content.x, scale_));
-  y = int32_t(area->y) - int32_t(desktop::compositor::logicalFor(owner->content.y, scale_));
+  x = int32_t(area->x) - desktop::compositor::logicalAt(owner->content.x, scale_);
+  y = int32_t(area->y) - desktop::compositor::logicalAt(owner->content.y, scale_);
   width = area->width;
   height = area->height;
   arrange();
@@ -3045,8 +3045,8 @@ bool Screen::showPopup(uint32_t popup, bool shown, int32_t &x, int32_t &y, uint3
     error = desktop::SystemCallError::kInvalid;
     return false;
   }
-  auto ox = int32_t(desktop::compositor::logicalFor(owner->content.x, scale_));
-  auto oy = int32_t(desktop::compositor::logicalFor(owner->content.y, scale_));
+  auto ox = desktop::compositor::logicalAt(owner->content.x, scale_);
+  auto oy = desktop::compositor::logicalAt(owner->content.y, scale_);
   auto reshown = false;
   if (!shown) {
     // The arrangement takes it out of the scene and the seat, hands its focus on, and withdraws
@@ -3092,8 +3092,9 @@ Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
         over->content.empty()) {
       return {};
     }
+    using desktop::compositor::logicalAt;
     using desktop::compositor::logicalFor;
-    return {logicalFor(over->content.x, scale_), logicalFor(over->content.y, scale_),
+    return {logicalAt(over->content.x, scale_), logicalAt(over->content.y, scale_),
             logicalFor(over->content.width, scale_), logicalFor(over->content.height, scale_)};
   }
   auto screen = logicalArea(key);
@@ -3180,13 +3181,13 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
 
 Rectangle Screen::menuArea(uint32_t key, const Rectangle &anchor, uint32_t width,
                            uint32_t height) const {
-  using desktop::compositor::logicalFor;
+  using desktop::compositor::logicalAt;
   auto screen = logicalArea(key);
-  auto top = logicalFor(anchor.y, scale_);
-  auto bottom = logicalFor(anchor.y + anchor.height, scale_);
+  auto top = logicalAt(anchor.y, scale_);
+  auto bottom = logicalAt(anchor.bottom(), scale_);
   auto area = desktop::compositor::popupArea({0, 0, screen.width, screen.height},
-                                             int32_t(logicalFor(anchor.x, scale_) - screen.x),
-                                             int32_t(top - screen.y), bottom - top, width, height);
+                                             logicalAt(anchor.x, scale_) - screen.x, top - screen.y,
+                                             static_cast<uint32_t>(bottom - top), width, height);
   return {screen.x + area.x, screen.y + area.y, area.width, area.height};
 }
 
@@ -3202,8 +3203,8 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
   auto barAnchor = std::exchange(entry->barAnchor, {});
   auto area =
       menuArea(outputOf(owner), barAnchor.empty() ? entry->menuAnchor : barAnchor, width, height);
-  auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
-  auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
+  auto ox = desktop::compositor::logicalAt(entry->content.x, scale_);
+  auto oy = desktop::compositor::logicalAt(entry->content.y, scale_);
   replacePopup(owner, false);
   error = desktop::SystemCallError::kNoMemory;
   auto channel =
@@ -3617,8 +3618,8 @@ void Screen::moveDragIcon() {
     return;
   }
   auto &output = outputAt(key);
-  auto frame = toOwn(output, {desktop::compositor::pixelsFor(area.x, scale_),
-                              desktop::compositor::pixelsFor(area.y, scale_),
+  auto frame = toOwn(output, {desktop::compositor::pixelsAt(area.x, scale_),
+                              desktop::compositor::pixelsAt(area.y, scale_),
                               desktop::compositor::pixelsFor(area.width, scale_),
                               desktop::compositor::pixelsFor(area.height, scale_)});
   output.scene.place(dragIcon_, frame, frame, Scene::Surface::kIcon);
@@ -4366,16 +4367,19 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     }
     auto *holding = workspaces_.holding(focused);
     if (holding && holding->floating.holds(focused)) {
-      auto area = holding->floating.areaOf(focused);
+      // The middle of the part on the screen, since the window may be partly past its edges.
+      auto area = holding->floating.areaOf(focused).meet(
+          {0, 0, holding->layout.width(), holding->layout.height()});
       desktop::compositor::Drop drop;
-      drop.beside = holding->layout.at(static_cast<int32_t>(area.x + area.width / 2),
-                                       static_cast<int32_t>(area.y + area.height / 2));
+      drop.beside = holding->layout.at(area.x + static_cast<int32_t>(area.width / 2),
+                                       area.y + static_cast<int32_t>(area.height / 2));
       drop.into = true;
       toTiled(focused, drop);
     } else if (holding && holding->layout.holds(focused)) {
       auto area = holding->layout.areaOf(focused);
-      auto around = floatAround(focused, static_cast<int32_t>(area.x + area.width / 2), 0);
-      around.y = area.y + (area.height > around.height ? (area.height - around.height) / 2 : 0);
+      auto around = floatAround(focused, area.x + static_cast<int32_t>(area.width / 2), 0);
+      around.y = area.y + static_cast<int32_t>(
+                              area.height > around.height ? (area.height - around.height) / 2 : 0);
       toFloating(focused, around);
     }
     return;
@@ -4713,7 +4717,8 @@ bool Screen::showWorkspace(size_t position) {
   auto now = gpu ? monotonicNow() : 0;
   auto top = std::min(desktop::compositor::pixelsFor(reservedOn(key), output.scale),
                       output.scene.output().height);
-  Rectangle area{0, top, output.scene.output().width, output.scene.output().height - top};
+  Rectangle area{0, static_cast<int32_t>(top), output.scene.output().width,
+                 output.scene.output().height - top};
   sk_sp<SkImage> outgoing;
   if (gpu && !output.dark && !changingFullScreen) {
     output.scene.advance(now);
@@ -5210,11 +5215,12 @@ void Screen::placeHighlight() {
     if (!entry || entry->server->finished()) {
       highlight_.reset();
     } else if (visible(highlight_->window) && !entry->ownContent.empty()) {
+      using desktop::compositor::pixelsAt;
       using desktop::compositor::pixelsFor;
       const auto &area = highlight_->area;
       auto scale = outputAt(entry->placedOn).scale;
-      Rectangle within{entry->ownContent.x + pixelsFor(area.x, scale),
-                       entry->ownContent.y + pixelsFor(area.y, scale), pixelsFor(area.width, scale),
+      Rectangle within{entry->ownContent.x + pixelsAt(area.x, scale),
+                       entry->ownContent.y + pixelsAt(area.y, scale), pixelsFor(area.width, scale),
                        pixelsFor(area.height, scale)};
       shown = within.meet(entry->ownContent);
       key = entry->placedOn;
@@ -5414,8 +5420,9 @@ bool Screen::currentMenu(int32_t left, uint32_t width) {
   auto height = std::min(
       kPanelHeight, desktop::compositor::logicalFor(output.scene.output().height, output.scale));
   entry->barAnchor = toShared(
-      output, {pixelsFor(static_cast<uint32_t>(std::max(left, 0)), output.scale), 0,
-               std::max(pixelsFor(width, output.scale), 1u), pixelsFor(height, output.scale)});
+      output,
+      {static_cast<int32_t>(pixelsFor(static_cast<uint32_t>(std::max(left, 0)), output.scale)), 0,
+       std::max(pixelsFor(width, output.scale), 1u), pixelsFor(height, output.scale)});
   focus(current_);
   if (auto *window = windowFor(current_)) {
     desktop::compositor::Event event;
@@ -5735,9 +5742,8 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
     auto middleX = static_cast<int64_t>(area.x) + area.width / 2;
     auto middleY = static_cast<int64_t>(area.y) + area.height / 2;
     floating.reshape(window,
-                     {static_cast<uint32_t>(std::max<int64_t>(0, middleX - frameWidth / 2)),
-                      static_cast<uint32_t>(std::max<int64_t>(0, middleY - frameHeight / 2)),
-                      frameWidth, frameHeight});
+                     {static_cast<int32_t>(middleX - frameWidth / 2),
+                      static_cast<int32_t>(middleY - frameHeight / 2), frameWidth, frameHeight});
     auto granted = floating.areaOf(window);
     frameWidth = granted.width;
     frameHeight = granted.height;
@@ -5750,11 +5756,12 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
 }
 
 Rectangle Screen::onScreen(uint32_t key, const Rectangle &area) const {
+  using desktop::compositor::pixelsAt;
   using desktop::compositor::pixelsFor;
-  auto reserved = reservedOn(key);
+  auto reserved = static_cast<int32_t>(reservedOn(key));
   auto scale = outputAt(key).scale;
-  return {pixelsFor(area.x, scale), pixelsFor(area.y + reserved, scale),
-          pixelsFor(area.width, scale), pixelsFor(area.height, scale)};
+  return {pixelsAt(area.x, scale), pixelsAt(area.y + reserved, scale), pixelsFor(area.width, scale),
+          pixelsFor(area.height, scale)};
 }
 
 void Screen::hint(uint32_t key, const Rectangle &area, uint64_t now) {
@@ -5779,7 +5786,7 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
   auto caption = static_cast<int32_t>(desktop::compositor::Frame::kCaptionHeight);
   auto left = std::max(0, x - static_cast<int32_t>(width / 2));
   auto top = std::max(0, y - caption / 2);
-  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+  return {left, top, width, height};
 }
 
 const desktop::compositor::WorkspaceTarget *
@@ -5797,14 +5804,15 @@ Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle 
 
   // Held inside the panel, and converted by its edges, so the target lines up with what the panel
   // drew there whatever the scale.
-  using desktop::compositor::pixelsFor;
+  using desktop::compositor::pixelsAt;
   const auto &output = outputAt(key);
   auto scale = output.scale;
   auto area = target->area.meet(
       {0, 0, desktop::compositor::logicalFor(output.scene.output().width, scale), kPanelHeight});
-  auto left = pixelsFor(area.x, scale);
-  auto top = pixelsFor(area.y, scale);
-  shown = {left, top, pixelsFor(area.right(), scale) - left, pixelsFor(area.bottom(), scale) - top};
+  auto left = pixelsAt(area.x, scale);
+  auto top = pixelsAt(area.y, scale);
+  shown = {left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
+           static_cast<uint32_t>(pixelsAt(area.bottom(), scale) - top)};
   return target;
 }
 
@@ -5903,6 +5911,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
   // Only a scene composed on the GPU eases; the others place at once whatever this says.
   auto ease = motion == Motion::kEase && anyOnGpu() ? std::optional(monotonicNow()) : std::nullopt;
   using desktop::compositor::logicalFor;
+  using desktop::compositor::pixelsAt;
   using desktop::compositor::pixelsFor;
 
   // Each output in use has its workspaces laid out for its area below its panel, a new one
@@ -5993,9 +6002,8 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       overlay.area = trustedArea(entry->trustedWidth, entry->trustedHeight, entry->output);
       continue;
     }
-    overlay.area =
-        hold(outputOf(overlay.window), static_cast<int32_t>(overlay.area.x),
-             static_cast<int32_t>(overlay.area.y), overlay.area.width, overlay.area.height);
+    overlay.area = hold(outputOf(overlay.window), overlay.area.x, overlay.area.y,
+                        overlay.area.width, overlay.area.height);
   }
 
   for (auto &entry : windows_) {
@@ -6048,13 +6056,13 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     // the border drawn around it. For the same reason a tile's edges are each converted, so that
     // neighbors meet without overlapping and each draws its own part of the splitter between them.
     // An overlay's area is in the shared logical units, so it goes through the shared pixel space.
-    auto left = pixelsFor(area.x, scale);
-    auto top = pixelsFor(area.y, scale);
+    auto left = pixelsAt(area.x, scale);
+    auto top = pixelsAt(area.y, scale);
     desktop::compositor::Bounds sceneFrame{
-        inShared ? toOwn(output, {pixelsFor(area.x, scale_), pixelsFor(area.y, scale_),
+        inShared ? toOwn(output, {pixelsAt(area.x, scale_), pixelsAt(area.y, scale_),
                                   pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)})
-        : tiled ? Rectangle{left, top, pixelsFor(area.right(), scale) - left,
-                            pixelsFor(area.bottom(), scale) - top}
+        : tiled ? Rectangle{left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
+                            static_cast<uint32_t>(pixelsAt(area.bottom(), scale) - top)}
                 : Rectangle{left, top, pixelsFor(area.width, scale), pixelsFor(area.height, scale)},
         shared};
     auto fullscreen = workspace && workspace->fullScreen() == identifier;
@@ -6169,7 +6177,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     if (!entry.tooltip) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
                             dialogOf(identifier), entry.hud ? panelOn(key) : entry.popupOwner,
-                            isDialog(identifier), entry.modeless});
+                            isDialog(identifier), entry.modeless, sharedArea(output)});
     }
   }
 
@@ -8607,7 +8615,9 @@ public:
     }
     auto params = context.params();
     if (!screen_.highlight(params.getWindow(),
-                           {params.getX(), params.getY(), params.getWidth(), params.getHeight()},
+                           {static_cast<int32_t>(params.getX()),
+                            static_cast<int32_t>(params.getY()), params.getWidth(),
+                            params.getHeight()},
                            *context.replyTarget().server)) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;

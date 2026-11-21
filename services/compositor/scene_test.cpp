@@ -167,7 +167,7 @@ void scaledDamage() {
       for (uint32_t y = 0; y < content.height; ++y) {
         for (uint32_t x = 0; x < content.width; ++x) {
           content.put(x, y, 0x00402080 + x * 131 + y * 73);
-          partial.damageWindow(1, {x, y, 1, 1});
+          partial.damageWindow(1, {static_cast<int32_t>(x), static_cast<int32_t>(y), 1, 1});
           complete.damage({0, 0, reference.width, reference.height});
           (void)partial.composite();
           (void)complete.composite();
@@ -242,6 +242,31 @@ void dropHint() {
   scene.hint({}, 0);
   (void)scene.composite();
   check("taking it away restores what was under it", screen.pixels == before);
+}
+
+// A window partly past the left and top of the screen is drawn from where it is, cropped to the
+// screen, and its damage is held to the screen.
+void partlyOffScreen() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  Picture screen(40, 30, kNothing);
+  Picture content(30, 20, kRed);
+  content.put(10, 5, kBlue);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {-10, -5, 30, 20}, {-10, -5, 30, 20});
+  scene.show(1, content.asBuffer(kUnitScale));
+  (void)scene.composite();
+  checkValue("its buffer's pixel is drawn where it falls on the screen", screen.at(0, 0), kBlue);
+  checkValue("and only the part on the screen is drawn", count(screen, kRed), 20u * 15 - 1);
+
+  content.put(2, 2, kGreen);
+  content.put(12, 8, kGreen);
+  scene.damageWindow(1, {2, 2, 11, 7});
+  auto shown = scene.composite();
+  checkValue("damage partly past the edge is one change", shown.size(), 1);
+  checkRectangle("held to the screen", shown[0], Rectangle{0, 0, 3, 4});
+  checkValue("which shows the part on it", screen.at(2, 3), kGreen);
 }
 
 // A surface embedded in a window is drawn over the window's buffer, scaled to fill its area of the
@@ -538,7 +563,7 @@ void effectsDamage() {
     auto beforeMotion = incremental.pixels;
     for (uint64_t step = 1; step <= 8; ++step) {
       both([&](TestScene &scene) {
-        scene.hint({static_cast<uint32_t>(10 + step * 15), 10, 40, 40}, 6'120'000 + step * 4'000);
+        scene.hint({static_cast<int32_t>(10 + step * 15), 10, 40, 40}, 6'120'000 + step * 4'000);
       });
       if (step % 4 == 0) {
         both([&](TestScene &scene) { scene.advance(6'120'000 + step * 4'000); });
@@ -1248,6 +1273,7 @@ int main() {
   scaledDamage();
   smoothResampling();
   dropHint();
+  partlyOffScreen();
   translucentWindows();
   embeddedSurfaces();
   videoSamples();
@@ -1272,6 +1298,12 @@ int main() {
   checkValue("a scale that does not divide", pixelsFor(101, 125), 106);
   checkValue("2560 pixels at 2.0", logicalFor(2560, 240), 1280);
   checkValue("2561 pixels at 2.0", logicalFor(2561, 240), 1280);
+  using desktop::compositor::logicalAt;
+  using desktop::compositor::pixelsAt;
+  check("a position rounds up as an extent does", pixelsAt(101, 125) == 106);
+  check("and up past the left", pixelsAt(-101, 125) == -105);
+  check("a position in pixels rounds down", logicalAt(105, 125) == 100);
+  check("and down past the left", logicalAt(-105, 125) == -101);
   checkValue("1920 pixels at 1.5", logicalFor(1920, 180), 1280);
   checkValue("a scale of nothing", logicalFor(1920, 0), 0);
 
@@ -1525,14 +1557,14 @@ int main() {
     scene.setCursor(arrow());
     (void)scene.composite();
 
-    for (uint32_t index = 0; index < Scene::kMaximumDamage; ++index) {
+    for (int32_t index = 0; index < static_cast<int32_t>(Scene::kMaximumDamage); ++index) {
       scene.damage(Rectangle{index, index, 1, 1});
     }
 
     auto shown = scene.composite();
     checkValue("up to the cap they are kept apart", shown.size(), Scene::kMaximumDamage);
 
-    for (uint32_t index = 0; index <= Scene::kMaximumDamage; ++index) {
+    for (int32_t index = 0; index <= static_cast<int32_t>(Scene::kMaximumDamage); ++index) {
       scene.damage(Rectangle{index * 2, index * 2, 1, 1});
     }
 
