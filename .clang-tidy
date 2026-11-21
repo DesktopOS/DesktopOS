@@ -7,8 +7,7 @@
 #              tools/format.py --lint --all    (all configured first-party TUs)
 #
 #   clang-tidy reads both architecture compile databases, so it sees the real
-#   cross-compile flags (-target, -ffreestanding, and the active libc and C++
-#   include paths). Reconfigure Meson before linting after adding source files.
+#   cross-compile flags (-target and the active libc and C++ include paths). Reconfigure Meson before linting after adding source files.
 #
 #   The check list below is deliberately conservative. A freestanding kernel
 #   breaks most of the assumptions the "modern C++" checks are built on --

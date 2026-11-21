@@ -26803,16 +26803,23 @@ static int useAllocator() {
   }
   report(before, "extended alignment");
 
+  // Through pointers the compiler cannot see through, since it knows these functions: it would
+  // refuse an alignment that is not a power of two, and may take an allocation compared only with
+  // null as having succeeded without making it.
   before = failures;
+  int (*volatile alignedPosix)(void **, size_t, size_t) = posix_memalign;
+  void *(*volatile aligned)(size_t, size_t) = aligned_alloc;
+  void *(*volatile zeroed)(size_t, size_t) = calloc;
+  void *(*volatile allocated)(size_t) = malloc;
   void *unchanged = reinterpret_cast<void *>(0x1234);
-  failures += posix_memalign(&unchanged, 3, 64) != EINVAL;
+  failures += alignedPosix(&unchanged, 3, 64) != EINVAL;
   failures += unchanged != reinterpret_cast<void *>(0x1234);
   errno = 0;
-  failures += aligned_alloc(3, 96) != nullptr || errno != EINVAL;
+  failures += aligned(3, 96) != nullptr || errno != EINVAL;
   errno = 0;
-  failures += calloc(SIZE_MAX, 2) != nullptr || errno != ENOMEM;
+  failures += zeroed(SIZE_MAX, 2) != nullptr || errno != ENOMEM;
   errno = 0;
-  failures += malloc(SIZE_MAX) != nullptr || errno != ENOMEM;
+  failures += allocated(SIZE_MAX) != nullptr || errno != ENOMEM;
   report(before, "rejection and exhaustion");
 
   before = failures;

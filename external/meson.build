@@ -1451,13 +1451,15 @@ mimalloc_sources = [
 # sysdep-tags.hpp, so a libc built with it set links but behaves as though it
 # were the dynamic linker.
 #
-# These build on user_flags, so mlibc gets the same target, architecture and
-# freestanding settings as the rest of user space, and is position-independent
-# like the libraries above it.
+# These build on user_flags, so mlibc gets the same target and architecture as
+# the rest of user space, and is position-independent like the libraries above
+# it. Unlike the rest, mlibc is freestanding, as upstream builds it.
 #############################################################
 
-# -fno-builtin so mlibc's memcpy is not compiled into a call to itself. -D__MLIBC_BUILDING_MLIBC
-# exposes the internal declarations its public headers hide from programs.
+# -fno-builtin so mlibc's memcpy is not compiled into a call to itself, and -ffreestanding since
+# mlibc is compiled without a C++ standard library, against the freestanding C++ headers above, which
+# offer only what a freestanding implementation has. -D__MLIBC_BUILDING_MLIBC exposes the internal
+# declarations its public headers hide from programs.
 #
 # _GNU_SOURCE is set only on the two groups below that need it, and only for mlibc's own sources, so
 # programs still see the plain POSIX surface. mlibc depends on it internally: bits/nl_item.h defines
@@ -1471,6 +1473,7 @@ mimalloc_sources = [
 # warnings.
 mlibc_common_flags = user_flags + mlibc_include + [
   '-D__MLIBC_BUILDING_MLIBC',
+  '-ffreestanding',
   '-fno-builtin',
   '-fmacro-prefix-map=' + mlibc + '/=',
 ]

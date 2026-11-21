@@ -420,14 +420,17 @@ kernel_flags = arch_kernel_flags[arch] + [
   '-DKERNEL',
 ]
 
-# User-space flags use mlibc headers rather than the kernel's llvm-libc headers.
+# User-space flags use mlibc headers rather than the kernel's llvm-libc headers. Hosted, so the
+# compiler may treat the C library's functions as builtins, copying a few bytes inline rather than
+# calling memcpy, and main is the C library's entry point whatever its signature. What implements
+# those functions, mlibc, compiler-rt's builtins and llvm-libc's memory functions, is freestanding,
+# as each upstream builds it, which also keeps each from being compiled into a call to itself.
 # -fstack-protector-strong guards frames with a canary the C library keeps in the global
 # __stack_chk_guard, seeded from AT_RANDOM before anything else runs (hardening.md); the SDK passes
 # it on to ports. Unwind tables are needed even for C frames crossed by exceptions. ThinLTO requires
 # a matching compiler and linker version. _LIBUNWIND_IS_NATIVE_ONLY must match in libunwind and
 # every caller because it changes unw_cursor_t's layout.
 user_flags = standard_flags + user_target_flags + [
-  '-ffreestanding',
   '-nostdlibinc',
   '-fstack-protector-strong',
   '-funwind-tables',
@@ -1175,15 +1178,13 @@ loader_load_address = '0x100010000'
 mksdk_tool = find_program(src_root / 'tools' / 'mksdk.py')
 sdk_directory = out_root / 'sdk'
 
-# Hosted rather than -ffreestanding, so a port's main is the C library's entry point whatever its
-# signature, and the compiler may use the C library's functions as builtins. Nothing in the exported
-# headers depends on __STDC_HOSTED__. -Wall is the tree's warning policy, not part of the ABI.
+# Hosted, as the tree is. -Wall is the tree's warning policy, not part of the ABI.
 #
 # The driver supplies the target and the SDK as its sysroot, which replaces -nostdlibinc and the
 # tree's include roots.
 sdk_compile_flags = []
 foreach flag : user_flags + user_type_visibility_flags + capnp_defines
-  if flag not in ['-ffreestanding', '-nostdlibinc'] + user_target_flags
+  if flag not in ['-nostdlibinc'] + user_target_flags
     sdk_compile_flags += flag
   endif
 endforeach

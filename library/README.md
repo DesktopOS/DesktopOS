@@ -43,7 +43,8 @@ backend or fallback settings concurrently with logging is unsupported.
 libc++abi and libunwind are included in `libbase` because mlibc needs exception
 support. Placing them above libc++ would create a dependency cycle. Compiler-rt
 builtins are linked separately into each image, taking only referenced archive
-members, and are compiled against freestanding compiler headers.
+members, and are compiled freestanding, as upstream builds them, against the compiler's own
+headers.
 
 ## The C library
 

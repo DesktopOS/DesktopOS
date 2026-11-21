@@ -7,9 +7,6 @@
  *   Desktop File System Library
  **********************************************************/
 #pragma once
-// For the declaration of main (see the note there): -ffreestanding treats main as ordinary and
-// mangled, so that declaration fixes its signature.
-#include <base/process.h>
 #include <filesystem/format.h>
 #include <functional>
 #include <memory>

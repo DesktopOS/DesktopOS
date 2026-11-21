@@ -759,7 +759,6 @@ def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list
         "-O3",
         "-g",
         "-fPIC",
-        "-ffreestanding",
         "-nostdlibinc",
         "-fstack-protector-strong",
         "-funwind-tables",

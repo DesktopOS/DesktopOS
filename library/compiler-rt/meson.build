@@ -2,10 +2,12 @@
 # Link only referenced members into each image; do not use --whole-archive.
 # These supply compiler-emitted operations such as wide division and complex math.
 
-# Use compiler freestanding headers without user_include to avoid pulling host SDK
-# headers through mlibc. -fno-builtin prevents recursive calls to the builtins
+# Compiler freestanding headers, without user_include, to avoid pulling host SDK
+# headers through mlibc: freestanding, as upstream builds the builtins, so they
+# depend on no C library. -fno-builtin prevents recursive calls to the builtins
 # being implemented.
 compiler_rt_flags = user_flags + [
+  '-ffreestanding',
   '-fno-builtin',
   '-w',
 ]

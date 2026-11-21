@@ -80,11 +80,9 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
 
 Differences from the tree, each deliberate:
 
-- **Hosted.** The tree compiles `-ffreestanding` and names its include roots with
-  `-nostdlibinc`; the SDK does neither, so `main` is the C library's entry point whatever
-  its signature, and the compiler may treat C library functions as builtins. Nothing in the exported headers depends on `__STDC_HOSTED__`;
-  [base/process.h](../user-include/base/process.h) declares `main` only for freestanding
-  code.
+- **Include roots.** The tree names its include roots with `-nostdlibinc`; the SDK is the
+  driver's sysroot instead. Both are hosted, so `main` is the C library's entry point whatever
+  its signature, and the compiler may treat C library functions as builtins.
 - **Visibility.** Symbols keep upstream's default visibility.
   `-ftype-visibility=default` is kept, so exception types and RTTI have one identity
   across objects.
