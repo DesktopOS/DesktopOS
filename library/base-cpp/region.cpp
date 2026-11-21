@@ -24,6 +24,8 @@ namespace desktop::files {
 namespace {
 std::mutex mutex;
 const base::PublishedRegion *mapped = nullptr;
+// Whether the program's launch refused it the Time service, which is then not asked again.
+bool refused = false;
 
 // The page's handle and mapping, never released: the C library may read the page until the last
 // thread is gone, so not even exit unmaps it.
@@ -40,14 +42,24 @@ int systemRegion(const base::PublishedRegion **page) {
     return 0;
   }
 
+  if (refused) {
+    return EAGAIN;
+  }
   base::Executor executor;
   if (!executor.valid()) {
     return EAGAIN;
   }
 
+  // Asked as optional: the C library goes on without the page, so a program whose launch did not
+  // give it the Time service, as a helper decoding an untrusted file is not given it, has made no
+  // mistake for the Loader to report.
+  auto opened = base::openService("time", "", true);
+  if (!opened.ok()) {
+    refused = opened.status() == SystemCallError::kAccessDenied;
+    return EAGAIN;
+  }
   auto run = [&]() -> base::Task {
-    auto opened = co_await base::openService(executor, "time");
-    if (opened.ok()) {
+    {
       base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Time::kInterfaceId);
       rpc::Time::Client time(transport);
       transport.start();

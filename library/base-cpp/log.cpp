@@ -53,7 +53,7 @@ public:
 
     // Opened again once the Logger has ended, but not after an open failed: a Logger that could not
     // be opened once is not asked on every line. The old client's reader ends when the executor
-    // next runs, which the open below does.
+    // next runs.
     client_.reset();
     transport_.reset();
     reached_ = true;
@@ -62,13 +62,14 @@ public:
       return false;
     }
 
-    base::Channel service;
-    executor_.spawn(open(executor_, service));
-    executor_.run();
-
-    if (!service.valid()) {
+    // Asked as optional: a program whose launch did not give it the Logger, as a helper decoding an
+    // untrusted file is not given it, writes to the port instead, which is no mistake of the
+    // program's for the Loader to report.
+    auto opened = base::openService("logger", "", true);
+    if (!opened.ok()) {
       return false;
     }
+    base::Channel service = opened.handles.service.take();
 
     transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(service),
                                                      rpc::Logger::kInterfaceId);
@@ -137,15 +138,6 @@ public:
   }
 
 private:
-  static base::Task open(base::Executor &executor, base::Channel &found) {
-    auto opened = co_await base::openService(executor, "logger");
-    if (opened.ok()) {
-      found = opened.handles.service.take();
-    }
-
-    executor.stop();
-  }
-
   static base::Task syncing(base::Executor &executor, rpc::Logger::Client &logger) {
     co_await logger.syncRequest().send();
     executor.stop();
