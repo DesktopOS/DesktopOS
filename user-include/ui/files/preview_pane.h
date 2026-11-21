@@ -210,6 +210,12 @@ public:
   // Goes `milliseconds` into the recording or film shown, as its slider does.
   void seek(uint64_t milliseconds);
 
+  // Whether a film's controls are hidden: it has played on for three seconds since the pointer
+  // last moved over it, or it was played or sought, and is still playing. They show again as the
+  // pointer moves over it, or it pauses or ends. Its playing is the clock, so a film that stalls
+  // keeps them.
+  bool resting() const;
+
   // How sizes and times are written: en-US by default. See Browser::conventions.
   void conventions(locale::Locale locale) { locale_ = std::move(locale); }
 
@@ -267,6 +273,8 @@ private:
   Element video(const Lifetime &owner);
   Element controls(const Lifetime &owner);
   Element listing();
+  // The pointer moved over a film, or it was played or paused: its controls show for a while.
+  void stir();
 
   Options options_;
   locale::Locale locale_;
@@ -284,6 +292,9 @@ private:
   // A recording's or film's playing, and its position in seconds, which its slider is bound to.
   Playback playback_;
   State<float> seconds_{0};
+  // Where the film's clock stood when the pointer last moved over it, or it was played, paused or
+  // sought, which its controls hide a while after (resting).
+  uint64_t stirred_ = 0;
 
   // The text shown, the columns each of its lines takes, and how many rows they wrap into at the
   // columns the pane last had room for.

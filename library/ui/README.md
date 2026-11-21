@@ -585,9 +585,9 @@ not report a level, which is distinct from a flat battery.
 `Tree::cursor` names the cursor the control under the pointer, or the one holding a capture of
 it, wants (`Control::cursor`, which is told where the pointer is): the I-beam over a text field, a
 two-headed arrow over a table's column divider and while one is dragged, and the arrow elsewhere.
-Where that control wants the arrow, the innermost of its containers wanting another has it, as
-[layers](#layers) hide the cursor over a film while its controls are hidden, which they say with
-`kHiddenCursor`. A caller passes it to `Window::setCursor` when it changes, or hides the cursor
+Where that control wants the arrow, or there is none under the pointer, the innermost container
+around the pointer wanting another has it, as [layers](#layers) hide the cursor over a film while
+its controls are hidden, which they say with `kHiddenCursor`. A caller passes it to `Window::setCursor` when it changes, or hides the cursor
 with `Window::setCursorImage` and no pixels; see [cursors](../../services/windows.md#cursors).
 
 `Element::label` on an icon or a slider describes it rather than being drawn, and is its name to

@@ -492,18 +492,28 @@ position far after a key picture, as after seeking a paused film before playing 
 decoding as a seek there does.
 
 The window shows a film's picture, a pixel to a device pixel, or smaller to fit, keeping its
-proportions, over a row of a recording's controls and a status line giving its size, format,
-length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` gives
-the pane's picture an `Embedded` ([images](README.md#images)), so whichever window lays the picture
-out, the preview window rather than the browser's that owns it, embeds a surface beneath it
-([embedded surfaces](../../services/windows.md#embedded-surfaces)), and hands it to the helper
-(`Preview.present`), then plays the film, whose pictures the helper commits to the surface as
-they are due. The window draws only the first picture, until the helper's `playback` says a picture
-shows on the surface (`Playback::showing`), and from then on leaves the picture's area transparent
-for the surface to show through, so it draws none of the pictures that follow, and a person
-resizing it makes the pictures larger or smaller without decoding them again. The surface is the only way a film's pictures are shown: where the window cannot embed one
-or the helper refuses it, which is an error that the log reports, the film does not play, and the
-pane shows its first picture over a line saying it could not be shown playing.
+proportions, on black, over a status line giving its size, format, length and the file's length:
+`320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. Its controls, a recording's button, slider and times, lie
+over the foot of the picture on a [HUD panel](README.md#layers), as the desktop's own dark,
+translucent surfaces are drawn, so the film fills the room they would take beside it. Once it has
+played for three seconds with the pointer still, the controls hide, and the cursor with them where
+it is over the film; moving the pointer over the film brings both back, as do pausing, seeking and
+reaching the end. The film's own playing is what is timed (`PreviewPane::resting`), so the host
+tests time it without a clock and a film that stalls keeps its controls. A preview window is at
+least wide enough for them, 400 units, and tall enough that they cover only part of the film.
+
+`ui::files::decode` gives the pane's picture an `Embedded` ([images](README.md#images)), so whichever
+window lays the picture out, the preview window rather than the browser's that owns it, embeds a
+surface beneath it ([embedded surfaces](../../services/windows.md#embedded-surfaces)), and hands it
+to the helper (`Preview.present`), then plays the film, whose pictures the helper commits to the
+surface as they are due. The window draws only the first picture, until the helper's `playback`
+says a picture shows on the surface (`Playback::showing`), and from then on leaves the picture's area
+transparent for the surface to show through, drawing its controls over it, so it draws none of the
+pictures that follow, and a person resizing it makes the pictures larger or smaller without decoding
+them again. The surface is the only way a film's pictures are shown: where the window cannot embed
+one or the helper refuses it, which is an error that the log reports, the film does not play, and
+the pane shows its first picture under a line saying it could not be shown playing, where its
+controls would be.
 
 ### Documents that carry a picture
 

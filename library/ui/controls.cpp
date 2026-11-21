@@ -951,6 +951,7 @@ bool Tree::cancel() {
 bool Tree::hover(float x, float y) {
   pointerX_ = x;
   pointerY_ = y;
+  within_ = true;
   // An open overlay follows the pointer itself, and a capture's control drags.
   if (auto *open = findMutable(overlay_); open && open->element.control) {
     return open->element.control->overlayHover(*this, *open, x, y);
@@ -988,6 +989,7 @@ bool Tree::hover(float x, float y) {
   return changed;
 }
 bool Tree::unhover() {
+  within_ = false;
   auto *open = findMutable(overlay_);
   const auto *control = open ? open->element.control.get() : nullptr;
   bool overlayChanged = control && control->overlayLeave(*this, *open);
@@ -1023,17 +1025,25 @@ std::string_view Tree::cursor() const {
   auto wanted = pointed && pointed->element.control
                     ? pointed->element.control->cursor(*this, *pointed)
                     : icons::cursors::kArrow;
-  if (!pointed || !captured_.empty() || wanted != icons::cursors::kArrow) {
+  if (!captured_.empty() || wanted != icons::cursors::kArrow) {
     return wanted;
   }
-  // The innermost container of the control under the pointer that wants another over everything
-  // in it.
+  // The innermost container around the pointer that wants another over everything in it: around
+  // the control under it, or, over none, holding the point, while the pointer is over the window.
   std::vector<const Node *> holding;
-  if (!path(root_, pointed->id, holding)) {
-    return wanted;
+  if (pointed) {
+    if (path(root_, pointed->id, holding)) {
+      holding.pop_back();
+    } else {
+      holding.clear();
+    }
+  } else if (within_) {
+    under(root_, pointerX_, pointerY_, holding);
   }
-  holding.pop_back();
   for (auto each = holding.rbegin(); each != holding.rend(); ++each) {
+    if ((*each)->children.empty()) {
+      continue;
+    }
     if (const auto *control = (*each)->element.control.get()) {
       if (auto own = control->cursor(*this, **each); own != icons::cursors::kArrow) {
         return own;

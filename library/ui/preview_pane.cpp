@@ -39,9 +39,14 @@ constexpr float kCoverSide = 200;
 constexpr float kIconSide = 64;
 
 // An archive's listing: its width, and the height of its table's header, frame included, and rows.
-// A film's controls, as a recording's, in a row under its picture.
-constexpr float kControlsHeight = 24;
+// A film's controls, as a recording's, on a HUD panel over the foot of its picture, inset within
+// the panel and the panel within the room; the least room a film is given, so they cover only part
+// of it; and how long, in milliseconds of the film's playing, they stay after the pointer last
+// moved over it.
 constexpr float kControlsInset = 6;
+constexpr float kHudMargin = 8;
+constexpr float kFilmLeast = 120;
+constexpr uint64_t kHudLinger = 3000;
 
 constexpr float kListingWidth = 560;
 constexpr float kListingHeader = 26;
@@ -84,6 +89,7 @@ void PreviewPane::show(const Item *item) {
   preview_ = Preview();
   turning_.reset();
   playback_ = Playback();
+  stirred_ = 0;
   seconds_.set(0);
   document_.reset();
   release();
@@ -271,6 +277,8 @@ void PreviewPane::played(uint64_t request, Playback playback) {
   auto unavailable = playback.unavailable || (playback_.unavailable && !playback.playing);
   playback_ = playback;
   playback_.unavailable = unavailable;
+  // Going back, as a film played again from its start does, counts as being stirred there.
+  stirred_ = std::min(stirred_, playback.position);
   if (embedded_) {
     embedded_->showing = playback.showing;
   }
@@ -286,8 +294,16 @@ bool PreviewPane::playOrPause() {
   }
   // Shown at once, before the helper says so.
   playback_.playing = !playback_.playing;
+  stir();
   options_.ask(answered_, {.kind = playback_.playing ? Asking::Kind::Play : Asking::Kind::Pause});
   return true;
+}
+
+void PreviewPane::stir() { stirred_ = playback_.position; }
+
+bool PreviewPane::resting() const {
+  return preview_.kind == Preview::Kind::Video && playback_.playing && !playback_.ended &&
+         !playback_.unavailable && playback_.position >= stirred_ + kHudLinger;
 }
 
 void PreviewPane::seek(uint64_t milliseconds) {
@@ -301,6 +317,7 @@ void PreviewPane::seek(uint64_t milliseconds) {
     milliseconds = std::min(milliseconds, preview_.length);
   }
   seconds_.set(static_cast<float>(milliseconds) / 1000.0f);
+  stirred_ = milliseconds;
   options_.ask(answered_, {.kind = Asking::Kind::Seek, .position = milliseconds});
 }
 
@@ -360,19 +377,23 @@ Size PreviewPane::fit(const Room &room) {
     auto rows = static_cast<float>(std::max<size_t>(preview_.entries.size(), 3));
     size = held(kListingWidth, kListingHeader + rows * kListingRow + below());
   } else if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
-    // A pixel to a device pixel, made smaller to fit, keeping its proportions, over a film's
-    // controls.
+    // A pixel to a device pixel, made smaller to fit, keeping its proportions; a film wide and tall
+    // enough for its controls over it.
     auto scale = room.scale > 0 ? room.scale : 1.0f;
     auto width = static_cast<float>(preview_.image->width()) / scale;
     auto height = static_cast<float>(preview_.image->height()) / scale;
     auto below = this->below();
-    if (preview_.kind == Preview::Kind::Video) {
-      below += kControlsHeight + 2 * kControlsInset;
+    auto film = preview_.kind == Preview::Kind::Video;
+    if (film) {
       width = std::max(width, kSoundWidth);
     }
     auto shrink =
         std::min({1.0f, room.width / width, std::max(0.0f, room.height - below) / height});
-    size = held(width * shrink, height * shrink + below);
+    auto across = width * shrink, down = height * shrink;
+    if (film) {
+      down = std::max(down, std::min(kFilmLeast, std::max(0.0f, room.height - below)));
+    }
+    size = held(across, down + below);
   } else if (item_ && document_) {
     // Every line whole, or wrapped at the widest the room allows, and as many rows as that makes.
     auto options = textOptions();
@@ -587,27 +608,36 @@ Element PreviewPane::controls(const Lifetime &owner) {
   return row("controls", {std::move(play), std::move(position), std::move(time)});
 }
 
-// A film: its picture, a pixel to a device pixel or smaller to fit, over its controls and a status
-// line giving its size, its format and its codecs, how long it is and its length. It plays without
-// sound where there is no output to play the sound on, and not at all, its first picture shown
-// over why, where its pictures have no surface to be shown on.
+// A film: its picture on black, a pixel to a device pixel or smaller to fit, with its controls on a
+// HUD panel over its foot, over a status line giving its size, its format and its codecs, how long
+// it is and its length. The controls hide once it has played for a while with the pointer still,
+// and come back as the pointer moves over it, or it pauses, ends or is sought through. It plays
+// without sound where there is no output to play the sound on, and not at all, its first picture
+// shown under why, where its pictures have no surface to be shown on.
 Element PreviewPane::video(const Lifetime &owner) {
   auto picture = image("picture", preview_.image, title(), ImageSize::Fit, embedded_);
   picture.width = fill();
   picture.height = fill();
-  auto room = column("room", {std::move(picture)});
+  std::vector<Element> layered{column("screen", {std::move(picture)})};
+  auto idle = resting();
+  if (!idle) {
+    auto panel = hud("hud",
+                     {playback_.unavailable
+                          ? label("why", "It could not be shown playing.", LabelStyle::Secondary)
+                          : controls(owner)},
+                     {.gap = 0, .inset = kControlsInset});
+    layered.push_back(
+        column("over", {filler("above"), std::move(panel)}, {.gap = 0, .inset = kHudMargin}));
+  }
+  auto room =
+      layers("room", std::move(layered),
+             {.backdrop = 0x000000, .moved = {owner.token(), [this] { stir(); }}, .idle = idle});
   room.height = fill();
-  auto playing = column("playing",
-                        {playback_.unavailable
-                             ? label("why", "It could not be shown playing.", LabelStyle::Secondary)
-                             : controls(owner)},
-                        {.gap = 0, .inset = kControlsInset});
   std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
                       (preview_.format.empty() ? std::string() : " " + preview_.format) +
                       (preview_.length ? ", " + clock(preview_.length) : "") + ", " +
                       formatSize(item_->size, locale_);
-  return column("preview", {std::move(room), std::move(playing), status({label("about", about)})},
-                {.gap = 0});
+  return column("preview", {std::move(room), status({label("about", about)})}, {.gap = 0});
 }
 
 // An archive's entries, in a table of their paths, sizes and times, in the archive's order, over a

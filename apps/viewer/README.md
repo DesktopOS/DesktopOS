@@ -49,14 +49,15 @@ file moved to out of order, is decoded when it is shown.
 
 A toolbar along the top holds the previous and next buttons, the slide show's, Shuffle and Repeat,
 where the file shown is in the playlist (`3 of 12`), and Full Screen. Below it the pane shows the
-file as a preview shows it, with its status line and its controls: a recording's or film's button
-and slider, a document's page buttons. It is given the window's size, so a picture, a page or a
+file as a preview shows it, with its status line and its controls: a recording's button and
+slider, a film's the same over its picture, which hide while it plays with the pointer still
+([films](../../library/ui/files.md#films)), and a document's page buttons. It is given the window's size, so a picture, a page or a
 specimen is decoded for the room there is and drawn again as the window changes
 (`PreviewPane::give`). A film is decoded for the screen instead, since it is drawn larger or
 smaller as the window changes rather than decoded again, which would start it over.
 
 Full screen hides the toolbar and the status line, leaving the file and, for a recording or film,
-its controls; Escape leaves it. With nothing opened the window says what to open, and with nothing
+its controls, a film's over it and hiding with the cursor as it plays; Escape leaves it. With nothing opened the window says what to open, and with nothing
 that can be shown among what was, it says so.
 
 ## Commands
@@ -102,6 +103,5 @@ run them.
 - A folder's playlist holds what is directly in it, not what is in the folders within it.
 - Files dropped on the window are not shown.
 - Video decoded on the GPU is shown from where it was decoded only where the compositor composes
-  on the GPU; elsewhere it is read back and copied to the surface embedded beneath the picture, as in
-  a preview ([films](../../library/ui/files.md#films)).
-- Full screen keeps the pointer and a film's controls; they do not hide while it plays.
+  on the GPU; elsewhere it is read back and copied to the surface embedded beneath the picture, as
+  in a preview ([films](../../library/ui/files.md#films)).

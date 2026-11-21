@@ -4047,6 +4047,36 @@ void previewPaneGiven() {
   lay(800, 600);
   check(surface->showing && middle() == 0u,
         "and is then left transparent for the surface to show through");
+  // Its controls lie over the foot of its picture, and hide once it has played three seconds with
+  // the pointer still, coming back as the pointer moves over it or it pauses.
+  auto request = asked.back().second;
+  const auto *room = tree.find("room");
+  const auto *play = tree.find("play");
+  check(room && play && play->bounds.y > room->bounds.y + room->bounds.height / 2 &&
+            play->bounds.y + play->bounds.height <= room->bounds.y + room->bounds.height &&
+            tree.find("hud"),
+        "a film's controls lie over the foot of its picture, on a HUD panel");
+  pane.played(request, {.position = 2000, .playing = true, .showing = true});
+  lay(800, 600);
+  check(!pane.resting() && tree.find("play"),
+        "and stay while it has played less than three seconds since it was played");
+  pane.played(request, {.position = 3500, .playing = true, .showing = true});
+  lay(800, 600);
+  check(pane.resting() && !tree.find("play") && tree.find("picture"),
+        "but hide once it has, leaving the film");
+  room = tree.find("room");
+  (void)tree.hover(room->bounds.x + 10, room->bounds.y + 10);
+  check(!pane.resting() && tree.cursor() == ui::kHiddenCursor,
+        "the pointer moving over it brings them back, as the layers drawn hiding it are replaced");
+  lay(800, 600);
+  check(tree.find("play") && tree.cursor() != ui::kHiddenCursor, "with the cursor");
+  pane.played(request, {.position = 7000, .playing = true, .showing = true});
+  lay(800, 600);
+  check(pane.resting(), "they hide again with the pointer still");
+  check(pane.playOrPause() && !pane.resting(), "and pausing brings them back");
+  pane.played(request, {.position = 7000, .playing = false, .showing = true});
+  lay(800, 600);
+  check(tree.find("play"), "for as long as it is paused");
   // Without one, it does not play, and says so where its controls were.
   pane.embed(asked.back().second, nullptr);
   pane.played(asked.back().second, {.unavailable = true});

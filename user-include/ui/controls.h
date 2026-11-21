@@ -1148,10 +1148,10 @@ public:
 
   // The cursor the control under the pointer, or holding a capture of it, wants, by name in the
   // Cursors icon set: the I-beam over a text field, a two-headed arrow over a table's column
-  // divider, the arrow elsewhere. Where that is the arrow and nothing holds a capture, the
-  // innermost container of that control that wants another has it, as layers hiding the cursor
-  // over a film do. Pass it to window::Window::setCursor when it changes, or hide the
-  // cursor for kHiddenCursor.
+  // divider, the arrow elsewhere. Where that is the arrow, or no control is there, and nothing
+  // holds a capture, the innermost container around the pointer that wants another has it, as
+  // layers hiding the cursor over a film do. Pass it to window::Window::setCursor when it changes,
+  // or hide the cursor for kHiddenCursor.
   std::string_view cursor() const;
 
   void focusWindow(bool focused);
@@ -1217,6 +1217,7 @@ private:
   Id wheeled_;    // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
+  bool within_ = false;               // the pointer has moved over the window since it left
   std::function<float(std::string_view)> measure_;
   std::array<std::function<float(std::string_view)>, 5> measureStyled_; // by LabelStyle
   Cell cell_;
