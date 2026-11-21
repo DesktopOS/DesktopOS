@@ -1,11 +1,13 @@
 #include "include/core/SkColorSpace.h"
 #include "previewer.h"
 #include <algorithm>
+#include <base/log.h>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <unistd.h>
 
 // Films and recordings kept in the containers the media engine reads (library/media/README.md):
 // a recording's sound for the Player, and a film's pictures, decoded on a thread of their own and
@@ -302,10 +304,14 @@ void Movie::decode() {
     decoded_ = false;
   };
   for (;;) {
+    // A decoder whose pictures shared are all held decodes no more until one is let go.
+    auto full = decoder_->full();
     std::unique_lock held(lock_);
     room_.wait(held, [&] {
-      return stopping_ || seeking_ || arriving_ || (shown_.size() < kAhead && !decoded_);
+      return stopping_ || seeking_ || arriving_ ||
+             (shown_.size() < kAhead && !decoded_ && (!full || letGo_));
     });
+    letGo_ = false;
     if (stopping_) {
       return;
     }
@@ -336,8 +342,11 @@ void Movie::decode() {
     }
     held.unlock();
 
+    // A full decoder takes nothing more, and goes on with the stream it holds as pictures are
+    // received.
+    full = decoder_->full();
     media::Packet packet;
-    if (cursor_->next(packet)) {
+    if (!full && cursor_->next(packet)) {
       if (!decoder_->send(packet) && trying) {
         fallBack();
         continue;
@@ -346,7 +355,7 @@ void Movie::decode() {
         fallBack();
         continue;
       }
-    } else if (!drained) {
+    } else if (!full && !drained) {
       decoder_->drain();
       drained = true;
     }
@@ -375,46 +384,61 @@ void Movie::decode() {
         produced_ = picture.pts;
         continue;
       }
-      // Into memory kept from earlier pictures. A 4:2:0 picture not turned goes to the surface as
-      // its samples, at its own size, which the compositor makes colors of and scales as it draws
-      // them. Any other is drawn into pixels: one decoded on the GPU at the surface's size, or the
-      // first picture's until it has one, as the GPU scales it while making its colors; one decoded
-      // on the processor at its own, where drawing it takes no scaling arithmetic.
+      // A 4:2:0 picture not turned goes to the surface as its samples, at its own size, which the
+      // compositor makes colors of and scales as it draws them: where the GPU decoded them, while
+      // the surface takes them so, and copied otherwise into memory kept from earlier pictures.
+      // Any other is drawn into pixels: one decoded on the GPU at the surface's size, or the first
+      // picture's until it has one, as the GPU scales it while making its colors; one decoded on
+      // the processor at its own, where drawing it takes no scaling arithmetic.
       shown.samples = samplesOf(picture, rotation_);
+      auto sharing = false;
       {
         std::lock_guard guard(lock_);
-        if (shown.samples || !picture.frame) {
-          shown.width = shown.samples ? picture.width : filmWidth_;
-          shown.height = shown.samples ? picture.height : filmHeight_;
-        } else {
-          shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
-          shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
+        sharing = sharing_;
+      }
+      if (shown.samples && sharing) {
+        shown.shared = media::shareSamples(picture);
+      }
+      auto drew = static_cast<bool>(shown.shared);
+      if (shown.shared) {
+        shown.width = picture.width;
+        shown.height = picture.height;
+      } else {
+        {
+          std::lock_guard guard(lock_);
+          if (shown.samples || !picture.frame) {
+            shown.width = shown.samples ? picture.width : filmWidth_;
+            shown.height = shown.samples ? picture.height : filmHeight_;
+          } else {
+            shown.width = targetWidth_ ? targetWidth_ : static_cast<uint32_t>(given_.width());
+            shown.height = targetHeight_ ? targetHeight_ : static_cast<uint32_t>(given_.height());
+          }
+          if (!spare_.empty()) {
+            shown.pixels = std::move(spare_.back());
+            spare_.pop_back();
+          }
         }
-        if (!spare_.empty()) {
-          shown.pixels = std::move(spare_.back());
-          spare_.pop_back();
+        auto [lumaStride, chromaStride] = stridesOf(shown);
+        auto bytes = shown.samples
+                         ? static_cast<size_t>(lumaStride) * shown.height +
+                               static_cast<size_t>(chromaStride) * ((shown.height + 1) / 2)
+                         : static_cast<size_t>(shown.width) * shown.height * 4;
+        auto size = (bytes + 3) / 4;
+        if (shown.pixels.size < size) {
+          shown.pixels.data.reset(new (std::nothrow) uint32_t[size]);
+          shown.pixels.size = shown.pixels.data ? size : 0;
         }
+        if (!shown.pixels.data) {
+          continue;
+        }
+        auto *luma = reinterpret_cast<uint8_t *>(shown.pixels.data.get());
+        drew = shown.samples
+                   ? media::copySamples(picture, luma, lumaStride,
+                                        luma + static_cast<size_t>(lumaStride) * shown.height,
+                                        chromaStride)
+                   : media::draw(picture, rotation_, shown.pixels.data.get(), shown.width,
+                                 shown.height, static_cast<size_t>(shown.width) * sizeof(uint32_t));
       }
-      auto [lumaStride, chromaStride] = stridesOf(shown);
-      auto bytes = shown.samples ? static_cast<size_t>(lumaStride) * shown.height +
-                                       static_cast<size_t>(chromaStride) * ((shown.height + 1) / 2)
-                                 : static_cast<size_t>(shown.width) * shown.height * 4;
-      auto size = (bytes + 3) / 4;
-      if (shown.pixels.size < size) {
-        shown.pixels.data.reset(new (std::nothrow) uint32_t[size]);
-        shown.pixels.size = shown.pixels.data ? size : 0;
-      }
-      if (!shown.pixels.data) {
-        continue;
-      }
-      auto *luma = reinterpret_cast<uint8_t *>(shown.pixels.data.get());
-      auto drew =
-          shown.samples
-              ? media::copySamples(picture, luma, lumaStride,
-                                   luma + static_cast<size_t>(lumaStride) * shown.height,
-                                   chromaStride)
-              : media::draw(picture, rotation_, shown.pixels.data.get(), shown.width, shown.height,
-                            static_cast<size_t>(shown.width) * sizeof(uint32_t));
       if (!drew) {
         failed = trying;
         if (failed) {
@@ -442,7 +466,7 @@ void Movie::decode() {
       fallBack();
       continue;
     }
-    if (drained && !gave) {
+    if (drained && !gave && !decoder_->full()) {
       if (trying) {
         // It ended without drawing a picture past the last given: nothing is lost by keeping it.
         trying = false;
@@ -479,9 +503,14 @@ base::Async<bool> Movie::present(base::Channel surface) {
   if (!co_await window->attach(std::move(surface))) {
     co_return false;
   }
-  // One shown on before, in a window the picture has left, goes.
+  // One shown on before, in a window the picture has left, goes. This one may take pictures where
+  // the GPU decoded them, if the last could not.
   if (surface_) {
     surface_->stop();
+  }
+  {
+    std::lock_guard guard(lock_);
+    sharing_ = true;
   }
   // Those drawn already, at the first picture's size, are shown at it, the compositor scaling
   // them.
@@ -509,11 +538,120 @@ void Movie::retarget() {
 }
 
 base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
+  // Buffers of the surface attached to the memory a decoder on the GPU decodes into, each with the
+  // memory it was attached for, which has gone once that expires, and when it was last shown; and
+  // the pictures shared that the surface shows, or is to, by buffer, until the compositor stops
+  // reading them.
+  struct Attachment {
+    std::weak_ptr<const void> memory;
+    uint32_t buffer = 0;
+    uint64_t used = 0;
+  };
+  std::vector<Attachment> attachments;
+  std::vector<std::pair<uint32_t, std::shared_ptr<const media::SharedSamples>>> held;
+  uint64_t shows = 0;
+  // Lets the decoder have back the pictures whose buffers the compositor has stopped reading.
+  auto letGo = [&] {
+    auto released = surface->released();
+    auto before = held.size();
+    std::erase_if(held, [&released](const auto &each) {
+      return std::ranges::find(released, each.first) != released.end();
+    });
+    if (held.size() != before) {
+      std::lock_guard guard(lock_);
+      letGo_ = true;
+      room_.notify_one();
+    }
+  };
+  auto shownBy = [&held](uint32_t buffer) {
+    return std::ranges::any_of(held, [buffer](const auto &each) { return each.first == buffer; });
+  };
+
   while (surface->valid()) {
     Shown shown;
     if (co_await take(shown) != ::PreviewStatus::DECODED) {
       break;
     }
+    window::Rectangle all{0, 0, shown.width, shown.height};
+
+    // Samples where the GPU decoded them are shown from there: through the buffer attached to
+    // that memory, attached the first time a picture is decoded into it.
+    if (shown.shared) {
+      auto sharing = false;
+      {
+        std::lock_guard guard(lock_);
+        sharing = sharing_;
+      }
+      uint32_t buffer = 0;
+      auto memory = shown.shared->memory();
+      for (auto &attached : attachments) {
+        if (attached.memory.lock() == memory) {
+          buffer = attached.buffer;
+          attached.used = ++shows;
+        }
+      }
+      if (!buffer && sharing) {
+        // Buffers of memory gone since go first, and failing room for another, the one shown
+        // least recently.
+        for (size_t index = 0; index < attachments.size();) {
+          if (attachments[index].memory.expired() && !shownBy(attachments[index].buffer) &&
+              co_await surface->release(attachments[index].buffer)) {
+            attachments.erase(attachments.begin() + static_cast<ptrdiff_t>(index));
+          } else {
+            ++index;
+          }
+        }
+        media::SampleLayout layout;
+        auto descriptor = shown.shared->exportMemory(layout);
+        auto error = SystemCallError::kInvalid;
+        for (int tries = 0; descriptor >= 0 && !buffer && tries < 2; ++tries) {
+          window::GpuSamples given{shown.width,   shown.height,        layout.offset,
+                                   layout.stride, layout.chromaOffset, layout.chromaStride,
+                                   *shown.samples};
+          buffer = co_await surface->attachSamples(descriptor, given, &error);
+          if (buffer || error != SystemCallError::kNoMemory) {
+            break;
+          }
+          auto oldest = attachments.end();
+          for (auto at = attachments.begin(); at != attachments.end(); ++at) {
+            if (!shownBy(at->buffer) && (oldest == attachments.end() || at->used < oldest->used)) {
+              oldest = at;
+            }
+          }
+          if (oldest == attachments.end() || !(co_await surface->release(oldest->buffer))) {
+            break;
+          }
+          attachments.erase(oldest);
+        }
+        if (descriptor >= 0) {
+          ::close(descriptor);
+        }
+        if (buffer) {
+          attachments.push_back({memory, buffer, ++shows});
+        } else if (error != SystemCallError::kNoMemory) {
+          // Where the compositor composes on the CPU, or cannot sample this memory, the rest are
+          // copied; this one is copied below.
+          if (error != SystemCallError::kNoCall) {
+            base::logWarning("Pictures decoded on the GPU cannot be shown where they lie (%s); "
+                             "copying them.",
+                             descriptor < 0 ? "they could not be exported"
+                                            : "the compositor refused them");
+          }
+          std::lock_guard guard(lock_);
+          sharing_ = false;
+        }
+      }
+      if (buffer) {
+        held.emplace_back(buffer, std::move(shown.shared));
+        auto shownNow = co_await surface->commit(buffer, &all, 1);
+        letGo();
+        if (shownNow == window::CommitResult::kFailed) {
+          break;
+        }
+        continue;
+      }
+    }
+
     auto frame = shown.samples
                      ? co_await surface->acquire(shown.width, shown.height, *shown.samples)
                      : co_await surface->acquire(shown.width, shown.height);
@@ -522,7 +660,10 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
     }
     const auto *from = reinterpret_cast<const uint8_t *>(shown.pixels.data.get());
     auto [lumaStride, chromaStride] = stridesOf(shown);
-    if (shown.samples) {
+    if (shown.shared) {
+      auto planes = frame.planes();
+      (void)shown.shared->copy(planes.luma, planes.lumaStride, planes.chroma, planes.chromaStride);
+    } else if (shown.samples) {
       auto planes = frame.planes();
       for (uint32_t row = 0; row < shown.height; ++row) {
         std::memcpy(planes.luma + static_cast<size_t>(row) * planes.lumaStride,
@@ -543,13 +684,21 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
     {
       std::lock_guard guard(lock_);
       recycle(shown);
+      room_.notify_one();
     }
-    window::Rectangle all{0, 0, shown.width, shown.height};
-    if (co_await surface->commit(std::move(frame), &all, 1) == window::CommitResult::kFailed) {
+    auto committed = co_await surface->commit(std::move(frame), &all, 1);
+    letGo();
+    if (committed == window::CommitResult::kFailed) {
       break;
     }
   }
-  // The surface shown on went, as its window did.
+  // The surface shown on went, as its window did, and its buffers with it.
+  held.clear();
+  {
+    std::lock_guard guard(lock_);
+    letGo_ = true;
+    room_.notify_one();
+  }
   if (surface == surface_) {
     surface_.reset();
   }
@@ -595,6 +744,10 @@ media::Time Movie::clock() {
 void Movie::recycle(Shown &shown) {
   if (shown.pixels.data && spare_.size() <= kAhead) {
     spare_.push_back(std::move(shown.pixels));
+  }
+  if (shown.shared) {
+    shown.shared.reset();
+    letGo_ = true;
   }
 }
 

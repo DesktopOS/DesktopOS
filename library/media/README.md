@@ -80,10 +80,18 @@ delegates, which fill VA-API's parameters from them. They are copied unmodified 
   size and depth, the engine makes a context for them: H.264's constrained baseline, main and high
   profiles, HEVC's Main and Main 10, and VP9's profiles 0 and 2, in 4:2:0. Any other, and a stream
   the decoder cannot decode, fails the packet, as a software decoder's failing would.
-- **Surfaces** are made as the decoder asks for them, up to its reference pictures and four more for
+- **Surfaces** are made as the decoder asks for them, up to its reference pictures and six more for
   the pictures given out, and reused once nothing holds them. A picture holds its surface until the
   decoder is next used, so the decoder stops while every surface is held and goes on as pictures
   are received.
+- **Sharing** a picture (`media::shareSamples`) gives its samples where they were decoded, once
+  decoding has finished, for a compositor to sample in place: a descriptor for the surface's memory
+  and where its planes lie, which the driver gives (`vaExportSurfaceHandle`) as one linear buffer,
+  the layout the laptop's engine decodes into, and only for a picture at the surface's top left
+  corner. Surfaces are made to be exported, so the driver never moves one to export it. The shared
+  samples hold the surface out of the pool for as long as they are held, outlasting the decoder if
+  need be; a decoder whose surfaces are all held this way says so (`full`), and nothing more is sent
+  it until some are let go. They can also be copied out, as `copySamples` copies a picture.
 - **Drawing** a picture it gave (`Picture::frame`, which `media::draw` follows) has VA-API's
   post-processing scale it to the size asked for and convert it to 32-bit BGRA on the GPU, with the
   matrix and range the stream says, or else the container, BT.601 below 720 lines and BT.709 at or
@@ -129,13 +137,15 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 
 - Only H.264, HEVC and VP9 decode on the GPU, and only where its VA-API driver does (radeonsi's, on
   x86-64); VP8 and AV1, which the laptop's engine does not decode, are not built for it.
-- A picture is copied to the window's
+- A picture decoded on the processor is copied to the window's
   [embedded surface](../../services/windows.md#embedded-surfaces) as its samples
-  ([`copySamples`](../../user-include/media/media.h)), one decoded on the GPU after it is read back
-  from the GPU's surface, so twice: by the decoding thread into memory of Previewer's, and from there
-  into the surface's buffer. The GPU's own buffers, which would spare both, are
-  [proposed](../media-proposal.md#presentation). A picture of other chroma, or turned, is drawn
-  into 32-bit pixels on the processor.
+  ([`copySamples`](../../user-include/media/media.h)) twice: by the decoding thread into memory of
+  Previewer's, and from there into the surface's buffer. So is one decoded on the GPU, read back
+  from its surface, where the compositor cannot sample it in place. A picture of other chroma, or
+  turned, is drawn into 32-bit pixels on the processor.
+- Sharing a picture waits on the processor for its decoding to finish (`vaSyncSurface`), and the
+  compositor samples it once Previewer has committed it, rather than its GPU waiting for the video
+  engine's work.
 - No MPEG transport or program streams, Ogg video or AVI, and no MPEG-2, FLAC or MP3 inside a
   container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
   files with its own decoders.

@@ -305,10 +305,12 @@ private:
   struct Shown {
     // For the surface, `width` by `height`: drawn into pixels, or, for a 4:2:0 picture shown as it
     // is stored, its samples, `samples` saying how they become colors, a plane of luma and then one
-    // of chroma, each row as narrow as it can be (window::Planes).
+    // of chroma, each row as narrow as it can be (window::Planes); or for one decoded on the GPU,
+    // its samples where they were decoded, `shared`, with no pixels.
     Pixels pixels;
     uint32_t width = 0, height = 0;
     std::optional<window::Samples> samples;
+    std::shared_ptr<const media::SharedSamples> shared;
     media::Time pts = 0;
     // Given at once, whatever the clock says: what a seek goes to.
     bool now = false;
@@ -316,7 +318,7 @@ private:
 
   // The next picture, once it is due, or at once after a seek; FAILED once stopped.
   base::Async<::PreviewStatus> take(Shown &shown);
-  // Keeps a picture's memory for the next; called under `lock_`.
+  // Keeps a picture's memory for the next, and lets go of samples it shared; called under `lock_`.
   void recycle(Shown &shown);
   // Commits each picture to `surface` as take() gives it, and follows its size, while it is the
   // one shown on.
@@ -357,6 +359,10 @@ private:
   std::optional<media::Time> seeking_;
   uint64_t seeks_ = 0;
   bool decoded_ = false, stopping_ = false;
+  // Whether pictures decoded on the GPU go to the surface where they were decoded, which stops
+  // once the surface cannot take them so; and whether a picture shared was let go since the
+  // decoding thread last looked, which a decoder whose pictures are all held waits for.
+  bool sharing_ = true, letGo_ = false;
   // A decoder on the GPU, opened as the film first plays, for the decoding thread to change to.
   std::unique_ptr<media::VideoDecoder> arriving_;
   // The size pictures decoded on the GPU are drawn at for the surface, zero for the first's until

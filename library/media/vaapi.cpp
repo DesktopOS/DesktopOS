@@ -6,8 +6,10 @@
 #include <memory>
 #include <vector>
 
+#include <unistd.h>
 #include <va/va.h>
 #include <va/va_desktop.h>
+#include <va/va_drmcommon.h>
 #include <va/va_vpp.h>
 
 #include "media/gpu/h264_decoder.h"
@@ -29,19 +31,21 @@ namespace desktop::media {
 namespace {
 
 // How many pictures beyond the decoder's own references may be out of its hands at once: those
-// waiting to be received, and the one received last, which is valid until the decoder is next used.
-constexpr size_t kOutside = 4;
+// waiting to be received, the one received last, which is valid until the decoder is next used,
+// and those shared, which a player holds while it shows them and those decoded ahead.
+constexpr size_t kOutside = 6;
 
 // How many packets' times are remembered, by the number each packet's buffer is given.
 constexpr size_t kStamps = 64;
 
 void ignore(void *, const char *) {}
 
-// An initialized VA-API display, terminated when it is destroyed.
+// An initialized VA-API display, terminated when it is destroyed: once the decoder and every
+// surface of it have gone.
 class Display {
 public:
   // The display of the GPU this program may use, or null without one or a driver for it.
-  static std::unique_ptr<Display> open() {
+  static std::shared_ptr<Display> open() {
     auto display = vaGetDisplayDesktop();
     if (!display) {
       return nullptr;
@@ -56,7 +60,7 @@ public:
       vaTerminate(display);
       return nullptr;
     }
-    return std::unique_ptr<Display>(new Display(display));
+    return std::shared_ptr<Display>(new Display(display));
   }
   ~Display() { vaTerminate(display_); }
   Display(const Display &) = delete;
@@ -68,14 +72,127 @@ private:
   VADisplay display_;
 };
 
-// A surface of the display, destroyed when the last picture or output holding it lets it go.
+// A surface of the display, destroyed when the last picture, output or sharing holding it lets it
+// go, which may be after the decoder has gone.
 struct Surface {
-  Surface(VADisplay display, VASurfaceID id) : display(display), id(id) {}
-  ~Surface() { vaDestroySurfaces(display, &id, 1); }
+  Surface(std::shared_ptr<Display> display, VASurfaceID id) : display(std::move(display)), id(id) {}
+  ~Surface() { vaDestroySurfaces(display->get(), &id, 1); }
   Surface(const Surface &) = delete;
   Surface &operator=(const Surface &) = delete;
-  VADisplay display;
+  std::shared_ptr<Display> display;
   VASurfaceID id;
+};
+
+// Copies `visible`, the part of `source` the picture shows, as media::copySamples() does: from
+// the surface itself where the driver can derive an image of it, and through an image it copies
+// into otherwise. False if the surface does not hold samples of `tenBits` as asked.
+bool copySurfaceSamples(VADisplay display, VASurfaceID source, const VARectangle &visible,
+                        bool tenBits, uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                        size_t chromaStride) {
+  if (vaSyncSurface(display, source) != VA_STATUS_SUCCESS) {
+    return false;
+  }
+  auto fourcc = tenBits ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+  VAImage image{};
+  auto derived = vaDeriveImage(display, source, &image) == VA_STATUS_SUCCESS;
+  if (derived && (image.format.fourcc != fourcc)) {
+    vaDestroyImage(display, image.image_id);
+    derived = false;
+  }
+  if (!derived) {
+    int count = vaMaxNumImageFormats(display);
+    std::vector<VAImageFormat> formats(static_cast<size_t>(std::max(count, 0)));
+    if (vaQueryImageFormats(display, formats.data(), &count) != VA_STATUS_SUCCESS) {
+      return false;
+    }
+    auto found =
+        std::find_if(formats.begin(), formats.begin() + count,
+                     [fourcc](const VAImageFormat &each) { return each.fourcc == fourcc; });
+    auto width = static_cast<int>(visible.x + visible.width);
+    auto height = static_cast<int>(visible.y + visible.height);
+    if (found == formats.begin() + count ||
+        vaCreateImage(display, &*found, width, height, &image) != VA_STATUS_SUCCESS) {
+      return false;
+    }
+    if (vaGetImage(display, source, 0, 0, static_cast<unsigned>(width),
+                   static_cast<unsigned>(height), image.image_id) != VA_STATUS_SUCCESS) {
+      vaDestroyImage(display, image.image_id);
+      return false;
+    }
+  }
+  void *mapped = nullptr;
+  auto read =
+      image.num_planes >= 2 && vaMapBuffer(display, image.buf, &mapped) == VA_STATUS_SUCCESS;
+  if (read) {
+    // Whole rows, since the mapping may be of memory the processor reads uncached.
+    const auto *base = static_cast<const uint8_t *>(mapped);
+    size_t bytes = tenBits ? 2 : 1;
+    for (uint32_t y = 0; y < visible.height; ++y) {
+      std::memcpy(luma + y * lumaStride,
+                  base + image.offsets[0] + (visible.y + y) * size_t{image.pitches[0]} +
+                      visible.x * bytes,
+                  visible.width * bytes);
+    }
+    for (uint32_t y = 0; y < (visible.height + 1u) / 2; ++y) {
+      std::memcpy(chroma + y * chromaStride,
+                  base + image.offsets[1] + (visible.y / 2 + y) * size_t{image.pitches[1]} +
+                      visible.x / 2 * 2 * bytes,
+                  (visible.width + 1u) / 2 * 2 * bytes);
+    }
+    vaUnmapBuffer(display, image.buf);
+  }
+  vaDestroyImage(display, image.image_id);
+  return read;
+}
+
+// A picture's samples on its surface, which is held out of the decoder's pool while this is.
+class SurfaceSamples : public SharedSamples {
+public:
+  SurfaceSamples(std::shared_ptr<Surface> surface, const VARectangle &visible, bool tenBits)
+      : surface_(std::move(surface)), visible_(visible), tenBits_(tenBits) {}
+
+  std::shared_ptr<const void> memory() const override { return surface_; }
+
+  // The surface's memory as one object holding both planes in one layer, linear, as the driver
+  // makes a surface to be exported: the laptop's video engine decodes into no other layout. Only
+  // for a picture at the surface's top left corner, since an image of a plane must begin where the
+  // driver aligned it: the GPU takes an image's address in units of 256 bytes.
+  int exportMemory(SampleLayout &layout) const override {
+    VADRMPRIMESurfaceDescriptor described{};
+    if (vaExportSurfaceHandle(surface_->display->get(), surface_->id,
+                              VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                              VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                              &described) != VA_STATUS_SUCCESS) {
+      return -1;
+    }
+    const auto &layer = described.layers[0];
+    auto usable = described.num_objects == 1 && described.num_layers == 1 &&
+                  layer.num_planes == 2 && layer.object_index[0] == 0 &&
+                  layer.object_index[1] == 0 && described.objects[0].drm_format_modifier == 0 &&
+                  described.fourcc == (tenBits_ ? VA_FOURCC_P010 : VA_FOURCC_NV12) &&
+                  visible_.x == 0 && visible_.y == 0;
+    if (!usable) {
+      for (uint32_t index = 0; index < described.num_objects; ++index) {
+        ::close(described.objects[index].fd);
+      }
+      return -1;
+    }
+    layout.stride = layer.pitch[0];
+    layout.offset = layer.offset[0];
+    layout.chromaStride = layer.pitch[1];
+    layout.chromaOffset = layer.offset[1];
+    return described.objects[0].fd;
+  }
+
+  bool copy(uint8_t *luma, size_t lumaStride, uint8_t *chroma, size_t chromaStride) const override {
+    return copySurfaceSamples(surface_->display->get(), surface_->id, visible_, tenBits_, luma,
+                              lumaStride, chroma, chromaStride);
+  }
+
+private:
+  std::shared_ptr<Surface> surface_;
+  VARectangle visible_;
+  bool tenBits_;
 };
 
 // The color standard post-processing converts a picture's samples with, as draw.cpp chooses its
@@ -94,7 +211,8 @@ VAProcColorStandardType standardFor(uint8_t matrix, uint32_t height) {
 // and converts it to 32-bit BGRA in a surface of its own, which is read back.
 class Drawer {
 public:
-  explicit Drawer(VADisplay display) : display_(display) {}
+  explicit Drawer(std::shared_ptr<Display> display)
+      : owner_(std::move(display)), display_(owner_->get()) {}
   ~Drawer() {
     dropImage();
     target_.reset();
@@ -123,65 +241,11 @@ public:
     return true;
   }
 
-  // Copies `visible`, the part of `source` the picture shows, as media::copySamples() does: from
-  // the surface itself where the driver can derive an image of it, and through an image it copies
-  // into otherwise. False if the surface does not hold samples of `tenBits` as asked.
+  // Copies `visible`, the part of `source` the picture shows, as copySurfaceSamples() does.
   bool copySamples(VASurfaceID source, const VARectangle &visible, bool tenBits, uint8_t *luma,
                    size_t lumaStride, uint8_t *chroma, size_t chromaStride) {
-    if (vaSyncSurface(display_, source) != VA_STATUS_SUCCESS) {
-      return false;
-    }
-    auto fourcc = tenBits ? VA_FOURCC_P010 : VA_FOURCC_NV12;
-    VAImage image{};
-    auto derived = vaDeriveImage(display_, source, &image) == VA_STATUS_SUCCESS;
-    if (derived && (image.format.fourcc != fourcc)) {
-      vaDestroyImage(display_, image.image_id);
-      derived = false;
-    }
-    if (!derived) {
-      int count = vaMaxNumImageFormats(display_);
-      std::vector<VAImageFormat> formats(static_cast<size_t>(std::max(count, 0)));
-      if (vaQueryImageFormats(display_, formats.data(), &count) != VA_STATUS_SUCCESS) {
-        return false;
-      }
-      auto found =
-          std::find_if(formats.begin(), formats.begin() + count,
-                       [fourcc](const VAImageFormat &each) { return each.fourcc == fourcc; });
-      auto width = static_cast<int>(visible.x + visible.width);
-      auto height = static_cast<int>(visible.y + visible.height);
-      if (found == formats.begin() + count ||
-          vaCreateImage(display_, &*found, width, height, &image) != VA_STATUS_SUCCESS) {
-        return false;
-      }
-      if (vaGetImage(display_, source, 0, 0, static_cast<unsigned>(width),
-                     static_cast<unsigned>(height), image.image_id) != VA_STATUS_SUCCESS) {
-        vaDestroyImage(display_, image.image_id);
-        return false;
-      }
-    }
-    void *mapped = nullptr;
-    auto read =
-        image.num_planes >= 2 && vaMapBuffer(display_, image.buf, &mapped) == VA_STATUS_SUCCESS;
-    if (read) {
-      // Whole rows, since the mapping may be of memory the processor reads uncached.
-      const auto *base = static_cast<const uint8_t *>(mapped);
-      size_t bytes = tenBits ? 2 : 1;
-      for (uint32_t y = 0; y < visible.height; ++y) {
-        std::memcpy(luma + y * lumaStride,
-                    base + image.offsets[0] + (visible.y + y) * size_t{image.pitches[0]} +
-                        visible.x * bytes,
-                    visible.width * bytes);
-      }
-      for (uint32_t y = 0; y < (visible.height + 1u) / 2; ++y) {
-        std::memcpy(chroma + y * chromaStride,
-                    base + image.offsets[1] + (visible.y / 2 + y) * size_t{image.pitches[1]} +
-                        visible.x / 2 * 2 * bytes,
-                    (visible.width + 1u) / 2 * 2 * bytes);
-      }
-      vaUnmapBuffer(display_, image.buf);
-    }
-    vaDestroyImage(display_, image.image_id);
-    return read;
+    return copySurfaceSamples(display_, source, visible, tenBits, luma, lumaStride, chroma,
+                              chromaStride);
   }
 
   // Draws `visible`, the part of `source` the picture shows, into `into` as media::draw() does.
@@ -215,7 +279,7 @@ private:
         VA_STATUS_SUCCESS) {
       return false;
     }
-    target_ = std::make_unique<Surface>(display_, id);
+    target_ = std::make_unique<Surface>(owner_, id);
     width_ = width;
     height_ = height;
     return true;
@@ -334,6 +398,7 @@ private:
     }
   }
 
+  std::shared_ptr<Display> owner_;
   VADisplay display_;
   VAConfigID config_ = VA_INVALID_ID;
   VAContextID context_ = VA_INVALID_ID;
@@ -360,6 +425,14 @@ public:
                    size_t chromaStride) const override {
     return drawer_.copySamples(surface_->id, visible_, tenBits_, luma, lumaStride, chroma,
                                chromaStride);
+  }
+
+  // Once decoding it has finished, since what shares it reads it without waiting.
+  std::shared_ptr<const SharedSamples> share() const override {
+    if (vaSyncSurface(surface_->display->get(), surface_->id) != VA_STATUS_SUCCESS) {
+      return nullptr;
+    }
+    return std::make_shared<SurfaceSamples>(surface_, visible_, tenBits_);
   }
 
   Time pts = 0;
@@ -402,9 +475,9 @@ VAProfile profileFor(::media::VideoCodecProfile profile) {
 
 class Hardware : public VideoDecoder, public ::media::VaapiDecodeSurfaceHandler {
 public:
-  Hardware(std::unique_ptr<Display> display, const Track &track)
-      : display_(std::move(display)), drawer_(display_->get()), codec_(track.codec),
-        matrix_(track.matrix), fullRange_(track.fullRange) {}
+  Hardware(std::shared_ptr<Display> display, const Track &track)
+      : display_(std::move(display)), drawer_(display_), codec_(track.codec), matrix_(track.matrix),
+        fullRange_(track.fullRange) {}
 
   ~Hardware() override {
     // The decoder holds pictures on surfaces of the pool, which goes after it.
@@ -456,6 +529,10 @@ public:
   bool send(const Packet &packet) override {
     given_.reset();
     if (!decoder_ || packet.data.empty()) {
+      return false;
+    }
+    // The stream it was given is not all decoded, and would be lost.
+    if (waiting_ && (!run() || waiting_)) {
       return false;
     }
     auto stream = lengthSize_ ? startCodes(packet.data, lengthSize_) : packet.data;
@@ -524,11 +601,14 @@ public:
     sendHeader_ = !header_.empty();
   }
 
+  bool full() const override { return waiting_; }
+
   // ---- ::media::VaapiDecodeSurfaceHandler ----
 
   // A surface of the pool no picture holds, or a new one while the pool is smaller than the
   // decoder's references and kOutside; null when there is neither, which has the decoder stop
-  // until pictures are taken.
+  // until pictures are taken. Each is made to be exported, as one shared is (SurfaceSamples), so
+  // the driver never moves it to other memory to export it.
   std::unique_ptr<::media::VASurfaceHandle> CreateSurface() override {
     std::shared_ptr<Surface> free;
     for (auto &surface : pool_) {
@@ -539,10 +619,14 @@ public:
     }
     if (!free && pool_.size() < most_) {
       VASurfaceID id = VA_INVALID_ID;
+      VASurfaceAttrib exported{.type = VASurfaceAttribMemoryType,
+                               .flags = VA_SURFACE_ATTRIB_SETTABLE,
+                               .value = {.type = VAGenericValueTypeInteger,
+                                         .value = {.i = VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2}}};
       if (vaCreateSurfaces(display_->get(), format_, static_cast<unsigned>(size_.width()),
-                           static_cast<unsigned>(size_.height()), &id, 1, nullptr,
-                           0) == VA_STATUS_SUCCESS) {
-        free = std::make_shared<Surface>(display_->get(), id);
+                           static_cast<unsigned>(size_.height()), &id, 1, &exported,
+                           1) == VA_STATUS_SUCCESS) {
+        free = std::make_shared<Surface>(display_, id);
         pool_.push_back(free);
       }
     }
@@ -638,7 +722,7 @@ private:
     return true;
   }
 
-  std::unique_ptr<Display> display_;
+  std::shared_ptr<Display> display_;
   Drawer drawer_;
   Codec codec_;
   uint8_t matrix_;

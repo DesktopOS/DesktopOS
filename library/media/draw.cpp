@@ -273,6 +273,13 @@ void drawHalves(const Picture &picture, const Coefficients &coefficients, int sh
 }
 } // namespace
 
+std::shared_ptr<const SharedSamples> shareSamples(const Picture &picture) {
+  if (!picture.frame || picture.chroma != Picture::Chroma::kHalf420) {
+    return nullptr;
+  }
+  return picture.frame->share();
+}
+
 bool copySamples(const Picture &picture, uint8_t *luma, size_t lumaStride, uint8_t *chroma,
                  size_t chromaStride) {
   if (picture.width == 0 || picture.height == 0 || !luma || !chroma ||

@@ -139,6 +139,35 @@ bool recognized(std::span<const uint8_t> head);
 // (ISO/IEC 14496-12, fragmented or not), Matroska and WebM, and AAC in ADTS.
 std::unique_ptr<Container> open(std::shared_ptr<Source> source);
 
+// Where a picture's samples lie in the GPU's memory, linear, in bytes: luma `stride` bytes a row
+// from `offset`, and chroma `chromaStride` bytes a row from `chromaOffset`, laid out as
+// copySamples() lays them out.
+struct SampleLayout {
+  uint32_t offset = 0;
+  uint32_t stride = 0;
+  uint32_t chromaOffset = 0;
+  uint32_t chromaStride = 0;
+};
+
+// A picture's samples in the memory a GPU decoded them into, finished, for a compositor to sample
+// in place rather than have them copied out (shareSamples()). While it is held, the decoder decodes
+// no other picture into that memory. Any thread may use and let go of it, and it may outlast the
+// decoder.
+class SharedSamples {
+public:
+  virtual ~SharedSamples() = default;
+  // Stands for the memory, the same for every picture decoded into it, and expires once the memory
+  // has gone: what memory a buffer attached for an earlier picture holds.
+  virtual std::shared_ptr<const void> memory() const = 0;
+  // A descriptor standing for the memory (libgpu's desktop_gpu_resource_export), the caller's to
+  // close, with how the picture's samples lie in it; -1 where they cannot be given so.
+  virtual int exportMemory(SampleLayout &layout) const = 0;
+  // Copies them out as copySamples() copies a picture's, for where they cannot be sampled in
+  // place; false when the GPU could not give them.
+  virtual bool copy(uint8_t *luma, size_t lumaStride, uint8_t *chroma,
+                    size_t chromaStride) const = 0;
+};
+
 // A picture a GPU decoded, which stays on the GPU until it is drawn.
 class Frame {
 public:
@@ -149,6 +178,8 @@ public:
   // Reads its samples back as copySamples() copies a picture's; false when the GPU could not.
   virtual bool copySamples(uint8_t *luma, size_t lumaStride, uint8_t *chroma,
                            size_t chromaStride) const = 0;
+  // Its samples where the GPU decoded them, as shareSamples() gives them.
+  virtual std::shared_ptr<const SharedSamples> share() const { return nullptr; }
 };
 
 // A decoded picture, valid until the decoder that gave it is next used: planes of 8-bit samples,
@@ -179,6 +210,9 @@ public:
   virtual void drain() = 0;
   // Forgets what it decoded, as a seek does: the next packet sent begins decoding again.
   virtual void reset() = 0;
+  // Whether it holds part of the stream it cannot decode until pictures shared (shareSamples())
+  // are let go, which it decodes as receive() is next called. Nothing may be sent meanwhile.
+  virtual bool full() const { return false; }
 };
 
 // A decoder for `track`'s pictures, or null for a codec the system does not decode: H.264, HEVC,
@@ -221,6 +255,12 @@ std::unique_ptr<AudioDecoder> openAudio(const Track &track);
 // give.
 bool copySamples(const Picture &picture, uint8_t *luma, size_t lumaStride, uint8_t *chroma,
                  size_t chromaStride);
+
+// A 4:2:0 picture's samples where a GPU decoded them, once decoding them has finished, for a
+// compositor to sample in place (Window::attachSamples), with the picture's size, depth and colors;
+// null for a picture decoded on the processor, or one the GPU cannot give so. Holding it keeps the
+// decoder from decoding into its memory, so a decoder whose pictures are all held stops (full()).
+std::shared_ptr<const SharedSamples> shareSamples(const Picture &picture);
 
 // Draws `picture` into `into`, `width` by `height` 32-bit pixels in the system's order (Skia's N32)
 // with `rowBytes` between rows, turned `rotation` degrees clockwise and scaled to fill them,
