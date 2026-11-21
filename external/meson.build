@@ -468,8 +468,15 @@ libc_sources = files(
   'llvm-project/libc/src/locale/setlocale.cpp',
   'llvm-project/libc/src/locale/uselocale.cpp',
   'llvm-project/libc/src/stdio/baremetal/fprintf.cpp',
+  # What the compiler may make of a printf or fprintf call whose format it can read, since the
+  # kernel is hosted (preproc_flags in the top-level meson.build).
+  'llvm-project/libc/src/stdio/baremetal/fputc.cpp',
+  'llvm-project/libc/src/stdio/baremetal/fputs.cpp',
+  'llvm-project/libc/src/stdio/baremetal/fwrite.cpp',
   'llvm-project/libc/src/stdio/baremetal/printf.cpp',
   'llvm-project/libc/src/stdio/baremetal/printf_modular.cpp',
+  'llvm-project/libc/src/stdio/baremetal/putchar.cpp',
+  'llvm-project/libc/src/stdio/baremetal/puts.cpp',
   'llvm-project/libc/src/stdio/baremetal/stderr.cpp',
   'llvm-project/libc/src/stdio/baremetal/stdout.cpp',
   'llvm-project/libc/src/stdio/baremetal/vfprintf.cpp',

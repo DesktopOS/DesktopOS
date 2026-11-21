@@ -371,8 +371,15 @@ arch_preproc_flags = {
   'aarch64': [],
 }
 
+# Hosted rather than -ffreestanding, as user space is and as Linux is on these architectures, so the
+# compiler may treat the C library's functions as builtins, copying a few bytes inline rather than
+# calling memcpy. It may also call those it knows of, and the kernel defines them: memcpy, memmove,
+# memset, memcmp and strlen from llvm-libc, which kernel_libc compiles freestanding so none calls
+# itself, and malloc, calloc, realloc, free, abort and what printf and fprintf become; a call to any
+# other fails the link.
+# No C++ runs before the MMU is on, where llvm-libc's unaligned loads and stores would fault on
+# aarch64.
 preproc_flags = standard_flags + kernel_target_flags + arch_preproc_flags[arch] + [
-  '-ffreestanding',
   '-fexceptions',
   '-D__ELF__',
   '-D__LLVM_LIBC__=1',

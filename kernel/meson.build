@@ -253,13 +253,16 @@ kernel_runtime = static_library(
 )
 
 # llvm-libc uses upstream's C++23 dialect. Its source list is in external/meson.build.
-# Suppress warnings from external sources built with our target flags.
+# Suppress warnings from external sources built with our target flags. Freestanding, as llvm-libc
+# builds itself, which also keeps its memcpy and the rest from being compiled into calls to
+# themselves.
 kernel_libc = static_library(
   'kernel_libc',
   libc_sources,
   sources: libc_generated_headers,
   cpp_args: c_flags + kernel_flags + kernel_file_prefix + kernel_include + libc_flags + [
     '-std=gnu++23',
+    '-ffreestanding',
     '-w',
   ],
 )

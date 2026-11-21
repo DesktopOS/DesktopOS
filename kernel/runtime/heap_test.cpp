@@ -38,13 +38,18 @@ void heapSelfTest() {
     free(allocations[i]);
   }
 
-  auto zeroed = static_cast<unsigned char *>(calloc(4096, 2));
+  // calloc and posix_memalign through pointers the compiler cannot see through. It knows them, so
+  // it would take calloc's memory as zero without reading it, and an allocation compared only with
+  // null as having succeeded without making it.
+  void *(*volatile zeroing)(size_t, size_t) = calloc;
+  int (*volatile aligning)(void **, size_t, size_t) = posix_memalign;
+  auto zeroed = static_cast<unsigned char *>(zeroing(4096, 2));
   assert(zeroed);
   for (size_t i = 0; i < 8192; ++i) {
     assert(!zeroed[i]);
   }
   free(zeroed);
-  assert(!calloc(SIZE_MAX, 2));
+  assert(!zeroing(SIZE_MAX, 2));
 
   auto growing = static_cast<unsigned char *>(malloc(127));
   assert(growing);
@@ -66,7 +71,7 @@ void heapSelfTest() {
   }
 
   void *unchanged = reinterpret_cast<void *>(1);
-  assert(posix_memalign(&unchanged, 3, 64) == EINVAL);
+  assert(aligning(&unchanged, 3, 64) == EINVAL);
   assert(unchanged == reinterpret_cast<void *>(1));
   DbgPrintf("Kernel heap self test passed");
 }
