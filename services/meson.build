@@ -966,6 +966,19 @@ activation_test = executable(
 )
 test('window activation', activation_test)
 
+# Where carried windows were dropped, for their programs to use once, with the clock passed in.
+placements_test = executable(
+  'placements-test',
+  files('compositor/placements_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('carried window placement', placements_test)
+
 # Application playback owns one device connection and mixes shared input pools.
 capnp_schemas += {'playback': 'services/audio/playback.capnp'}
 program_libraries += {'Audio': ['settings', 'bar']}

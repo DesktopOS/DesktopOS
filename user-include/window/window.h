@@ -196,6 +196,10 @@ struct Event {
   uint8_t dragActions = 0;
   uint8_t dragAction = 0;
   std::vector<std::string> formats;
+  // kDragEnded of a drag that carried a window, released over nothing that took it: the place a
+  // window of this program goes, opened there by open() or moved there by place(); zero for none.
+  // See services/windows.md, Carrying a window.
+  uint32_t placement = 0;
   // kCommand: the id of the command to run.
   std::string command;
 };
@@ -429,12 +433,16 @@ public:
   // kFloating opens it floating in the middle, apart from what is remembered for its application's
   // other windows. False for a panel or overlay asking for either.
   //
+  // `placement`, from a kDragEnded of a drag of this program's that carried a window, opens a
+  // tiled window where that drag was released, in place of `presentation`; one that lapsed or was
+  // used is ignored. See services/windows.md, Carrying a window.
+  //
   // Opening a tiled window first joins the program's application's single instance, once
   // (open::join, services/open.md#single-instances): a copy started while the instance runs hands
   // it an empty opening and ends here, and the instance's later openings bring its newest tiled
   // window forward unless the program follows them itself (open::follow).
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
-                         Presentation presentation = Presentation::kNormal);
+                         Presentation presentation = Presentation::kNormal, uint32_t placement = 0);
 
   // Opens the panel of one output, by the identifier Compositor.outputs gives it, as a shell does
   // for each output in use. open() with Role::kPanel opens the first output's.
@@ -602,7 +610,9 @@ public:
   // close once it hears kDragEnded. False on refusal, as when the button has already come up.
   // `files`, files and folders this program sees, are handed to the program whose window the drag
   // is dropped on, which sees them from then on (window/drag.h's DragFile); their paths count
-  // toward the clipboard's bytes.
+  // toward the clipboard's bytes. `carries` says the drag carries a window of this program, as a
+  // tab torn out of a strip does, which a release over nothing that takes it places: kDragEnded
+  // then has a placement for open() or place() (services/windows.md, Carrying a window).
   // acceptDrag answers a kDragEnter or kDragMotion with the action a drop there would take, or
   // kDragNone. dropped reads what a drag dropped here holds, after kDrop, leaving `into` as it
   // was on failure; files it carried are this program's by the time it answers. cancelDrag ends a
@@ -610,10 +620,15 @@ public:
   base::Async<bool> drag(std::vector<ClipboardItem> items, uint8_t actions, DragIcon size = {},
                          Window *icon = nullptr);
   base::Async<bool> drag(std::vector<ClipboardItem> items, std::vector<DragFile> files,
-                         uint8_t actions, DragIcon size = {}, Window *icon = nullptr);
+                         uint8_t actions, DragIcon size = {}, Window *icon = nullptr,
+                         bool carries = false);
   base::Async<bool> acceptDrag(uint8_t action);
   base::Async<bool> dropped(std::vector<ClipboardItem> &into);
   base::Async<bool> cancelDrag();
+  // Moves this tiled window where a drag of this program's that carried a window was released,
+  // as dropping its caption there would, given the kDragEnded's placement. False for one that
+  // lapsed, was used or is another program's, and for a window that is not tiled or is a dialog.
+  base::Async<bool> place(uint32_t placement);
   // Waits for a program given `windows:automate` to ask for this window's controls
   // (Compositor.automate) and returns this window's end of the channel it asked for, on which the
   // window serves Automation (library/automation/automation.capnp); call it again for the next.
@@ -715,8 +730,8 @@ private:
   // given by released().
   void noteReleased(std::span<const uint32_t> identifiers);
   // open() and openPanel(): the window asked of the compositor, and attached.
-  base::Async<bool> create(const char *title, Role role, Presentation presentation,
-                           uint32_t output);
+  base::Async<bool> create(const char *title, Role role, Presentation presentation, uint32_t output,
+                           uint32_t placement = 0);
   struct State;
 
   base::Executor &executor_;

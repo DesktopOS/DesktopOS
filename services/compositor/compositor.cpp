@@ -21,6 +21,7 @@
 #include "layout.h"
 #include "night.h"
 #include "pacing.h"
+#include "placements.h"
 #include "popup.h"
 #include "profile.h"
 #include "recovery.h"
@@ -73,6 +74,7 @@
 #include <icons/window.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <open.rpc.h>
@@ -904,23 +906,27 @@ public:
   //
   // `dragIcon` makes the overlay the icon of the drag under way, at `popup`, which follows the
   // pointer until the drag ends; see startDrag.
+  //
+  // `placement` puts a tiled window where a drag of `session`'s that carried a window left a
+  // place (Compositor.createWindow's `placement`); see placeAt.
   desktop::ChannelHandle
   createWindow(std::string title, ::WindowRole role, std::string application, uint64_t session,
                Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0, Rectangle popup = {},
                bool tooltip = false, ::Presentation presentation = ::Presentation::NORMAL,
                const Hud *hud = nullptr, bool menu = false, bool dragIcon = false,
-               bool modeless = false, uint32_t panelOutput = 0);
+               bool modeless = false, uint32_t panelOutput = 0, uint32_t placement = 0);
 
   // Drag and drop (services/windows.md, Drag and drop). startDrag handles Window.drag from
   // `window`, of `application`'s, whose buffers `payer` pays for: the seat carries the drag, the
   // screen holds its items until a drop hands them to the window it lands on, and an icon size
-  // makes `icon` a window drawn under the pointer, its hotspot on the pointer's tip. False with
-  // `error` set for a drag that cannot start. acceptDrag and cancelDrag handle Window.acceptDrag
-  // and Window.cancelDrag; dropped is what the last drop on `window` holds, or null.
+  // makes `icon` a window drawn under the pointer, its hotspot on the pointer's tip. `carries`
+  // says the drag carries a window (services/windows.md, Carrying a window). False with `error`
+  // set for a drag that cannot start. acceptDrag and cancelDrag handle Window.acceptDrag and
+  // Window.cancelDrag; dropped is what the last drop on `window` holds, or null.
   bool startDrag(uint32_t window, std::string application, uint64_t session, Payer payer,
                  std::vector<desktop::window::ClipboardItem> items,
                  std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t iconWidth,
-                 uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY,
+                 uint32_t iconHeight, uint32_t hotspotX, uint32_t hotspotY, bool carries,
                  desktop::ChannelHandle &icon, desktop::SystemCallError &error);
   bool acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallError &error);
   const std::vector<desktop::window::ClipboardItem> *dropped(uint32_t window) const {
@@ -932,6 +938,10 @@ public:
   droppedOnceGiven(uint32_t window);
   // Ends the drag under way without a drop: any drag for zero, or only one `source` started.
   void cancelDrag(uint32_t source = 0);
+
+  // Handles Window.place for `window`, a tiled window of the program `session`: moves it where the
+  // drag `placement` names left it. kNotFound for a placement the program does not hold.
+  desktop::SystemCallError placeWindow(uint32_t window, uint64_t session, uint32_t placement);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, uint64_t session,
                                    Payer payer, int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
@@ -1310,8 +1320,10 @@ public:
   void hint(uint32_t key, const Rectangle &area, uint64_t now);
 
   // Where a window would float with its caption centered on a point of the area below the panel,
-  // in logical units, at its preferred size or half the area's.
+  // in logical units, at its preferred size or half the area's: floatAround for a window the
+  // workspaces hold, or none, and floatingAt for one `width` by `height`.
   Rectangle floatAround(uint32_t window, int32_t x, int32_t y);
+  static Rectangle floatingAt(uint32_t width, uint32_t height, int32_t x, int32_t y);
 
   // Where a window dragged to a point of output `key`, in logical units, would be sent: its
   // panel's target for another workspace under the point, with `shown` set to it in output pixels.
@@ -1991,6 +2003,31 @@ private:
   // there, or nowhere.
   void endDrag(uint32_t target);
 
+  // Carrying a window (services/windows.md, Carrying a window). A place is a point of a
+  // workspace, in the logical units of its area below the panel; what dropping a window there
+  // does is decided as the window goes, since the arrangement may have changed by then.
+  struct Place {
+    uint32_t workspace = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+  };
+  // Where a window carried to the pointer would go if it were released now, with `key` set to the
+  // output it is over and `shown` to where it would go there, in that output's pixels; nothing
+  // over the panel, a fullscreen workspace, or nowhere a window could go.
+  std::optional<Place> carriedPlace(uint32_t &key, Rectangle &shown);
+  // Shows where the window the drag under way carries would go while nothing takes the drag, and
+  // its icon only then.
+  void followCarried();
+  // Moves `window`, tiled or floating, to `place`, as dropping its caption there would, and focuses
+  // it. False, changing nothing, where the workspace has gone.
+  bool placeAt(uint32_t window, const Place &place);
+
+  // Whether the drag under way carries a window, whether it shows where that window would go, and
+  // the places drags that carried one left.
+  bool dragCarries_ = false;
+  bool carriedShown_ = false;
+  desktop::compositor::Placements<Place> placements_;
+
   // Which Shift and Control keys are down, which narrow what a drag offers.
   bool leftShift_ = false;
   bool rightShift_ = false;
@@ -2635,7 +2672,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                             uint32_t parent, uint32_t popupOwner, Rectangle popup,
                                             bool tooltip, ::Presentation presentation,
                                             const Hud *hud, bool menu, bool dragIcon, bool modeless,
-                                            uint32_t panelOutput) {
+                                            uint32_t panelOutput, uint32_t placement) {
   auto panel = role == ::WindowRole::PANEL;
   auto trusted = role == ::WindowRole::TRUSTED;
   // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
@@ -2757,6 +2794,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
           return requestFullscreen(identifier, enabled, fullscreen, error);
         });
     service->allowActivate([this, identifier, session] { return activate(identifier, session); });
+    service->allowPlace([this, identifier, session](uint32_t placement) {
+      return placeWindow(identifier, session, placement);
+    });
   }
   if (!overlay) {
     service->setMenu([this, identifier, application, session,
@@ -2800,11 +2840,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         [this, identifier, application, session,
          payer](std::vector<desktop::window::ClipboardItem> items,
                 std::vector<desktop::window::DragFile> files, uint8_t actions, uint32_t width,
-                uint32_t height, uint32_t hotspotX, uint32_t hotspotY, desktop::ChannelHandle &icon,
-                desktop::SystemCallError &error) {
+                uint32_t height, uint32_t hotspotX, uint32_t hotspotY, bool carries,
+                desktop::ChannelHandle &icon, desktop::SystemCallError &error) {
           return startDrag(identifier, application, session, payer, std::move(items),
-                           std::move(files), actions, width, height, hotspotX, hotspotY, icon,
-                           error);
+                           std::move(files), actions, width, height, hotspotX, hotspotY, carries,
+                           icon, error);
         },
         [this, identifier](uint8_t action, desktop::SystemCallError &error) {
           return acceptDrag(identifier, action, error);
@@ -2902,6 +2942,13 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                                               : Request::kNormal;
     auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
+
+    // Where a window this program carried was dropped outweighs everything else: a person put it
+    // there. It goes there from wherever it opened, as a window dragged there by its caption would.
+    if (auto place =
+            placement ? placements_.take(placement, session, monotonicNow()) : std::nullopt) {
+      placeAt(identifier, *place);
+    }
     if (workspaces_.shown().fullScreen() == identifier) {
       // As the fullscreen command does: no closing image, workspace slide or drop hint may cover
       // the fullscreen app.
@@ -3489,7 +3536,7 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
                        std::vector<desktop::window::ClipboardItem> items,
                        std::vector<desktop::window::DragFile> files, uint8_t actions,
                        uint32_t iconWidth, uint32_t iconHeight, uint32_t hotspotX,
-                       uint32_t hotspotY, desktop::ChannelHandle &icon,
+                       uint32_t hotspotY, bool carries, desktop::ChannelHandle &icon,
                        desktop::SystemCallError &error) {
   if (trusted_ || !seat_.canDrag(window)) {
     error = desktop::SystemCallError::kNotReady;
@@ -3521,11 +3568,13 @@ bool Screen::startDrag(uint32_t window, std::string application, uint64_t sessio
   dragItems_ = std::move(items);
   dragFiles_ = std::move(files);
   dragSession_ = session;
+  dragCarries_ = carries;
   dropItems_.clear();
   dropTarget_ = 0;
   deliver(deliveries);
   drawn_ = seat_.pointing();
   redecorate();
+  followCarried();
   recursor();
   return true;
 }
@@ -3539,6 +3588,7 @@ bool Screen::acceptDrag(uint32_t window, uint8_t action, desktop::SystemCallErro
     error = desktop::SystemCallError::kInvalid;
     return false;
   }
+  followCarried();
   recursor();
   return true;
 }
@@ -3604,7 +3654,8 @@ void Screen::moveDragIcon() {
   if (!dragIcon_ || found == overlays_.end()) {
     return;
   }
-  auto area = dragIconArea();
+  // A window carried to something that takes it is shown there by what took it.
+  auto area = dragCarries_ && seat_.dragAction() ? Rectangle{} : dragIconArea();
   if (area == found->area) {
     return;
   }
@@ -3647,6 +3698,11 @@ void Screen::endDrag(uint32_t target) {
   dragItems_.clear();
   dragFiles_.clear();
   dragSession_ = 0;
+  if (dragCarries_) {
+    dragCarries_ = false;
+    carriedShown_ = false;
+    hint(0, {}, 0);
+  }
 
   // Off the screen at once; its client closes it once it hears the drag ended.
   if (auto *entry = entryFor(dragIcon_)) {
@@ -3659,6 +3715,96 @@ void Screen::endDrag(uint32_t target) {
   drawn_ = seat_.pointing();
   redecorate();
   recursor();
+}
+
+std::optional<Screen::Place> Screen::carriedPlace(uint32_t &key, Rectangle &shown) {
+  // No window the workspaces hold has this number: windows are numbered from one up.
+  constexpr uint32_t kCarried = std::numeric_limits<uint32_t>::max();
+  key = outputUnder(seat_.x(), seat_.y());
+  auto *over = workspaces_.shownOn(key);
+  if (over == nullptr || over->fullScreen()) {
+    return std::nullopt;
+  }
+  auto x = workspaceX(key, seat_.x());
+  auto y = workspaceY(key, seat_.y());
+  auto drop = over->layout.dropAt(kCarried, x, y);
+  Rectangle area;
+  if (drop.floats) {
+    using desktop::compositor::Frame;
+    area = floatingAt(std::max(over->layout.width() / 2, Frame::kMinimumWidth),
+                      std::max(over->layout.height() / 2, Frame::kMinimumHeight), x, y);
+  } else if (drop.beside) {
+    area = drop.area;
+  } else {
+    return std::nullopt;
+  }
+  shown = onScreen(key, area);
+  return Place{over->identifier, x, y};
+}
+
+void Screen::followCarried() {
+  if (!dragCarries_) {
+    return;
+  }
+  uint32_t key = 0;
+  Rectangle shown;
+  auto taken = seat_.dragAction() != desktop::window::kDragNone;
+  carriedShown_ = !taken && carriedPlace(key, shown).has_value();
+  hint(key, carriedShown_ ? shown : Rectangle{},
+       carriedShown_ && onGpu(outputAt(key)) ? monotonicNow() : 0);
+  moveDragIcon();
+}
+
+bool Screen::placeAt(uint32_t window, const Place &place) {
+  auto position = workspaces_.find(place.workspace);
+  if (position >= workspaces_.count()) {
+    return false;
+  }
+  auto &over = workspaces_.at(position);
+  carryTo(window, over);
+  auto *home = workspaces_.holding(window);
+  if (home != &over) {
+    return false;
+  }
+
+  // As a caption dropped there: over a stack's caption it joins it, near an edge it takes that
+  // half, and in the middle it floats with its caption under the point, unless it is already
+  // where it would go.
+  auto drop = over.layout.dropAt(window, place.x, place.y);
+  auto floating = over.floating.holds(window);
+  if (drop.floats && floating) {
+    auto area = floatAround(window, place.x, place.y);
+    over.floating.move(window, area.x, area.y);
+    raise(over.floating, window);
+    arrange(window, Motion::kEase);
+    focus(window);
+  } else if (drop.floats) {
+    toFloating(window, floatAround(window, place.x, place.y));
+  } else if (drop.beside) {
+    toTiled(window, drop);
+  } else {
+    if (over.layout.holds(window)) {
+      over.layout.select(window);
+    }
+    arrange(window, Motion::kEase);
+    focus(window);
+  }
+  if (onGpu(outputAt(over.output))) {
+    outputAt(over.output)
+        .scene.confirmDrop(onScreen(over.output, over.areaOf(window)), monotonicNow());
+  }
+  wake();
+  return true;
+}
+
+desktop::SystemCallError Screen::placeWindow(uint32_t window, uint64_t session,
+                                             uint32_t placement) {
+  auto place = placements_.take(placement, session, monotonicNow());
+  if (!place) {
+    return desktop::SystemCallError::kNotFound;
+  }
+  placeAt(window, *place);
+  return desktop::SystemCallError::kSuccess;
 }
 
 bool Screen::capturePointer(uint32_t identifier, bool enabled) {
@@ -3725,7 +3871,9 @@ void Screen::recursor() {
       name = desktop::icons::cursors::kDragLink;
       break;
     default:
-      name = desktop::icons::cursors::kNotAllowed;
+      // A carried window released where nothing takes it still goes somewhere.
+      name =
+          carriedShown_ ? desktop::icons::cursors::kDragMove : desktop::icons::cursors::kNotAllowed;
       break;
     }
   }
@@ -3949,6 +4097,21 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   std::vector<Delivery> deliveries;
   auto gesture = seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal,
                                deliveries, scrollPhase);
+
+  // A drag that carried a window, released over nothing that took it, leaves where it was for a
+  // window of its program to go, which its source hears with the end.
+  if (gesture.dragEnded && dragCarries_ && !gesture.dropTarget) {
+    uint32_t key = 0;
+    Rectangle shown;
+    if (auto place = carriedPlace(key, shown)) {
+      auto number = placements_.keep(dragSession_, *place, monotonicNow());
+      for (auto &delivery : deliveries) {
+        if (delivery.event.kind == desktop::compositor::Input::kDragEnded) {
+          delivery.event.placement = number;
+        }
+      }
+    }
+  }
   deliver(deliveries);
 
   // A drag's icon follows the pointer, and goes when the release ends it, its items to the window
@@ -3957,6 +4120,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     endDrag(gesture.dropTarget);
   } else if (seat_.dragSource()) {
     moveDragIcon();
+    followCarried();
   }
   if (button && action == static_cast<uint8_t>(::ButtonAction::PRESS)) {
     // The menu focus was in, through any of its submenus, unless focus is in it still.
@@ -5785,6 +5949,10 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
     width = entry->preferredWidth;
     height = entry->preferredHeight;
   }
+  return floatingAt(width, height, x, y);
+}
+
+Rectangle Screen::floatingAt(uint32_t width, uint32_t height, int32_t x, int32_t y) {
   auto caption = static_cast<int32_t>(desktop::compositor::Frame::kCaptionHeight);
   auto left = std::max(0, x - static_cast<int32_t>(width / 2));
   auto top = std::max(0, y - caption / 2);
@@ -8352,9 +8520,11 @@ public:
       co_return;
     }
 
+    // A placement means something only for a tiled window, and only to the program it was left for.
+    auto placement = role == ::WindowRole::TILED ? context.params().getPlacement() : 0;
     auto window = screen_.createWindow(title.cStr(), role, application_, session_, std::move(payer),
                                        0, 0, {}, false, presentation, nullptr, false, false, false,
-                                       context.params().getOutput());
+                                       context.params().getOutput(), placement);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

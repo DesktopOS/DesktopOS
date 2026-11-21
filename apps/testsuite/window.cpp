@@ -1093,6 +1093,7 @@ base::Task dragTests(Harness &test) {
     std::vector<window::ClipboardItem> items;
     std::vector<window::DragFile> files;
     uint8_t actions = 0;
+    bool carries = false;
     unsigned calls = 0;
   } started;
   uint8_t accepted = 0xff;
@@ -1102,11 +1103,12 @@ base::Task dragTests(Harness &test) {
   unsigned canceled = 0;
   test.service.allowDrag(
       [&](std::vector<window::ClipboardItem> items, std::vector<window::DragFile> files,
-          uint8_t actions, uint32_t, uint32_t, uint32_t, uint32_t, desktop::ChannelHandle &,
-          SystemCallError &) {
+          uint8_t actions, uint32_t, uint32_t, uint32_t, uint32_t, bool carries,
+          desktop::ChannelHandle &, SystemCallError &) {
         started.items = std::move(items);
         started.files = std::move(files);
         started.actions = actions;
+        started.carries = carries;
         ++started.calls;
         return true;
       },
@@ -1123,7 +1125,7 @@ base::Task dragTests(Harness &test) {
   test.check(co_await test.window.drag({{"text/uri-list", "file:///Home/a"}, {"text/plain", "a"}},
                                        window::kDragCopy | window::kDragMove) &&
                  started.calls == 1 && started.actions == 3 && started.items.size() == 2 &&
-                 started.items[0].format == "text/uri-list",
+                 started.items[0].format == "text/uri-list" && !started.carries,
              "a drag reaches the compositor with its items and actions");
   test.check(co_await test.window.drag({{"text/plain", "a"}},
                                        {{"/Home/a", true}, {"/Home/b", false}},
@@ -1132,6 +1134,10 @@ base::Task dragTests(Harness &test) {
                  started.files[0] == window::DragFile{"/Home/a", true} &&
                  started.files[1] == window::DragFile{"/Home/b", false},
              "a drag reaches the compositor with the files it hands over");
+  test.check(co_await test.window.drag({{"chromium/x-window-drag", ""}}, {}, window::kDragMove, {},
+                                       nullptr, true) &&
+                 started.calls == 3 && started.carries,
+             "a drag says it carries a window");
   auto rawDrag = [&](std::vector<window::ClipboardItem> items, uint8_t actions, uint32_t width,
                      uint32_t height, std::vector<std::string> paths = {}) {
     auto request = test.raw.dragRequest();
@@ -1168,12 +1174,12 @@ base::Task dragTests(Harness &test) {
           wide.status() == SystemCallError::kInvalid && flat.status() == SystemCallError::kInvalid,
       "the service refuses a drag offering nothing, an unknown action or a bad icon size");
   test.check(latin.status() == SystemCallError::kIllegalSequence &&
-                 large.status() == SystemCallError::kInvalid && started.calls == 2,
+                 large.status() == SystemCallError::kInvalid && started.calls == 3,
              "and items the clipboard would refuse, before the compositor sees them");
   test.check(relative.status() == SystemCallError::kInvalid &&
                  parent.status() == SystemCallError::kInvalid &&
                  many.status() == SystemCallError::kInvalid &&
-                 heavy.status() == SystemCallError::kInvalid && started.calls == 2,
+                 heavy.status() == SystemCallError::kInvalid && started.calls == 3,
              "and files that are not absolute paths, too many, or past the clipboard's bytes");
 
   test.check(co_await test.window.acceptDrag(window::kDragMove) && accepted == window::kDragMove,
@@ -1192,6 +1198,17 @@ base::Task dragTests(Harness &test) {
              "what was dropped is read, bytes as they are");
   test.check(co_await test.window.cancelDrag() && canceled == 1, "a cancel reaches the compositor");
 
+  // A window that may not be placed refuses; one that may hears the placement, and the compositor's
+  // refusal reaches it.
+  test.check(!co_await test.window.place(5), "a service without placing refuses to place");
+  uint32_t placed = 0;
+  test.service.allowPlace([&](uint32_t placement) {
+    placed = placement;
+    return placement == 5 ? SystemCallError::kSuccess : SystemCallError::kNotFound;
+  });
+  test.check(co_await test.window.place(5) && placed == 5, "a placement reaches the compositor");
+  test.check(!co_await test.window.place(6) && placed == 6, "and its refusal reaches the window");
+
   // The drag's events carry their actions and formats through the protocol.
   compositor::Event enter;
   enter.kind = compositor::Input::kDragEnter;
@@ -1204,13 +1221,18 @@ base::Task dragTests(Harness &test) {
   drop.kind = compositor::Input::kDrop;
   drop.dragAction = window::kDragLink;
   test.service.post(drop);
+  compositor::Event ended;
+  ended.kind = compositor::Input::kDragEnded;
+  ended.placement = 9;
+  test.service.post(ended);
   std::vector<window::Event> events;
-  test.check(co_await test.window.input(events) && events.size() == 2 &&
+  test.check(co_await test.window.input(events) && events.size() == 3 &&
                  events[0].kind == window::Input::kDragEnter && events[0].x == 7 &&
                  events[0].dragActions == 5 && events[0].formats == enter.formats &&
                  events[1].kind == window::Input::kDrop &&
-                 events[1].dragAction == window::kDragLink,
-             "drag events arrive with their actions and formats");
+                 events[1].dragAction == window::kDragLink &&
+                 events[2].kind == window::Input::kDragEnded && events[2].placement == 9,
+             "drag events arrive with their actions, formats and placement");
 
   // The toolkit's reader answers a drag over a table with what the table chooses, and gives it what
   // a drop there holds.

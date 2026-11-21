@@ -53,4 +53,9 @@ struct DragFile {
 
 // The most files one drag hands over.
 inline constexpr size_t kMaximumDragFiles = 64;
+
+// How long, from the release, the place a drag that carried a window left (Event::placement) can
+// be used: by Window::open for a new window or Window::place for an open one. See
+// services/windows.md, Carrying a window.
+inline constexpr uint64_t kPlacementMicroseconds = 5'000'000;
 } // namespace desktop::window

@@ -198,12 +198,13 @@ namespace {
 }
 } // namespace
 
-base::Async<bool> Window::open(const char *title, Role role, Presentation presentation) {
+base::Async<bool> Window::open(const char *title, Role role, Presentation presentation,
+                               uint32_t placement) {
   if (role != Role::kTiled) {
     co_return co_await create(title, role, presentation, 0);
   }
   joinInstance(executor_);
-  if (!co_await create(title, role, presentation, 0)) {
+  if (!co_await create(title, role, presentation, 0, placement)) {
     co_return false;
   }
   std::lock_guard lock(windowsMutex);
@@ -216,7 +217,7 @@ base::Async<bool> Window::openPanel(const char *title, uint32_t output) {
 }
 
 base::Async<bool> Window::create(const char *title, Role role, Presentation presentation,
-                                 uint32_t output) {
+                                 uint32_t output, uint32_t placement) {
   if (state_ || acquiring_) {
     co_return false;
   }
@@ -249,6 +250,7 @@ base::Async<bool> Window::create(const char *title, Role role, Presentation pres
     request.setRole(roleOf(role));
     request.setPresentation(presentationOf(presentation));
     request.setOutput(output);
+    request.setPlacement(placement);
 
     // This program pays for its own buffers. The handle lets the compositor make it do so and
     // nothing else; kTransfer is only what sending it takes.
@@ -806,6 +808,16 @@ base::Async<bool> Window::activate() {
   co_return answer.ok();
 }
 
+base::Async<bool> Window::place(uint32_t placement) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.placeRequest();
+  request.setPlacement(placement);
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                       Rectangle *granted) {
   if (!state_) {
@@ -1046,7 +1058,7 @@ base::Async<bool> Window::drag(std::vector<ClipboardItem> items, uint8_t actions
   co_return co_await drag(std::move(items), {}, actions, size, icon);
 }
 base::Async<bool> Window::drag(std::vector<ClipboardItem> items, std::vector<DragFile> files,
-                               uint8_t actions, DragIcon size, Window *icon) {
+                               uint8_t actions, DragIcon size, Window *icon, bool carries) {
   size_t bytes = 0;
   for (const auto &item : items) {
     bytes += item.data.size();
@@ -1076,6 +1088,7 @@ base::Async<bool> Window::drag(std::vector<ClipboardItem> items, std::vector<Dra
   request.setIconHeight(drawn ? size.height : 0);
   request.setHotspotX(size.hotspotX);
   request.setHotspotY(size.hotspotY);
+  request.setCarries(carries);
   auto answer = co_await request.send();
   if (!answer.ok() || !valid()) {
     co_return false;
@@ -1236,6 +1249,7 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.time = event.getTime();
     carried.dragActions = event.getDragActions();
     carried.dragAction = event.getDragAction();
+    carried.placement = event.getPlacement();
     for (auto format : event.getFormats()) {
       carried.formats.emplace_back(format.cStr(), format.size());
     }

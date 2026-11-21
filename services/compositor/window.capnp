@@ -163,7 +163,8 @@ enum InputKind {
 
   # To the window a drag came from: it ended, with the action the target took in `dragAction`, or
   # none when nothing took it or it was canceled. A move leaves the source to remove what it moved,
-  # where the target has not.
+  # where the target has not. A drag that carried a window and was released where nothing took it
+  # has `placement`.
   dragEnded @27;
 
   # Run the command `command` names, one this window gave with Window.setCommands, as its own keys
@@ -282,6 +283,11 @@ struct InputEvent {
 
   # For `command`, the id of the command to run.
   command @18 :Text;
+
+  # For dragEnded, where a drag that carried a window (Window.drag's `carries`) was released over
+  # nothing that took it: the place a window of this program opened with Compositor.createWindow's
+  # `placement`, or moved with Window.place, goes. Zero for none.
+  placement @20 :UInt32;
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -687,8 +693,15 @@ interface Compositor {
   #
   # `presentation` asks how a tiled window opens; see Presentation. kInvalid for the panel or an
   # overlay asking for anything but normal, and kIllegalSequence for a title that is not UTF-8.
+  #
+  # `placement` opens a tiled window where a drag of this program that carried a window was
+  # released (InputEvent.placement), as dropping a window's caption there would put it, in place of
+  # `presentation`. A placement is used once, by the program whose drag left it, within
+  # window::kPlacementMicroseconds of the release; one that is not, or that names a workspace since
+  # deleted, is ignored, and the window opens as any other. See services/windows.md, Carrying a
+  # window.
   createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
-                   presentation :Presentation = normal, output :UInt32 = 0)
+                   presentation :Presentation = normal, output :UInt32 = 0, placement :UInt32 = 0)
       -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close and returns how many were asked.
@@ -1216,6 +1229,12 @@ interface Window {
   # one may only read: the Open service gives them (Open.give) before that window can read what was
   # dropped. A drop on a window of the same program gives nothing.
   #
+  # With `carries`, the drag carries a window of this program, as a tab torn out of a browser's tab
+  # strip does. While it is over nothing that takes it, the compositor shows where a window would go
+  # if it were dropped there, as it does for a window dragged by its caption, and the icon only then.
+  # Released there, it ends with no action and with a `placement` (InputEvent.placement) for the
+  # window to open or move there. See services/windows.md, Carrying a window.
+  #
   # The items are held to the clipboard's bounds and checked as writeClipboard checks them, with
   # the same errors, and the files' paths count toward its bytes. kInvalid also for no action, an
   # icon over window::kMaximumDragIcon a side, more than window::kMaximumDragFiles files or a path
@@ -1224,7 +1243,7 @@ interface Window {
   # has no drag and drop; and kNoMemory if the icon cannot be made. See services/windows.md, Drag
   # and drop.
   drag @25 (items :List(ClipboardItem), actions :UInt8, iconWidth :UInt32, iconHeight :UInt32,
-            hotspotX :UInt32, hotspotY :UInt32, files :List(DraggedFile))
+            hotspotX :UInt32, hotspotY :UInt32, files :List(DraggedFile), carries :Bool = false)
       -> (icon :UInt32 $Rpc.handle(channel));
 
   # The answer to a dragEnter or dragMotion: the action a drop where the drag is now would take, one
@@ -1299,4 +1318,12 @@ interface Window {
   # the window draws around it and over it. An empty rectangle takes it off the window until it is placed again.
   # kNotFound for a surface this window has not embedded, or one whose channel has closed.
   placeEmbedded @34 (surface :UInt32, x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
+
+  # Moves this tiled window where a drag of its program that carried a window was released
+  # (InputEvent.placement), as dropping its caption there would, and focuses it: a browser window
+  # whose only tab was dragged out of its strip goes where the tab was dropped. The placement is
+  # used once, by the program whose drag left it, within window::kPlacementMicroseconds of the
+  # release. kNotFound for a placement this window's program does not hold, and kNoCall for the
+  # panel, an overlay or a dialog. See services/windows.md, Carrying a window.
+  place @35 (placement :UInt32) -> ();
 }

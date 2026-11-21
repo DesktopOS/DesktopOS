@@ -1446,7 +1446,8 @@ when it goes, in place of the pointer's motion and buttons; scrolling still reac
 can be scrolled with the wheel while something is held over it. A window with a dialog over it is
 no target. The target answers each `dragEnter` and `dragMotion` with `Window.acceptDrag`: one
 action offered, or none. The cursor shows the last answer: `drag-move`, `drag-copy` or
-`drag-link`, and `not-allowed` for none or no target. A layout change moves the drag as it moves
+`drag-link`, and `not-allowed` for none or no target, unless the drag carries a window that would
+go somewhere there ([carrying a window](#carrying-a-window)). A layout change moves the drag as it moves
 the pointer's focus: a target that goes or moves away hears it leave, and what is now under the
 pointer hears it come.
 
@@ -1488,6 +1489,33 @@ short of 64 events once their text and formats reach 32 KiB, and the rest follow
 A queue overflow loses drag events as it loses others; a client treats `reset` as the drag having
 left. The suite's window presentation test checks what the service refuses and what the window
 library sends and reads; the build machine's input routing test checks where a drag goes.
+
+### Carrying a window
+
+A drag can carry a window of its program (`Window.drag`'s `carries`), as a browser's tab torn out
+of its tab strip does: its items are what the program's own windows read, and dropped where nothing
+takes it, a window goes there. While the drag is over no window whose last answer was an action,
+the compositor shows where a window would go if it were dropped there, as it does for a window
+dragged by its caption ([Layout and decorations](#layout-and-decorations)): over a stack's caption,
+the whole stack, which it would join as a tab; within a quarter of a stack's width or height of an
+edge, the half on that side; anywhere else in a stack, a window floating there at half the area. The
+cursor is `drag-move` then, and the drag's icon shows only then, since a window that takes the drag
+shows what it carries itself, as a tab strip shows the tab. Over the panel, a fullscreen workspace or
+no stack, a window has nowhere to go, and the cursor is `not-allowed` as for any drag.
+
+Released there, the drag ends with no action, and its source hears `dragEnded` with a `placement`,
+a number naming that place. The program opens a tiled window there with `Compositor.createWindow`'s
+`placement` (`Window::open`'s), as a browser opens the window holding a torn-off tab, or moves one of
+its tiled windows there with `Window.place`, as a browser whose only tab was dragged out moves that
+window. Either goes as its caption dropped at that point would put it, by the arrangement as it is
+when the window goes, shown and focused: a window already where it would go stays, and its
+application's choice to float or not is remembered as for a caption dropped there
+([floating windows](#floating-windows)). A placement is used once, only by the program whose drag
+left it, and only within `window::kPlacementMicroseconds` (5 seconds) of the release; a window opened
+with one that is not opens as any other, `Window.place` answers `kNotFound`, and a placement naming a
+workspace since deleted leaves the window where it is. The compositor holds at most 16, forgetting
+the oldest ([placements.h](compositor/placements.h), tested on the build machine). Released over a
+window that took it, the drag is dropped there as any other, and Escape ends it with neither.
 
 ### Relative pointer capture
 

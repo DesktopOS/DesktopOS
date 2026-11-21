@@ -119,6 +119,9 @@ struct Event {
   uint8_t dragActions = 0;
   uint8_t dragAction = 0;
   std::vector<std::string> formats;
+  // For kDragEnded, where a drag that carried a window was released over nothing that took it, for
+  // a window of the source's program to go; zero for none. See window.capnp's InputEvent.
+  uint32_t placement = 0;
 
   // When the input behind it reached the machine, or zero; see window.capnp's InputEvent.
   uint64_t time = 0;

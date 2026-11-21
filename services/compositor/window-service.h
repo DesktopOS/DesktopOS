@@ -209,11 +209,16 @@ public:
   // Brings this window forward, or returns the error to report. See Window.activate.
   using Activate = std::function<desktop::SystemCallError()>;
 
+  // Moves this window where a drag of its program that carried a window was released, or returns
+  // the error to report. See Window.place.
+  using Place = std::function<desktop::SystemCallError(uint32_t)>;
+
   // Starts a drag of this window's (Window.drag) with items and files already checked, its
-  // actions, and its icon's size and hotspot in logical units, setting the icon's channel, which is
-  // invalid without one; or returns false with the error to report.
+  // actions, its icon's size and hotspot in logical units, and whether it carries a window,
+  // setting the icon's channel, which is invalid without one; or returns false with the error to
+  // report.
   using Drag = std::function<bool(std::vector<window::ClipboardItem>, std::vector<window::DragFile>,
-                                  uint8_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                  uint8_t, uint32_t, uint32_t, uint32_t, uint32_t, bool,
                                   desktop::ChannelHandle &, desktop::SystemCallError &)>;
 
   // This window's answer to the drag over it (Window.acceptDrag), or false with the error.
@@ -391,6 +396,10 @@ public:
 
   // Lets this window ask to be brought forward; every window a program may activate is given this.
   void allowActivate(Activate request) { activateRequest_ = std::move(request); }
+
+  // Lets this window be moved where a drag that carried a window left a place; every tiled window
+  // other than a dialog is given this.
+  void allowPlace(Place request) { placeRequest_ = std::move(request); }
 
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
@@ -817,7 +826,7 @@ public:
     }
     desktop::ChannelHandle icon;
     if (!drag_(std::move(items), std::move(files), actions, width, height, params.getHotspotX(),
-               params.getHotspotY(), icon, error)) {
+               params.getHotspotY(), params.getCarries(), icon, error)) {
       context.fail(error);
       co_return;
     }
@@ -1100,6 +1109,20 @@ public:
       co_return;
     }
     if (auto error = activateRequest_(); error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled place(PlaceContext context) override {
+    if (!placeRequest_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    if (auto error = placeRequest_(context.params().getPlacement());
+        error != desktop::SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
     }
@@ -1846,6 +1869,7 @@ private:
       built.setTime(event.time);
       built.setDragActions(event.dragActions);
       built.setDragAction(event.dragAction);
+      built.setPlacement(event.placement);
       if (!event.formats.empty()) {
         auto formats = built.initFormats(static_cast<unsigned>(event.formats.size()));
         for (unsigned each = 0; each < formats.size(); ++each) {
@@ -2013,6 +2037,7 @@ private:
   Menu menu_;
   Fullscreen fullscreenRequest_;
   Activate activateRequest_;
+  Place placeRequest_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;
   Drag drag_;
