@@ -86,6 +86,11 @@ Rectangle widened(const Rectangle &what, uint32_t width, uint32_t height) {
   return Rectangle{what.x - 1, what.y - 1, what.width + 2, what.height + 2}.meet(
       {0, 0, width, height});
 }
+
+SkIRect irect(const Rectangle &area) {
+  return SkIRect::MakeXYWH(area.x, area.y, static_cast<int32_t>(area.width),
+                           static_cast<int32_t>(area.height));
+}
 } // namespace
 
 void Scene::Transition::set(float next) {
@@ -783,15 +788,33 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
     }
   }
 
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clipRect(drawing::rectangle(part));
-  SkPaint paint;
-  paint.setBlendMode(buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
-  canvas.drawImageRect(buffer.image, drawing::rectangle(target),
-                       SkSamplingOptions(smoothResampling_ && window.resampled()
-                                             ? SkFilterMode::kLinear
-                                             : SkFilterMode::kNearest),
-                       &paint);
+  auto sampling = SkSamplingOptions(
+      smoothResampling_ && window.resampled() ? SkFilterMode::kLinear : SkFilterMode::kNearest);
+  auto draw = [&](const SkIRect &clip, SkBlendMode mode) {
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(SkRect::Make(clip));
+    SkPaint paint;
+    paint.setBlendMode(mode);
+    canvas.drawImageRect(buffer.image, drawing::rectangle(target), sampling, &paint);
+  };
+  if (!buffer.translucent || !buffer.opaqueAround) {
+    draw(irect(part), buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
+    return;
+  }
+  // Blended over its surfaces where they lie beneath it, and copied as opaque pixels elsewhere,
+  // whatever their alpha, a rectangle at a time.
+  SkRegion blended;
+  for (const auto &[hole, embedded] : holes(window)) {
+    blended.op(irect(hole.meet(part)), SkRegion::kUnion_Op);
+  }
+  SkRegion copied(irect(part));
+  copied.op(blended, SkRegion::kDifference_Op);
+  for (SkRegion::Iterator each(copied); !each.done(); each.next()) {
+    draw(each.rect(), SkBlendMode::kSrc);
+  }
+  for (SkRegion::Iterator each(blended); !each.done(); each.next()) {
+    draw(each.rect(), SkBlendMode::kSrcOver);
+  }
 }
 
 // Beneath the window's buffer, so an opaque one replaces what is below the window, and the window
@@ -1181,6 +1204,20 @@ void Scene::drawScene(SkCanvas &canvas, const Rectangle &what) {
   }
 }
 
+std::vector<std::pair<Rectangle, const Scene::Embedded *>>
+Scene::holes(const Window &window) const {
+  std::vector<std::pair<Rectangle, const Embedded *>> found;
+  for (const auto &embedded : window.embedded) {
+    if (embedded.area.empty()) {
+      continue;
+    }
+    if (auto part = embeddedOn(window, embedded.area).meet(window.where); !part.empty()) {
+      found.emplace_back(part, &embedded);
+    }
+  }
+  return found;
+}
+
 bool Scene::hides(const Window &window, const Rectangle &what) const {
   if (!window.shown() || window.opacity.value != 1) {
     return false;
@@ -1188,28 +1225,43 @@ bool Scene::hides(const Window &window, const Rectangle &what) const {
   if (window.opaque()) {
     return window.frame.holds(what);
   }
-  return std::ranges::any_of(window.embedded, [&](const Embedded &embedded) {
-    return embedded.shown() && !embedded.buffer.translucent &&
-           embeddedOn(window, embedded.area).meet(window.where).holds(what);
-  });
+  auto found = holes(window);
+  // Opaque around its holes, it hides what is beneath wherever they are filled.
+  if (window.buffer.opaqueAround && window.frame.holds(what) &&
+      std::ranges::all_of(found, [&what](const auto &hole) {
+        return hole.first.meet(what).empty() || hole.second->fills();
+      })) {
+    return true;
+  }
+  return std::ranges::any_of(
+      found, [&what](const auto &hole) { return hole.second->fills() && hole.first.holds(what); });
 }
 
-std::vector<Rectangle> Scene::hiding(const Window &window) const {
+SkRegion Scene::hiding(const Window &window) const {
+  SkRegion region;
   if (!window.shown() || window.opacity.value != 1) {
-    return {};
+    return region;
   }
   if (window.opaque()) {
-    return {window.frame};
+    region.setRect(irect(window.frame));
+    return region;
   }
-  std::vector<Rectangle> parts;
-  for (const auto &embedded : window.embedded) {
-    if (embedded.shown() && !embedded.buffer.translucent) {
-      if (auto part = embeddedOn(window, embedded.area).meet(window.where); !part.empty()) {
-        parts.push_back(part);
+  auto found = holes(window);
+  if (window.buffer.opaqueAround) {
+    region.setRect(irect(window.frame));
+    for (const auto &[part, embedded] : found) {
+      if (!embedded->fills()) {
+        region.op(irect(part), SkRegion::kDifference_Op);
       }
     }
+    return region;
   }
-  return parts;
+  for (const auto &[part, embedded] : found) {
+    if (embedded->fills()) {
+      region.op(irect(part), SkRegion::kUnion_Op);
+    }
+  }
+  return region;
 }
 
 void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<bool> stationary,
@@ -1238,14 +1290,8 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
                                          static_cast<int32_t>(what.width),
                                          static_cast<int32_t>(what.height)));
     for (const auto &window : windows_) {
-      if (!selected(window)) {
-        continue;
-      }
-      for (const auto &area : hiding(window)) {
-        uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
-                                       static_cast<int32_t>(area.width),
-                                       static_cast<int32_t>(area.height)),
-                     SkRegion::kDifference_Op);
+      if (selected(window)) {
+        uncovered.op(hiding(window), SkRegion::kDifference_Op);
       }
     }
 

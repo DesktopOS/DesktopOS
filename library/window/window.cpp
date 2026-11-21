@@ -1269,6 +1269,7 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
   request.setScale(configuration.scale);
   request.setGeneration(configuration.generation);
   request.setInput(input_);
+  request.setOpaqueAround(opaqueAround_);
   auto rectangles = request.initDamage(static_cast<unsigned>(count));
   for (unsigned index = 0; index < rectangles.size(); ++index) {
     rectangles[index].setX(damage[index].x);
@@ -1309,6 +1310,7 @@ base::Async<CommitResult> Window::commit(uint32_t attached, const Rectangle *dam
   request.setScale(configuration.scale);
   request.setGeneration(configuration.generation);
   request.setInput(input_);
+  request.setOpaqueAround(opaqueAround_);
   auto rectangles = request.initDamage(static_cast<unsigned>(count));
   for (unsigned index = 0; index < rectangles.size(); ++index) {
     rectangles[index].setX(damage[index].x);

@@ -1043,6 +1043,9 @@ base::Task WindowHost::render() {
     // does a window with surfaces embedded beneath it, which show through where it leaves its
     // pixels transparent; see ui/image.h.
     window_.setTranslucent(colors_.faceOpacity < 0xff || !embedded_.empty());
+    // An opaque face makes it opaque but for those holes, which the compositor need draw nothing
+    // below.
+    window_.setOpaqueAround(colors_.faceOpacity == 0xff);
     auto frame = co_await window_.acquire();
     if (!running_) {
       break;

@@ -417,6 +417,71 @@ void embeddedOcclusion() {
   }
 }
 
+// A translucent buffer opaque around its surfaces is blended only over the holes it leaves for
+// them, and copied as opaque pixels elsewhere, so a window drawing that hides what is below it
+// there and composition draws nothing below it; a hole whose surface shows nothing yet still shows
+// what is below. Redrawing only what changed gives the pixels drawing the whole screen does.
+void opaqueAroundSurfaces() {
+  using desktop::compositor::kUnitScale;
+  Picture incremental(48, 32, kNothing);
+  Picture reference(48, 32, kNothing);
+  Picture below(48, 32, kRed);
+  Picture window(24, 16, 0xffffffff);
+  window.fill({4, 4, 16, 8}, 0);
+  // Half transparent blue, around the hole and in it.
+  window.put(0, 0, 0x80000080);
+  window.put(5, 5, 0x80000080);
+  Picture film(8, 4, kGreen);
+  TestScene partial, complete;
+  partial.attach(incremental.asOutput(kUnitScale));
+  complete.attach(reference.asOutput(kUnitScale));
+  auto around = window.asTranslucent(kUnitScale);
+  around.opaqueAround = true;
+  for (auto *scene : {&partial, &complete}) {
+    scene->place(1, {0, 0, 48, 32}, {0, 0, 48, 32});
+    scene->show(1, below.asBuffer(kUnitScale));
+    scene->place(2, {8, 8, 24, 16}, {8, 8, 24, 16});
+    scene->show(2, around);
+    scene->embed(2, 3, {4, 4, 16, 8});
+    (void)scene->composite();
+  }
+  checkValue("around its holes, its pixels are drawn opaque", incremental.at(8, 8), 0x000080);
+  checkValue("and a hole whose surface shows nothing shows what is below", incremental.at(20, 14),
+             kRed);
+  auto mixed = incremental.at(13, 13);
+  check("its pixels blend over a hole", ((mixed >> 16) & 0xff) > 0x60 && (mixed & 0xff) > 0x60);
+  for (auto *scene : {&partial, &complete}) {
+    scene->show(3, film.asBuffer(kUnitScale));
+    scene->damageWindow(3, {0, 0, 8, 4});
+    (void)scene->composite();
+  }
+  checkValue("a surface fills its hole", incremental.at(20, 14), kGreen);
+  mixed = incremental.at(13, 13);
+  check("and the window's pixels blend over it",
+        ((mixed >> 8) & 0xff) > 0x60 && (mixed & 0xff) > 0x60 && ((mixed >> 16) & 0xff) < 0x20);
+  for (uint32_t step = 0; step < 4; ++step) {
+    below.put(9 + step, 9, 0x00405060 + step);
+    partial.damageWindow(1, {static_cast<int32_t>(9 + step), 9, 1, 1});
+    below.put(20 + step, 14, 0x00405060 + step);
+    partial.damageWindow(1, {static_cast<int32_t>(20 + step), 14, 1, 1});
+    film.put(step, step % 4, 0x00102030 * (step + 1));
+    partial.damageWindow(3, {static_cast<int32_t>(step), static_cast<int32_t>(step % 4), 1, 1});
+    complete.damage({0, 0, 48, 32});
+    (void)partial.composite();
+    (void)complete.composite();
+    check("damage around and within its holes matches full composition",
+          incremental.pixels == reference.pixels);
+  }
+
+  // Without saying so, the same buffer blends everywhere.
+  partial.show(2, window.asTranslucent(kUnitScale));
+  partial.damage({0, 0, 48, 32});
+  (void)partial.composite();
+  mixed = incremental.at(8, 8);
+  check("a buffer translucent everywhere blends around its holes too",
+        ((mixed >> 16) & 0xff) > 0x60 && (mixed & 0xff) > 0x60);
+}
+
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not
 // hide, and a change beneath it shows through when only the window below is damaged.
 // A buffer of video samples made into pixels for the CPU: two by two pixels of white, black, a
@@ -1362,6 +1427,7 @@ int main() {
   translucentWindows();
   embeddedSurfaces();
   embeddedOcclusion();
+  opaqueAroundSurfaces();
   videoSamples();
   effectsDamage();
   focusAndModalEffects();

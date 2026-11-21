@@ -682,6 +682,12 @@ public:
   void setTranslucent(bool translucent) { translucent_ = translucent; }
   bool translucent() const { return translucent_; }
 
+  // Says with later commits that a translucent buffer is translucent only where surfaces embedded
+  // in this window are placed (embed), and opaque around them, so the compositor draws nothing
+  // below the window there. See `opaqueAround` on Window.commit in window.capnp.
+  void setOpaqueAround(bool opaque) { opaqueAround_ = opaque; }
+  bool opaqueAround() const { return opaqueAround_; }
+
   // Consumes the lease. Damage is relative to the last accepted image, in pixels.
   // A configuration change requires acquiring and fully redrawing a new frame.
   //
@@ -725,5 +731,6 @@ private:
   bool acquiring_ = false;
   bool stopped_ = false;
   bool translucent_ = false;
+  bool opaqueAround_ = false;
 };
 } // namespace desktop::window

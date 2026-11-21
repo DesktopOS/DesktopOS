@@ -925,8 +925,15 @@ interface Window {
   # from answer to answer. Zero where the compositor does not pace its passes, as on the CPU, for a
   # window that is not shown, and while nothing predicts a refresh. See services/windows.md,
   # Backends.
+  #
+  # `opaqueAround`, for a translucent (argb8888) buffer, says it is translucent only where surfaces
+  # embedded in this window are placed beneath it (embed): everywhere else its pixels are drawn as
+  # opaque ones are, whatever their alpha, and hide what is below the window, so the compositor
+  # draws nothing below them. A window whose pixels are opaque but for the holes it leaves for its
+  # surfaces says so. It applies to this commit's buffer, and is ignored for an opaque one and on an
+  # embedded surface's own channel. See services/windows.md, Embedded surfaces.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
-             ready :UInt32 $Rpc.handle(event), input :UInt64)
+             ready :UInt32 $Rpc.handle(event), input :UInt64, opaqueAround :Bool)
       -> (released :List(UInt32), deadline :UInt64);
 
   # Events since the last call.

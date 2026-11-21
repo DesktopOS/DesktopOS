@@ -11,6 +11,7 @@
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkMaskFilter.h"
+#include "include/core/SkRegion.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -42,8 +43,11 @@ struct Buffer {
   sk_sp<SkImage> image;
   uint32_t scale = kUnitScale;
 
-  // Premultiplied pixels blended over what is beneath, rather than opaque ones that hide it.
+  // Premultiplied pixels blended over what is beneath, rather than opaque ones that hide it; and
+  // of those, translucent only where surfaces embedded in the window are placed, and drawn as
+  // opaque pixels, hiding what is beneath, everywhere else. See Scene::embed.
   bool translucent = false;
+  bool opaqueAround = false;
 
   // What lets the display show the buffer as it is, when it can; see WindowMemory::scanout.
   std::shared_ptr<Scanout> scanout;
@@ -323,6 +327,8 @@ private:
     Buffer buffer;
     bool gone = false;
     bool shown() const { return buffer.image != nullptr && !area.empty(); }
+    // An opaque buffer shown fills the hole its window leaves for it.
+    bool fills() const { return shown() && !buffer.translucent; }
   };
 
   struct Window {
@@ -402,13 +408,17 @@ private:
   Rectangle embeddedOn(const Window &window, const Rectangle &area) const;
   void drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle &part);
 
+  // Where its placed surfaces show through its buffer on the screen, within its content, with
+  // each surface.
+  std::vector<std::pair<Rectangle, const Embedded *>> holes(const Window &window) const;
   // Whether the window hides everything beneath it in `what`: it is fully faded in, and its
-  // opaque buffer, or an opaque surface embedded beneath it, covers all of `what`. A surface's
-  // part is what it shows of the window's content.
+  // opaque buffer, or its buffer opaque around its surfaces and an opaque surface shown in each
+  // hole `what` meets, or an opaque surface holding all of `what`, covers it.
   bool hides(const Window &window, const Rectangle &what) const;
-  // The rectangles where it hides what is beneath it: its frame for an opaque window, and
-  // otherwise those of its opaque surfaces. Empty for one not fully faded in.
-  std::vector<Rectangle> hiding(const Window &window) const;
+  // Where it hides what is beneath it, as hides() says: its frame for an opaque window, its frame
+  // but for its unfilled holes for one opaque around them, and otherwise its filled holes. Empty
+  // for one not fully faded in.
+  SkRegion hiding(const Window &window) const;
 
   // A missing stationary selector draws the whole stack. Workspace and global passes select
   // their respective surfaces; only the workspace pass fills the uncovered background.

@@ -328,11 +328,13 @@ base::Task gpuBufferTests(Harness &test) {
 // its area's pixels, takes buffers of any size at any generation, and shows beneath the window's
 // translucent buffer, scaled to fill the area, once the window's commit places it.
 base::Task embeddedTests(Harness &test) {
-  auto commitOwner = [&](uint32_t buffer, std::optional<window::Rectangle> damage = {}) {
+  auto commitOwner = [&](uint32_t buffer, std::optional<window::Rectangle> damage = {},
+                         bool opaqueAround = false) {
     auto request = test.raw.commitRequest();
     request.setBuffer(buffer);
     request.setScale(120);
     request.setGeneration(test.service.generation());
+    request.setOpaqueAround(opaqueAround);
     if (damage) {
       auto list = request.initDamage(1);
       list[0].setX(static_cast<uint32_t>(damage->x));
@@ -447,6 +449,14 @@ base::Task embeddedTests(Harness &test) {
     (void)co_await commitOwner(owner.results().getBuffer(), window::Rectangle{10, 5, 1, 1});
     test.check(at(32, 16) == 0xff0000 && at(36, 16) == 0x00ff00,
                "the window's opaque pixels are drawn over an embedded surface");
+
+    // Said to be opaque around its surface, its transparent pixels there are drawn as opaque black,
+    // and only the surface shows through.
+    auto beneath = at(8, 8);
+    (void)co_await commitOwner(owner.results().getBuffer(), window::Rectangle{0, 0, 40, 30}, true);
+    test.check(beneath != 0 && at(8, 8) == 0 && at(31, 16) == 0 && at(36, 16) == 0x00ff00,
+               "a window opaque around its surfaces hides what is below it there");
+    (void)co_await commitOwner(owner.results().getBuffer(), window::Rectangle{0, 0, 40, 30});
 
     // Taken off with the window's next commit, the window shows again.
     auto off = test.raw.placeEmbeddedRequest();

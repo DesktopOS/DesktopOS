@@ -472,7 +472,9 @@ attached as `argb8888` is blended the same way ([buffers drawn on a GPU](#buffer
 The client library's `Window::setTranslucent`
 chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
 whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
-surfaces use it for their dark, see-through look; blurring what is behind them is not done.
+surfaces use it for their dark, see-through look; blurring what is behind them is not done. A
+window translucent only where it leaves holes for its [embedded surfaces](#embedded-surfaces)
+says so, and hides what is below it everywhere else.
 
 ### Window colors
 
@@ -735,11 +737,21 @@ works: the window's buffer as the plane above, with a hole where the video shows
 video drawn over the window, so a film can have controls over it, and a display engine with a plane
 beneath its primary one could one day show the video there without composing it. An opaque surface
 hides what is beneath the window as an opaque window does, so composing damage within it, as each
-new picture is, starts at that window and draws nothing below it; elsewhere the window is
-translucent, and what is below it is drawn beneath it whenever it changes there. Its rectangle is in
-the window's buffer pixels, so it scales and moves with the window's buffer, and fades, dims and
-slides between workspaces with it. A window with a surface shown beneath it is never [shown as it
-is](#showing-a-buffer-as-it-is).
+new picture is, starts at that window and draws nothing below it.
+
+A window whose pixels are opaque but for the holes it leaves for its surfaces says so with each
+commit (`opaqueAround`, the window library's `Window::setOpaqueAround`), as a [window
+host](../library/ui/README.md#window-host) with an opaque face does. Its buffer is then blended only
+within the rectangles where its surfaces are placed, and copied elsewhere as opaque pixels are,
+whatever their alpha, so it hides what is below it everywhere but in a hole whose surface shows
+nothing yet, and composing what changes around the film, or below the window, draws nothing below
+it there. Without it, a translucent window with a surface is translucent all over, and what is below
+it is drawn beneath it wherever it changes. The scene's host tests check both, and that damage around
+and within the holes draws what drawing the whole screen does; the window test checks the protocol.
+
+A surface's rectangle is in the window's buffer pixels, so it scales and moves with the window's
+buffer, and fades, dims and slides between workspaces with it. A window with a surface shown beneath
+it is never [shown as it is](#showing-a-buffer-as-it-is).
 
 The surface goes with the window, and while the window's closing image fades, the surface's last
 buffer fades with it. When its channel closes, as when the program drawing into it ends, it takes no

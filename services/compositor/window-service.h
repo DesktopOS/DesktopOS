@@ -514,6 +514,7 @@ public:
       image = memory.described;
     }
     Buffer buffer{std::move(image), showingScale_, std::move(drawn.keep), memory.translucent};
+    buffer.opaqueAround = memory.translucent && opaqueAround_;
     buffer.scanout = sameSpace(color_, composition_.space) ? memory.scanout : nullptr;
     return buffer;
   }
@@ -1712,6 +1713,8 @@ private:
     }
 
     showingScale_ = pending.context.params().getScale();
+    // Translucent only over its surfaces, as a window with none has nothing to say of.
+    opaqueAround_ = !embedded_ && pending.context.params().getOpaqueAround();
     scene_->show(identifier_, sceneBuffer(buffer->memory));
 
     // Placements asked for since the last commit apply with this one, which drew around them.
@@ -2044,6 +2047,8 @@ private:
   std::vector<std::pair<uint32_t, Rectangle>> staged_;
   uint32_t showing_ = 0;
   uint32_t showingScale_ = kUnitScale;
+  // The shown commit said its translucent buffer is opaque around the surfaces embedded in it.
+  bool opaqueAround_ = false;
   // The color space the window's buffers are drawn in, null for sRGB, and one setColor gave for the
   // next commit.
   sk_sp<SkColorSpace> color_;

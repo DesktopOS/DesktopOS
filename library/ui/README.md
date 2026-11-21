@@ -622,10 +622,12 @@ window cannot embed one, for the owner to pass to the program that draws; then i
 beneath the picture before each commit that draws around it, and takes it off when no layout puts it
 anywhere. Laid out by another host later, it is embedded and offered there again. The compositor
 draws the surface beneath the window, so a host draws into [translucent
-buffers](../../services/windows.md#translucent-windows) while it holds one. The picture is drawn
-until the owner sets the `Embedded`'s `showing`, once the other program's drawing shows on the
-surface, and is then left out, its area cleared to transparent, so the surface shows through and
-whatever is drawn over the picture, as a film's controls are, is drawn over it. So until then, and
+buffers](../../services/windows.md#translucent-windows) while it holds one, saying they are opaque
+around its surfaces where its face is opaque, so the compositor draws nothing below the rest of the
+window. The picture is drawn until the owner sets the `Embedded`'s `showing`, once the other
+program's drawing shows on the surface, and is then left out, its area cleared to transparent, so
+the surface shows through and whatever is drawn over the picture, as a film's controls are, is drawn
+over it. So until then, and
 where the window could not embed a surface, the picture shows in its place. A
 [preview](files.md#films) shows a film this way.
 
