@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/pixels.h>
+#include <icons/cursors.h>
 #include <optional>
 #include <span>
 #include <string>
@@ -1001,6 +1002,69 @@ bool ScrollRegion::sunk(const Tree &tree, const Node &region) {
 }
 
 namespace {
+// Children over one another, each given all of its room, on its backdrop, the later drawn over the
+// earlier and pointed at first. It hears the pointer move over anything in it, and hides the cursor
+// over it while idle. See layers().
+class LayersControl : public BoxControl {
+public:
+  explicit LayersControl(Layering layering) : BoxControl({}), layering_(std::move(layering)) {}
+  Role role() const override { return Role::Column; }
+  bool overlaps() const override { return true; }
+
+  // No natural width; as tall as its tallest child.
+  Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
+    float width = std::isfinite(constraints.maxWidth) ? constraints.maxWidth : 0;
+    float height = 0;
+    for (const auto &child : node.children) {
+      height = std::max(height, tree.preferred(child, childWidth(tree, child, width)).height);
+    }
+    return {0, height};
+  }
+  void arrange(Tree &tree, Node &node) const override {
+    for (auto &child : node.children) {
+      tree.place(child, node.bounds, node.clip);
+    }
+  }
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    if (layering_.backdrop) {
+      p.box(node.bounds, *layering_.backdrop);
+    }
+    BoxControl::paint(p, tree, node, shown);
+  }
+  bool pointing(Tree &, Node &, float, float) const override {
+    layering_.moved.invoke();
+    return layering_.idle;
+  }
+  std::string_view cursor(const Tree &, const Node &) const override {
+    return layering_.idle ? kHiddenCursor : icons::cursors::kArrow;
+  }
+
+private:
+  Layering layering_;
+};
+
+// A column drawn as a HUD panel, in the HUD palette of a surface over windows: its face at that
+// palette's opacity, inside a one-unit rule. See hud().
+class HudControl : public ColumnControl {
+public:
+  explicit HudControl(Arrangement arrangement) : ColumnControl(Role::Column, arrangement) {}
+  std::optional<Colors> palette(const Colors &outer) const override {
+    return hudColors(outer, HudSurface::Popup);
+  }
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    const auto &bounds = node.bounds;
+    SkPaint face;
+    face.setColor(SkColorSetA(drawing::opaque(p.colors.face), p.colors.faceOpacity));
+    p.canvas.drawRect(drawing::PixelGrid(p.canvas).rect(
+                          SkRect::MakeXYWH(bounds.x, bounds.y, bounds.width, bounds.height)),
+                      face);
+    if (p.colors.outline) {
+      p.ring(bounds, p.colors.latched, p.colors.latched);
+    }
+    ColumnControl::paint(p, tree, node, shown);
+  }
+};
+
 Element container(std::string key, std::vector<Element> children,
                   std::shared_ptr<const Control> control) {
   Element result;
@@ -1018,6 +1082,14 @@ Element column(std::string key, std::vector<Element> children, Arrangement arran
 Element row(std::string key, std::vector<Element> children, Arrangement arrangement) {
   return container(std::move(key), std::move(children),
                    std::make_shared<const RowControl>(arrangement));
+}
+Element layers(std::string key, std::vector<Element> children, Layering layering) {
+  return container(std::move(key), std::move(children),
+                   std::make_shared<const LayersControl>(std::move(layering)));
+}
+Element hud(std::string key, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(key), std::move(children),
+                   std::make_shared<const HudControl>(arrangement));
 }
 Element scroll(std::string key, std::vector<Element> children, float height,
                Arrangement arrangement) {

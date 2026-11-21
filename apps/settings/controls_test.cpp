@@ -4061,6 +4061,144 @@ void previewPaneGiven() {
         "cleared, it forgets the size it was given");
 }
 
+// Layers lay their children over one another, each over all of its room, the last pointed at
+// first; they hear the pointer move over anything in them and, idle, hide the cursor over them. A
+// HUD panel in them draws in the HUD palette over what is beneath, and drawing only what changes
+// in it matches drawing everything.
+void layersAndHud() {
+  ui::Lifetime owner;
+  int moves = 0, pressed = 0;
+  bool idle = false, panel = true;
+  auto view = [&] {
+    auto screen = ui::column("screen", {ui::button("under", "Under", {owner.token(), [] {}})});
+    std::vector<ui::Element> layered{std::move(screen)};
+    if (panel) {
+      auto above = ui::column("above", {});
+      above.height = ui::fill();
+      auto controls = ui::hud(
+          "panel",
+          {ui::row("controls", {ui::button("over", "Over", {owner.token(), [&] { ++pressed; }})})},
+          {.inset = 6});
+      layered.push_back(ui::column("over", {std::move(above), std::move(controls)}, {.gap = 0}));
+    }
+    auto stage = ui::layers(
+        "stage", std::move(layered),
+        {.backdrop = 0x000000, .moved = {owner.token(), [&] { ++moves; }}, .idle = idle});
+    stage.height = ui::fill();
+    return ui::column("root", {std::move(stage)});
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(240, 160, 0);
+  const auto *stage = tree.find("stage");
+  const auto *screen = tree.find("screen");
+  const auto *over = tree.find("over");
+  check(stage && screen && over && screen->bounds.width == stage->bounds.width &&
+            screen->bounds.height == stage->bounds.height &&
+            over->bounds.height == stage->bounds.height,
+        "each layer has all of the layers' room");
+  auto button = tree.find("panel/controls/over");
+  auto under = tree.find("screen/under");
+  check(button && under, "the layers' controls are laid out");
+  if (!button || !under) {
+    return;
+  }
+  auto [bx, by] = std::pair{button->bounds.x + 4, button->bounds.y + 4};
+  auto [ux, uy] = std::pair{under->bounds.x + 4, under->bounds.y + 4};
+  check(tree.at(bx, by) == tree.find("panel/controls/over") &&
+            tree.at(ux, uy) == tree.find("screen/under"),
+        "the last layer is pointed at first, and the one beneath where it has nothing");
+  tree.press(bx, by);
+  tree.release(bx, by);
+  check(pressed == 1, "a control in the top layer takes presses");
+  (void)tree.hover(ux, uy);
+  auto before = moves;
+  check(!tree.hover(ux + 1, uy) && moves == before + 1,
+        "the pointer moving over anything in the layers runs their action, and changes nothing");
+  check(tree.cursor() != ui::kHiddenCursor, "the cursor shows over layers that are not idle");
+  idle = true;
+  panel = false;
+  tree.update(view());
+  tree.layout(240, 160, 0);
+  check(tree.hover(ux + 2, uy) && tree.cursor() == ui::kHiddenCursor,
+        "idle, the pointer moving over them is a change, and the cursor is hidden there");
+  idle = false;
+  panel = true;
+  tree.update(view());
+  tree.layout(240, 160, 0);
+
+  // At the unit scale the panel's rule and face fall on whole pixels.
+  auto faces = ui::Faces::open(kFamily, 14, 120);
+  check(bool(faces), "layers' faces opened");
+  if (!faces) {
+    return;
+  }
+  ui::Colors scheme;
+  tree.measure([&](std::string_view value) { return faces->measure(value); });
+  tree.layout(240, 160, 0);
+  const auto *hud = tree.find("over/panel");
+  std::vector<uint32_t> pixels(size_t(240) * 160);
+  auto target = drawing::wrapRaster({pixels.data(), 240, 160, 240 * 4});
+  check(hud && target && ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), scheme),
+        "layers painted");
+  if (!hud || !target) {
+    return;
+  }
+  auto at = [&](float x, float y) {
+    return pixels[size_t(std::lround(y)) * 240 + size_t(std::lround(x))] & 0xffffff;
+  };
+  auto hudColors = ui::hudColors(scheme, ui::HudSurface::Popup);
+  auto blended = [&](int shift) {
+    return ((hudColors.face >> shift & 0xff) * hudColors.faceOpacity + 127) / 255;
+  };
+  auto face = at(hud->bounds.x + 3, hud->bounds.y + hud->bounds.height / 2);
+  auto near = [&](int shift) {
+    return std::abs(int(face >> shift & 0xff) - int(blended(shift))) <= 2;
+  };
+  check(near(16) && near(8) && near(0),
+        "a HUD panel's face covers what is beneath it at a surface's opacity");
+  check(at(hud->bounds.x, hud->bounds.y + hud->bounds.height / 2) == scheme.hud.rule,
+        "inside a rule of the HUD's");
+
+  // Hovering and pressing the panel's flat button, which only its palette draws differently.
+  constexpr uint32_t scale = 150;
+  auto pw = window::pixelsFor(240, scale), ph = window::pixelsFor(160, scale);
+  auto scaled = ui::Faces::open(kFamily, 14, scale);
+  if (!scaled) {
+    return;
+  }
+  tree.measure([&](std::string_view value) { return scaled->measure(value); });
+  tree.layout(240, 160, 0);
+  std::vector<uint32_t> stored(size_t(pw) * ph), expected(size_t(pw) * ph);
+  ui::Damage damage;
+  bool same = true;
+  auto present = [&] {
+    auto changed = damage.changed(tree, *scaled, controlPictures(), scheme, pw, ph);
+    {
+      auto into = drawing::wrapRaster({stored.data(), pw, ph, pw * 4});
+      into->getCanvas()->clipRegion(changed);
+      ui::paint(*into->getCanvas(), tree, *scaled, controlPictures(), scheme);
+    }
+    {
+      auto into = drawing::wrapRaster({expected.data(), pw, ph, pw * 4});
+      ui::paint(*into->getCanvas(), tree, *scaled, controlPictures(), scheme);
+    }
+    same = same && stored == expected;
+    damage.presented(changed);
+  };
+  present();
+  button = tree.find("panel/controls/over");
+  tree.hover(button->bounds.x + 4, button->bounds.y + 4);
+  present();
+  tree.press(button->bounds.x + 4, button->bounds.y + 4);
+  present();
+  tree.release(button->bounds.x + 4, button->bounds.y + 4);
+  present();
+  tree.unhover();
+  present();
+  check(same, "drawing what changed in a HUD panel matches drawing everything");
+}
+
 // The Display page's picture of the displays: dragging one reports where it was let go, in logical
 // units, and a press that does not move, or one beside the displays, reports nothing.
 void displayArrangement() {
@@ -5207,6 +5345,7 @@ int tests(const char *output) {
   images();
   outlines();
   hudOutline();
+  layersAndHud();
   choicePainting();
   secretPainting();
   popupPainting();

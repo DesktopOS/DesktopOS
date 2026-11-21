@@ -206,6 +206,18 @@ void Painter::node(const Tree &tree, const Node &node) {
   if (!e.control || (alone_ && alone_ != &node)) {
     return;
   }
+  if (auto own = e.control->palette(colors)) {
+    Painter inner(canvas, faces, pictures, *own);
+    inner.entered_ = entered_;
+    inner.alone_ = alone_;
+    inner.paintNode(tree, node);
+    entered_ = inner.entered_;
+    return;
+  }
+  paintNode(tree, node);
+}
+void Painter::paintNode(const Tree &tree, const Node &node) {
+  const auto &e = node.element;
   if (!entered_) {
     entered_ = tree.entered();
   }
@@ -618,17 +630,23 @@ SkRegion Damage::changed(const Tree &tree, Faces &faces, const Pictures &picture
   if (root.element.control) {
     piece("/padding", true, [&] { root.element.control->paintPadding(painter, tree, root); });
   }
-  auto visit = [&](auto &&self, const Node &node) -> void {
+  // Each node alone, in the palette paint draws it in: its own, or the nearest it is within.
+  auto visit = [&](auto &&self, const Node &node, Painter &with) -> void {
     piece(node.id, true, [&] {
-      painter.alone_ = &node;
-      painter.node(tree, node);
+      with.alone_ = &node;
+      with.node(tree, node);
     });
+    with.alone_ = nullptr;
+    auto own = node.element.control ? node.element.control->palette(with.colors) : std::nullopt;
+    std::optional<Painter> inner;
+    if (own) {
+      inner.emplace(canvas, faces, pictures, *own);
+    }
     for (const auto &child : node.children) {
-      self(self, child);
+      self(self, child, inner ? *inner : with);
     }
   };
-  visit(visit, root);
-  painter.alone_ = nullptr;
+  visit(visit, root, painter);
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
       open && open->element.control && !tree.overlayHosted()) {
     piece("/overlay", true, [&] { open->element.control->paintOverlay(painter, tree, *open); });

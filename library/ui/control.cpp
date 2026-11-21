@@ -29,6 +29,9 @@ Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::H
 bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }
 bool Control::moved(Tree &, Node &, float, float) const { return false; }
+bool Control::pointing(Tree &, Node &, float, float) const { return false; }
+bool Control::overlaps() const { return false; }
+std::optional<Colors> Control::palette(const Colors &) const { return std::nullopt; }
 bool Control::text(Tree &, Node &, std::string_view) const { return false; }
 bool Control::selectAll(Tree &, Node &) const { return false; }
 std::optional<TextTarget> Control::target(Tree &, Node &) const { return std::nullopt; }

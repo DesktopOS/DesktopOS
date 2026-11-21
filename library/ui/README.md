@@ -148,6 +148,25 @@ tall as the tallest, and Tab moves down one column before the next, since it fol
 order. The number of columns is decided as the flow lays out, by the height it is given, so a
 section that grows or a window that is resized may change it.
 
+### Layers
+
+`ui::layers` lays its children over one another rather than side by side: each is given all of its
+room, and a later one is drawn over those before it and pointed at first, so a point goes to the
+topmost child with a control there and to the one beneath where it has none
+(`Control::overlaps`, which hit testing follows). It has no natural width, and is as tall as its
+tallest child. A [preview](files.md#films) lays a film's controls over its picture this way. Its
+`Layering` gives it a `backdrop` color, drawn beneath its children, as a film's black; a `moved`
+action, which runs whenever the pointer moves over it, whatever child the pointer is over
+(`Control::pointing`, which every node holding the pointer is asked as it moves); and `idle`,
+while which the cursor is hidden over it and the pointer moving there is a change that rebuilds the
+declaration, as a film's layers are while its controls are hidden.
+
+`ui::hud` is a column drawn as a panel of the [HUD look](style.md#hud-surfaces) within an ordinary
+window: the HUD's background at the opacity of a surface over windows, inside a one-unit rule, and
+its children in the palette `hudColors` makes for one (`HudSurface::Popup`), so a button in it is a
+flat plate and its text light. A control's `palette` gives the colors it and everything in it are
+drawn in, which painting and [damage](#drawing-and-shutdown) both follow.
+
 ### Status bars
 
 `ui::statusBar` is 22 units tall, with an etched line across its top, and lays its cells out as a
@@ -565,8 +584,11 @@ not report a level, which is distinct from a flat battery.
 
 `Tree::cursor` names the cursor the control under the pointer, or the one holding a capture of
 it, wants (`Control::cursor`, which is told where the pointer is): the I-beam over a text field, a
-two-headed arrow over a table's column divider and while one is dragged, and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
-[cursors](../../services/windows.md#cursors).
+two-headed arrow over a table's column divider and while one is dragged, and the arrow elsewhere.
+Where that control wants the arrow, the innermost of its containers wanting another has it, as
+[layers](#layers) hide the cursor over a film while its controls are hidden, which they say with
+`kHiddenCursor`. A caller passes it to `Window::setCursor` when it changes, or hides the cursor
+with `Window::setCursorImage` and no pixels; see [cursors](../../services/windows.md#cursors).
 
 `Element::label` on an icon or a slider describes it rather than being drawn, and is its name to
 an [accessibility provider](#accessibility).
@@ -736,7 +758,7 @@ The host reads the window's input into the tree through an `Input`, first passin
 a `TooltipPopup` when `Options::tooltips` is set, and shows the tree's overlay and declared
 popups in [popups](#popups) of its own. After an event that changed the tree, it calls the view function again and updates the tree. It
 services clipboard requests, sends what Super+O asked for to `Open.plumb` with
-`Options::plumbFolder` and tells `Options::plumbed` the answer, sets the cursor the tree asks for, and repeats a held scroll arrow
+`Options::plumbFolder` and tells `Options::plumbed` the answer, sets the cursor the tree asks for, after input and after each frame a rebuild without input presents, and repeats a held scroll arrow
 or channel on the scroll bar's schedule. It starts the drags controls ask for and answers drags over
 the window ([drag and drop](#drag-and-drop)), drawing a drag's icon in the window the compositor
 gives it: the picture beside the label on the selection color, at about two thirds opacity, at

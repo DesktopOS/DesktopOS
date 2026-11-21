@@ -2,6 +2,7 @@
 #include <cmath>
 #include <drawing/text.h>
 #include <icons/cursors.h>
+#include <ranges>
 #include <typeindex>
 #include <ui/control.h>
 #include <unordered_map>
@@ -105,29 +106,47 @@ template <typename N> N *lookup(N &node, const Id &id) {
   }
   return nullptr;
 }
-// The innermost enabled control a point is on (Control::hits).
+// Whether a node's children lie over one another (Control::overlaps), so the last is on top.
+bool overlapping(const Node &node) {
+  return node.element.control && node.element.control->overlaps();
+}
+// The innermost enabled control a point is on (Control::hits), the topmost of overlapping ones.
 Node *hit(const Tree &tree, Node &node, float x, float y) {
   if (!node.clip.contains(x, y)) {
     return nullptr;
   }
-  for (auto &child : node.children) {
-    if (auto found = hit(tree, child, x, y)) {
-      return found;
+  auto search = [&](auto &&children) -> Node * {
+    for (auto &child : children) {
+      if (auto found = hit(tree, child, x, y)) {
+        return found;
+      }
     }
+    return nullptr;
+  };
+  if (auto found =
+          overlapping(node) ? search(std::views::reverse(node.children)) : search(node.children)) {
+    return found;
   }
   return enabled(node.element) && node.element.control->hits(tree, node, x, y) ? &node : nullptr;
 }
-// The nodes whose clips hold a point, from the root in.
-void under(Node &node, float x, float y, std::vector<Node *> &nodes) {
+// The nodes whose clips hold a point, from the root in, through the topmost of overlapping ones.
+template <typename N> void under(N &node, float x, float y, std::vector<N *> &nodes) {
   if (!node.clip.contains(x, y)) {
     return;
   }
   nodes.push_back(&node);
-  for (auto &child : node.children) {
-    if (child.clip.contains(x, y)) {
-      under(child, x, y, nodes);
-      return;
+  auto descend = [&](auto &&children) {
+    for (auto &child : children) {
+      if (child.clip.contains(x, y)) {
+        under(child, x, y, nodes);
+        return;
+      }
     }
+  };
+  if (overlapping(node)) {
+    descend(std::views::reverse(node.children));
+  } else {
+    descend(node.children);
   }
 }
 // How a role names the elements of it that have no key of their own: "#" and this, then their
@@ -195,7 +214,7 @@ std::vector<std::string> keysOf(const std::vector<Element> &elements) {
 Id within(const Id &parent, const std::string &key) {
   return parent.empty() ? key : parent + "/" + key;
 }
-bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
+template <typename N> bool path(N &node, const Id &id, std::vector<N *> &parents) {
   parents.push_back(&node);
   if (node.id == id) {
     return true;
@@ -956,6 +975,16 @@ bool Tree::hover(float x, float y) {
   if (node && pressed_.empty() && hovered_ == node->id) {
     changed = node->element.control->moved(*this, *node, x, y) || changed;
   }
+  // And whatever holds the pointer hears it move over anything in it, as layers do.
+  if (pressed_.empty()) {
+    std::vector<Node *> holding;
+    under(root_, x, y, holding);
+    for (auto *each : holding) {
+      if (each->element.control) {
+        changed = each->element.control->pointing(*this, *each, x, y) || changed;
+      }
+    }
+  }
   return changed;
 }
 bool Tree::unhover() {
@@ -991,8 +1020,27 @@ const Node *Tree::tooltipAt(float x, float y) const {
 std::string_view Tree::cursor() const {
   const auto &id = captured_.empty() ? hovered_ : captured_;
   const auto *pointed = id.empty() ? nullptr : find(id);
-  return pointed && pointed->element.control ? pointed->element.control->cursor(*this, *pointed)
-                                             : icons::cursors::kArrow;
+  auto wanted = pointed && pointed->element.control
+                    ? pointed->element.control->cursor(*this, *pointed)
+                    : icons::cursors::kArrow;
+  if (!pointed || !captured_.empty() || wanted != icons::cursors::kArrow) {
+    return wanted;
+  }
+  // The innermost container of the control under the pointer that wants another over everything
+  // in it.
+  std::vector<const Node *> holding;
+  if (!path(root_, pointed->id, holding)) {
+    return wanted;
+  }
+  holding.pop_back();
+  for (auto each = holding.rbegin(); each != holding.rend(); ++each) {
+    if (const auto *control = (*each)->element.control.get()) {
+      if (auto own = control->cursor(*this, **each); own != icons::cursors::kArrow) {
+        return own;
+      }
+    }
+  }
+  return wanted;
 }
 bool Tree::exchangeHover(Id id) {
   if (hovered_ == id) {

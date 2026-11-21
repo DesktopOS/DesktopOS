@@ -200,6 +200,9 @@ private:
   // that draws around them, forgetting those whose owners or channels have gone or that another
   // host has embedded since. See ui/image.h.
   base::Async<bool> placeEmbedded();
+  // Shows the cursor the tree wants (Tree::cursor), or hides it, if that is not what it shows:
+  // whether it asked.
+  base::Async<bool> followCursor();
   base::Task configure();
   base::Task repeat();
   void exportCommands();

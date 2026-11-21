@@ -8,6 +8,7 @@
 #include <base/trace.h>
 #include <cmath>
 #include <drawing/raster.h>
+#include <icons/cursors.h>
 #include <keyboard.capnp.h>
 #include <open.rpc.h>
 #include <ui/control.h>
@@ -796,13 +797,24 @@ base::Task WindowHost::input() {
     }
 
     armRepeat();
-
-    // A refusal leaves the cursor as it was, which is harmless.
-    if (auto wanted = tree_.cursor(); wanted != cursor_) {
-      cursor_ = wanted;
-      (void)co_await window_.setCursor(wanted);
-    }
+    (void)co_await followCursor();
   }
+}
+
+base::Async<bool> WindowHost::followCursor() {
+  // A refusal leaves the cursor as it was, which is harmless. No pixels hide it. A window starts
+  // with the arrow.
+  auto wanted = tree_.cursor();
+  if (wanted == cursor_ || (cursor_.empty() && wanted == icons::cursors::kArrow)) {
+    co_return false;
+  }
+  cursor_ = wanted;
+  if (wanted == kHiddenCursor) {
+    (void)co_await window_.setCursorImage({}, 0, 0, 0, 0, window::kUnitScale);
+  } else {
+    (void)co_await window_.setCursor(wanted);
+  }
+  co_return true;
 }
 
 void WindowHost::startDrag(DragOut out) {
@@ -1160,6 +1172,11 @@ base::Task WindowHost::render() {
     }
     if (options_.presented) {
       options_.presented();
+    }
+    // A declaration rebuilt without input may want another cursor, as one hiding it does.
+    (void)co_await followCursor();
+    if (!running_) {
+      break;
     }
   }
 }

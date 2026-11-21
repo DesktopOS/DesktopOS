@@ -191,6 +191,10 @@ palette for one of two kinds of surface:
   (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws the outline around
   the window's edge, over what its tree draws.
 
+Within an application's window, a [HUD panel](README.md#layers) (`ui::hud`) draws in the palette of
+what opens over windows, on its own face at that opacity and inside its own rule, as a film's
+controls do over the film.
+
 The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
 controls as plates rather than bevels: a push button is a plate in the field color, a toolbar icon

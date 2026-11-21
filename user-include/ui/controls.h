@@ -382,6 +382,10 @@ struct Popup {
   std::function<void(SkCanvas &, Faces &, const window::Configuration &)> decorate;
   std::function<void()> presented;
 };
+// What a control's cursor (Control::cursor, Tree::cursor) is to hide the cursor, as over a film
+// whose controls are hidden while it plays. Not a name in the Cursors icon set.
+inline constexpr std::string_view kHiddenCursor = "hidden";
+
 // How a container spaces its children: `gap` units between them, and in a row, whether they keep
 // their preferred heights at its top, as a caption beside a column of radio buttons does, rather
 // than being as tall as the row. A column keeps `inset` units clear inside each of its edges, as a
@@ -395,6 +399,27 @@ Export Element row(std::string key, std::vector<Element> children, Arrangement a
 Export Element column(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 Export Element scroll(std::string key, std::vector<Element> children, float height = 0,
                       Arrangement arrangement = {});
+
+// How layers() shows its children: on a `backdrop` color, if it has one, as a film is shown on
+// black. `moved` runs whenever the pointer moves over it, whatever child it is over. While `idle`,
+// as a film's layers are while its controls are hidden, the cursor is hidden over it and the
+// pointer moving over it is a change, which rebuilds the declaration.
+struct Layering {
+  std::optional<uint32_t> backdrop;
+  Action moved;
+  bool idle = false;
+};
+
+// Its children over one another, each given all of its room: a later one drawn over those before
+// it and pointed at first, as a film's controls lie over its picture. No natural width, and as
+// tall as its tallest child. See library/ui/README.md#layers.
+Export Element layers(std::string key, std::vector<Element> children, Layering layering = {});
+
+// A column drawn as a panel of the desktop's HUD look within a window, as a film's controls are
+// over it: on the HUD's background at the opacity of a surface over windows, inside a one-unit
+// rule, with its children in the HUD palette (hudColors with HudSurface::Popup). See
+// library/ui/style.md#hud-surfaces.
+Export Element hud(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 
 // A scroll region whose children, the sections of a page, flow down columns side by side, in order,
 // as a newspaper's do: one column while they fit its height, and otherwise as few more as it takes
@@ -1123,7 +1148,10 @@ public:
 
   // The cursor the control under the pointer, or holding a capture of it, wants, by name in the
   // Cursors icon set: the I-beam over a text field, a two-headed arrow over a table's column
-  // divider, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
+  // divider, the arrow elsewhere. Where that is the arrow and nothing holds a capture, the
+  // innermost container of that control that wants another has it, as layers hiding the cursor
+  // over a film do. Pass it to window::Window::setCursor when it changes, or hide the
+  // cursor for kHiddenCursor.
   std::string_view cursor() const;
 
   void focusWindow(bool focused);

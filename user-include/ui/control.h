@@ -70,11 +70,14 @@ public:
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
 
-  // A child, as a container paints its children: clipped to it, in its control's look.
+  // A child, as a container paints its children: clipped to it, in its control's look, and in its
+  // palette, if it has one (Control::palette), as is everything in it.
   void node(const Tree &tree, const Node &node);
 
 private:
   friend class Damage;
+  // node() in this painter's colors.
+  void paintNode(const Tree &tree, const Node &node);
   float scale_;
   std::optional<Id> entered_;   // the button Enter would press, found once a paint
   const Node *alone_ = nullptr; // the only node to paint, without its children
@@ -200,6 +203,20 @@ public:
   // pointer moves over it, including when it has just become hovered.
   virtual bool moved(Tree &tree, Node &node, float x, float y) const;
 
+  // The pointer moved over it or anything in it while nothing holds or captures it: whether that
+  // changed anything, which rebuilds the declaration, as layers showing a film's hidden controls
+  // do. Asked of every node whose clip holds the pointer, from the root in, whatever control is
+  // under it. An action it runs must not replace the tree.
+  virtual bool pointing(Tree &tree, Node &node, float x, float y) const;
+
+  // Whether its children lie over one another, each later one over those before it, so a point
+  // is the last one's that holds it, as layers' children do.
+  virtual bool overlaps() const;
+
+  // The colors it and everything in it are drawn in, made from those it would otherwise be drawn
+  // in, or none to keep those, as a HUD panel's are.
+  virtual std::optional<Colors> palette(const Colors &outer) const;
+
   // Typing while it has focus: a field inserts it, and a table finds the row whose name begins with
   // what was typed. Whether it changed anything.
   virtual bool text(Tree &tree, Node &node, std::string_view value) const;
@@ -236,8 +253,9 @@ public:
   virtual bool repeating(const Tree &tree, const Node &node) const;
   virtual bool repeat(Tree &tree, Node &node) const;
 
-  // The cursor it wants under the pointer, by name in the Cursors icon set: where the pointer is
-  // over it (Tree::pointerX and pointerY), or wherever a capture it holds has taken the pointer.
+  // The cursor it wants under the pointer, by name in the Cursors icon set, or kHiddenCursor for
+  // none: where the pointer is over it (Tree::pointerX and pointerY), or wherever a capture it
+  // holds has taken the pointer.
   virtual std::string_view cursor(const Tree &tree, const Node &node) const;
 
   // What it is to an accessibility provider. Unless overridden: its role, its label as its name and
