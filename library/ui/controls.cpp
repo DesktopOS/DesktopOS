@@ -862,7 +862,7 @@ bool Tree::repeat() {
   }
   return false;
 }
-bool Tree::press(float x, float y, bool extend, unsigned clicks) {
+bool Tree::press(float x, float y, bool extend, unsigned clicks, bool toggle) {
   pointerX_ = x;
   pointerY_ = y;
   // An open overlay takes every press, and closes itself when one lands outside it.
@@ -873,7 +873,8 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   // The root takes what it wants first. What it holds or captures does not change the hover it
   // chose.
   if (root_.element.control) {
-    if (auto taken = root_.element.control->rootPress(*this, root_, {x, y, extend, clicks})) {
+    if (auto taken =
+            root_.element.control->rootPress(*this, root_, {x, y, extend, clicks, false, toggle})) {
       if (*taken == Grip::Hold) {
         pressed_ = root_.id;
         pressedByKey_ = false;
@@ -886,7 +887,7 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   auto node = hit(*this, root_, x, y);
   // A container's own part, such as a scroll bar, takes the press without focus.
   if (node && !node->element.control->focusable()) {
-    return grip(*node, {x, y, extend, clicks, false});
+    return grip(*node, {x, y, extend, clicks, false, toggle});
   }
   if (!node) {
     return cancel();
@@ -894,7 +895,7 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   bool sameFocus = focus_ == node->id;
   interrupt(focus_);
   focus_ = node->id;
-  return grip(*node, {x, y, extend, clicks, sameFocus});
+  return grip(*node, {x, y, extend, clicks, sameFocus, toggle});
 }
 bool Tree::grip(Node &node, const PointerPress &press) {
   auto id = node.id;

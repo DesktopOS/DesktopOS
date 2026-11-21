@@ -2979,6 +2979,129 @@ void tableDrags() {
   tree.dragLeave();
 }
 
+// A table that selects more than one row: Control with a press adds a row or takes it away,
+// Shift with a press or an arrow selects from the anchor, Super+A selects every row, and a press on
+// a row among several selected keeps them until its release, so they can be dragged together.
+void tableSelections() {
+  using namespace desktop::window;
+  std::vector<std::string> rows = {"a", "b", "c", "d", "e", "f"};
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<std::set<size_t>> selection({});
+  ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
+  ui::Lifetime lifetime;
+  int changes = 0;
+  std::vector<std::set<size_t>> dragged;
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}};
+    table.count = rows.size();
+    table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {rows[index]}}; };
+    table.selected = selected.bind();
+    table.selection = selection.bind();
+    table.sort = sort.bind();
+    table.selectionChanged = {lifetime.token(), [&] { ++changes; }};
+    table.drag = [&](size_t) -> std::optional<ui::DragOut> {
+      dragged.push_back(selection.get());
+      return ui::DragOut{{{"text/plain", "rows"}}, kDragMove, ui::Icon::File, "rows"};
+    };
+    table.menu = [&] {
+      return std::vector<ui::Element>{ui::menuItem("remove", "Remove", {lifetime.token(), [] {}})};
+    };
+    return ui::table("rows", std::move(table));
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  auto y = [&](size_t index) { return ui::TableGeometry::of(*tree.find("rows")).row(index).y + 9; };
+  float x = 40;
+  auto toggle = [&](size_t index) {
+    tree.press(x, y(index), false, 1, true);
+    tree.release(x, y(index));
+  };
+  using Rows = std::set<size_t>;
+
+  click(tree, x, y(1));
+  check(selected.get() == 1 && selection.get() == Rows{1} && changes == 1,
+        "a press selects one row");
+  toggle(3);
+  check(selected.get() == 3 && selection.get() == (Rows{1, 3}) && changes == 2,
+        "Control with a press adds a row");
+  tree.press(x, y(4), true);
+  tree.release(x, y(4));
+  check(selected.get() == 4 && selection.get() == (Rows{3, 4}),
+        "Shift with a press selects from the last row pressed without it");
+  tree.press(x, y(1), true, 1, true);
+  tree.release(x, y(1));
+  check(selection.get() == (Rows{1, 2, 3, 4}), "and with Control too, adds those rows");
+  toggle(2);
+  check(selected.get() == 3 && selection.get() == (Rows{1, 3, 4}),
+        "Control with a press takes a row out, and the keyboard moves to the next selected");
+
+  tree.press(x, y(3));
+  check(selection.get() == (Rows{1, 3, 4}) && selected.get() == 3,
+        "a press on a row among several selected keeps them while it is held");
+  tree.hover(x + ui::Tree::kDragThreshold, y(3));
+  auto out = tree.takeDrag();
+  check(out && dragged.size() == 1 && dragged[0] == (Rows{1, 3, 4}),
+        "so dragging it drags them all");
+  tree.dragEnded();
+  check(selection.get() == (Rows{1, 3, 4}), "and the drag's end leaves them selected");
+  click(tree, x, y(3));
+  check(selection.get() == Rows{3} && selected.get() == 3,
+        "a press released without dragging selects that row alone");
+
+  tree.key(ui::Key::Down, true);
+  tree.key(ui::Key::Down, true);
+  check(selected.get() == 5 && selection.get() == (Rows{3, 4, 5}), "Shift with Down extends");
+  tree.key(ui::Key::Up, true);
+  tree.key(ui::Key::Up, true);
+  tree.key(ui::Key::Up, true);
+  check(selected.get() == 2 && selection.get() == (Rows{2, 3}),
+        "and with Up goes back past the anchor");
+  tree.key(ui::Key::Down);
+  check(selected.get() == 3 && selection.get() == Rows{3}, "an arrow alone selects one row");
+  check(tree.selectAll() && selection.get().size() == rows.size() && selected.get() == 3,
+        "Super+A selects every row, leaving the keyboard where it was");
+  check(tree.context(x, y(0)) && selection.get().size() == rows.size() && selected.get() == 0,
+        "a secondary press on a row among those selected keeps them");
+  tree.closeOverlay();
+  tree.context(x, y(5) + 40);
+  check(selection.get().empty() && !selected.get(), "and one below the rows selects none");
+  tree.closeOverlay();
+
+  toggle(2);
+  toggle(2);
+  check(selection.get().empty() && !selected.get(),
+        "taking the last row out leaves nothing selected");
+  selected.set(4);
+  selection.set({4});
+  tree.update(view());
+  tree.press(x, y(1), true);
+  tree.release(x, y(1));
+  check(selection.get() == (Rows{1, 2, 3, 4}),
+        "a selection the application makes is where Shift selects from");
+
+  // Without a selection binding, the modifiers select one row as a press does.
+  ui::State<std::optional<size_t>> single(std::nullopt);
+  auto one = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}};
+    table.count = rows.size();
+    table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {rows[index]}}; };
+    table.selected = single.bind();
+    table.sort = sort.bind();
+    return ui::table("rows", std::move(table));
+  };
+  ui::Tree singleTree;
+  singleTree.update(one());
+  singleTree.layout(300, 200, 0);
+  click(singleTree, x, y(1));
+  singleTree.press(x, y(3), true, 1, true);
+  singleTree.release(x, y(3));
+  check(single.get() == 3 && !singleTree.selectAll(),
+        "a table without a selection binding selects one row");
+}
+
 // A table drawn whole matches one drawn only where Damage says it changed, through hovering a
 // header, selecting a row and scrolling; and its pictures, header and selection draw.
 void tablePainting(const char *output) {
@@ -3418,6 +3541,70 @@ void browsing() {
             out->actions == (kDragCopy | kDragMove) &&
             out->items[0].data == std::string("copy\0/Home/zed", 14),
         "a row dragged out of the table carries its entry");
+
+  // Several entries selected: kept by path as their folders are listed again, given to what acts
+  // on them without what is within a selected folder, and dragged together.
+  files::Browser many(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .outline = true,
+       .multiple = true,
+       .drag = true});
+  auto listMany = [&](std::vector<files::Entry> listed) {
+    auto [path, request] = asked.back();
+    many.listed(request, {files::Listing::Status::Listed, std::move(listed)});
+  };
+  many.go("/Home");
+  listMany(entries);
+  many.disclose("/Home/Alpha", true);
+  listMany({{"inner", true, 0, 1}, {"b.txt", false, 1, 1}});
+  many.selectPaths({"/Home/Alpha", "/Home/Alpha/b.txt", "/Home/beta.txt"}, "/Home/beta.txt");
+  check(many.selection() && many.selection()->path == "/Home/beta.txt" &&
+            many.selectedItems().size() == 3 &&
+            many.selectedPaths() == std::vector<std::string>{"/Home/Alpha", "/Home/beta.txt"},
+        "what is within a selected folder goes with it");
+  check(many.status().find("3 selected") != std::string::npos,
+        "the status line counts what is selected");
+  many.refresh("/Home");
+  listMany(entries);
+  check(many.selectedItems().size() == 3 && many.selection()->path == "/Home/beta.txt",
+        "listing the folder again keeps what is selected");
+  ui::Tree insideTree;
+  ui::Lifetime insideOwner;
+  insideTree.update(many.view("browser", insideOwner));
+  insideTree.layout(400, 300, 0);
+  // Alpha, inner, b.txt, zed, .hidden, alpha.txt, beta.txt, Gamma.txt.
+  many.selectPaths({"/Home/Alpha", "/Home/Alpha/b.txt"}, "/Home/Alpha");
+  insideTree.update(many.view("browser", insideOwner));
+  auto inside = ui::TableGeometry::of(*insideTree.find("files")).row(2);
+  insideTree.press(inside.x + 40, inside.y + 9);
+  insideTree.hover(inside.x + 60, inside.y + 9);
+  auto within = insideTree.takeDrag();
+  check(within && within->label == "Alpha" && within->files.size() == 1 &&
+            within->files[0].path == "/Home/Alpha",
+        "dragging an entry within a folder also selected drags the folder");
+  insideTree.dragEnded();
+  many.selectPaths({"/Home/Alpha", "/Home/Alpha/b.txt", "/Home/beta.txt"}, "/Home/beta.txt");
+  many.disclose("/Home/Alpha", false);
+  check(many.selectedItems().size() == 2 && many.selection()->path == "/Home/beta.txt",
+        "hiding a folder's contents leaves out what was selected among them");
+  ui::Tree manyTree;
+  ui::Lifetime manyOwner;
+  manyTree.update(many.view("browser", manyOwner));
+  manyTree.layout(400, 300, 0);
+  // Alpha, zed, .hidden, alpha.txt, beta.txt, Gamma.txt.
+  auto beta = ui::TableGeometry::of(*manyTree.find("files")).row(4);
+  manyTree.press(beta.x + 40, beta.y + 9);
+  manyTree.hover(beta.x + 60, beta.y + 9);
+  out = manyTree.takeDrag();
+  check(out && out->label == "2 items" && out->files.size() == 2 &&
+            out->items[0].data == std::string("copy\0/Home/Alpha\0/Home/beta.txt", 31),
+        "a selected row dragged out carries every selected entry");
+  manyTree.dragEnded();
+  check(files::dragItems({"/Home/beta.txt"}, window::kMaximumClipboardBytes).size() == 1 &&
+            files::clipboardItems(
+                {false, std::vector<std::string>(2000, "/Home/a rather long name.txt")})
+                    .size() == 1,
+        "what does not fit beside the files is left out");
 
   // The dialogs.
   std::vector<std::string> chosen;
@@ -4284,6 +4471,7 @@ int tests(const char *output) {
   tables();
   tableOutlines();
   tableDrags();
+  tableSelections();
   browsing();
   previewing();
   previewPaneGiven();

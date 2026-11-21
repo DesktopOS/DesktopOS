@@ -61,6 +61,7 @@ public:
                         }
                       },
                   .outline = true,
+                  .multiple = true,
                   .outlined = [this] { folders_.outline(browser_); },
                   .menu = [this] { return contextMenu(); },
                   .resized = [this] { saveWidths(); },
@@ -205,12 +206,13 @@ private:
   }
 
   // The window's commands: the browser's going back, forward and up and listing again; previewing
-  // the selected entry, and cutting, copying, pasting and deleting it while the table has focus, as
-  // its context menu does; and whether hidden files show. See apps/files/README.md#commands.
+  // the selected entry, and cutting, copying, pasting and deleting the selected entries while the
+  // table has focus, as its context menu does; and whether hidden files show. See
+  // apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
     bool files = ui::names(host.tree().focus(), "files") && deleting_.empty() && !choosing_;
-    bool selected = files && browser_.selection();
+    bool selected = files && !browser_.selectedPaths().empty();
     commands.push_back(preview_.command(browser_, files));
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     commands.push_back({.id = "cut",
@@ -305,16 +307,22 @@ private:
     }
     if (!deleting_.empty()) {
       auto cancel = ui::Action{lifetime_.token(), [this] { deleting_.clear(); }};
-      auto question =
-          ui::paragraph("question", "Delete " + ui::files::leaf(deleting_) +
-                                        (deletingFolder_ ? " and everything in it" : "") +
-                                        "? It is removed at once and cannot be restored.");
+      bool one = deleting_.size() == 1;
+      auto question = ui::paragraph(
+          "question",
+          one ? "Delete " + ui::files::leaf(deleting_.front()) +
+                    (deletingFolders_ ? " and everything in it" : "") +
+                    "? It is removed at once and cannot be restored."
+              : "Delete these " + std::to_string(deleting_.size()) + " items" +
+                    (deletingFolders_ ? ", and everything in the folders among them" : "") +
+                    "? They are removed at once and cannot be restored.");
       auto buttons =
           ui::row("answer",
                   {ui::spacer("gap"),
                    ui::defaultButton("delete", "Delete", {lifetime_.token(), [this] { remove(); }}),
                    ui::button("keep", "Cancel", cancel)});
-      auto confirm = ui::dialog("delete", deletingFolder_ ? "Delete Folder" : "Delete File",
+      auto title = !one ? "Delete Items" : deletingFolders_ ? "Delete Folder" : "Delete File";
+      auto confirm = ui::dialog("delete", title,
                                 ui::column("confirm", {std::move(question), std::move(buttons)}),
                                 380, 96, cancel);
       confirm.focus = true;
@@ -326,9 +334,11 @@ private:
 
   // The table's context menu: opening the selected entry, with the application chosen for it or
   // another, previewing it, cutting, copying and deleting it, and pasting beside it, or into it
-  // when it is a folder.
+  // when it is a folder. With several selected, it offers only previewing the one pressed, and
+  // cutting, copying, pasting and deleting them all.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
+    bool many = browser_.selectedItems().size() > 1;
     auto act = [this](std::function<void()> run) {
       return ui::Action{lifetime_.token(), [this, run = std::move(run)] {
                           run();
@@ -337,7 +347,7 @@ private:
     };
     auto beside = pasteFolder();
     std::vector<ui::Element> items;
-    if (item) {
+    if (item && !many) {
       items.push_back(ui::menuItem("open", "Open",
                                    act([this, path = item->path, folder = item->folder] {
                                      if (folder) {
@@ -351,6 +361,8 @@ private:
         items.push_back(ui::menuItem("open-with", "Open With\u2026",
                                      act([this, path = item->path] { chooseApplication(path); })));
       }
+    }
+    if (item) {
       items.push_back(ui::menuItem("preview", "Preview",
                                    act([this] { preview_.show(browser_.selection()); }), true,
                                    ui::MenuMark::None, keys("preview")));
@@ -362,14 +374,14 @@ private:
                                  ui::MenuMark::None, keys("copy")));
     items.push_back(ui::menuItem("paste", "Paste", act([this, beside] { paste(beside); }),
                                  canPaste_, ui::MenuMark::None, keys("paste")));
-    if (item && item->folder) {
+    if (item && item->folder && !many) {
       items.push_back(ui::menuItem("paste-into", "Paste Into Folder",
                                    act([this, into = item->path] { paste(into); }), canPaste_));
     }
     items.push_back(ui::separator("gap"));
     items.push_back(ui::menuItem("delete", "Delete", act([this] { confirmDelete(); }),
                                  item != nullptr, ui::MenuMark::None, keys("delete")));
-    if (item && shares_.isShare(item->path)) {
+    if (item && !many && shares_.isShare(item->path)) {
       items.push_back(ui::separator("share"));
       items.push_back(ui::menuItem("disconnect", "Disconnect",
                                    act([this, path = item->path] { shares_.disconnect(path); })));
@@ -536,19 +548,19 @@ private:
     return item ? ui::files::parent(item->path) : browser_.folder();
   }
 
-  // Puts the selected entry on the clipboard, to be moved or copied by a paste.
+  // Puts the selected entries on the clipboard, to be moved or copied by a paste.
   void cut(bool moving) {
-    const auto *item = browser_.selection();
-    if (!item) {
+    auto paths = browser_.selectedPaths();
+    if (paths.empty()) {
       return;
     }
-    ui::files::FileList files{moving, {item->path}};
+    ui::files::FileList files{moving, std::move(paths)};
     host.perform([this, files = std::move(files)] { return writeClipboard(files); });
   }
   base::Async<bool> writeClipboard(ui::files::FileList files) {
     if (!co_await host.window().writeClipboard(ui::files::clipboardItems(files))) {
       if (running_) {
-        browser_.report("The clipboard did not take " + ui::files::leaf(files.paths.front()) + ".");
+        browser_.report("The clipboard did not take " + named(files.paths) + ".");
       }
       co_return false;
     }
@@ -598,9 +610,7 @@ private:
   // in the status line meanwhile. Files cut from the clipboard are pasted once: what it held goes,
   // unless something else is there by then.
   void transfer(ui::files::FileList files, std::string folder, bool pasted = false) {
-    auto named = files.paths.size() == 1 ? ui::files::leaf(files.paths.front())
-                                         : std::to_string(files.paths.size()) + " items";
-    browser_.busy((files.cut ? "Moving " : "Copying ") + named + "...");
+    browser_.busy((files.cut ? "Moving " : "Copying ") + named(files.paths) + "...");
     auto moved = files;
     operations_.paste(std::move(moved), std::move(folder),
                       [this, files = std::move(files), pasted](ui::files::Operations::Result done) {
@@ -628,17 +638,27 @@ private:
     co_return co_await host.window().writeClipboard(std::vector<window::ClipboardItem>{});
   }
 
-  // Asks whether to delete the selected entry, which remove() then does.
+  // A file's name, or how many there are when there are more than one, as the status line says
+  // what is done to them.
+  static std::string named(const std::vector<std::string> &paths) {
+    return paths.size() == 1 ? ui::files::leaf(paths.front())
+                             : std::to_string(paths.size()) + " items";
+  }
+
+  // Asks whether to delete the selected entries, which remove() then does.
   void confirmDelete() {
-    if (const auto *item = browser_.selection()) {
-      deleting_ = item->path;
-      deletingFolder_ = item->folder;
+    deleting_ = browser_.selectedPaths();
+    deletingFolders_ = 0;
+    for (const auto *item : browser_.selectedItems()) {
+      if (item->folder) {
+        ++deletingFolders_;
+      }
     }
   }
   void remove() {
-    auto path = std::exchange(deleting_, {});
-    browser_.busy("Deleting " + ui::files::leaf(path) + "...");
-    operations_.remove({path}, [this](ui::files::Operations::Result done) {
+    auto paths = std::exchange(deleting_, {});
+    browser_.busy("Deleting " + named(paths) + "...");
+    operations_.remove(std::move(paths), [this](ui::files::Operations::Result done) {
       browser_.busy({});
       if (!done.ok()) {
         browser_.report(done.failure);
@@ -729,8 +749,9 @@ private:
   ui::files::Previewer previewer_{executor_};
   // Whether the clipboard holds files to paste, and the entry Delete asks about.
   bool canPaste_ = false;
-  std::string deleting_;
-  bool deletingFolder_ = false;
+  // What Delete asks to delete, and how many folders are among the entries selected.
+  std::vector<std::string> deleting_;
+  size_t deletingFolders_ = 0;
   // The file Open With is choosing an application for, while its dialog is shown.
   struct Choosing {
     struct Handler {

@@ -178,6 +178,9 @@ std::vector<window::ClipboardItem> clipboardItems(const FileList &files) {
     data += path;
     text += text.empty() ? path : "\n" + path;
   }
+  if (data.size() + text.size() > window::kMaximumClipboardBytes) {
+    return {{std::string(kClipboardFiles), std::move(data)}};
+  }
   return {{std::string(kClipboardFiles), std::move(data)},
           {std::string(window::kClipboardText), std::move(text)}};
 }
@@ -204,7 +207,8 @@ std::optional<FileList> parseClipboard(std::string_view data) {
   return result;
 }
 
-std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths) {
+std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths,
+                                             size_t reserve) {
   auto items = clipboardItems({false, paths});
   constexpr char kHex[] = "0123456789ABCDEF";
   std::string uris;
@@ -223,6 +227,17 @@ std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &pat
     uris += "\r\n";
   }
   items.insert(items.begin() + 1, {std::string(kUriList), std::move(uris)});
+  // What does not fit goes, the plain text first and then the URIs.
+  auto bytes = [&] {
+    size_t total = reserve;
+    for (const auto &item : items) {
+      total += item.data.size();
+    }
+    return total;
+  };
+  while (items.size() > 1 && bytes() > window::kMaximumClipboardBytes) {
+    items.pop_back();
+  }
   return items;
 }
 
@@ -327,10 +342,10 @@ void Browser::refresh(std::string_view folder) {
     }
     return;
   }
-  // A navigation under way is newer than the folder shown, so it is left to finish.
+  // A navigation under way is newer than the folder shown, so it is left to finish. The listing
+  // keeps the selection by path as it rebuilds the rows.
   if (!pending_) {
-    const auto *selected = selection();
-    request(folder_, selected && selected->depth == 0 ? selected->name : std::string(), false);
+    request(folder_, {}, false);
     pendingRefresh_ = true;
   }
 }
@@ -380,7 +395,7 @@ void Browser::requestOpened(const std::string &path) {
 // A listing for a folder opened in the outline: its contents, or, when it can no longer be
 // listed, closing it, which the status line explains unless the folder is gone.
 void Browser::listedOpened(const std::string &path, Listing listing) {
-  auto keep = selection() ? selection()->path : std::string();
+  auto keep = selectedPathsShown();
   auto unreadable = path + " could not be read.";
   if (listing.status == Listing::Status::Listed) {
     opened_[path].entries = std::move(listing.entries);
@@ -397,18 +412,29 @@ void Browser::listedOpened(const std::string &path, Listing listing) {
     }
   }
   rebuild();
-  auto now = selection() ? selection()->path : std::string();
-  if (now != keep && options_.selected) {
+  if (selectedPathsShown() != keep && options_.selected) {
     options_.selected();
   }
 }
 
-// Hides a folder's contents, and those of every folder within it. A selection among them moves to
-// the folder.
+// Hides a folder's contents, and those of every folder within it. What was selected among them is
+// no longer, and when the keyboard was on one of them, it moves to the folder, which is selected.
 void Browser::close(std::string_view path) {
-  if (const auto *selected = selection(); selected && beneath(selected->path, path)) {
-    auto folder = std::string(path);
-    selectPath(folder);
+  auto paths = selectedPathsShown();
+  auto hidden = [&](const std::string &selected) { return beneath(selected, path); };
+  if (std::any_of(paths.begin(), paths.end(), hidden)) {
+    std::erase_if(paths, hidden);
+    std::string current;
+    if (const auto *selected = selection()) {
+      current = selected->path;
+    }
+    if (current.empty() || beneath(current, path)) {
+      current = std::string(path);
+      if (std::find(paths.begin(), paths.end(), current) == paths.end()) {
+        paths.push_back(current);
+      }
+    }
+    selectPaths(paths, current);
     if (options_.selected) {
       options_.selected();
     }
@@ -490,6 +516,7 @@ void Browser::listed(uint64_t request, Listing listing) {
   entries_ = std::move(listing.entries);
   if (!same) {
     selected_.set(std::nullopt);
+    selection_.set({});
   }
   rebuild();
   if (!pendingSelect_.empty() || !same) {
@@ -520,13 +547,14 @@ void Browser::conventions(locale::Locale locale) {
 }
 
 // The entries to show, sorted, with each opened folder's contents beneath it, keeping the same
-// entry selected.
+// entries selected.
 void Browser::rebuild() {
   const auto *selected = selection();
-  auto keep = selected ? selected->path : std::string();
+  auto current = selected ? selected->path : std::string();
+  auto keep = selectedPathsShown();
   shown_.clear();
   add(entries_, folder_, 0);
-  selectPath(keep);
+  selectPaths(keep, current);
 }
 void Browser::add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth) {
   std::vector<Entry> kept;
@@ -551,25 +579,70 @@ const Item *Browser::selection() const {
   auto index = selected_.get();
   return index && *index < shown_.size() ? &shown_[*index] : nullptr;
 }
+std::vector<const Item *> Browser::selectedItems() const {
+  auto rows = selection_.get();
+  if (auto current = selected_.get()) {
+    rows.insert(*current);
+  }
+  std::vector<const Item *> result;
+  for (auto row : rows) {
+    if (row < shown_.size()) {
+      result.push_back(&shown_[row]);
+    }
+  }
+  return result;
+}
+std::vector<std::string> Browser::selectedPathsShown() const {
+  std::vector<std::string> result;
+  for (const auto *item : selectedItems()) {
+    result.push_back(item->path);
+  }
+  return result;
+}
+std::vector<std::string> Browser::selectedPaths() const {
+  std::vector<std::string> result;
+  // The table's order puts what is within a folder right after it, so only the last path kept can
+  // hold the next.
+  for (const auto *item : selectedItems()) {
+    if (result.empty() || !beneath(item->path, result.back())) {
+      result.push_back(item->path);
+    }
+  }
+  return result;
+}
 void Browser::select(std::string_view name) {
-  std::optional<size_t> found;
   for (size_t i = 0; i < shown_.size() && !name.empty(); ++i) {
     if (shown_[i].depth == 0 && shown_[i].name == name) {
-      found = i;
-      break;
+      selected_.set(i);
+      selection_.set({i});
+      return;
     }
   }
-  selected_.set(found);
+  selected_.set(std::nullopt);
+  selection_.set({});
 }
-void Browser::selectPath(std::string_view path) {
-  std::optional<size_t> found;
-  for (size_t i = 0; i < shown_.size() && !path.empty(); ++i) {
-    if (shown_[i].path == path) {
-      found = i;
-      break;
+void Browser::selectPath(std::string_view path) { selectPaths({std::string(path)}, path); }
+void Browser::selectPaths(const std::vector<std::string> &paths, std::string_view current) {
+  std::set<std::string_view> wanted(paths.begin(), paths.end());
+  std::optional<size_t> keyboard;
+  std::set<size_t> rows;
+  for (size_t i = 0; i < shown_.size(); ++i) {
+    if (!wanted.contains(shown_[i].path)) {
+      continue;
     }
+    if (shown_[i].path == current) {
+      keyboard = i;
+    }
+    rows.insert(i);
   }
-  selected_.set(found);
+  if (!keyboard && !rows.empty()) {
+    keyboard = *rows.begin();
+  }
+  if (!options_.multiple && keyboard) {
+    rows = {*keyboard};
+  }
+  selected_.set(keyboard);
+  selection_.set(std::move(rows));
 }
 const Entry *Browser::find(std::string_view name) const {
   for (const auto &entry : entries_) {
@@ -592,6 +665,9 @@ std::string Browser::status() const {
   }
   auto count = shown_.size();
   auto result = std::to_string(count) + (count == 1 ? " item" : " items");
+  if (auto selected = selectedItems().size(); selected > 1) {
+    result += ", " + std::to_string(selected) + " selected";
+  }
   if (!showHidden_) {
     auto isHidden = [](const Entry &entry) { return entry.hidden(); };
     auto hidden = std::count_if(entries_.begin(), entries_.end(), isHidden);
@@ -742,6 +818,9 @@ Element Browser::table(std::string key, const Lifetime &owner) {
                     item.path};
   };
   table.selected = selected_.bind();
+  if (options_.multiple) {
+    table.selection = selection_.bind();
+  }
   table.sort = sort_.bind();
   table.widths = widths_.bind();
   table.contents = folder_;
@@ -758,11 +837,41 @@ Element Browser::table(std::string key, const Lifetime &owner) {
       if (index >= shown_.size()) {
         return std::nullopt;
       }
-      const auto &item = shown_[index];
-      DragOut out{dragItems({item.path}), window::kDragCopy | window::kDragMove, iconOf(item),
-                  item.name};
-      // Handed to the program it is dropped on, to change as far as this program may.
-      out.files = {{item.path, true}};
+      // A row among several selected carries them all, and one carried alone, the folder it may
+      // be within, draws its own picture and name.
+      const auto *item = &shown_[index];
+      auto paths = std::vector<std::string>{item->path};
+      if (auto selected = selectedItems();
+          selected.size() > 1 && std::ranges::find(selected, item) != selected.end()) {
+        paths = selectedPaths();
+        if (paths.size() == 1) {
+          item = *std::ranges::find_if(
+              selected, [&](const Item *chosen) { return chosen->path == paths.front(); });
+        }
+      }
+      // Handed to the program it is dropped on, to change as far as this program may, unless
+      // there are more than a drag hands over.
+      std::vector<window::DragFile> files;
+      size_t reserve = 0;
+      if (paths.size() <= window::kMaximumDragFiles) {
+        for (const auto &path : paths) {
+          files.push_back({path, true});
+          reserve += path.size();
+        }
+      }
+      auto items = dragItems(paths, reserve);
+      size_t bytes = reserve;
+      for (const auto &carried : items) {
+        bytes += carried.data.size();
+      }
+      if (bytes > window::kMaximumClipboardBytes) {
+        message_ = "Too many items are selected to drag at once.";
+        return std::nullopt;
+      }
+      auto label = paths.size() == 1 ? item->name : std::to_string(paths.size()) + " items";
+      DragOut out{std::move(items), window::kDragCopy | window::kDragMove, iconOf(*item),
+                  std::move(label)};
+      out.files = std::move(files);
       return out;
     };
   }

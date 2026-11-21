@@ -96,21 +96,37 @@ attribute. They are shown unless `system.files.showHidden`, schema
 window menu changes it, and every file dialog, and each follows changes to it as they are saved. The
 status line counts the hidden entries left out.
 
+### Selecting
+
+A browser selects one entry unless it is made with `Options::multiple`, which lets its table
+select several as a [table](README.md#tables) does: Control with a press adds an entry or takes
+one away, Shift with a press or a navigation key selects a run of them, and Super+A selects every
+entry shown. `selection` is the entry the keyboard is on, which a preview follows and which
+opening, the toolbar's Up and the file dialogs act on; `selectedItems` is every entry selected, in
+the table's order. `selectedPaths` leaves out an entry within a folder also selected, which goes
+with the folder, and is what cutting, copying, dragging and deleting take. The selection is kept by
+path as the rows change: when the folder is listed again, sorted or filtered, and when a folder
+opened beneath it is listed or closed, which leaves out what was selected among its contents and,
+when the keyboard was on one of them, selects the folder. With more than one selected, the status
+line counts them. The Files application's browser selects several; a file dialog's selects one.
+
 ## Cut, copy, paste and delete
 
 The Files application's table has a context menu: Cut, Copy and Paste, Paste Into Folder on a
-folder, and Delete. A secondary press selects the row under it first, or nothing below the rows,
-where only Paste is offered. The Files application's commands give Super+X, Super+C and Super+V
+folder, and Delete. A secondary press selects the row under it first, unless it is among several
+selected, or nothing below the rows, where only Paste is offered; with several selected, the menu
+offers Preview, Cut, Copy, Paste and Delete, and Paste Into Folder and opening are left out. The Files application's commands give Super+X, Super+C and Super+V
 the first three, and Delete asking to delete, while the table has focus; in the address bar they
 edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
-the selected folder. One entry is cut or copied at a time, since the table selects one.
+the selected folder. Cut, Copy and Delete take every entry selected (`selectedPaths`).
 
 Cutting or copying writes the clipboard in [two formats](../../services/windows.md#clipboard):
 `application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
 separated by NULs (`clipboardItems`, `parseClipboard`), and plain text with a path on each line, so
-copied files paste into text as their paths. Every Files window reads the clipboard as it is
+copied files paste into text as their paths. The plain text is left out when the two would not fit
+in the clipboard's 32 KiB, and the status line says when the files alone do not. Every Files window reads the clipboard as it is
 focused, offering Paste only when it holds files and drawing the pictures of files cut half transparent until
 they are pasted. A paste reads it again. Pasting files cut moves them, and clears the clipboard if
 it still holds them; pasting files copied copies them and leaves them there to paste again.
@@ -123,21 +139,27 @@ replaces anything: a name already in the folder is given a copy name instead (`p
 `report copy.txt`, then `report copy 2.txt`), as a file copied into its own folder is. A file cut
 from the folder it is pasted into stays where it is, a folder is not pasted into itself or a folder
 within it (`within` compares names ignoring case, as volumes do), and a move between volumes copies
-and then deletes. Delete asks first, in a dialog of the window, and then deletes the entry and
-everything in it at once; nothing is kept to restore it from. Closing the window ends a paste
+and then deletes. Delete asks first, in a dialog of the window naming the entry, or saying how
+many there are, and then deletes them and everything in them at once; nothing is kept to restore
+them from. Closing the window ends a paste
 between one file and the next, and a delete between one entry and the next, waiting for the one
 under way.
 
 ## Dragging and dropping
 
-A browser made with `Options::drag` lets its rows be [dragged](README.md#drag-and-drop) out, each
-carrying its entry (`dragItems`) in three formats: the clipboard's `kClipboardFiles`, marked `copy`
+A browser made with `Options::drag` lets its rows be [dragged](README.md#drag-and-drop) out. A row
+carries its entry, and a row among several selected carries every one of them (`selectedPaths`),
+labeled with how many there are, in three formats (`dragItems`): the clipboard's `kClipboardFiles`, marked `copy`
 since the drop's action rather than the mark says whether it moves; `text/uri-list` (`kUriList`),
 a `file:` URI a line, each line ending in CR LF, with every byte but a letter, digit, slash and
-`-._~` percent-encoded, for programs that take URIs; and plain text with the path. It hands over the
-entry too ([drag and drop](../../services/windows.md#drag-and-drop)), to change as far as the
-dragging program may, so a confined program it is dropped on can open it. The drag offers a move or
-a copy. One entry is dragged at a time, since the table selects one.
+`-._~` percent-encoded, for programs that take URIs; and plain text with the paths. It hands over the
+entries too ([drag and drop](../../services/windows.md#drag-and-drop)), to change as far as the
+dragging program may, so a confined program they are dropped on can open them. The drag offers a
+move or a copy. What a drag carries, the paths it hands over included, fits in the clipboard's 32
+KiB: the plain text and then the URIs are left out when they would not, more than
+`window::kMaximumDragFiles` (64) entries are not handed over, so only a program that sees them
+already, such as another Files window, can take them, and entries whose paths alone do not fit are
+not dragged, which the status line says.
 
 A browser made with `Options::dropped` takes drops of `kClipboardFiles` on its table, from itself
 or another window (`dropping`, `drop`). A drop on a folder's row goes into that folder, which is
@@ -572,8 +594,9 @@ a decode another overtakes.
 
 ## Limitations
 
-- Only the details view exists, with one selection; there is no icon view, multiple selection,
-  renaming or undo, and deleting keeps nothing to restore. Dragging carries one entry.
+- Only the details view exists; there is no icon view, renaming or undo, and deleting keeps nothing
+  to restore. A rubber band dragged over the rows does not select them.
+- Opening acts on the entry the keyboard is on, not on every entry selected.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.

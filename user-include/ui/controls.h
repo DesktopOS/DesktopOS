@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <typeindex>
@@ -527,9 +528,17 @@ struct Table {
   size_t count = 0;
   std::function<TableRow(size_t)> row;
 
-  // The selected row, by index, or none.
+  // The selected row, by index, or none. In a table that selects more than one row, it is the
+  // row the keyboard is on, which is among them while any is selected.
   Binding<std::optional<size_t>> selected;
   Binding<TableSort> sort;
+
+  // Every selected row, by index, which lets the table select more than one: Control with a press
+  // adds a row or takes it away, Shift with a press or a navigation key selects the rows from the
+  // last one pressed or moved to without it, and Super+A selects them all. A press on a row
+  // already selected keeps the others until its release, so they can be dragged together. Without
+  // a binding, one row is selected. See library/ui/README.md#tables.
+  Binding<std::set<size_t>> selection;
 
   // The widths dragging the dividers between headers has set, which take the place of those
   // columns' declared widths. Without a binding the columns cannot be resized.
@@ -581,7 +590,8 @@ struct Table {
 
 // A list view of rows in columns, under a header whose items sort by their column: rows 18 units
 // tall, each with a 16-unit picture before its first cell, scrolling beneath the header. Pressing
-// a row selects it, and pressing it twice in quick succession runs `opened`, as Enter does. Up,
+// a row selects it, or with a selection binding, adds to it as Table::selection describes, and
+// pressing it twice in quick succession runs `opened`, as Enter does. Up,
 // Down, Page Up, Page Down, Home and End move the selection, and typing selects the next row whose
 // first cell begins with what was typed. Dragging the divider at a header's right edge resizes its
 // column, when the table has a widths binding. In an outline, Right and Left show and hide the rows
@@ -1015,11 +1025,13 @@ public:
   // bar's part is held without moving focus, and any other control is held. A held thumb follows
   // the pointer's motion through hover() until the release. The release activates the held control
   // only if it is over that same control, so a press dragged off a button and released elsewhere
-  // does nothing. Each returns whether anything changed, as the other input methods do.
+  // does nothing. `extend` is Shift held with the press and `toggle` Control, which a table that
+  // selects more than one row reads. Each returns whether anything changed, as the other input
+  // methods do.
   //
   // The compositor keeps sending a window the pointer's motion and the release after a press that
   // began in it, including outside it, so a release is not lost by leaving the window mid-press.
-  bool press(float x, float y, bool extend = false, unsigned clicks = 1);
+  bool press(float x, float y, bool extend = false, unsigned clicks = 1, bool toggle = false);
   bool release(float x, float y);
 
   // Drops a held press, by pointer or Space, without activating it: the window stopped being typed

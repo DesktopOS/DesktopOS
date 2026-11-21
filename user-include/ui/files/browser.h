@@ -93,7 +93,8 @@ struct FileList {
 inline constexpr std::string_view kClipboardFiles = "application/x-desktop-files";
 
 // What cutting or copying files puts on the clipboard: the files in kClipboardFiles, and their
-// paths as plain text, a line each, for pasting into text.
+// paths as plain text, a line each, for pasting into text, unless the two would exceed
+// window::kMaximumClipboardBytes.
 Export std::vector<window::ClipboardItem> clipboardItems(const FileList &files);
 // The files kClipboardFiles data names, or nothing when it names none.
 Export std::optional<FileList> parseClipboard(std::string_view data);
@@ -104,8 +105,11 @@ inline constexpr std::string_view kUriList = "text/uri-list";
 // What dragging files carries (library/ui/files.md#dragging-and-dropping): the files in
 // kClipboardFiles, marked "copy" since a drop's action, not the mark, says whether they move; their
 // file: URIs in kUriList, with every byte but a letter, digit, slash and "-._~" percent-encoded;
-// and their paths as plain text, a line each.
-Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths);
+// and their paths as plain text, a line each. The plain text, and then the URIs, are left out when
+// with `reserve` bytes more, such as the paths the drag hands over, they would exceed
+// window::kMaximumClipboardBytes.
+Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths,
+                                                    size_t reserve = 0);
 
 // A kind of file a dialog offers, by its name's extension: "Pictures" for png, jpg, jpeg and bmp.
 // No extensions means every file.
@@ -163,6 +167,10 @@ public:
     // Folders show a triangle that shows their contents beneath them, as an outline.
     bool outline = false;
 
+    // More than one entry may be selected (Table::selection), and dragging one of them drags them
+    // all.
+    bool multiple = false;
+
     // The folders whose contents are shown beneath them changed (opened()), as an owner following
     // their contents needs to know.
     std::function<void()> outlined;
@@ -174,7 +182,8 @@ public:
     // Dragging a divider changed the columns' widths (columnWidths()).
     std::function<void()> resized;
 
-    // Rows dragged out of the table carry their entries (dragItems), to be moved or copied.
+    // Rows dragged out of the table carry their entries (dragItems), to be moved or copied: a
+    // selected row carries every selected entry (selectedPaths()).
     bool drag = false;
 
     // Files dropped on the table, dragged from this browser or another window: those that would
@@ -231,11 +240,20 @@ public:
   // contents of each folder opened in the outline beneath it.
   const std::string &folder() const { return folder_; }
   const std::vector<Item> &shown() const { return shown_; }
+  // The selected item the keyboard is on, which is the one selected when there is only one.
   const Item *selection() const;
+  // Every selected item, in the table's order.
+  std::vector<const Item *> selectedItems() const;
+  // The paths of the selected items in the table's order, leaving out any within a selected
+  // folder, which goes with it: what cutting, copying, dragging and deleting them acts on.
+  std::vector<std::string> selectedPaths() const;
   // Selects the shown entry in the folder with this name, or nothing.
   void select(std::string_view name);
   // Selects the shown item with this path, or nothing.
   void selectPath(std::string_view path);
+  // Selects the shown items with these paths, with the keyboard on `current`, or on the first of
+  // them shown when `current` is not. Only the first is selected unless Options::multiple.
+  void selectPaths(const std::vector<std::string> &paths, std::string_view current = {});
   // The entry with this name in the folder, shown or not.
   const Entry *find(std::string_view name) const;
   bool loading() const { return pending_ != 0; }
@@ -243,8 +261,8 @@ public:
   bool canForward() const { return history_.canForward(); }
   bool canUp() const { return !folder_.empty() && folder_ != "/"; }
 
-  // What the status line says: how many items there are, how many are hidden, or why a folder
-  // could not be shown.
+  // What the status line says: how many items there are, how many are hidden and how many
+  // selected, when more than one is, or why a folder could not be shown.
   std::string status() const;
   // Says something in the status line until another folder is shown, as an application does about
   // a file it cannot open.
@@ -296,6 +314,8 @@ public:
 private:
   // The picture a row shows: the owner's (Options::icon), or the folder or the page.
   Icon iconOf(const Item &item) const;
+  // The paths of every selected item, in the table's order.
+  std::vector<std::string> selectedPathsShown() const;
 
   void request(std::string path, std::string select, bool visit);
   void requestOpened(const std::string &path);
@@ -311,6 +331,7 @@ private:
   std::vector<Entry> entries_; // as listed
   std::vector<Item> shown_;    // filtered and sorted
   State<std::optional<size_t>> selected_{std::nullopt};
+  State<std::set<size_t>> selection_{std::set<size_t>()};
   State<TableSort> sort_{TableSort{std::string(kName), false}};
   State<TableWidths> widths_{TableWidths{}};
   State<std::string> address_{std::string()};

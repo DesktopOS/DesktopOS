@@ -234,21 +234,39 @@ them, and Left on a row beneath another selects that one. The table only asks; t
 changes the rows it declares. A `dimmed` row has its picture drawn half transparent, as a file cut
 and not yet pasted has.
 
+A table with a `selection` binding selects more than one row, as Windows' list views do. The
+binding holds every selected row by index, and `selected` is the one the keyboard is on, which is
+among them while any is selected. Control with a press adds a row, or takes away one already
+selected, leaving the keyboard on the selected row after it, or else before it. Shift with a press
+selects the rows from the anchor to it, the anchor being the last row pressed or moved to without
+Shift, or the selection the application last made; with Control too, it adds them to those
+selected. Shift with Up, Down, Page Up, Page Down, Home or End does the same for the row the key
+reaches. Super+A selects every row (`Control::selectAll`), and a press, a navigation key without
+Shift or typing selects one row again. A press without Control or Shift on a row among several
+selected leaves them until its release, which then selects that row alone, and with Control, a
+press on a selected row takes it away only at its release; either way, a press that becomes a
+drag leaves the selection as it was. A table without the binding ignores Control and Shift with a
+press and selects one row. `selectionChanged` runs after either binding changes.
+
 A secondary press on the rows selects the row under it, or nothing below the last row, and opens
 the [context menu](#context-menus) whose items `Table::menu` returns, so its items can act on the
-selection. Without `menu`, or when it returns no items, there is no menu; the header and the
+selection. On a row already among several selected, it leaves them selected and moves the
+keyboard to it. Without `menu`, or when it returns no items, there is no menu; the header and the
 scroll bar open none.
 
-The selected row is tinted `selectionRow` across its cells, with its name on `selection` and the
-focus dots around it while the table has focus in a focused window, and `inactiveSelectionRow` with
-its name on `face` otherwise. With nothing selected, a focused table draws the focus dots around
-its first row. To an accessibility provider a table's value is the selected row's name and its
-range the rows; `Increment` and `Decrement` move the selection and `Activate` opens it. Rows are not
-nodes of their own. Multiple selection and fitting a column to its contents remain future work.
+Each selected row is tinted `selectionRow` across its cells, with its name on `selection` while
+the table has focus in a focused window, and the focus dots around the name of the one the
+keyboard is on; otherwise it is tinted `inactiveSelectionRow` with its name on `face`. With nothing
+selected, a focused table draws the focus dots around its first row. To an accessibility provider
+a table's value is the name of the row the keyboard is on and its range the rows; `Increment` and
+`Decrement` move the selection and `Activate` opens it. Rows are not nodes of their own, and a
+provider is not told which other rows are selected. Fitting a column to its contents remains
+future work.
 
 A table [drags](#drag-and-drop) its rows out when it declares `Table::drag`: a press on a row
-selects it and holds the pointer, and once the pointer has gone `Tree::kDragThreshold` (4) units
-from the press, `drag` is asked what the row carries, once, and the drag starts with its icon
+selects it, as above, and holds the pointer, and once the pointer has gone `Tree::kDragThreshold`
+(4) units from the press, `drag` is asked what the row carries, once, which with several selected
+can be all of them, and the drag starts with its icon
 keeping the press's place on the row's picture; a press let go sooner is a click. A table that
 declares `Table::dropping` takes drops on its rows: as a drag moves over them, `dropping` is asked
 what a drop on the row under the pointer, or below the last row, would do with what the drag
@@ -697,8 +715,9 @@ changes tabs to spaces, and rejects unsupported bytes or an over-limit resulting
 An empty paste preserves selection. Edit completions check the same control, value, revision and
 selection, and are discarded after input reset or window focus loss. Cut and paste are separate
 undo steps.
-Super+A selects everything in the focused control (`Tree::selectAll`), which is not a clipboard
-edit, so `Input::accept` carries it out at once.
+Super+A selects everything in the focused control (`Tree::selectAll`): a field's text, or every
+row of a table that selects more than one. It is not a clipboard edit, so `Input::accept` carries
+it out at once.
 Super+O asks for what the focused control's target names to be
 [plumbed](../../services/open.md#plumbing): a field's selection, or all of its text when nothing is
 selected. `Input` keeps it until `takePlumb`, and a secret field gives nothing.

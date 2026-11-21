@@ -342,14 +342,16 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       timespec time{};
       bool timed = clock_gettime(CLOCK_MONOTONIC, &time) == 0;
       uint64_t now = uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
-      bool adjacent = !leftShift_ && !rightShift_ && timed && clicks_ && now >= clickTime_ &&
-                      now - clickTime_ <= 500000 && std::abs(event.x - clickX_) <= 4 &&
-                      std::abs(event.y - clickY_) <= 4 && tree.focus() == clickField_;
+      bool control = leftControl_ || rightControl_;
+      bool adjacent = !leftShift_ && !rightShift_ && !control && timed && clicks_ &&
+                      now >= clickTime_ && now - clickTime_ <= 500000 &&
+                      std::abs(event.x - clickX_) <= 4 && std::abs(event.y - clickY_) <= 4 &&
+                      tree.focus() == clickField_;
       clicks_ = adjacent ? clicks_ % 3 + 1 : 1;
       clickTime_ = now;
       clickX_ = event.x;
       clickY_ = event.y;
-      bool changed = tree.press(event.x, event.y, leftShift_ || rightShift_, clicks_);
+      bool changed = tree.press(event.x, event.y, leftShift_ || rightShift_, clicks_, control);
       clickField_ = tree.focus();
       return changed;
     }

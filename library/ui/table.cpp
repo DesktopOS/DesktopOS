@@ -81,6 +81,12 @@ struct TableState : ContextMenuState {
   float pressX = 0, pressY = 0;
   bool dragged = false;
 
+  // In a table that selects more than one row: the row Shift selects from, the last one pressed or
+  // moved to without Shift; and what the release of a press on a row already selected does unless
+  // the press became a drag, which is to select that row alone, or with Control, to take it out.
+  std::optional<size_t> anchor;
+  enum class Then : uint8_t { Nothing, Only, Drop } then = Then::Nothing;
+
   // A drag over the rows: whether a drop there would land, the row drawn as where it goes, and
   // where the drag is, which held near the top or bottom of the rows scrolls them.
   bool dropping = false;
@@ -115,6 +121,7 @@ public:
     auto state = std::make_unique<TableState>();
     state->contents = table_.contents;
     state->selected = table_.selected.get();
+    state->anchor = state->selected;
     state->identity = identityOf(state->selected);
     state->sort = table_.sort.get();
     return state;
@@ -143,6 +150,14 @@ public:
     bool same = selected && state.selected && !identity.empty() && identity == state.identity;
     if (!same && (selected != state.selected || identity != state.identity)) {
       state.reveal = true;
+      state.anchor = selected;
+    } else if (same && state.anchor) {
+      // The rows moved with the selected one, and the row Shift selects from moves with them.
+      auto moved = static_cast<long long>(*state.anchor) + static_cast<long long>(*selected) -
+                   static_cast<long long>(*state.selected);
+      state.anchor = moved >= 0 && static_cast<size_t>(moved) < table_.count
+                         ? std::optional(static_cast<size_t>(moved))
+                         : selected;
     }
     state.selected = selected;
     state.identity = std::move(identity);
@@ -243,6 +258,13 @@ public:
       return Grip::Taken;
     }
     bool again = index && press.clicks == 2 && table_.selected.get() == index;
+    state.then = TableState::Then::Nothing;
+    if (multiple() && (press.extend || press.toggle) && !index) {
+      return Grip::Taken;
+    }
+    if (multiple() && index && !again) {
+      return pressMany(tree, node, press, *index);
+    }
     // A row that can be dragged holds the pointer until the release, in case it moves far enough.
     if (index && !again && table_.drag) {
       state.dragFrom = index;
@@ -264,7 +286,7 @@ public:
       if (!state.dragged && (std::abs(x - state.pressX) >= Tree::kDragThreshold ||
                              std::abs(y - state.pressY) >= Tree::kDragThreshold)) {
         state.dragged = true;
-        if (*state.dragFrom < table_.count) {
+        if (*state.dragFrom < table_.count && table_.drag) {
           if (auto out = table_.drag(*state.dragFrom)) {
             // The icon keeps where the press was on the row's picture.
             auto r = geometry.row(*state.dragFrom);
@@ -295,12 +317,21 @@ public:
     bool sunk = onArrow(tree, state, geometry);
     return std::exchange(state.sunk, sunk) != sunk;
   }
-  bool release(Tree &, Node &node, float x, float y) const override {
+  bool release(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     state.part = ScrollPart::None;
     state.sunk = false;
-    if (std::exchange(state.dragFrom, std::nullopt)) {
-      state.dragged = false;
+    if (auto row = std::exchange(state.dragFrom, std::nullopt)) {
+      auto then = std::exchange(state.then, TableState::Then::Nothing);
+      if (std::exchange(state.dragged, false) || *row >= table_.count) {
+        return false;
+      }
+      if (then == TableState::Then::Only) {
+        return select(tree, node, *row);
+      }
+      if (then == TableState::Then::Drop) {
+        return unselect(tree, node, *row);
+      }
       return false;
     }
     if (state.divider) {
@@ -369,7 +400,7 @@ public:
   }
 
   // A secondary press on the rows selects the row under it, or none below them, and opens the
-  // declared menu at the pointer.
+  // declared menu at the pointer. On a row already among several selected, it keeps them.
   bool context(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
@@ -377,7 +408,12 @@ public:
         (geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
       return false;
     }
-    select(tree, node, geometry.rowAt(x, y));
+    auto row = geometry.rowAt(x, y);
+    if (row && multiple() && isSelected(*row)) {
+      choose(tree, node, row, table_.selection.get());
+    } else {
+      select(tree, node, row);
+    }
     auto items = table_.menu();
     if (!items.empty()) {
       openMenu(tree, node, x, y, std::move(items));
@@ -426,9 +462,10 @@ public:
   }
 
   // The arrows, the page keys, Home and End move the selection, starting from the first row when
-  // there is none, and end what typing was looking for. In an outline, Right shows the rows beneath
-  // the selected one, or moves into them when they are shown, and Left hides them, or moves out to
-  // the row it is beneath.
+  // there is none, and end what typing was looking for; with Shift, in a table that selects more
+  // than one row, they select the rows from the anchor to the one they reach. In an outline, Right
+  // shows the rows beneath the selected one, or moves into them when they are shown, and Left hides
+  // them, or moves out to the row it is beneath.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (press.control || table_.count == 0) {
       return false;
@@ -468,7 +505,25 @@ public:
     default:
       return false;
     }
+    if (multiple() && press.shift) {
+      extend(tree, node, target, false);
+      return true;
+    }
     select(tree, node, target);
+    return true;
+  }
+
+  // Super+A selects every row, in a table that selects more than one.
+  bool selectAll(Tree &tree, Node &node) const override {
+    if (!multiple() || table_.count == 0) {
+      return false;
+    }
+    std::set<size_t> rows;
+    for (size_t index = 0; index < table_.count; ++index) {
+      rows.insert(rows.end(), index);
+    }
+    auto current = table_.selected.get();
+    choose(tree, node, current && *current < table_.count ? *current : 0, std::move(rows));
     return true;
   }
 
@@ -615,6 +670,79 @@ private:
 
   bool resizable() const { return table_.widths.valid(); }
 
+  // Whether more than one row may be selected, and whether a row is.
+  bool multiple() const { return table_.selection.valid(); }
+  bool isSelected(size_t index) const {
+    return table_.selected.get() == index || (multiple() && table_.selection.get().contains(index));
+  }
+  size_t selectedCount() const {
+    auto rows = table_.selection.get();
+    if (auto current = table_.selected.get()) {
+      rows.insert(*current);
+    }
+    return rows.size();
+  }
+
+  // A press on a row of a table that selects more than one: Shift selects from the anchor to it,
+  // Control adds it, and on a row already selected, the release decides, so that what is selected
+  // can be dragged. The anchor moves to a row pressed without Shift. A press is held until its
+  // release when the rows can be dragged or the release has something to do.
+  Grip pressMany(Tree &tree, Node &node, const PointerPress &press, size_t index) const {
+    auto &state = *stateOf<TableState>(node);
+    using Then = TableState::Then;
+    if (press.extend) {
+      extend(tree, node, index, press.toggle);
+    } else if (isSelected(index) && (press.toggle || selectedCount() > 1)) {
+      state.then = press.toggle ? Then::Drop : Then::Only;
+      state.anchor = index;
+      choose(tree, node, index, table_.selection.get());
+    } else if (press.toggle) {
+      auto rows = table_.selection.get();
+      rows.insert(index);
+      state.anchor = index;
+      choose(tree, node, index, std::move(rows));
+    } else {
+      select(tree, node, index);
+    }
+    if (!table_.drag && state.then == Then::Nothing) {
+      return Grip::Taken;
+    }
+    state.dragFrom = index;
+    state.pressX = press.x;
+    state.pressY = press.y;
+    state.dragged = false;
+    return Grip::Capture;
+  }
+
+  // Selects the rows from the anchor to `index`, alongside those selected when `keep`, with
+  // `index` the row the keyboard is on.
+  void extend(Tree &tree, Node &node, size_t index, bool keep) const {
+    auto &state = *stateOf<TableState>(node);
+    if (!state.anchor || *state.anchor >= table_.count) {
+      auto current = table_.selected.get();
+      state.anchor = current && *current < table_.count ? *current : index;
+    }
+    auto rows = keep ? table_.selection.get() : std::set<size_t>();
+    for (auto row = std::min(index, *state.anchor); row <= std::max(index, *state.anchor); ++row) {
+      rows.insert(row);
+    }
+    choose(tree, node, index, std::move(rows));
+  }
+
+  // Takes a row out of the selection; the keyboard moves to the selected row after it, or else
+  // before it, or to none.
+  bool unselect(Tree &tree, Node &node, size_t index) const {
+    auto rows = table_.selection.get();
+    rows.erase(index);
+    std::optional<size_t> current;
+    if (auto after = rows.lower_bound(index); after != rows.end()) {
+      current = *after;
+    } else if (!rows.empty()) {
+      current = *rows.rbegin();
+    }
+    return choose(tree, node, current, std::move(rows));
+  }
+
   std::string identityOf(std::optional<size_t> index) const {
     return index && *index < table_.count ? table_.row(*index).identity : std::string();
   }
@@ -752,15 +880,31 @@ private:
     }
   }
 
-  // Selects a row, or none, shows it, and runs selectionChanged if that changed the selection.
-  // Whether it did.
+  // Selects a row alone, or none, making it the anchor. Whether that changed the selection.
   bool select(Tree &tree, Node &node, std::optional<size_t> index) const {
+    stateOf<TableState>(node)->anchor = index;
+    std::set<size_t> rows;
+    if (index) {
+      rows.insert(*index);
+    }
+    return choose(tree, node, index, std::move(rows));
+  }
+
+  // Makes a row, or none, the one the keyboard is on, showing it, with `rows` selected in a table
+  // that selects more than one, and runs selectionChanged if that changed the selection. Whether it
+  // did.
+  bool choose(Tree &tree, Node &node, std::optional<size_t> index, std::set<size_t> rows) const {
     auto &state = *stateOf<TableState>(node);
     if (index) {
       show(state, geometryOf(node, state.offset), *index);
       tree.relayout();
     }
-    if (table_.selected.get() == index) {
+    bool same = table_.selected.get() == index;
+    if (multiple() && table_.selection.get() != rows) {
+      table_.selection.set(std::move(rows));
+      same = false;
+    }
+    if (same) {
       return false;
     }
     table_.selected.set(index);
@@ -840,9 +984,10 @@ private:
     }
   }
 
-  // The rows in view. The selected row is tinted, and its first cell's text is on the selection
-  // while the table has focus in a focused window, and on the face otherwise. The row a drag would
-  // drop on is drawn as a selection with focus.
+  // The rows in view. Each selected row is tinted, and its first cell's text is on the selection
+  // while the table has focus in a focused window, and on the face otherwise, with a dotted ring
+  // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
+  // focus.
   void paintRows(Painter &p, const TableState &state, const TableGeometry &geometry,
                  const Shown &shown) const {
     const auto &colors = p.colors;
@@ -853,6 +998,7 @@ private:
     const auto &body = geometry.body;
     p.canvas.clipRect(SkRect::MakeXYWH(body.x, body.y, body.width, body.height));
     auto selected = table_.selected.get();
+    auto selection = multiple() ? table_.selection.get() : std::set<size_t>();
     // With nothing selected, focus is shown around the rows, so the arrows have somewhere to start.
     if (shown.focused && !(selected && *selected < table_.count)) {
       p.dotted(inset(geometry.row(0), 1), colors.text);
@@ -867,7 +1013,7 @@ private:
       auto row = table_.row(index);
       auto r = geometry.row(index);
       bool target = state.dropping && state.dropRow == index;
-      bool chosen = selected == index || target;
+      bool chosen = selected == index || selection.contains(index) || target;
       bool focused = shown.focused || target;
       if (chosen) {
         p.box({r.x, r.y, right - r.x, r.height},
@@ -917,7 +1063,7 @@ private:
           Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
           p.box(label, focused ? colors.selection : colors.face);
           p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text, style);
-          if (shown.focused && !target) {
+          if (shown.focused && !target && selected == index) {
             p.dotted(label, colors.selectionText);
           }
         } else {

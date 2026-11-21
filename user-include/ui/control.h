@@ -97,6 +97,7 @@ struct PointerPress {
   bool extend = false;  // Shift is held.
   unsigned clicks = 1;  // One, two or three, for a run of presses close in time and place.
   bool focused = false; // It had keyboard focus before the press.
+  bool toggle = false;  // Control is held.
 };
 
 // What a press on a control did.
