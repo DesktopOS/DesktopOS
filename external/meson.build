@@ -522,6 +522,19 @@ libc_sources = files(
   'llvm-project/libc/src/__support/OSUtil/baremetal/exit.cpp',
 )
 
+# The C library's memory and string functions that the speed of everything copying, clearing,
+# comparing or measuring memory rests on, which libbase takes from llvm-libc in place of mlibc's
+# portable ones: those go a byte or a word at a time, where these choose for the architecture, with
+# vector registers and overlapping loads and stores. memchr is library/base/mlibc/memchr.cpp, over
+# llvm-libc's search. See library/README.md#the-c-library.
+user_libc_string_sources = files(
+  'llvm-project/libc/src/string/memcmp.cpp',
+  'llvm-project/libc/src/string/memcpy.cpp',
+  'llvm-project/libc/src/string/memmove.cpp',
+  'llvm-project/libc/src/string/memset.cpp',
+  'llvm-project/libc/src/string/strlen.cpp',
+)
+
 #############################################################
 # Compile flags
 #
@@ -1375,6 +1388,9 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_posix_ctype_overlay
     elif path == 'options/internal/generic/getopt.cpp'
       sources += mlibc_getopt_overlay
+    elif path == 'options/internal/generic/essential.cpp' and group == 'libc'
+      # memcpy, memmove, memset and strlen, which libbase takes from llvm-libc instead
+      # (user_libc_string_sources). The dynamic linker's group keeps them, for the Loader.
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',

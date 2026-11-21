@@ -125,6 +125,28 @@ rewritten where this system has no POSIX equivalent underneath
   case, and `strcasecmp`, `strncasecmp` and `strcasecmp_l` order it by its value.
 - **Allocation.** `malloc` and its relatives are mimalloc, with a
   [sample of allocations](guarded-allocation.md) taken from guarded memory instead.
+- **Memory and string functions.** `memcpy`, `memmove`, `memset`, `memcmp`, `memchr` and `strlen`
+  are llvm-libc's, the kernel's too, which choose for the architecture with vector registers and
+  overlapping loads and stores, in place of mlibc's portable ones, which go a byte or a word at a
+  time ([base/meson.build](base/meson.build), `user_libc_string_sources` in
+  [external/meson.build](../external/meson.build)). `strlen` and `memchr` search a vector at a
+  time, reading only aligned vectors, so never past the page a string ends in. llvm-libc's vector
+  search can answer `memchr` with the byte just past the range it was given, so
+  [memchr.cpp](base/mlibc/memchr.cpp) takes that answer as none. The suite's `useMemoryFunctions`
+  checks each against a byte at a time, and [memspeed](../apps/memspeed/memspeed.cpp) measures
+  them: on the aarch64 production build under HVF on an Apple M4 (`tools/drive.py`, 2026-11-21), in
+  MB a second, against mlibc's:
+
+  | | 8 bytes | 64 bytes | 4 KiB | 16 MiB |
+  |---|---:|---:|---:|---:|
+  | `memcpy` | 6,000 (5,100) | 31,000 (42,000) | 113,000 (109,000) | 47,000 (46,000) |
+  | `memset` | 7,800 (3,300) | 34,000 (23,000) | 122,000 (122,000) | 104,000 (79,000) |
+  | `memcmp` | 5,200 (2,600) | 22,000 (2,500) | 43,000 (2,000) | 35,000 (2,000) |
+  | `strlen` | 10,000 (3,200) | 25,000 (3,900) | 51,000 (4,200) | 55,000 (4,300) |
+
+  `memcpy` of 64 to 256 bytes is slower there, copying a 64-byte head and tail that overlap,
+  where mlibc copies the same words once. The Loader, linked statically with mlibc's dynamic
+  linker, keeps that group's `memcpy`, `memmove`, `memset` and `strlen`.
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

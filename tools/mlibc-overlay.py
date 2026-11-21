@@ -915,6 +915,9 @@ def main() -> None:
         source = overlay_setlocale(source)
     elif args.kind == "string":
         source = rename_collation(source, ["strcoll", "strxfrm", "wcscoll", "wcsxfrm"])
+        # llvm-libc's, which compare a vector at a time; see library/README.md#the-c-library.
+        source = replace_function(source, "int memcmp(const void *a, const void *b, size_t size)", "")
+        source = replace_function(source, "void *memchr(const void *s, int c, size_t size)", "")
     elif args.kind == "posix-string":
         source = rename_collation(source, ["wcscoll_l", "wcsxfrm_l"])
     elif args.kind == "wchar":

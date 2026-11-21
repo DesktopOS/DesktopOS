@@ -190,6 +190,7 @@ int testEvents();
 int testChannelCall();
 int testUserMemory();
 int testHandleInfo();
+int testMemoryFunctions();
 int testSignals();
 int attentionChild(const char *scenario);
 int testAttention();
@@ -31101,6 +31102,11 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("usePager", usePager)) {
+    return result;
+  }
+
+  // The C library's memory and string functions, which everything after relies on.
+  if (auto result = runTest("useMemoryFunctions", desktop::testMemoryFunctions)) {
     return result;
   }
 

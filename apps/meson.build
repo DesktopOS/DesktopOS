@@ -319,6 +319,7 @@ program_sources += {
     'testsuite/flows.cpp',
     'testsuite/messages.cpp',
     'testsuite/window.cpp',
+    'testsuite/strings.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',
     'testsuite/amdgpu.cpp',

@@ -46,6 +46,26 @@ mlibc_regex_library = static_library(
   pic: true,
 )
 
+# memcpy, memmove, memset, memcmp, memchr and strlen, from llvm-libc in place of mlibc's
+# (user_libc_string_sources in external/meson.build). Freestanding, as llvm-libc builds itself, which
+# also keeps each from being compiled into a call to itself. llvm-libc hides its namespace and gives the C names the attribute below, which makes them
+# what libbase exports. strlen and memchr look for their byte a vector at a time, which llvm-libc
+# makes of the compiler's vector types (clang_vector) rather than its default of a byte at a time:
+# aligned vectors, so a read past the string's end stays within its page.
+base_string_library = static_library(
+  'base_string',
+  user_libc_string_sources + files('mlibc/memchr.cpp'),
+  cpp_args: user_flags + libc_flags + [
+    '-std=gnu++23',
+    '-ffreestanding',
+    '-DLLVM_LIBC_FUNCTION_ATTR=[[gnu::visibility("default")]]',
+    '-DLIBC_COPT_STRING_LENGTH_IMPL=clang_vector',
+    '-DLIBC_COPT_FIND_FIRST_CHARACTER_IMPL=clang_vector',
+    '-w',
+  ],
+  pic: true,
+)
+
 # The port. Compiled with the C library's flags, since it uses mlibc's internal headers; the arch
 # directory and common-include are added for the system call stubs and interface.
 #
@@ -240,6 +260,7 @@ foreach build, options : library_builds
       mlibc_libc_library,
       mlibc_math_library,
       mlibc_regex_library,
+      base_string_library,
     ],
     pic: true,
   )
