@@ -606,6 +606,12 @@ program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}
 app_programs += ['loglevel']
 package_manifests += files('loglevel/loglevel.json')
 
+# Measures how fast the C library's memory functions run, for comparing builds of it.
+program_sources += {'memspeed': files('memspeed/memspeed.cpp')}
+program_schemas += {'memspeed': ['service_registry', 'terminal', 'logger']}
+app_programs += ['memspeed']
+package_manifests += files('memspeed/memspeed.json')
+
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
 # links nothing Vulkan and runs, and says so, on a machine with no ICD.
 program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
