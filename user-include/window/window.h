@@ -266,6 +266,20 @@ struct Samples {
   bool operator==(const Samples &) const = default;
 };
 
+// GPU memory holding video samples, as a decoder on the GPU leaves a picture: `width` by `height`
+// samples of luma, `stride` bytes a row from `offset` bytes into the memory, and chroma half as
+// wide and high, rounded up, `chromaStride` bytes a row from `chromaOffset`, laid out as Planes
+// are, linear, becoming colors as `samples` says. See Window::attachSamples.
+struct GpuSamples {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t offset = 0;
+  uint32_t stride = 0;
+  uint32_t chromaOffset = 0;
+  uint32_t chromaStride = 0;
+  Samples samples;
+};
+
 // The memory a buffer of video samples is written into: luma `width` by `height` samples, and
 // chroma half as wide and high, rounded up, each pair of samples the blue difference then the red,
 // each plane's rows `stride` bytes apart.
@@ -351,6 +365,11 @@ inline constexpr size_t kMaximumWorkspaceTargets = 32;
 
 // How many surfaces a window may have embedded at once; see Window::embed.
 inline constexpr size_t kMaximumEmbedded = 4;
+
+// How many buffers of GPU memory a surface embedded in a window may have attached at once
+// (Window::attach): as many as a decoder on the GPU decodes pictures into, so that each is attached
+// once and shown as often as a picture is decoded into it. The memory is the attaching program's.
+inline constexpr size_t kMaximumEmbeddedAttached = 32;
 
 // One of a window's commands, as Window::setCommands gives it: what the launcher finds and the
 // guide to the keys lists. See services/compositor/window.capnp's WindowCommand and
@@ -633,6 +652,24 @@ public:
   // a film. Buffers of pixels, or of other samples, are retired as those of another size are.
   base::Async<Frame> acquire(uint32_t width, uint32_t height, Samples samples);
 
+  // Makes the GPU memory `descriptor` stands for (libgpu's desktop_gpu_resource_export), which is
+  // left open, a buffer of this window holding video samples as `layout` says, which the compositor
+  // samples in place as it draws them: for a surface embedded in a window, showing a film decoded
+  // on the GPU. The buffer's identifier, which commit(uint32_t) shows, or 0 on failure, with
+  // `error`, if given, the reason: kNoCall where the compositor composes on the CPU, and kNoMemory
+  // past the buffers the window may have. See Window.attach in window.capnp.
+  base::Async<uint32_t> attachSamples(int descriptor, const GpuSamples &layout,
+                                      SystemCallError *error = nullptr);
+  // Shows a buffer attachSamples gave, whose memory must be finished, as commit(Frame) shows a
+  // frame. The buffer it replaces, once the compositor stops reading it, is among those released()
+  // gives.
+  base::Async<CommitResult> commit(uint32_t attached, const Rectangle *damage, size_t count);
+  // The attached buffers the compositor has stopped reading since this was last called, as the
+  // answers to the commits that replaced them say: their memory may be written again.
+  std::vector<uint32_t> released();
+  // Disposes of an attached buffer. False while it is shown, and for one this window does not have.
+  base::Async<bool> release(uint32_t attached);
+
   // Makes later acquisitions premultiplied 0xAARRGGBB buffers, which the compositor blends over
   // what is beneath, or opaque ones again. Buffers of the other kind are not reused. See
   // services/windows.md, Translucent windows.
@@ -662,6 +699,9 @@ private:
   base::Async<bool> retire(uint32_t width = 0, uint32_t height = 0,
                            std::optional<Samples> samples = std::nullopt);
   base::Async<Frame> acquireAs(uint32_t width, uint32_t height, std::optional<Samples> samples);
+  // Marks the buffers a commit's answer released: acquired ones available again, and attached ones
+  // given by released().
+  void noteReleased(std::span<const uint32_t> identifiers);
   // open() and openPanel(): the window asked of the compositor, and attached.
   base::Async<bool> create(const char *title, Role role, Presentation presentation,
                            uint32_t output);

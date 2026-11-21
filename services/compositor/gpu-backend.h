@@ -99,9 +99,10 @@ public:
   // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
   // samples in place: only in a layout without compression metadata, linear or one the display can
   // scan out, and only if the layout fits in the memory, as the driver gives its size. Nothing,
-  // with `why` and the error Window.attach answers, otherwise. An opaque buffer the size of one of
-  // `showable`, the outputs composing on the GPU, also gets a Scanout, so its output can show it
-  // as it is.
+  // with `why` and the error Window.attach answers, otherwise. An opaque buffer of pixels the size
+  // of one of `showable`, the outputs composing on the GPU, also gets a Scanout, so its output can
+  // show it as it is. One of video samples is two images on the memory, sampled as one, as
+  // makeSamples makes them.
   std::optional<WindowMemory> attach(desktop::base::Channel resource, const GpuLayout &layout,
                                      std::span<const SkISize> showable, std::string &why,
                                      desktop::SystemCallError &error);
@@ -118,8 +119,13 @@ private:
     sk_sp<SkImage> image;
     std::shared_ptr<void> keep;
   };
-  std::shared_ptr<Plane> share(SkISize size, bool translucent, drawing::VulkanContext::Shared holds,
+  std::shared_ptr<Plane> share(SkISize size, bool translucent, drawing::Texels holds,
                                std::string &why);
+
+  // One image of a plane of luma and one of chroma, `size` samples of luma, which Graphite makes
+  // colors of as `samples` says as it samples them; null where it cannot.
+  sk_sp<SkImage> sampled(SkISize size, const Samples &samples, sk_sp<SkImage> luma,
+                         sk_sp<SkImage> chroma);
 
   desktop_gpu *gpu_ = nullptr;
   std::unique_ptr<drawing::VulkanContext> context_;

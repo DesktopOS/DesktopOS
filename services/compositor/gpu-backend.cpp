@@ -151,8 +151,7 @@ GpuBackend::~GpuBackend() {
 }
 
 std::shared_ptr<GpuDevice::Plane> GpuDevice::share(SkISize size, bool translucent,
-                                                   drawing::VulkanContext::Shared holds,
-                                                   std::string &why) {
+                                                   drawing::Texels holds, std::string &why) {
   auto shared = std::make_shared<Shared>();
   shared->device = shared_from_this();
   shared->image = context_->makeSharedImage(*recorder_, size, why, translucent, holds);
@@ -196,7 +195,7 @@ std::shared_ptr<GpuDevice::Plane> GpuDevice::share(SkISize size, bool translucen
 std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, bool translucent,
                                             std::string &why) {
   auto plane = share({static_cast<int>(width), static_cast<int>(height)}, translucent,
-                     drawing::VulkanContext::Shared::kPixels, why);
+                     drawing::Texels::kPixels, why);
   if (!plane) {
     return std::nullopt;
   }
@@ -219,31 +218,16 @@ std::optional<WindowMemory> GpuDevice::make(uint32_t width, uint32_t height, boo
 
 std::optional<WindowMemory> GpuDevice::makeSamples(uint32_t width, uint32_t height,
                                                    const Samples &samples, std::string &why) {
-  using Shared = drawing::VulkanContext::Shared;
+  using drawing::Texels;
   SkISize size{static_cast<int>(width), static_cast<int>(height)};
   SkISize half{static_cast<int>((width + 1) / 2), static_cast<int>(chromaRows(height))};
-  auto luma = share(size, false, samples.tenBits ? Shared::kOne16 : Shared::kOne8, why);
+  auto luma = share(size, false, samples.tenBits ? Texels::kOne16 : Texels::kOne8, why);
   auto chroma =
-      luma ? share(half, false, samples.tenBits ? Shared::kTwo16 : Shared::kTwo8, why) : nullptr;
+      luma ? share(half, false, samples.tenBits ? Texels::kTwo16 : Texels::kTwo8, why) : nullptr;
   if (!chroma) {
     return std::nullopt;
   }
-
-  // One image of both planes, which Graphite makes colors of as it samples them.
-  auto space = kRec709_Limited_SkYUVColorSpace;
-  if (samples.matrix == 0) {
-    space = samples.fullRange ? kJPEG_Full_SkYUVColorSpace : kRec601_Limited_SkYUVColorSpace;
-  } else if (samples.matrix == 2) {
-    space = samples.tenBits ? (samples.fullRange ? kBT2020_10bit_Full_SkYUVColorSpace
-                                                 : kBT2020_10bit_Limited_SkYUVColorSpace)
-                            : (samples.fullRange ? kBT2020_8bit_Full_SkYUVColorSpace
-                                                 : kBT2020_8bit_Limited_SkYUVColorSpace);
-  } else if (samples.fullRange) {
-    space = kRec709_Full_SkYUVColorSpace;
-  }
-  SkYUVAInfo info(size, SkYUVAInfo::PlaneConfig::kY_UV, SkYUVAInfo::Subsampling::k420, space);
-  sk_sp<SkImage> planes[] = {luma->image, chroma->image};
-  auto texture = SkImages::TextureFromYUVAImages(recorder_.get(), info, planes, nullptr);
+  auto texture = sampled(size, samples, luma->image, chroma->image);
   if (!texture) {
     why = "Graphite could not sample its planes as one image";
     return std::nullopt;
@@ -267,6 +251,24 @@ std::optional<WindowMemory> GpuDevice::makeSamples(uint32_t width, uint32_t heig
   memory.maker = maker();
   memory.keep = std::make_shared<Kept>(Kept{std::move(luma->keep), std::move(chroma->keep)});
   return memory;
+}
+
+sk_sp<SkImage> GpuDevice::sampled(SkISize size, const Samples &samples, sk_sp<SkImage> luma,
+                                  sk_sp<SkImage> chroma) {
+  auto space = kRec709_Limited_SkYUVColorSpace;
+  if (samples.matrix == 0) {
+    space = samples.fullRange ? kJPEG_Full_SkYUVColorSpace : kRec601_Limited_SkYUVColorSpace;
+  } else if (samples.matrix == 2) {
+    space = samples.tenBits ? (samples.fullRange ? kBT2020_10bit_Full_SkYUVColorSpace
+                                                 : kBT2020_10bit_Limited_SkYUVColorSpace)
+                            : (samples.fullRange ? kBT2020_8bit_Full_SkYUVColorSpace
+                                                 : kBT2020_8bit_Limited_SkYUVColorSpace);
+  } else if (samples.fullRange) {
+    space = kRec709_Full_SkYUVColorSpace;
+  }
+  SkYUVAInfo info(size, SkYUVAInfo::PlaneConfig::kY_UV, SkYUVAInfo::Subsampling::k420, space);
+  sk_sp<SkImage> planes[] = {std::move(luma), std::move(chroma)};
+  return SkImages::TextureFromYUVAImages(recorder_.get(), info, planes, nullptr);
 }
 
 std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
@@ -311,6 +313,62 @@ std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
   }
   auto available = desktop_gpu_resource_size(probe);
   desktop_gpu_resource_destroy(probe);
+
+  // Video samples: each plane an image of its own on the memory, each import taking a descriptor
+  // of its own, sampled as one image as an acquired buffer's are. Never shown as it is.
+  if (layout.samples) {
+    using drawing::Texels;
+    // The GPU takes an image's address in units of 256 bytes, so a plane must begin on one.
+    if ((layout.offset % 256) || (layout.planes.front().offset % 256)) {
+      ::close(descriptor);
+      why = "its planes do not begin on 256-byte boundaries";
+      return std::nullopt;
+    }
+    auto tenBits = layout.samples->tenBits;
+    SkISize size{static_cast<int>(layout.width), static_cast<int>(layout.height)};
+    drawing::VulkanImageLayout luma{
+        size, layout.stride, layout.offset, 0, {}, false, tenBits ? Texels::kOne16 : Texels::kOne8};
+    drawing::VulkanImageLayout chroma{
+        {static_cast<int>((layout.width + 1) / 2), static_cast<int>(chromaRows(layout.height))},
+        layout.planes.front().pitch,
+        layout.planes.front().offset,
+        0,
+        {},
+        false,
+        tenBits ? Texels::kTwo16 : Texels::kTwo8};
+    auto second = ::dup(descriptor);
+    if (second < 0) {
+      ::close(descriptor);
+      why = "no second descriptor could stand for the resource";
+      error = desktop::SystemCallError::kNoMemory;
+      return std::nullopt;
+    }
+    auto lumaImage = context_->importImage(*recorder_, descriptor, luma, available, why);
+    if (!lumaImage) {
+      ::close(descriptor);
+      ::close(second);
+      return std::nullopt;
+    }
+    auto chromaImage = context_->importImage(*recorder_, second, chroma, available, why);
+    if (!chromaImage) {
+      ::close(second);
+      return std::nullopt;
+    }
+    auto texture = sampled(size, *layout.samples, std::move(lumaImage), std::move(chromaImage));
+    if (!texture) {
+      why = "Graphite could not sample its planes as one image";
+      return std::nullopt;
+    }
+    WindowMemory memory;
+    memory.samples = layout.samples;
+    memory.width = layout.width;
+    memory.height = layout.height;
+    memory.stride = layout.stride;
+    memory.texture = std::move(texture);
+    memory.maker = maker();
+    memory.keep = shared_from_this();
+    return memory;
+  }
 
   drawing::VulkanImageLayout imported{
       {static_cast<int>(layout.width), static_cast<int>(layout.height)},

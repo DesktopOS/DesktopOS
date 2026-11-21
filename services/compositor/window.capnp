@@ -38,10 +38,11 @@ enum PixelFormat {
   xrgb2101010 @2;
 
   # Video samples rather than pixels, as a decoder gives them: a plane of luma, a byte a sample, and
-  # in pages of their own a plane of chroma, half as wide and high, rounded up, a pair of bytes for
-  # each pair of columns and rows, the blue difference first. How they become colors is what
-  # acquire's `matrix` and `fullRange` say, and the compositor converts them as it draws them.
-  # Window.acquire only. See services/windows.md, Buffers of video samples.
+  # a plane of chroma, half as wide and high, rounded up, a pair of bytes for each pair of columns
+  # and rows, the blue difference first: in pages of its own from Window.acquire, and Window.attach's
+  # one plane after the luma. How they become colors is what those calls' `matrix` and `fullRange`
+  # say, and the compositor converts them as it draws them. See services/windows.md, Buffers of video
+  # samples.
   nv12 @3;
 
   # The same, two bytes a sample, little-endian, of which the ten highest bits are used.
@@ -1083,13 +1084,18 @@ interface Window {
   # the GPU has finished drawing it, and a buffer with compression metadata once its drawing has been
   # made presentable, as Vulkan's present layout makes it.
   #
+  # Of video samples (nv12 or p010), as a decoder on the GPU leaves a picture, `stride` and `offset`
+  # are the luma plane's, the one plane in `planes` is the chroma, and `matrix` and `fullRange` say
+  # how they become colors, as for acquire, which ignores them for pixels. Their layout is linear.
+  #
   # kNoCall where the compositor composes on the CPU or its GPU cannot share memory, kNotFound for a
   # resource of another GPU, kInvalid for a zero or oversized dimension, rows narrower than the
   # width, a format or layout the compositor does not sample, planes that are not the layout's, or
-  # a layout larger than the memory, and kNoMemory past eight buffers.
+  # a layout larger than the memory, and kNoMemory past eight buffers, or for a surface embedded in
+  # a window, window::kMaximumEmbeddedAttached attached ones.
   attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
               format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64,
-              planes :List(BufferPlane))
+              planes :List(BufferPlane), matrix :SampleMatrix = bt709, fullRange :Bool = false)
       -> (buffer :UInt32);
 
   # Opens a HUD surface of the panel: an overlay with no frame that the compositor places by
@@ -1269,9 +1275,10 @@ interface Window {
   # what is drawn into it is scaled to the rectangle and has no size in logical units of its own,
   # and changes as the rectangle changes size; its commits take any size of buffer, generation and
   # scale. It shows nothing until it is placed and commits a buffer, and goes with this window, or
-  # when its channel closes. `surface` names it to placeEmbedded. kNoCall on an embedded surface's
-  # own channel, and kNoMemory past window::kMaximumEmbedded (4) surfaces a window has open. See
-  # services/windows.md, Embedded surfaces.
+  # when its channel closes. It holds at most four buffers it acquired and
+  # window::kMaximumEmbeddedAttached (32) it attached. `surface` names it to placeEmbedded. kNoCall
+  # on an embedded surface's own channel, and kNoMemory past window::kMaximumEmbedded (4) surfaces
+  # a window has open. See services/windows.md, Embedded surfaces.
   embed @33 () -> (surface :UInt32, channel :UInt32 $Rpc.handle(channel));
 
   # Places the embedded surface `surface` over the rectangle `x`, `y`, `width` by `height` of this

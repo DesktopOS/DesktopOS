@@ -5,6 +5,7 @@
 #include <base/channel.h>
 #include <base/event.h>
 #include <base/executor.h>
+#include <base/files.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -57,13 +58,19 @@ public:
     }
     premultiplied = layout.premultiplied;
     tenBits = layout.tenBits;
+    samples = layout.samples;
+    if (layout.samples) {
+      return makeSamples(layout.width, layout.height, *layout.samples, why);
+    }
     return make(layout.width, layout.height, layout.premultiplied, why);
   }
 
   bool attaching = false;
-  // Whether the last buffer attached was premultiplied, or had ten bits a component.
+  // Whether the last buffer attached was premultiplied, or had ten bits a component, and what its
+  // video samples were, if it held them.
   bool premultiplied = false;
   bool tenBits = false;
+  std::optional<compositor::Samples> samples;
 };
 
 struct Harness {
@@ -424,6 +431,94 @@ base::Task embeddedTests(Harness &test) {
     test.check(at(40, 20) != 0x00ff00, "a surface taken off shows nothing");
   }
   transport.stop();
+  test.executor.stop();
+}
+
+// Window::attachSamples: GPU memory holding video samples, attached to a surface embedded in a
+// window, which holds more attached buffers than it acquires, committed and released as the window
+// library gives them.
+base::Task attachedSampleTests(Harness &test) {
+  auto ownerRequest = test.raw.acquireRequest();
+  ownerRequest.setWidth(40);
+  ownerRequest.setHeight(30);
+  auto owner = co_await ownerRequest.send();
+  auto embedded = co_await test.raw.embedRequest().send();
+  if (!owner.ok() || !embedded.ok()) {
+    test.check(false, "a window embeds a surface for samples");
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset ownerPages{owner.handles.pages.release()};
+  auto place = test.raw.placeEmbeddedRequest();
+  place.setSurface(embedded.results().getSurface());
+  place.setWidth(20);
+  place.setHeight(10);
+  (void)co_await place.send();
+  auto commitOwner = test.raw.commitRequest();
+  commitOwner.setBuffer(owner.results().getBuffer());
+  commitOwner.setScale(120);
+  commitOwner.setGeneration(test.service.generation());
+  (void)co_await commitOwner.send();
+
+  window::Window surface{test.executor};
+  auto attached = co_await surface.attach(embedded.handles.channel.take());
+  test.check(attached, "the window library attaches to an embedded surface");
+
+  // Any channel stands for a GPU resource to the stand-in, which attaches what it is given.
+  int descriptor = -1;
+  const auto *files = base::fileOperations();
+  if (!attached || !files || !files->wrapHandle ||
+      files->wrapHandle(base::Channel::create().first.release(), HandleRights(ChannelRights::kAll),
+                        &descriptor)) {
+    test.check(false, "a descriptor stands for a channel");
+    surface.close();
+    test.executor.stop();
+    co_return;
+  }
+  window::GpuSamples layout{64, 32, 0, 64, 64 * 32, 64, {}};
+  auto error = SystemCallError::kSuccess;
+  auto refused = co_await surface.attachSamples(descriptor, layout, &error);
+  test.check(refused == 0 && error == SystemCallError::kNoCall,
+             "the CPU path attaches no GPU memory of samples");
+  test.buffers.attaching = true;
+  auto narrow = layout;
+  narrow.chromaStride = 63;
+  auto narrowed = co_await surface.attachSamples(descriptor, narrow, &error);
+  test.check(narrowed == 0 && error == SystemCallError::kInvalid,
+             "chroma rows narrower than the samples are refused");
+
+  // More than the four buffers a surface acquires, as a decoder keeps pictures in.
+  std::vector<uint32_t> buffers;
+  for (int index = 0; index < 6; ++index) {
+    buffers.push_back(co_await surface.attachSamples(descriptor, layout));
+  }
+  test.check(std::ranges::none_of(buffers, [](uint32_t each) { return each == 0; }),
+             "a surface attaches more buffers of samples than it acquires");
+  test.check(test.buffers.samples && test.buffers.samples->matrix == 1 &&
+                 !test.buffers.samples->fullRange && !test.buffers.samples->tenBits,
+             "samples attach as BT.709 in eight bits by default");
+  auto deep = layout;
+  deep.stride = 128;
+  deep.chromaStride = 128;
+  deep.samples = {window::Samples::Matrix::kBt2020, true, true};
+  auto deepBuffer = co_await surface.attachSamples(descriptor, deep);
+  test.check(deepBuffer != 0 && test.buffers.samples && test.buffers.samples->matrix == 2 &&
+                 test.buffers.samples->fullRange && test.buffers.samples->tenBits,
+             "samples attach in ten bits as their matrix and range say");
+  ::close(descriptor);
+
+  window::Rectangle all{0, 0, 64, 32};
+  auto shown = co_await surface.commit(buffers[0], &all, 1);
+  test.check(shown == window::CommitResult::kPresented && surface.released().empty(),
+             "an attached buffer of samples commits");
+  shown = co_await surface.commit(buffers[1], &all, 1);
+  auto released = surface.released();
+  test.check(shown == window::CommitResult::kPresented && released.size() == 1 &&
+                 released[0] == buffers[0],
+             "replacing an attached buffer releases the one before");
+  test.check(!(co_await surface.release(buffers[1])) && (co_await surface.release(buffers[0])),
+             "an attached buffer is disposed of once it is not shown");
+  surface.close();
   test.executor.stop();
 }
 
@@ -2446,6 +2541,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(embeddedTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(attachedSampleTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

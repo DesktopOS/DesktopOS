@@ -9,6 +9,7 @@
 #include "buffer-state.h"
 #include <algorithm>
 #include <base/channel.h>
+#include <base/files.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -40,6 +41,8 @@ struct Window::State {
 
   base::rpc::Client windowTransport;
   desktop::rpc::Window::Client window;
+  // Attached buffers released since Window::released was last called.
+  std::vector<uint32_t> released;
 };
 
 struct Frame::Storage {
@@ -303,6 +306,58 @@ base::Async<bool> Window::retire(uint32_t width, uint32_t height, std::optional<
   co_return true;
 }
 
+namespace {
+::SampleMatrix matrixOf(const Samples &samples) {
+  return samples.matrix == Samples::Matrix::kBt601    ? ::SampleMatrix::BT601
+         : samples.matrix == Samples::Matrix::kBt2020 ? ::SampleMatrix::BT2020
+                                                      : ::SampleMatrix::BT709;
+}
+} // namespace
+
+base::Async<uint32_t> Window::attachSamples(int descriptor, const GpuSamples &layout,
+                                            SystemCallError *error) {
+  auto failed = [error](SystemCallError why) {
+    if (error) {
+      *error = why;
+    }
+    return 0u;
+  };
+  const auto *files = base::fileOperations();
+  Handle held;
+  HandleRights rights;
+  if (!valid() || !files || !files->readHandle || files->readHandle(descriptor, &held, &rights)) {
+    co_return failed(SystemCallError::kInvalid);
+  }
+  auto request = state_->window.attachRequest();
+  request.handles.resource = base::Channel(ChannelHandle(static_cast<uint64_t>(held)));
+  request.setWidth(layout.width);
+  request.setHeight(layout.height);
+  request.setFormat(layout.samples.tenBits ? ::PixelFormat::P010 : ::PixelFormat::NV12);
+  request.setStride(layout.stride);
+  request.setOffset(layout.offset);
+  request.setModifier(0);
+  auto planes = request.initPlanes(1);
+  planes[0].setOffset(layout.chromaOffset);
+  planes[0].setPitch(layout.chromaStride);
+  request.setMatrix(matrixOf(layout.samples));
+  request.setFullRange(layout.samples.fullRange);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return failed(answer.status());
+  }
+  co_return answer.results().getBuffer();
+}
+
+base::Async<bool> Window::release(uint32_t attached) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.releaseRequest();
+  request.setBuffer(attached);
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<Frame> Window::acquire() { return acquire(0, 0); }
 
 base::Async<Frame> Window::acquire(uint32_t width, uint32_t height) {
@@ -374,9 +429,7 @@ base::Async<Frame> Window::acquireAs(uint32_t width, uint32_t height,
     request.setHeight(down);
     if (samples) {
       request.setFormat(samples->tenBits ? ::PixelFormat::P010 : ::PixelFormat::NV12);
-      request.setMatrix(samples->matrix == Samples::Matrix::kBt601    ? ::SampleMatrix::BT601
-                        : samples->matrix == Samples::Matrix::kBt2020 ? ::SampleMatrix::BT2020
-                                                                      : ::SampleMatrix::BT709);
+      request.setMatrix(matrixOf(*samples));
       request.setFullRange(samples->fullRange);
     } else {
       request.setFormat(translucent_ ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
@@ -1231,13 +1284,72 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
   }
   buffer->ownership.present(++commits_, configuration.generation);
   deadline_ = shown.results().getDeadline();
+  std::vector<uint32_t> identifiers;
   for (auto identifier : shown.results().getReleased()) {
+    identifiers.push_back(identifier);
+  }
+  noteReleased(identifiers);
+  co_return CommitResult::kPresented;
+}
+
+base::Async<CommitResult> Window::commit(uint32_t attached, const Rectangle *damage, size_t count) {
+  if (!valid() || count > UINT32_MAX || (count && !damage)) {
+    co_return CommitResult::kFailed;
+  }
+  const auto configuration = configuration_;
+  auto request = state_->window.commitRequest();
+  request.setBuffer(attached);
+  request.setScale(configuration.scale);
+  request.setGeneration(configuration.generation);
+  request.setInput(input_);
+  auto rectangles = request.initDamage(static_cast<unsigned>(count));
+  for (unsigned index = 0; index < rectangles.size(); ++index) {
+    rectangles[index].setX(damage[index].x);
+    rectangles[index].setY(damage[index].y);
+    rectangles[index].setWidth(damage[index].width);
+    rectangles[index].setHeight(damage[index].height);
+  }
+  auto shown = co_await request.send();
+  if (!shown.ok()) {
+    // Refused before it was accepted, as for a configuration since changed, the buffer showing is
+    // still the one before. Anything else leaves it unknown which buffers the compositor holds.
+    if (shown.status() == desktop::SystemCallError::kInvalid) {
+      if (co_await configure(0) && configuration.generation != configuration_.generation) {
+        co_return CommitResult::kReconfigured;
+      }
+      co_return CommitResult::kFailed;
+    }
+    stop();
+    co_return CommitResult::kFailed;
+  }
+  // An attached buffer's image is one of the window's, which acquired frames' ages count back
+  // through.
+  ++commits_;
+  deadline_ = shown.results().getDeadline();
+  std::vector<uint32_t> identifiers;
+  for (auto identifier : shown.results().getReleased()) {
+    identifiers.push_back(identifier);
+  }
+  noteReleased(identifiers);
+  co_return CommitResult::kPresented;
+}
+
+std::vector<uint32_t> Window::released() {
+  return state_ ? std::exchange(state_->released, {}) : std::vector<uint32_t>{};
+}
+
+void Window::noteReleased(std::span<const uint32_t> identifiers) {
+  for (auto identifier : identifiers) {
+    auto acquired = false;
     for (auto &candidate : buffers_) {
       if (candidate->identifier == identifier) {
         candidate->ownership.release();
+        acquired = true;
       }
     }
+    if (!acquired && state_) {
+      state_->released.push_back(identifier);
+    }
   }
-  co_return CommitResult::kPresented;
 }
 } // namespace desktop::window

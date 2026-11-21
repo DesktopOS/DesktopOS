@@ -79,8 +79,8 @@ struct WindowMemory {
   // colors, the luma plane's size, and the chroma plane, half as wide and high, and its stride;
   // `pages` and `stride` are the luma plane's, and `lumaAt` and `chromaAt` where the compositor
   // maps them. `texture`, where the GPU made it, samples the planes and converts them as it does;
-  // the CPU draws `raster`, which pixelsOf() makes them into. See services/windows.md, Buffers of
-  // video samples.
+  // the CPU draws `raster`, which pixelsOf() makes them into. One attached has no pages, and only
+  // the texture. See services/windows.md, Buffers of video samples.
   std::optional<Samples> samples;
   uint32_t width = 0;
   uint32_t height = 0;
@@ -162,8 +162,12 @@ struct GpuLayout {
   // Whether they are opaque with ten bits a component, red in the highest after two unused ones,
   // rather than eight. Never premultiplied as well.
   bool tenBits = false;
-  // The modifier's memory planes after the pixels: its compression metadata, if it has any.
+  // The modifier's memory planes after the pixels: its compression metadata, if it has any. For
+  // video samples, the chroma plane.
   std::vector<Plane> planes;
+  // For video samples rather than pixels, how they become colors; `stride` and `offset` are then
+  // the luma plane's, and the layout linear.
+  std::optional<Samples> samples;
 };
 
 // Makes window buffers and says which image the Scene draws each with. The Screen's is the

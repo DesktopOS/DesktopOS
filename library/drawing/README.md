@@ -129,7 +129,7 @@ a buffer the CPU writes and the GPU samples in place. The context enables
 `VK_KHR_external_memory_fd`, and the memory is exported as an opaque descriptor. RADV
 exports a dma-buf only for DRM format modifier tiling, and on DesktopOS both handle types
 give the same descriptor. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation,
-or for a plane of video samples (`Shared`), `R8_UNORM`, `R8G8_UNORM`, `R16_UNORM` or
+or for a plane of video samples (`Texels`), `R8_UNORM`, `R8G8_UNORM`, `R16_UNORM` or
 `R16G16_UNORM`, sampled as opaque; the compositor samples a luma plane and a chroma plane together
 as one YUV image ([buffers of video samples](../../services/windows.md#buffers-of-video-samples)).
 Its memory is the first type that is host-visible, coherent and cached without being device-local,
@@ -158,13 +158,16 @@ one runs may or may not be seen by it.
 `VulkanContext::importImage` wraps an image another process drew for Graphite to sample, which
 is how the compositor composes [buffers clients draw on the GPU](../../services/windows.md#buffers-drawn-on-a-gpu).
 Its memory comes as a dma-buf descriptor, on DesktopOS the one libgpu exports, with its layout:
-`B8G8R8A8` pixels, or opaque `A2R10G10B10` ones, a row pitch and offset, a DRM format modifier, and the modifier's memory planes
-after the pixels, which hold the compression metadata of a layout with DCC. Where the
+`B8G8R8A8` pixels, opaque `A2R10G10B10` ones, or a plane of video samples in one of the formats a
+shared image's may have, a row pitch and offset, a DRM format modifier, and the modifier's memory
+planes after the pixels, which hold the compression metadata of a layout with DCC. Each import
+takes a descriptor of its own, so the compositor imports the two planes of a buffer of [video
+samples](../../services/windows.md#buffers-of-video-samples) from one memory through two. Where the
 device offers `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier` and
 `VK_KHR_image_format_list`, the context enables them. Import checks that the device samples the
 layout and that the image it describes, metadata included, fits in the memory, whose size the
 caller gives from the memory's driver, not from whoever drew the image. Sampled alpha is one
-unless the image is premultiplied. Graphite has
+unless the image is premultiplied, and a plane of samples is opaque. Graphite has
 no tiling for DRM format modifiers and uses tiling only to choose which format features it
 checks, so a tiled image is described to it as optimal, and the image as being in the general
 layout, where the producer's writes are kept, rather than as undefined, from which the driver

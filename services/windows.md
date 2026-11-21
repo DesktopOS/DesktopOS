@@ -607,8 +607,9 @@ is the C interface Mesa uses over one: blocking calls any thread may make.
 `Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
 `GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
 naming its layout, the layout's memory planes after the pixels, and its format, `xrgb8888` for an
-opaque buffer, `argb8888` for a [translucent](#translucent-windows) one, or `xrgb2101010` for an
-opaque one in [ten bits a component](color-proposal.md#window-buffers-in-ten-bits). The client allocates
+opaque buffer, `argb8888` for a [translucent](#translucent-windows) one, `xrgb2101010` for an
+opaque one in [ten bits a component](color-proposal.md#window-buffers-in-ten-bits), or `nv12` or
+`p010` for [video samples](#buffers-of-video-samples) a decoder on the GPU left. The client allocates
 this memory, unlike every other buffer, which the compositor mints:
 
 - **It stays charged to the client's GPU context**, whose memory the AMD driver caps per
@@ -717,8 +718,10 @@ calls that give it buffers and show them: `configure`, `acquire`, `release`, `co
 input over it goes to the window. Its configuration is its rectangle's size in pixels at a scale of
 120, zero while it is not placed. Its commits take a buffer of any size, at any generation, since the
 compositor scales what it shows to fill the rectangle, and are answered as a window's are, through
-the passes that draw the window, at most once a second while the window is hidden. Its buffers are
-paid for by the window's program, and it holds at most four.
+the passes that draw the window, at most once a second while the window is hidden. It holds at most
+four buffers it acquired, which the window's program pays for, and `window::kMaximumEmbeddedAttached`
+it attached, whose GPU memory the program drawing into it pays for: as many as a decoder on the GPU
+decodes pictures into, so each is attached once and committed whenever a picture is decoded into it.
 
 The Scene draws a surface over the window's buffer, scaled to its rectangle, with linear filtering on
 the GPU and the nearest pixel on the CPU, and clipped to the window's content (`Scene::embed` in
@@ -756,6 +759,18 @@ each commit ([samples.h](compositor/samples.h)), each its own luma with the chro
 two it lies in, and draws those, or mirrors them, as a buffer of pixels. The compositor's host test
 checks that conversion; the previews suite commits films' pictures to a surface as samples and
 checks the colors they fill it with on the CPU. The GPU's path has not been run.
+
+Samples a decoder on the GPU left in its own memory are [attached](#buffers-drawn-on-a-gpu) rather
+than copied: `Window.attach` with `nv12` or `p010` and the same `matrix` and `fullRange`, its
+`stride` and `offset` the luma plane's and its one plane after them the chroma's, linear, as the
+laptop's video engine decodes. The compositor imports each plane as an image of its own on the
+memory ([imported images](../library/drawing/README.md#imported-images)) and samples the two as
+it does an acquired buffer's. Like any attached buffer, these are refused where the compositor
+composes on the CPU, where the client copies the samples into a buffer it acquires instead. The
+window library's `Window::attachSamples` attaches them, `commit` with the buffer's identifier
+shows one, and `released` says which the compositor has stopped reading. The suite's window test
+attaches and commits such buffers on an embedded surface with a stand-in for the GPU's memory;
+the GPU's import has not been run.
 
 ## Layout and decorations
 

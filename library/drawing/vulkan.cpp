@@ -38,6 +38,29 @@ constexpr uint32_t kApiVersion = VK_API_VERSION_1_1;
 
 constexpr const char *kLoader = "libvulkan.so";
 
+// The format of an image of `texels`, A2R10G10B10 for pixels in `tenBits`, and its name, for what
+// is said of it.
+VkFormat formatOf(Texels texels, bool tenBits, std::string &name) {
+  switch (texels) {
+  case Texels::kPixels:
+    break;
+  case Texels::kOne8:
+    name = "R8_UNORM";
+    return VK_FORMAT_R8_UNORM;
+  case Texels::kTwo8:
+    name = "R8G8_UNORM";
+    return VK_FORMAT_R8G8_UNORM;
+  case Texels::kOne16:
+    name = "R16_UNORM";
+    return VK_FORMAT_R16_UNORM;
+  case Texels::kTwo16:
+    name = "R16G16_UNORM";
+    return VK_FORMAT_R16G16_UNORM;
+  }
+  name = tenBits ? "A2R10G10B10_UNORM_PACK32" : "B8G8R8A8_UNORM";
+  return tenBits ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM;
+}
+
 // Uploads each image drawn on a recorder that is not already on the GPU, once, and draws the upload
 // from then on. Graphite drops a draw of such an image otherwise. Keyed by the image's unique ID,
 // so an image must not change once drawn: a raster image over memory that is written again is drawn
@@ -540,7 +563,7 @@ struct VulkanSharedImage::Owned {
 
 std::unique_ptr<VulkanSharedImage>
 VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size, std::string &why,
-                               bool premultiplied, Shared holds) {
+                               bool premultiplied, Texels holds) {
   auto &device = *device_;
   if (!device.shareType) {
     why = device.unshareable;
@@ -574,28 +597,8 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
     return nullptr;
   }
 
-  auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
-  std::string formatName = "B8G8R8A8_UNORM";
-  switch (holds) {
-  case Shared::kPixels:
-    break;
-  case Shared::kOne8:
-    kFormat = VK_FORMAT_R8_UNORM;
-    formatName = "R8_UNORM";
-    break;
-  case Shared::kTwo8:
-    kFormat = VK_FORMAT_R8G8_UNORM;
-    formatName = "R8G8_UNORM";
-    break;
-  case Shared::kOne16:
-    kFormat = VK_FORMAT_R16_UNORM;
-    formatName = "R16_UNORM";
-    break;
-  case Shared::kTwo16:
-    kFormat = VK_FORMAT_R16G16_UNORM;
-    formatName = "R16G16_UNORM";
-    break;
-  }
+  std::string formatName;
+  const auto kFormat = formatOf(holds, false, formatName);
   constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
   VkFormatProperties format;
@@ -751,7 +754,7 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
   // Graphite owns what was made from here, and calls the release callback even when wrapping
   // fails.
   auto alpha = premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType;
-  if (holds != Shared::kPixels) {
+  if (holds != Texels::kPixels) {
     alpha = kOpaque_SkAlphaType;
   }
   shared->image_ = SkImages::WrapTexture(
@@ -798,8 +801,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
     why = "the image is empty";
     return nullptr;
   }
-  if (layout.tenBits && premultiplied) {
-    why = "a ten-bit image is opaque";
+  if (layout.tenBits && (premultiplied || (layout.texels != Texels::kPixels))) {
+    why = "a ten-bit image is opaque pixels";
     return nullptr;
   }
 
@@ -821,8 +824,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
     return nullptr;
   }
 
-  const auto format =
-      layout.tenBits ? VK_FORMAT_A2R10G10B10_UNORM_PACK32 : VK_FORMAT_B8G8R8A8_UNORM;
+  std::string formatName;
+  const auto format = formatOf(layout.texels, layout.tenBits, formatName);
   constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
   constexpr auto kType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
 
@@ -847,8 +850,8 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   VkImageFormatProperties2 found{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
                                  .pNext = &externalFound};
   if (auto result = imageFormatProperties(device.physical, &query, &found); result != VK_SUCCESS) {
-    why = device.name + " cannot sample layout " + std::to_string(layout.modifier) + ", with " +
-          std::to_string(result);
+    why = device.name + " cannot sample a " + formatName + " image in layout " +
+          std::to_string(layout.modifier) + ", with " + std::to_string(result);
     return nullptr;
   }
   if (!(externalFound.externalMemoryProperties.externalMemoryFeatures &
@@ -954,11 +957,14 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
 
   // Unknown asks Graphite to swizzle sampled alpha to one: an opaque window is opaque, whatever
   // its producer left in the alpha channel, eight bits or two. A premultiplied one's top byte is
-  // its alpha.
+  // its alpha. A plane of samples has no alpha.
+  auto alpha = premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType;
+  if (layout.texels != Texels::kPixels) {
+    alpha = kOpaque_SkAlphaType;
+  }
   auto image = SkImages::WrapTexture(
-      &recorder, texture, premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType, nullptr,
-      skgpu::Origin::kTopLeft, [](void *context) { delete static_cast<Imported *>(context); },
-      imported.release());
+      &recorder, texture, alpha, nullptr, skgpu::Origin::kTopLeft,
+      [](void *context) { delete static_cast<Imported *>(context); }, imported.release());
   if (!image) {
     why = "Graphite could not sample the imported image";
   }

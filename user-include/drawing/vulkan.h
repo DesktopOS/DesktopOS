@@ -14,10 +14,15 @@ class VulkanDevice;
 class VulkanSharedImage;
 struct VulkanSwapchain;
 
+// What an image's texels hold: four bytes a pixel, BGRA; or for a plane of video samples, one or
+// two channels of eight or sixteen bits each, unsigned and normalized.
+enum class Texels { kPixels, kOne8, kTwo8, kOne16, kTwo16 };
+
 // How an image another process drew lies in its memory, as that process describes it: B8G8R8A8
-// pixels, or A2R10G10B10 with `tenBits`, `rowBytes` apart from `offset`, in the layout a DRM format
-// modifier names, and that layout's memory planes after the pixels, as many as the modifier has:
-// none for linear and plain tiles, and the compression metadata of a layout with DCC.
+// pixels, or A2R10G10B10 with `tenBits`, or a plane of video samples as `texels` says, `rowBytes`
+// apart from `offset`, in the layout a DRM format modifier names, and that layout's memory planes
+// after the pixels, as many as the modifier has: none for linear and plain tiles, and the
+// compression metadata of a layout with DCC.
 struct VulkanImageLayout {
   struct Plane {
     uint32_t offset = 0;
@@ -30,6 +35,7 @@ struct VulkanImageLayout {
   uint64_t modifier = 0;
   std::vector<Plane> planes;
   bool tenBits = false;
+  Texels texels = Texels::kPixels;
 };
 
 // A Vulkan device and a Skia Graphite context drawing on it, offscreen or, through VulkanDisplay,
@@ -77,27 +83,23 @@ public:
   // readback is not a presentation path.
   bool readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface, const SkPixmap &into);
 
-  // What a shared image holds: four bytes a pixel, BGRA, or for a plane of video samples, one or
-  // two channels of eight or sixteen bits each, unsigned and normalized.
-  enum class Shared { kPixels, kOne8, kTwo8, kOne16, kTwo16 };
-
-  // An image another process can map and write while Graphite samples it, wrapped for `recorder`.
-  // Of pixels, sampled alpha is one unless `premultiplied`, when the stored alpha is used and the
-  // color is premultiplied by it; of samples, it is opaque. Null, with `why`, where the device
-  // cannot export memory or sample such an image.
+  // An image of `holds` another process can map and write while Graphite samples it, wrapped for
+  // `recorder`. Of pixels, sampled alpha is one unless `premultiplied`, when the stored alpha is
+  // used and the color is premultiplied by it; of samples, it is opaque. Null, with `why`, where
+  // the device cannot export memory or sample such an image.
   std::unique_ptr<VulkanSharedImage> makeSharedImage(skgpu::graphite::Recorder &recorder,
                                                      SkISize size, std::string &why,
                                                      bool premultiplied = false,
-                                                     Shared holds = Shared::kPixels);
+                                                     Texels holds = Texels::kPixels);
 
   // An image another process drew, for sampling with Graphite on `recorder`: its memory is the
   // dma-buf `descriptor` stands for, on DesktopOS a descriptor libgpu's desktop_gpu_resource_export
   // gives, of `available` bytes as the memory's driver reports them. The descriptor is this
   // context's on success, and stays the caller's otherwise. Sampled alpha is one unless
   // `premultiplied`, when the stored alpha is used and the color is premultiplied by it, as for
-  // makeSharedImage; a ten-bit image's two bits of alpha are never used. Null, with `why`, where
-  // the device cannot import an image, cannot sample the layout, or the layout does not fit in the
-  // memory.
+  // makeSharedImage; a ten-bit image's two bits of alpha are never used, and a plane of samples is
+  // opaque. Null, with `why`, where the device cannot import an image, cannot sample the layout, or
+  // the layout does not fit in the memory.
   //
   // The producer may go on writing the image. A sample sees what was written by work that finished
   // before the submission sampling it, once the producer has left the image in a layout another

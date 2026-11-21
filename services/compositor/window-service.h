@@ -57,6 +57,8 @@ class WindowService : public desktop::rpc::Window::Service {
     // releases the buffer once nothing shows it.
     const desktop::base::rpc::Server *owner = nullptr;
     bool orphaned = false;
+    // Whether it is GPU memory the client attached, rather than memory acquired.
+    bool attached = false;
   };
 
   static ::InputKind kindOf(desktop::compositor::Input kind) {
@@ -1367,7 +1369,7 @@ public:
       co_return;
     }
 
-    if (storage_.size() >= mostBuffers()) {
+    if (!roomFor(false)) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
@@ -1430,6 +1432,7 @@ public:
   desktop::base::rpc::Handled attach(AttachContext context) override {
     auto parameters = context.params();
     auto format = parameters.getFormat();
+    auto matrix = parameters.getMatrix();
     GpuLayout layout{parameters.getWidth(),
                      parameters.getHeight(),
                      parameters.getStride(),
@@ -1443,16 +1446,28 @@ public:
         layout.planes.push_back({plane.getOffset(), plane.getPitch()});
       }
     }
+    // Video samples: a linear plane of luma, of a byte or two a sample, and one of chroma after it,
+    // half as wide, rounded up, of a pair a sample.
+    auto samples = format == ::PixelFormat::NV12 || format == ::PixelFormat::P010;
+    uint32_t bytes = samples ? (format == ::PixelFormat::P010 ? 2 : 1) : sizeof(uint32_t);
+    if (samples) {
+      layout.samples = desktop::compositor::Samples{
+          static_cast<uint8_t>(matrix), parameters.getFullRange(), format == ::PixelFormat::P010};
+    }
     auto resource = context.paramHandles.resource.take();
     if (layout.width == 0 || layout.height == 0 || layout.width > kMaximumExtent ||
-        layout.height > kMaximumExtent || layout.stride < layout.width * sizeof(uint32_t) ||
+        layout.height > kMaximumExtent || layout.stride < layout.width * bytes ||
         (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888 &&
-         format != ::PixelFormat::XRGB2101010) ||
+         format != ::PixelFormat::XRGB2101010 && !samples) ||
+        (samples && (layout.modifier != 0 || planes.size() != 1 ||
+                     layout.planes.front().pitch < (layout.width + 1) / 2 * 2 * bytes ||
+                     (matrix != ::SampleMatrix::BT601 && matrix != ::SampleMatrix::BT709 &&
+                      matrix != ::SampleMatrix::BT2020))) ||
         (planes.size() > kMaximumPlanes) || !resource.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (storage_.size() >= mostBuffers()) {
+    if (!roomFor(true)) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
@@ -1469,8 +1484,13 @@ public:
       co_return;
     }
 
-    Storage buffer{nextBuffer_++, layout.width, layout.height, std::move(*memory),
-                   context.replyTarget().server};
+    Storage buffer{nextBuffer_++,
+                   layout.width,
+                   layout.height,
+                   std::move(*memory),
+                   context.replyTarget().server,
+                   false,
+                   true};
     context.results().setBuffer(buffer.identifier);
     storage_.push_back(std::move(buffer));
     context.reply();
@@ -1762,7 +1782,18 @@ private:
   }
 
   // An embedded surface holds fewer, since the window it is in pays for them.
-  size_t mostBuffers() const { return embedded_ ? kMaximumEmbeddedBuffers : kMaximumBuffers; }
+  // Whether another buffer, attached or acquired, may be added: a window holds eight of either
+  // kind, and a surface embedded in one four it acquired, which the window's program pays for, and
+  // window::kMaximumEmbeddedAttached attached, the GPU memory of the program drawing into it.
+  bool roomFor(bool attached) const {
+    if (!embedded_) {
+      return storage_.size() < kMaximumBuffers;
+    }
+    auto held = std::ranges::count_if(
+        storage_, [attached](const Storage &each) { return each.attached == attached; });
+    return static_cast<size_t>(held) <
+           (attached ? desktop::window::kMaximumEmbeddedAttached : kMaximumEmbeddedBuffers);
+  }
 
   const Storage *find(uint32_t identifier) const {
     for (const auto &buffer : storage_) {
