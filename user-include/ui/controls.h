@@ -1063,7 +1063,7 @@ public:
   // the next layout().
   void scale(float scale) { scale_ = scale > 0 ? scale : 1; }
   float scale() const { return scale_; }
-  // The pictures with a surface embedded over them (ui/image.h) that the last layout placed, as
+  // The pictures with a surface embedded beneath them (ui/image.h) that the last layout placed, as
   // their controls report them from Control::arranged, for the host to embed and place.
   void embeds(std::shared_ptr<Embedded> embedded) { embedded_.push_back(std::move(embedded)); }
   const std::vector<std::shared_ptr<Embedded>> &embedded() const { return embedded_; }

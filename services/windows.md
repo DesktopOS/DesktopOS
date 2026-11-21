@@ -700,7 +700,8 @@ Not yet tried on the laptop, which is the only machine where the compositor comp
 GPU. If a client's GPU context ends while its buffer is on the screen, the driver shows the
 firmware's framebuffer until the next pass. A buffer the display would show only where the window
 does not cover the screen, as a video playing in a window, would need an overlay plane: a second
-display pipe, which the driver does not program.
+display pipe, which the driver does not program. An [embedded surface](#embedded-surfaces) is drawn
+beneath its window, as such a plane would be beneath the window's.
 
 ### Embedded surfaces
 
@@ -708,9 +709,10 @@ A window can give part of itself to another program to draw into, as a file's pr
 helper decoding a film the rectangle its pictures show in, so the pictures go from the program that
 decodes them to the compositor without passing through the program showing them, which pays nothing
 for them and cannot be attacked through them. `Window.embed` makes a surface and answers a channel to
-it, which the window's program passes to the other; `Window.placeEmbedded` puts it over a rectangle of
-the window's buffer, in the buffer's pixels, from the window's next commit on, so it moves in step
-with what the window draws around it. A window may have `window::kMaximumEmbedded` surfaces at once.
+it, which the window's program passes to the other; `Window.placeEmbedded` puts it beneath a
+rectangle of the window's buffer, in the buffer's pixels, from the window's next commit on, so it
+moves in step with what the window draws around it and over it. A window may have
+`window::kMaximumEmbedded` surfaces at once.
 
 The channel serves the [Window protocol](compositor/window.capnp), of which a surface takes the
 calls that give it buffers and show them: `configure`, `acquire`, `release`, `commit`, `attach` and
@@ -723,20 +725,34 @@ four buffers it acquired, which the window's program pays for, and `window::kMax
 it attached, whose GPU memory the program drawing into it pays for: as many as a decoder on the GPU
 decodes pictures into, so each is attached once and committed whenever a picture is decoded into it.
 
-The Scene draws a surface over the window's buffer, scaled to its rectangle, with linear filtering on
-the GPU and the nearest pixel on the CPU, and clipped to the window's content (`Scene::embed` in
-[scene.h](compositor/scene.h), tested on the build machine). Its rectangle is in the window's buffer
-pixels, so it scales and moves with the window's buffer, and fades, dims and slides between
-workspaces with it. A window with a surface shown over it is never [shown as it
-is](#showing-a-buffer-as-it-is). The surface goes when its channel closes or the window goes; while
-the window's closing image fades, the surface's last buffer fades with it.
+The Scene draws a surface beneath the window's buffer, scaled to its rectangle, with linear
+filtering on the GPU and the nearest pixel on the CPU, and clipped to the window's content
+(`Scene::embed` in [scene.h](compositor/scene.h), tested on the build machine). So it shows only
+where the window is [translucent](#translucent-windows) and leaves its pixels transparent, and
+whatever the window draws there, as a film's controls, is drawn over it, blended where the window's
+pixels are themselves translucent. An opaque window hides its surfaces. This is how a video underlay
+works: the window's buffer as the plane above, with a hole where the video shows, rather than the
+video drawn over the window, so a film can have controls over it, and a display engine with a plane
+beneath its primary one could one day show the video there without composing it. An opaque surface
+hides what is beneath the window as an opaque window does, so composing damage within it, as each
+new picture is, starts at that window and draws nothing below it; elsewhere the window is
+translucent, and what is below it is drawn beneath it whenever it changes there. Its rectangle is in
+the window's buffer pixels, so it scales and moves with the window's buffer, and fades, dims and
+slides between workspaces with it. A window with a surface shown beneath it is never [shown as it
+is](#showing-a-buffer-as-it-is).
 
-The suite's window test embeds a surface through the raw protocol, places it, commits a buffer of
-another size at a stale generation, and checks it fills its rectangle and only that.
+The surface goes with the window, and while the window's closing image fades, the surface's last
+buffer fades with it. When its channel closes, as when the program drawing into it ends, it takes no
+more calls, but its last buffer stays shown until the window commits again, so the window can draw
+what is to be there in its place first rather than leave what is below it showing through the hole
+meanwhile.
+
+The suite's window test embeds a surface through the raw protocol in a translucent window that
+draws nothing, places it, commits a buffer of another size at a stale generation, and checks it
+fills its rectangle and only that, and that a pixel the window draws there covers it.
 
 A surface takes the window's own pixel formats and [video samples](#buffers-of-video-samples),
-which Previewer shows a film's pictures in. Drawn over the window, a surface cannot have the
-window's controls drawn over it.
+which Previewer shows a film's pictures in.
 
 ### Buffers of video samples
 

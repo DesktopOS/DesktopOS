@@ -105,6 +105,9 @@ struct Playback {
   // It could not play: for a recording, there is no audio output; for a film, the window showing
   // it could not embed a surface for its pictures, or the helper refused it.
   bool unavailable = false;
+  // A film's pictures show on the surface embedded beneath its picture, so the window leaves its
+  // own first picture out there (Embedded::showing in ui/image.h).
+  bool showing = false;
 };
 
 // How a file is to be decoded: to no more than `width` by `height` pixels, or, for 0, as many as

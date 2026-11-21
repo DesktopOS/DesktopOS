@@ -980,6 +980,7 @@ base::Async<bool> WindowHost::placeEmbedded() {
     held->host = serial_;
     held->surface = 0;
     held->placed = {};
+    held->showing = false;
     auto made = co_await window_.embed();
     if (!running_) {
       co_return false;
@@ -1026,8 +1027,10 @@ base::Task WindowHost::render() {
     if (!running_) {
       break;
     }
-    // A palette with a translucent face draws into translucent buffers; see Colors::faceOpacity.
-    window_.setTranslucent(colors_.faceOpacity < 0xff);
+    // A palette with a translucent face draws into translucent buffers, see Colors::faceOpacity, as
+    // does a window with surfaces embedded beneath it, which show through where it leaves its
+    // pixels transparent; see ui/image.h.
+    window_.setTranslucent(colors_.faceOpacity < 0xff || !embedded_.empty());
     auto frame = co_await window_.acquire();
     if (!running_) {
       break;

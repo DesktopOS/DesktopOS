@@ -183,8 +183,8 @@ public:
   // identifier, or an invalid handle with the error to report. See Window.embed.
   using Embed = std::function<desktop::ChannelHandle(uint32_t &, desktop::SystemCallError &)>;
 
-  // Puts an embedded surface of this window's over an area of its buffer, in the window's scene, as
-  // a commit applies Window.placeEmbedded; an empty area takes it off. See Scene::embed.
+  // Puts an embedded surface of this window's beneath an area of its buffer, in the window's
+  // scene, as a commit applies Window.placeEmbedded; an empty area takes it off. See Scene::embed.
   using Placed = std::function<void(uint32_t, Rectangle)>;
 
   // Opens a HUD surface of this window, the panel, at a content size in logical units, changed to

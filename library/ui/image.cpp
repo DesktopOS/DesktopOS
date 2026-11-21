@@ -1,3 +1,5 @@
+#include "include/core/SkBlendMode.h"
+#include "include/core/SkPaint.h"
 #include "include/core/SkSamplingOptions.h"
 #include <algorithm>
 #include <cmath>
@@ -68,6 +70,14 @@ public:
     auto scale = p.scale();
     auto [width, height] = largest(scale);
     auto area = fitted(width, height, node.bounds, scale, size_ == ImageSize::Fit);
+    // The surface beneath the window shows what the other program draws there instead, through
+    // pixels left transparent.
+    if (embedded_ && embedded_->showing) {
+      SkPaint clear;
+      clear.setBlendMode(SkBlendMode::kClear);
+      p.canvas.drawRect(area, clear);
+      return;
+    }
     // A pixel to a device pixel needs no filtering; anything else is smoothed, with mipmaps for a
     // picture drawn much smaller than it is.
     auto exact = std::lround(area.width() * scale) == picture_->width() &&

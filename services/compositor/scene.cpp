@@ -490,7 +490,7 @@ std::pair<Scene::Window *, Scene::Embedded *> Scene::findEmbedded(uint32_t surfa
       continue;
     }
     for (auto &embedded : window.embedded) {
-      if (embedded.identifier == surface) {
+      if (embedded.identifier == surface && !embedded.gone) {
         return {&window, &embedded};
       }
     }
@@ -516,8 +516,9 @@ void Scene::embed(uint32_t window, uint32_t surface, const Rectangle &area) {
   if (!owner) {
     return;
   }
-  auto found = std::ranges::find_if(
-      owner->embedded, [surface](const Embedded &each) { return each.identifier == surface; });
+  auto found = std::ranges::find_if(owner->embedded, [surface](const Embedded &each) {
+    return each.identifier == surface && !each.gone;
+  });
   if (found == owner->embedded.end()) {
     owner->embedded.push_back({surface, {}, {}});
     found = owner->embedded.end() - 1;
@@ -540,8 +541,11 @@ void Scene::unembed(uint32_t surface) {
   if (!owner) {
     return;
   }
+  // One showing a buffer stays until the window's next, which draws what is to be there instead;
+  // taken away at once, it would leave what is beneath the window showing through until then.
   if (embedded->shown()) {
-    damage(embeddedOn(*owner, embedded->area).meet(owner->where));
+    embedded->gone = true;
+    return;
   }
   std::erase_if(owner->embedded,
                 [surface](const Embedded &each) { return each.identifier == surface; });
@@ -570,6 +574,14 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   // the window never gets its borders.
   auto drawn = existing->shown();
   auto outdated = existing->outdated();
+
+  // Surfaces whose channels have closed go now, and what they covered shows the new buffer.
+  std::erase_if(existing->embedded, [this, existing](const Embedded &embedded) {
+    if (embedded.gone) {
+      damage(embeddedOn(*existing, embedded.area).meet(existing->where));
+    }
+    return embedded.gone;
+  });
   existing->buffer = buffer;
   existing->fittedWidth = existing->placed.width;
   existing->fittedHeight = existing->placed.height;
@@ -726,7 +738,6 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
     return;
   }
   drawBuffer(canvas, window, part);
-  drawEmbedded(canvas, window, part);
 }
 
 void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
@@ -736,14 +747,36 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
   // A resampled buffer fills the placed size, and any other is copied unscaled, both from the
   // top-left corner of where the content is drawn. Only a move draws that at another size than
   // placed, cropping the buffer or filling the uncovered area with the face color, as an outdated
-  // buffer is drawn.
+  // buffer is drawn. The uncovered area lies right of the buffer and below it, and is filled
+  // around the surfaces beneath it rather than over them.
   auto target = where;
   target.width = window.resampled() ? window.placed.width : buffer.width();
   target.height = window.resampled() ? window.placed.height : buffer.height();
   if (target != where) {
-    if (!target.holds(part)) {
-      fill(canvas, part, face_);
+    auto right = static_cast<int64_t>(target.x) + target.width;
+    auto bottom = static_cast<int64_t>(target.y) + target.height;
+    auto partRight = static_cast<int64_t>(part.x) + part.width;
+    auto partBottom = static_cast<int64_t>(part.y) + part.height;
+    if (partRight > right) {
+      auto from = std::max<int64_t>(part.x, right);
+      fill(canvas,
+           {static_cast<int32_t>(from), part.y, static_cast<uint32_t>(partRight - from),
+            part.height},
+           face_);
     }
+    if (partBottom > bottom) {
+      auto from = std::max<int64_t>(part.y, bottom);
+      auto across = std::min(partRight, right) - part.x;
+      if (across > 0) {
+        fill(canvas,
+             {part.x, static_cast<int32_t>(from), static_cast<uint32_t>(across),
+              static_cast<uint32_t>(partBottom - from)},
+             face_);
+      }
+    }
+  }
+  drawEmbedded(canvas, window, part);
+  if (target != where) {
     part = part.meet(target);
     if (part.empty()) {
       return;
@@ -761,6 +794,8 @@ void Scene::drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part) {
                        &paint);
 }
 
+// Beneath the window's buffer, so an opaque one replaces what is below the window, and the window
+// draws over it.
 void Scene::drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle &part) {
   for (const auto &embedded : window.embedded) {
     if (!embedded.shown()) {
@@ -1146,6 +1181,37 @@ void Scene::drawScene(SkCanvas &canvas, const Rectangle &what) {
   }
 }
 
+bool Scene::hides(const Window &window, const Rectangle &what) const {
+  if (!window.shown() || window.opacity.value != 1) {
+    return false;
+  }
+  if (window.opaque()) {
+    return window.frame.holds(what);
+  }
+  return std::ranges::any_of(window.embedded, [&](const Embedded &embedded) {
+    return embedded.shown() && !embedded.buffer.translucent &&
+           embeddedOn(window, embedded.area).meet(window.where).holds(what);
+  });
+}
+
+std::vector<Rectangle> Scene::hiding(const Window &window) const {
+  if (!window.shown() || window.opacity.value != 1) {
+    return {};
+  }
+  if (window.opaque()) {
+    return {window.frame};
+  }
+  std::vector<Rectangle> parts;
+  for (const auto &embedded : window.embedded) {
+    if (embedded.shown() && !embedded.buffer.translucent) {
+      if (auto part = embeddedOn(window, embedded.area).meet(window.where); !part.empty()) {
+        parts.push_back(part);
+      }
+    }
+  }
+  return parts;
+}
+
 void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<bool> stationary,
                         bool paintBackground) {
   auto selected = [stationary](const Window &window) {
@@ -1158,22 +1224,24 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
 
   for (size_t index = windows_.size(); index > 0; --index) {
     const auto &window = windows_[index - 1];
-    if (selected(window) && window.shown() && window.opaque() && window.frame.holds(what)) {
+    if (selected(window) && hides(window, what)) {
       from = index - 1;
       background = false;
       break;
     }
   }
 
-  // Only opaque windows hide the background; fading and translucent surfaces blend with what is
-  // beneath.
+  // Only opaque windows and the opaque surfaces beneath translucent ones hide the background;
+  // fading and translucent surfaces blend with what is beneath.
   if (background) {
     SkRegion uncovered(SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
                                          static_cast<int32_t>(what.width),
                                          static_cast<int32_t>(what.height)));
     for (const auto &window : windows_) {
-      if (selected(window) && window.shown() && window.opaque()) {
-        auto area = window.frame;
+      if (!selected(window)) {
+        continue;
+      }
+      for (const auto &area : hiding(window)) {
         uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
                                        static_cast<int32_t>(area.width),
                                        static_cast<int32_t>(area.height)),

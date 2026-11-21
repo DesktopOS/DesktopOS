@@ -495,12 +495,13 @@ The window shows a film's picture, a pixel to a device pixel, or smaller to fit,
 proportions, over a row of a recording's controls and a status line giving its size, format,
 length and the file's length: `320 × 180 MP4, H.264, AAC, 0:01, 41 KB`. `ui::files::decode` gives
 the pane's picture an `Embedded` ([images](README.md#images)), so whichever window lays the picture
-out, the preview window rather than the browser's that owns it, embeds a surface over it ([embedded
-surfaces](../../services/windows.md#embedded-surfaces)), and hands it to the helper
+out, the preview window rather than the browser's that owns it, embeds a surface beneath it
+([embedded surfaces](../../services/windows.md#embedded-surfaces)), and hands it to the helper
 (`Preview.present`), then plays the film, whose pictures the helper commits to the surface as
-they are due. So the window draws only the first picture, beneath the surface, and none of those
-that follow, and a person resizing it makes the pictures larger or smaller without decoding them
-again. The surface is the only way a film's pictures are shown: where the window cannot embed one
+they are due. The window draws only the first picture, until the helper's `playback` says a picture
+shows on the surface (`Playback::showing`), and from then on leaves the picture's area transparent
+for the surface to show through, so it draws none of the pictures that follow, and a person
+resizing it makes the pictures larger or smaller without decoding them again. The surface is the only way a film's pictures are shown: where the window cannot embed one
 or the helper refuses it, which is an error that the log reports, the film does not play, and the
 pane shows its first picture over a line saying it could not be shown playing.
 

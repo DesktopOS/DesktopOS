@@ -323,6 +323,8 @@ private:
   // Commits each picture to `surface` as take() gives it, and follows its size, while it is the
   // one shown on.
   base::Task presenting(std::shared_ptr<window::Window> surface);
+  // A commit to `surface` was answered, so it shows a picture, if it is still the one shown on.
+  void shownOn(const window::Window &surface);
   base::Task following(std::shared_ptr<window::Window> surface);
   // The size pictures decoded on the GPU are drawn at for the surface: its area's, or the film's
   // where that is smaller, keeping its proportions.
@@ -348,6 +350,8 @@ private:
   // The film's size upright, and the surface its pictures are shown on, if any.
   uint32_t filmWidth_ = 0, filmHeight_ = 0;
   std::shared_ptr<window::Window> surface_;
+  // Whether a picture has been shown on it: a commit to it was answered.
+  bool showing_ = false;
   int rotation_ = 0;
   media::Time length_ = 0;
 

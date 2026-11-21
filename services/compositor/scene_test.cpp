@@ -88,6 +88,23 @@ struct Picture {
                 {const_cast<uint32_t *>(pixels.data()), width, height, stride()}),
             scale};
   }
+
+  // The same, as premultiplied pixels a translucent window blends over what is beneath it.
+  desktop::compositor::Buffer asTranslucent(uint32_t scale) const {
+    return {desktop::drawing::borrowRaster(
+                {const_cast<uint32_t *>(pixels.data()), width, height, stride(), true}),
+            scale,
+            {},
+            true};
+  }
+
+  void fill(const desktop::compositor::Rectangle &area, uint32_t color) {
+    for (auto y = static_cast<uint32_t>(area.y); y < area.y + area.height; ++y) {
+      for (auto x = static_cast<uint32_t>(area.x); x < area.x + area.width; ++x) {
+        put(x, y, color);
+      }
+    }
+  }
 };
 
 // A Scene that composes into the picture it was attached to, as the Compositor composes into its
@@ -269,22 +286,27 @@ void partlyOffScreen() {
   checkValue("which shows the part on it", screen.at(2, 3), kGreen);
 }
 
-// A surface embedded in a window is drawn over the window's buffer, scaled to fill its area of the
-// buffer, which moves and scales with the window; its damage is mapped through both, and it goes
-// when it is taken off or unembedded.
+// A surface embedded in a window is drawn beneath the window's buffer, scaled to fill its area of
+// the buffer, which moves and scales with the window, and shows where the window's pixels are
+// transparent; its damage is mapped through both, and it goes when it is taken off, or once the
+// window shows another buffer after it is unembedded.
 void embeddedSurfaces() {
   using desktop::compositor::kUnitScale;
   using desktop::compositor::Rectangle;
   Picture screen(64, 32, kNothing);
-  Picture window(32, 16, kRed);
+  // Opaque red, but for a transparent hole where the surface goes.
+  Picture window(32, 16, 0xffff0000);
+  window.fill({4, 2, 8, 4}, 0);
   Picture film(4, 2, kGreen);
   TestScene scene;
   scene.attach(screen.asOutput(kUnitScale));
   scene.place(1, {8, 4, 32, 16}, {8, 4, 32, 16});
-  scene.show(1, window.asBuffer(kUnitScale));
+  scene.show(1, window.asTranslucent(kUnitScale));
   scene.embed(1, 2, {4, 2, 8, 4});
   (void)scene.composite();
   check("a surface without a buffer shows nothing", count(screen, kGreen) == 0);
+  checkValue("what is beneath the window shows through it instead", count(screen, kBackground),
+             64u * 32 - 32u * 16 + 8u * 4);
 
   scene.show(2, film.asBuffer(kUnitScale));
   scene.damageWindow(2, {0, 0, 4, 2});
@@ -292,7 +314,7 @@ void embeddedSurfaces() {
   checkValue("its first buffer is one change", shown.size(), 1);
   checkRectangle("where its area is in the window", shown[0], Rectangle{12, 6, 8, 4});
   checkValue("and it fills the area, scaled", count(screen, kGreen), 8u * 4);
-  checkValue("over the window's buffer", count(screen, kRed), 32u * 16 - 8u * 4);
+  checkValue("beneath the window's buffer", count(screen, kRed), 32u * 16 - 8u * 4);
 
   film.put(3, 1, kBlue);
   scene.damageWindow(2, {3, 1, 1, 1});
@@ -301,9 +323,20 @@ void embeddedSurfaces() {
   checkRectangle("is the screen pixels it was scaled to", shown[0], Rectangle{18, 8, 2, 2});
   checkValue("which show it", screen.at(19, 9), kBlue);
 
+  // The window draws over it.
+  window.put(4, 2, 0xff0000ff);
+  scene.damageWindow(1, {4, 2, 1, 1});
+  (void)scene.composite();
+  checkValue("the window's opaque pixels hide it", screen.at(12, 6), kBlue);
+  // The film's blue pixel is two by two of the screen's, and the window's one hides one more.
+  checkValue("and only those", count(screen, kGreen), 8u * 4 - 4 - 1);
+  window.put(4, 2, 0);
+  scene.damageWindow(1, {4, 2, 1, 1});
+  (void)scene.composite();
+
   // Its area is in the window's buffer pixels, so it scales with a resampled buffer.
   scene.place(1, {0, 0, 64, 32}, {0, 0, 64, 32});
-  scene.show(1, window.asBuffer(kUnitScale));
+  scene.show(1, window.asTranslucent(kUnitScale));
   (void)scene.composite();
   checkValue("a resampled window scales it too", count(screen, kGreen), 16u * 8 - 4 * 4);
   checkValue("the pixel that changed as well", count(screen, kBlue), 4u * 4);
@@ -311,25 +344,77 @@ void embeddedSurfaces() {
 
   scene.embed(1, 2, {});
   (void)scene.composite();
-  checkValue("taken off, the window shows again", count(screen, kRed), 64u * 32);
+  check("taken off, it shows nothing", count(screen, kGreen) + count(screen, kBlue) == 0);
   scene.embed(1, 2, {0, 0, 2, 1});
   (void)scene.composite();
-  checkValue("placed again, it keeps its buffer", count(screen, kGreen) + count(screen, kBlue),
-             4u * 2);
-  scene.unembed(2);
+  check("placed where the window is opaque, the window hides it",
+        count(screen, kGreen) + count(screen, kBlue) == 0);
+  scene.embed(1, 2, {4, 2, 8, 4});
   (void)scene.composite();
-  checkValue("unembedded, it is gone", count(screen, kRed), 64u * 32);
-  scene.damageWindow(2, {0, 0, 4, 2});
-  check("and its damage is ignored", !scene.dirty());
+  checkValue("placed again, it keeps its buffer", count(screen, kGreen) + count(screen, kBlue),
+             16u * 8);
 
-  // A window with a surface shown over it is not shown as it is.
+  scene.unembed(2);
+  scene.damage({0, 0, 64, 32});
+  (void)scene.composite();
+  checkValue("unembedded, it shows until the window's next buffer",
+             count(screen, kGreen) + count(screen, kBlue), 16u * 8);
+  scene.damageWindow(2, {0, 0, 4, 2});
+  check("but its damage is ignored", !scene.dirty());
+  window.fill({4, 2, 8, 4}, 0xffff0000);
+  scene.show(1, window.asTranslucent(kUnitScale));
+  (void)scene.composite();
+  checkValue("which shows in its place", count(screen, kRed), 64u * 32);
+
+  // A window with a surface shown beneath it is not shown as it is.
   Picture whole(64, 32, kRed);
   scene.show(1, whole.asBuffer(kUnitScale));
   (void)scene.composite();
   check("a window alone makes up the screen", scene.sole() != nullptr);
   scene.embed(1, 3, {0, 0, 8, 8});
   scene.show(3, film.asBuffer(kUnitScale));
-  check("but not with a surface over it", scene.sole() == nullptr);
+  check("but not with a surface beneath it", scene.sole() == nullptr);
+}
+
+// An opaque surface beneath a translucent window hides what is below the window, so damage within
+// it starts drawing at that window: redrawing only a surface's damage, or a window's below it,
+// gives the pixels drawing the whole screen does.
+void embeddedOcclusion() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  Picture incremental(48, 32, kNothing);
+  Picture reference(48, 32, kNothing);
+  Picture below(48, 32, kRed);
+  Picture window(24, 16, 0xffffffff);
+  window.fill({4, 4, 16, 8}, 0);
+  // Half transparent blue over the film's corner, as controls are drawn over it.
+  window.fill({4, 8, 6, 4}, 0x80000080);
+  Picture film(8, 4, kGreen);
+  TestScene partial, complete;
+  partial.attach(incremental.asOutput(kUnitScale));
+  complete.attach(reference.asOutput(kUnitScale));
+  for (auto *scene : {&partial, &complete}) {
+    scene->place(1, {0, 0, 48, 32}, {0, 0, 48, 32});
+    scene->show(1, below.asBuffer(kUnitScale));
+    scene->place(2, {8, 8, 24, 16}, {8, 8, 24, 16});
+    scene->show(2, window.asTranslucent(kUnitScale));
+    scene->embed(2, 3, {4, 4, 16, 8});
+    scene->show(3, film.asBuffer(kUnitScale));
+    (void)scene->composite();
+  }
+  check("an opaque surface hides what is beneath its window",
+        count(incremental, kRed) == 48u * 32 - 24u * 16);
+  for (uint32_t step = 0; step < 4; ++step) {
+    film.put(step, step % 4, 0x00102030 * (step + 1));
+    partial.damageWindow(3, {static_cast<int32_t>(step), static_cast<int32_t>(step % 4), 1, 1});
+    below.put(12 + step, 12, 0x00405060 + step);
+    partial.damageWindow(1, {static_cast<int32_t>(12 + step), 12, 1, 1});
+    complete.damage({0, 0, 48, 32});
+    (void)partial.composite();
+    (void)complete.composite();
+    check("damage within a surface matches full composition",
+          incremental.pixels == reference.pixels);
+  }
 }
 
 // A translucent window's premultiplied pixels blend over what is beneath it, which it does not
@@ -1276,6 +1361,7 @@ int main() {
   partlyOffScreen();
   translucentWindows();
   embeddedSurfaces();
+  embeddedOcclusion();
   videoSamples();
   effectsDamage();
   focusAndModalEffects();

@@ -3334,7 +3334,8 @@ void Screen::reap() {
         entry->service->disconnected(&connection->transport());
         return connection->idle();
       });
-      // An embedded surface whose channel has closed leaves the window at once, and goes once no
+      // An embedded surface whose channel has closed takes no more calls, leaves the window as it
+      // next shows a buffer, so the window can draw what goes in its place first, and goes once no
       // call on it is still being answered.
       std::erase_if(entry->embedded, [this, &entry](const auto &embedded) {
         if (!embedded.server->finished()) {

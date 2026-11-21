@@ -4027,6 +4027,26 @@ void previewPaneGiven() {
   check(tree.embedded().size() == 1 && tree.embedded()[0] == surface && surface->arranged &&
             surface->area.height == 2 * surface->area.width && surface->area.width > 0,
         "a film's surface is reported by the layout placing its picture, where it is in pixels");
+  // Its first picture is drawn until the helper says a picture shows on the surface, and is then
+  // left transparent for the surface beneath the window to show through.
+  auto faces = ui::Faces::open(kFamily, 12, 240);
+  check(faces != nullptr, "the pane's faces opened");
+  auto middle = [&]() -> std::optional<uint32_t> {
+    std::vector<uint32_t> drawn(size_t(1600) * 1200);
+    auto target = drawing::wrapRaster({drawn.data(), 1600, 1200, 1600 * 4, true});
+    if (!faces || !target ||
+        !ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{})) {
+      return std::nullopt;
+    }
+    auto x = static_cast<uint32_t>(surface->area.x) + surface->area.width / 2;
+    auto y = static_cast<uint32_t>(surface->area.y) + surface->area.height / 2;
+    return drawn[size_t(y) * 1600 + x];
+  };
+  check(middle() == 0xffff0000u, "a film's first picture is drawn until its surface shows one");
+  pane.played(asked.back().second, {.playing = true, .showing = true});
+  lay(800, 600);
+  check(surface->showing && middle() == 0u,
+        "and is then left transparent for the surface to show through");
   // Without one, it does not play, and says so where its controls were.
   pane.embed(asked.back().second, nullptr);
   pane.played(asked.back().second, {.unavailable = true});

@@ -271,6 +271,9 @@ void PreviewPane::played(uint64_t request, Playback playback) {
   auto unavailable = playback.unavailable || (playback_.unavailable && !playback.playing);
   playback_ = playback;
   playback_.unavailable = unavailable;
+  if (embedded_) {
+    embedded_->showing = playback.showing;
+  }
   seconds_.set(static_cast<float>(playback.position) / 1000.0f);
 }
 

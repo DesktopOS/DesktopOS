@@ -189,8 +189,13 @@ interface Preview {
 
   # Where playing has got to: answered once something has changed since `since`, the generation an
   # earlier answer gave, or at once for 0. As it plays, a change is a quarter of a second more played;
-  # playing, pausing, seeking and reaching the end are changes too.
-  playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool);
+  # playing, pausing, seeking and reaching the end are changes too. For a film, `showing` says the
+  # surface `present` gave shows a picture: the compositor has answered a commit of one to it, so
+  # the window showing the film can leave its own first picture out there and the surface beneath
+  # shows instead. A later surface, or the surface going, makes it false again until a picture is
+  # shown on the next.
+  playback @6 (since :UInt64) -> (generation :UInt64, position :UInt64, playing :Bool, ended :Bool,
+                                  showing :Bool);
 
   # Shows a film's pictures on `surface`, a channel to a surface embedded in the window showing it
   # (Window.embed in services/compositor/window.capnp): each, once it is due, is drawn and

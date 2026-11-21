@@ -102,6 +102,6 @@ run them.
 - A folder's playlist holds what is directly in it, not what is in the folders within it.
 - Files dropped on the window are not shown.
 - Video decoded on the GPU is shown from where it was decoded only where the compositor composes
-  on the GPU; elsewhere it is read back and copied to the surface embedded over the picture, as in
+  on the GPU; elsewhere it is read back and copied to the surface embedded beneath the picture, as in
   a preview ([films](../../library/ui/files.md#films)).
 - Full screen keeps the pointer and a film's controls; they do not hide while it plays.

@@ -1273,21 +1273,23 @@ interface Window {
   # A surface embedded in this window, which another program may draw into, as the program that
   # decodes a film shown in this window draws its pictures: `channel` serves it as a Window, of which
   # it takes configure, acquire, release, commit, attach and setColor, and answers anything else
-  # kNoCall. The compositor draws its buffers over this window's own, scaled to fill the rectangle
-  # placeEmbedded gives it, and clipped to the window's content; it takes no input, which goes to
-  # this window. Its configuration gives that rectangle's size in pixels, at a scale of 120, since
-  # what is drawn into it is scaled to the rectangle and has no size in logical units of its own,
-  # and changes as the rectangle changes size; its commits take any size of buffer, generation and
-  # scale. It shows nothing until it is placed and commits a buffer, and goes with this window, or
-  # when its channel closes. It holds at most four buffers it acquired and
+  # kNoCall. The compositor draws its buffers beneath this window's own, scaled to fill the
+  # rectangle placeEmbedded gives it, and clipped to the window's content, so it shows where this
+  # window's buffer is translucent (argb8888) and transparent, and what this window draws there,
+  # such as a film's controls, is drawn over it; it takes no input, which goes to this window. Its
+  # configuration gives that rectangle's size in pixels, at a scale of 120, since what is drawn into
+  # it is scaled to the rectangle and has no size in logical units of its own, and changes as the
+  # rectangle changes size; its commits take any size of buffer, generation and scale. It shows
+  # nothing until it is placed and commits a buffer, and goes with this window, or once its channel
+  # has closed and this window commits again. It holds at most four buffers it acquired and
   # window::kMaximumEmbeddedAttached (32) it attached. `surface` names it to placeEmbedded. kNoCall
   # on an embedded surface's own channel, and kNoMemory past window::kMaximumEmbedded (4) surfaces
   # a window has open. See services/windows.md, Embedded surfaces.
   embed @33 () -> (surface :UInt32, channel :UInt32 $Rpc.handle(channel));
 
-  # Places the embedded surface `surface` over the rectangle `x`, `y`, `width` by `height` of this
-  # window's buffer, in its pixels, from this window's next commit on, so it moves with what the
-  # window draws around it. An empty rectangle takes it off the window until it is placed again.
+  # Places the embedded surface `surface` beneath the rectangle `x`, `y`, `width` by `height` of
+  # this window's buffer, in its pixels, from this window's next commit on, so it moves with what
+  # the window draws around it and over it. An empty rectangle takes it off the window until it is placed again.
   # kNotFound for a surface this window has not embedded, or one whose channel has closed.
   placeEmbedded @34 (surface :UInt32, x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
 }

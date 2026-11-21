@@ -181,13 +181,18 @@ public:
   void damage(const Rectangle &what);
   void damageWindow(uint32_t window, const Rectangle &what);
 
-  // Embeds `surface` in `window` over `area` of the window's buffer, in its pixels, or moves it
-  // there: the buffer show() gives it, by `surface` as for a window, is drawn over the window's
-  // own, scaled to fill the area, and clipped to the window's content, and damageWindow() takes a
-  // rectangle in its pixels. An empty area takes it off the window until it is placed again,
-  // keeping its buffer. It goes with its window, and with the window's closing image. See
-  // services/windows.md, Embedded surfaces.
+  // Embeds `surface` in `window` beneath `area` of the window's buffer, in its pixels, or moves it
+  // there: the buffer show() gives it, by `surface` as for a window, is drawn beneath the window's
+  // own, scaled to fill the area, and clipped to the window's content, so it shows where the
+  // window's buffer is translucent, and damageWindow() takes a rectangle in its pixels. An opaque
+  // one hides what is beneath the window, so a window drawn over one hides what is below it there
+  // too. An empty area takes it off the window until it is placed again, keeping its buffer. It
+  // goes with its window, and with the window's closing image. See services/windows.md, Embedded
+  // surfaces.
   void embed(uint32_t window, uint32_t surface, const Rectangle &area);
+
+  // The surface takes no more buffers or damage, and goes when its window next shows a buffer,
+  // showing its last until then, so the window can draw what is to be there in its place first.
   void unembed(uint32_t surface);
 
   bool dirty() const { return !damage_.empty(); }
@@ -309,12 +314,14 @@ private:
     void sample(uint64_t now);
   };
 
-  // A surface embedded in a window: where it goes in the window's buffer, in its pixels, and what
-  // it shows. See embed().
+  // A surface embedded in a window: where it goes in the window's buffer, in its pixels, what it
+  // shows, and whether its channel has closed, so it goes with the window's next buffer. See
+  // embed() and unembed().
   struct Embedded {
     uint32_t identifier = 0;
     Rectangle area;
     Buffer buffer;
+    bool gone = false;
     bool shown() const { return buffer.image != nullptr && !area.empty(); }
   };
 
@@ -352,7 +359,7 @@ private:
     Transition dim;
     Transition attention;
 
-    // Surfaces embedded in it, drawn over its buffer in this order.
+    // Surfaces embedded in it, drawn beneath its buffer in this order.
     std::vector<Embedded> embedded;
 
     // Whether it hides everything beneath its frame: fully faded in and drawn from opaque pixels.
@@ -386,7 +393,7 @@ private:
   Window *find(uint32_t window);
   void appear(Window &window);
 
-  // The live window `surface` is embedded in and the surface, or nulls.
+  // The live window `surface` is embedded in and the surface, or nulls, as for one gone.
   std::pair<Window *, Embedded *> findEmbedded(uint32_t surface);
 
   // Where an embedded surface's `area`, in its window's buffer pixels, is drawn on the screen,
@@ -394,6 +401,14 @@ private:
   // the buffer is when it is resampled. Empty while the window has no buffer.
   Rectangle embeddedOn(const Window &window, const Rectangle &area) const;
   void drawEmbedded(SkCanvas &canvas, const Window &window, const Rectangle &part);
+
+  // Whether the window hides everything beneath it in `what`: it is fully faded in, and its
+  // opaque buffer, or an opaque surface embedded beneath it, covers all of `what`. A surface's
+  // part is what it shows of the window's content.
+  bool hides(const Window &window, const Rectangle &what) const;
+  // The rectangles where it hides what is beneath it: its frame for an opaque window, and
+  // otherwise those of its opaque surfaces. Empty for one not fully faded in.
+  std::vector<Rectangle> hiding(const Window &window) const;
 
   // A missing stationary selector draws the whole stack. Workspace and global passes select
   // their respective surfaces; only the workspace pass fills the uncovered background.
@@ -405,7 +420,7 @@ private:
   void drawBackground(SkCanvas &canvas, const SkRegion &where);
   bool wallpaperFits() const;
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
-  // The window's buffer and its embedded surfaces, into `part` of its content.
+  // The window's buffer over its embedded surfaces, into `part` of its content.
   void drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part);
   void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);

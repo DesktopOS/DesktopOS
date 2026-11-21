@@ -235,13 +235,17 @@ bool sized(const Preview &preview, int width, int height) {
 }
 
 // A surface embedded in a window, served as the compositor serves one, in a 64 by 64 scene that
-// shows it at (16, 16), 32 by 32, over the window's black buffer: what a film is shown on, through
-// `channel`. Counts the commits it composes.
+// shows it at (16, 16), 32 by 32, beneath the window's translucent buffer, black but for the hole
+// it shows through: what a film is shown on, through `channel`. Counts the commits it composes.
 struct Surface {
   explicit Surface(base::Executor &executor) {
+    for (uint32_t y = 16; y < 48; ++y) {
+      std::fill_n(window.begin() + y * 64 + 16, 32, 0u);
+    }
     scene.attach({64, 64, 120});
     scene.place(1, {0, 0, 64, 64}, {0, 0, 64, 64});
-    scene.show(1, compositor::Buffer(drawing::borrowRaster({window.data(), 64, 64, 64 * 4}), 120));
+    scene.show(1, compositor::Buffer(drawing::borrowRaster({window.data(), 64, 64, 64 * 4, true}),
+                                     120, {}, true));
     service = std::make_unique<compositor::WindowService>(
         executor, scene, buffers,
         [this] {
@@ -628,6 +632,7 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     checks.check(reached.playback.ended && !reached.playback.playing &&
                      reached.playback.position + 100 >= filmed.length,
                  "a film plays to its end");
+    checks.check(reached.playback.showing, "its playback says its pictures show on its surface");
     auto committed = surface.commits;
     (void)co_await previewer.seek(filmed.length / 2);
     auto shown =

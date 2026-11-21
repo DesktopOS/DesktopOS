@@ -628,16 +628,18 @@ public:
 
   // A surface embedded in this window for another program to draw into, as a film's decoder draws
   // its pictures: the channel, which that program attaches a Window to, and the identifier
-  // placeEmbedded takes. The channel is invalid on failure. The surface shows nothing until it is
-  // placed, and goes when its channel closes or this window does. See Window.embed in window.capnp
-  // and services/windows.md, Embedded surfaces.
+  // placeEmbedded takes. The channel is invalid on failure. The surface is drawn beneath this
+  // window's buffer, so it shows only where a translucent window (setTranslucent) leaves its pixels
+  // transparent. It shows nothing until it is placed, and goes when this window does, or with this
+  // window's next commit after its channel closes. See Window.embed in window.capnp and
+  // services/windows.md, Embedded surfaces.
   struct Embedding {
     base::Channel channel;
     uint32_t surface = 0;
   };
   base::Async<Embedding> embed();
 
-  // Places an embedded surface over `area` of this window's buffer, in its pixels, from the next
+  // Places an embedded surface beneath `area` of this window's buffer, in its pixels, from the next
   // commit on; an empty area takes it off. False for a surface that has gone.
   base::Async<bool> placeEmbedded(uint32_t surface, Rectangle area);
   bool valid() const;

@@ -104,9 +104,9 @@ decoded on the GPU from the memory it was decoded into, attached as a buffer:
 
 - A program makes a rectangle of its window into a surface and passes the surface's channel to
   the helper, which attaches and commits buffers to it directly, as a program does to its own
-  window. The compositor draws the surface over the window's own buffer, scaled to fill the
-  rectangle, so the window's controls go beside a film rather than over it; drawing them over it
-  would take the surface beneath a window drawn translucent there. Fuchsia's Flatland nests views
+  window. The compositor draws the surface beneath the window's own buffer, scaled to fill the
+  rectangle, and the window, drawn translucent, leaves its pixels transparent there and draws the
+  film's controls over it, as a video underlay plane would show it. Fuchsia's Flatland nests views
   of other processes this way; Wayland's subsurfaces are the same within one client.
 - The frames never reach the program showing them, so it cannot be attacked through them and
   does not pay for them.

@@ -611,6 +611,7 @@ base::Async<std::optional<Previewer::Played>> Previewer::playback(uint64_t since
   played.playback.position = results.getPosition();
   played.playback.playing = results.getPlaying();
   played.playback.ended = results.getEnded();
+  played.playback.showing = results.getShowing();
   co_return played;
 }
 
@@ -699,9 +700,9 @@ base::Async<bool> follow(Previewer &previewer, WindowHost *host, PreviewPane *pa
   co_return true;
 }
 
-// Has the helper show a film's pictures on a surface a window embedded over its picture, and plays
-// it once the first is in place. A window that could not embed one, or a helper that refused it,
-// is an error: the film is not played, and the pane says it cannot be.
+// Has the helper show a film's pictures on a surface a window embedded beneath its picture, and
+// plays it once the first is in place. A window that could not embed one, or a helper that refused
+// it, is an error: the film is not played, and the pane says it cannot be.
 base::Task offered(Previewer &previewer, WindowHost *host, PreviewPane *pane,
                    std::weak_ptr<bool> token, uint64_t request, std::shared_ptr<bool> playing,
                    base::Channel surface) {
@@ -761,7 +762,7 @@ Target targetOf(WindowHost &host, Decoding decoding) {
 
 // Gives the pane what `previewer` decoded, then an animation's frames as each is due, or plays a
 // recording and gives where it has got to, until the previewer moves on. A film plays once the
-// window laying out its picture has embedded a surface over it for the helper to show it on.
+// window laying out its picture has embedded a surface beneath it for the helper to show it on.
 base::Async<bool> presentInto(Previewer &previewer, WindowHost *host, PreviewPane *pane,
                               std::weak_ptr<bool> token, uint64_t request, Preview preview) {
   auto alive = [&token] {

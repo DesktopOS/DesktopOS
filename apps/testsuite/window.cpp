@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -324,19 +325,28 @@ base::Task gpuBufferTests(Harness &test) {
 }
 
 // Window.embed and Window.placeEmbedded: a surface another client draws into, which configures as
-// its area's pixels, takes buffers of any size at any generation, and shows over the window's
-// buffer, scaled to fill the area, once the window's commit places it.
+// its area's pixels, takes buffers of any size at any generation, and shows beneath the window's
+// translucent buffer, scaled to fill the area, once the window's commit places it.
 base::Task embeddedTests(Harness &test) {
-  auto commitOwner = [&](uint32_t buffer) {
+  auto commitOwner = [&](uint32_t buffer, std::optional<window::Rectangle> damage = {}) {
     auto request = test.raw.commitRequest();
     request.setBuffer(buffer);
     request.setScale(120);
     request.setGeneration(test.service.generation());
+    if (damage) {
+      auto list = request.initDamage(1);
+      list[0].setX(static_cast<uint32_t>(damage->x));
+      list[0].setY(static_cast<uint32_t>(damage->y));
+      list[0].setWidth(damage->width);
+      list[0].setHeight(damage->height);
+    }
     return request.send();
   };
+  // Its pages start transparent, so the surface shows wherever the window draws nothing.
   auto ownerRequest = test.raw.acquireRequest();
   ownerRequest.setWidth(40);
   ownerRequest.setHeight(30);
+  ownerRequest.setFormat(::PixelFormat::ARGB8888);
   auto owner = co_await ownerRequest.send();
   auto embedded = co_await test.raw.embedRequest().send();
   test.check(owner.ok() && embedded.ok(), "a window embeds a surface");
@@ -425,6 +435,18 @@ base::Task embeddedTests(Harness &test) {
                "an embedded surface fills its area, scaled");
     test.check(at(31, 16) != 0x00ff00 && at(96, 47) != 0x00ff00 && at(32, 48) != 0x00ff00,
                "and only its area");
+
+    // What the window draws over it hides it there: an opaque pixel at (10, 5), (32, 16) to
+    // (35, 19) on the screen.
+    auto ownerStride = owner.results().getStride();
+    auto ownerMapping = base::Vmar::reserve(kCurrentAddressSpace, ownerStride * 30);
+    auto *ownerPixels = reinterpret_cast<uint8_t *>(
+        ownerMapping.map(ownerPages, ownerStride * 30, MemoryPermissions::kReadWrite,
+                         MemoryCache::kWriteBack, 0, ownerMapping.start()));
+    reinterpret_cast<uint32_t *>(ownerPixels + 5 * ownerStride)[10] = 0xffff0000;
+    (void)co_await commitOwner(owner.results().getBuffer(), window::Rectangle{10, 5, 1, 1});
+    test.check(at(32, 16) == 0xff0000 && at(36, 16) == 0x00ff00,
+               "the window's opaque pixels are drawn over an embedded surface");
 
     // Taken off with the window's next commit, the window shows again.
     auto off = test.raw.placeEmbeddedRequest();

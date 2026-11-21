@@ -39,14 +39,22 @@ Export Element image(std::string key, sk_sp<SkImage> picture, std::string name,
 // the picture of the image() given it: for a popup's content, the popup's own host, not its
 // owner's. The first time a host lays the picture out it embeds a surface in its window
 // (window::Window::embed) and gives the surface's channel to `offer`, or an invalid channel where
-// its window cannot embed one; then it places the surface over the picture wherever its layouts put
-// that, and takes it off while none does. Laid out by another host later, it is embedded there and
-// offered again. What the other program draws covers the picture once it has drawn. See
+// its window cannot embed one; then it places the surface beneath the picture wherever its layouts
+// put that, and takes it off while none does. Laid out by another host later, it is embedded there
+// and offered again. The compositor draws the surface beneath the window, so the host draws into
+// translucent buffers while it holds one, and the picture is drawn until the owner says the other
+// program's drawing `showing`, and from then on left out, its area transparent for the surface to
+// show through and for what the window lays out over the picture to be drawn over it. See
 // library/ui/README.md#images.
 struct Embedded {
   // Called on the executor's thread, from the host's drawing, so it should start work rather than
   // wait for it.
   std::function<void(base::Channel channel)> offer;
+
+  // The owner's: the other program has shown what it draws on the surface it was offered, so the
+  // picture is left out. A host embedding a surface for it again clears it, as the new surface
+  // shows nothing yet.
+  bool showing = false;
 
   // The host's: the host it is embedded in and its surface there; where the last layout put the
   // picture, in the window's pixels, if it laid it out; and where the window last placed the
@@ -58,7 +66,7 @@ struct Embedded {
   window::Rectangle placed;
 };
 
-// As image(), with `embedded` placed over the picture where it is drawn.
+// As image(), with `embedded` placed beneath the picture where it is drawn.
 Export Element image(std::string key, sk_sp<SkImage> picture, std::string name, ImageSize size,
                      std::shared_ptr<Embedded> embedded);
 

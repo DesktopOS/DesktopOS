@@ -515,6 +515,9 @@ base::Async<bool> Movie::present(base::Channel surface) {
   // Those drawn already, at the first picture's size, are shown at it, the compositor scaling
   // them.
   surface_ = window;
+  if (std::exchange(showing_, false)) {
+    changed();
+  }
   retarget();
   executor_.spawn(presenting(window));
   executor_.spawn(following(window));
@@ -655,6 +658,7 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
         if (shownNow == window::CommitResult::kFailed) {
           break;
         }
+        shownOn(*surface);
         continue;
       }
     }
@@ -698,6 +702,7 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
     if (committed == window::CommitResult::kFailed) {
       break;
     }
+    shownOn(*surface);
   }
   // The surface shown on went, as its window did, and its buffers with it.
   held.clear();
@@ -708,6 +713,16 @@ base::Task Movie::presenting(std::shared_ptr<window::Window> surface) {
   }
   if (surface == surface_) {
     surface_.reset();
+    if (std::exchange(showing_, false)) {
+      changed();
+    }
+  }
+}
+
+void Movie::shownOn(const window::Window &surface) {
+  if (&surface == surface_.get() && !showing_) {
+    showing_ = true;
+    changed();
   }
 }
 
@@ -939,6 +954,7 @@ void Movie::answer(rpc::Preview::PlaybackContext &context) {
   results.setPosition(static_cast<uint64_t>(std::max<media::Time>(clock(), 0) / 1000));
   results.setPlaying(playing_);
   results.setEnded(ended_);
+  results.setShowing(showing_);
   context.reply();
 }
 
