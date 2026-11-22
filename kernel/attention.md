@@ -86,7 +86,10 @@ handler there, on that thread:
 
 - A blocking call. Every wait the C library makes for something outside the
   process is a port wait, and each binds the attention object beside its
-  sources, for the caught events the thread does not hold. When that binding
+  sources, for the caught events the thread does not hold. An epoll set's waits
+  share its port, so each thread's binding there stays between them
+  (`SharedAttentionWatch` in [`<base/signal.h>`](../user-include/base/signal.h))
+  rather than being made and cancelled around every `epoll_wait`. When that binding
   reports, the call takes what is waiting, outside every lock it holds, runs the
   handlers and then fails with `EINTR`, or carries on for a handler with
   `SA_RESTART`. `poll`, `select`, `epoll_wait`, `nanosleep`, `sigsuspend`,

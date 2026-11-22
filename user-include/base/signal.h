@@ -11,6 +11,7 @@
 #include <base/system/port.h>
 #include <desktop/export.h>
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 
@@ -102,6 +103,48 @@ private:
   PortHandle port_;
   uintptr_t key_ = 0;
   bool bound_ = false;
+};
+
+// An AttentionWatch for a port that many waits share, as a wait set's: each thread's binding there
+// outlives the wait that made it, and is made again only once it has reported or the events the
+// thread should stop for have changed, rather than made and cancelled around every wait. A report
+// any thread takes is passed to reported(), since it uses up the binding of the thread whose key it
+// carries. release() cancels every thread's binding, before the port is drained and closed.
+//
+// A binding left between waits reports an event that arrives then to the next wait on the port,
+// where interruptible() finds no handler ran during that wait, unless the event is still waiting,
+// and waits again.
+class Export SharedAttentionWatch {
+public:
+  SharedAttentionWatch() = default;
+  ~SharedAttentionWatch() { release(); }
+
+  SharedAttentionWatch(const SharedAttentionWatch &) = delete;
+  SharedAttentionWatch &operator=(const SharedAttentionWatch &) = delete;
+
+  // Makes sure the calling thread's binding on `port`, always the same port, is in place for what
+  // it should stop for now.
+  void watch(PortHandle port);
+
+  // A packet a wait took for which AttentionWatch::reports is true.
+  void reported(const PortPacket &packet);
+
+  void release();
+
+private:
+  struct Binding {
+    uintptr_t key = 0;
+    uint32_t events = 0;
+  };
+
+  // A thread that ended leaves its binding, which a later thread with the same key takes over, so
+  // the list is cut back past this many by cancelling the others.
+  static constexpr size_t kMostBindings = 32;
+
+  PortHandle port_;
+  pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
+  Binding bindings_[kMostBindings];
+  size_t count_ = 0;
 };
 
 // How many handlers have run, and how many of those had no SA_RESTART. A blocking call reads this

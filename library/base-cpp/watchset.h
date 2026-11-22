@@ -7,6 +7,7 @@
  *   Desktop C++ Base Library
  **********************************************************/
 #pragma once
+#include <base/signal.h>
 #include <base/system/handle.h>
 #include <map>
 #include <mutex>
@@ -118,6 +119,10 @@ private:
   std::mutex lock_;
 
   PortHandle port_;
+
+  // The binding each waiting thread keeps on port_ for the attention events that end its wait.
+  base::SharedAttentionWatch attention_;
+
   std::map<Registration, Entry> entries_;
   std::unordered_map<uintptr_t, Entry *> bound_;
   uintptr_t nextKey_ = 1;

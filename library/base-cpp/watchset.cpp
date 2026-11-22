@@ -60,6 +60,9 @@ uint32_t eventsOf(uint32_t events, uint32_t bits) {
 int WatchSet::start() { return static_cast<int>(base::portCreate(&port_)); }
 
 WatchSet::~WatchSet() {
+  // The waiting threads' attention bindings, which would otherwise keep the port alive.
+  attention_.release();
+
   // Closing a source ends its binding with a kCanceled packet, unless one is already queued.
   for (auto &[registration, entry] : entries_) {
     (void)base::handleClose(entry.source);
@@ -271,8 +274,9 @@ int WatchSet::wait(epoll_event *events, int capacity, uint64_t deadline, int *co
 
   // Bound on the set's own port, beside its registrations, so a caught attention event ends the
   // wait with EINTR as it ends any other blocking call. Threads waiting on one set share the port,
-  // so a thread may take another's report, which wakes it just the same.
-  base::AttentionWatch attention(port_);
+  // so a thread may take another's report, which wakes it just the same. The binding stays between
+  // waits, which epoll_wait makes many of, rather than costing two system calls each.
+  attention_.watch(port_);
   while (true) {
     auto room = static_cast<size_t>(capacity - *count);
     size_t taken = (room < kBatch) ? room : kBatch;
@@ -294,6 +298,7 @@ int WatchSet::wait(epoll_event *events, int capacity, uint64_t deadline, int *co
           continue;
         }
         if (base::AttentionWatch::reports(packet)) {
+          attention_.reported(packet);
           interrupted = true;
           continue;
         }

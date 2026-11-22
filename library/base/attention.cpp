@@ -334,6 +334,66 @@ bool AttentionWatch::reports(const PortPacket &packet) {
   return (packet.type == PortPacket::Type::kSignal) && (packet.key & kWatchKey);
 }
 
+void SharedAttentionWatch::watch(PortHandle port) {
+  auto events = watchedEvents();
+  auto key = watchKey();
+
+  pthread_mutex_lock(&lock_);
+  port_ = port;
+  size_t index = 0;
+  while ((index < count_) && (bindings_[index].key != key)) {
+    ++index;
+  }
+
+  if ((index < count_) && (bindings_[index].events == events)) {
+    pthread_mutex_unlock(&lock_);
+    return;
+  }
+
+  // Watching something else now, or nothing. A binding that reported meanwhile has already queued
+  // its packet, which the next wait takes and passes to reported(), finding nothing under its key.
+  if (index < count_) {
+    (void)objectWaitCancel(attention(), port_, key);
+    bindings_[index] = bindings_[--count_];
+  }
+
+  if (events) {
+    // Full of bindings left by threads that ended: those still running bind again at their next
+    // wait.
+    if (count_ == kMostBindings) {
+      for (size_t at = 0; at < count_; ++at) {
+        (void)objectWaitCancel(attention(), port_, bindings_[at].key);
+      }
+      count_ = 0;
+    }
+
+    if (objectWaitAsync(attention(), port_, key, events, kWaitOnce) == SystemCallError::kSuccess) {
+      bindings_[count_++] = {key, events};
+    }
+  }
+  pthread_mutex_unlock(&lock_);
+}
+
+void SharedAttentionWatch::reported(const PortPacket &packet) {
+  pthread_mutex_lock(&lock_);
+  for (size_t index = 0; index < count_; ++index) {
+    if (bindings_[index].key == packet.key) {
+      bindings_[index] = bindings_[--count_];
+      break;
+    }
+  }
+  pthread_mutex_unlock(&lock_);
+}
+
+void SharedAttentionWatch::release() {
+  pthread_mutex_lock(&lock_);
+  for (size_t index = 0; index < count_; ++index) {
+    (void)objectWaitCancel(attention(), port_, bindings_[index].key);
+  }
+  count_ = 0;
+  pthread_mutex_unlock(&lock_);
+}
+
 AttentionMark attentionMark() { return {HandlersRun.load(), HandlersInterrupting.load()}; }
 
 bool dispatchAttention(const AttentionMark &mark, bool restartable) {
