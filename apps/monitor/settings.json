@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Monitor",
+  "description": "How often Monitor reads what the machine is doing. A change reaches an open window at once.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "interval": {
+      "type": "number",
+      "title": "Update every",
+      "description": "Seconds between readings. Each reading wakes the window, the statistics service and the services it asks, so a shorter one costs more power.",
+      "minimum": 0.5,
+      "maximum": 10,
+      "default": 1,
+      "x-ui-unit": "s",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0.5, 1, 2, 5, 10],
+      "x-ui-enum-titles": ["Half a second", "1 second", "2 seconds", "5 seconds", "10 seconds"]
+    },
+    "shortcuts": {
+      "type": "object",
+      "title": "Keyboard shortcuts",
+      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"page-memory\": \"Ctrl+M\". An empty value leaves a command without keys. apps/monitor/README.md lists the commands.",
+      "x-ui-entry-noun": "command",
+      "default": {},
+      "additionalProperties": {
+        "type": "string",
+        "title": "Keys",
+        "maxLength": 64
+      }
+    }
+  }
+}

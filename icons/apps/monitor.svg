@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A window showing a graph of the machine's use: a navy title bar over a white field ruled in
+       gray, with a blue line rising and falling across it over a tint of its color. -->
+  <rect x="0.5" y="1.5" width="15" height="13" fill="#ffffff" stroke="#404040" stroke-width="1"/>
+  <rect x="1" y="2" width="14" height="3" fill="#0a246a"/>
+  <path d="M1 8.5 H15 M1 11.5 H15 M5.5 5 V14 M10.5 5 V14" fill="none" stroke="#c8c4bc"
+        stroke-width="1"/>
+  <path d="M1 12 L3.5 9.5 L6 10.5 L8.5 6.5 L11 9 L13 7.5 L15 8.5 V14 H1 Z" fill="#b8c8f0"/>
+  <path d="M1 12 L3.5 9.5 L6 10.5 L8.5 6.5 L11 9 L13 7.5 L15 8.5" fill="none" stroke="#2050c8"
+        stroke-width="1.25" stroke-linejoin="round"/>
+</svg>

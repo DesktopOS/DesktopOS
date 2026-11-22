@@ -1222,6 +1222,29 @@ program_extra_flags += {'Editor': skia_public_flags}
 app_programs += ['Editor']
 package_manifests += files('editor/editor.json')
 
+# What the machine is doing, in a window: its processes and their threads, and the processors',
+# memory's, GPUs' and power's use over time; see apps/monitor/README.md. It formats figures as the
+# statistics tools do, with their text source.
+program_sources += {'Monitor': files('monitor/main.cpp', 'monitor/model.cpp') + stats_text_source}
+program_libraries += {'Monitor': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
+program_schemas += {'Monitor': ['keyboard', 'pointer', 'open', 'service_registry']}
+program_extra_flags += {'Monitor': skia_public_flags + stats_include_flags}
+app_programs += ['Monitor']
+package_manifests += files('monitor/monitor.json')
+
+# The shares, rates and histories Monitor works out from its readings.
+monitor_model_test = executable(
+  'monitor-model-test',
+  files('monitor/model_test.cpp', 'monitor/model.cpp') + stats_text_source,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + stats_include_flags + first_party_warning_flags,
+)
+test('monitor model', monitor_model_test)
+
 # Shows pictures, films, recordings and documents in a window, one at a time, through the same pane
 # and helper as a preview; see apps/viewer/README.md.
 program_sources += {'Viewer': files('viewer/main.cpp', 'viewer/playlist.cpp')}

@@ -1,0 +1,209 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   What Monitor shows, checked on the build machine
+ *   Desktop Applications
+ **********************************************************/
+#include "model.h"
+#include <cmath>
+#include <cstdio>
+
+namespace desktop::monitor {
+namespace {
+int failures = 0;
+
+void check(bool condition, const char *what) {
+  if (!condition) {
+    std::fprintf(stderr, "Failed: %s\n", what);
+    ++failures;
+  }
+}
+
+bool near(float value, float wanted) { return std::fabs(value - wanted) < 0.001f; }
+
+// Two processors, a second apart: the first idle for 250 ms of it and the second for all of it.
+Sample first() {
+  Sample sample;
+  sample.upMicroseconds = 10'000'000;
+  sample.processors = {{.number = 0, .idleMicroseconds = 4'000'000, .ipiCalls = 10},
+                       {.number = 1, .idleMicroseconds = 9'000'000, .ipiCalls = 20}};
+  sample.memory = {.totalPages = 1000, .freePages = 500, .cachedPages = 100, .pageSize = 4096};
+  sample.processes = {
+      {.id = 0, .name = "kernel", .system = true, .threads = 4, .processorMicroseconds = 1000},
+      {.id = 5, .name = "Compositor", .threads = 3, .processorMicroseconds = 2'000'000},
+      {.id = 9, .name = "Ending", .state = stats::Lifecycle::kExiting, .threads = 1},
+  };
+  sample.threads[5] = {{.id = 6, .processorMicroseconds = 1'000'000},
+                       {.id = 7, .processorMicroseconds = 1'000'000}};
+  sample.energy = {.available = true,
+                   .packageMicrojoules = 50'000'000,
+                   .cores = {{.processor = 0, .microjoules = 10'000'000}},
+                   .upMicroseconds = 10'000'000};
+  sample.gpus = {{.name = "gpu/0",
+                  .reports = true,
+                  .busy = -1,
+                  .rings = {{.name = "graphics ring",
+                             .work = {{.application = "/Desktop/Apps/Compositor",
+                                       .submissions = 10,
+                                       .microseconds = 100'000}}},
+                            {.name = "video decode ring",
+                             .work = {{.application = "/Desktop/Apps/Viewer",
+                                       .submissions = 5,
+                                       .microseconds = 0}}}},
+                  .upMicroseconds = 10'000'000},
+                 {.name = "gpu/1", .driver = "driver.virtio-gpu"}};
+  power::Battery battery;
+  battery.installed = true;
+  battery.discharging = true;
+  battery.rate = 9300;
+  battery.remaining = 30000;
+  battery.lastFull = 45000;
+  battery.percent = 66;
+  sample.power = power::Status{{battery}, true, false};
+  return sample;
+}
+
+Sample second() {
+  auto sample = first();
+  sample.upMicroseconds = 11'000'000;
+  sample.processors[0].idleMicroseconds += 250'000;
+  sample.processors[0].ipiCalls += 30;
+  sample.processors[1].idleMicroseconds += 1'000'000;
+  sample.processes[1].processorMicroseconds += 500'000;
+  sample.processes.push_back({.id = 12, .name = "New", .threads = 1});
+  sample.threads[5][0].processorMicroseconds += 500'000;
+  sample.energy.packageMicrojoules += 6'000'000;
+  sample.energy.cores[0].microjoules += 2'000'000;
+  sample.energy.upMicroseconds += 2'000'000;
+  sample.gpus[0].upMicroseconds += 1'000'000;
+  sample.gpus[0].rings[0].work[0].microseconds += 400'000;
+  sample.gpus[0].rings[0].work[0].submissions += 60;
+  sample.gpus[0].rings[1].work[0].microseconds += 100'000;
+  return sample;
+}
+
+void processors() {
+  Model model;
+  model.add(first());
+  check(!model.ready(), "one reading gives no shares");
+  check(model.busy() == 0, "and no use");
+  model.add(second());
+  check(model.ready(), "two readings do");
+  check(model.processors().size() == 2 && near(model.processors()[0].busy, 0.75f) &&
+            near(model.processors()[1].busy, 0),
+        "a processor is busy for the interval less its idle time");
+  check(near(model.busy(), 0.375f), "and every processor for their sum over all their time");
+  check(model.busyHistory().values().size() == 2 &&
+            model.processors()[0].history.values().size() == 2,
+        "each reading adds to the histories");
+  check(near(model.interrupts(), 30), "interrupt calls are counted per second");
+}
+
+void processes() {
+  Model model;
+  model.add(first());
+  model.add(second());
+  const auto &listed = model.processes();
+  check(listed.size() == 3, "the running processes and the kernel are listed, the ending one not");
+  const ProcessUse *compositor = nullptr, *added = nullptr;
+  for (const auto &use : listed) {
+    if (use.process.id == 5) {
+      compositor = &use;
+    } else if (use.process.id == 12) {
+      added = &use;
+    }
+  }
+  check(compositor && compositor->share && near(*compositor->share, 0.25f),
+        "a process's share is its time over every processor's");
+  check(added && !added->share, "a process first seen now has no share yet");
+  check(model.threadCount() == 8, "the threads of the listed processes are counted");
+  const auto *threads = model.threadsOf(5);
+  check(threads && threads->size() == 2 && threads->front().share &&
+            near(*threads->front().share, 0.25f) && threads->back().share &&
+            near(*threads->back().share, 0),
+        "a thread's share is figured as its process's is");
+  check(!model.threadsOf(0), "a process not asked about has no threads");
+}
+
+void memoryAndPower() {
+  Model model;
+  model.add(first());
+  model.add(second());
+  check(near(model.usedHistory().latest(), 0.4f) && near(model.cacheHistory().latest(), 0.1f),
+        "memory in use is what is neither free nor cache, and cache is apart from it");
+  check(model.packageWatts() && near(*model.packageWatts(), 3) && model.coreWatts().size() == 1 &&
+            near(model.coreWatts()[0], 1),
+        "watts are the energy used over the counters' own interval");
+  check(model.batteries().size() == 1 && model.batteries()[0].watts &&
+            near(*model.batteries()[0].watts, 9.3f),
+        "a battery's rate in milliwatts is its watts");
+  check(near(model.batteryHistory().latest(), 9.3f), "and goes on its history");
+
+  power::Battery amps;
+  amps.milliwattHours = false;
+  amps.rate = 2000;
+  amps.voltage = 11'000;
+  check(batteryWatts(amps) && near(*batteryWatts(amps), 22), "milliamps convert by the voltage");
+  amps.voltage = 0;
+  check(!batteryWatts(amps), "and without one do not convert");
+  amps.rate = 0;
+  amps.voltage = 11'000;
+  check(!batteryWatts(amps), "no rate is no reading");
+  amps.lastFull = 4000;
+  check(wattHours(amps, amps.lastFull) && near(*wattHours(amps, amps.lastFull), 44),
+        "a charge in milliamp hours converts to watt-hours by the voltage");
+}
+
+void gpus() {
+  Model model;
+  model.add(first());
+  model.add(second());
+  const auto &listed = model.gpus();
+  check(listed.size() == 2, "every GPU is listed");
+  const auto &gpu = listed[0];
+  check(gpu.busy && near(*gpu.busy, 0.4f),
+        "without a firmware count, the graphics ring's retired work is how busy it was");
+  check(gpu.rings.size() == 2 && near(gpu.rings[0].busy, 0.4f) && near(gpu.rings[1].busy, 0.1f),
+        "each ring's share is its retired work over the interval");
+  check(gpu.programs.size() == 2 && gpu.programs[0].name == "Compositor" &&
+            near(gpu.programs[0].share, 0.4f) && gpu.programs[0].submissions == 70 &&
+            gpu.programs[1].name == "Viewer",
+        "programs are named without their directory, busiest first");
+  check(!listed[1].busy && listed[1].rings.empty(), "a GPU that does not report has no use");
+
+  auto counted = second();
+  counted.gpus[0].busy = 55;
+  Model firmware;
+  firmware.add(first());
+  firmware.add(counted);
+  check(firmware.gpus()[0].busy && near(*firmware.gpus()[0].busy, 0.55f),
+        "the firmware's count is taken where it keeps one");
+  check(programName("") == "the driver" && programName("Shell") == "Shell",
+        "the driver's own work, and a name without a directory");
+}
+
+void histories() {
+  History history;
+  for (size_t index = 0; index < kHistory + 5; ++index) {
+    history.add(static_cast<float>(index));
+  }
+  check(history.values().size() == kHistory && history.values().front() == 5.0f &&
+            history.latest() == static_cast<float>(kHistory + 4),
+        "a history keeps the latest kHistory values, oldest first");
+  check(history.highest() == static_cast<float>(kHistory + 4), "and knows its highest");
+}
+} // namespace
+} // namespace desktop::monitor
+
+int main() {
+  using namespace desktop::monitor;
+  processors();
+  processes();
+  memoryAndPower();
+  gpus();
+  histories();
+  std::printf("Monitor model: %d failures\n", failures);
+  return failures ? 1 : 0;
+}

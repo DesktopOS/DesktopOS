@@ -3,6 +3,7 @@
     "editor": { "source": "apps/editor.svg" },
     "files": { "source": "apps/files.svg" },
     "inspector": { "source": "apps/inspector.svg" },
+    "monitor": { "source": "apps/monitor.svg" },
     "python": { "source": "apps/python.svg" },
     "settings": { "source": "apps/settings.svg" },
     "terminal": { "source": "apps/terminal.svg" },

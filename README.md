@@ -115,7 +115,7 @@ A few more that have no short contrast:
 | Storage | desktopfs, a copy-on-write file system with snapshots and a sealed, read-only system volume; FAT; tmpfs | [services/storage.md](services/storage.md) |
 | Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL | [services/network.md](services/network.md) |
 | Graphics and UI | A compositor that can draw on the GPU, a native UI framework drawing with Skia, HarfBuzz and ICU for text | [services/windows.md](services/windows.md), [library/ui.md](library/ui.md) |
-| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
+| Desktop | Workspaces, tiled stacks and floating windows; a launcher; Terminal, Files, Editor, Monitor and Settings | [apps/](apps), [services/terminal.md](services/terminal.md) |
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
 | Ports | zsh, toybox, Python, OpenSSH, rsync, curl, jq, SQLite | [ports/](ports) |
 

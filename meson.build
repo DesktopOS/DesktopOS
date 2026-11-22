@@ -2077,6 +2077,7 @@ test_desktop_inputs += sdk_fixtures[0]
 settings_schemas = {
   'apps.editor': files('apps/editor/settings.json')[0],
   'apps.files': files('apps/files/settings.json')[0],
+  'apps.monitor': files('apps/monitor/settings.json')[0],
   'apps.terminal': files('services/terminal/settings.json')[0],
   'apps.viewer': files('apps/viewer/settings.json')[0],
   'system.appearance': files('library/ui/appearance.json')[0],

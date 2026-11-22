@@ -1,0 +1,15 @@
+{
+  "program": "Monitor",
+  "uses": ["windows", "open", "stats", "power.status"],
+  "application": {
+    "launch": [
+      {
+        "name": "Monitor",
+        "keywords": ["activity", "task manager", "system monitor", "resources", "performance", "processes", "threads", "processor", "cpu", "memory", "gpu", "power", "battery"],
+        "icon": "monitor"
+      }
+    ],
+    "opens": { "schemes": ["monitor"] },
+    "instances": "single"
+  }
+}

@@ -1,0 +1,98 @@
+# Monitor
+
+`Monitor` shows what the machine is doing, in a window: its processes and their threads, and the
+processors', memory's, GPUs' and power's use over the last readings. It is opened from the
+launcher, run as `Monitor [page]`, or opened on a page by a `monitor:` URL, such as
+`monitor:memory`. It runs as a
+[single instance](../../services/open.md#single-instances): opening it again brings its window
+forward, on the page the opening names.
+
+Its figures are the [Stats service](../../services/stats.md)'s and the
+[Power service](../../services/power.md)'s battery status, the same the command-line tools report,
+formatted by the same code as `free` and `top` ([text.h](../stats/text.h)). A thread of its own
+takes each reading, since the clients wait on each answer, and hands it to the window, so the window
+draws on while a service is slow to answer. [model.h](model.h) works out shares and rates from each
+reading and the one before it, and keeps the last 60 of each for the graphs, so a graph spans a
+minute at the usual interval.
+
+## Pages
+
+The pages are a [tab control](../../library/ui/README.md#tab-controls)'s; Control with 1 to 5 shows
+each, and Control+Tab and Control+Shift+Tab the next and previous.
+
+**Processes** is a table of the running processes and the kernel, which `ps -a` and `top` list too:
+each one's name and identity, whether it is running or exiting, its share of the processors over the
+last interval, the processor time it has used, the memory it owns, and its threads. The share is of
+every processor's time, so the shares add up to the Processor page's use, as a person reads them,
+where `top` counts one processor as 100%. A process first seen in the latest reading has no share
+yet. The memory is what its page limit counts, its owned pages
+([services/stats.md](../../services/stats.md#memory-and-allocators)). The table is an outline: a
+process's triangle shows its threads beneath it, with their names, states, shares and times, which
+Monitor then reads with every reading. A click on a column's header sorts by it; it is sorted by
+share, busiest first, to begin with, and rows that read the same go by name, so they hold still
+from one reading to the next. The selection stays on the process or thread it was on as rows move.
+
+**Processor** graphs every processor's use together and each one's alone, with the performance
+state each last asked for where it has them, and gives how many processors, processes and threads
+there are, how long the machine has been up, and how many calls processors had one another run by
+interrupt each second ([kernel/idle.md](../../kernel/idle.md#seeing-what-happened)).
+
+**Memory** graphs the memory in use, with the cache stacked on it, and lists what `free` does: the
+total, what is in use, free and cache, the kernel's own memory and what it is made of, what was
+reserved at boot, what is held compressed and in how much, the pressure the kernel reports, and the
+faults that had to reclaim cache and the pages decompressed since boot. In use means neither free nor
+cache, as everywhere ([text.h](../stats/text.h)).
+
+**GPU** shows each GPU a driver serves to programs, as `Stats.gpus` relays it
+([services/stats.md](../../services/stats.md#gpus)): how busy it has been, by its firmware's count
+where it keeps one and otherwise by the work its graphics ring retired, its clocks, whether its
+graphics engine is powered, each ring's share of the last interval and the submissions it holds,
+and the programs whose work it ran, busiest first, as the driver names them. Only the AMD driver
+reports; another GPU says its driver does not, and a machine whose display has no GPU serving
+programs, as QEMU's has not, says there is no GPU use to show.
+
+**Power** shows each battery the firmware describes: its charge, whether it is charging or
+discharging and at how many watts, the time left or to full where the firmware gives it, how much it
+holds against what it was made to hold, and a graph of the first battery's rate. It says whether the
+power adapter is plugged in, and where the processor counts its energy
+([kernel/energy.md](../../kernel/energy.md)), graphs the package's draw and gives each core's. A
+graph of watts says what its top stands for, which rises in steps as the readings do.
+
+The status bar gives how many processes and threads there are, the processors' and memory's use,
+and the first battery's charge.
+
+## Commands
+
+The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run:
+
+| Command | Id | Keys | |
+|---|---|---|---|
+| Processes, Processor, Memory, GPU, Power | `page-processes` … `page-power` | Control+1 … Control+5 | Show the page, the one shown checked |
+| Next Page, Previous Page | `next-page`, `previous-page` | Control+Tab, Control+Shift+Tab | |
+| Update Every Half Second … Update Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use checked |
+| Settings | `settings` | Super+, | |
+| Close | `close` | Control+W | |
+
+## Settings
+
+Settings runs `Monitor --settings`, a form over the application's domain `apps.monitor`
+([settings.json](settings.json)), as the Editor's is.
+
+| Setting | Default | |
+|---|---|---|
+| `interval` | 1 | Seconds between readings, from half a second to ten. Each reading wakes the window, the Stats service and what it asks, so a shorter one costs more power |
+| `shortcuts` | none | Keys for the commands in place of their own, by id |
+
+## Limitations
+
+- It cannot end a process: a listed identity does not lead to a process handle
+  ([services/stats.md](../../services/stats.md#process-and-cpu-accounting)), and only the program
+  that started one holds its handle.
+- The page shown, the sort, the column widths and the threads shown last only while the window is
+  open.
+- A reading is several calls, not a snapshot, as the Stats service's listings are not; a process that
+  starts or ends between them may be missing or counted once without its threads.
+- A thread's memory is its process's, so threads have none of their own to show.
+
+`Monitor --smoke`, which the suite runs, reads every 0.2 seconds, shows one process's threads, draws
+each page once and exits.

@@ -1,0 +1,1278 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Monitor
+ *   Desktop Applications
+ **********************************************************/
+#include "model.h"
+#include <algorithm>
+#include <base/delivery.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/spawn.h>
+#include <base/timer.h>
+#include <cctype>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <open/instance.h>
+#include <open/intent.h>
+#include <optional>
+#include <set>
+#include <settings/registry.h>
+#include <settings/watcher.h>
+#include <string>
+#include <text.h>
+#include <thread>
+#include <ui/appearance.h>
+#include <ui/host.h>
+#include <ui/launcher/menu.h>
+#include <ui/settings/window.h>
+
+// Monitor: what the machine is doing, in a window. See apps/monitor/README.md.
+namespace desktop::monitor {
+namespace {
+
+// The pages, in the order of their tabs, by the key the monitor: scheme and the commands name them
+// by.
+const std::vector<ui::TabPage> kPages = {{"processes", "Processes"},
+                                         {"processor", "Processor"},
+                                         {"memory", "Memory"},
+                                         {"gpu", "GPU"},
+                                         {"power", "Power"}};
+
+// The scheme that opens Monitor on a page: monitor:memory.
+constexpr std::string_view kScheme = "monitor:";
+
+// The page a monitor: URL names, or empty for none.
+std::string pageOf(std::string_view url) {
+  if (!url.starts_with(kScheme)) {
+    return {};
+  }
+  auto page = url.substr(kScheme.size());
+  for (const auto &each : kPages) {
+    if (each.key == page) {
+      return each.key;
+    }
+  }
+  return {};
+}
+
+// How long a reading waits after the last, from the settings, kept to what they allow.
+constexpr double kDefaultInterval = 1, kShortest = 0.5, kLongest = 10;
+// In a smoke run, so the pages are drawn with readings to show without a long wait.
+constexpr double kSmokeInterval = 0.2;
+
+// ---- Text ----
+
+// A share from 0 to 1 as a percentage: a decimal below ten, where a tenth of a percent still says
+// something, and whole numbers above.
+std::string percent(float share) {
+  char text[16];
+  auto value = static_cast<double>(share) * 100;
+  if (value < 9.95) {
+    std::snprintf(text, sizeof(text), "%.1f%%", value);
+  } else {
+    std::snprintf(text, sizeof(text), "%.0f%%", value);
+  }
+  return text;
+}
+std::string watts(float value) {
+  char text[24];
+  std::snprintf(text, sizeof(text), "%.1f W", static_cast<double>(value));
+  return text;
+}
+std::string bytes(uint64_t value) { return stats::text::formatBytes(value); }
+
+// How long a battery has left, or until it is full: "2 h 34 min", "45 min".
+std::string remaining(uint32_t seconds) {
+  auto minutes = (seconds + 30) / 60;
+  if (minutes < 60) {
+    return std::to_string(minutes) + " min";
+  }
+  return std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min";
+}
+std::string number(uint64_t value) { return std::to_string(value); }
+
+// A ring's name as a caption: "Graphics ring".
+std::string capitalized(std::string name) {
+  if (!name.empty()) {
+    name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+  }
+  return name;
+}
+
+const char *stateName(stats::Lifecycle state) {
+  switch (state) {
+  case stats::Lifecycle::kRunning:
+    return "Running";
+  case stats::Lifecycle::kExiting:
+    return "Exiting";
+  case stats::Lifecycle::kExited:
+    return "Exited";
+  }
+  return "";
+}
+const char *stateName(stats::ThreadState state) {
+  switch (state) {
+  case stats::ThreadState::kStarting:
+    return "Starting";
+  case stats::ThreadState::kReady:
+    return "Ready";
+  case stats::ThreadState::kRunning:
+    return "Running";
+  case stats::ThreadState::kWaiting:
+    return "Waiting";
+  case stats::ThreadState::kEnding:
+    return "Ending";
+  }
+  return "";
+}
+
+// A graph's top for values in watts: the next of 5, 10, 20, 50, 100 and so on above the highest,
+// so the graph rescales in steps rather than with every reading.
+float wattsCeiling(float highest) {
+  for (float top : {5.0f, 10.0f, 20.0f, 50.0f, 100.0f, 200.0f, 500.0f}) {
+    if (highest <= top) {
+      return top;
+    }
+  }
+  return std::ceil(highest / 1000.0f) * 1000.0f;
+}
+
+// ---- Reading ----
+
+// Takes readings on a thread of its own, since the statistics and power clients wait on each
+// answer, and hands each to the window's executor, so the window draws on while a service is slow
+// to answer. One reading at a time; asked again before answering, it takes the latest request.
+class Reader {
+public:
+  Reader() = default;
+  ~Reader() { stop(); }
+  Reader(const Reader &) = delete;
+  Reader &operator=(const Reader &) = delete;
+
+  void start() {
+    thread_ = std::thread([this] { loop(); });
+  }
+
+  // A reading, with the threads of the processes in `threadsOf`, or nothing once stopped.
+  base::Async<std::optional<Sample>> read(base::Executor &executor, std::set<uint64_t> threadsOf) {
+    base::Delivery<Sample> delivery(executor);
+    {
+      std::lock_guard held(lock_);
+      if (stopping_) {
+        co_return std::nullopt;
+      }
+      wanted_ = Wanted{std::move(threadsOf), delivery.sender()};
+    }
+    wake_.notify_one();
+    co_return co_await delivery;
+  }
+
+  // Drops a request not yet taken, and waits for one being read, whose answer is then dropped.
+  void stop() {
+    {
+      std::lock_guard held(lock_);
+      stopping_ = true;
+      wanted_.reset();
+    }
+    wake_.notify_one();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+private:
+  struct Wanted {
+    std::set<uint64_t> threadsOf;
+    base::Delivery<Sample>::Sender sender;
+  };
+
+  void loop() {
+    for (;;) {
+      std::optional<Wanted> wanted;
+      {
+        std::unique_lock held(lock_);
+        wake_.wait(held, [this] { return stopping_ || wanted_.has_value(); });
+        if (stopping_) {
+          return;
+        }
+        wanted = std::exchange(wanted_, std::nullopt);
+      }
+      wanted->sender(take(wanted->threadsOf));
+    }
+  }
+
+  // The processors first, since the processes are differenced against their uptime and a process
+  // read after it can only have run more.
+  static Sample take(const std::set<uint64_t> &threadsOf) {
+    Sample sample;
+    stats::readProcessors(sample.processors, sample.upMicroseconds);
+    stats::readMemory(sample.memory);
+    stats::readProcesses(sample.processes);
+    for (auto process : threadsOf) {
+      std::vector<stats::Thread> threads;
+      if (stats::readThreads(process, threads)) {
+        sample.threads[process] = std::move(threads);
+      }
+    }
+    stats::readEnergy(sample.energy);
+    stats::readGpus(sample.gpus);
+    power::Status status;
+    if (power::readStatus(status)) {
+      sample.power = std::move(status);
+    }
+    return sample;
+  }
+
+  std::mutex lock_;
+  std::condition_variable wake_;
+  bool stopping_ = false;
+  std::optional<Wanted> wanted_;
+  std::thread thread_;
+};
+
+// ---- The window ----
+
+class Monitor {
+  // Counts a coroutine of this application's, so stopping waits for it.
+  struct Work {
+    Monitor &owner;
+    explicit Work(Monitor &owner) : owner(owner) { ++owner.work_; }
+    ~Work() {
+      --owner.work_;
+      owner.stopIfIdle();
+    }
+  };
+
+public:
+  Monitor(base::Executor &executor, std::string page, bool smoke)
+      : executor_(executor), smoke_(smoke),
+        host(
+            executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
+            hostOptions()),
+        menu_(executor, host.window(), commands_, appearance_.current(),
+              {.program = "Monitor", .idle = [this] { stopIfIdle(); }}) {
+    page_.set(page.empty() ? kPages.front().key : page);
+    commands_.declare([this] { return commands(); });
+  }
+
+  int result = 0;
+
+  base::Task start() {
+    Work held(*this);
+    settings::Diagnostic error;
+    settings_ = settings::domain::openApplication(error);
+    if (!settings_) {
+      base::logWarning("Monitor's settings could not be read: %s.", error.format().c_str());
+    }
+    ui::rebind(commands_, settings_.get(), "Monitor");
+    auto opened = co_await host.window().open("Monitor");
+    if (!running_) {
+      co_return;
+    }
+    if (!opened) {
+      fail("Could not open a window.");
+      co_return;
+    }
+    if (!fonts_.open(appearance_.current())) {
+      fail("Could not load the window's font.");
+      co_return;
+    }
+    appearance_.follow(executor_, [this] {
+      if (running_) {
+        fonts_.restyle(appearance_.current());
+        menu_.restyle();
+        host.invalidate();
+      }
+    });
+    if (settings_) {
+      settings_->subscribe(
+          "", [this](std::string_view, const settings::Value *, const settings::Value *) {
+            if (running_) {
+              ui::rebind(commands_, settings_.get(), "Monitor");
+              commands_.refresh();
+              // The next reading waits the new interval; this one is taken at once.
+              soon();
+            }
+          });
+      watcher_ = std::make_unique<settings::Watcher>(
+          executor_, *settings_, settings::Roots{}, "apps.monitor",
+          [](const settings::Diagnostic &failure) {
+            base::logWarning("Monitor's settings were not reloaded: %s.", failure.format().c_str());
+          });
+    }
+    if (!host.start()) {
+      co_return;
+    }
+    if (const auto *tabs = host.tree().find("tabs")) {
+      host.tree().focusOn(tabs->id);
+    }
+    reader_.start();
+    executor_.spawn(sampling());
+  }
+
+  // Another opening of the application, which the instance running is given: shows the page its
+  // URL names, if any, and brings the window forward.
+  void opened(const open::Opening &opening) {
+    if (auto page = pageOf(opening.intent.url); !page.empty()) {
+      page_.set(page);
+      host.invalidate();
+    }
+    executor_.spawn(activating());
+  }
+
+  void stop() {
+    running_ = false;
+    lifetime_.cancel();
+    reader_.stop();
+    if (timer_.handle().isValid()) {
+      timer_.close();
+    }
+    menu_.stop();
+    watcher_.reset();
+    host.stop();
+    stopIfIdle();
+  }
+  void close() { host.close(); }
+  bool drained() const { return work_ == 0 && host.idle() && menu_.idle(); }
+
+private:
+  ui::WindowHost::Options hostOptions() {
+    ui::WindowHost::Options options;
+    options.name = "Monitor";
+    options.padding = 0;
+    options.tooltips = true;
+    options.intercept = [this](const window::Event &event) { return menu_.accept(event); };
+    options.commands = &commands_;
+    options.ended = [this](ui::WindowHost::End end) {
+      if (end != ui::WindowHost::End::Closed) {
+        result = 1;
+      }
+      stop();
+    };
+    options.idle = [this] { stopIfIdle(); };
+    options.presented = [this] { presented(); };
+    return options;
+  }
+
+  base::Task activating() {
+    Work held(*this);
+    if (running_) {
+      (void)co_await host.window().activate();
+    }
+  }
+
+  // A smoke run draws each page once it has two readings to show, with the first process's threads
+  // shown on the Processes page, and then ends.
+  void presented() {
+    if (!smoke_ || !model_.ready()) {
+      return;
+    }
+    if (!smoked_) {
+      smoked_ = true;
+      if (!rows_.empty()) {
+        disclose(0, true);
+      }
+      return;
+    }
+    auto page = page_.get();
+    // The threads shown come with the reading the disclosure asked for.
+    if (page == kPages.front().key && !expanded_.empty() && !model_.threadsOf(*expanded_.begin())) {
+      return;
+    }
+    for (size_t index = 0; index + 1 < kPages.size(); ++index) {
+      if (kPages[index].key == page) {
+        page_.set(kPages[index + 1].key);
+        host.invalidate();
+        return;
+      }
+    }
+    stop();
+  }
+
+  // ---- Readings ----
+
+  double interval() const {
+    if (smoke_) {
+      return kSmokeInterval;
+    }
+    if (settings_) {
+      if (const auto *value = settings_->get("interval"); value && value->isNumber()) {
+        return std::clamp(value->asNumber(), kShortest, kLongest);
+      }
+    }
+    return kDefaultInterval;
+  }
+
+  base::Task sampling() {
+    Work held(*this);
+    timer_ = base::Timer::create();
+    while (running_) {
+      auto sample = co_await reader_.read(executor_, expanded_);
+      if (!running_ || !sample) {
+        co_return;
+      }
+      sampled(std::move(*sample));
+      timer_.setAfter(std::chrono::microseconds(static_cast<int64_t>(interval() * 1e6)));
+      auto outcome = co_await base::Awaitable(executor_, timer_.handle());
+      if (!running_ || outcome != SystemCallError::kSuccess) {
+        co_return;
+      }
+    }
+  }
+
+  // Takes the next reading now rather than at the end of the interval, as showing a process's
+  // threads does.
+  void soon() {
+    if (running_ && timer_.handle().isValid()) {
+      timer_.setAfter(std::chrono::nanoseconds(0));
+    }
+  }
+
+  void sampled(Sample sample) {
+    model_.add(std::move(sample));
+    // A process that ended takes its shown threads with it.
+    std::set<uint64_t> live;
+    for (const auto &use : model_.processes()) {
+      live.insert(use.process.id);
+    }
+    std::erase_if(expanded_, [&](uint64_t process) { return !live.contains(process); });
+    arrange();
+    host.invalidate();
+  }
+
+  // ---- Processes ----
+
+  struct Row {
+    ui::TableRow shown;
+    uint64_t process = 0;
+    bool thread = false;
+  };
+
+  // The rows the Processes page shows: the processes in the sort's order, each with its threads
+  // beneath it while they are shown, sorted the same way where the column applies to them. The
+  // selection stays on the row it was on.
+  void arrange() {
+    auto sort = sort_.get();
+    auto descending = sort.descending;
+    auto key = sort.column;
+    auto byName = [](const std::string &a, const std::string &b) {
+      return std::lexicographical_compare(
+          a.begin(), a.end(), b.begin(), b.end(),
+          [](char x, char y) { return std::tolower(x) < std::tolower(y); });
+    };
+    // Shares compared as they are shown, to a tenth of a percent, so rows that read the same do not
+    // trade places with every reading.
+    auto shareOf = [](const std::optional<float> &share) {
+      return share ? std::lround(*share * 1000) : -1L;
+    };
+
+    std::vector<const ProcessUse *> processes;
+    for (const auto &use : model_.processes()) {
+      processes.push_back(&use);
+    }
+    std::stable_sort(
+        processes.begin(), processes.end(), [&](const ProcessUse *a, const ProcessUse *b) {
+          const auto &p = a->process;
+          const auto &q = b->process;
+          int order = 0;
+          if (key == "name") {
+            order = byName(p.name, q.name) ? -1 : byName(q.name, p.name) ? 1 : 0;
+          } else if (key == "state") {
+            order = std::strcmp(stateName(p.state), stateName(q.state));
+          } else if (key == "cpu") {
+            auto x = shareOf(a->share), y = shareOf(b->share);
+            order = x < y ? -1 : x > y ? 1 : 0;
+          } else if (key == "time") {
+            order = p.processorMicroseconds < q.processorMicroseconds   ? -1
+                    : p.processorMicroseconds > q.processorMicroseconds ? 1
+                                                                        : 0;
+          } else if (key == "memory") {
+            order = p.ownedPages < q.ownedPages ? -1 : p.ownedPages > q.ownedPages ? 1 : 0;
+          } else if (key == "threads") {
+            order = p.threads < q.threads ? -1 : p.threads > q.threads ? 1 : 0;
+          }
+          if (order != 0) {
+            return descending ? order > 0 : order < 0;
+          }
+          // Rows that read the same go by name, and then in the order they were made, which holds
+          // still whichever way the column is sorted.
+          if (byName(p.name, q.name) || byName(q.name, p.name)) {
+            return byName(p.name, q.name);
+          }
+          return p.id < q.id;
+        });
+
+    auto pageSize = model_.latest().memory.pageSize;
+    rows_.clear();
+    for (const auto *use : processes) {
+      const auto &process = use->process;
+      Row row;
+      row.process = process.id;
+      row.shown.identity = "p" + number(process.id);
+      row.shown.cells = {process.name,
+                         number(process.id),
+                         stateName(process.state),
+                         use->share ? percent(*use->share) : std::string(),
+                         stats::text::formatDuration(process.processorMicroseconds),
+                         bytes(process.ownedPages * pageSize),
+                         number(process.threads)};
+      auto open = expanded_.contains(process.id);
+      row.shown.disclosure = process.threads
+                                 ? (open ? ui::Disclosure::Open : ui::Disclosure::Closed)
+                                 : ui::Disclosure::None;
+      rows_.push_back(std::move(row));
+      if (!open) {
+        continue;
+      }
+      const auto *threads = model_.threadsOf(process.id);
+      if (!threads) {
+        continue;
+      }
+      std::vector<const ThreadUse *> sorted;
+      for (const auto &thread : *threads) {
+        sorted.push_back(&thread);
+      }
+      std::stable_sort(sorted.begin(), sorted.end(), [&](const ThreadUse *a, const ThreadUse *b) {
+        const auto &t = a->thread;
+        const auto &u = b->thread;
+        int order = 0;
+        if (key == "name") {
+          order = byName(t.name, u.name) ? -1 : byName(u.name, t.name) ? 1 : 0;
+        } else if (key == "state") {
+          order = std::strcmp(stateName(t.state), stateName(u.state));
+        } else if (key == "cpu") {
+          auto x = shareOf(a->share), y = shareOf(b->share);
+          order = x < y ? -1 : x > y ? 1 : 0;
+        } else if (key == "time") {
+          order = t.processorMicroseconds < u.processorMicroseconds   ? -1
+                  : t.processorMicroseconds > u.processorMicroseconds ? 1
+                                                                      : 0;
+        }
+        if (order != 0) {
+          return descending ? order > 0 : order < 0;
+        }
+        return t.id < u.id;
+      });
+      for (const auto *use : sorted) {
+        const auto &thread = use->thread;
+        Row line;
+        line.process = process.id;
+        line.thread = true;
+        line.shown.depth = 1;
+        line.shown.identity = "t" + number(thread.id);
+        line.shown.cells = {thread.name.empty() ? "Thread" : thread.name,
+                            number(thread.id),
+                            stateName(thread.state),
+                            use->share ? percent(*use->share) : std::string(),
+                            stats::text::formatDuration(thread.processorMicroseconds),
+                            std::string(),
+                            std::string()};
+        rows_.push_back(std::move(line));
+      }
+    }
+
+    std::optional<size_t> selected;
+    for (size_t index = 0; index < rows_.size(); ++index) {
+      if (rows_[index].shown.identity == selectedIdentity_) {
+        selected = index;
+      }
+    }
+    selected_.set(selected);
+  }
+
+  // Shows or hides a process's threads, which the next reading, taken at once, brings.
+  void disclose(size_t index, bool open) {
+    if (index >= rows_.size() || rows_[index].thread) {
+      return;
+    }
+    auto process = rows_[index].process;
+    if (open) {
+      expanded_.insert(process);
+      soon();
+    } else {
+      expanded_.erase(process);
+    }
+    arrange();
+    host.invalidate();
+  }
+
+  // The selection, by what the row is rather than where, so it stays on a process as the rows move.
+  void remember() {
+    auto index = selected_.get();
+    selectedIdentity_ = index && *index < rows_.size() ? rows_[*index].shown.identity : "";
+  }
+
+  ui::Element processesPage() {
+    ui::Table table;
+    table.columns = {
+        {"name", "Name", ui::fill()},
+        {"id", "ID", ui::fixed(56), true, true},
+        {"state", "State", ui::fixed(68)},
+        {"cpu", "CPU", ui::fixed(56), true, true},
+        {"time", "CPU Time", ui::fixed(76), true, true},
+        {"memory", "Memory", ui::fixed(76), true, true},
+        {"threads", "Threads", ui::fixed(60), true, true},
+    };
+    table.count = rows_.size();
+    table.row = [this](size_t index) {
+      return index < rows_.size() ? rows_[index].shown : ui::TableRow{};
+    };
+    table.selected = selected_.bind();
+    table.sort = sort_.bind();
+    table.widths = widths_.bind();
+    table.contents = "processes";
+    table.outline = true;
+    table.disclose = [this](size_t index, bool open) { disclose(index, open); };
+    table.selectionChanged = {lifetime_.token(), [this] { remember(); }};
+    table.sorted = {lifetime_.token(), [this] {
+                      arrange();
+                      host.invalidate();
+                    }};
+    auto element = ui::table("processes", std::move(table));
+    element.height = ui::fill();
+    return element;
+  }
+
+  // ---- The other pages ----
+
+  // A heading and, at the right of the line, what it reads now.
+  static ui::Element headed(std::string key, std::string heading, std::string reading) {
+    auto now = ui::label("now", std::move(reading), ui::LabelStyle::Tabular);
+    now.width = ui::content();
+    return ui::row(std::move(key),
+                   {ui::label("heading", std::move(heading), ui::LabelStyle::Heading),
+                    ui::spacer("gap"), std::move(now)});
+  }
+
+  // How wide a meter in a grid of figures is, with its reading after it.
+  static constexpr float kMeterWidth = 200;
+
+  // A caption and what it says, as a row of a grid of figures.
+  static ui::Element figure(std::string key, std::string caption, std::string value) {
+    return ui::labelled(std::move(key), ui::label("caption", std::move(caption)),
+                        {ui::label("value", std::move(value), ui::LabelStyle::Tabular)});
+  }
+
+  // A history drawn across a graph of kHistory readings.
+  static ui::Element history(std::string key, std::string name, const History &values, float height,
+                             float maximum = 1, std::string reading = {},
+                             std::optional<uint32_t> color = std::nullopt) {
+    ui::Graph graph;
+    graph.series.push_back({values.values(), color, name});
+    graph.samples = kHistory;
+    graph.maximum = maximum;
+    graph.value = std::move(reading);
+    auto element = ui::graph(std::move(key), std::move(name), std::move(graph));
+    element.height = ui::fixed(height);
+    return element;
+  }
+
+  // What a graph of watts reaches at its top, under it.
+  static ui::Element scale(float top) {
+    char text[48];
+    std::snprintf(text, sizeof(text), "The graph's top is %.0f W.", static_cast<double>(top));
+    return ui::label("scale", text, ui::LabelStyle::Secondary);
+  }
+
+  // A page that scrolls when its parts do not fit, filling the tab's page.
+  static ui::Element scrolling(std::vector<ui::Element> parts) {
+    auto element = ui::scroll("page", std::move(parts), 0, {.gap = 8});
+    element.height = ui::fill();
+    return element;
+  }
+
+  ui::Element processorPage() {
+    const auto &processors = model_.processors();
+    std::vector<ui::Element> parts;
+    parts.push_back(
+        headed("summary", "Processor use", model_.ready() ? percent(model_.busy()) : ""));
+    parts.push_back(
+        history("all", "Processor use", model_.busyHistory(), 140, 1, percent(model_.busy())));
+
+    // Each processor's graph, four to a row.
+    constexpr size_t kAcross = 4;
+    std::vector<ui::Element> rows;
+    for (size_t first = 0; first < processors.size(); first += kAcross) {
+      std::vector<ui::Element> cells;
+      for (size_t index = first; index < first + kAcross; ++index) {
+        if (index >= processors.size()) {
+          cells.push_back(ui::spacer("cell" + number(index)));
+          continue;
+        }
+        const auto &processor = processors[index];
+        auto title = "Processor " + number(processor.number);
+        auto caption = title;
+        if (processor.performanceState != kNoPerformanceState) {
+          caption += ", P" + number(processor.performanceState);
+        }
+        auto reading = ui::label("now", percent(processor.busy), ui::LabelStyle::Tabular);
+        reading.width = ui::content();
+        cells.push_back(ui::column(
+            "cell" + number(index),
+            {ui::row("caption", {ui::label("name", caption, ui::LabelStyle::Secondary),
+                                 ui::spacer("gap"), std::move(reading)}),
+             history("graph", title, processor.history, 80, 1, percent(processor.busy))}));
+      }
+      rows.push_back(ui::row("row" + number(first / kAcross), std::move(cells), {.gap = 8}));
+    }
+    parts.push_back(ui::column("each", std::move(rows), {.gap = 8}));
+
+    char interrupts[32];
+    std::snprintf(interrupts, sizeof(interrupts), "%.0f a second",
+                  static_cast<double>(model_.interrupts()));
+    parts.push_back(ui::grid(
+        "figures",
+        {figure("processors", "Processors", number(processors.size())),
+         figure("processes", "Processes", number(model_.processes().size())),
+         figure("threads", "Threads", number(model_.threadCount())),
+         figure("up", "Up for", stats::text::formatDuration(model_.latest().upMicroseconds)),
+         figure("interrupts", "Interrupt calls", interrupts)}));
+    return scrolling(std::move(parts));
+  }
+
+  ui::Element memoryPage() {
+    const auto &colors = appearance_.current().colors;
+    auto summary = stats::text::summarise(model_.latest().memory);
+    auto used = summary.totalBytes
+                    ? static_cast<float>(summary.usedBytes) / static_cast<float>(summary.totalBytes)
+                    : 0.0f;
+    std::vector<ui::Element> parts;
+    parts.push_back(headed("summary", "Memory in use",
+                           bytes(summary.usedBytes) + " of " + bytes(summary.totalBytes)));
+
+    ui::Graph graph;
+    graph.series.push_back({model_.usedHistory().values(), std::nullopt, "In use"});
+    graph.series.push_back({model_.cacheHistory().values(), colors.pointedRule, "Cache"});
+    graph.samples = kHistory;
+    graph.stacked = true;
+    graph.value = percent(used) + " in use";
+    auto drawn = ui::graph("graph", "Memory in use", std::move(graph));
+    drawn.height = ui::fixed(140);
+    parts.push_back(std::move(drawn));
+
+    // What the two shades are, as a legend: a swatch before each name, the second 16 units after
+    // the first's.
+    auto swatch = [](std::string key, std::string name, uint32_t color) {
+      auto made = ui::meter(std::move(key), std::move(name), 1, color);
+      made.width = ui::fixed(18);
+      return made;
+    };
+    auto named = [](std::string key, std::string text) {
+      auto made = ui::label(std::move(key), std::move(text));
+      made.width = ui::content();
+      return made;
+    };
+    auto between = ui::spacer("between");
+    between.width = ui::fixed(12);
+    parts.push_back(ui::row(
+        "legend", {swatch("used", "In use", colors.selection),
+                   named("usedName", "In use " + bytes(summary.usedBytes)), std::move(between),
+                   swatch("cache", "Cache", colors.pointedRule),
+                   named("cacheName", "Cache " + bytes(summary.cachedBytes)), ui::spacer("gap")}));
+
+    const auto &memory = model_.latest().memory;
+    std::vector<ui::Element> rows = {
+        figure("total", "Total", bytes(summary.totalBytes)),
+        ui::labelled("used", ui::label("caption", "In use"),
+                     {[&] {
+                        auto meter = ui::meter("meter", "In use", used);
+                        meter.width = ui::fixed(kMeterWidth);
+                        return meter;
+                      }(),
+                      [&] {
+                        auto text = ui::label("value", percent(used), ui::LabelStyle::Tabular);
+                        text.width = ui::fixed(48);
+                        return text;
+                      }(),
+                      ui::spacer("gap")}),
+        figure("free", "Free", bytes(summary.freeBytes)),
+        figure("cache", "Cache", bytes(summary.cachedBytes)),
+        figure("kernel", "Kernel", bytes(summary.kernelBytes)),
+        figure("heap", "Kernel heap",
+               bytes(summary.heapBytes) + ", " + bytes(summary.heapInUseBytes) + " allocated"),
+        figure("stacks", "Kernel stacks", bytes(summary.stackBytes)),
+        figure("tables", "Page tables", bytes(summary.tableBytes)),
+        figure("devices", "Device tables", bytes(summary.deviceBytes)),
+        figure("reserved", "Reserved at boot", bytes(summary.reservedBytes)),
+        figure("compressed", "Compressed",
+               summary.compressedBytes
+                   ? bytes(summary.compressedBytes) + " held in " + bytes(summary.storeBytes)
+                   : "None"),
+        figure("pressure", "Pressure",
+               memory.pressure == stats::Pressure::kNormal    ? "Normal"
+               : memory.pressure == stats::Pressure::kWarning ? "Warning"
+                                                              : "Critical"),
+        figure("reclaims", "Faults reclaiming cache", number(memory.faultReclaims)),
+        figure("decompressions", "Pages decompressed", number(memory.decompressions)),
+    };
+    parts.push_back(ui::grid("figures", std::move(rows)));
+    return scrolling(std::move(parts));
+  }
+
+  ui::Element gpuPage() {
+    const auto &gpus = model_.gpus();
+    std::vector<ui::Element> parts;
+    if (gpus.empty()) {
+      parts.push_back(ui::paragraph(
+          "none", "No GPU here runs programs' work, so there is no GPU use to show."));
+      return scrolling(std::move(parts));
+    }
+    for (size_t index = 0; index < gpus.size(); ++index) {
+      const auto &use = gpus[index];
+      const auto &gpu = use.gpu;
+      auto title = gpu.device.empty() ? gpu.name : gpu.device + " (" + gpu.name + ")";
+      std::vector<ui::Element> section;
+      if (!gpu.reports) {
+        section.push_back(ui::label("heading", title, ui::LabelStyle::Heading));
+        section.push_back(ui::paragraph("silent", "Its driver, " + gpu.driver +
+                                                      ", does not report how busy it is."));
+        parts.push_back(ui::column("gpu" + number(index), std::move(section)));
+        continue;
+      }
+      auto busy = use.busy ? percent(*use.busy) : std::string();
+      section.push_back(headed("summary", title, busy));
+      section.push_back(history("graph", "GPU use", use.history, 140, 1, busy));
+
+      std::vector<ui::Element> rows = {
+          figure("graphics", "Graphics clock",
+                 gpu.graphicsClock ? number(gpu.graphicsClock) + " MHz" : "Unknown"),
+          figure("fabric", "Fabric clock",
+                 gpu.fabricClock ? number(gpu.fabricClock) + " MHz" : "Unknown"),
+          figure("engine", "Graphics engine", gpu.graphicsOn ? "On" : "Off, to save power"),
+      };
+      for (size_t at = 0; at < use.rings.size(); ++at) {
+        const auto &ring = use.rings[at];
+        auto name = capitalized(ring.name);
+        auto text = ui::label("value",
+                              percent(ring.busy) +
+                                  (ring.pending ? ", " + number(ring.pending) + " queued" : ""),
+                              ui::LabelStyle::Tabular);
+        text.width = ui::fixed(120);
+        auto meter = ui::meter("meter", name, ring.busy);
+        meter.width = ui::fixed(kMeterWidth);
+        rows.push_back(ui::labelled("ring" + number(at), ui::label("caption", name),
+                                    {std::move(meter), std::move(text), ui::spacer("gap")}));
+      }
+      // The programs whose work it ran, busiest first, in a grid whose captions line up with the
+      // figures'.
+      constexpr size_t kProgramsShown = 8;
+      auto shown = std::min(use.programs.size(), kProgramsShown);
+      std::vector<std::string> captions;
+      for (size_t at = 0; at < shown; ++at) {
+        captions.push_back(use.programs[at].name);
+      }
+      section.push_back(ui::grid("figures", std::move(rows), {}, captions));
+      if (shown) {
+        section.push_back(ui::label("programsHeading", "Programs", ui::LabelStyle::Heading));
+        std::vector<ui::Element> programs;
+        std::vector<std::string> figures = {"Graphics clock", "Fabric clock", "Graphics engine"};
+        for (const auto &ring : use.rings) {
+          figures.push_back(capitalized(ring.name));
+        }
+        for (size_t at = 0; at < shown; ++at) {
+          const auto &program = use.programs[at];
+          programs.push_back(figure("program" + number(at), program.name,
+                                    percent(program.share) + ", " +
+                                        stats::text::formatDuration(program.microseconds) + " in " +
+                                        number(program.submissions) + " submissions"));
+        }
+        section.push_back(ui::grid("programs", std::move(programs), {}, figures));
+      }
+      parts.push_back(ui::column("gpu" + number(index), std::move(section), {.gap = 8}));
+    }
+    return scrolling(std::move(parts));
+  }
+
+  ui::Element powerPage() {
+    std::vector<ui::Element> parts;
+    const auto &batteries = model_.batteries();
+    const auto &status = model_.latest().power;
+
+    for (size_t index = 0; index < batteries.size(); ++index) {
+      const auto &use = batteries[index];
+      const auto &battery = use.battery;
+      auto known = battery.percent != 255;
+      auto title = batteries.size() > 1 ? "Battery " + number(index + 1) : std::string("Battery");
+      if (!battery.model.empty()) {
+        title += " (" + battery.model + ")";
+      }
+      std::vector<ui::Element> section;
+      section.push_back(headed("summary", title, known ? number(battery.percent) + "%" : ""));
+
+      std::string state = battery.charging             ? "Charging"
+                          : battery.discharging        ? "Discharging"
+                          : status && status->acOnline ? "Plugged in, not charging"
+                                                       : "Idle";
+      if (use.watts && (battery.charging || battery.discharging)) {
+        state += " at " + watts(*use.watts);
+      }
+      if (battery.seconds && (battery.charging || battery.discharging)) {
+        state += ", " + remaining(battery.seconds) + (battery.charging ? " to full" : " left");
+      }
+      if (battery.critical) {
+        state += ", critically low";
+      }
+      std::vector<ui::Element> rows;
+      auto charge = ui::label("value", known ? number(battery.percent) + "%" : "No reading",
+                              ui::LabelStyle::Tabular);
+      charge.width = ui::fixed(72);
+      auto meter =
+          ui::meter("meter", "Charge", known ? static_cast<float>(battery.percent) / 100 : 0);
+      meter.width = ui::fixed(kMeterWidth);
+      rows.push_back(ui::labelled("charge", ui::label("caption", "Charge"),
+                                  {std::move(meter), std::move(charge), ui::spacer("gap")}));
+      rows.push_back(figure("state", "State", state));
+      auto full = wattHours(battery, battery.lastFull);
+      auto design = wattHours(battery, battery.designCapacity);
+      if (full && design && *design > 0) {
+        char text[96];
+        std::snprintf(text, sizeof(text), "%.1f Wh, %.0f%% of the %.1f Wh it was made to hold",
+                      static_cast<double>(*full), static_cast<double>(*full / *design * 100),
+                      static_cast<double>(*design));
+        rows.push_back(figure("capacity", "Holds", text));
+      }
+      section.push_back(ui::grid("figures", std::move(rows)));
+      if (index == 0) {
+        auto top = wattsCeiling(model_.batteryHistory().highest());
+        section.push_back(history("graph", "Battery rate", model_.batteryHistory(), 100, top,
+                                  use.watts ? watts(*use.watts) : ""));
+        section.push_back(scale(top));
+      }
+      parts.push_back(ui::column("battery" + number(index), std::move(section), {.gap = 8}));
+    }
+    if (status && status->acPresent) {
+      parts.push_back(
+          ui::grid("mains", {figure("adapter", "Power adapter",
+                                    status->acOnline ? "Plugged in" : "Not plugged in")}));
+    }
+
+    if (auto package = model_.packageWatts()) {
+      std::vector<ui::Element> section;
+      section.push_back(headed("summary", "Processor package", watts(*package)));
+      auto top = wattsCeiling(model_.packageHistory().highest());
+      section.push_back(history("graph", "Processor package", model_.packageHistory(), 100, top,
+                                watts(*package)));
+      section.push_back(scale(top));
+      std::vector<ui::Element> rows;
+      const auto &cores = model_.coreWatts();
+      const auto &energy = model_.latest().energy;
+      for (size_t index = 0; index < cores.size(); ++index) {
+        auto processor = index < energy.cores.size() ? energy.cores[index].processor : 0;
+        rows.push_back(figure("core" + number(index), "Core " + number(index),
+                              watts(cores[index]) + ", processors from " + number(processor)));
+      }
+      section.push_back(ui::grid("cores", std::move(rows)));
+      section.push_back(
+          ui::paragraph("covers",
+                        "The package is the processor alone: not the display, memory, storage "
+                        "or radios.",
+                        ui::LabelStyle::Secondary));
+      parts.push_back(ui::column("package", std::move(section), {.gap = 8}));
+    }
+
+    if (parts.empty()) {
+      parts.push_back(ui::paragraph(
+          "none", model_.ready()
+                      ? "This machine reports no power figures: the firmware describes no "
+                        "battery, and the processor does not count the energy it uses."
+                      : ""));
+    }
+    return scrolling(std::move(parts));
+  }
+
+  ui::Element pageFor(const std::string &page) {
+    if (page == "processor") {
+      return processorPage();
+    }
+    if (page == "memory") {
+      return memoryPage();
+    }
+    if (page == "gpu") {
+      return gpuPage();
+    }
+    if (page == "power") {
+      return powerPage();
+    }
+    return processesPage();
+  }
+
+  ui::Element view() {
+    auto page = page_.get();
+    auto tabs = ui::tabs("tabs", kPages, page_.bind(), pageFor(page),
+                         {lifetime_.token(), [this] { commands_.refresh(); }});
+    tabs.height = ui::fill();
+    tabs.label = "Pages";
+    auto body = ui::column("body", {std::move(tabs)}, {.inset = 8});
+    body.height = ui::fill();
+
+    auto summary = stats::text::summarise(model_.latest().memory);
+    auto memory = summary.totalBytes ? static_cast<float>(summary.usedBytes) /
+                                           static_cast<float>(summary.totalBytes)
+                                     : 0.0f;
+    std::vector<ui::Element> cells;
+    auto counts = ui::label("counts", number(model_.processes().size()) + " processes, " +
+                                          number(model_.threadCount()) + " threads");
+    counts.width = ui::fixed(180);
+    cells.push_back(std::move(counts));
+    auto processors = ui::label(
+        "processors", "Processors " + (model_.ready() ? percent(model_.busy()) : std::string()));
+    processors.width = ui::fixed(120);
+    cells.push_back(std::move(processors));
+    auto used = ui::label("memory", "Memory " + percent(memory));
+    if (!model_.batteries().empty() && model_.batteries().front().battery.percent != 255) {
+      used.width = ui::fixed(110);
+      cells.push_back(std::move(used));
+      cells.push_back(ui::label(
+          "battery", "Battery " + number(model_.batteries().front().battery.percent) + "%"));
+    } else {
+      cells.push_back(std::move(used));
+    }
+    auto root = ui::column("window", {std::move(body), ui::statusBar("status", std::move(cells))},
+                           {.gap = 0});
+    root.width = ui::fill();
+    root.height = ui::fill();
+    return root;
+  }
+
+  // ---- Commands ----
+
+  // The window's commands: a page each, the next and previous pages, how often to read, and the
+  // settings. See apps/monitor/README.md#commands.
+  std::vector<ui::Command> commands() {
+    std::vector<ui::Command> commands;
+    auto shown = page_.get();
+    for (size_t index = 0; index < kPages.size(); ++index) {
+      const auto &page = kPages[index];
+      commands.push_back(
+          {.id = "page-" + page.key,
+           .title = page.title,
+           .keywords = {"page", "tab", "show"},
+           .chord = ui::Chord::parse("Ctrl+" + number(index + 1)).value_or(ui::Chord()),
+           .checked = shown == page.key,
+           .run = [this, key = page.key] { show(key); }});
+    }
+    commands.push_back({.id = "next-page",
+                        .title = "Next Page",
+                        .keywords = {"tab"},
+                        .chord = ui::Chord::parse("Ctrl+Tab").value_or(ui::Chord()),
+                        .run = [this] { step(1); }});
+    commands.push_back({.id = "previous-page",
+                        .title = "Previous Page",
+                        .keywords = {"tab"},
+                        .chord = ui::Chord::parse("Ctrl+Shift+Tab").value_or(ui::Chord()),
+                        .run = [this] { step(-1); }});
+    struct Speed {
+      const char *id;
+      const char *title;
+      double seconds;
+    };
+    constexpr Speed kSpeeds[] = {{"update-half-second", "Update Every Half Second", 0.5},
+                                 {"update-second", "Update Every Second", 1},
+                                 {"update-two-seconds", "Update Every 2 Seconds", 2},
+                                 {"update-five-seconds", "Update Every 5 Seconds", 5}};
+    auto now = interval();
+    for (const auto &speed : kSpeeds) {
+      commands.push_back(
+          {.id = speed.id,
+           .title = speed.title,
+           .keywords = {"update speed", "interval", "refresh"},
+           .enabled = settings_ != nullptr,
+           .checked = std::fabs(now - speed.seconds) < 0.01,
+           .run = [this, seconds = speed.seconds] { save("interval", settings::Value(seconds)); }});
+    }
+    commands.push_back({.id = "settings",
+                        .title = "Settings",
+                        .keywords = {"preferences"},
+                        .chord = ui::Chord::request(','),
+                        .run = [this] { showSettings(); }});
+    commands.push_back({.id = "close",
+                        .title = "Close",
+                        .chord = ui::Chord::parse("Ctrl+W").value_or(ui::Chord()),
+                        .run = [this] { stop(); }});
+    return commands;
+  }
+
+  void show(const std::string &page) {
+    page_.set(page);
+    commands_.refresh();
+    host.invalidate();
+  }
+  void step(int by) {
+    auto page = page_.get();
+    size_t at = 0;
+    for (size_t index = 0; index < kPages.size(); ++index) {
+      if (kPages[index].key == page) {
+        at = index;
+      }
+    }
+    auto count = static_cast<int>(kPages.size());
+    show(kPages[static_cast<size_t>((static_cast<int>(at) + by + count) % count)].key);
+  }
+
+  // Keeps a setting, which the watcher then brings to this window.
+  void save(const char *key, settings::Value value) {
+    if (!settings_) {
+      return;
+    }
+    settings::Diagnostic error;
+    if (!settings_->set(key, std::move(value), error) || !settings_->save(error)) {
+      base::logError("The setting %s was not saved: %s", key, error.format().c_str());
+      return;
+    }
+    commands_.refresh();
+    soon();
+  }
+
+  // Monitor --settings, in a process of its own, so it stays open when this window closes.
+  void showSettings() {
+    const char *self = *base::programPath() ? base::programPath() : "Monitor";
+    const char *arguments[] = {"Monitor", "--settings"};
+    base::SpawnRequest request;
+    request.name = self;
+    request.arguments = arguments;
+    request.argumentCount = 2;
+    uint64_t id = 0;
+    if (base::spawn(request, &id) != 0) {
+      base::logError("Monitor's settings window could not be opened.");
+    }
+  }
+
+  void stopIfIdle() {
+    if (!running_ && drained()) {
+      executor_.stop();
+    }
+  }
+  void fail(const char *message) {
+    base::logError("%s", message);
+    result = 1;
+    stop();
+  }
+
+  base::Executor &executor_;
+  bool smoke_ = false;
+  bool smoked_ = false;
+  bool running_ = true;
+  unsigned work_ = 0;
+  ui::Lifetime lifetime_;
+  // What the host draws with, declared before it so they outlive it.
+  ui::AppearanceSettings appearance_;
+  ui::Fonts fonts_;
+  ui::Pictures pictures_ = ui::Pictures::installed();
+  std::unique_ptr<settings::Store> settings_;
+  std::unique_ptr<settings::Watcher> watcher_;
+  ui::Commands commands_;
+
+  Model model_;
+  Reader reader_;
+  base::Timer timer_;
+
+  ui::State<std::string> page_{std::string()};
+  std::vector<Row> rows_;
+  std::set<uint64_t> expanded_;
+  ui::State<std::optional<size_t>> selected_{std::optional<size_t>()};
+  std::string selectedIdentity_;
+  ui::State<ui::TableSort> sort_{ui::TableSort{"cpu", true}};
+  ui::State<ui::TableWidths> widths_{ui::TableWidths()};
+
+public:
+  ui::WindowHost host;
+
+private:
+  ui::launcher::ApplicationMenu menu_;
+};
+
+// Monitor --settings [--smoke]: Monitor's settings window, a form over its own domain.
+int settingsWindow(bool smoke) {
+  settings::Diagnostic error;
+  auto store = settings::domain::openApplication(error);
+  if (!store) {
+    base::logError("Monitor's settings could not be read: %s.", error.format().c_str());
+    return 1;
+  }
+  base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  settings::Registry registry;
+  registry.adopt("apps.monitor", std::move(store));
+  settings::FormWindow window(executor, std::move(registry),
+                              {.name = "Monitor Settings", .smoke = smoke});
+  executor.spawn(window.start());
+  executor.run();
+  window.stop();
+  executor.drain();
+  window.close();
+  return window.result;
+}
+} // namespace
+
+// Monitor [--smoke] [page] | Monitor --settings [--smoke]
+int run(int argc, char **argv) {
+  if (argc > 1 && std::strcmp(argv[1], "--settings") == 0) {
+    return settingsWindow(argc > 2 && std::strcmp(argv[2], "--smoke") == 0);
+  }
+  bool smoke = false;
+  std::string page;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--smoke") == 0) {
+      smoke = true;
+    } else if (page.empty() && argv[i][0] != '-' &&
+               !pageOf(std::string(kScheme) + argv[i]).empty()) {
+      page = argv[i];
+    } else {
+      std::fprintf(stderr, "Usage: Monitor [--smoke] [processes|processor|memory|gpu|power]\n"
+                           "       Monitor --settings [--smoke]\n");
+      return 1;
+    }
+  }
+
+  // An opening naming a page shows it, in the instance already running if there is one.
+  if (smoke) {
+    open::standAlone();
+  } else {
+    if (auto intent = open::takeIntent(); intent && page.empty()) {
+      page = pageOf(intent->url);
+    }
+    open::Opening forwarded;
+    if (!page.empty()) {
+      forwarded.intent.url = std::string(kScheme) + page;
+    }
+    if (open::join(forwarded).delivered) {
+      return 0;
+    }
+  }
+
+  base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  Monitor application(executor, page, smoke);
+  executor.spawn(application.start());
+  if (!smoke) {
+    open::follow(executor, [&](open::Opening opening) { application.opened(opening); });
+  }
+  executor.run();
+  // Openings from now on start another Monitor rather than reaching one that is closing.
+  if (!smoke) {
+    open::leave();
+  }
+  application.stop();
+  executor.drain();
+  application.close();
+  if (!application.drained()) {
+    base::logError("Monitor did not drain pending work.");
+    return 1;
+  }
+  return application.result;
+}
+} // namespace desktop::monitor
+
+int main(int argc, char **argv, char **) { return desktop::monitor::run(argc, argv); }
