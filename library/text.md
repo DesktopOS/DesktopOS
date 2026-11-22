@@ -38,7 +38,8 @@ Skia's text modules. The decisions come first, then what each part of the system
 - **Keyboard text** comes from the compositor: it turns keys into UTF-8 under the US layout and
   sends the text with the key event, so clients carry no key maps of their own. Other layouts and
   input methods are out of scope for now.
-- **Terminal ligatures** are off by default, with a setting to turn them on.
+- **The Terminal draws no ligatures.** It draws each cell's character on its own
+  ([screen.cpp](../services/terminal/screen.cpp)), and no setting joins them.
 
 ## UTF-8 in the C library
 

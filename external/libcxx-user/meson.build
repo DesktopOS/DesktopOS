@@ -65,13 +65,14 @@ libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 #
 # create_symlink and create_directory_symlink work where the file system has
 # links (services/files.md#symbolic-links) and fail with EPERM on FAT.
-# create_hard_link fails with ENOSYS: there is no Link sysdep, because nothing
-# makes a hard link. temp_directory_path falls back to /tmp when TMPDIR is
-# unset: the shared tmpfs, or a restricted launch's private one
-# (services/files.md#private-tmp).
+# create_hard_link fails with EPERM: no file system has hard links, and the Link
+# sysdep refuses one as Linux does on a file system without them.
+# temp_directory_path falls back to /tmp when TMPDIR is unset: the shared tmpfs,
+# or a restricted launch's private one (services/files.md#private-tmp).
 #
-# permissions() is the one that lies: Chmod ignores its mode and Stat invents
-# st_mode from the read-only bit, so a change reports success and does nothing.
+# permissions() sets what the file system keeps of the mode: all of it on a
+# volume and in /tmp, only the owner's write bit on FAT
+# (services/files.md#permissions).
 libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 1)
 
 # std::random_device reads /dev/urandom, libc++'s choice for a system it does not

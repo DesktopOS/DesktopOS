@@ -75,8 +75,10 @@ tools/run.py production x86_64 --trace=power,sched
 - A single package is assumed. The core ID comes from leaf `0x8000001e`, which
   repeats in a second socket.
 - No virtual machine here has the counters, so the suite checks only that the
-  call answers `kNoCall` there and that Stats agrees. The code that reads them
-  has not yet been run on real hardware.
+  call answers `kNoCall` there and that Stats agrees. On the laptop they are read
+  with `battery --package`, as the
+  [video engine's measurements](../drivers/amdgpu/README.md#the-video-engine) were
+  on 2026-11-09.
 
 ## Proposal: an energy view
 

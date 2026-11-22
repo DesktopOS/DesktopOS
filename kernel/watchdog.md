@@ -120,8 +120,9 @@ record, so the next boot reads only what ended this one. That matters on a
 machine whose [kept log](boot.md#the-kept-log) does not survive a reset.
 
 On the EliteBook 745 G6 the FCH timer starts, and `Last reset:` names a restart
-as the write to `0xcf9` (both 2026-11-02); the timer has not yet been seen to
-reset it. Linux's `sp5100_tco` is what it follows.
+as the write to `0xcf9` (both 2026-11-02). When the machine froze on 2026-11-18,
+the timer reset it, and the next boot's `Last reset:` named the watchdog. Linux's
+`sp5100_tco` is what it follows.
 
 It is stopped before the machine stops on purpose, since it could otherwise
 reset a machine that powered off: the kernel stops it before its own reset or

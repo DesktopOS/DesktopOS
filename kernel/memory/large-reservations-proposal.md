@@ -265,8 +265,8 @@ relocates for each process rather than sharing. For scale, `libbase.so`, `libc++
 `libskia.so` 11,280. Speed was not measured: the only machine was the Apple M1 host, where
 x86-64 runs under QEMU's interpreter, which would not show the difference.
 
-Placing programs at a random address, which position independence now allows, is not done;
-neither is placing libraries randomly.
+Position independence lets the Loader place each program and library at a random base; see
+[address-randomization.md](../../library/address-randomization.md).
 
 ## Measuring
 

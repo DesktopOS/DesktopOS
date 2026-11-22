@@ -3,15 +3,8 @@
 This is a plan, not a description of the tree. A PC installs the build it is
 running onto an internal disk with `sysinstall` and boots from it; that is
 described in [boot.md](boot.md#installing-to-a-disk) and tested under QEMU by
-`tools/run.py test x86_64 --headless --install`. What follows is not done.
-
-## On the laptop
-
-Nothing has installed to the laptop's SSD yet. Back up its EFI system partition
-from Linux first (`sudo dd if=/dev/nvme0n1p1 of=esp.img`): the FAT service has so
-far written only to volumes this tree made, and the install is its first write to
-a Linux-made FAT32 volume holding other systems' files, where it creates a long
-name (`DesktopOS`) and renames a directory.
+`tools/run.py test x86_64 --headless --install`. The laptop runs from its SSD
+this way, and updates itself with `sysinstall --update`. What follows is not done.
 
 ## Where the boot came from
 
@@ -33,10 +26,10 @@ the RAM disk already wins.
   `efibootmgr` from Linux.
 - **Raw access.** Any program can open or claim any partition through
   `VolumeRegistry`. Restricting that to a right is separate work.
-- **A refused write kills the writer.** Files are written through mappings, so
-  when a file system refuses to write a page back, the program that wrote it takes
-  a page fault rather than an error from `write` or `fsync`. `sysinstall` met this
-  when an NVMe read timed out under it.
+- **A refused page faults a mapping's writer.** `write` copies into a file's pages
+  with `pagesetWrite` ([files.cpp](../library/base-cpp/files.cpp)), so a page the
+  file system refuses is an error from `write`. A program that stores into a file
+  through `mmap` takes a page fault instead.
 - **Tests.** The `--install` test installs twice, the second time into the other
   slot from the second boot, and its third boot falls back to the build the first
   install wrote, but no boot starts what the second install wrote.

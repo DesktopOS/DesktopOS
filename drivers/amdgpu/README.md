@@ -1918,7 +1918,7 @@ events. Firmware showed nothing on the monitor before Linux started. What the ca
   put in single-stream mode), and no repeaters trained in non-transparent mode; DSC and DisplayPort
   2's 128b/132b rates are not DCN 1.0's. The voltage level is the bandwidth calculation's, which
   assumes four lanes, so a link at HBR3 (810 MHz) can run at a level whose PHY clock is 800 MHz.
-  Lighting one is untried on the laptop
+  On the laptop one has been lit in RGB over the USB-C port; sending YCbCr 4:2:2 there is untried
   ([Verifying and lighting a link](#verifying-and-lighting-a-link)).
 - **Suspend for one panel.** Waking lights a built-in eDP panel on the first pipe, in
   the mode it was lit in, at the link it trained, with no fallback to a slower link; a

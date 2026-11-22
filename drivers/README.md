@@ -667,12 +667,12 @@ interface works on that function too. A negotiated function also presents
 `gpu/0`, with native Venus contexts, blob resources and fenced submission, and the same
 through `Display.accelerator` with direct blob scanout besides; see [GPU devices](gpu.md#gpu-devices).
 
-RPC handles are fixed named fields, transferred separately from payload bytes.
-The schema field indicates presence; generated code verifies the transferred kind,
-and generated fields own their handles (see
-[carried.h](../user-include/base/rpc/carried.h)).
-Lists of handles are not supported, so variable resource collections use repeated
-requests. A per-caller channel identifies a connection; it does not expose peer
+RPC handles are named fields, or lists of them, transferred separately from payload
+bytes. The schema field indicates presence; generated code verifies the transferred
+kind, and generated fields own their handles (see
+[carried.h](../user-include/base/rpc/carried.h)). A list's handles follow the fixed
+fields in the list's order, up to `base::rpc::kMaxMessageHandles` a message
+([desktop.capnp](../user-include/base/rpc/desktop.capnp)). A per-caller channel identifies a connection; it does not expose peer
 credentials. The [server](../user-include/base/rpc/server.h) and
 [client](../user-include/base/rpc/client.h) on a channel own it and close it when
 destroyed, so dropping either releases that connection's handle; `close()` ends a
