@@ -40,7 +40,8 @@ size_t walkKernelFrames(uintptr_t framePointer, uintptr_t low, uintptr_t high, u
 void startSampling();
 
 // Called on the processor that is switching when it goes from a thread to its idle thread
-// (`toIdle`) or back. An idle processor is not sampled, and its timer is not kept armed for it.
+// (`toIdle`) or back. An idle processor is not sampled, and its timer is not kept armed for it; the
+// part of the period it had left is kept for when it is next busy.
 void samplingSwitch(bool toIdle, uint64_t now);
 
 // Called by the timer interrupt, at timer level, with the state it interrupted. Takes a sample if

@@ -212,16 +212,25 @@ void samplingSwitch(bool toIdle, uint64_t now) {
   InterruptProtection::Region protection(Irql::kIpi);
   auto *pcb = currentPcb();
 
+  // The period counts busy time, carried across idle, so a thread that runs briefly and sleeps is
+  // sampled in proportion to its running time: one that runs for 50 µs at a time is sampled in one
+  // run of twenty. A deadline reset on each wake would never come due within a run shorter than the
+  // period.
   if (toIdle) {
     if (pcb->sampleDue) {
       withdrawPreemption(pcb->sampleDue);
+
+      // A sample overdue here was held off by the switch and would land on another thread, so the
+      // next starts a whole period instead.
+      pcb->sampleLeft = (pcb->sampleDue > now) ? pcb->sampleDue - now : 0;
       pcb->sampleDue = 0;
     }
     return;
   }
 
   if (!pcb->sampleDue && traceEnabled(TraceCategory::kSample)) {
-    pcb->sampleDue = now + kSamplePeriod;
+    pcb->sampleDue = now + (pcb->sampleLeft ? pcb->sampleLeft : kSamplePeriod);
+    pcb->sampleLeft = 0;
     requestPreemption(pcb->sampleDue);
   }
 }

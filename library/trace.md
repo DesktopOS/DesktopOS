@@ -31,7 +31,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `fs` | Filesystem operations and page fills |
 | `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits, and [input to photon](#input-to-photon) |
 | `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
-| `sample` | What each busy processor is running, with its stack, a thousand times a second; see [Sampling](#sampling) |
+| `sample` | What each busy processor is running, with its stack, a thousand times a second of running time; see [Sampling](#sampling) |
 | `messages` | Permits recording RPC messages with their payloads, for the flows of a program traced for them; see [Messages](#messages) |
 | `device` | The Device Manager starting, suspending and resuming each device, a span apiece; see [Starting devices](../drivers/README.md#starting-devices) |
 
@@ -424,7 +424,9 @@ Spans say which operation was slow; samples say which code inside it. With `samp
 traced, each processor running a thread takes a timer interrupt every millisecond and
 records the thread, its process and its stack ([sampling.cpp](../kernel/kernel/sampling.cpp)).
 An idle processor is not sampled, and its timer is not armed for sampling, so an idle
-machine still sleeps. The sampling deadline joins the scheduler's on each processor's own
+machine still sleeps. The millisecond is of busy time: what was left of it when the
+processor went idle carries over to when it is next busy, so a service that runs for 50 µs
+and sleeps is sampled once in every twenty runs rather than never. The sampling deadline joins the scheduler's on each processor's own
 comparator, as the frequency governor's and the energy counters' do.
 
 A sample's stack is the interrupted program counter, then each return address a walk of

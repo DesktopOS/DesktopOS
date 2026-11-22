@@ -14932,6 +14932,10 @@ static int useKernelTracing() {
 // meanwhile gives it something to sample, and the file must hold samples: records of the sample
 // kind, in the lines tools/trace-report.py reads. The busy thread is named, and the file must name
 // it, as a drain names every live thread that has a name.
+//
+// A second thread runs for 100 µs at a time and sleeps for 2 ms between, as a service that wakes
+// for a message does. Its runs are each a tenth of a sampling period, so only a period that counts
+// busy time across them samples it at all.
 static void logOutput(const char *program, const std::string &output);
 
 static int samplesARunningSystem() {
@@ -14953,11 +14957,30 @@ static int samplesARunningSystem() {
     }
   });
 
+  std::atomic<uint64_t> burstyId{0};
+  std::atomic<uint64_t> burstyBusy{0};
+  std::thread bursty([&busy, &burstyId, &burstyBusy] {
+    desktop::ObjectInfo self{};
+    if (desktop::base::objectInfo(desktop::kCurrentThread, &self) ==
+        desktop::SystemCallError::kSuccess) {
+      burstyId = self.id;
+    }
+    while (busy.load(std::memory_order_relaxed)) {
+      auto start = nowMicroseconds();
+      while (nowMicroseconds() < start + 100) {
+      }
+      burstyBusy += nowMicroseconds() - start;
+      timespec pause = {0, 2000000};
+      nanosleep(&pause, nullptr);
+    }
+  });
+
   long code = 0;
   auto output = runToybox({"/Desktop/Apps/sample", "-t", "2", "-c", "sample,sched", "-o", path},
                           code, failures);
   busy = false;
   spinner.join();
+  bursty.join();
   logOutput("sample", output);
   if (code) {
     debugf("  sample exited with %ld.\n", code);
@@ -14971,6 +14994,7 @@ static int samplesARunningSystem() {
   std::string line;
   size_t lines = 0;
   size_t samples = 0;
+  size_t burstySamples = 0;
   auto named = false;
   while (std::getline(file, line)) {
     if (!line.starts_with(kPrefix)) {
@@ -15000,6 +15024,7 @@ static int samplesARunningSystem() {
       desktop::TraceRecord record;
       memcpy(&record, bytes.data() + at, sizeof(record));
       samples += record.kind == desktop::TraceKind::kSample;
+      burstySamples += (record.kind == desktop::TraceKind::kSample) && (record.thread == burstyId);
       if ((record.kind == desktop::TraceKind::kThread) && (record.thread == spinnerId) &&
           (at + sizeof(record) + record.nameLength <= bytes.size()) &&
           (std::string_view(reinterpret_cast<const char *>(bytes.data() + at + sizeof(record)),
@@ -15017,6 +15042,15 @@ static int samplesARunningSystem() {
   }
   if (!named) {
     debugf("  The file did not name the busy thread.\n");
+    ++failures;
+  }
+
+  // A sample a millisecond of its running time, less those taken outside the two seconds recorded.
+  auto burstyMilliseconds = burstyBusy / 1000;
+  debugf("  a thread running in 100 µs bursts ran %llu ms and was sampled %zu time(s).\n",
+         static_cast<unsigned long long>(burstyMilliseconds), burstySamples);
+  if (burstySamples < burstyMilliseconds / 4) {
+    debugf("  the bursty thread was sampled fewer than a quarter as often as its running time.\n");
     ++failures;
   }
 

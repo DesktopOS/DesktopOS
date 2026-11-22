@@ -201,9 +201,11 @@ struct ProcessorControlBlock {
   uint64_t apicId;
 
   // When this processor next records a profiling sample, or zero while it is not sampling: idle, or
-  // the category off. Only this processor uses it, at timer level or above. See
-  // kernel/kernel/sampling.cpp.
+  // the category off. While it is idle, `sampleLeft` keeps how much busy time the next sample was
+  // still owed when it went idle, or zero for a whole period. Only this processor uses them, at
+  // timer level or above. See kernel/kernel/sampling.cpp.
   uint64_t sampleDue = 0;
+  uint64_t sampleLeft = 0;
 
   // What the interrupt being dispatched interrupted, for the timer's sampling. Set by aarch64's
   // dispatchInterrupt; x86-64's timer vector passes its frame to the handler instead.
