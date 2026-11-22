@@ -23,10 +23,10 @@ each, and Control+Tab and Control+Shift+Tab the next and previous.
 
 **Processes** is a table of the running processes and the kernel, which `ps -a` and `top` list too:
 each one's name and identity, whether it is running or exiting, its share of the processors over the
-last interval, the processor time it has used, the memory it owns, and its threads. The share is of
-every processor's time, so the shares add up to the Processor page's use, as a person reads them,
-where `top` counts one processor as 100%. A process first seen in the latest reading has no share
-yet. The memory is what its page limit counts, its owned pages
+last interval, the processor time it has used, the memory it owns, and its threads. The share counts
+one processor busy throughout as 100%, as `top` does, so a process running on several processors at
+once shows more, up to 100% for each, and the shares add up to the Processor page's use times the
+number of processors. A process first seen in the latest reading has no share yet. The memory is what its page limit counts, its owned pages
 ([services/stats.md](../../services/stats.md#memory-and-allocators)). The table is an outline: a
 process's triangle shows its threads beneath it, with their names, states, shares and times, which
 Monitor then reads with every reading. A click on a column's header sorts by it; it is sorted by

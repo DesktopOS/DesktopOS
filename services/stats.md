@@ -193,9 +193,9 @@ driver's service, and relays what each driver says of its use (`Gpu.powerSample`
 the percent of recent time the graphics engine was busy as the GPU's own firmware counts it, whether
 the engine is powered, and for each ring clients' work runs on, how many submissions it holds, how
 long it has sat empty, and how many submissions each program made to it since the driver started
-and how long they held it. Stats opens each GPU through the Device Manager the first time it is asked
-and keeps the connection, as it keeps the others, and stamps each reading with the uptime it was
-taken at, so a caller differences two readings' ring times against the uptimes between them.
+and how long they held it. Stats opens each GPU through the Device Manager, which its manifest's
+`devices:gpu` allows, the first time it is asked and keeps the connection, as it keeps the others,
+and stamps each reading with the uptime it was taken at, so a caller differences two readings' ring times against the uptimes between them.
 
 A submission is counted once it retires, so a ring's time trails the work it is running, and a
 program is named as the driver knows the maker of its context. Only the

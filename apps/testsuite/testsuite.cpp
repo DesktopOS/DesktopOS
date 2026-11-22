@@ -21711,7 +21711,8 @@ static int useStats() {
   }
 
   // Every GPU the Device Manager bound is listed by its name and driver, whether or not the driver
-  // reports its use, and one whose driver does says when it was read.
+  // reports its use, and by what its driver calls it, which Stats asks once it has opened it. One
+  // whose driver reports says when it was read.
   std::vector<desktop::stats::Gpu> gpus;
   std::vector<desktop::stats::Device> bound;
   if (!desktop::stats::readGpus(gpus) || !desktop::stats::readDevices(bound, "gpu") ||
@@ -21722,8 +21723,8 @@ static int useStats() {
     for (size_t index = 0; index < gpus.size(); ++index) {
       const auto &gpu = gpus[index];
       if (gpu.name != bound[index].name || gpu.driver != bound[index].driver ||
-          (gpu.reports && !gpu.upMicroseconds)) {
-        debugf("  %s is listed with the wrong name or driver, or with no time read.\n",
+          gpu.device.empty() || (gpu.reports && !gpu.upMicroseconds)) {
+        debugf("  %s is listed with the wrong name or driver, unopened, or with no time read.\n",
                bound[index].name.c_str());
         ++failures;
       }

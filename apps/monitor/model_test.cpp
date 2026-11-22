@@ -34,6 +34,7 @@ Sample first() {
       {.id = 0, .name = "kernel", .system = true, .threads = 4, .processorMicroseconds = 1000},
       {.id = 5, .name = "Compositor", .threads = 3, .processorMicroseconds = 2'000'000},
       {.id = 9, .name = "Ending", .state = stats::Lifecycle::kExiting, .threads = 1},
+      {.id = 10, .name = "Building", .threads = 2, .processorMicroseconds = 3'000'000},
   };
   sample.threads[5] = {{.id = 6, .processorMicroseconds = 1'000'000},
                        {.id = 7, .processorMicroseconds = 1'000'000}};
@@ -72,6 +73,7 @@ Sample second() {
   sample.processors[0].ipiCalls += 30;
   sample.processors[1].idleMicroseconds += 1'000'000;
   sample.processes[1].processorMicroseconds += 500'000;
+  sample.processes[3].processorMicroseconds += 1'500'000;
   sample.processes.push_back({.id = 12, .name = "New", .threads = 1});
   sample.threads[5][0].processorMicroseconds += 500'000;
   sample.energy.packageMicrojoules += 6'000'000;
@@ -106,24 +108,40 @@ void processes() {
   model.add(first());
   model.add(second());
   const auto &listed = model.processes();
-  check(listed.size() == 3, "the running processes and the kernel are listed, the ending one not");
-  const ProcessUse *compositor = nullptr, *added = nullptr;
+  check(listed.size() == 4, "the running processes and the kernel are listed, the ending one not");
+  const ProcessUse *compositor = nullptr, *building = nullptr, *added = nullptr;
   for (const auto &use : listed) {
     if (use.process.id == 5) {
       compositor = &use;
+    } else if (use.process.id == 10) {
+      building = &use;
     } else if (use.process.id == 12) {
       added = &use;
     }
   }
-  check(compositor && compositor->share && near(*compositor->share, 0.25f),
-        "a process's share is its time over every processor's");
+  check(compositor && compositor->share && near(*compositor->share, 0.5f),
+        "a process's share is its time over one processor's");
+  check(building && building->share && near(*building->share, 1.5f),
+        "so a process running on several processors at once has more than one's");
   check(added && !added->share, "a process first seen now has no share yet");
-  check(model.threadCount() == 8, "the threads of the listed processes are counted");
+  check(model.threadCount() == 10, "the threads of the listed processes are counted");
   const auto *threads = model.threadsOf(5);
   check(threads && threads->size() == 2 && threads->front().share &&
-            near(*threads->front().share, 0.25f) && threads->back().share &&
+            near(*threads->front().share, 0.5f) && threads->back().share &&
             near(*threads->back().share, 0),
         "a thread's share is figured as its process's is");
+
+  // Counters read a moment apart can overshoot, but never past every processor's time.
+  auto overshoot = second();
+  overshoot.processes[3].processorMicroseconds += 1'000'000;
+  Model again;
+  again.add(first());
+  again.add(std::move(overshoot));
+  for (const auto &use : again.processes()) {
+    if (use.process.id == 10) {
+      check(use.share && near(*use.share, 2), "a share is kept to the processors there are");
+    }
+  }
   check(!model.threadsOf(0), "a process not asked about has no threads");
 }
 

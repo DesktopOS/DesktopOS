@@ -99,12 +99,13 @@ void Model::processorsFrom(const Sample &previous, const Sample &next, uint64_t 
               : 0.0f;
 }
 
-// A process's share is the processor time it used in the interval over every processor's time in
-// it, so the shares add up to how busy the processors were. A process first seen in this reading
-// has none, since what it used before it was seen is not known to fall in the interval.
+// A process's share is the processor time it used in the interval over the interval, as `top`
+// counts it, so one processor busy throughout is 1 and the shares add up to how busy the processors
+// were times their number. A process first seen in this reading has none, since what it used before
+// it was seen is not known to fall in the interval.
 void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t elapsed) {
-  const auto capacity = static_cast<double>(elapsed) *
-                        static_cast<double>(std::max<size_t>(1, next.processors.size()));
+  const auto interval = static_cast<double>(elapsed);
+  const auto processors = static_cast<double>(std::max<size_t>(1, next.processors.size()));
   std::unordered_map<uint64_t, uint64_t> before;
   for (const auto &process : previous.processes) {
     before[process.id] = process.processorMicroseconds;
@@ -117,8 +118,9 @@ void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t e
     }
     ProcessUse use{process, std::nullopt};
     if (auto found = before.find(process.id); found != before.end() && elapsed) {
-      use.share = fraction(
-          static_cast<double>(advance(found->second, process.processorMicroseconds)), capacity);
+      // Kept to every processor's time, which fraction() does for the part of it.
+      auto used = static_cast<double>(advance(found->second, process.processorMicroseconds));
+      use.share = fraction(used, interval * processors) * static_cast<float>(processors);
     }
     threadCount_ += process.threads;
     processes_.push_back(std::move(use));
@@ -137,7 +139,7 @@ void Model::processesFrom(const Sample &previous, const Sample &next, uint64_t e
       ThreadUse use{thread, std::nullopt};
       if (auto found = earlier.find(thread.id); found != earlier.end() && elapsed) {
         use.share = fraction(
-            static_cast<double>(advance(found->second, thread.processorMicroseconds)), capacity);
+            static_cast<double>(advance(found->second, thread.processorMicroseconds)), interval);
       }
       uses.push_back(std::move(use));
     }

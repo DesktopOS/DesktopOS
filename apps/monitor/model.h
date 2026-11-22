@@ -64,8 +64,10 @@ struct ProcessorUse {
   History history;
 };
 
-// A process or thread as the latest reading had it, and its share of every processor's time over
-// the last interval, from 0 to 1, which a process or thread first seen in that reading has none of.
+// A process or thread as the latest reading had it, and its share of the last interval as one
+// processor's time, which a process or thread first seen in that reading has none of. One processor
+// busy throughout is 1, so a process running on several at once has more, up to their number; a
+// thread runs on one at a time, so it has from 0 to 1.
 struct ProcessUse {
   stats::Process process;
   std::optional<float> share;
