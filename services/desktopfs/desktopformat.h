@@ -11,6 +11,7 @@
 
 #include <filesystem/format.h>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdint.h>
 #include <string>
@@ -25,7 +26,7 @@ namespace desktop::filesystem {
 // a checkpoint. See services/storage.md.
 //
 // Page fills run concurrently (Volume::State::serve spawns each one), so any call here can
-// interleave with another at every co_await. State shared between calls (objects_, leaf_ and an
+// interleave with another at every co_await. State shared between calls (objects_, leaves_ and an
 // Object's block list) is changed only after the last await of whatever computes it. Commits are
 // the exception: one commit interleaved with another would publish a mix of both, so they hold
 // committing_, as does writing a record to the intent log, which a commit replaces. Nothing else
@@ -291,10 +292,18 @@ private:
   // (directories, symlink targets); file contents belong to the page cache.
   base::Async<bool> readBytes(Reader &reader, Object &object, std::vector<uint8_t> &into);
 
-  // The leaf node covering `index`, and its pointers. Cached because a run of a file is served from
-  // one leaf, and the next request is usually for the next run of the same file.
-  base::Async<bool> leafFor(Reader &reader, const desktopfs::ObjectHeader &header, Inode object,
-                            uint64_t index);
+  // A leaf node's pointers, to the object's blocks [first, first + pointers.size()).
+  struct Leaf {
+    Inode object = desktopfs::kObjectNone;
+    uint64_t first = 0;
+    std::vector<desktopfs::Pointer> pointers;
+  };
+
+  // The leaf node covering `index`, or null if it could not be read. Cached because a run of a
+  // file is served from one leaf, and the next request is usually for the next run of the same
+  // file. The caller's reference stays valid whatever is cached meanwhile.
+  base::Async<std::shared_ptr<const Leaf>>
+  leafFor(Reader &reader, const desktopfs::ObjectHeader &header, Inode object, uint64_t index);
 
   // The object with a given number, loaded on first request. Null if the volume does not have it.
   base::Async<Object *> objectAt(Reader &reader, Inode number);
@@ -732,12 +741,10 @@ private:
   // The newest snapshot's generation, zero with none. A block born after it is in no snapshot.
   uint64_t newest_ = 0;
 
-  // The last leaf walked to and its object. One entry, since sequential reading asks about one leaf
-  // per megabyte and anything else walks the tree.
-  Inode leafObject_ = desktopfs::kObjectNone;
-  uint64_t leafFirst_ = 0;
-  uint64_t leafCount_ = 0;
-  std::vector<desktopfs::Pointer> leaf_;
+  // The leaves last walked to, least recently used first, at most kCachedLeaves. Several, since
+  // fills and a prefetch of one file take turns with each other and with other files' fills, and
+  // finding a leaf again walks down to it, reading and checking every node on the way.
+  std::vector<std::shared_ptr<const Leaf>> leaves_;
 
   // Incremented by every commit, so a leafFor reading across a commit does not cache a leaf from
   // the replaced tree.

@@ -42,6 +42,10 @@ uint64_t nodesAt(uint64_t count, uint32_t level) {
 
 // How many blocks of the volume one block of the free map describes.
 constexpr uint64_t kMapSpan = uint64_t{desktopfs::kBlockSize} * 8;
+
+// How many leaves DesktopFormat keeps, each a block's worth of pointers covering 512 KiB of a file:
+// 32 MiB of files in about 256 KiB.
+constexpr size_t kCachedLeaves = 64;
 } // namespace
 
 base::Async<bool> DesktopFormat::readBlock(Reader &reader, desktopfs::Pointer pointer,
@@ -515,24 +519,33 @@ base::Async<bool> DesktopFormat::headerAt(Reader &reader, Inode number,
   co_return desktopfs::readObjectHeader(block + (at % desktopfs::kBlockSize), into);
 }
 
-base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::ObjectHeader &header,
-                                         Inode object, uint64_t index) {
+base::Async<std::shared_ptr<const DesktopFormat::Leaf>>
+DesktopFormat::leafFor(Reader &reader, const desktopfs::ObjectHeader &header, Inode object,
+                       uint64_t index) {
   // The block range one leaf covers. With no tree the object is one block and is its own leaf.
   auto first = header.levels ? (index & ~uint64_t{desktopfs::kFanout - 1}) : uint64_t{0};
 
-  if ((leafObject_ == object) && leafCount_ && (index >= leafFirst_) &&
-      (index < leafFirst_ + leafCount_)) {
-    co_return true;
+  for (auto cached = leaves_.rbegin(); cached != leaves_.rend(); ++cached) {
+    const auto &leaf = **cached;
+    if ((leaf.object == object) && (index >= leaf.first) &&
+        (index < leaf.first + leaf.pointers.size())) {
+      // Most recently used last.
+      auto found = std::move(*cached);
+      leaves_.erase(std::next(cached).base());
+      leaves_.push_back(found);
+      co_return found;
+    }
   }
 
-  // Built separately and installed only after the last read. Fills run concurrently, and one
-  // reaching the cache while this was suspended would otherwise find it half built or add its own
-  // leaf.
+  // Built separately and cached only after the last read. Fills run concurrently, and one reaching
+  // the cache while this was suspended would otherwise find it half built.
   auto generation = leafGeneration_;
-  std::vector<desktopfs::Pointer> built;
+  auto built = std::make_shared<Leaf>();
+  built->object = object;
+  built->first = first;
 
   if (!header.levels) {
-    built.push_back(header.root);
+    built->pointers.push_back(header.root);
   } else {
     auto pointer = header.root;
     uint8_t node[desktopfs::kBlockSize];
@@ -545,7 +558,7 @@ base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::Object
       }
 
       if (!co_await readBlock(reader, pointer, node)) {
-        co_return false;
+        co_return nullptr;
       }
 
       pointer = desktopfs::readPointer(node, desktopfs::slotFor(index, level));
@@ -554,26 +567,28 @@ base::Async<bool> DesktopFormat::leafFor(Reader &reader, const desktopfs::Object
     if (!pointer.block) {
       // A hole covering the whole leaf, reported as holes rather than failure so a sparse file
       // reads as zeroes.
-      built.assign(desktopfs::kFanout, desktopfs::Pointer{});
+      built->pointers.assign(desktopfs::kFanout, desktopfs::Pointer{});
     } else {
       if (!co_await readBlock(reader, pointer, node)) {
-        co_return false;
+        co_return nullptr;
       }
 
-      built.reserve(desktopfs::kFanout);
+      built->pointers.reserve(desktopfs::kFanout);
       for (uint32_t slot = 0; slot < desktopfs::kFanout; ++slot) {
-        built.push_back(desktopfs::readPointer(node, slot));
+        built->pointers.push_back(desktopfs::readPointer(node, slot));
       }
     }
   }
 
   // A commit during the read replaced the tree read from. The caller started before that commit and
   // is still answered, but the leaf is not cached for later callers.
-  leaf_ = std::move(built);
-  leafObject_ = (generation == leafGeneration_) ? object : desktopfs::kObjectNone;
-  leafFirst_ = first;
-  leafCount_ = leaf_.size();
-  co_return true;
+  if (generation == leafGeneration_) {
+    if (leaves_.size() >= kCachedLeaves) {
+      leaves_.erase(leaves_.begin());
+    }
+    leaves_.push_back(built);
+  }
+  co_return built;
 }
 
 base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Inode object) {
@@ -3356,8 +3371,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   }
 
   // The leaf cache described the replaced tree.
-  leafObject_ = desktopfs::kObjectNone;
-  leaf_.clear();
+  leaves_.clear();
   ++leafGeneration_;
 
   desktop::base::logDebug(
@@ -3909,18 +3923,20 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
   // From this session's copy if the object has uncommitted changes, otherwise from the volume. The
   // two agree for unmodified objects.
   const std::vector<desktopfs::Pointer> *pointers = nullptr;
+  std::shared_ptr<const Leaf> leaf;
   size_t slot = 0;
 
   if (object->loaded) {
     pointers = &object->blocks;
     slot = static_cast<size_t>(index);
   } else {
-    if (!co_await leafFor(reader, header, file, index)) {
+    leaf = co_await leafFor(reader, header, file, index);
+    if (!leaf) {
       co_return answer;
     }
 
-    pointers = &leaf_;
-    slot = static_cast<size_t>(index - leafFirst_);
+    pointers = &leaf->pointers;
+    slot = static_cast<size_t>(index - leaf->first);
   }
 
   if (slot >= pointers->size()) {
