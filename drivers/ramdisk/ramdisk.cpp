@@ -1,4 +1,5 @@
 #include "../block/buffers.h"
+#include "../block/window.h"
 
 #include <base/channel.h>
 #include <base/executor.h>
@@ -30,7 +31,8 @@ class Disk;
 // What one caller that opens the disk is served.
 class BlockService final : public rpc::Block::Service {
 public:
-  explicit BlockService(Disk &disk) : disk_(disk) {}
+  BlockService(Disk &disk, block::Opener open, block::Window window)
+      : disk_(disk), open_(std::move(open)), window_(std::move(window)) {}
 
   base::rpc::Handled info(InfoContext context) override;
 
@@ -65,21 +67,37 @@ public:
     co_return;
   }
 
-  // The caller went: its buffers go with it.
-  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+  base::rpc::Handled openWindow(OpenWindowContext context) override;
+
+  base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    block::answerCloseWindow(opened_, context);
+    co_return;
+  }
+
+  // The caller went: its buffers go with it, and the windows it opened close.
+  static void ended(void *state) {
+    auto &service = *static_cast<BlockService *>(state);
+    service.buffers_.clear();
+    service.opened_.closeAll();
+    service.window_.ended();
+  }
 
 private:
   // Reads and writes differ only in the copy direction, as in drivers/virtioblock.
   template <typename Context> base::rpc::Handled transfer(Context context, bool writing);
 
   Disk &disk_;
+  block::Opener open_;
+  block::Window window_;
+  block::Windows opened_;
   block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
 // destroyed first.
 struct Caller {
-  explicit Caller(Disk &disk) : service(disk) {}
+  Caller(Disk &disk, block::Opener open, block::Window window)
+      : service(disk, std::move(open), std::move(window)) {}
 
   BlockService service;
   std::unique_ptr<rpc::Block::Server> server;
@@ -97,19 +115,29 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
+    serve(context.paramHandles.client.take(), {});
+    context.reply();
+    co_return;
+  }
+
+  // Serves a caller, the Device Manager's or a window's.
+  void serve(base::Channel client, block::Window window) {
     // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
     });
 
-    auto caller = std::make_unique<Caller>(*this);
-    caller->server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), caller->service);
+    auto caller = std::make_unique<Caller>(
+        *this,
+        [this](base::Channel opened, block::Window part) {
+          serve(std::move(opened), std::move(part));
+        },
+        std::move(window));
+    caller->server =
+        std::make_unique<rpc::Block::Server>(executor_, std::move(client), caller->service);
     caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
   }
 
   // Memory keeps its contents through a suspend, and there is no device to stop or start again.
@@ -138,11 +166,20 @@ private:
 };
 
 base::rpc::Handled BlockService::info(InfoContext context) {
+  if (auto status = window_.usable(); status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
   context.results().setBlockSize(kBlockSize);
-  context.results().setBlockCount(disk_.blocks());
-  context.results().setReadOnly(false);
+  context.results().setBlockCount(window_.blocks(disk_.blocks()));
+  context.results().setReadOnly(window_.readOnly());
   context.results().setMedium(::Medium::MEMORY);
   context.reply();
+  co_return;
+}
+
+base::rpc::Handled BlockService::openWindow(OpenWindowContext context) {
+  block::answerOpenWindow(window_, opened_, disk_.blocks(), open_, context);
   co_return;
 }
 
@@ -157,8 +194,9 @@ base::rpc::Handled BlockService::transfer(Context context, bool writing) {
     co_return;
   }
 
-  if ((block >= disk_.blocks()) || (count > disk_.blocks() - block)) {
-    context.fail(SystemCallError::kOutOfBounds);
+  if (auto status = window_.place(block, count, disk_.blocks(), writing, block);
+      status != SystemCallError::kSuccess) {
+    context.fail(status);
     co_return;
   }
 

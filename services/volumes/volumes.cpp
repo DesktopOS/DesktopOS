@@ -186,12 +186,16 @@ struct Disk {
   bool readOnly = false;
   ::Medium medium = ::Medium::UNKNOWN;
   bool discards = false;
+  uint32_t maximumTransfer = 0;
   bool active = true;
 };
 
-// One channel's access to a partition, which a claim revokes from every channel but its own.
+// One channel's access to a partition, which a claim revokes from every channel but its own. A
+// window the driver serves (Block.openWindow) is revoked by closing it, through the disk's own
+// connection, which opened it.
 struct Access {
   bool revoked = false;
+  uint32_t window = 0;
 };
 
 // One partition as one channel sees it, served as a Block.
@@ -227,6 +231,7 @@ public:
     context.results().setReadOnly(disk_.readOnly);
     context.results().setMedium(disk_.medium);
     context.results().setDiscards(disk_.discards);
+    context.results().setMaximumTransfer(disk_.maximumTransfer);
     context.reply();
     co_return;
   }
@@ -510,6 +515,29 @@ public:
     auto &disk = *named->disk;
     auto place = named->place;
 
+    // A window the driver serves, so the holder's transfers go to the driver directly rather than
+    // through this service. Kept here only so a claim can close it.
+    auto window = disk.block->openWindowRequest();
+    window.setBlock(place.first);
+    window.setCount(place.count);
+    window.setReadOnly(disk.readOnly);
+    auto opened = co_await window.send();
+    if (opened.ok()) {
+      access->window = opened.results().getWindow();
+      if (access->revoked || !disk.active) {
+        // Claimed or withdrawn while this waited.
+        auto close = disk.block->closeWindowRequest();
+        close.setWindow(access->window);
+        (void)co_await close.send();
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+      context.handles.volume = std::move(opened.handles.channel);
+      context.reply();
+      co_return;
+    }
+
+    // A driver without windows is forwarded to, as a claim is.
     auto connection = co_await connect(disk);
     if (!connection.valid()) {
       context.fail(SystemCallError::kCanceled);
@@ -553,9 +581,14 @@ public:
 
     // Every channel opened so far fails from here on, so whatever was using the partition cannot
     // write to it behind the holder, and the partition leaves the membership so the VFS withdraws
-    // its mount.
+    // its mount. A window's driver is told to close it, which it does before the claim's channel
+    // is handed out below.
+    std::vector<uint32_t> windows;
     for (auto &access : named->opened) {
       access->revoked = true;
+      if (access->window) {
+        windows.push_back(access->window);
+      }
     }
     named->opened.clear();
     auto claimed = std::make_shared<Access>();
@@ -566,6 +599,12 @@ public:
     // Copied out before waiting, as in open().
     auto &disk = *named->disk;
     auto place = named->place;
+
+    for (auto window : windows) {
+      auto close = disk.block->closeWindowRequest();
+      close.setWindow(window);
+      (void)co_await close.send();
+    }
 
     auto connection = co_await connect(disk);
     if (!connection.valid()) {
@@ -756,6 +795,7 @@ private:
     disk->readOnly = described.results().getReadOnly();
     disk->medium = described.results().getMedium();
     disk->discards = described.results().getDiscards();
+    disk->maximumTransfer = described.results().getMaximumTransfer();
 
     auto blockSize = disk->blockSize;
     if ((blockSize >= kSmallestBlock) && (blockSize <= kLargestBlock) &&

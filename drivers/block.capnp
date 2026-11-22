@@ -16,9 +16,12 @@ enum Medium {
 }
 
 interface Block {
-  # `discards` says whether the device accepts `discard`.
+  # `discards` says whether the device accepts `discard`. `maximumTransfer` is the most bytes one
+  # read or write moves, beyond which the count it returns is short, or zero for no limit of the
+  # driver's own beyond its buffers'; a caller sizes its requests by it rather than splitting a
+  # transfer more finely than the driver would.
   info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium,
-                 discards :Bool);
+                 discards :Bool, maximumTransfer :UInt32);
 
   # Memory to transfer through, which the driver creates and maps once. `buffer` names it in read
   # and write on this connection only, until released or the connection ends; `pages` is the
@@ -63,4 +66,22 @@ interface Block {
   # the two. kNoCall from a device whose info reports `discards` false, which a read-only one
   # does; otherwise kInvalid for zero blocks and kOutOfBounds for a range past the end.
   discard @6 (block :UInt64, count :UInt64) -> (discarded :UInt64);
+
+  # Opens another connection to the device that reaches only `count` blocks from `block`: its block
+  # numbers count from there, its info reports `count` blocks and read-only if `readOnly` is set or
+  # the device is, it refuses writes with kAccessDenied when read-only, and flush flushes the whole
+  # device as any connection's does. Its buffers are its own. `window` names it to closeWindow on
+  # this connection.
+  #
+  # Only a connection that reaches the whole device opens windows: kAccessDenied on a window, so a
+  # window's holder cannot widen it. kInvalid for zero blocks, kOutOfBounds past the device's end.
+  # The Volumes service opens one for each partition channel it hands out, so a file system's
+  # transfers reach the driver directly; see services/storage.md#block-cache-and-removable-media.
+  openWindow @7 (block :UInt64, count :UInt64, readOnly :Bool)
+      -> (channel :UInt32 $Rpc.handle(channel), window :UInt32);
+
+  # Closes a window this connection opened: every call on it from then on fails with kCanceled,
+  # though a transfer already under way finishes. kNotFound for an id this connection did not open
+  # or has closed. A connection's windows close with it.
+  closeWindow @8 (window :UInt32) -> ();
 }

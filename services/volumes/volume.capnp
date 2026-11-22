@@ -18,7 +18,8 @@ interface VolumeRegistry {
   # the name.
   #
   # Each caller gets its own channel, for the reason the Loader's ServiceRegistry gives: two callers
-  # sharing an endpoint would read each other's replies.
+  # sharing an endpoint would read each other's replies. It is a window the disk's driver serves
+  # (Block.openWindow), so its transfers do not pass through this service.
   open @1 (name :Text) -> (volume :UInt32 $Rpc.handle(channel));
 
   # Generation zero returns immediately. A current generation waits until disk membership changes,

@@ -295,9 +295,11 @@ needs only the first. Growing a file writes nothing back unless the old end was
 inside a page, whose grant the format must then extend. The data reaches the device
 when the file is written back: on the writeback timer, `fsync`, or the last
 writable descriptor's `close`. Writeback collects up to 256 KB of a file's dirty
-pages at a time, and the reader sends that to the block device as 64 KB requests
-all at once, since a request costs about the same however much it moves; see
-`Reader::transfer` in [reader.cpp](../library/filesystem/reader.cpp).
+pages at a time, and the reader sends that to the block device all at once, in
+requests as large as the device moves in one (`maximumTransfer` in
+[block.capnp](../drivers/block.capnp): 128 KB on NVMe, 64 KB on VirtioBlock), since a
+request costs about the same however much it moves; see `Reader::transfer` in
+[reader.cpp](../library/filesystem/reader.cpp).
 
 `tools/run.py test aarch64 --headless --command-line measure=writes` writes a new
 file in writes of four sizes, 32 MB or 8,192 writes, whichever is less, to `/Home`
@@ -320,7 +322,7 @@ two thirds slower throughout, `/tmp` included, and is left out. The `Data.img` w
 not freshly built, and the 1 MB pass ran out of space at 29 MB. Writes of 4 KB, which toybox's `cp` makes, are bound by the two round
 trips. Writes of 256 bytes into one page are slower still on `/Home`, since each
 extends the grant of the page the last one ended in. Closing is mostly the
-transfers themselves, each a round trip through the partition layer and the driver,
+transfers themselves, each then a round trip through the partition layer and the driver,
 which copies through its DMA pool.
 
 Those runs stored each write through the file's mapping. On 2026-10-29, under
@@ -925,7 +927,15 @@ so the VFS probes what was written rather than trusting what it cached. See
 
 Each channel to a partition, opened or claimed, has a connection to the disk of its
 own, so the buffers its holder borrows are that channel's alone and return to the
-driver when it closes.
+driver when it closes. An opened channel is a window the driver serves
+(`Block.openWindow`), which Volumes opens on its own connection to the disk with the
+partition's first block and length: the driver applies the window's bounds, and the
+holder's transfers reach it directly rather than through Volumes, which forwarded
+every one, a round trip on its single thread each. Volumes closes a partition's
+windows when it is claimed, and the driver closes them all when Volumes' connection
+ends, as when the disk is withdrawn. A claim's channel is still served by Volumes,
+which forwards to the disk, so it sees the channel close and returns the partition;
+so is an opened one on a driver that does not open windows.
 
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes

@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/window.h"
 
 #include <virtio/pci.h>
 #include <virtio/queue.h>
@@ -464,15 +465,32 @@ class BlockService : public desktop::rpc::Block::Service {
 public:
   // No executor of its own. Slot handoffs and completions are delivered by the device's pump
   // through the device's executor.
-  explicit BlockService(BoundDevice &device) : device_(device) {}
+  BlockService(BoundDevice &device, desktop::block::Opener open, desktop::block::Window window)
+      : device_(device), open_(std::move(open)), window_(std::move(window)) {}
 
   desktop::base::rpc::Handled info(InfoContext context) override {
+    if (auto status = window_.usable(); status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    auto readOnly = device_.readOnly || window_.readOnly();
     context.results().setBlockSize(kBlockSize);
-    context.results().setBlockCount(device_.capacity);
-    context.results().setReadOnly(device_.readOnly);
+    context.results().setBlockCount(window_.blocks(device_.capacity));
+    context.results().setReadOnly(readOnly);
     context.results().setMedium(::Medium::VIRTIO);
-    context.results().setDiscards(device_.discardMost && !device_.readOnly);
+    context.results().setDiscards(device_.discardMost && !readOnly);
+    context.results().setMaximumTransfer(static_cast<uint32_t>(kSlotSize));
     context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled openWindow(OpenWindowContext context) override {
+    desktop::block::answerOpenWindow(window_, opened_, device_.capacity, open_, context);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    desktop::block::answerCloseWindow(opened_, context);
     co_return;
   }
 
@@ -495,8 +513,13 @@ public:
   }
 
   // The caller went: its buffers go with it, though a transfer still running holds its own until
-  // done.
-  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+  // done, and the windows it opened close.
+  static void ended(void *state) {
+    auto &service = *static_cast<BlockService *>(state);
+    service.buffers_.clear();
+    service.opened_.closeAll();
+    service.window_.ended();
+  }
 
   // Flushes the device's write-back cache, replying only once it is done.
   //
@@ -540,7 +563,7 @@ public:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
-    if (!device_.discardMost || device_.readOnly) {
+    if (!device_.discardMost || device_.readOnly || window_.readOnly()) {
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
@@ -550,8 +573,9 @@ public:
       co_return;
     }
 
-    if ((block >= device_.capacity) || (count > device_.capacity - block)) {
-      context.fail(desktop::SystemCallError::kOutOfBounds);
+    if (auto status = window_.place(block, count, device_.capacity, true, block);
+        status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -657,8 +681,9 @@ private:
       co_return;
     }
 
-    if ((block >= device_.capacity) || (count > device_.capacity - block)) {
-      context.fail(desktop::SystemCallError::kOutOfBounds);
+    if (auto status = window_.place(block, count, device_.capacity, writing, block);
+        status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -754,13 +779,17 @@ private:
   }
 
   BoundDevice &device_;
+  desktop::block::Opener open_;
+  desktop::block::Window window_;
+  desktop::block::Windows opened_;
   desktop::block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
 // destroyed first.
 struct Caller {
-  explicit Caller(BoundDevice &device) : service(device) {}
+  Caller(BoundDevice &device, desktop::block::Opener open, desktop::block::Window window)
+      : service(device, std::move(open), std::move(window)) {}
 
   BlockService service;
   std::unique_ptr<desktop::rpc::Block::Server> server;
@@ -773,20 +802,29 @@ public:
       : executor_(executor), device_(device) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
+    serve(context.paramHandles.client.take(), {});
+    context.reply();
+    co_return;
+  }
+
+  // Serves a caller, the Device Manager's or a window's.
+  void serve(desktop::base::Channel client, desktop::block::Window window) {
     // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
     });
 
-    auto caller = std::make_unique<Caller>(device_);
-    caller->server = std::make_unique<desktop::rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), caller->service);
+    auto caller = std::make_unique<Caller>(
+        device_,
+        [this](desktop::base::Channel opened, desktop::block::Window part) {
+          serve(std::move(opened), std::move(part));
+        },
+        std::move(window));
+    caller->server = std::make_unique<desktop::rpc::Block::Server>(executor_, std::move(client),
+                                                                   caller->service);
     caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
-
-    context.reply();
-    co_return;
   }
 
   // Holds new transfers, waits out the ones the device has, and resets it so it uses no memory

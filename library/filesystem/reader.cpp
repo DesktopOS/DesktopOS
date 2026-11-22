@@ -29,16 +29,18 @@ namespace {
 constexpr size_t kPageSize = 0x1000;
 
 // Buffer sizes, per pool. A read pool buffer holds what a format reads at once, and as much as one
-// page fault requests from the pager. A claimed buffer is larger: as much as one writeback collects
-// at once, which is 64 pages, one bit each in the mask the kernel returns, so a file is written
-// back in a quarter of the requests. Fills claim one too and use a quarter of it.
+// ordinary page fault requests from the pager. A claimed buffer is larger: as much as one writeback
+// collects at once, which is 64 pages, one bit each in the mask the kernel returns, so a file is
+// written back in a quarter of the requests, and as much as a fault in a program's code asks for
+// (services/files.md#reading-ahead).
 constexpr size_t kReadBufferSize = 16 * kPageSize;
 constexpr size_t kClaimBufferSize = 64 * kPageSize;
 
-// How much one request to the block device asks for. A larger transfer is sent as pieces of this
-// size, all at once; see transfer(). The block driver may move less per request and reports how
-// much, so the loops here work from `transferred`.
-constexpr size_t kPieceSize = 16 * kPageSize;
+// How much one request to the block device asks for, unless the device moves less in one
+// (Block.info's maximumTransfer): a larger transfer is sent as pieces of that size, all at once;
+// see transfer(). The block driver may still move less per request and reports how much, so the
+// loops here work from `transferred`.
+constexpr size_t kPieceSize = kClaimBufferSize;
 
 // Buffers per pool. Several, since the driver runs several transfers at once and the callers are
 // page faults. Each is lent by the block driver and mapped here while the volume is mounted, so
@@ -379,6 +381,7 @@ base::Async<bool> Reader::describe() {
     blockCount_ = 0;
     readOnly_ = false;
     discards_ = false;
+    pieceBlocks_ = kPieceSize / kPageSize;
     co_return true;
   }
 
@@ -394,7 +397,16 @@ base::Async<bool> Reader::describe() {
   // refuse writes for its own reasons, but nothing can allow them against this.
   readOnly_ = described.results().getReadOnly();
   discards_ = described.results().getDiscards() && !readOnly_;
-  co_return blockSize_ != 0;
+  if (!blockSize_) {
+    co_return false;
+  }
+
+  size_t piece = kPieceSize;
+  if (auto most = described.results().getMaximumTransfer(); most && (most < piece)) {
+    piece = most;
+  }
+  pieceBlocks_ = std::max<uint32_t>(1, static_cast<uint32_t>(piece / blockSize_));
+  co_return true;
 }
 
 // The parameters of one transfer in either direction. Reads and writes are separate generated
@@ -422,10 +434,10 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const Held &b
     state_->cacheDrop(block, count);
   }
 
-  // In pieces sent all at once, since a request costs a round trip through the partition layer and
-  // the driver however little it moves, and the driver runs several at once. Each piece starts
-  // here, runs until it waits for its first answer, and is collected in turn below.
-  auto piece = static_cast<uint32_t>(kPieceSize / blockSize_);
+  // In pieces sent all at once, since a request costs a round trip to the driver however little it
+  // moves, and the driver runs several at once. Each piece starts here, runs until it waits for its
+  // first answer, and is collected in turn below.
+  auto piece = pieceBlocks_;
   if (!piece || (count <= piece)) {
     co_return co_await transferPiece(block, count, buffer, offset, writing);
   }

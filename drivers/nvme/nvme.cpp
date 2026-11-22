@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/window.h"
 
 #include <pci/pci.h>
 
@@ -80,9 +81,11 @@ constexpr size_t kDmaPoolSize = 4 * 1024 * 1024;
 constexpr size_t kMaxQueues = 4;
 
 // How much each transfer moves, and how many each I/O queue may have outstanding: as many as its
-// share of the pool holds. File system reads are page faults, which wait for a slot rather than
-// being refused, as in VirtioBlock.
-constexpr size_t kSlotSize = 16 * kPageSize;
+// share of the pool holds, seven. File system reads are page faults, which wait for a slot rather
+// than being refused, as in VirtioBlock. A request costs its round trips through the callers and
+// this driver whatever it moves, so a slot holds half of the file system's largest reads, a
+// program's code faulted in 256 KiB at a time (services/files.md#reading-ahead).
+constexpr size_t kSlotSize = 32 * kPageSize;
 constexpr size_t kPrpListSize = (kSlotSize / kPageSize) * sizeof(uint64_t);
 constexpr size_t kQueueRegionSize =
     ((kDmaPoolSize - kAdminRegionSize) / kMaxQueues) & ~(kPageSize - 1);
@@ -413,10 +416,11 @@ private:
   size_t index_ = kNoSlot;
 };
 
-// What a caller that opens the disk gets. Its commands go through the I/O queue it was assigned.
+// What a caller that opens the disk gets, the whole disk or a window onto it. Its commands go
+// through the I/O queue it was assigned.
 class BlockService : public rpc::Block::Service {
 public:
-  explicit BlockService(Queue &queue) : queue_(queue) {}
+  BlockService(Queue &queue, block::Window window) : queue_(queue), window_(std::move(window)) {}
 
   base::rpc::Handled info(InfoContext context) override;
   base::rpc::Handled read(ReadContext context) override;
@@ -434,19 +438,28 @@ public:
     co_return;
   }
 
+  base::rpc::Handled openWindow(OpenWindowContext context) override;
+
+  base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    block::answerCloseWindow(opened_, context);
+    co_return;
+  }
+
   // The caller went: its buffers go with it, though a transfer still running holds its own until
-  // done, and its queue has one caller fewer.
+  // done, the windows it opened close, and its queue has one caller fewer.
   static void ended(void *state);
 
 private:
   Queue &queue_;
+  block::Window window_;
+  block::Windows opened_;
   block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
 // destroyed first.
 struct Caller {
-  explicit Caller(Queue &queue) : service(queue) {}
+  Caller(Queue &queue, block::Window window) : service(queue, std::move(window)) {}
 
   BlockService service;
   std::unique_ptr<rpc::Block::Server> server;
@@ -495,16 +508,17 @@ public:
   void join() { callers_.fetch_add(1, std::memory_order_relaxed); }
   void leave() { callers_.fetch_sub(1, std::memory_order_relaxed); }
 
-  // Answers a connecting caller, on the queue's thread.
-  void serve(base::Channel client) {
+  // Answers a connecting caller, on the queue's thread: the Device Manager's, which reaches the
+  // whole disk, or a window another caller opened.
+  void serve(base::Channel client, block::Window window = {}) {
     auto channel = std::make_shared<base::Channel>(std::move(client));
-    executor_.post([this, channel] {
+    executor_.post([this, channel, window = std::move(window)] {
       // Callers that have gone, with no call still being answered.
       std::erase_if(served_, [](const auto &caller) {
         return caller->server->finished() && caller->server->idle();
       });
 
-      auto caller = std::make_unique<Caller>(*this);
+      auto caller = std::make_unique<Caller>(*this, window);
       caller->server =
           std::make_unique<rpc::Block::Server>(executor_, std::move(*channel), caller->service);
       caller->server->onEnded(&BlockService::ended, &caller->service);
@@ -556,23 +570,44 @@ public:
   void retire() { live_ = false; }
   void created() { live_ = true; }
 
-  base::rpc::Handled info(rpc::Block::Service::InfoContext context) {
+  base::rpc::Handled info(rpc::Block::Service::InfoContext context, const block::Window &window) {
+    if (auto status = window.usable(); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
     context.results().setBlockSize(disk_.blockSize);
-    context.results().setBlockCount(disk_.capacity);
-    context.results().setReadOnly(false);
+    context.results().setBlockCount(window.blocks(disk_.capacity));
+    context.results().setReadOnly(window.readOnly());
     context.results().setMedium(::Medium::NVME);
-    context.results().setDiscards(disk_.deallocates);
+    context.results().setDiscards(disk_.deallocates && !window.readOnly());
+    context.results().setMaximumTransfer(static_cast<uint32_t>(mostTransfer()));
     context.reply();
     co_return;
   }
 
-  base::rpc::Handled read(rpc::Block::Service::ReadContext context, const block::Buffers &buffers) {
-    return transfer(std::move(context), buffers, false);
+  // The most one command moves: a slot, or less if the controller says so.
+  size_t mostTransfer() const {
+    auto most = kSlotSize;
+    if (disk_.maximumTransfer && (disk_.maximumTransfer < most)) {
+      most = disk_.maximumTransfer;
+    }
+    return most;
   }
 
-  base::rpc::Handled write(rpc::Block::Service::WriteContext context,
-                           const block::Buffers &buffers) {
-    return transfer(std::move(context), buffers, true);
+  // The disk's size in blocks, for a window's bounds.
+  uint64_t capacity() const { return disk_.capacity; }
+
+  // Serves a window a caller of this queue opened, on the queue with the fewest callers.
+  void open(base::Channel client, block::Window window);
+
+  base::rpc::Handled read(rpc::Block::Service::ReadContext context, const block::Buffers &buffers,
+                          const block::Window &window) {
+    return transfer(std::move(context), buffers, window, false);
+  }
+
+  base::rpc::Handled write(rpc::Block::Service::WriteContext context, const block::Buffers &buffers,
+                           const block::Window &window) {
+    return transfer(std::move(context), buffers, window, true);
   }
 
   // A controller without a volatile write cache has nothing to lose, so it is already flushed; one
@@ -607,11 +642,12 @@ public:
   }
 
   // Dataset Management with Deallocate, naming one range in the slot's payload.
-  base::rpc::Handled discard(rpc::Block::Service::DiscardContext context) {
+  base::rpc::Handled discard(rpc::Block::Service::DiscardContext context,
+                             const block::Window &window) {
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
-    if (!disk_.deallocates) {
+    if (!disk_.deallocates || window.readOnly()) {
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
@@ -621,8 +657,9 @@ public:
       co_return;
     }
 
-    if ((block >= disk_.capacity) || (count > disk_.capacity - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
+    if (auto status = window.place(block, count, disk_.capacity, true, block);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -777,10 +814,11 @@ private:
   // way if the controller cannot be brought back.
   base::Async<SystemCallError> issueTransfer(size_t index, Command command);
 
-  // The buffers are the calling connection's, which outlive the call: a connection's service is
-  // destroyed only once no call to it is being answered.
+  // The buffers and window are the calling connection's, which outlive the call: a connection's
+  // service is destroyed only once no call to it is being answered.
   template <typename Context>
-  base::rpc::Handled transfer(Context context, const block::Buffers &buffers, bool writing) {
+  base::rpc::Handled transfer(Context context, const block::Buffers &buffers,
+                              const block::Window &window, bool writing) {
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
@@ -790,18 +828,15 @@ private:
       co_return;
     }
 
-    if ((block >= disk_.capacity) || (count > disk_.capacity - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
+    if (auto status = window.place(block, count, disk_.capacity, writing, block);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
     // At most one slot, and at most what the controller accepts in one command. A caller wanting
     // more asks again from where the returned count leaves off.
-    auto most = kSlotSize;
-    if (disk_.maximumTransfer && (disk_.maximumTransfer < most)) {
-      most = disk_.maximumTransfer;
-    }
-    count = std::min<uint32_t>(count, static_cast<uint32_t>(most / disk_.blockSize));
+    count = std::min<uint32_t>(count, static_cast<uint32_t>(mostTransfer() / disk_.blockSize));
 
     auto length = static_cast<size_t>(count) * disk_.blockSize;
     std::shared_ptr<block::Buffer> buffer;
@@ -1904,19 +1939,35 @@ base::rpc::Handled DeviceServer::connect(ConnectContext context) {
 void BlockService::ended(void *state) {
   auto &service = *static_cast<BlockService *>(state);
   service.buffers_.clear();
+  service.opened_.closeAll();
+  service.window_.ended();
   service.queue_.leave();
 }
 
 base::rpc::Handled BlockService::info(InfoContext context) {
-  return queue_.info(std::move(context));
+  return queue_.info(std::move(context), window_);
 }
 
 base::rpc::Handled BlockService::read(ReadContext context) {
-  return queue_.read(std::move(context), buffers_);
+  return queue_.read(std::move(context), buffers_, window_);
 }
 
 base::rpc::Handled BlockService::write(WriteContext context) {
-  return queue_.write(std::move(context), buffers_);
+  return queue_.write(std::move(context), buffers_, window_);
+}
+
+base::rpc::Handled BlockService::openWindow(OpenWindowContext context) {
+  block::answerOpenWindow(
+      window_, opened_, queue_.capacity(),
+      [this](base::Channel client, block::Window window) {
+        queue_.open(std::move(client), std::move(window));
+      },
+      context);
+  co_return;
+}
+
+void Queue::open(base::Channel client, block::Window window) {
+  controller_.assign().serve(std::move(client), std::move(window));
 }
 
 base::rpc::Handled BlockService::flush(FlushContext context) {
@@ -1924,7 +1975,7 @@ base::rpc::Handled BlockService::flush(FlushContext context) {
 }
 
 base::rpc::Handled BlockService::discard(DiscardContext context) {
-  return queue_.discard(std::move(context));
+  return queue_.discard(std::move(context), window_);
 }
 
 bool SlotAwaiter::await_ready() {

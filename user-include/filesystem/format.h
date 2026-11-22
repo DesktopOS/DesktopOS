@@ -272,6 +272,9 @@ private:
   uint64_t blockCount_ = 0;
   bool readOnly_ = false;
   bool discards_ = false;
+
+  // Blocks per request to the device: what it moves in one, up to a claimed buffer.
+  uint32_t pieceBlocks_ = 0;
 };
 
 // The operations a file system format implements.

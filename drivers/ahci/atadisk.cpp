@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/window.h"
 
 #include <algorithm>
 #include <ata.capnp.h>
@@ -306,7 +307,8 @@ base::Task releaseLent(BoundDevice &device, std::vector<uint32_t> ids) {
 // are the controller's, lent on, so a transfer names one and nothing is copied here.
 class BlockService : public rpc::Block::Service {
 public:
-  explicit BlockService(BoundDevice &device) : device_(device) {}
+  BlockService(BoundDevice &device, block::Opener open, block::Window window)
+      : device_(device), open_(std::move(open)), window_(std::move(window)) {}
 
   // Allocated by the controller, which maps it, and lent on to the caller. Block's limits are
   // applied here, since the controller's connection is shared by every caller of this disk. A
@@ -385,10 +387,12 @@ public:
     co_return;
   }
 
-  // The caller went: its buffers go back to the controller.
+  // The caller went: its buffers go back to the controller, and the windows it opened close.
   static void ended(void *state) {
     auto &service = *static_cast<BlockService *>(state);
     service.ended_ = true;
+    service.opened_.closeAll();
+    service.window_.ended();
 
     std::vector<uint32_t> ids;
     for (const auto &lent : service.lent_) {
@@ -401,17 +405,31 @@ public:
   }
 
   base::rpc::Handled info(InfoContext context) override {
-    if (!device_.online) {
+    if (!device_.online || (window_.usable() != SystemCallError::kSuccess)) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
     context.results().setBlockSize(device_.blockSize);
-    context.results().setBlockCount(device_.blockCount);
-    context.results().setReadOnly(false);
+    context.results().setBlockCount(window_.blocks(device_.blockCount));
+    context.results().setReadOnly(window_.readOnly());
     context.results().setMedium(::Medium::ATA);
-    context.results().setDiscards(device_.trims);
+    context.results().setDiscards(device_.trims && !window_.readOnly());
+    context.results().setMaximumTransfer(
+        device_.largeAddress
+            ? device_.maximumTransfer
+            : std::min(device_.maximumTransfer, kSmallSectorLimit * device_.blockSize));
     context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled openWindow(OpenWindowContext context) override {
+    block::answerOpenWindow(window_, opened_, device_.blockCount, open_, context);
+    co_return;
+  }
+
+  base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    block::answerCloseWindow(opened_, context);
     co_return;
   }
 
@@ -491,8 +509,9 @@ public:
       co_return;
     }
 
-    if ((block >= device_.blockCount) || (count > device_.blockCount - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
+    if (auto status = window_.place(block, count, device_.blockCount, true, block);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -555,8 +574,9 @@ private:
       co_return;
     }
 
-    if ((block >= device_.blockCount) || (count > device_.blockCount - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
+    if (auto status = window_.place(block, count, device_.blockCount, writing, block);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -619,6 +639,9 @@ private:
   base::Executor &executor() const { return *device_.executor; }
 
   BoundDevice &device_;
+  block::Opener open_;
+  block::Window window_;
+  block::Windows opened_;
 
   // The controller's buffers this caller holds, and what they count against Block's limits,
   // including allocations still awaiting the controller.
@@ -631,7 +654,8 @@ private:
 // One caller's connection. The server is declared after the service it answers through, so it is
 // destroyed first.
 struct Caller {
-  explicit Caller(BoundDevice &device) : service(device) {}
+  Caller(BoundDevice &device, block::Opener open, block::Window window)
+      : service(device, std::move(open), std::move(window)) {}
 
   BlockService service;
   std::unique_ptr<rpc::Block::Server> server;
@@ -648,19 +672,29 @@ public:
       co_return;
     }
 
+    serve(context.paramHandles.client.take(), {});
+    context.reply();
+    co_return;
+  }
+
+  // Serves a caller, the Device Manager's or a window's.
+  void serve(base::Channel client, block::Window window) {
     // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
     });
 
-    auto caller = std::make_unique<Caller>(device_);
-    caller->server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), caller->service);
+    auto caller = std::make_unique<Caller>(
+        device_,
+        [this](base::Channel opened, block::Window part) {
+          serve(std::move(opened), std::move(part));
+        },
+        std::move(window));
+    caller->server =
+        std::make_unique<rpc::Block::Server>(executor_, std::move(client), caller->service);
     caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
   }
 
   // Replies once the disk is flushed and in standby. See prepare().

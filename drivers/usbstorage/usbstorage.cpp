@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/window.h"
 
 #include <algorithm>
 #include <array>
@@ -426,19 +427,32 @@ SystemCallError commandError(CommandOutcome outcome) {
 
 class BlockService : public rpc::Block::Service {
 public:
-  BlockService(base::Executor &executor, BoundDevice &device)
-      : device_(device), transport_(executor, device) {}
+  BlockService(base::Executor &executor, BoundDevice &device, block::Opener open,
+               block::Window window)
+      : device_(device), transport_(executor, device), open_(std::move(open)),
+        window_(std::move(window)) {}
 
   base::rpc::Handled info(InfoContext context) override {
-    if (!device_.online) {
+    if (!device_.online || (window_.usable() != SystemCallError::kSuccess)) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
     context.results().setBlockSize(device_.blockSize);
-    context.results().setBlockCount(device_.blockCount);
-    context.results().setReadOnly(device_.readOnly);
+    context.results().setBlockCount(window_.blocks(device_.blockCount));
+    context.results().setReadOnly(device_.readOnly || window_.readOnly());
     context.results().setMedium(::Medium::USB);
+    context.results().setMaximumTransfer(static_cast<uint32_t>(kTransferSize));
     context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled openWindow(OpenWindowContext context) override {
+    block::answerOpenWindow(window_, opened_, device_.blockCount, open_, context);
+    co_return;
+  }
+
+  base::rpc::Handled closeWindow(CloseWindowContext context) override {
+    block::answerCloseWindow(opened_, context);
     co_return;
   }
 
@@ -461,8 +475,13 @@ public:
   }
 
   // The caller went: its buffers go with it, though a transfer still running holds its own until
-  // done.
-  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+  // done, and the windows it opened close.
+  static void ended(void *state) {
+    auto &service = *static_cast<BlockService *>(state);
+    service.buffers_.clear();
+    service.opened_.closeAll();
+    service.window_.ended();
+  }
 
   // SCSI has UNMAP, which this driver does not send: few bridges between USB and a drive support
   // it, and a stick that did would have to be asked which limits it has first.
@@ -511,8 +530,9 @@ private:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
-    if ((block >= device_.blockCount) || (count > device_.blockCount - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
+    if (auto status = window_.place(block, count, device_.blockCount, writing, block);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     auto maximum = static_cast<uint32_t>(kTransferSize / device_.blockSize);
@@ -574,13 +594,17 @@ private:
 
   BoundDevice &device_;
   StorageTransport transport_;
+  block::Opener open_;
+  block::Window window_;
+  block::Windows opened_;
   block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
 // destroyed first.
 struct Caller {
-  Caller(base::Executor &executor, BoundDevice &device) : service(executor, device) {}
+  Caller(base::Executor &executor, BoundDevice &device, block::Opener open, block::Window window)
+      : service(executor, device, std::move(open), std::move(window)) {}
 
   BlockService service;
   std::unique_ptr<rpc::Block::Server> server;
@@ -597,19 +621,29 @@ public:
       co_return;
     }
 
+    serve(context.paramHandles.client.take(), {});
+    context.reply();
+    co_return;
+  }
+
+  // Serves a caller, the Device Manager's or a window's.
+  void serve(base::Channel client, block::Window window) {
     // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
     });
 
-    auto caller = std::make_unique<Caller>(executor_, device_);
-    caller->server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), caller->service);
+    auto caller = std::make_unique<Caller>(
+        executor_, device_,
+        [this](base::Channel opened, block::Window part) {
+          serve(std::move(opened), std::move(part));
+        },
+        std::move(window));
+    caller->server =
+        std::make_unique<rpc::Block::Server>(executor_, std::move(client), caller->service);
     caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
   }
 
   // Holds every command from now until resume, by taking the lock each one takes, which also waits

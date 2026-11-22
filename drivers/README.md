@@ -580,8 +580,11 @@ pageset's source and whether it is revocable (see
 [object.h](../common-include/base/system/object.h)), but a lent buffer also saves
 each transfer a handle duplicate, a check and a map and unmap.
 
-The Volumes service opens a disk connection of its own for each partition channel,
-so a partition's holder holds that connection's buffers alone and closing the
+The Volumes service gives each partition channel a disk connection of its own: a
+window onto the disk the driver serves (`Block.openWindow` in
+[block.capnp](block.capnp)), whose bounds, block numbering and read-only flag
+[block/window.h](block/window.h) applies, or for a claim a connection Volumes forwards
+to. So a partition's holder holds that connection's buffers alone and closing the
 channel returns them. AtaDisk lends what Ahci allocates through
 [AtaPort](ata.capnp), applying Block's limits per caller itself, since only the
 controller copies.
@@ -1095,10 +1098,11 @@ volume, so separate volumes can use separate queues, but one volume's commands
 always share one.
 
 The Device Manager's 4 MB pool holds the admin queue and its one-page buffer, then
-an equal region per I/O queue: its submission and completion queues and fifteen
-64 KB transfer slots, each with its own PRP list. A transfer copies between a slot
+an equal region per I/O queue: its submission and completion queues and seven
+128 KB transfer slots, each with its own PRP list. A transfer copies between a slot
 and the caller's lent buffer as VirtioBlock's does, limited to the slot and to the
-controller's MDTS. Up to fifteen are outstanding on each queue, and a transfer
+controller's MDTS, which `Block.info` reports as its `maximumTransfer`. Up to seven
+are outstanding on each queue, and a transfer
 arriving when all of its queue's are busy waits for one, even if another queue has
 some free. `Block.flush` sends Flush, on the caller's queue, when the controller
 reports a volatile write cache, and succeeds at once when it has none. Flush covers
