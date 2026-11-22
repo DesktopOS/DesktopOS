@@ -287,16 +287,16 @@ The client's count is exact. The service's comes from a call made before and aft
 the run, so it includes about one extra round trip spread over 200. With `rpc`
 tracing on, each call's span adds two clock reads to the client's count.
 
-Measured 2026-11-08 under HVF with QEMU 11.1.2 on an Apple M4 Mac mini, 4 processors
-and 1 GiB, a test build, three runs of `tools/run.py test aarch64 --headless --tests
+Measured 2026-11-21 under HVF with QEMU 11.1.3 on an Apple M4 Mac mini, 4 processors
+and 2 GiB, a test build, three runs of `tools/run.py test aarch64 --headless --tests
 "RPC benchmark"` with nothing else running. Times are the range of the three medians in
 microseconds; calls are per round trip, client and service. TCG timings of this path vary
 widely between boots, so under TCG compare the call counts, which repeat exactly.
 
 | Client | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|
-| Edge-triggered reader, outbox | 12.0-12.5 | 20.0-21.2 | 1.99, 1.99 | 2.00, 2.00 |
-| Blocking client (`channelCall`) | 10.4-11.2 | 18.1-19.3 | 0.99, 1.99 | 0.99, 1.99 |
+| Edge-triggered reader, outbox | 8.2-9.1 | 18.4-19.2 | 1.99, 1.99 | 2.00-2.02, 1.99 |
+| Blocking client (`channelCall`) | 8.8-9.4 | 18.2-18.9 | 0.99-1.00, 1.99-2.00 | 0.99, 1.99-2.00 |
 
 A service's side of a round trip makes two calls: the wait, which writes the reply it
 left and returns the next message's packet, and reading the message. An executor client's
