@@ -181,6 +181,15 @@ public:
   SystemCallError reply(const MessageHeader &header, capnp::MessageBuilder &payload,
                         const Handle *handles, size_t handleCount);
 
+  // As send() with no limit, for a call, but leaving the write for the executor's next wait as
+  // reply() does when the call carries no handles, so the thread it wakes takes this one's
+  // processor as the caller blocks. A call with handles is written now, so that a refusal leaves
+  // them with the caller as rpc::Client::Awaiter::sent promises. A write refused at the wait, for
+  // anything but room, is reported to onFailure with the call's header, a closed peer included, so
+  // the call fails as one refused here would.
+  SystemCallError call(const MessageHeader &header, capnp::MessageBuilder &payload,
+                       const Handle *handles, size_t handleCount);
+
   // Whether nothing is kept.
   bool empty() const;
 
@@ -202,6 +211,10 @@ public:
   struct State;
 
 private:
+  // reply() and call(): `isCall` says which, for how a refusal at the wait is reported.
+  SystemCallError leaveForWait(const MessageHeader &header, capnp::MessageBuilder &payload,
+                               const Handle *handles, size_t handleCount, bool isCall);
+
   std::shared_ptr<State> state_;
 };
 } // namespace desktop::base::rpc

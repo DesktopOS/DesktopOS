@@ -193,11 +193,16 @@ thread for the round trip.
 ## Replying and waiting
 
 A server's reply is usually the last thing a handler does before the loop goes back to
-waiting, so [`Outbox::reply`](../user-include/base/rpc/message.h) leaves it for the
-thread's next wait (`Executor::writeAtWait`). `channelWriteWait`
+waiting, and a call is usually awaited as soon as it is made, so
+[`Outbox::reply`](../user-include/base/rpc/message.h) and `Outbox::call`, which
+`Client::call` uses, leave the message for the thread's next wait
+(`Executor::writeAtWait`). `channelWriteWait`
 ([channel.h](../common-include/base/system/channel.h)) then writes it and waits on the
 port in one system call, and the thread the write wakes takes this processor when the
 wait blocks ([handing a processor over](../kernel/scheduling.md#handing-a-processor-over)).
+A request passed along a chain of services, as a block read goes from a filesystem through
+the Volumes service to the disk driver, then runs each hop on the processor the last one
+leaves, rather than interrupting an idle one for each.
 
 The message is written earlier when anything else this thread does could overtake it:
 before another coroutine is resumed; before any other RPC write or blocking call on this
@@ -212,8 +217,11 @@ channel is full when it is written it is kept and written later; refused for ano
 reason, its handles are closed and it is reported to `onFailure`, except when the peer
 has closed.
 
-Only replies are left for the wait. A call's `send()` writes at once, since callers may
-do other work before they await it, and some send a call they never await at all.
+A call that carries handles is written at once, so a refused write leaves them with the
+caller, as `Client::Awaiter::sent` promises. One left for the wait counts as sent: a refusal
+there for anything but room fails the call through the outbox's `onFailure`, a closed peer
+included. Work a coroutine does between making a call and awaiting it delays the call, as
+work after a reply delays the reply, until the coroutine suspends.
 
 The batch `channelWriteWait` returns is whatever the port holds, as `portWait` returns.
 Delivering the woken message itself, seL4's reply-and-receive, would need the kernel to
@@ -287,12 +295,12 @@ widely between boots, so under TCG compare the call counts, which repeat exactly
 
 | Client | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|
-| Edge-triggered reader, outbox | 12.0-12.5 | 20.0-21.2 | 2.99, 1.99 | 3.00, 1.99 |
+| Edge-triggered reader, outbox | 12.0-12.5 | 20.0-21.2 | 1.99, 1.99 | 2.00, 2.00 |
 | Blocking client (`channelCall`) | 10.4-11.2 | 18.1-19.3 | 0.99, 1.99 | 0.99, 1.99 |
 
 A service's side of a round trip makes two calls: the wait, which writes the reply it
 left and returns the next message's packet, and reading the message. An executor client's
-makes three, since its write is its own call. A [blocking client](#blocking-calls) makes
+makes two as well: the wait, which writes the call it left, and reading the reply. A [blocking client](#blocking-calls) makes
 one, `channelCall`. A level binding would cost a second wait and an empty read on each
 side; see [waiting on objects](#waiting-on-objects).
 

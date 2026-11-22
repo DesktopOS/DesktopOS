@@ -179,6 +179,10 @@ void unclaimedResult(Checks &checks) {
   request.setName("unclaimed");
   auto sending = request.send();
 
+  // This thread plays the service, and reads the call without waiting in the executor, which is
+  // where a call is otherwise written (library/executor.md#replying-and-waiting).
+  base::Executor::flushWrites();
+
   base::rpc::Message incoming;
   if (incoming.receive(pair.second.handle()) == SystemCallError::kSuccess &&
       incoming.validate(rpc::TestService::kInterfaceId) == base::rpc::HeaderError::kValid) {

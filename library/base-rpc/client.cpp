@@ -206,7 +206,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 
   SystemCallError status;
   try {
-    status = outbox_->send(header, request, handles, handleCount, Outbox::Limit::kNone);
+    status = outbox_->call(header, request, handles, handleCount);
   } catch (...) {
     release(pending);
     throw;

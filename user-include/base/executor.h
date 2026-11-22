@@ -145,9 +145,10 @@ public:
   // flushWrites is called, so nothing else this thread does through an executor runs ahead of it.
   // A thread holds at most one; the caller flushes first.
   //
-  // For a reply and nothing else, since it waits until the code that sends it goes back to its
-  // executor, and a thread that blocks somewhere other than in an executor's wait or an RPC call
-  // first needs to call flushWrites. See library/executor.md#replying-and-waiting.
+  // For a reply, or a call its sender will await, and nothing else, since it waits until the code
+  // that sends it goes back to its executor, and a thread that blocks somewhere other than in an
+  // executor's wait or an RPC call first needs to call flushWrites. See
+  // library/executor.md#replying-and-waiting.
   static void writeAtWait(const WriteAtWait &write);
 
   // Writes the message writeAtWait left, if any.

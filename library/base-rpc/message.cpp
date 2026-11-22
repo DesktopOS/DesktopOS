@@ -41,10 +41,11 @@ struct Buffers {
   // Where send() assembles each message.
   std::vector<uint64_t> outgoing;
 
-  // A reply left for this thread's next wait (Executor::writeAtWait): the outbox it came from, and
-  // the handles it carries. Its bytes are in `outgoing`, so anything else assembling there flushes
-  // it first.
+  // A reply or call left for this thread's next wait (Executor::writeAtWait): the outbox it came
+  // from, which of the two it is, and the handles it carries. Its bytes are in `outgoing`, so
+  // anything else assembling there flushes it first.
   std::shared_ptr<Outbox::State> replying;
+  bool replyIsCall = false;
   size_t replyBytes = 0;
   size_t replyHandleCount = 0;
   Handle replyHandles[kMaxMessageHandles];
@@ -752,13 +753,16 @@ static SystemCallError keep(const std::shared_ptr<Outbox::State> &shared, KeptMe
   return SystemCallError::kSuccess;
 }
 
-// Reports how a reply left for the wait went. Written, it is done. Refused for room, it is kept and
-// counts as written, as any message a full channel refuses does. Refused for anything else, its
-// handles are still this process's, and it is reported as a kept message would be.
+// Reports how a reply or call left for the wait went. Written, it is done. Refused for room, it is
+// kept and counts as written, as any message a full channel refuses does. Refused for anything
+// else, its handles are still this process's, and it is reported as a kept message would be; a
+// call is reported for a closed peer too, since its caller is waiting for an answer that will not
+// come, where a reply's caller learns of the closed channel from its reader.
 static void replyFinished(void *context, SystemCallError status) {
   auto &buffers = *static_cast<Buffers *>(context);
   auto owner = std::move(buffers.replying);
   auto &state = *owner;
+  auto isCall = std::exchange(buffers.replyIsCall, false);
 
   auto *words = buffers.outgoing.data();
   auto bytes = buffers.replyBytes;
@@ -777,7 +781,7 @@ static void replyFinished(void *context, SystemCallError status) {
 
     MessageHeader header;
     memcpy(&header, words, sizeof(header));
-    if ((status != SystemCallError::kPeerClosed) && state.alive && state.failed) {
+    if ((isCall || (status != SystemCallError::kPeerClosed)) && state.alive && state.failed) {
       state.failed(state.failedState, header, status);
     }
   }
@@ -790,6 +794,19 @@ static void replyFinished(void *context, SystemCallError status) {
 
 SystemCallError Outbox::reply(const MessageHeader &header, capnp::MessageBuilder &payload,
                               const Handle *handles, size_t handleCount) {
+  return leaveForWait(header, payload, handles, handleCount, false);
+}
+
+SystemCallError Outbox::call(const MessageHeader &header, capnp::MessageBuilder &payload,
+                             const Handle *handles, size_t handleCount) {
+  if (handleCount) {
+    return send(header, payload, handles, handleCount, Limit::kNone);
+  }
+  return leaveForWait(header, payload, handles, handleCount, true);
+}
+
+SystemCallError Outbox::leaveForWait(const MessageHeader &header, capnp::MessageBuilder &payload,
+                                     const Handle *handles, size_t handleCount, bool isCall) {
   Executor::flushWrites();
 
   auto &state = *state_;
@@ -808,6 +825,7 @@ SystemCallError Outbox::reply(const MessageHeader &header, capnp::MessageBuilder
   }
 
   kept->replying = state_;
+  kept->replyIsCall = isCall;
   kept->replyBytes = bytes;
   kept->replyHandleCount = handleCount;
   if (handleCount) {

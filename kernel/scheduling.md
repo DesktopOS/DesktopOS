@@ -286,8 +286,10 @@ its account, idle or preempted.
   takes the queued thread just the same.
 
 `channelCall` and `channelWriteWait` hold one from before their write until their wait.
-A plain `channelWrite` does not: nothing says what its thread does next. The
-[RPC benchmark](../library/executor.md#rpc-cost) measures the result.
+A plain `channelWrite` does not: nothing says what its thread does next. An executor
+leaves its replies and its calls without handles for its next wait, so they go out through
+`channelWriteWait` ([replying and waiting](../library/executor.md#replying-and-waiting)).
+The [RPC benchmark](../library/executor.md#rpc-cost) measures the result.
 
 # Timers and preemption
 
