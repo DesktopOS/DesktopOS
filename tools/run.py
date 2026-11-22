@@ -1275,8 +1275,11 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
 
 # The disk tools/run.py --install installs onto, shaped as the laptop's SSD is for an install: an EFI system partition
 # holding a file of another system's, which the install must keep, and two empty system slots with room for the system
-# volume to grow into. See kernel/disk-boot-proposal.md.
+# volume to grow into. See kernel/disk-boot-proposal.md. Its EFI system partition holds three sets of boot files at once
+# while the second boot's reinstall writes one beside the two installed, each about 17 MB in a test build, with room
+# for them to grow.
 INSTALL_DISK = "Install.disk"
+INSTALL_ESP_SIZE = 128 * 1024 * 1024
 INSTALL_SLOT_SIZE = 256 * 1024 * 1024
 
 
@@ -1292,6 +1295,8 @@ def make_install_disk(directory: str) -> str:
                 os.path.join(ROOT, "tools", "mkdiskimage.py"),
                 "--output",
                 disk,
+                "--esp-size",
+                str(INSTALL_ESP_SIZE),
                 "--esp-label",
                 "EFI",
                 "--esp-serial",
@@ -1334,11 +1339,14 @@ def install_drive(disk: str, boot: bool) -> list[str]:
     return ["-drive", f"if=none,format=raw,id=install0,discard=unmap,file={disk}", "-device", device]
 
 
-def installed_command(directory: str, disk: str) -> list[str]:
-    """The second boot of --install: the build's usual machine, with the simulated radio's uplink the installed command
-    line expects, and Install.disk in place of the boot disk and the system volume. The data volume stays, since the
-    suite writes to it."""
+def installed_command(directory: str, disk: str, bluetooth: int | None) -> list[str]:
+    """The later boots of --install: the build's usual machine, with the simulated radio's uplink and, when the first
+    boot had one, the Bluetooth controller at RootCanal's HCI port `bluetooth`, which the installed command line
+    expects, and Install.disk in place of the boot disk and the system volume. The data volume stays, since the suite
+    writes to it."""
     command = add_wireless_uplink(qemu_command(directory, False))
+    if bluetooth:
+        command = add_bluetooth(command, bluetooth)
     kept = []
     at = 0
     while at < len(command):
@@ -1950,6 +1958,7 @@ def main() -> int:
         command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
 
     line = arguments.command_line
+    bluetooth = None
 
     # After --command-line's words, so they do not conflict: the Loader takes the last occurrence, and --trace is the
     # more specific request.
@@ -2075,7 +2084,7 @@ def main() -> int:
             if arguments.install and result == 0:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
-                second = installed_command(directory, install_disk)
+                second = installed_command(directory, install_disk, bluetooth and bluetooth[0])
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)
@@ -2089,7 +2098,7 @@ def main() -> int:
                 spend_boot_count(
                     install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
                 )
-                third = installed_command(directory, install_disk)
+                third = installed_command(directory, install_disk, bluetooth and bluetooth[0])
                 if arguments.memory:
                     set_memory(third, arguments.memory)
                 result = run_qemu([*third, "-display", "none"], directory, arguments, environment)
