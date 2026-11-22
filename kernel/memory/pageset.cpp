@@ -1429,16 +1429,25 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   auto [first, count] = pageRange(offset, size);
   from.pageRange(fromOffset, size);
 
-  auto unanswered = [](size_t, size_t, physaddr_t slot) { return !answered(slot); };
+  // Pages already answered, present or failed, are skipped and their source pages left alone. A
+  // fault, File.allocate or another supply got there first, which a prefetch or read-ahead running
+  // alongside faults expects. Refusing the whole range instead had the pager supply it again a page
+  // at a time, each present page refused in turn.
+  std::vector<bool> wanted(count, false);
   {
     Spinlock::Region lock(pagesLock_);
     if (detached_) {
       throw InvalidOperationException();
     }
 
-    if (!slots_.visit(first, count, unanswered)) {
-      throw AlreadyExistsException();
-    }
+    slots_.visit(first, count, [&](size_t index, size_t pages, physaddr_t slot) {
+      if (!answered(slot)) {
+        for (size_t i = 0; i < pages; ++i) {
+          wanted[index - first + i] = true;
+        }
+      }
+      return true;
+    });
   }
 
   // Frames are moved, not copied. Each is taken from the source before being unmapped from the
@@ -1449,6 +1458,10 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
 
   try {
     for (size_t i = 0; i < count; ++i) {
+      if (!wanted[i]) {
+        continue;
+      }
+
       auto at = fromOffset + i * kPageSize;
 
       // An unproduced source page is produced now, so supplying from an untouched buffer supplies
@@ -1471,16 +1484,29 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
       throw InvalidOperationException();
     }
 
-    if (!slots_.visit(first, count, unanswered)) {
-      throw AlreadyExistsException();
+    // Every slot taken for gets an entry before any is written, so running out of memory here
+    // supplies nothing rather than part of the range.
+    for (size_t i = 0; i < count;) {
+      if (!arrived[i]) {
+        ++i;
+        continue;
+      }
+
+      auto run = size_t{1};
+      while ((i + run < count) && arrived[i + run]) {
+        ++run;
+      }
+
+      reserveSlots(first + i, run);
+      i += run;
     }
 
-    // Every slot gets an entry before any is written, so running out of memory here supplies
-    // nothing rather than part of the range.
-    reserveSlots(first, count);
+    // A page answered since it was looked at keeps that answer, and its frame is freed below.
     for (size_t i = 0; i < count; ++i) {
-      settle(first + i, arrived[i], PagerCommand::kRead, finished);
-      arrived[i] = 0;
+      if (arrived[i] && !answered(slots_.get(first + i))) {
+        settle(first + i, arrived[i], PagerCommand::kRead, finished);
+        arrived[i] = 0;
+      }
     }
   } catch (...) {
     for (auto physical : arrived) {
@@ -1490,6 +1516,12 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
     }
 
     throw;
+  }
+
+  for (auto physical : arrived) {
+    if (physical) {
+      freePage(physical);
+    }
   }
 
   // Outside the lock, since finishing wakes threads and must not happen under the fault path's

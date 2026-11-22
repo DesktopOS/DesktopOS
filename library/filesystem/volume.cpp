@@ -467,9 +467,9 @@ struct Volume::State {
   base::Async<bool> readBytes(File &file, uint64_t offset, uint64_t length, uint8_t *into,
                               const Held *device);
 
-  // Gives the kernel a run of a file's pages from a buffer. A page already present, which
-  // File.allocate supplies past a file's old end while a fill of the same page can be under way,
-  // is skipped rather than failing the run and leaving its other faulters waiting.
+  // Gives the kernel a run of a file's pages from a buffer. The kernel skips a page already
+  // present, which File.allocate supplies past a file's old end while a fill of the same page can
+  // be under way, and a page a fault had while a prefetch read it.
   bool supplyPages(File &file, uint64_t offset, const base::PagesetRef &from, uint64_t at,
                    uint64_t length);
 
@@ -2657,7 +2657,7 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
       co_return;
     }
 
-    // Pages a fault has had meanwhile are present already, and supplyPages leaves them.
+    // Pages a fault has had meanwhile are present already, and the kernel leaves them.
     file = files[index].get();
     if (!active || file->released || !supplyPages(*file, at, scratch.pages(), 0, piece)) {
       co_return;
@@ -2667,20 +2667,8 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
 
 bool Volume::State::supplyPages(File &file, uint64_t offset, const base::PagesetRef &from,
                                 uint64_t at, uint64_t length) {
-  auto supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset, from.handle(),
-                                         at, length);
-  if (supplied != SystemCallError::kExists) {
-    return supplied == SystemCallError::kSuccess;
-  }
-
-  for (uint64_t done = 0; done < length; done += kPageSize) {
-    supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset + done,
-                                      from.handle(), at + done, kPageSize);
-    if ((supplied != SystemCallError::kSuccess) && (supplied != SystemCallError::kExists)) {
-      return false;
-    }
-  }
-  return true;
+  return base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset, from.handle(), at,
+                                length) == SystemCallError::kSuccess;
 }
 
 base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length) {

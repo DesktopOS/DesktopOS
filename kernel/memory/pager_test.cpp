@@ -97,6 +97,29 @@ void pagerSelfTest() {
              (failed.error == SystemCallError::kUnexpected),
          "A pager did not retain a permanent page failure");
 
+  // Supplying over pages already answered, as a prefetch does over pages faults had first,
+  // installs only the missing page: the present and failed ones keep their answers, and their
+  // source pages stay where they were.
+  auto overlap = Pageset::createAnonymous(4 * kPagerPageSize);
+  overlap->allocate(0, 4 * kPagerPageSize);
+  auto overlapFirst = overlap->fault(0, false);
+  auto overlapLast = overlap->fault(3 * kPagerPageSize, false);
+  *static_cast<uint8_t *>(physicalAddressToVirtual(overlapFirst.physical)) = 0x5c;
+  *static_cast<uint8_t *>(physicalAddressToVirtual(overlapLast.physical)) = 0x3e;
+  target->supply(0, *overlap, 0, 4 * kPagerPageSize);
+
+  auto overlapKept = target->fault(0, false);
+  auto stillFailed = target->fault(2 * kPagerPageSize, false);
+  auto overlapFilled = target->fault(3 * kPagerPageSize, false);
+  auto untaken = overlap->fault(0, false);
+  expect((overlapKept.kind == PagesetFault::Kind::kReady) &&
+             (overlapKept.physical == supplied.physical) &&
+             (stillFailed.kind == PagesetFault::Kind::kFailed) &&
+             (overlapFilled.kind == PagesetFault::Kind::kReady) &&
+             (*static_cast<uint8_t *>(physicalAddressToVirtual(overlapFilled.physical)) == 0x3e) &&
+             finished(first.request) && (untaken.physical == overlapFirst.physical),
+         "Supplying over answered pages did not install only the missing one");
+
   // Claiming pages of a paged pageset always succeeds: every offset exists from creation, so
   // pagesetAlloc has nothing to do.
   target->allocate(0, 4 * kPagerPageSize);

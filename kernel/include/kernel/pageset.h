@@ -422,7 +422,8 @@ public:
 
   // Moves a page-aligned range from `from` into this pageset's pages that are awaiting an answer,
   // and wakes their waiters. Supplying more than was requested is allowed, which is how readahead
-  // works.
+  // works. Pages the pager has already answered, present or failed, are skipped, and their source
+  // pages left where they are.
   //
   // Frames are moved, not copied. The source keeps its size and claims but loses the pages, so its
   // mappings must be torn down (using the reverse map) and will fault in fresh zero pages. Copying
