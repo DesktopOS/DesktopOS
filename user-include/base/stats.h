@@ -248,6 +248,57 @@ struct Network {
   std::vector<NetworkProtocol> protocols;
 };
 
+// How many submissions one program made to a GPU's ring since its driver started, and the
+// microseconds they held it, each counted once it retires. The program is named as the driver knows
+// the maker of its context, or empty for the driver's own work.
+struct GpuWork {
+  std::string application;
+  uint64_t submissions = 0;
+  uint64_t microseconds = 0;
+};
+
+// One ring a GPU's clients' work runs on: "graphics ring", "video decode ring".
+struct GpuRing {
+  std::string name;
+  uint32_t pending = 0;
+
+  // How long it has sat empty, zero while it holds work.
+  uint64_t idleMicroseconds = 0;
+  std::vector<GpuWork> work;
+
+  // What every program's submissions held it for, in all.
+  uint64_t workMicroseconds() const {
+    uint64_t total = 0;
+    for (const auto &each : work) {
+      total += each.microseconds;
+    }
+    return total;
+  }
+};
+
+// One GPU and what its driver reports of its use; see services/stats/stats.capnp.
+struct Gpu {
+  // "gpu/0", the driver's service name, and what the driver calls the device.
+  std::string name;
+  std::string driver;
+  std::string device;
+
+  // Whether the driver gave a reading; without one the rest is zero and there are no rings.
+  bool reports = false;
+
+  // MHz, zero where unknown.
+  uint32_t graphicsClock = 0;
+  uint32_t fabricClock = 0;
+
+  // The percent of recent time the graphics engine was busy, by the GPU's own firmware, or -1.
+  int busy = -1;
+  bool graphicsOn = false;
+  std::vector<GpuRing> rings;
+
+  // When the reading was taken, on the uptime's clock.
+  uint64_t upMicroseconds = 0;
+};
+
 // Everything one screen needs, read as close together in time as separate calls allow.
 //
 // One struct rather than several calls because most callers want more than one part, and all want
@@ -261,6 +312,7 @@ struct Snapshot {
   Allocator allocator;
   Network network;
   Energy energy;
+  std::vector<Gpu> gpus;
   uint64_t upMicroseconds = 0;
 };
 
@@ -278,6 +330,9 @@ Export bool readNetwork(Network &into);
 
 // True with `available` false where the processor has no energy counters.
 Export bool readEnergy(Energy &into);
+
+// Every GPU, with what its driver reports of its use.
+Export bool readGpus(std::vector<Gpu> &into);
 
 // The threads of one process. False if no live process has that ID, including one that exited since
 // it was listed.
@@ -298,6 +353,7 @@ struct Wanted {
   bool allocator = true;
   bool network = true;
   bool energy = true;
+  bool gpus = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

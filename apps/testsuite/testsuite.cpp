@@ -21651,6 +21651,26 @@ static int useStats() {
     debugf("  %d of the library's reads from four threads at once failed.\n", failed.load());
     ++failures;
   }
+
+  // Every GPU the Device Manager bound is listed by its name and driver, whether or not the driver
+  // reports its use, and one whose driver does says when it was read.
+  std::vector<desktop::stats::Gpu> gpus;
+  std::vector<desktop::stats::Device> bound;
+  if (!desktop::stats::readGpus(gpus) || !desktop::stats::readDevices(bound, "gpu") ||
+      gpus.size() != bound.size()) {
+    debugf("  the GPUs listed do not match the gpu devices bound.\n");
+    ++failures;
+  } else {
+    for (size_t index = 0; index < gpus.size(); ++index) {
+      const auto &gpu = gpus[index];
+      if (gpu.name != bound[index].name || gpu.driver != bound[index].driver ||
+          (gpu.reports && !gpu.upMicroseconds)) {
+        debugf("  %s is listed with the wrong name or driver, or with no time read.\n",
+               bound[index].name.c_str());
+        ++failures;
+      }
+    }
+  }
   return failures;
 }
 

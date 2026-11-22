@@ -8,6 +8,7 @@
  **********************************************************/
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -19,6 +20,9 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
+#include <gpu.capnp.h>
+#include <gpu.rpc.h>
+#include <map>
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -26,6 +30,7 @@
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
+#include <string>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
@@ -518,7 +523,148 @@ public:
     co_return;
   }
 
+  // Each GPU's reading, relayed from its driver. What every GPU reports is gathered before the
+  // reply is built, a GPU at a time, since each is a call to its driver.
+  base::rpc::Handled gpus(GpusContext context) override {
+    auto *registry = co_await reachDevices();
+    if (!registry) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto describe = registry->describeRequest();
+    describe.setClass("gpu");
+    auto described = co_await describe.send();
+    if (!described.ok()) {
+      context.fail(described.status());
+      co_return;
+    }
+
+    struct Work {
+      std::string application;
+      uint64_t submissions = 0, microseconds = 0;
+    };
+    struct Ring {
+      std::string name;
+      uint32_t pending = 0;
+      uint64_t idle = 0;
+      std::vector<Work> work;
+    };
+    struct Reading {
+      std::string name, driver, device;
+      bool reports = false;
+      uint32_t graphicsClock = 0, fabricClock = 0;
+      int8_t busy = -1;
+      bool graphicsOn = false;
+      std::vector<Ring> rings;
+      uint64_t up = 0;
+    };
+    std::vector<Reading> readings;
+    for (auto device : described.results().getDevices()) {
+      readings.push_back({.name = device.getName().cStr(), .driver = device.getDriver().cStr()});
+    }
+
+    for (auto &reading : readings) {
+      auto gpu = co_await reachGpu(*registry, reading.name);
+      if (!gpu) {
+        continue;
+      }
+      reading.device = gpu->device;
+      auto answer = co_await gpu->client.powerSampleRequest().send();
+      reading.up = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                             base::MonotonicClock::now().time_since_epoch())
+                                             .count());
+      if (!answer.ok()) {
+        continue;
+      }
+      auto results = answer.results();
+      reading.reports = true;
+      reading.graphicsClock = results.getGraphicsClock();
+      reading.fabricClock = results.getFabricClock();
+      reading.busy = results.getBusy();
+      reading.graphicsOn = results.getGraphicsOn();
+      for (auto ring : results.getRings()) {
+        Ring into{ring.getName().cStr(), ring.getPending(), ring.getIdleNow(), {}};
+        for (auto work : ring.getWork()) {
+          into.work.push_back(
+              {work.getApplication().cStr(), work.getSubmissions(), work.getMicroseconds()});
+        }
+        reading.rings.push_back(std::move(into));
+      }
+    }
+
+    auto listed = context.results().initGpus(static_cast<unsigned>(readings.size()));
+    for (unsigned index = 0; index < listed.size(); ++index) {
+      const auto &reading = readings[index];
+      auto into = listed[index];
+      into.setName(reading.name.c_str());
+      into.setDriver(reading.driver.c_str());
+      into.setDevice(reading.device.c_str());
+      into.setReports(reading.reports);
+      into.setGraphicsClock(reading.graphicsClock);
+      into.setFabricClock(reading.fabricClock);
+      into.setBusy(reading.busy);
+      into.setGraphicsOn(reading.graphicsOn);
+      into.setUpMicroseconds(reading.up);
+      auto rings = into.initRings(static_cast<unsigned>(reading.rings.size()));
+      for (unsigned at = 0; at < rings.size(); ++at) {
+        const auto &ring = reading.rings[at];
+        rings[at].setName(ring.name.c_str());
+        rings[at].setPending(ring.pending);
+        rings[at].setIdleMicroseconds(ring.idle);
+        auto work = rings[at].initWork(static_cast<unsigned>(ring.work.size()));
+        for (unsigned program = 0; program < work.size(); ++program) {
+          work[program].setApplication(ring.work[program].application.c_str());
+          work[program].setSubmissions(ring.work[program].submissions);
+          work[program].setMicroseconds(ring.work[program].microseconds);
+        }
+      }
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
+  // A GPU's connection, opened through the Device Manager on first use and kept, with what its
+  // driver calls the device. Opened again once its driver has ended. Shared, as the network
+  // connection is, so a caller's call still waiting keeps the connection it was made on.
+  struct GpuConnection {
+    GpuConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Gpu::kInterfaceId), client(transport) {
+      transport.start();
+    }
+
+    base::rpc::Client transport;
+    rpc::Gpu::Client client;
+    std::string device;
+  };
+
+  base::Async<std::shared_ptr<GpuConnection>> reachGpu(rpc::DeviceRegistry::Client &registry,
+                                                       const std::string &name) {
+    if (auto found = gpus_.find(name);
+        found != gpus_.end() && !base::connectionLost(found->second->transport)) {
+      co_return found->second;
+    }
+    gpus_.erase(name);
+
+    auto request = registry.openRequest();
+    request.setName(name.c_str());
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logError("Could not open %s: %ld.", name.c_str(), static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+
+    auto gpu = std::make_shared<GpuConnection>(executor_, opened.handles.device.take());
+    auto capabilities = co_await gpu->client.capabilitiesRequest().send();
+    if (capabilities.ok()) {
+      gpu->device = capabilities.results().getDevice().cStr();
+    }
+    gpus_[name] = gpu;
+    co_return gpu;
+  }
+
   // The network service connection, kept like the namespace connection but opened again once the
   // network service has ended, which starts it again (see library/loader.md#when-a-service-ends).
   // Shared, so a caller's call still waiting keeps the connection it was made on.
@@ -617,6 +763,9 @@ private:
 
   bool networkReached_ = false;
   std::shared_ptr<NetworkConnection> network_;
+
+  // By the Device Manager's name for each GPU.
+  std::map<std::string, std::shared_ptr<GpuConnection>> gpus_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

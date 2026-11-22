@@ -105,6 +105,23 @@ Snapshot sample() {
                  .packageMicrojoules = 52000000,
                  .cores = {{.processor = 0, .microjoules = 9000000},
                            {.processor = 2, .microjoules = 7000000}}};
+  from.gpus = {
+      {.name = "gpu/0",
+       .driver = "driver.amdgpu",
+       .device = "Radeon Vega 8",
+       .reports = true,
+       .graphicsClock = 400,
+       .fabricClock = 1200,
+       .busy = 12,
+       .graphicsOn = true,
+       .rings = {{.name = "graphics ring",
+                  .pending = 2,
+                  .idleMicroseconds = 0,
+                  .work = {{.application = "Compositor", .submissions = 30, .microseconds = 4000},
+                           {.application = "", .submissions = 2, .microseconds = 100}}}},
+       .upMicroseconds = 9000000},
+      {.name = "gpu/1", .driver = "driver.virtio-gpu", .device = "virtio-gpu"},
+  };
   from.devices = {
       {.name = "block/0",
        .deviceClass = "block",
@@ -327,6 +344,27 @@ void checkNames() {
   auto without = from;
   without.energy = {};
   check("no energy counters", text::namedValue(without, "energy.package", value), false);
+
+  check("a GPU's name", text::namedValue(from, "gpu.0.name", value), true);
+  check("its device name", value, "gpu/0");
+  check("a GPU's busy percent", text::namedValue(from, "gpu.0.busy", value), true);
+  check("that percent", value, "12");
+  check("a ring's time", text::namedValue(from, "gpu.0.ring.0.time", value), true);
+  check("summed over its programs", value, "4100");
+  check("a ring's submissions", text::namedValue(from, "gpu.0.ring.0.submissions", value), true);
+  check("also summed", value, "32");
+  check("a program's time", text::namedValue(from, "gpu.0.ring.0.program.0.time", value), true);
+  check("that program's", value, "4000");
+  check("a program's name", text::namedValue(from, "gpu.0.ring.0.program.0.name", value), true);
+  check("as the driver names it", value, "Compositor");
+  // A GPU whose driver reports nothing has its names, and no figures that would look measured.
+  check("an unreporting GPU's driver", text::namedValue(from, "gpu.1.driver", value), true);
+  check("its service", value, "driver.virtio-gpu");
+  check("an unreporting GPU's clock", text::namedValue(from, "gpu.1.clock.graphics", value), false);
+  check("a GPU past the end", text::namedValue(from, "gpu.2.name", value), false);
+  check("a GPU needs the GPUs", text::wantedFor("gpu.0.busy").gpus, true);
+  check("a GPU needs no processes", text::wantedFor("gpu.0.busy").processes, false);
+  check("memory wants no GPUs", text::wantedFor("memory.free").gpus, false);
 
   check("a process name", text::namedValue(from, "process.1.name", value), true);
   check("process name value", value, "Vfs");

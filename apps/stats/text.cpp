@@ -232,6 +232,53 @@ std::vector<std::pair<std::string, std::string>> energyValues(const Energy &of) 
   return values;
 }
 
+// What each GPU's driver reports: gpu.N.name, .driver and .device for every GPU, and where the
+// driver gives a reading, the clocks in MHz (clock.graphics, clock.fabric), the firmware's busy
+// percent where it has one, whether the graphics engine is on, and per ring gpu.N.ring.M.name,
+// .pending, .idle, and .submissions and .time summed over its programs, then per program
+// gpu.N.ring.M.program.K.name, .submissions and .time. Times are microseconds since the driver
+// started.
+std::vector<std::pair<std::string, std::string>> gpuValues(const std::vector<Gpu> &of) {
+  std::vector<std::pair<std::string, std::string>> values;
+  for (size_t index = 0; index < of.size(); ++index) {
+    const auto &gpu = of[index];
+    auto prefix = "gpu." + decimal(index) + ".";
+    values.emplace_back(prefix + "name", gpu.name);
+    values.emplace_back(prefix + "driver", gpu.driver);
+    values.emplace_back(prefix + "device", gpu.device);
+    if (!gpu.reports) {
+      continue;
+    }
+    values.emplace_back(prefix + "clock.graphics", decimal(gpu.graphicsClock));
+    values.emplace_back(prefix + "clock.fabric", decimal(gpu.fabricClock));
+    if (gpu.busy >= 0) {
+      values.emplace_back(prefix + "busy", decimal(static_cast<uint64_t>(gpu.busy)));
+    }
+    values.emplace_back(prefix + "on", gpu.graphicsOn ? "1" : "0");
+    for (size_t at = 0; at < gpu.rings.size(); ++at) {
+      const auto &ring = gpu.rings[at];
+      auto ringPrefix = prefix + "ring." + decimal(at) + ".";
+      uint64_t submissions = 0;
+      for (const auto &work : ring.work) {
+        submissions += work.submissions;
+      }
+      values.emplace_back(ringPrefix + "name", ring.name);
+      values.emplace_back(ringPrefix + "pending", decimal(ring.pending));
+      values.emplace_back(ringPrefix + "idle", decimal(ring.idleMicroseconds));
+      values.emplace_back(ringPrefix + "submissions", decimal(submissions));
+      values.emplace_back(ringPrefix + "time", decimal(ring.workMicroseconds()));
+      for (size_t program = 0; program < ring.work.size(); ++program) {
+        const auto &work = ring.work[program];
+        auto programPrefix = ringPrefix + "program." + decimal(program) + ".";
+        values.emplace_back(programPrefix + "name", work.application);
+        values.emplace_back(programPrefix + "submissions", decimal(work.submissions));
+        values.emplace_back(programPrefix + "time", decimal(work.microseconds));
+      }
+    }
+  }
+  return values;
+}
+
 struct NamedProcess {
   const char *name;
   std::string (*read)(const Process &of, uint64_t pageSize);
@@ -546,7 +593,8 @@ Wanted wantedFor(const char *name) {
                    .devices = false,
                    .allocator = false,
                    .network = false,
-                   .energy = false};
+                   .energy = false,
+                   .gpus = false};
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
@@ -555,7 +603,8 @@ Wanted wantedFor(const char *name) {
             .devices = true,
             .allocator = true,
             .network = true,
-            .energy = true};
+            .energy = true,
+            .gpus = true};
   }
 
   auto group = firstComponent(name);
@@ -576,6 +625,8 @@ Wanted wantedFor(const char *name) {
     wanted.network = true;
   } else if (group == "energy") {
     wanted.energy = true;
+  } else if (group == "gpu") {
+    wanted.gpus = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
@@ -697,6 +748,13 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
     }
   }
 
+  for (const auto &[gpu, value] : gpuValues(from.gpus)) {
+    if (name == gpu) {
+      into = value;
+      return true;
+    }
+  }
+
   if (indexedName(name, "allocator.region", index, rest)) {
     if (index >= from.allocator.regions.size()) {
       return false;
@@ -792,6 +850,12 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
   }
 
   for (const auto &[name, value] : energyValues(from.energy)) {
+    if (underPrefix(name, prefix)) {
+      to(name, value);
+    }
+  }
+
+  for (const auto &[name, value] : gpuValues(from.gpus)) {
     if (underPrefix(name, prefix)) {
       to(name, value);
     }

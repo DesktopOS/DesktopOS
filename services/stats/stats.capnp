@@ -55,6 +55,60 @@ interface Stats {
   # own counters, and the uptime they were read at. kNoCall where the processor has none, which is
   # everywhere but AMD family 17h and later. See kernel/energy.md.
   energy @9 () -> (packageMicrojoules :UInt64, cores :List(CoreEnergy), upMicroseconds :UInt64);
+
+  # Every GPU the Device Manager has bound, and what its driver says of its use: the clocks and load
+  # now, and what each ring its clients' work runs on has done since the driver started, by program.
+  # Relayed from the drivers (Gpu.powerSample in drivers/gpu.capnp), which count them; a GPU whose
+  # driver has nothing to report, as no driver but AMD's does, is listed with `reports` false.
+  gpus @10 () -> (gpus :List(GpuInfo));
+}
+
+# One GPU and what its driver reports of its use.
+struct GpuInfo {
+  # The Device Manager's name for it, "gpu/0", the service of the driver that took it, and what the
+  # driver calls the device.
+  name @0 :Text;
+  driver @1 :Text;
+  device @2 :Text;
+
+  # Whether the driver gave a reading. Without one the figures below are zero and there are no
+  # rings.
+  reports @3 :Bool;
+
+  # The clocks now, in MHz, zero where unknown.
+  graphicsClock @4 :UInt32;
+  fabricClock @5 :UInt32;
+
+  # The percent of recent time the graphics engine was busy, as the GPU's own firmware reports it,
+  # or -1 where it does not.
+  busy @6 :Int8;
+
+  # Whether the graphics engine is powered, rather than gated off to save power.
+  graphicsOn @7 :Bool;
+  rings @8 :List(GpuRingInfo);
+
+  # When the reading was taken, on the uptime's clock, to difference the rings' times against.
+  upMicroseconds @9 :UInt64;
+}
+
+# One ring a GPU's clients' work runs on: what the driver calls it, "graphics ring" or "video decode
+# ring"; how many submissions it holds; how long it has sat empty, zero while it holds work; and
+# what each program's submissions held it for.
+struct GpuRingInfo {
+  name @0 :Text;
+  pending @1 :UInt32;
+  idleMicroseconds @2 :UInt64;
+  work @3 :List(GpuWorkInfo);
+}
+
+# How many submissions one program made to a ring since its driver started, and how long they held
+# it, each from reaching the head of the ring to retiring, which is when the driver learns it
+# completed, so a submission still running counts nothing yet. The program is named as the driver
+# knows the maker of its context, or is empty for the driver's own work.
+struct GpuWorkInfo {
+  application @0 :Text;
+  submissions @1 :UInt64;
+  microseconds @2 :UInt64;
 }
 
 # One core's energy since boot. Processors sharing a core share its counter, so a core is listed once,

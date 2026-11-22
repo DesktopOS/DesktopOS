@@ -248,6 +248,47 @@ base::Task readNetworkFrom(base::Executor &executor, rpc::Stats::Client &stats, 
   executor.stop();
 }
 
+base::Task readGpusFrom(base::Executor &executor, rpc::Stats::Client &stats, std::vector<Gpu> &into,
+                        bool &ok) {
+  auto answer = co_await stats.gpusRequest().send();
+  if (!answer.ok()) {
+    base::logError("Reading the GPUs failed with %ld.", static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getGpus()) {
+    Gpu gpu{
+        .name = entry.getName().cStr(),
+        .driver = entry.getDriver().cStr(),
+        .device = entry.getDevice().cStr(),
+        .reports = entry.getReports(),
+        .graphicsClock = entry.getGraphicsClock(),
+        .fabricClock = entry.getFabricClock(),
+        .busy = entry.getBusy(),
+        .graphicsOn = entry.getGraphicsOn(),
+        .rings = {},
+        .upMicroseconds = entry.getUpMicroseconds(),
+    };
+    for (auto ring : entry.getRings()) {
+      GpuRing listed{.name = ring.getName().cStr(),
+                     .pending = ring.getPending(),
+                     .idleMicroseconds = ring.getIdleMicroseconds(),
+                     .work = {}};
+      for (auto work : ring.getWork()) {
+        listed.work.push_back({.application = work.getApplication().cStr(),
+                               .submissions = work.getSubmissions(),
+                               .microseconds = work.getMicroseconds()});
+      }
+      gpu.rings.push_back(std::move(listed));
+    }
+    into.push_back(std::move(gpu));
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readEnergyFrom(base::Executor &executor, rpc::Stats::Client &stats, Energy &into,
                           bool &ok) {
   auto answer = co_await stats.energyRequest().send();
@@ -583,6 +624,12 @@ bool readEnergy(Energy &into) {
   });
 }
 
+bool readGpus(std::vector<Gpu> &into) {
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readGpusFrom(executor, stats, into, ok);
+  });
+}
+
 bool read(Snapshot &into, const Wanted &wanted) {
   auto ok = true;
 
@@ -618,6 +665,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.energy) {
     ok = readEnergy(into.energy) && ok;
+  }
+
+  if (wanted.gpus) {
+    ok = readGpus(into.gpus) && ok;
   }
 
   return ok;

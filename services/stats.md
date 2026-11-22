@@ -1,7 +1,7 @@
 # System statistics
 
 The Stats service combines kernel accounting with information from VFS, Volumes,
-the Device Manager and the network service. The synchronous client is in `library/base-cpp/stats.cpp`;
+the Device Manager, the GPU drivers and the network service. The synchronous client is in `library/base-cpp/stats.cpp`;
 `apps/stats` contains `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `lsdev` and
 `df`. The service reuses connections but does not cache query results.
 
@@ -184,6 +184,32 @@ interface.
 `sysctl` names interfaces by position, `net.interface.N.received.bytes`, and
 protocols by name, `net.tcp.errors`. The `net` tool reads configuration from the
 network service directly rather than through Stats.
+
+## GPUs
+
+`Stats.gpus` lists every device of the `gpu` class the Device Manager bound, by its name and its
+driver's service, and relays what each driver says of its use (`Gpu.powerSample` in
+[gpu.capnp](../drivers/gpu.capnp)): what the driver calls the device, the graphics and fabric clocks,
+the percent of recent time the graphics engine was busy as the GPU's own firmware counts it, whether
+the engine is powered, and for each ring clients' work runs on, how many submissions it holds, how
+long it has sat empty, and how many submissions each program made to it since the driver started
+and how long they held it. Stats opens each GPU through the Device Manager the first time it is asked
+and keeps the connection, as it keeps the others, and stamps each reading with the uptime it was
+taken at, so a caller differences two readings' ring times against the uptimes between them.
+
+A submission is counted once it retires, so a ring's time trails the work it is running, and a
+program is named as the driver knows the maker of its context. Only the
+[AMD driver](../drivers/amdgpu/README.md) reports; any other GPU is listed with `reports` false and
+nothing else, and `gpupower` reads the same accounting from the driver directly, with each ring's
+idle stretches as well.
+
+`sysctl` names a GPU by position, `gpu.N.name`, `.driver` and `.device`, and where its driver reports,
+`gpu.N.clock.graphics` and `clock.fabric` in MHz, `gpu.N.busy` where the firmware counts it,
+`gpu.N.on`, and per ring `gpu.N.ring.M.name`, `.pending`, `.idle`, and `.submissions` and `.time`
+summed over its programs, then each program's as `gpu.N.ring.M.program.K.name`, `.submissions` and
+`.time`, in microseconds since the driver started.
+
+## Subscriptions
 
 Stats has no subscription API. Refreshing clients own their timers; device and
 volume membership watches remain in the services that maintain those collections.

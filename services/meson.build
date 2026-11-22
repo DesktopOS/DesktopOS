@@ -183,7 +183,7 @@ program_schemas += {
   'TmpFs': ['filesystem', 'service_registry', 'logger'],
   'PosixFs': ['filesystem', 'terminal', 'vfs', 'time', 'network', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
-  'Stats': ['stats', 'vfs', 'device', 'network', 'service_registry', 'logger'],
+  'Stats': ['stats', 'vfs', 'device', 'gpu', 'network', 'service_registry', 'logger'],
 }
 
 # The icon names for the frame pictures and the pointer; see icons/meson.build.
