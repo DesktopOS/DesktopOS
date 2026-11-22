@@ -692,6 +692,9 @@ struct Span {
   uintptr_t start = 0;
   uintptr_t limit = 0;
   uintptr_t scratch = 0;
+
+  // Where the segment's bytes from the file end, past which it is zero-filled.
+  uintptr_t fileEnd = 0;
   desktop::MemoryPermissions permissions = desktop::MemoryPermissions::kReadWrite;
 
   // The target process's reservation, where the pages are finally mapped. Borrowed from the
@@ -733,18 +736,50 @@ struct Placement {
   // The process being built, which pays for every page made for it here.
   desktop::ProcessHandle payer;
 
+  // Which span the last lookup found, tried first: an object's relocations are applied together,
+  // and most fall in its data segment, so a lookup is rarely a search.
+  size_t lastSpan = 0;
+
+  // Whether `span` holds [address, address + size): within the file's bytes for one at its file's
+  // base, which is all a reference copy holds.
+  static bool holds(const Span &span, uintptr_t address, size_t size) {
+    // Test the lower bound before the subtraction in the third test; an address past the end
+    // would wrap it to a huge value that every size fits in.
+    auto end = span.image ? span.fileLimit : span.limit;
+    return (address >= span.start) && (address < end) && (size <= end - address);
+  }
+
   // The span holding [address, address + size), or null.
   Span *spanAt(uintptr_t address, size_t size) {
-    for (auto &span : spans) {
-      // Test the lower bound before the subtraction in the third test; an address past the end
-      // would wrap it to a huge value that every size fits in.
-      auto end = span.image ? span.fileLimit : span.limit;
-      if ((address >= span.start) && (address < end) && (size <= end - address)) {
-        return &span;
+    if ((lastSpan < spans.size()) && holds(spans[lastSpan], address, size)) {
+      return &spans[lastSpan];
+    }
+
+    for (size_t index = 0; index < spans.size(); ++index) {
+      if (holds(spans[index], address, size)) {
+        lastSpan = index;
+        return &spans[index];
       }
     }
 
     return nullptr;
+  }
+
+  // Adds `base` to the word at `address` in place, as a packed relative relocation does: false,
+  // changing nothing, unless the word is in memory this process fills, within the bytes it copied
+  // from the file. Those are the file's still, since packed relocations are an object's first.
+  bool addBase(uintptr_t address, uint64_t base) {
+    auto *span = spanAt(address, sizeof(uint64_t));
+    if (!span || span->reference || (address + sizeof(uint64_t) > span->fileEnd)) {
+      return false;
+    }
+
+    auto *word = reinterpret_cast<uint8_t *>(span->scratch + (address - span->start));
+    uint64_t value = 0;
+    memcpy(&value, word, sizeof(value));
+    value += base;
+    memcpy(word, &value, sizeof(value));
+    return true;
   }
 
   // Makes the pages of `span` that [offset, offset + size) touches this process's own, copied from
@@ -873,6 +908,7 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
     Span span;
     span.start = start;
     span.limit = limit;
+    span.fileEnd = address + phdr.p_filesz;
     span.permissions = (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadWriteExecute
                                              : desktop::MemoryPermissions::kReadWrite;
     span.vmar = vmar;
@@ -1112,10 +1148,16 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
   };
 
   // Packed relative relocations, which an image's reference copy already holds as the leading
-  // relative ones of the table below. Each adds the base to the word it names, read from the file,
-  // which is where its segment's bytes came from.
+  // relative ones of the table below. Each adds the base to the word it names, which holds the
+  // file's value still, in place (Placement::addBase), or else read from the file, which is where
+  // its segment's bytes came from. Chromium's are about a million, so each is a few instructions.
   if (!reused) {
     auto relocate = [&](uintptr_t offset) {
+      if (placement.addBase(object.base + offset, object.base)) {
+        ++applied;
+        return;
+      }
+
       auto *word = static_cast<const uint64_t *>(object.at(offset, sizeof(uint64_t)));
       uint64_t value = 0;
       if (word) {
