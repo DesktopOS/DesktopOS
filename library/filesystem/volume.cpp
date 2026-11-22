@@ -2398,16 +2398,16 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
 
 base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t length,
                                            uint8_t *into, const Held *device) {
-  // Covers what the reads below do not: holes, short files, and the slack at the end of the last
-  // cluster. map() promises bytes past the file's length read as zero, and volumes do not clear
-  // slack, so zero here.
-  memset(into, 0, length);
-
+  // What the reads below do not cover reads as zero: holes, short files, and the slack at the end
+  // of the last cluster. map() promises bytes past the file's length read as zero, and volumes do
+  // not clear slack.
+  //
   // A file whose bytes are not stored in their final form, or a format that moves bytes itself.
   // There is no location to ask for, so the format produces them into the buffer, which is why
   // this is a separate entry point. See services/files.md.
   auto ok = true;
   if (file.compressed || format->movesBytes()) {
+    memset(into, 0, length);
     ok = co_await format->fetch(*reader, file.inode, offset, length, into);
   } else if (!device) {
     ok = false;
@@ -2449,6 +2449,20 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
         segments.push_back({where.block, blocks, done});
       }
       done += uint64_t{blocks} * blockSize;
+    }
+
+    // Only what no segment covers is zeroed. The buffer's pages are usually new, since supplying
+    // the last read's moved them out, so touching the rest would only make this process take them
+    // and zero them again before the device's bytes replaced them.
+    uint64_t covered = 0;
+    for (const auto &segment : segments) {
+      if (segment.offset > covered) {
+        memset(into + covered, 0, segment.offset - covered);
+      }
+      covered = segment.offset + uint64_t{segment.count} * blockSize;
+    }
+    if (length > covered) {
+      memset(into + covered, 0, length - covered);
     }
 
     ok = ok && (segments.empty() || co_await reader->readSegments(segments, *device));
