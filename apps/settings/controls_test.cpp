@@ -1476,6 +1476,203 @@ void icons() {
         "the bolt and the plug take the percentage's place");
 }
 
+// A tab control: its tabs along its top, the chosen one taller and wider and the page's content
+// inside its margin; a press, the arrows, Home and End, and Control with Tab or the page keys
+// choosing; one Tab stop before the page; and what an accessibility provider sees and sets.
+void tabControls() {
+  ui::Lifetime owner;
+  ui::State<std::string> chosen("first");
+  int changes = 0;
+  std::vector<ui::TabPage> pages = {{"first", "First"}, {"second", "Second"}, {"third", "Third"}};
+  auto view = [&] {
+    auto content = ui::button(chosen.get() + "-button", "Go", {owner.token(), [] {}});
+    return ui::column("window", {ui::tabs("tabs", pages, chosen.bind(), std::move(content),
+                                          {owner.token(), [&] { ++changes; }}),
+                                 ui::button("after", "After", {owner.token(), [] {}})});
+  };
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return float(text.size()) * 8; });
+  check(tree.update(view()), "a tab control's declaration is accepted");
+  tree.layout(400, 300, 0);
+  const auto *node = tree.find("tabs");
+  auto strip = ui::TabStrip::of(tree, *node);
+  const auto b = node->bounds;
+  check(strip.tabs.size() == 3 && strip.chosen == 0, "a tab control has a tab for each page");
+  check(strip.tabs[0].x == b.x && strip.tabs[0].y == b.y && strip.tabs[0].width == 56 &&
+            strip.tabs[0].height == 22,
+        "the chosen tab stands 2 taller and 2 wider either side, reaching the edge");
+  check(strip.tabs[1].x == b.x + 54 && strip.tabs[1].y == b.y + 2 && strip.tabs[1].width == 60 &&
+            strip.tabs[1].height == 19,
+        "the others are as wide as their titles and their padding, below the chosen one's top");
+  check(strip.page.y == b.y + 21 && strip.content.x == b.x + 9 && strip.content.y == b.y + 30,
+        "the page starts on the strip's last row, and its content inside its edge and margin");
+  const auto *content = tree.find("tabs/first-button");
+  check(content && content->bounds.x == strip.content.x && content->bounds.y == strip.content.y,
+        "the chosen page's content is laid out in the page");
+  check(b.height == 21 + 18 + 22, "a tab control is as tall as its strip, page and content");
+
+  check(tree.press(strip.tabs[1].x + 4, strip.tabs[1].y + 4) && chosen.get() == "second" &&
+            changes == 1 && ui::names(tree.focus(), "tabs"),
+        "a press on a tab chooses it, runs the action and focuses the tabs");
+  tree.release(strip.tabs[1].x + 4, strip.tabs[1].y + 4);
+  tree.update(view());
+  check(tree.find("tabs/second-button") && !tree.find("tabs/first-button"),
+        "the page shows what the application declares for the chosen tab");
+  check(tree.key(ui::Key::Right) && chosen.get() == "third", "Right chooses the next tab");
+  tree.update(view());
+  check(!tree.key(ui::Key::Right) && chosen.get() == "third", "and stops at the last");
+  check(tree.key(ui::Key::Home) && chosen.get() == "first", "Home chooses the first");
+  check(tree.key(ui::Key::End) && chosen.get() == "third", "End the last");
+  check(tree.key(ui::KeyPress{.key = ui::Key::Tab, .control = true}) && chosen.get() == "first",
+        "Control+Tab chooses the next, wrapping around");
+  check(tree.key(ui::KeyPress{.key = ui::Key::Tab, .shift = true, .control = true}) &&
+            chosen.get() == "third",
+        "and with Shift the previous");
+  check(tree.key(ui::KeyPress{.key = ui::Key::PageUp, .control = true}) && chosen.get() == "second",
+        "as Control+Page Up does");
+  tree.update(view());
+  tree.key(ui::Key::Tab);
+  check(ui::names(tree.focus(), "second-button"), "Tab moves from the tabs into the page");
+  check(!tree.press(b.x + 200, b.y + 60), "a press on the page's empty face is not the tabs'");
+
+  auto semantics = tree.semantics("tabs");
+  check(semantics && semantics->role == ui::Role::Tabs && semantics->value == "Second" &&
+            semantics->options.size() == 3 && semantics->settable,
+        "an accessibility provider sees the chosen tab's title and the titles");
+  check(tree.set("tabs", "Third") && chosen.get() == "third", "and chooses one by its title");
+  check(tree.act("tabs", ui::Act::Decrement) && chosen.get() == "second", "or a step either way");
+
+  chosen.set("missing");
+  tree.update(view());
+  check(ui::TabStrip::of(tree, *tree.find("tabs")).chosen == 0,
+        "a binding naming no tab shows the first chosen");
+  ui::Tree repeated;
+  check(!repeated.update(ui::tabs("tabs", {{"a", "A"}, {"a", "B"}}, chosen.bind(),
+                                  ui::label("content", "Content"))),
+        "tabs sharing a key are refused");
+}
+
+// A graph draws its series over a field and grid, newest at the right; a stacked one draws each
+// series on the last; a meter fills its bar to its level; and a graph icon draws its picture and
+// a graph beside it.
+void graphsAndMeters() {
+  auto faces = ui::Faces::open(kFamily, 14, 120);
+  check(faces != nullptr, "fonts loaded for the graphs");
+  if (!faces) {
+    return;
+  }
+  const ui::Colors colors;
+  constexpr uint32_t kWidth = 120, kHeight = 110;
+  // What a tree of `element` paints, as rows of pixels.
+  auto painted = [&](ui::Element element) {
+    std::vector<uint32_t> pixels(size_t(kWidth) * kHeight, 0);
+    auto target = drawing::wrapRaster({pixels.data(), kWidth, kHeight, kWidth * 4});
+    if (!target) {
+      check(false, "graph raster created");
+      return pixels;
+    }
+    ui::Tree tree;
+    tree.update(ui::column("window", {std::move(element)}));
+    tree.layout(kWidth, kHeight, 0);
+    check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), colors),
+          "graph painted");
+    return pixels;
+  };
+  // How many pixels in rows `top` to `bottom`, columns `left` to `right`, are neither the field's
+  // nor the face's nor the grid's: those a series drew.
+  auto inked = [&](const std::vector<uint32_t> &pixels, uint32_t left, uint32_t right, uint32_t top,
+                   uint32_t bottom) {
+    size_t count = 0;
+    for (auto y = top; y < bottom; ++y) {
+      for (auto x = left; x < right; ++x) {
+        auto pixel = pixels[size_t(y) * kWidth + x];
+        count += pixel != drawing::opaque(colors.window) && pixel != drawing::opaque(colors.face) &&
+                         pixel != drawing::opaque(colors.latched)
+                     ? 1
+                     : 0;
+      }
+    }
+    return count;
+  };
+
+  {
+    ui::Tree tree;
+    tree.update(ui::column("window", {ui::graph("graph", "Use", {}), ui::meter("level", "L", 0)}));
+    tree.layout(kWidth, kHeight, 0);
+    check(tree.find("graph")->bounds.height == 100 && tree.find("level")->bounds.height == 18,
+          "a graph is 100 units tall and a meter 18, unless declared otherwise");
+  }
+
+  // A quarter of the way up, held for the newest ten of sixty samples.
+  ui::Graph low;
+  low.series.push_back({std::vector<float>(10, 0.25f), std::nullopt, "Use"});
+  low.lines = 0;
+  low.every = 0;
+  low.value = "25%";
+  auto pixels = painted(ui::graph("graph", "Use", low));
+  check(inked(pixels, 100, 118, 76, 98) > 100, "a series tints the field below its line");
+  check(inked(pixels, 100, 118, 2, 70) == 0, "and leaves it clear above");
+  check(inked(pixels, 2, 70, 76, 98) == 0, "and to the left of its oldest value");
+
+  // Stacked, a second series sits on the first: a quarter more reaches halfway.
+  ui::Graph stacked = low;
+  stacked.stacked = true;
+  stacked.series.push_back({std::vector<float>(10, 0.25f), 0x00c00000u, "More"});
+  pixels = painted(ui::graph("graph", "Use", stacked));
+  check(inked(pixels, 100, 118, 52, 72) > 100 && inked(pixels, 100, 118, 2, 46) == 0,
+        "a stacked series is drawn on the one before it");
+  stacked.stacked = false;
+  pixels = painted(ui::graph("graph", "Use", stacked));
+  check(inked(pixels, 100, 118, 52, 72) == 0, "and an unstacked one from the bottom");
+
+  {
+    ui::Tree tree;
+    tree.update(ui::column("window", {ui::graph("graph", "Use", low)}));
+    auto semantics = tree.semantics("graph");
+    check(semantics && semantics->role == ui::Role::Graph && semantics->value == "25%" &&
+              semantics->name == "Use",
+          "an accessibility provider reads what a graph says it reads");
+  }
+
+  auto filled = [&](float fraction) {
+    auto meterPixels = painted(ui::meter("level", "Level", fraction));
+    size_t count = 0;
+    for (auto pixel : meterPixels) {
+      count += pixel == drawing::opaque(colors.selection) ? 1 : 0;
+    }
+    return count;
+  };
+  // The bar's inside is 118 wide and 12 tall.
+  check(filled(0) == 0, "an empty meter fills nothing");
+  check(filled(0.5f) == 59 * 12, "a meter fills its bar from the left to its level");
+  check(filled(2) == 118 * 12 && filled(-1) == 0, "kept from empty to full");
+  {
+    ui::Tree tree;
+    tree.update(ui::column("window", {ui::meter("level", "Level", 0.426f)}));
+    auto semantics = tree.semantics("level");
+    check(semantics && semantics->role == ui::Role::Meter && semantics->value == "43%" &&
+              semantics->current == 43 && semantics->maximum == 100,
+          "an accessibility provider reads a meter as a percentage");
+  }
+
+  {
+    ui::Lifetime owner;
+    auto icon = ui::graphIcon("meter", ui::Icon::Processor, "Processors",
+                              std::vector<float>(24, 0.5f), "50% in use", {owner.token(), [] {}});
+    check(icon.width.value == ui::kGraphIconWidth, "a graph icon is 48 units wide");
+    ui::Tree tree;
+    tree.update(ui::row("bar", {icon}));
+    tree.layout(kWidth, 22, 0);
+    auto semantics = tree.semantics("meter");
+    check(semantics && semantics->role == ui::Role::Icon && semantics->value == "50% in use",
+          "a graph icon reads as what it says it reads");
+    auto iconPixels = painted(ui::row("bar", {std::move(icon)}));
+    check(inked(iconPixels, 3, 19, 3, 19) > 0, "it draws its picture");
+    check(inked(iconPixels, 23, 46, 11, 19) > 0 && inked(iconPixels, 23, 46, 3, 10) == 0,
+          "and beside it a graph filled to its readings");
+  }
+}
+
 // A picture drawn to fit: shrunk into less room, keeping its proportions, never enlarged past a
 // pixel to a unit, centered, and nothing at all for none; and an icon given room enough drawn at a
 // whole multiple of its size.
@@ -5647,6 +5844,8 @@ int tests(const char *output) {
   appearance();
   check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");
   icons();
+  tabControls();
+  graphsAndMeters();
   images();
   outlines();
   hudOutline();

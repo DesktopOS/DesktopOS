@@ -133,6 +133,19 @@ raised) starts it; separators are 2 × 18 etched lines with 3 either side.
 **Status bar.** 22 tall, along the window's bottom edge, with an etched line across its top. Cells
 start 4 in, divided by 14-unit etched lines with 4 either side.
 
+**Tab control.** Tabs 19 tall standing on the page, as wide as their titles and 6 either side, at
+least 40, each with a highlight up its left and across its top and a `raiseShadow` down its right,
+the unit at each top corner cut away. The chosen tab is 2 wider either side and 2 taller, its title
+a unit higher, and has no edge along its bottom, so it opens onto the page; focus is dotted inside
+it. The page has a raise and keeps an 8-unit margin.
+
+**Graph.** A sunken `window` field ruled in `latched`, four rows by default and a column every ten
+samples. A series is a one-unit antialiased line in its color, the selection's by default, over the
+same color at about a third of its opacity, filled to the bottom or the series it is stacked on.
+
+**Meter.** A sunken `window` bar 14 tall filled from the left in the selection color, as Windows
+2000's smooth progress bar is, but on the field color rather than the face.
+
 **Etched line.** Two units: `shadow` over `highlight`, dividing a window's parts, as above a
 dialog's buttons.
 

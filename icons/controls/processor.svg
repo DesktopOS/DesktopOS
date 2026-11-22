@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A processor seen from above, for a meter of the processors' use: a square package with its
+       die in the middle and three pins along each side. The package's outline covers units 3 to
+       12 and the pins units 1 to 14, so the ink centers on the 16-unit cell. -->
+  <rect x="3.5" y="3.5" width="9" height="9" fill="none" stroke="#000000" stroke-width="1"/>
+  <rect x="6" y="6" width="4" height="4" fill="#000000"/>
+  <path d="M4 1 h2 v2 h-2 Z M7 1 h2 v2 h-2 Z M10 1 h2 v2 h-2 Z
+           M4 13 h2 v2 h-2 Z M7 13 h2 v2 h-2 Z M10 13 h2 v2 h-2 Z
+           M1 4 h2 v2 h-2 Z M1 7 h2 v2 h-2 Z M1 10 h2 v2 h-2 Z
+           M13 4 h2 v2 h-2 Z M13 7 h2 v2 h-2 Z M13 10 h2 v2 h-2 Z" fill="#000000"/>
+</svg>

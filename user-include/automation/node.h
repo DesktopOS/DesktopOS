@@ -39,6 +39,9 @@ enum class Role : uint8_t {
   MenuItem,
   Separator,
   StatusBar,
+  Tabs,
+  Graph,
+  Meter,
 };
 
 // What can be asked of a node; see Automation.execute.

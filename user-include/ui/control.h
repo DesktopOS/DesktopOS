@@ -67,6 +67,9 @@ public:
   // A triangle 4 wide and 7 tall pointing right, with its top-left corner at `x`, `y`.
   void sideArrow(float x, float y, uint32_t color);
 
+  // A graph's field, grid and series inside `area`, with no edge around it: see ui::graph.
+  void graph(Rect area, const Graph &graph);
+
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
 

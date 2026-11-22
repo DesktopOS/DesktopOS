@@ -39,6 +39,9 @@ interface Automation {
     menuItem @17;
     separator @18;
     statusBar @19;
+    tabs @20;
+    graph @21;
+    meter @22;
   }
 
   # What can be asked of a node (execute): to take keyboard focus, to be activated as a

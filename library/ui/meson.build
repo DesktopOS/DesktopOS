@@ -27,6 +27,7 @@ foreach build, options : library_builds
       'faces.cpp',
       'files.cpp',
       'fonts.cpp',
+      'graph.cpp',
       'host.cpp',
       'image.cpp',
       'input.cpp',
@@ -43,6 +44,7 @@ foreach build, options : library_builds
       'preview_window.cpp',
       'slider.cpp',
       'table.cpp',
+      'tabs.cpp',
       'text.cpp',
     ),
     sources: icon_headers + system_call_generated_headers + [

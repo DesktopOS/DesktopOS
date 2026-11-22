@@ -225,6 +225,10 @@ class IconControl : public HeldControl {
 public:
   IconControl(Icon glyph, float value, Supply supply, std::optional<bool> latched = std::nullopt)
       : glyph_(glyph), value_(value), supply_(supply), latched_(latched) {}
+  // A graph icon: the picture, and beside it a graph of `history` (ui::graphIcon).
+  IconControl(Icon glyph, std::vector<float> history, std::string reading)
+      : glyph_(glyph), value_(0), supply_(Supply::Battery), history_(std::move(history)),
+        reading_(std::move(reading)), graphed_(true) {}
   Role role() const override { return Role::Icon; }
   // A pressable icon is a toolbar button, so Enter presses it while it has focus.
   bool enters(const Element &, bool focused) const override { return focused; }
@@ -232,6 +236,9 @@ public:
   // charging or on mains power.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = HeldControl::semantics(tree, node);
+    if (graphed_) {
+      result.value = reading_;
+    }
     if (latched_) {
       result.checked = *latched_ ? CheckState::On : CheckState::Off;
     }
@@ -285,7 +292,19 @@ public:
       auto tint = (e.action.valid() && !e.enabled) ? colors.grayText
                   : selected                       ? colors.selectionText
                                                    : colors.text;
-      if (glyph_ == Icon::Battery) {
+      if (graphed_) {
+        if (const auto *picture = pictures.of(glyph_)) {
+          p.picture(*picture, {b.x, b.y, kGraphGlyph, b.height}, tint);
+        }
+        Graph graph;
+        graph.series.push_back({history_, std::nullopt, {}});
+        graph.samples = static_cast<size_t>(kGraphWidth);
+        graph.lines = 0;
+        graph.every = 0;
+        p.graph({b.x + kGraphGlyph, b.y + std::floor((b.height - kGraphHeight) / 2), kGraphWidth,
+                 kGraphHeight},
+                graph);
+      } else if (glyph_ == Icon::Battery) {
         battery(p, b, value_, supply_, tint);
       } else if ((glyph_ == Icon::Wireless || glyph_ == Icon::Bluetooth) && value_ <= 0) {
         if (const auto *picture = pictures.of(glyph_)) {
@@ -313,10 +332,17 @@ public:
   }
 
 private:
+  // A graph icon's picture takes the usual square, and its graph a unit of readings each, 16
+  // units tall, with 2 after it.
+  static constexpr float kGraphGlyph = 22, kGraphWidth = 24, kGraphHeight = 16;
+
   Icon glyph_;
   float value_;
   Supply supply_;
   std::optional<bool> latched_;
+  std::vector<float> history_;
+  std::string reading_;
+  bool graphed_ = false;
 };
 
 // What check boxes and radio buttons share: a 14-unit indicator on an 18-unit row, the label six
@@ -704,6 +730,15 @@ Element icon(std::string key, Icon glyph, std::string name, Action action, float
                       std::make_shared<const IconControl>(glyph, value, supply), std::move(action));
   // The battery lies on its side, so it is wider than the square the other pictures fit.
   result.width = (glyph == Icon::Battery) ? 30 : 22;
+  return result;
+}
+Element graphIcon(std::string key, Icon glyph, std::string name, std::vector<float> history,
+                  std::string value, Action action) {
+  auto result =
+      named(std::move(key), std::move(name),
+            std::make_shared<const IconControl>(glyph, std::move(history), std::move(value)),
+            std::move(action));
+  result.width = kGraphIconWidth;
   return result;
 }
 Element latch(std::string key, Icon glyph, std::string name, bool on, Action action) {

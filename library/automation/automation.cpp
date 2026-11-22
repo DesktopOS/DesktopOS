@@ -26,9 +26,10 @@ template <typename To, typename From> To as(From value) {
 }
 
 constexpr std::string_view kRoles[] = {
-    "row",       "column",  "grid",     "scroll",      "list",      "table",    "label",
-    "textField", "button",  "checkbox", "radioButton", "icon",      "comboBox", "colorPicker",
-    "slider",    "spinBox", "menu",     "menuItem",    "separator", "statusBar"};
+    "row",       "column",      "grid",   "scroll",   "list",        "table",
+    "label",     "textField",   "button", "checkbox", "radioButton", "icon",
+    "comboBox",  "colorPicker", "slider", "spinBox",  "menu",        "menuItem",
+    "separator", "statusBar",   "tabs",   "graph",    "meter"};
 constexpr std::string_view kActions[] = {"focus",     "activate", "increment",
                                          "decrement", "expand",   "collapse"};
 constexpr std::string_view kChecked[] = {"none", "off", "on", "mixed"};

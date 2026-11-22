@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A graphics card seen from its side, for a meter of the GPU's use: a board with a fan, the
+       bracket that holds it to the case at its left, and its contacts along the bottom. -->
+  <rect x="0" y="1" width="1" height="13" fill="#000000"/>
+  <rect x="2.5" y="2.5" width="13" height="9" fill="none" stroke="#000000" stroke-width="1"/>
+  <circle cx="9" cy="7" r="2.75" fill="none" stroke="#000000" stroke-width="1"/>
+  <circle cx="9" cy="7" r="1" fill="#000000"/>
+  <path d="M4 12 h1 v2 h-1 Z M6 12 h1 v2 h-1 Z M8 12 h1 v2 h-1 Z M11 12 h1 v2 h-1 Z
+           M13 12 h1 v2 h-1 Z" fill="#000000"/>
+</svg>

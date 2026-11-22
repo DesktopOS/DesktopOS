@@ -177,7 +177,10 @@ enum class Role {
   Menu,
   MenuItem,
   Separator,
-  StatusBar
+  StatusBar,
+  Tabs,
+  Graph,
+  Meter
 };
 enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
@@ -250,6 +253,11 @@ enum class Icon : uint8_t {
   SlideShow,
   FullScreen,
   LeaveFullScreen,
+
+  // A processor chip, a memory module and a graphics card, for what a meter on the bar reads.
+  Processor,
+  Memory,
+  Gpu,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
@@ -719,6 +727,15 @@ Export Element slider(std::string key, std::string name, Binding<float> value, f
 Export Element icon(std::string key, Icon glyph, std::string name, Action action = {},
                     float value = 0, Supply supply = Supply::Battery);
 
+// An icon with a graph of `history` beside its picture, as a meter on the bar shows what the
+// machine has been doing: the picture's 22-unit square, then a graph 24 units wide and 16 tall of
+// the last 24 readings at most, each from 0 to 1 and the newest at the right, in the selection
+// color over the field color. `value` is what it reads now, as text, which an accessibility
+// provider is given. 48 units wide. Pressable, as an icon is, with an action.
+Export Element graphIcon(std::string key, Icon glyph, std::string name, std::vector<float> history,
+                         std::string value, Action action = {});
+inline constexpr float kGraphIconWidth = 48;
+
 // An icon that stays pressed while `on`, as a toolbar's toggle does, such as a player's Shuffle:
 // sunk, or in a flat palette on the selection, and checked to an accessibility provider. Its action
 // runs as it is pressed, and the owner keeps whether it is on.
@@ -748,6 +765,63 @@ Export Element etchedLine(std::string key);
 // it keeps the margin (Arrangement::inset).
 Export Element statusBar(std::string key, std::vector<Element> cells);
 inline constexpr float kStatusBarHeight = 22;
+
+// One tab of a tab control: `key` names it, as the control's binding holds the chosen one's, and
+// `title` is written on it.
+struct TabPage {
+  std::string key;
+  std::string title;
+};
+
+// A tab control, as a property sheet's: a row of tabs along its top, the chosen one standing out
+// and open to the page below it, and the page, which shows `content`, the chosen tab's declaration,
+// which the application builds by the same binding. `chosen` holds the chosen tab's key; while it
+// names none, the first is chosen. A press on a tab chooses it; with focus on the tabs, Left and
+// Right choose the one beside the chosen one, Home and End the first and last, and Control+Tab,
+// Control+Page Down and their reverses the next and previous, wrapping around. `changed` runs after
+// the binding is written. One Tab stop, before the page's controls. Fills the width it is given,
+// and is as tall as its tabs, its page's edges and margins, and its content. See
+// library/ui/README.md#tab-controls.
+Export Element tabs(std::string key, std::vector<TabPage> pages, Binding<std::string> chosen,
+                    Element content, Action changed = {});
+
+// One series of a graph: its values, oldest first, in the graph's units; the color it is drawn in,
+// or the selection color without one; and what it is called, which an accessibility provider
+// reads with its latest value.
+struct GraphSeries {
+  std::vector<float> values;
+  std::optional<uint32_t> color;
+  std::string name;
+};
+
+// What a graph shows: its series, the newest value of each at the right edge and the rest leftward
+// at `samples` across the width, so the graph moves left as values are added; values from zero
+// to `maximum`, kept to that range; and `lines` horizontal grid lines dividing its height, and a
+// vertical one every `every` samples, none for zero. A `stacked` graph draws each series on top of
+// those before it, as parts of a whole. `value` is what it reads now, as text, which an
+// accessibility provider is given.
+struct Graph {
+  std::vector<GraphSeries> series;
+  size_t samples = 60;
+  float maximum = 1;
+  bool stacked = false;
+  unsigned lines = 4;
+  size_t every = 10;
+  std::string value;
+};
+
+// A graph of values over time, as a performance monitor draws the processors' use: a sunken field
+// ruled in a grid, each series a line over a tint of its color filled down to the one below it.
+// A reading: never focused or pressed. No natural width, and 100 units tall unless declared
+// otherwise. See library/ui/README.md#graphs-and-meters.
+Export Element graph(std::string key, std::string name, Graph graph);
+
+// A level, as a progress bar shows one: a sunken bar 14 units tall filled from the left to
+// `fraction` of its length, kept from 0 to 1, in `color`, or the selection color without one. A
+// reading: never focused or pressed. No natural width, and 18 units tall unless declared otherwise,
+// the bar centered in its height.
+Export Element meter(std::string key, std::string name, float fraction,
+                     std::optional<uint32_t> color = std::nullopt);
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and where Unicode's
 // line breaking (UAX #14) allows, such as after a space or a hyphen, where a line would grow wider.
@@ -1325,6 +1399,27 @@ struct Export TableGeometry {
   Rect disclosure(size_t index, unsigned depth) const;
 
   static TableGeometry of(const Node &table);
+};
+
+// A tab control's parts in its bounds' coordinates: the strip its tabs stand in, 22 units tall, and
+// each tab, the chosen one 2 units wider either side and 2 taller than the rest; the page below,
+// inside its raised edge; and the area inside the page's margin, where its content goes.
+struct Export TabStrip {
+  static constexpr float kStrip = 22;
+  static constexpr float kMargin = 8;
+  // Room either side of a tab's title, and the narrowest a tab is.
+  static constexpr float kPadding = 6;
+  static constexpr float kNarrowest = 40;
+
+  Rect strip;
+  std::vector<Rect> tabs;
+  size_t chosen = 0;
+  Rect page, content;
+
+  // The tab a point is on, the chosen one first since it stands over its neighbors, or none.
+  std::optional<size_t> at(float x, float y) const;
+
+  static TabStrip of(const Tree &tree, const Node &tabs);
 };
 
 // An inline color panel, the tree's overlay while it is open. Space or a pointer press opens it;

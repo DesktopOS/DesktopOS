@@ -14,9 +14,9 @@ menu, are built on these controls, as are the [file browser and dialogs](files.m
 
 ## State and identity
 
-Applications declare rows, columns, grids, scroll regions, lists, tables, labels, text fields,
-buttons, icons, checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using
-typed C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
+Applications declare rows, columns, grids, scroll regions, lists, tables, tab controls, labels,
+text fields, buttons, icons, checkboxes, radio buttons, combo boxes, color pickers, sliders, graphs,
+meters and menus using typed C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
 has: its key, text, tooltip, whether it is enabled, its lengths, its action, its children and its
 popups. What only one kind uses, such as a field's binding and length limit, a slider's range
 or a row's spacing, goes to its builder, which keeps it in the element's [control](#controls).
@@ -175,6 +175,55 @@ gap. A cell is usually a label, which fills, so the last one takes what the othe
 along the window's bottom edge: last in the root column, in a window host with no padding, with
 the rest of the window in a column whose inset keeps the margin, as the
 [Settings window](../../apps/settings/README.md) does.
+
+### Tab controls
+
+A tab control (`ui::tabs`) is a property sheet's: a row of tabs, one for each of its
+[`TabPage`](../../user-include/ui/controls.h)s, over a page showing what the chosen tab shows. A
+string binding holds the chosen tab's key, and the page shows the one element the declaration gives
+it, which the application builds from the same binding, so only the chosen page's controls are in
+the tree and the others keep no state while they are not shown. While the binding names no tab, the
+first is chosen. `TabStrip::of` gives its parts.
+
+The strip is 22 units tall. A tab is as wide as its title and 6 either side, at least 40, the first
+starting 2 in, all shrunk alike when they do not fit; the tabs behind the chosen one stand 2 lower,
+and the chosen one is 2 wider either side, covering its neighbors' edges, and open to the page,
+whose raised edge starts on the strip's last row. The content is laid out 8 inside the page's edge.
+The control has no natural width, and is as tall as its strip, the page's edges and margins, and its
+content at the width the page gives it.
+
+A press on a tab chooses it at once, as Windows does, and focuses the control; a press anywhere
+else in it is its content's, or no one's. The tabs are one Tab stop, before the page's controls, and
+while they have focus Left and Right choose the tab beside the chosen one, Home and End the first
+and last, and Control with Tab or Page Down the next, and with Shift+Tab or Page Up the previous,
+wrapping around. Control's chords reach only the focused control (see [interaction](#interaction)),
+so an application that wants Control+Tab to switch pages from inside them declares it as a window
+[command](commands.md). The action runs after the binding is written. To an accessibility provider
+its value is the chosen tab's title and its options the titles; `Increment` and `Decrement` choose
+the next and previous, and `Tree::set` takes a title or a key.
+
+### Graphs and meters
+
+A graph (`ui::graph`) draws readings over time, as a performance monitor draws the processors' use:
+a sunken field ruled in a grid, with each of the [`Graph`](../../user-include/ui/controls.h)'s
+series a line through its values over a tint of its color, the newest value at the right edge and
+the rest `samples` to the width to its left, so adding a value moves the graph left. Values run
+from zero at the bottom to `maximum` at the top and are kept to that range. `lines` horizontal grid
+lines divide its height and a vertical one falls every `every` samples, counted back from the
+newest. Each series is filled down to the bottom, or in a `stacked` graph to the series before it,
+which it is drawn on, as parts of a whole are. A series without a color is drawn in the selection
+color. It has no natural width and is 100 units tall unless declared otherwise.
+
+A meter (`ui::meter`) is a level, as a progress bar shows one: a sunken bar 14 units tall, in the
+middle of the 18 units it is unless declared otherwise, filled from the left to its fraction, in its
+color or the selection's. In a flat palette both are plain fields without edges, and a graph's tint
+is stronger, to show on a dark field.
+
+Both are readings: never focused, pressed or hovered. To an accessibility provider a meter's value
+is its level as a percentage of a range from 0 to 100, and a graph's what its declaration says it
+reads now (`Graph::value`), with its first series' newest value as its current value.
+`Painter::graph` draws a graph's field and series without the edge, which a
+[graph icon](#icons-and-alignment) uses.
 
 ### Tables
 
@@ -558,9 +607,9 @@ and sets the padding the tree is laid out within. A control can open an overlay 
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
 
-Every element is a control: labels, separators and etched lines, which only show;
+Every element is a control: labels, separators, etched lines, graphs and meters, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
-slider, spin box, text field, table, list box, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
+slider, spin box, text field, table, list box, tab control, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. Typing reaches the focused control through `Tree::text` and its
@@ -583,6 +632,9 @@ square, except the battery's, which is 30 wide because the battery lies on its s
 larger, with room for twice its picture or more, draws the picture at the largest whole multiple of
 its size that fits, as a file's preview shows a page or a folder. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
+A graph icon (`ui::graphIcon`) is 48 wide: its picture in the usual square, then a
+[graph](#graphs-and-meters) of up to its last 24 readings, from 0 to 1, 24 units wide and 16 tall,
+with no grid, as a meter on the bar would show the processors' use beside a chip.
 The battery's middle shows what the icon's `Supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a mains-power plug. The caller
 selects the symbol; the [Power service's battery](../../services/power.md#the-battery-on-the-bar)
@@ -744,7 +796,9 @@ node has a role and is enabled, focusable, focused or held as input sees it; its
 text, or the description an icon or slider gives instead of drawing one, and its tooltip is its
 description. A text field's value is its text, in asterisks when it is secret; a combo box's is
 its choice, with its choices as options; a slider's its value, with its range; a color picker's
-its color; and a battery's its percentage, and whether it is charging or plugged in. Check boxes,
+its color; a battery's its percentage, and whether it is charging or plugged in; a tab control's
+the chosen tab's title, with the titles as options; a meter's its level as a percentage; and a
+graph's or a graph icon's what it says it reads. Check boxes,
 radio buttons and marked menu items report whether they are checked, combo boxes and color
 pickers whether they are open, a scroll region how far it can scroll and has, and the default
 button that it is.

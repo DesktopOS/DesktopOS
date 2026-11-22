@@ -276,7 +276,9 @@ Pictures::Pictures(const drawing::Icons &set)
       shuffle(set.find(icons::controls::kShuffle)), repeat(set.find(icons::controls::kRepeat)),
       slideShow(set.find(icons::controls::kSlideShow)),
       fullScreen(set.find(icons::controls::kFullScreen)),
-      leaveFullScreen(set.find(icons::controls::kLeaveFullScreen)) {}
+      leaveFullScreen(set.find(icons::controls::kLeaveFullScreen)),
+      processor(set.find(icons::controls::kProcessor)), memory(set.find(icons::controls::kMemory)),
+      gpu(set.find(icons::controls::kGpu)) {}
 
 const drawing::Icon *Pictures::of(Icon glyph) const {
   const std::optional<drawing::Icon> *found = nullptr;
@@ -358,6 +360,15 @@ const drawing::Icon *Pictures::of(Icon glyph) const {
     break;
   case Icon::LeaveFullScreen:
     found = &leaveFullScreen;
+    break;
+  case Icon::Processor:
+    found = &processor;
+    break;
+  case Icon::Memory:
+    found = &memory;
+    break;
+  case Icon::Gpu:
+    found = &gpu;
     break;
   }
   return found && *found ? &**found : nullptr;

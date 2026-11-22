@@ -47,6 +47,7 @@ inline bool target(const automation::Node &node, automation::Action &action) {
   case Role::SpinBox:
   case Role::Slider:
   case Role::Table:
+  case Role::Tabs:
     action = Action::Focus;
     return node.takes(Action::Focus);
   default:
