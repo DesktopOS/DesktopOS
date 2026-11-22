@@ -100,9 +100,9 @@ constexpr size_t kConfigurationMaxDiscardSegments = 40;
 // that finds every slot taken waits for one rather than being refused, and there are several slots
 // so waiting is rare.
 //
-// A slot holds as much as the file system asks for in one request (kPieceSize in
-// library/filesystem/reader.cpp): a request costs about the same however much it moves, so a
-// smaller slot would split each one in two. virtioblock.json's 512 KB pool holds seven.
+// A slot holds what an ordinary page fault in a file asks for, 64 KiB (Pageset::kFaultRun pages),
+// and Block.info reports it as the most one request moves, so the file system sends a larger read
+// as several at once. virtioblock.json's 512 KB pool holds seven.
 constexpr size_t kMaxSlots = 8;
 constexpr size_t kSlotSize = 16 * kPageSize;
 

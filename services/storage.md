@@ -917,7 +917,7 @@ for this invalidation to remain correct.
 Every transfer goes through one of the Reader's buffers, which the block driver lends
 (see [Block buffers](../drivers/README.md#block-buffers)): up to four 64 KB buffers
 for reads and four 256 KB buffers for cache fills and writeback, borrowed as they are
-first needed, and four 256 KB buffers for a prefetch's background reads. A volume that
+first needed, and four 1 MB buffers for a prefetch's background reads. A volume that
 is probed and not mounted borrows one.
 
 Background work, a prefetch's reads and the discards, goes through a second connection,

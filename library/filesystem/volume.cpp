@@ -68,7 +68,8 @@ constexpr size_t kStreams = 4;
 constexpr uint64_t kAheadMemory = 32 * 1024 * 1024;
 
 // How many pieces a File.prefetch reads at once: one per buffer of the reader's background pool,
-// which is its own, so the fills faults make keep all of theirs.
+// which is its own, so the fills faults make keep all of theirs. A piece is a buffer's worth,
+// 1 MiB.
 constexpr size_t kPrefetchWorkers = 4;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
@@ -450,11 +451,16 @@ struct Volume::State {
   base::Task fetchAhead(size_t index, std::shared_ptr<Chunk> chunk);
 
   // File.prefetch: reads [offset, offset + length) of a file into its pages, once per file, by
-  // kPrefetchWorkers coroutines taking every kPrefetchWorkers'th claimed buffer's worth from
-  // `first`, in the reader's background buffers (Reader::claimBackground), so the fills faults
-  // make neither wait for a buffer nor queue at the device behind it.
+  // kPrefetchWorkers coroutines taking the next piece in turn, each as large as the background
+  // buffer it reads into (Reader::claimBackground), so the fills faults make neither wait for a
+  // buffer nor queue at the device behind it.
+  struct Prefetch {
+    size_t index = 0;
+    uint64_t next = 0;
+    uint64_t end = 0;
+  };
   void prefetch(size_t index, uint64_t offset, uint64_t length);
-  base::Task prefetchPieces(size_t index, uint64_t first, uint64_t end);
+  base::Task prefetchPieces(std::shared_ptr<Prefetch> job);
   void dropAhead(File &file);
 
   // Answers a write request: has the format allocate space, then tells the kernel the write may
@@ -2634,18 +2640,18 @@ void Volume::State::prefetch(size_t index, uint64_t offset, uint64_t length) {
   file.prefetched = true;
 
   // Whole pages, inside the file.
-  auto first = roundDown(offset, kPageSize);
-  auto end = roundUp(std::min(length, file.size - offset) + offset, kPageSize);
-  for (size_t worker = 0; (worker < kPrefetchWorkers) && (first < end); ++worker) {
-    executor.spawn(prefetchPieces(index, first, end));
-    first += reader->claimSize();
+  auto job = std::make_shared<Prefetch>();
+  job->index = index;
+  job->next = roundDown(offset, kPageSize);
+  job->end = roundUp(std::min(length, file.size - offset) + offset, kPageSize);
+  for (size_t worker = 0; worker < kPrefetchWorkers; ++worker) {
+    executor.spawn(prefetchPieces(job));
   }
 }
 
-base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t end) {
+base::Task Volume::State::prefetchPieces(std::shared_ptr<Prefetch> job) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "prefetch");
-  auto step = kPrefetchWorkers * reader->claimSize();
-  for (auto at = first; at < end; at += step) {
+  while (job->next < job->end) {
     // Each piece starts only when the volume has nothing else to do, so the fills faults are
     // waiting for go first, and the prefetch takes the time the volume spends waiting for the
     // device.
@@ -2653,18 +2659,25 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
 
     // Stops once the file is written, gone, or the volume is: what is read would not hold what is
     // written.
-    auto *file = files[index].get();
+    auto *file = files[job->index].get();
     if (!active || file->released || !aheadWindow(*file)) {
       co_return;
     }
 
     auto scratch = co_await reader->claimBackground();
-    file = files[index].get();
+    file = files[job->index].get();
     if (!scratch || !active || file->released) {
       co_return;
     }
 
-    auto piece = std::min<uint64_t>(reader->claimSize(), end - at);
+    // The next piece, taken once there is a buffer to read it into, as much as the buffer holds.
+    if (job->next >= job->end) {
+      co_return;
+    }
+    auto at = job->next;
+    auto piece = std::min<uint64_t>(scratch.size(), job->end - at);
+    job->next += piece;
+
     if (!co_await readBytes(*file, at, piece, scratch.data(), &scratch)) {
       co_return;
     }
@@ -2672,7 +2685,7 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
     // Supplying moves and unmaps a buffer's worth of pages, which waits for idle time too. Pages a
     // fault has had meanwhile are present already, and the kernel leaves them.
     co_await executor.idle();
-    file = files[index].get();
+    file = files[job->index].get();
     if (!active || file->released || !supplyPages(*file, at, scratch.pages(), 0, piece)) {
       co_return;
     }

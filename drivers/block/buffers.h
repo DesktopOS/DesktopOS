@@ -21,9 +21,9 @@
 namespace desktop::block {
 
 // What one Block connection may hold at once. A buffer as large as sysinstall copies in, and
-// enough for a mounted volume's Reader with room to spare: four 64 KB and four 256 KB buffers, and
-// four 256 KB more for background reads, which it borrows through a window of its own if the
-// driver opens one (library/filesystem/reader.cpp).
+// enough for a mounted volume's Reader: four 64 KB and four 256 KB buffers on its connection, and
+// on a window it opens within it for background reads, four of the largest
+// (library/filesystem/reader.cpp).
 constexpr uint64_t kLargestBuffer = 1 << 20;
 constexpr size_t kMostBuffers = 16;
 constexpr uint64_t kMostBytes = 4 << 20;

@@ -1108,11 +1108,13 @@ thread than the reads its faults wait for.
 
 The Device Manager's 4 MB pool holds the admin queue and its one-page buffer, then
 an equal region per I/O queue: its submission and completion queues and seven
-128 KB transfer slots, each with its own PRP list. A transfer copies between a slot
+128 KB transfer slots, each with its own PRP list. A command copies between a slot
 and the caller's lent buffer as VirtioBlock's does, limited to the slot and to the
-controller's MDTS, which `Block.info` reports as its `maximumTransfer`. Up to seven
-are outstanding on each queue, and a transfer
-arriving when all of its queue's are busy waits for one, even if another queue has
+controller's MDTS. One read or write is sent as up to eight such commands at once, as much
+as the largest buffer a caller borrows (1 MB with 128 KB slots), which `Block.info`
+reports as its `maximumTransfer`, and answers how far through them it got before the
+first that failed. Up to seven commands are outstanding on each queue, and one
+arriving when all of its queue's slots are busy waits for one, even if another queue has
 some free. `Block.flush` sends Flush, on the caller's queue, when the controller
 reports a volatile write cache, and succeeds at once when it has none. Flush covers
 every write the controller completed before it was submitted, through any queue.

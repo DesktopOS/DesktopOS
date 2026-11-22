@@ -205,11 +205,12 @@ public:
   // and that read must not wait for a buffer the fill is holding.
   base::Async<Held> claim();
 
-  // A buffer like claim()'s for background reading, as a prefetch does, from a pool of its own.
-  // Its transfers, and discard()'s, go through a second connection to the device, a window the
-  // reader opens within its own, which a driver with several queues serves on another, so they
-  // neither wait behind nor hold up the transfers faults wait for. Through the reader's own
-  // connection if that opens no windows.
+  // A buffer for background reading, as a prefetch does, from a pool of its own of the largest
+  // buffers a driver lends, 1 MiB: size() says how much it holds. Its transfers, and discard()'s,
+  // go through a second connection to the device, a window the reader opens within its own, which
+  // a driver with several queues serves on another, so they neither wait behind nor hold up the
+  // transfers faults wait for. If the reader's connection opens no windows, a buffer like
+  // claim()'s, through it.
   base::Async<Held> claimBackground();
 
   // Reads into a held buffer at `offset`, as cache filling does into a claimed one before giving

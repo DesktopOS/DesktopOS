@@ -586,7 +586,7 @@ public:
     context.results().setReadOnly(window.readOnly());
     context.results().setMedium(::Medium::NVME);
     context.results().setDiscards(disk_.deallocates && !window.readOnly());
-    context.results().setMaximumTransfer(static_cast<uint32_t>(mostTransfer()));
+    context.results().setMaximumTransfer(static_cast<uint32_t>(mostPerCall()));
     context.reply();
     co_return;
   }
@@ -599,6 +599,11 @@ public:
     }
     return most;
   }
+
+  // The most one read or write moves, which Block.info reports: as many commands as the largest
+  // buffer a caller borrows holds, sent at once from as many slots, so a caller moving a whole
+  // buffer makes one call rather than one per slot.
+  size_t mostPerCall() const { return mostTransfer() * (block::kLargestBuffer / kSlotSize); }
 
   // The disk's size in blocks, for a window's bounds.
   uint64_t capacity() const { return disk_.capacity; }
@@ -838,9 +843,9 @@ private:
       co_return;
     }
 
-    // At most one slot, and at most what the controller accepts in one command. A caller wanting
-    // more asks again from where the returned count leaves off.
-    count = std::min<uint32_t>(count, static_cast<uint32_t>(mostTransfer() / disk_.blockSize));
+    // At most what one call moves. A caller wanting more asks again from where the returned count
+    // leaves off.
+    count = std::min<uint32_t>(count, static_cast<uint32_t>(mostPerCall() / disk_.blockSize));
 
     auto length = static_cast<size_t>(count) * disk_.blockSize;
     std::shared_ptr<block::Buffer> buffer;
@@ -850,10 +855,46 @@ private:
       co_return;
     }
 
+    // A command per slot's worth, all started at once, each taking a slot as one comes free. The
+    // count answered is what the commands moved in order up to the first that failed.
+    auto each = static_cast<uint32_t>(mostTransfer() / disk_.blockSize);
+    std::vector<std::unique_ptr<base::Async<SystemCallError>>> commands;
+    for (uint32_t done = 0; done < count; done += each) {
+      auto blocks = std::min(each, count - done);
+      commands.emplace_back(new base::Async<SystemCallError>(transferSlot(
+          block + done, blocks, buffer, offset + size_t{done} * disk_.blockSize, writing)));
+    }
+
+    uint32_t transferred = 0;
+    auto failed = SystemCallError::kSuccess;
+    for (size_t index = 0; index < commands.size(); ++index) {
+      auto status = co_await *commands[index];
+      if ((status == SystemCallError::kSuccess) && (failed == SystemCallError::kSuccess)) {
+        transferred += std::min(each, count - static_cast<uint32_t>(index) * each);
+      } else if (failed == SystemCallError::kSuccess) {
+        failed = status;
+      }
+    }
+
+    if (!transferred) {
+      context.fail(failed);
+      co_return;
+    }
+
+    context.results().setTransferred(transferred);
+    context.reply();
+    co_return;
+  }
+
+  // One command of a transfer, through a slot: at most mostTransfer() bytes between `count` blocks
+  // at `block` and the caller's buffer at `offset`.
+  base::Async<SystemCallError> transferSlot(uint64_t block, uint32_t count,
+                                            std::shared_ptr<block::Buffer> buffer, size_t offset,
+                                            bool writing) {
+    auto length = static_cast<size_t>(count) * disk_.blockSize;
     auto index = co_await SlotAwaiter(*this);
     if (index == kNoSlot) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
+      co_return SystemCallError::kCanceled;
     }
 
     auto &slot = slots_[index];
@@ -887,8 +928,7 @@ private:
     if (status != SystemCallError::kSuccess) {
       base::logError("%s failed a %s of %u blocks at %llu.", name_.c_str(),
                      writing ? "write" : "read", count, static_cast<unsigned long long>(block));
-      context.fail(status);
-      co_return;
+      co_return status;
     }
 
     if (!writing) {
@@ -896,9 +936,7 @@ private:
     }
 
     releaseSlot(index);
-    context.results().setTransferred(count);
-    context.reply();
-    co_return;
+    co_return SystemCallError::kSuccess;
   }
 
   // Places a command at the tail and tells the controller. The entry is written before the doorbell

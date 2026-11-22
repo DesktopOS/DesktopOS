@@ -34,15 +34,19 @@ constexpr size_t kPageSize = 0x1000;
 // ordinary page fault requests from the pager. A claimed buffer is larger: as much as one writeback
 // collects at once, which is 64 pages, one bit each in the mask the kernel returns, so a file is
 // written back in a quarter of the requests, and as much as a fault in a program's code asks for
-// (services/files.md#reading-ahead).
+// (services/files.md#reading-ahead). A background buffer is larger again, the largest a driver
+// lends (drivers/block/buffers.h): a prefetch reads everything in its range, and what a piece
+// costs in requests, lookups and supplying its pages hardly depends on its size.
 constexpr size_t kReadBufferSize = 16 * kPageSize;
 constexpr size_t kClaimBufferSize = 64 * kPageSize;
+constexpr size_t kBackgroundBufferSize = 256 * kPageSize;
 
 // How much one request to the block device asks for, unless the device moves less in one
 // (Block.info's maximumTransfer): a larger transfer is sent as pieces of that size, all at once;
-// see transfer(). The block driver may still move less per request and reports how much, so the
-// loops here work from `transferred`.
-constexpr size_t kPieceSize = kClaimBufferSize;
+// see transfer(). As much as the largest buffer, so a driver that takes a whole one in a request
+// is sent one. The block driver may still move less per request and reports how much, so the loops
+// here work from `transferred`.
+constexpr size_t kPieceSize = kBackgroundBufferSize;
 
 // Buffers per pool. Several, since the driver runs several transfers at once and the callers are
 // page faults. Each is lent by the block driver and mapped here while the volume is mounted, so
@@ -54,12 +58,14 @@ constexpr size_t kBuffers = 4;
 // The pools. Format reads use the first; a cache fill holds one from the second while the format
 // reads that fill it run, so a single pool could leave a fill waiting for a buffer it holds. The
 // third is for background reads, a prefetch's, and is borrowed through the background connection,
-// so its transfers go there.
+// so its transfers go there. Without one it is not used: four of its buffers would take what is
+// left of a connection's 4 MB (drivers/block/buffers.h), and a fill could then find none.
 constexpr unsigned kReadPool = 0;
 constexpr unsigned kFillPool = 1;
 constexpr unsigned kBackgroundPool = 2;
 constexpr unsigned kPools = 3;
-constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize, kClaimBufferSize};
+constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize,
+                                            kBackgroundBufferSize};
 
 // A cache of completed reads, since formats read the same blocks repeatedly. Both formats walk from
 // a root on every operation (desktopfs its object table, FAT its allocation table), so blocks near
@@ -773,7 +779,9 @@ base::Async<Held> Reader::claimBackground() {
   if (!state_->active) {
     co_return Held();
   }
-  co_return co_await hold(*this, *state_, kBackgroundPool);
+
+  (void)co_await state_->openBackground();
+  co_return co_await hold(*this, *state_, state_->background ? kBackgroundPool : kFillPool);
 }
 
 void Reader::cancel() {

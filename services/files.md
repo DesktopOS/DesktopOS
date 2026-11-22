@@ -146,9 +146,9 @@ round trip of about 1.4 ms of which the disk took 0.15 ms (the HP laptop, 2026-1
 The Loader also sends `File.prefetch` ([filesystem.capnp](filesystem.capnp)) for each
 executable segment of 16 MiB or more of a program or library it maps, before it closes the
 file's channel. The file system library answers it once per file while the volume is
-mounted: four coroutines read the range a 256 KiB piece at a time, in the reader's background
-buffers, whose transfers go through a second connection to the device, a window the reader
-opens within its own. A driver with several queues, as NVMe has, serves that connection on
+mounted: four coroutines read the range a 1 MiB piece at a time, each taking the next, in the
+reader's background buffers, whose transfers go through a second connection to the device, a
+window the reader opens within its own. A driver with several queues, as NVMe has, serves that connection on
 another, so a fault's fill waits for neither a buffer nor the prefetch's commands. Each worker
 starts a piece, and supplies it, only when the volume's executor has nothing else to do
 ([`Executor::idle`](../library/executor.md#background-work)), so the fills faults are waiting
