@@ -82,7 +82,7 @@ upstream change fails the build rather than quietly dropping a change:
   `--chmod`, ACLs and extended attributes. Hard links (`-H`) and device files (`-D`) have nothing
   to become on DesktopOS, which has neither; neither has been tried.
 - **Ctrl-C** ends rsync without its cleanup, which can leave a temporary file behind, and cannot
-  end the server or ssh it started, since `kill()` reaches only its own process. Not tried.
+  end the server or ssh it started. Not tried.
 - **Other implementations.** The suite tests Apple's openrsync, the Mac's `/usr/bin/rsync`, as
   the server. rsync 3.x as the other side, an rsync:// server that answers, transfers larger than
   32 MiB and long transfers have not been tried.

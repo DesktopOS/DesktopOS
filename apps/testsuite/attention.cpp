@@ -12,6 +12,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/signal.h>
+#include <base/stats.h>
 #include <base/system/attention.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
@@ -29,6 +30,7 @@
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <vector>
 
 extern char **environ;
 
@@ -537,12 +539,13 @@ int threadChild() {
   return expectHandled(1, "the attention thread");
 }
 
-// kill() reaches the children posix_spawn started, and only them; waitpid() is interruptible.
+// kill() reaches the children posix_spawn started; waitpid() is interruptible.
 int killChild() {
   int failures = 0;
 
-  // The Loader created this process, so its parent exists and is not this one's to signal.
-  failures += expectErrno(kill(getppid(), SIGTERM), EPERM, "killing a process that is not a child");
+  // The Loader created this process, so its parent is the Loader, which it did not start and so
+  // does not signal.
+  failures += expectErrno(kill(getppid(), SIGTERM), EPERM, "killing the Loader");
   failures += expectErrno(kill(-1, SIGTERM), EPERM, "killing every process");
 
   const char *arguments[] = {base::programPath(), "--attention=default", nullptr};
@@ -918,6 +921,70 @@ int attentionChild(const char *scenario) {
   return report("unknown scenario");
 }
 
+namespace {
+// The child's process ID, once it is ready, or zero.
+pid_t readyId(LaunchedChild &launched) {
+  ObjectInfo described{};
+  if (!awaitReady(launched.process) ||
+      (base::objectInfo(launched.process, &described) != SystemCallError::kSuccess)) {
+    return 0;
+  }
+  return static_cast<pid_t>(described.id);
+}
+
+// kill() of a program this process did not start through posix_spawn, as these children are
+// launched, asks the Loader, since this process was given loader:signal
+// (library/loader.md#ending-a-chosen-program). Zero only asks, a signal with no attention event is
+// refused, and a request to terminate takes the child's default.
+int watchKillTerminate(LaunchedChild &launched) {
+  auto id = readyId(launched);
+  if (!id) {
+    return report("the child never became ready");
+  }
+  int failures = 0;
+  if (kill(id, 0)) {
+    failures += report("asking whether a program could be signalled failed");
+  }
+  failures += expectErrno(kill(id, SIGUSR1), EINVAL, "signalling a program with SIGUSR1");
+  failures += expectErrno(kill(id, SIGSTOP), EINVAL, "stopping a program not a child");
+  if (kill(id, SIGTERM)) {
+    failures += report("asking a program to terminate failed");
+  }
+  return failures;
+}
+
+// SIGKILL ends it outright, as the Loader does for it.
+int watchKillEnd(LaunchedChild &launched) {
+  auto id = readyId(launched);
+  if (!id) {
+    return report("the child never became ready");
+  }
+  return kill(id, SIGKILL) ? report("ending a program failed") : 0;
+}
+
+// An essential program is refused, since its end would restart the machine, and an identity
+// naming no process is not there.
+int killEssential() {
+  int failures = 0;
+  std::vector<stats::Process> processes;
+  pid_t essential = 0;
+  if (stats::readProcesses(processes)) {
+    for (const auto &process : processes) {
+      if (process.name == "DesktopFs") {
+        essential = static_cast<pid_t>(process.id);
+      }
+    }
+  }
+  if (!essential) {
+    return report("DesktopFs was not listed");
+  }
+  failures += expectErrno(kill(essential, 0), EPERM, "asking to signal an essential program");
+  failures += expectErrno(kill(essential, SIGTERM), EPERM, "ending an essential program");
+  failures += expectErrno(kill(0x7ffffff0, SIGTERM), ESRCH, "signalling no process");
+  return failures;
+}
+} // namespace
+
 int testAttention() {
   int failures = 0;
   failures += runTestSuiteChild("--attention=interrupt", kInterruptExitCode, {}, {});
@@ -946,6 +1013,10 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=alarm-default", kAlarmExitCode, {}, {});
   failures += runTestSuiteChild("--attention=child", 0, {}, {});
   failures += runTestSuiteChild("--attention=child-released", 0, {}, {});
+  failures += runTestSuiteChild("--attention=default", kTerminateExitCode, {}, watchKillTerminate);
+  failures += runTestSuiteChild("--attention=default", signalledExitCode(kSignalNumberKill), {},
+                                watchKillEnd);
+  failures += killEssential();
   failures += interruptsPython();
   return failures;
 }

@@ -400,8 +400,14 @@ int wait(uint64_t id, int options, uint64_t *ended, int *status, uint64_t *proce
 
 int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
 
+// kill() of another process: a child as signalChild signals it, and any other through the Loader.
+int signalAny(uint64_t id, int signal) {
+  auto error = signalChild(id, signal);
+  return (error == ESRCH) ? signalProgram(id, signal) : error;
+}
+
 constexpr SpawnOperations kOperations = {
-    .start = start, .wait = wait, .signal = signalChild, .child = childProcess};
+    .start = start, .wait = wait, .signal = signalAny, .child = childProcess};
 
 // Installed like library/base-cpp/files.cpp's table, for the same reason: the sysdep using it is in
 // libbase, below this library.
@@ -928,6 +934,58 @@ int signalChild(uint64_t id, int signal) {
     return EPERM;
   default:
     return ESRCH;
+  }
+}
+
+namespace {
+// Asks the Loader to post `events` to the program whose process is `id`, or to end it.
+base::Task askLoaderToSignal(base::Executor &executor, uint64_t id, uint32_t events, bool end,
+                             SystemCallError &status) {
+  auto opened = co_await base::openService(executor, "loader");
+  if (!opened.ok()) {
+    status = opened.status();
+    executor.stop();
+    co_return;
+  }
+
+  base::rpc::Client transport(executor, opened.handles.service.take(),
+                              ::desktop::rpc::Loader::kInterfaceId);
+  ::desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  auto request = loader.signalRequest();
+  request.setProcess(id);
+  request.setEvents(events);
+  request.setEnd(end);
+  auto answer = co_await request.send();
+  transport.stop();
+
+  status = answer.ok() ? SystemCallError::kSuccess : answer.status();
+  executor.stop();
+}
+} // namespace
+
+int signalProgram(uint64_t id, int signal) {
+  auto end = signal == SIGKILL;
+  auto events = (signal && !end) ? base::attentionEventOf(signal) : 0;
+
+  // A signal with no event, such as SIGUSR1 or SIGSTOP, only asks, so that an ID naming nothing is
+  // ESRCH whatever the signal.
+  auto status = SystemCallError::kUnexpected;
+  base::Executor executor;
+  executor.spawn(askLoaderToSignal(executor, id, events, end, status));
+  executor.run();
+
+  switch (status) {
+  case SystemCallError::kSuccess:
+    return (signal && !end && !events) ? EINVAL : 0;
+  case SystemCallError::kNotFound:
+    return ESRCH;
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  default:
+    // Refused, or a restricted program not given `loader` at all.
+    return EPERM;
   }
 }
 } // namespace desktop::base

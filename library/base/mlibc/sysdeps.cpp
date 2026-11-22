@@ -2898,16 +2898,16 @@ bool processExists(pid_t pid) {
 std::atomic<bool> UnreachableWarned = false;
 std::atomic<bool> UnsentWarned = false;
 
-// A process this one cannot signal: EPERM if it exists, as POSIX has it for a process the caller
-// lacks permission to signal, and ESRCH if it does not. Logged once, since a program sending a
-// signal expects it to arrive.
+// A process the Loader did not start, which this one cannot signal: EPERM if it exists, as POSIX
+// has it for a process the caller lacks permission to signal, and ESRCH if it does not. Logged
+// once, since a program sending a signal expects it to arrive.
 int unreachable(pid_t pid, int signal) {
   if (!processExists(pid)) {
     return ESRCH;
   }
   if (!UnreachableWarned.exchange(true)) {
-    desktop::base::logWarning("kill(%d, %d) refused: only this process and the children it started "
-                              "can be signalled (kernel/attention.md).",
+    desktop::base::logWarning("kill(%d, %d) refused: only programs the Loader started can be "
+                              "signalled, not the kernel or the Loader (kernel/attention.md).",
                               static_cast<int>(pid), signal);
   }
   return EPERM;
@@ -2915,13 +2915,13 @@ int unreachable(pid_t pid, int signal) {
 } // namespace
 
 // Signals a process raises at itself, and posts to the children it started (see
-// base::signalChild): those are the processes kill can name, since a process ID is not a handle.
-// raise() and abort() arrive here.
+// base::signalChild) and, through the Loader, to any other program it started (see
+// base::signalProgram), since a process ID is not a handle. raise() and abort() arrive here.
 //
 // Each process is its own process group, as getpgid reports, so zero and the negated ID of the
 // calling process name it, and the negated ID of another names that process alone, as killpg() of
-// a child's group reaches the child. -1, every process the caller may signal, is EPERM: it may
-// signal none but itself, and POSIX leaves the caller out.
+// a child's group reaches the child. -1, every process the caller may signal, is EPERM: ending
+// every program at once is the Power service's stop (Loader.endPrograms).
 //
 // Raised at itself, a recorded handler runs on this thread before the call returns. An attention
 // signal this thread holds is posted instead, to wait until it is released, and one with no
@@ -2950,10 +2950,12 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
       return unreachable(pid, signal);
     }
 
-    // A signal a child has nothing to receive with: EINVAL, an unsupported signal, as POSIX has it.
+    // A signal the process has nothing to receive with: EINVAL, an unsupported signal, as POSIX
+    // has it. A refusal for a program this one may not signal, EPERM, the Loader logs.
     if ((error == EINVAL) && !UnsentWarned.exchange(true)) {
-      desktop::base::logWarning("kill(%d, %d) refused: a child receives only SIGKILL and the "
-                                "attention signals (kernel/attention.md).",
+      desktop::base::logWarning("kill(%d, %d) refused: another process receives only SIGKILL and "
+                                "the attention signals, and only a child is stopped and resumed "
+                                "(kernel/attention.md).",
                                 static_cast<int>(pid), signal);
     }
     return error;

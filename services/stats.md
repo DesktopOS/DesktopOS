@@ -15,6 +15,9 @@ Process and thread listing calls are unprivileged. They return identities and
 statistics, not handles or authority over the listed objects. There is no lookup
 that turns a listed identity into a process handle. Queries through a process
 handle, such as `processMemoryInfo`, still require its observation right.
+[`Loader.signal`](../library/loader.md#ending-a-chosen-program) asks a listed program
+for attention or ends it by its identity, for a caller given `loader:signal`, without
+handing out a handle.
 
 The scheduler charges elapsed quantum time to both the thread and its process.
 Process totals retain work done by threads that have exited. Idle time is charged

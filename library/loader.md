@@ -125,6 +125,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `logger` | `levels` | `Logger.setLevel` and `clearLevel`; see [services/output.md](../services/output.md#changing-levels-while-running) |
 | `logger` | `read` | `Logger.read`, the kernel's log |
 | `loader` | `end` | `Loader.endPrograms` |
+| `loader` | `signal` | `Loader.signal`, asking any program but an essential one for attention or ending it; see [Ending a chosen program](#ending-a-chosen-program) |
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
 | `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
@@ -163,8 +164,10 @@ program has what its declaration and its launcher's **authority** both allow, as
   full access may open every service and make executable memory, and its opens carry only the
   scopes any program has on a system without sandboxes, `kFullAccessScopes` in
   [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, `keys:ssh`,
-  `keys:password`, `keys:ntlm` and `keys:manage` for the person's keys and passwords, and
-  `keys:secret` for its own secrets. Any other scope is a privilege a provider gives only where a declaration names it.
+  `keys:password`, `keys:ntlm` and `keys:manage` for the person's keys and passwords,
+  `keys:secret` for its own secrets, and `loader:signal` for ending other programs, as a person's
+  programs may end one another elsewhere. Any other scope is a privilege a provider gives only
+  where a declaration names it.
 - **A program without a declaration** has its launcher's authority, as a program with
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
@@ -379,6 +382,7 @@ the reaper in [loader.cpp](../services/loader/loader.cpp) decides what that mean
 | The Loader ended it, through `Loader.endPrograms` | Nothing. The next open starts it again. |
 | Its manifest says `"essential": true` | The machine restarts. |
 | Exit code zero | Nothing. The next open starts it again. |
+| A program asked for it, through [`Loader.signal`](#ending-a-chosen-program) | Not a failure. A boot service is started again at once; any other is started again by its next open. |
 | Anything else: a nonzero code, an exception nothing handled, the out-of-memory sweep | A failure. A boot service is started again after a delay; any other is started again by its next open. |
 
 **Essential services are the ones the machine cannot run on without**: DesktopFs, Volumes and
@@ -436,6 +440,34 @@ against whatever the end decided.
 - **Restarting without Power is untested on a PC.** `systemPower` there is the kernel's reset
   sequence, which the Acpi service's FADT reset otherwise always comes before; see
   [power.md](../services/power.md#powering-off).
+
+## Ending a chosen program
+
+The Loader holds every program's process handle, and gives one only to the program's launcher, so
+a process ID read from a listing, as `ps`, `top` and Monitor read them from the
+[Stats service](../services/stats.md#process-and-cpu-accounting), leads to no handle.
+`Loader.signal` ([loader.capnp](../services/loader/loader.capnp)) acts on one by its ID instead,
+for a caller given `loader:signal`: it posts attention events to the program
+([attention](../kernel/attention.md)), so a request to terminate ends one that does not catch it,
+or ends it outright with the exit code `SIGKILL` gives. The C library's `kill` asks it for a
+process that is neither the caller nor a child the caller started
+([spawn.h](../user-include/base/spawn.h)'s `signalProgram`), and Monitor's End and Force End do
+the same ([apps/monitor/README.md](../apps/monitor/README.md)).
+
+- **Who may ask.** Full access carries `loader:signal`, so a shell in a Terminal, the programs it
+  runs and Monitor may; a restricted launch, a sandbox profile that leaves it out and a bundle,
+  which cannot declare it, may not, and are left with the children they started.
+- **What may be named.** Any running program the Loader started, apps, command-line programs,
+  services and drivers alike, other than an essential one, whose end would restart the machine
+  (see [When a service ends](#when-a-service-ends)): the Loader refuses those with
+  `kAccessDenied`, which `kill` reports as `EPERM`. The kernel's process and the Loader's are not
+  programs it started, and `kill` reports `EPERM` for them too.
+- **What follows.** A service or driver ended this way is started again as one that failed is,
+  but at once and without counting toward giving up on it. The launcher of a program ended
+  outright sees it ended by `SIGKILL`, as a shell reports it. The Loader logs who asked to end or
+  stop which program.
+- **No stopping.** `SIGSTOP`, `SIGCONT` and their relatives reach only a child, which its
+  starter suspends; there is nothing here to suspend another program by.
 
 ## Executable memory
 

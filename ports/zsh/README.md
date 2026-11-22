@@ -175,6 +175,9 @@ Each loads the first time one of its builtins or parameters is used, except `zsy
 
 The job table is upstream's, and with job control on, as it is in an interactive shell, so are
 `&`, `jobs`, `fg`, `bg`, `wait`, `kill %n`, `disown` and the notices of jobs that stop or end.
+`kill` with a process ID reaches any program but an essential one, through the Loader, when the
+shell has full access, as a Terminal opened from the desktop gives it
+([ending a chosen program](../../library/loader.md#ending-a-chosen-program)).
 Each child's `SIGCHLD` reaches zsh's handler, which collects it with `waitpid`. A builtin, function
 or compound command put in the background runs to completion first, as a
 [subshell](#subshells), and its job has ended by the time the shell goes on.

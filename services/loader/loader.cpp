@@ -30,6 +30,7 @@
 #include <base/rpc/server.h>
 #include <base/suspend.h>
 #include <base/system.h>
+#include <base/system/attention.h>
 #include <base/system/exception.h>
 #include <base/system/object.h>
 #include <base/system/system.h>
@@ -650,6 +651,10 @@ struct Session {
   // loops wake), so it holds this ID rather than a pointer that could dangle.
   uint64_t id = 0;
 
+  // The kernel's identity of its process, as Stats lists it and `kill` names it, which
+  // Loader.signal finds it by.
+  uint64_t processId = 0;
+
   // The program's logical name, copied because the requester is gone long before the program ends.
   // Used to report which program ended and to find an already-running instance on a later open.
   std::string name;
@@ -715,6 +720,10 @@ struct Session {
   // Set when the Loader itself chose to end it, through endPrograms, so its end is neither a
   // failure nor a reason to restart anything.
   bool stopped = false;
+
+  // The program that asked for it to be ended through Loader.signal, if one has, so that its end
+  // is not counted as a failure. See LoaderService::serviceEnded.
+  std::string endedBy;
 
   // Where the process's unhandled exceptions go instead of being logged here: a channel its
   // launcher gave launch, or one it gave setCrashHandler. See Loader.launch.
@@ -1250,6 +1259,7 @@ public:
   desktop::base::rpc::Handled openObject(OpenObjectContext context) override;
   desktop::base::rpc::Handled closeObject(CloseObjectContext context) override;
   desktop::base::rpc::Handled endPrograms(EndProgramsContext context) override;
+  desktop::base::rpc::Handled signal(SignalContext context) override;
   desktop::base::rpc::Handled setCrashHandler(SetCrashHandlerContext context) override;
   desktop::base::rpc::Handled widen(WidenContext context) override;
   desktop::base::rpc::Handled share(ShareContext context) override;
@@ -1598,6 +1608,7 @@ public:
       buildProcess(image, *libraries, images_, name, registry.second, provided.second, system,
                    grants, options, arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
+      session->processId = session->launched.process.id();
 
       // The program can now make registry requests. Starting the server after the process is fine,
       // since the channel queues whatever arrives before it is read.
@@ -2792,6 +2803,82 @@ public:
     co_return;
   }
 
+  // Asks a running program for attention, or ends it, on behalf of a caller given `loader:signal`,
+  // as `kill` names a process by its ID and Monitor ends the one selected. The program is found by
+  // its process's identity, since that is all a listing gives the caller. See
+  // library/loader.md#ending-a-chosen-program.
+  desktop::base::rpc::Handled signal(uint64_t sessionId,
+                                     desktop::rpc::Loader::SignalContext context) {
+    const auto *caller = sessionById(sessionId);
+    if (!caller || caller->ended || !hasScope(*caller, loader::kSignalScope)) {
+      desktop::base::logWarning("%s asked to signal a program without being given loader:signal.",
+                                caller ? caller->application.c_str() : "A collected session");
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto asker = caller->application.empty() ? caller->name : caller->application;
+
+    auto process = context.params().getProcess();
+    auto events = context.params().getEvents();
+    auto end = context.params().getEnd();
+    if (events & ~kSignalAttention) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    Session *target = nullptr;
+    for (const auto &session : sessions_) {
+      if (!session->ended && (session->processId == process) && session->launched.process.valid()) {
+        target = session.get();
+      }
+    }
+    if (!target) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Its end would restart the machine, which Power's stop does in order rather than this.
+    if (target->essential) {
+      if (end || events) {
+        desktop::base::logWarning("%s asked to end %s, which is essential; it was refused.",
+                                  asker.c_str(), target->name.c_str());
+      }
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    // Recorded before the post, since a post that ends it may reach the reaper first.
+    constexpr uint32_t kEnding = kSignalInterrupt | kSignalTerminate | kSignalHangUp | kSignalAlarm;
+    if (end || (events & kEnding)) {
+      target->endedBy = asker;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    if (end) {
+      desktop::base::logInfo("%s ended %s (%llu).", asker.c_str(), target->name.c_str(),
+                             static_cast<unsigned long long>(process));
+      status = desktop::base::processTerminate(target->launched.process.handle(),
+                                               desktop::signalledExitCode(kSignalNumberKill));
+    } else if (events) {
+      if (events & kEnding) {
+        desktop::base::logInfo("%s asked %s (%llu) to stop.", asker.c_str(), target->name.c_str(),
+                               static_cast<unsigned long long>(process));
+      }
+      status = desktop::base::attentionPost(target->launched.process.handle(), events);
+    }
+
+    // A process that ended meanwhile is one there was nothing left to signal.
+    if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kAccessDenied)) {
+      status = SystemCallError::kNotFound;
+    }
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // Places a shared object, and everything it needs, in the requesting process's address space.
   //
   // The same placement and binding as a launch, against the graph kept from launch. The target
@@ -3867,9 +3954,10 @@ private:
 
   // Decides what a service's end means once its process has ended. The Loader ending it, or a
   // service exiting with code zero, means nothing: it is started again when next opened. An
-  // essential service restarts the machine. Anything else is a failure: a boot service is started
-  // again after a delay, any other by its next open, until it fails too often. See
-  // library/loader.md#when-a-service-ends.
+  // essential service restarts the machine. One a program asked to end through Loader.signal is
+  // started again at once if it starts at boot, and otherwise by its next open. Anything else is a
+  // failure: a boot service is started again after a delay, any other by its next open, until it
+  // fails too often. See library/loader.md#when-a-service-ends.
   void serviceEnded(Session &session, long code) {
     if (!session.provided || session.stopped) {
       return;
@@ -3885,6 +3973,18 @@ private:
     // Nothing is started again while the machine restarts. A service failing then is likely to be
     // failing because of what ended.
     if (restarting_ || !code) {
+      return;
+    }
+
+    if (!session.endedBy.empty()) {
+      const auto *declaration = declarationOfProgram(session.name);
+      auto boot = declaration && declaration->startAtBoot;
+      desktop::base::logInfo("%s %s, as %s asked; it is started again %s.", session.name.c_str(),
+                             describeEnd(code).c_str(), session.endedBy.c_str(),
+                             boot ? "now" : "when next opened");
+      if (boot) {
+        executor_.spawn(startServiceAfter(declaration->services.front(), {}));
+      }
       return;
     }
 
@@ -4140,6 +4240,10 @@ desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext con
 
 desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext context) {
   return loader_.endPrograms(session_, mayEnd_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::signal(SignalContext context) {
+  return loader_.signal(session_, std::move(context));
 }
 
 desktop::base::rpc::Handled ConnectionLoader::setCrashHandler(SetCrashHandlerContext context) {

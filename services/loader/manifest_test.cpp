@@ -585,6 +585,10 @@ int run() {
       std::fprintf(stderr, "Full access did not use the person's keys and its own secrets.\n");
       ++failures;
     }
+    if (!loader::allows(full, "loader", scopes) || (scopes != std::vector<std::string>{"signal"})) {
+      std::fprintf(stderr, "Full access could not end other programs, or could do more.\n");
+      ++failures;
+    }
 
     // A restriction keeps only what it names of those.
     loader::Permissions internet = {{"network:internet"}, true, false};
@@ -908,6 +912,7 @@ int run() {
              std::pair{"devices:gpu", BundleUse::kGiven},
              std::pair{"wireless", BundleUse::kAsked},
              std::pair{"keys:manage", BundleUse::kRefused},
+             std::pair{"loader:signal", BundleUse::kRefused},
              std::pair{"keys:wireless", BundleUse::kRefused},
              std::pair{"network:internetx", BundleUse::kRefused},
          }) {

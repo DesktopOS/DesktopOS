@@ -68,10 +68,11 @@ class CommandsTest(unittest.TestCase):
             "nohup",
             "netcat",
             "nproc",
+            "kill",
         }
         self.assertLessEqual(expected, commands)
         # Each has a first-party program of the same name, or cannot work here.
-        self.assertTrue({"ps", "mount", "kill", "sh", "less"}.isdisjoint(commands))
+        self.assertTrue({"ps", "mount", "killall", "sh", "less"}.isdisjoint(commands))
 
 
 if __name__ == "__main__":

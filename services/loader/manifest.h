@@ -236,17 +236,22 @@ inline constexpr std::string_view kProfileScope = "profile";
 // program's file view, which the Open service holds. See library/loader.md#opened-programs.
 inline constexpr std::string_view kOpenScope = "open";
 
+// The scope of `loader` that lets a program ask any program the Loader started, other than an
+// essential one, for attention or end it, as `kill` and Monitor do. Full access carries it. See
+// library/loader.md#ending-a-chosen-program.
+inline constexpr std::string_view kSignalScope = "signal";
+
 // The most paths one Loader.share names. See library/loader.md#sharing-files.
 inline constexpr size_t kMaximumShared = 64;
 
 // The scopes full access gives, as `uses` entries: what any program may do on a system without
 // sandboxes, rather than a privilege, so that a program without a manifest started from a terminal
-// with full access reaches the network, uses the person's keys and keeps secrets of its own as it
-// would elsewhere. Every other scope is given only where a declaration names it. See
-// library/loader.md#bounded-launches.
+// with full access reaches the network, uses the person's keys, keeps secrets of its own and ends
+// other programs as it would elsewhere. Every other scope is given only where a declaration names
+// it. See library/loader.md#bounded-launches.
 inline constexpr std::string_view kFullAccessScopes[] = {
-    "network:internet", "network:local", "keys:ssh",   "keys:password",
-    "keys:ntlm",        "keys:manage",   "keys:secret"};
+    "network:internet", "network:local", "keys:ssh",    "keys:password",
+    "keys:ntlm",        "keys:manage",   "keys:secret", "loader:signal"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the

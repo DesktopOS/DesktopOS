@@ -163,10 +163,9 @@ level reports its own value, so `nice(1)` changes nothing and `nice(10)` returns
 Unlike Unix niceness, which weights a share of the processor, each level is strictly
 above the ones below it, so a positive niceness runs only when nothing at normal can.
 
-- They reach this process, and the children it started and has not collected, as
-  `kill` does ([attention](attention.md#the-c-library)). Each process is its own
-  process group, so `PRIO_PGRP` names the same ones. Any other process ID, and
-  `PRIO_USER`, is `ESRCH`.
+- They reach this process, and the children it started and has not collected. Each
+  process is its own process group, so `PRIO_PGRP` names the same ones. Any other
+  process ID, and `PRIO_USER`, is `ESRCH`.
 - Raising this process at all, or a child above normal, needs `kRaisePriority`:
   `setpriority` fails with `EACCES` and `nice` with `EPERM`. A child lowered by its
   parent may be put back to normal.

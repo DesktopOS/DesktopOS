@@ -29,6 +29,7 @@
     "open:give",
     "policy:manage",
     "loader:open",
+    "loader:signal",
     "logger:levels",
     "logger:read",
     "volumes",

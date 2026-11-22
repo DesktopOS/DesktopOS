@@ -25889,7 +25889,8 @@ static int useMsync() {
   return failures;
 }
 
-// Signals a program raises at itself, which is all raise() and kill() can do here.
+// Signals a program raises at itself, with raise() and with kill() of its own ID. kill() of other
+// processes is attention.cpp's.
 //
 // The handler runs on the raising thread, and real handlers call into the C library: zsh's SIGWINCH
 // handler asks for the new window size first. So this checks both that the handler ran and that it
@@ -25931,7 +25932,7 @@ static int useSignals() {
     failures += 1;
   }
 
-  // kill() naming this process is the same delivery. Other targets are not supported.
+  // kill() naming this process is the same delivery, and one naming no process is ESRCH.
   failures += kill(getpid(), SIGUSR1) != 0;
   failures += SignalsSeen != 2;
 

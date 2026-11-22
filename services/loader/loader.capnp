@@ -143,9 +143,9 @@ interface Loader {
 
   # Ends every program in a scope and reports what is left.
   #
-  # Only the Loader holds process handles, so this is the only way to end a program that will not
-  # exit. It deliberately cannot target one program: it exists for shutdown, and killing a chosen
-  # process is a different facility with different rules.
+  # Only the Loader holds process handles, so this and `signal` are the only ways to end a program
+  # that will not exit. This one cannot target one program: it exists for shutdown, and `signal`
+  # ends a chosen one under rules of its own.
   #
   # Each session in scope except `initiator` is given up to `graceMilliseconds` to exit, on the
   # assumption that it has already been asked to (for example, by the compositor's advisory close
@@ -212,6 +212,24 @@ interface Loader {
   # `..` or is named twice, or more than 64 paths (loader::kMaximumShared). See
   # library/loader.md#sharing-files.
   share @6 (session :UInt64, paths :List(Text)) -> ();
+
+  # Asks the running program whose process has the identity `process`, as Stats lists it and
+  # objectInfo reports it, for attention, or ends it: what `kill` does with a process ID naming
+  # neither its caller nor a child it started, and what Monitor's End and Force End do.
+  #
+  # `events` are posted to the process's attention object as attentionPost posts them
+  # (kernel/attention.md), so a request to terminate ends a program that does not catch it. `end`
+  # terminates it instead, whatever `events` holds, with the exit code SIGKILL gives
+  # (signalledExitCode in process.h). With neither, it asks only whether the caller may.
+  #
+  # Any program the Loader started may be named, services and drivers among them, except an
+  # essential one, whose end would restart the machine. The kernel and the Loader are not programs
+  # it started. See library/loader.md#ending-a-chosen-program.
+  #
+  # kAccessDenied unless the caller was given `loader:signal`, which full access carries, and for an
+  # essential program; kNotFound for an identity naming no running program the Loader started;
+  # kInvalid for events outside kSignalAttention.
+  signal @7 (process :UInt64, events :UInt32, end :Bool) -> ();
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #

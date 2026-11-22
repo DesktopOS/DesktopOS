@@ -191,6 +191,15 @@ Export bool endedChildrenReleased();
 // suspended. ESRCH for any other ID, EINVAL for any other signal.
 Export int signalChild(uint64_t id, int signal);
 
+// kill() of any other process: asks the Loader to post the attention signal to it, or with SIGKILL
+// to end it with 137, or with zero only whether this process may (Loader.signal). The process may
+// be any program the Loader started other than an essential one, and this process must have been
+// given `loader:signal`, which full access carries (library/loader.md#ending-a-chosen-program).
+// EPERM if it was not, or for an essential program; ESRCH for an ID naming no program the Loader
+// started, such as the kernel's or the Loader's own; EINVAL for any other signal, since stopping
+// and resuming are only for a child.
+Export int signalProgram(uint64_t id, int signal);
+
 // A new handle, owned by the caller, to a child spawn() started and waitFor() has not collected,
 // which can post to its attention object and wait for it. ESRCH for any other ID.
 Export int childProcess(uint64_t id, ProcessHandle *child);
@@ -203,7 +212,8 @@ Export ProcessPriority childPriority();
 
 // The C library's hooks for the functions above, as a function table: posix_spawn() starts
 // through `start` (library/base/mlibc/spawn.cpp), waitpid() collects through `wait`, kill()
-// reaches a child through `signal`, and setpriority() through `child`.
+// reaches another process through `signal`, signalChild for a child and otherwise signalProgram,
+// and setpriority() a child through `child`.
 //
 // As with <base/files.h>: the sysdeps are in libbase, below the RPC stack, while reaching the
 // Loader needs a Cap'n Proto client on an executor. libbase-cpp installs this before a program's

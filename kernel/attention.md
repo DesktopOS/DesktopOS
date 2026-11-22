@@ -152,8 +152,12 @@ negated ID of the caller name it too, and the negated ID of a child names that c
 `SIGKILL` ends it ([spawn.cpp](../library/base-cpp/spawn.cpp)). `SIGSTOP`, `SIGTSTP`,
 `SIGTTIN` and `SIGTTOU` stop it, suspending its threads whatever its handlers are,
 and `SIGCONT` resumes it; `waitpid` reports each to a caller that asks with
-`WUNTRACED` or `WCONTINUED`. Any other signal is `EINVAL`. Any other process is
-`EPERM` if it exists and `ESRCH` if not, since an ID is not a handle.
+`WUNTRACED` or `WCONTINUED`. Any other signal is `EINVAL`. Any other process is reached through
+the Loader, which holds every program's handle, for a caller given `loader:signal`, as full
+access is: an attention signal is posted to it and `SIGKILL` ends it, while stopping and resuming
+it is `EINVAL`. The Loader refuses an essential program, and the caller without the scope, with
+`EPERM`; the kernel's process and the Loader's, which it did not start, are `EPERM` too, and an ID
+naming no process `ESRCH` ([ending a chosen program](../library/loader.md#ending-a-chosen-program)).
 
 A request to stop (`SIGTSTP`) is posted by a terminal's Ctrl-Z, to its session, as an
 interrupt is: a job-control shell catches it and stops its foreground job. Nothing
@@ -164,7 +168,7 @@ or `SIGPROF`, runs only when the program raises it. `sigaction` accepts it,
 since programs commonly install one cleanup handler for every signal that would
 end them, and notes it at debug level. What would wait for one in silence is
 refused instead, each refusal logging a warning once per process: `kill` of
-another process or with a signal a child cannot receive, arming a
+a process the Loader did not start or with a signal the process cannot receive, arming a
 processor-time timer, and `sigwait` or `sigtimedwait` on a set holding no
 attention signal, which is `EINVAL`. `SIGKILL` and `SIGSTOP` cannot be caught
 or ignored.
@@ -199,10 +203,12 @@ letting it finish; a sleep ended with its remaining time; `poll` and `pause`
 ended whatever `SA_RESTART` says; an ignored request to terminate; a held one
 waiting without a handler, then run when released, and a raised, held
 interrupt; `sigwait`; the attention thread running a handler while the program
-spins; `kill` of a child, refused for any other process, with `waitpid`
+spins; `kill` of a child, refused for an ID naming no process, with `waitpid`
 interrupted; an alarm ending a child, a caught repeating one ending `pause`
 twice, `getitimer` and disarming, a profiling timer and a `sigtimedwait` for
 `SIGUSR1` refused, by `sigwait` returning the error; `SIGCHLD`
 for a spawned child, with `SIGKILL` refused to `sigaction`; and children left
 uncollected by ignoring `SIGCHLD` and by `SA_NOCLDWAIT`, then collected again with the
-default.
+default. Then `kill` from the suite of children it launched through the Loader rather than
+`posix_spawn`, which the Loader signals for it: a request to terminate and `SIGKILL` each ending
+one, `SIGUSR1` and `SIGSTOP` refused, and DesktopFs refused as essential.

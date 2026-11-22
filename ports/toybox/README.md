@@ -96,8 +96,8 @@ interfaces that have no counterpart here.
 |---|---|
 | `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `df` | First-party programs of the same names in `apps/stats` report from the [Stats service](../../services/stats.md) |
 | `iotop`, `pgrep`, `pkill`, `pidof`, `pmap`, `pwdx`, `lsof`, `vmstat`, `netstat` | Read Linux's `/proc`, which does not exist; the Stats service reports processes and the system |
-| `kill`, `killall`, `killall5` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
-| `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)), as for `kill` |
+| `killall`, `killall5` | Find processes by name in Linux's `/proc`, which does not exist; `kill` is built, and reaches any program the Loader started but an essential one ([ending a chosen program](../../library/loader.md#ending-a-chosen-program)) |
+| `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)) |
 | `ulimit`, `prlimit` | Set another process's limits by its ID, by default the shell's; zsh's `ulimit` builtin sets the shell's own |
 | `chrt`, `taskset`, `ionice`, `iorenice`, `uclampset`, `linux32` | Linux's scheduling policies, processor affinity, I/O priorities and personalities, which have no counterpart ([scheduling.md](../../kernel/scheduling.md)) |
 | `flock` | Locks a descriptor number its shell opened, and a descriptor on a file never reaches a child, so the lock would be the command's own and end with it ([whole-file locks](../../services/files.md#whole-file-locks)) |

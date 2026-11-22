@@ -1,6 +1,6 @@
 {
   "program": "python",
-  "uses": ["network:internet", "network:local", "loader:delegate"],
+  "uses": ["network:internet", "network:local", "loader:delegate", "loader:signal"],
   "application": {
     "launch": [{ "name": "Python", "keywords": ["interpreter", "repl"], "icon": "python" }]
   }
