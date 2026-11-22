@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Previous: a triangle pointing left against a bar, as a player goes back a track. -->
+  <rect x="2" y="2.5" width="2" height="11" fill="#000000"/>
+  <path d="M14 2.5 V13.5 L5 8 Z" fill="#000000"/>
+</svg>

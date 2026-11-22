@@ -580,8 +580,8 @@ Element PreviewPane::sound(const Lifetime &owner) {
   if (playback_.unavailable) {
     parts.push_back(centered(
         "why-row", label("why", "There is no sound output to play it on.", LabelStyle::Secondary)));
-  } else {
-    parts.push_back(controls(owner));
+  } else if (options_.controls) {
+    parts.push_back(row("controls", controls(owner)));
   }
   auto card = column("sound", std::move(parts), {.gap = kSoundGap, .inset = kSoundInset});
   card.height = fill();
@@ -590,13 +590,21 @@ Element PreviewPane::sound(const Lifetime &owner) {
   return column("preview", {std::move(card), status({label("about", about)})}, {.gap = 0});
 }
 
-// A button playing and pausing what plays, beside a slider going through it and the time played
-// and how long it is.
-Element PreviewPane::controls(const Lifetime &owner) {
+bool PreviewPane::plays() const {
+  return item_ && preview_.status == Preview::Status::Decoded && !playback_.unavailable &&
+         (preview_.kind == Preview::Kind::Sound ||
+          (preview_.kind == Preview::Kind::Video && preview_.image));
+}
+
+// A button playing and pausing what plays, its symbol what pressing it does, beside a slider going
+// through it and the time played and how long it is.
+std::vector<Element> PreviewPane::controls(const Lifetime &owner) {
   auto length = static_cast<float>(preview_.length) / 1000.0f;
-  auto play = button("play", playback_.playing ? "Pause" : "Play",
-                     {owner.token(), [this] { playOrPause(); }}, bool(options_.ask));
-  play.width = 64;
+  const char *does = playback_.playing ? "Pause" : "Play";
+  auto play = icon("play", playback_.playing ? Icon::Pause : Icon::Play, does,
+                   {owner.token(), [this] { playOrPause(); }});
+  play.enabled = bool(options_.ask);
+  play.tooltip = does;
   auto position = slider("position", "Position", seconds_.bind(), 0, std::max(length, 1.0f), 1, 10,
                          {owner.token(), [this] {
                             seek(static_cast<uint64_t>(std::max(0.0f, seconds_.get()) * 1000.0f));
@@ -605,7 +613,11 @@ Element PreviewPane::controls(const Lifetime &owner) {
   position.enabled = options_.ask && preview_.length > 0;
   auto time = label("time", clock(playback_.position) + " / " + clock(preview_.length));
   time.width = content();
-  return row("controls", {std::move(play), std::move(position), std::move(time)});
+  std::vector<Element> parts;
+  parts.push_back(std::move(play));
+  parts.push_back(std::move(position));
+  parts.push_back(std::move(time));
+  return parts;
 }
 
 // A film: its picture on black, a pixel to a device pixel or smaller to fit, with its controls on a
@@ -619,19 +631,22 @@ Element PreviewPane::video(const Lifetime &owner) {
   picture.width = fill();
   picture.height = fill();
   std::vector<Element> layered{column("screen", {std::move(picture)})};
-  auto idle = resting();
-  if (!idle) {
+  auto idle = options_.controls && resting();
+  if (options_.controls && !idle) {
     auto panel = hud("hud",
                      {playback_.unavailable
                           ? label("why", "It could not be shown playing.", LabelStyle::Secondary)
-                          : controls(owner)},
+                          : row("controls", controls(owner))},
                      {.gap = 0, .inset = kControlsInset});
     layered.push_back(
         column("over", {filler("above"), std::move(panel)}, {.gap = 0, .inset = kHudMargin}));
   }
-  auto room =
-      layers("room", std::move(layered),
-             {.backdrop = 0x000000, .moved = {owner.token(), [this] { stir(); }}, .idle = idle});
+  Layering layering{.backdrop = 0x000000};
+  if (options_.controls) {
+    layering.moved = {owner.token(), [this] { stir(); }};
+    layering.idle = idle;
+  }
+  auto room = layers("room", std::move(layered), std::move(layering));
   room.height = fill();
   std::string about = locale_.integer(preview_.width) + " × " + locale_.integer(preview_.height) +
                       (preview_.format.empty() ? std::string() : " " + preview_.format) +
@@ -674,29 +689,50 @@ Element PreviewPane::listing() {
   return column("preview", {std::move(shown), status({label("about", about)})}, {.gap = 0});
 }
 
+PreviewPane::Showing PreviewPane::showing() const {
+  if (item_ && preview_.status == Preview::Status::Decoded) {
+    if (preview_.kind == Preview::Kind::Listing) {
+      return Showing::Listing;
+    }
+    if (preview_.kind == Preview::Kind::Sound) {
+      return Showing::Sound;
+    }
+    if (preview_.kind == Preview::Kind::Video && preview_.image) {
+      return Showing::Video;
+    }
+    if (document_) {
+      return Showing::Text;
+    }
+    if (preview_.image) {
+      return Showing::Picture;
+    }
+  }
+  return item_ && pending_ ? Showing::Waiting : Showing::Card;
+}
+
+float PreviewPane::foot() const {
+  auto shown = showing();
+  return shown == Showing::Waiting || shown == Showing::Card ? 0.0f : below();
+}
+
 Element PreviewPane::view(const Lifetime &owner) {
-  if (item_ && preview_.status == Preview::Status::Decoded &&
-      preview_.kind == Preview::Kind::Listing) {
+  switch (showing()) {
+  case Showing::Listing:
     return listing();
-  }
-  if (item_ && preview_.status == Preview::Status::Decoded &&
-      preview_.kind == Preview::Kind::Sound) {
+  case Showing::Sound:
     return sound(owner);
-  }
-  if (item_ && preview_.status == Preview::Status::Decoded &&
-      preview_.kind == Preview::Kind::Video && preview_.image) {
+  case Showing::Video:
     return video(owner);
-  }
-  if (item_ && preview_.status == Preview::Status::Decoded && document_) {
+  case Showing::Text:
     return text();
-  }
-  if (item_ && preview_.status == Preview::Status::Decoded && preview_.image) {
+  case Showing::Picture:
     return pictured(owner);
-  }
-  // What is to come shows nothing until it has decoded, which is soon, rather than a card for a
-  // moment first.
-  if (item_ && pending_) {
+  case Showing::Waiting:
+    // What is to come shows nothing until it has decoded, which is soon, rather than a card for a
+    // moment first.
     return column("preview", {filler("waiting")});
+  case Showing::Card:
+    break;
   }
   auto shown = card();
   shown.height = fill();

@@ -37,6 +37,8 @@ struct Export Pictures {
   std::optional<drawing::Icon> folder, file, share;
   std::optional<drawing::Icon> back, forward, up;
   std::optional<drawing::Icon> workspaces;
+  std::optional<drawing::Icon> play, pause, skipBack, skipForward, shuffle, repeat, slideShow;
+  std::optional<drawing::Icon> fullScreen, leaveFullScreen;
 
   // The picture a glyph draws, or null for one drawn by code, as the battery is, or missing from
   // the set.

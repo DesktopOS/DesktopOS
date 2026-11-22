@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Shuffle: two paths crossing on their way right, each ending in an arrowhead. -->
+  <path d="M1 4.5 H4 L10 11.5 H13 M1 11.5 H4 L10 4.5 H13" fill="none" stroke="#000000"
+        stroke-width="1.6"/>
+  <path d="M12.5 2 L15.5 4.5 L12.5 7 Z M12.5 9 L15.5 11.5 L12.5 14 Z" fill="#000000"/>
+</svg>

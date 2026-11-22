@@ -270,7 +270,13 @@ Pictures::Pictures(const drawing::Icons &set)
       folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
       share(set.find(icons::controls::kShare)), back(set.find(icons::controls::kBack)),
       forward(set.find(icons::controls::kForward)), up(set.find(icons::controls::kUp)),
-      workspaces(set.find(icons::controls::kWorkspaces)) {}
+      workspaces(set.find(icons::controls::kWorkspaces)), play(set.find(icons::controls::kPlay)),
+      pause(set.find(icons::controls::kPause)), skipBack(set.find(icons::controls::kSkipBack)),
+      skipForward(set.find(icons::controls::kSkipForward)),
+      shuffle(set.find(icons::controls::kShuffle)), repeat(set.find(icons::controls::kRepeat)),
+      slideShow(set.find(icons::controls::kSlideShow)),
+      fullScreen(set.find(icons::controls::kFullScreen)),
+      leaveFullScreen(set.find(icons::controls::kLeaveFullScreen)) {}
 
 const drawing::Icon *Pictures::of(Icon glyph) const {
   const std::optional<drawing::Icon> *found = nullptr;
@@ -325,6 +331,33 @@ const drawing::Icon *Pictures::of(Icon glyph) const {
     break;
   case Icon::Up:
     found = &up;
+    break;
+  case Icon::Play:
+    found = &play;
+    break;
+  case Icon::Pause:
+    found = &pause;
+    break;
+  case Icon::SkipBack:
+    found = &skipBack;
+    break;
+  case Icon::SkipForward:
+    found = &skipForward;
+    break;
+  case Icon::Shuffle:
+    found = &shuffle;
+    break;
+  case Icon::Repeat:
+    found = &repeat;
+    break;
+  case Icon::SlideShow:
+    found = &slideShow;
+    break;
+  case Icon::FullScreen:
+    found = &fullScreen;
+    break;
+  case Icon::LeaveFullScreen:
+    found = &leaveFullScreen;
     break;
   }
   return found && *found ? &**found : nullptr;

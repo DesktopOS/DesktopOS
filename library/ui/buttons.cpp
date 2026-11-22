@@ -219,11 +219,12 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
   }
 }
 
-// A picture in a fixed cell. With an action it is a toolbar button; without, a reading.
+// A picture in a fixed cell. With an action it is a toolbar button; without, a reading. A latching
+// one is a toolbar button that stays pressed while it is on.
 class IconControl : public HeldControl {
 public:
-  IconControl(Icon glyph, float value, Supply supply)
-      : glyph_(glyph), value_(value), supply_(supply) {}
+  IconControl(Icon glyph, float value, Supply supply, std::optional<bool> latched = std::nullopt)
+      : glyph_(glyph), value_(value), supply_(supply), latched_(latched) {}
   Role role() const override { return Role::Icon; }
   // A pressable icon is a toolbar button, so Enter presses it while it has focus.
   bool enters(const Element &, bool focused) const override { return focused; }
@@ -231,6 +232,9 @@ public:
   // charging or on mains power.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = HeldControl::semantics(tree, node);
+    if (latched_) {
+      result.checked = *latched_ ? CheckState::On : CheckState::Off;
+    }
     if (glyph_ == Icon::Battery) {
       if (value_ >= 0) {
         result.value =
@@ -247,21 +251,28 @@ public:
   }
   // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink while
   // held, or in a flat palette a plate, `latched` under the pointer and the selection while held.
-  // An icon with no action is a reading, drawn in the normal color, since greying it would suggest
-  // the reading is not valid.
+  // A latching one that is on is drawn sunk on the `latched` color, or on the face while pointed
+  // at, or in a flat palette on the selection. An icon with no action is a reading, drawn in the
+  // normal color, since greying it would suggest the reading is not valid.
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
     const auto &pictures = p.pictures;
+    auto on = latched_.value_or(false);
+    auto selected = false;
     if (e.action.valid() && colors.flat) {
-      if (shown.held) {
+      if (shown.held || on) {
         p.box(b, colors.selection);
+        selected = true;
       } else if (shown.pointed) {
         p.box(b, colors.latched);
       }
     } else if (e.action.valid()) {
-      if (shown.held) {
+      if (on && !shown.held && !shown.pointed) {
+        p.box(inset(b, 1), colors.latched);
+      }
+      if (shown.held || on) {
         p.sink(b);
       } else if (shown.pointed) {
         p.raise(b);
@@ -269,9 +280,11 @@ public:
     }
     {
       SkAutoCanvasRestore pushed(&p.canvas, true);
-      float shift = shown.held ? 1 : 0;
+      float shift = shown.held || (on && !colors.flat) ? 1 : 0;
       p.canvas.translate(shift, shift);
-      auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
+      auto tint = (e.action.valid() && !e.enabled) ? colors.grayText
+                  : selected                       ? colors.selectionText
+                                                   : colors.text;
       if (glyph_ == Icon::Battery) {
         battery(p, b, value_, supply_, tint);
       } else if ((glyph_ == Icon::Wireless || glyph_ == Icon::Bluetooth) && value_ <= 0) {
@@ -303,6 +316,7 @@ private:
   Icon glyph_;
   float value_;
   Supply supply_;
+  std::optional<bool> latched_;
 };
 
 // What check boxes and radio buttons share: a 14-unit indicator on an 18-unit row, the label six
@@ -690,6 +704,13 @@ Element icon(std::string key, Icon glyph, std::string name, Action action, float
                       std::make_shared<const IconControl>(glyph, value, supply), std::move(action));
   // The battery lies on its side, so it is wider than the square the other pictures fit.
   result.width = (glyph == Icon::Battery) ? 30 : 22;
+  return result;
+}
+Element latch(std::string key, Icon glyph, std::string name, bool on, Action action) {
+  auto result = named(std::move(key), std::move(name),
+                      std::make_shared<const IconControl>(glyph, 0.0f, Supply::Battery, on),
+                      std::move(action));
+  result.width = 22;
   return result;
 }
 } // namespace desktop::ui

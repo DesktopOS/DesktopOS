@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Play: a triangle pointing right, in the text color so it greys with the button. -->
+  <path d="M4 2 L13.5 8 L4 14 Z" fill="#000000"/>
+</svg>

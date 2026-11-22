@@ -456,8 +456,8 @@ reached its end plays from the start again when asked to.
 
 The window shows a recording as a card 400 units wide: the cover, or a page without one, the title
 in the heading face (the file's name when its tags give none), the artist and album, and a button
-playing and pausing it beside a slider going through it and the time played and how long it is,
-over a status line giving the format, the length and the file's length: `MP3, 4:05, 4.2 MB`.
+playing and pausing it, a play or pause symbol for what pressing it does, beside a slider going
+through it and the time played and how long it is, over a status line giving the format, the length and the file's length: `MP3, 4:05, 4.2 MB`.
 `ui::files::decode` starts it playing as soon as it is shown, as Quick Look does, and follows
 `playback`, giving each answer to the window's `played`. The button and the slider ask through
 `Options::ask`. Where there is no audio output, as on a machine with no sound device, the controls
@@ -536,6 +536,12 @@ them again. The surface is the only way a film's pictures are shown: where the w
 one or the helper refuses it, which is an error that the log reports, the film does not play, and
 the pane shows its first picture under a line saying it could not be shown playing, where its
 controls would be.
+
+An owner with a HUD of its own, as the [Viewer](../../apps/viewer/README.md#the-window) has, sets
+`Options::controls` false: the pane then lays no controls over a film and leaves them off a
+recording's card, nor hides the cursor, and the owner lays `PreviewPane::controls` on its HUD
+instead, while `plays` says there is something to play and `foot` how tall the status line is that
+its HUD keeps above.
 
 ### Documents that carry a picture
 

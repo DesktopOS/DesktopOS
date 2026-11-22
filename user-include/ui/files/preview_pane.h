@@ -152,6 +152,12 @@ public:
     // and calls the pane's answer for it (paged()) with the same `request`, now or later.
     // Optional: without it the pane offers nothing to ask.
     std::function<void(uint64_t request, Asking asking)> ask;
+
+    // Whether it shows a recording's and a film's controls itself: a recording's on its card, and
+    // a film's on a HUD over its picture that hides while it plays with the pointer still. An owner
+    // laying them on a HUD of its own (controls()), as the Viewer does, leaves them out, and the
+    // film's cursor is then the owner's to hide.
+    bool controls = true;
   };
 
   // The size it shows a file's card at, in logical units.
@@ -209,6 +215,20 @@ public:
 
   // Goes `milliseconds` into the recording or film shown, as its slider does.
   void seek(uint64_t milliseconds);
+
+  // Whether what it shows is a recording or a film, decoded, which controls() then plays: false for
+  // anything else, and for one that could not play, as a recording with no sound output to play on
+  // or a film that could not be shown playing.
+  bool plays() const;
+
+  // A recording's or film's controls, as it shows them in a row: a button playing and pausing it, a
+  // slider going through it, and the time played and how long it is. For an owner laying them on a
+  // HUD of its own (Options::controls). `owner` guards their actions.
+  std::vector<Element> controls(const Lifetime &owner);
+
+  // How tall the status line under what it shows is: 0 for a bare pane, and for a card or a file
+  // still decoding, which have none. An owner laying something over the pane keeps it above this.
+  float foot() const;
 
   // Whether a film's controls are hidden: it has played on for three seconds since the pointer
   // last moved over it, or it was played or sought, and is still playing. They show again as the
@@ -271,8 +291,10 @@ private:
   Element pictured(const Lifetime &owner);
   Element sound(const Lifetime &owner);
   Element video(const Lifetime &owner);
-  Element controls(const Lifetime &owner);
   Element listing();
+  // Which of those view() shows, from what it shows now.
+  enum class Showing : uint8_t { Listing, Sound, Video, Text, Picture, Waiting, Card };
+  Showing showing() const;
   // The pointer moved over a film, or it was played or paused: its controls show for a while.
   void stir();
 

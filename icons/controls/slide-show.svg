@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The slide show: a picture in front of another, with a play triangle on it. -->
+  <path d="M4 1.5 H14.5 V10" fill="none" stroke="#000000" stroke-width="1.2"/>
+  <rect x="1.5" y="4" width="10.5" height="9.5" fill="none" stroke="#000000" stroke-width="1.2"/>
+  <path d="M5 6 L9.5 8.75 L5 11.5 Z" fill="#000000"/>
+</svg>

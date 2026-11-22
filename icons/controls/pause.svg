@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Pause: two upright bars. -->
+  <rect x="3.5" y="2.5" width="3.5" height="11" fill="#000000"/>
+  <rect x="9" y="2.5" width="3.5" height="11" fill="#000000"/>
+</svg>

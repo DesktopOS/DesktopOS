@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Repeat: a loop of two arrows, right along the top and left along the bottom. -->
+  <path d="M2.5 9.5 V4.5 H10.5 M13.5 6.5 V11.5 H5.5" fill="none" stroke="#000000"
+        stroke-width="1.5"/>
+  <path d="M10 1 L14.5 4.5 L10 8 Z M6 8 L1.5 11.5 L6 15 Z" fill="#000000"/>
+</svg>

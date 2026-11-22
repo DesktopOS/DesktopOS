@@ -198,7 +198,8 @@ controls do over the film.
 The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
 controls as plates rather than bevels: a push button is a plate in the field color, a toolbar icon
-has none at rest, and either is `latched` under the pointer and the selection while held. A
+has none at rest, and either is `latched` under the pointer and the selection while held. A latched
+toolbar icon (`ui::latch`) is on the selection while it is on. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
 color under the pointer, and a menu's rule is `latched` rather than `shadow`. Only the background
 is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition
@@ -256,4 +257,5 @@ describes the pipeline.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centering rule above constrains them in pairs that a schema cannot express.
 - **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
-  and toolbars back, forward and up arrows.
+  toolbars back, forward and up arrows, and players the symbols for playing, pausing, previous,
+  next, shuffle, repeat, a slide show and entering and leaving full screen.

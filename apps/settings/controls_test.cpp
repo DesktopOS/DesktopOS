@@ -1420,6 +1420,31 @@ void icons() {
                 ui::Colors{}.text) > 0,
         "so does the brightness glyph");
 
+  // A latching icon is pressed while on, and says so to an accessibility provider; pressing it
+  // runs its action, which the owner turns it on or off by.
+  {
+    bool on = false;
+    auto latching = [&] {
+      return ui::row("bar", {ui::latch("shuffle", ui::Icon::Shuffle, "Shuffle", on,
+                                       {owner.token(), [&] { on = !on; }})});
+    };
+    ui::Tree tree;
+    tree.update(latching());
+    tree.layout(kExtent, kExtent, 0);
+    auto off = tree.semantics("bar/shuffle");
+    check(off && off->checked == ui::CheckState::Off &&
+              painted(latching().children[0], ui::Colors{}.latched) == 0,
+          "a latching icon that is off is checked off and drawn on nothing");
+    const auto *node = tree.find("bar/shuffle");
+    (void)tree.press(node->bounds.x + 4, node->bounds.y + 4);
+    (void)tree.release(node->bounds.x + 4, node->bounds.y + 4);
+    tree.update(latching());
+    auto pressed = tree.semantics("bar/shuffle");
+    check(on && pressed && pressed->checked == ui::CheckState::On &&
+              painted(latching().children[0], ui::Colors{}.latched) > 0,
+          "pressed, it runs its action, and on it is checked and drawn sunk on the latched color");
+  }
+
   auto ink = ui::Colors{}.text;
   auto paper = ui::Colors{}.window;
   auto empty = battery(0.0f, ui::Supply::Battery, ink, true);
@@ -4278,6 +4303,67 @@ void previewPaneGiven() {
         "cleared, it forgets the size it was given");
 }
 
+// A pane whose owner lays a recording's and a film's controls on a HUD of its own, as the Viewer
+// does: it shows none of its own, gives them to its owner, and says how tall its status line is.
+void previewPaneOwned() {
+  namespace files = ui::files;
+  std::vector<uint64_t> asked;
+  std::vector<files::Asking> askings;
+  files::PreviewPane pane(
+      {.decode = [&](std::string, files::Decoding, uint64_t request) { asked.push_back(request); },
+       .ask = [&](uint64_t, files::Asking asking) { askings.push_back(asking); },
+       .controls = false});
+  pane.give({800, 600}, 1);
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto lay = [&] {
+    tree.update(pane.view(owner));
+    tree.layout(800, 600, 0);
+  };
+  files::Item film;
+  film.name = "film.mp4";
+  film.path = "/Videos/film.mp4";
+  pane.show(&film);
+  check(!pane.plays() && pane.foot() == 0, "a file still decoding neither plays nor has a foot");
+  SkBitmap pixels;
+  pixels.allocN32Pixels(160, 90);
+  pixels.eraseColor(SK_ColorRED);
+  pixels.setImmutable();
+  pane.decoded(asked.back(), {.status = files::Preview::Status::Decoded,
+                              .width = 1600,
+                              .height = 900,
+                              .image = pixels.asImage(),
+                              .kind = files::Preview::Kind::Video,
+                              .length = 60000});
+  lay();
+  check(tree.find("picture") && !tree.find("play") && !tree.find("hud") &&
+            pane.foot() == ui::kStatusBarHeight,
+        "a film shows none of its own controls, over its status line");
+  auto controls = pane.controls(owner);
+  check(pane.plays() && controls.size() == 3 && controls[0].label == "Play",
+        "and gives them to its owner, its button a symbol named for what it does");
+  pane.bare(true);
+  check(pane.foot() == 0, "bare, it has no foot");
+  pane.bare(false);
+  files::Item song;
+  song.name = "song.flac";
+  song.path = "/Music/song.flac";
+  pane.show(&song);
+  pane.decoded(asked.back(), {.status = files::Preview::Status::Decoded,
+                              .format = "FLAC",
+                              .kind = files::Preview::Kind::Sound,
+                              .length = 1000});
+  lay();
+  check(tree.find("name") && !tree.find("play") && pane.plays(),
+        "a recording's card leaves its controls out too");
+  files::Item odd;
+  odd.name = "notes.bin";
+  odd.path = "/Music/notes.bin";
+  pane.show(&odd);
+  pane.decoded(asked.back(), {.status = files::Preview::Status::Unknown});
+  check(!pane.plays() && pane.foot() == 0, "a card neither plays nor has a status line");
+}
+
 // Layers lay their children over one another, each over all of its room, the last pointed at
 // first; they hear the pointer move over anything in them and, idle, hide the cursor over them. A
 // HUD panel in them draws in the HUD palette over what is beneath, and drawing only what changes
@@ -4475,6 +4561,7 @@ int tests(const char *output) {
   browsing();
   previewing();
   previewPaneGiven();
+  previewPaneOwned();
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;

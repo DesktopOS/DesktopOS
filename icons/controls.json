@@ -27,6 +27,15 @@
     "forward": { "source": "controls/forward.svg" },
     "up": { "source": "controls/up.svg" },
     "workspaces": { "source": "controls/workspaces.svg" },
-    "warning": { "source": "controls/warning.svg" }
+    "warning": { "source": "controls/warning.svg" },
+    "play": { "source": "controls/play.svg" },
+    "pause": { "source": "controls/pause.svg" },
+    "skip-back": { "source": "controls/skip-back.svg" },
+    "skip-forward": { "source": "controls/skip-forward.svg" },
+    "shuffle": { "source": "controls/shuffle.svg" },
+    "repeat": { "source": "controls/repeat.svg" },
+    "slide-show": { "source": "controls/slide-show.svg" },
+    "full-screen": { "source": "controls/full-screen.svg" },
+    "leave-full-screen": { "source": "controls/leave-full-screen.svg" }
   }
 }

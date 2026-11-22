@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Next: the previous symbol turned around, a triangle pointing right against a bar. -->
+  <rect x="12" y="2.5" width="2" height="11" fill="#000000"/>
+  <path d="M2 2.5 V13.5 L11 8 Z" fill="#000000"/>
+</svg>

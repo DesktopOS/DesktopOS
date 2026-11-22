@@ -238,6 +238,18 @@ enum class Icon : uint8_t {
   Back,
   Forward,
   Up,
+
+  // A player's symbols: playing and pausing, going to the previous and next item, shuffling and
+  // repeating what it goes through, a slide show, and entering and leaving full screen.
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Shuffle,
+  Repeat,
+  SlideShow,
+  FullScreen,
+  LeaveFullScreen,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
@@ -706,6 +718,11 @@ Export Element slider(std::string key, std::string name, Binding<float> value, f
 // control. `value` and `supply` are a battery's level and what it shows in its middle; see Icon.
 Export Element icon(std::string key, Icon glyph, std::string name, Action action = {},
                     float value = 0, Supply supply = Supply::Battery);
+
+// An icon that stays pressed while `on`, as a toolbar's toggle does, such as a player's Shuffle:
+// sunk, or in a flat palette on the selection, and checked to an accessibility provider. Its action
+// runs as it is pressed, and the owner keeps whether it is on.
+Export Element latch(std::string key, Icon glyph, std::string name, bool on, Action action);
 
 // A label and the controls it names, on one line: a row whose caption lines up with the others in
 // a grid.
