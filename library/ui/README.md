@@ -642,7 +642,11 @@ selects the symbol; the [Power service's battery](../../services/power.md#the-ba
 uses the charging and AC-adapter states. It is drawn in the fill's color over the empty part and knocked out
 of the filled part, so it reads across both. The pictures and the checkbox's tick come from the Controls
 [icon set](../../icons/README.md), which callers load once with
-`ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled by
+`ui::Pictures::installed()` and pass to `ui::paint`. `Pictures` holds every icon in the set and
+finds one by its name in [`<icons/controls.h>`](../../icons/README.md#adding-an-icon) with `find`,
+or by glyph with `of`; nothing in its layout names an icon, so adding one to the set changes
+neither it nor programs built against it. A new glyph is the picture in the set, a value at the
+end of `ui::Icon`, and its name in `of`. The battery's level is filled by
 code across the `level` anchor its picture declares, which reaches the outline, and the
 middle is centered on it. A picture missing from the set is not drawn, and without a
 figures face the battery shows no percentage.

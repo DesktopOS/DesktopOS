@@ -160,7 +160,8 @@ private:
 void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
   auto &canvas = p.canvas;
   if (shown == Supply::Charging || shown == Supply::Mains) {
-    const auto &glyph = (shown == Supply::Charging) ? p.pictures.charging : p.pictures.plug;
+    const auto *glyph = p.pictures.find(shown == Supply::Charging ? icons::controls::kCharging
+                                                                  : icons::controls::kPlug);
     if (glyph) {
       glyph->draw(canvas, p.palette(ink));
     }
@@ -186,7 +187,7 @@ void supply(Painter &p, SkRect area, float level, Supply shown, uint32_t ink) {
 // which must not look like a flat battery. What is in the middle is drawn in the fill's color over
 // the empty part and the background's over the filled part, so it reads across both.
 void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
-  const auto &icon = p.pictures.battery;
+  const auto *icon = p.pictures.find(icons::controls::kBattery);
   if (!icon) {
     return;
   }
@@ -421,8 +422,9 @@ protected:
     p.box(indicator, fill);
     p.ring(indicator, rule, rule);
     auto state = this->state();
-    if (state == CheckState::On && p.pictures.check) {
-      p.picture(*p.pictures.check, indicator, ink);
+    const auto *check = p.pictures.find(icons::controls::kCheck);
+    if (state == CheckState::On && check) {
+      p.picture(*check, indicator, ink);
     } else if (state == CheckState::Mixed) {
       drawing::PixelGrid grid(p.canvas);
       p.box({grid.x(indicator.x + 3), grid.y(indicator.y + 6), grid.width(8), grid.height(2)}, ink);
@@ -579,8 +581,9 @@ public:
       p.box(b, colors.selection);
     }
     Rect mark{b.x + 3, b.y + (b.height - 14) / 2, 14, 14};
-    if (mark_ == MenuMark::Check && p.pictures.check) {
-      p.picture(*p.pictures.check, mark, ink);
+    const auto *check = p.pictures.find(icons::controls::kCheck);
+    if (mark_ == MenuMark::Check && check) {
+      p.picture(*check, mark, ink);
     } else if (mark_ == MenuMark::Radio) {
       SkPaint dot;
       dot.setColor(drawing::opaque(ink));

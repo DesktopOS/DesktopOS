@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <functional>
+#include <icons/controls.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -91,22 +92,22 @@ public:
       ink = quiet = colors.secondaryText;
     }
 
-    const std::optional<drawing::Icon> *picture = nullptr;
+    std::string_view picture;
     switch (look_.picture) {
     case Picture::kApplication:
-      picture = &p.pictures.application;
+      picture = icons::controls::kApplication;
       break;
     case Picture::kLauncher:
-      picture = &p.pictures.launcher;
+      picture = icons::controls::kLauncher;
       break;
     case Picture::kPower:
-      picture = &p.pictures.power;
+      picture = icons::controls::kPower;
       break;
     case Picture::kWorkspaces:
-      picture = &p.pictures.workspaces;
+      picture = icons::controls::kWorkspaces;
       break;
     case Picture::kCheck:
-      picture = &p.pictures.check;
+      picture = icons::controls::kCheck;
       break;
     case Picture::kNone:
       break;
@@ -114,8 +115,8 @@ public:
     ui::Rect cell{b.x + kInset, b.y + (b.height - kPicture) / 2, kPicture, kPicture};
     if (look_.icon) {
       p.picture(*look_.icon, cell, ink);
-    } else if (picture && *picture) {
-      p.picture(**picture, cell, ink);
+    } else if (const auto *found = picture.empty() ? nullptr : p.pictures.find(picture)) {
+      p.picture(*found, cell, ink);
     }
 
     auto right = b.x + b.width - kInset;

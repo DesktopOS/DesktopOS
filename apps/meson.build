@@ -1353,7 +1353,8 @@ program_libraries += {
 program_schemas += {
   'Shell': ['baritem', 'open', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
 }
-program_extra_flags += {'Shell': skia_public_flags}
+program_extra_flags += {'Shell': skia_public_flags + icon_include_flags}
+program_generated_headers += {'Shell': icon_headers}
 app_programs += ['Shell']
 package_manifests += files('shell/shell.json')
 

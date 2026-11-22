@@ -1371,9 +1371,7 @@ void icons() {
 
   // The body and its fill alone, without anything in the middle, to measure the fill by.
   auto plain = ui::Faces::open(kFamily, 14, 120, false);
-  auto bare = controlPictures();
-  bare.charging.reset();
-  bare.plug.reset();
+  auto bare = controlPictures().without(icons::controls::kCharging).without(icons::controls::kPlug);
 
   ui::Lifetime owner;
 

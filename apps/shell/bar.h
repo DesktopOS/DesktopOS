@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <icons/controls.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -282,8 +283,8 @@ public:
     ui::Rect cell{left, b.y + (b.height - kPicture) / 2, kPicture, kPicture};
     if (icon_) {
       p.picture(*icon_, cell, ink);
-    } else if (p.pictures.application) {
-      p.picture(*p.pictures.application, cell, ink);
+    } else if (const auto *application = p.pictures.find(icons::controls::kApplication)) {
+      p.picture(*application, cell, ink);
     }
     if (labelled_) {
       auto x = left + kPicture + kGap;

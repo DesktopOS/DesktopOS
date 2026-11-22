@@ -13,6 +13,7 @@
 #include <string>
 #include <ui/control.h>
 #include <ui/paint.h>
+#include <vector>
 #include <window/geometry.h>
 
 // The controls as library/ui/style.md describes them. Sizes are logical units.
@@ -254,124 +255,115 @@ void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors
   box(canvas, bar.thumb, dark ? colors.scrollThumbPointed : colors.scrollThumb);
 }
 
-Pictures::Pictures(const drawing::Icons &set)
-    : application(set.find(icons::controls::kApplication)),
-      battery(set.find(icons::controls::kBattery)),
-      brightness(set.find(icons::controls::kBrightness)),
-      charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
-      launcher(set.find(icons::controls::kLauncher)), plug(set.find(icons::controls::kPlug)),
-      power(set.find(icons::controls::kPower)), volume(set.find(icons::controls::kVolume)),
-      volumeMuted(set.find(icons::controls::kVolumeMuted)),
-      wireless(set.find(icons::controls::kWireless)),
-      wirelessOff(set.find(icons::controls::kWirelessOff)),
-      wirelessJoining(set.find(icons::controls::kWirelessJoining)),
-      bluetooth(set.find(icons::controls::kBluetooth)),
-      bluetoothOff(set.find(icons::controls::kBluetoothOff)),
-      folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
-      share(set.find(icons::controls::kShare)), back(set.find(icons::controls::kBack)),
-      forward(set.find(icons::controls::kForward)), up(set.find(icons::controls::kUp)),
-      workspaces(set.find(icons::controls::kWorkspaces)), play(set.find(icons::controls::kPlay)),
-      pause(set.find(icons::controls::kPause)), skipBack(set.find(icons::controls::kSkipBack)),
-      skipForward(set.find(icons::controls::kSkipForward)),
-      shuffle(set.find(icons::controls::kShuffle)), repeat(set.find(icons::controls::kRepeat)),
-      slideShow(set.find(icons::controls::kSlideShow)),
-      fullScreen(set.find(icons::controls::kFullScreen)),
-      leaveFullScreen(set.find(icons::controls::kLeaveFullScreen)),
-      processor(set.find(icons::controls::kProcessor)), memory(set.find(icons::controls::kMemory)),
-      gpu(set.find(icons::controls::kGpu)) {}
+// The set's icons, sorted by name as the set holds them.
+struct Pictures::Table {
+  std::vector<std::pair<std::string, drawing::Icon>> icons;
+};
 
-const drawing::Icon *Pictures::of(Icon glyph) const {
-  const std::optional<drawing::Icon> *found = nullptr;
+Pictures::Pictures(const drawing::Icons &set) {
+  auto table = std::make_shared<Table>();
+  table->icons.reserve(set.count());
+  for (size_t i = 0; i < set.count(); i++) {
+    auto name = set.name(i);
+    if (auto icon = set.find(name)) {
+      table->icons.emplace_back(std::string(name), std::move(*icon));
+    }
+  }
+  table_ = std::move(table);
+}
+
+const drawing::Icon *Pictures::find(std::string_view name) const {
+  if (!table_) {
+    return nullptr;
+  }
+  const auto &icons = table_->icons;
+  auto at =
+      std::lower_bound(icons.begin(), icons.end(), name,
+                       [](const auto &entry, std::string_view key) { return entry.first < key; });
+  return at != icons.end() && at->first == name ? &at->second : nullptr;
+}
+
+Pictures Pictures::without(std::string_view name) const {
+  Pictures less;
+  if (table_) {
+    auto table = std::make_shared<Table>(*table_);
+    std::erase_if(table->icons, [&](const auto &entry) { return entry.first == name; });
+    less.table_ = std::move(table);
+  }
+  return less;
+}
+
+namespace {
+// The name in the Controls set of the picture a glyph draws, or empty for one drawn by code.
+std::string_view glyphName(Icon glyph) {
   switch (glyph) {
   case Icon::None:
   case Icon::Battery:
-    break;
+    return {};
   case Icon::Power:
-    found = &power;
-    break;
+    return icons::controls::kPower;
   case Icon::Launcher:
-    found = &launcher;
-    break;
+    return icons::controls::kLauncher;
   case Icon::Brightness:
-    found = &brightness;
-    break;
+    return icons::controls::kBrightness;
   case Icon::Volume:
-    found = &volume;
-    break;
+    return icons::controls::kVolume;
   case Icon::VolumeMuted:
-    found = &volumeMuted;
-    break;
+    return icons::controls::kVolumeMuted;
   case Icon::Wireless:
-    found = &wireless;
-    break;
+    return icons::controls::kWireless;
   case Icon::WirelessOff:
-    found = &wirelessOff;
-    break;
+    return icons::controls::kWirelessOff;
   case Icon::WirelessJoining:
-    found = &wirelessJoining;
-    break;
+    return icons::controls::kWirelessJoining;
   case Icon::Bluetooth:
-    found = &bluetooth;
-    break;
+    return icons::controls::kBluetooth;
   case Icon::BluetoothOff:
-    found = &bluetoothOff;
-    break;
+    return icons::controls::kBluetoothOff;
   case Icon::Folder:
-    found = &folder;
-    break;
+    return icons::controls::kFolder;
   case Icon::File:
-    found = &file;
-    break;
+    return icons::controls::kFile;
   case Icon::Share:
-    found = &share;
-    break;
+    return icons::controls::kShare;
   case Icon::Back:
-    found = &back;
-    break;
+    return icons::controls::kBack;
   case Icon::Forward:
-    found = &forward;
-    break;
+    return icons::controls::kForward;
   case Icon::Up:
-    found = &up;
-    break;
+    return icons::controls::kUp;
   case Icon::Play:
-    found = &play;
-    break;
+    return icons::controls::kPlay;
   case Icon::Pause:
-    found = &pause;
-    break;
+    return icons::controls::kPause;
   case Icon::SkipBack:
-    found = &skipBack;
-    break;
+    return icons::controls::kSkipBack;
   case Icon::SkipForward:
-    found = &skipForward;
-    break;
+    return icons::controls::kSkipForward;
   case Icon::Shuffle:
-    found = &shuffle;
-    break;
+    return icons::controls::kShuffle;
   case Icon::Repeat:
-    found = &repeat;
-    break;
+    return icons::controls::kRepeat;
   case Icon::SlideShow:
-    found = &slideShow;
-    break;
+    return icons::controls::kSlideShow;
   case Icon::FullScreen:
-    found = &fullScreen;
-    break;
+    return icons::controls::kFullScreen;
   case Icon::LeaveFullScreen:
-    found = &leaveFullScreen;
-    break;
+    return icons::controls::kLeaveFullScreen;
   case Icon::Processor:
-    found = &processor;
-    break;
+    return icons::controls::kProcessor;
   case Icon::Memory:
-    found = &memory;
-    break;
+    return icons::controls::kMemory;
   case Icon::Gpu:
-    found = &gpu;
-    break;
+    return icons::controls::kGpu;
   }
-  return found && *found ? &**found : nullptr;
+  return {};
+}
+} // namespace
+
+const drawing::Icon *Pictures::of(Icon glyph) const {
+  auto name = glyphName(glyph);
+  return name.empty() ? nullptr : find(name);
 }
 
 bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,

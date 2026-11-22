@@ -4,7 +4,9 @@
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string_view>
 #include <ui/appearance.h>
 #include <ui/controls.h>
 #include <ui/fonts.h>
@@ -12,9 +14,12 @@
 
 namespace desktop::ui {
 
-// The framework's pictures, from the Controls icon set (icons/controls.json). Copied out of the
-// set, so the set need not outlive them. Missing pictures are not drawn, as with an empty Pictures,
-// which draws the controls without icons.
+// The framework's pictures: every icon in the Controls set (icons/controls.json), copied out of it,
+// so the set need not outlive them. Missing pictures are not drawn, as with an empty Pictures,
+// which draws the controls without icons. Copies share the icons, which nothing changes once read.
+//
+// Its layout does not depend on which icons the set holds, so a picture added to the set reaches
+// the framework, and programs built against it, without changing this type.
 struct Export Pictures {
   Pictures() = default;
   explicit Pictures(const drawing::Icons &set);
@@ -23,27 +28,20 @@ struct Export Pictures {
   // (drawing::Icons::open logs why).
   static Pictures installed();
 
-  std::optional<drawing::Icon> application;
-  std::optional<drawing::Icon> battery;
-  std::optional<drawing::Icon> brightness;
-  std::optional<drawing::Icon> charging;
-  std::optional<drawing::Icon> check;
-  std::optional<drawing::Icon> launcher;
-  std::optional<drawing::Icon> plug;
-  std::optional<drawing::Icon> power;
-  std::optional<drawing::Icon> volume, volumeMuted;
-  std::optional<drawing::Icon> wireless, wirelessOff, wirelessJoining;
-  std::optional<drawing::Icon> bluetooth, bluetoothOff;
-  std::optional<drawing::Icon> folder, file, share;
-  std::optional<drawing::Icon> back, forward, up;
-  std::optional<drawing::Icon> workspaces;
-  std::optional<drawing::Icon> play, pause, skipBack, skipForward, shuffle, repeat, slideShow;
-  std::optional<drawing::Icon> fullScreen, leaveFullScreen;
-  std::optional<drawing::Icon> processor, memory, gpu;
+  // The picture named `name` in the set, a constant from <icons/controls.h>, or null for one the
+  // set does not hold.
+  const drawing::Icon *find(std::string_view name) const;
 
   // The picture a glyph draws, or null for one drawn by code, as the battery is, or missing from
   // the set.
   const drawing::Icon *of(Icon glyph) const;
+
+  // These pictures without the one named `name`, as if the set did not hold it.
+  Pictures without(std::string_view name) const;
+
+private:
+  struct Table;
+  std::shared_ptr<const Table> table_;
 };
 
 // Draws at the scale `faces` were sized for, over the whole canvas, and outlines its edge when
