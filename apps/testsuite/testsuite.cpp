@@ -15763,6 +15763,72 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         ++failures;
       }
 
+      // A window opens windows only within itself, numbered from its own start, at most four at
+      // once, and they close with it.
+      auto openWindow = [](desktop::rpc::Block::Client &on, uint64_t first, uint64_t count) {
+        auto request = on.openWindowRequest();
+        request.setBlock(first);
+        request.setCount(count);
+        request.setReadOnly(true);
+        return request.send();
+      };
+      if (blocks >= 8) {
+        auto outer = co_await openWindow(disk, 2, blocks - 4);
+        if (!outer.ok()) {
+          debugf("  %s did not open a window: %ld.\n", name.cStr(),
+                 static_cast<long>(outer.status()));
+          ++failures;
+        } else {
+          desktop::base::rpc::Client outerTransport(executor, outer.handles.channel.take(),
+                                                    desktop::rpc::Block::kInterfaceId);
+          desktop::rpc::Block::Client outerBlock(outerTransport);
+          outerTransport.start();
+
+          auto wider = co_await openWindow(outerBlock, 1, blocks - 4);
+          auto inner = co_await openWindow(outerBlock, 1, blocks - 6);
+          std::vector<decltype(inner)> more;
+          for (int index = 0; index < 3; ++index) {
+            more.push_back(co_await openWindow(outerBlock, 0, 1));
+          }
+          auto fifth = co_await openWindow(outerBlock, 0, 1);
+          auto moreOpened =
+              std::all_of(more.begin(), more.end(), [](const auto &opened) { return opened.ok(); });
+          if ((wider.status() != desktop::SystemCallError::kOutOfBounds) || !inner.ok() ||
+              !moreOpened || (fifth.status() != desktop::SystemCallError::kOutOfBounds)) {
+            debugf("  %s's window answered a wider window, one within it, three more and a "
+                   "fifth with %ld, %ld, %s and %ld.\n",
+                   name.cStr(), static_cast<long>(wider.status()),
+                   static_cast<long>(inner.status()), moreOpened ? "success" : "a failure",
+                   static_cast<long>(fifth.status()));
+            ++failures;
+          } else {
+            desktop::base::rpc::Client innerTransport(executor, inner.handles.channel.take(),
+                                                      desktop::rpc::Block::kInterfaceId);
+            desktop::rpc::Block::Client innerBlock(innerTransport);
+            innerTransport.start();
+
+            auto seen = co_await innerBlock.infoRequest().send();
+            auto close = disk.closeWindowRequest();
+            close.setWindow(outer.results().getWindow());
+            auto closed = co_await close.send();
+            auto after = co_await innerBlock.infoRequest().send();
+            if (!seen.ok() || (seen.results().getBlockCount() != blocks - 6) ||
+                !seen.results().getReadOnly() || !closed.ok() ||
+                (after.status() != desktop::SystemCallError::kCanceled)) {
+              debugf(
+                  "  %s's window within a window reported %llu blocks (expected %llu), and "
+                  "closing the outer one left it answering %ld.\n",
+                  name.cStr(),
+                  static_cast<unsigned long long>(seen.ok() ? seen.results().getBlockCount() : 0),
+                  static_cast<unsigned long long>(blocks - 6), static_cast<long>(after.status()));
+              ++failures;
+            }
+            innerTransport.close();
+          }
+          outerTransport.close();
+        }
+      }
+
       blockTransport.close();
     }
   }

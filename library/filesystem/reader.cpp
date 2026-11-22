@@ -12,6 +12,7 @@
 #include <base/rpc/client.h>
 #include <base/trace.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
@@ -50,12 +51,15 @@ constexpr size_t kPieceSize = kClaimBufferSize;
 // mounted borrows one.
 constexpr size_t kBuffers = 4;
 
-// The two pools. Format reads use the first; a cache fill holds one from the second while the
-// format reads that fill it run, so a single pool could leave a fill waiting for a buffer it holds.
+// The pools. Format reads use the first; a cache fill holds one from the second while the format
+// reads that fill it run, so a single pool could leave a fill waiting for a buffer it holds. The
+// third is for background reads, a prefetch's, and is borrowed through the background connection,
+// so its transfers go there.
 constexpr unsigned kReadPool = 0;
 constexpr unsigned kFillPool = 1;
-constexpr unsigned kPools = 2;
-constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize};
+constexpr unsigned kBackgroundPool = 2;
+constexpr unsigned kPools = 3;
+constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize, kClaimBufferSize};
 
 // A cache of completed reads, since formats read the same blocks repeatedly. Both formats walk from
 // a root on every operation (desktopfs its object table, FAT its allocation table), so blocks near
@@ -134,6 +138,29 @@ struct Reader::State {
   Pool pools[kPools];
   bool active = true;
 
+  // What describe() learned, which opening the background connection needs.
+  uint64_t blocks = 0;
+  bool readOnly = false;
+
+  // A second connection to the device, for background transfers: a window the reader opens within
+  // its own (Block.openWindow), which a driver with several queues serves on another, so a
+  // prefetch's reads and the discards neither wait behind nor hold up the transfers faults wait
+  // for. Opened when first needed. Absent if the connection opens no windows, as one Volumes
+  // forwards does not, and then background transfers go through `block`.
+  std::optional<base::rpc::Client> backgroundTransport;
+  std::optional<rpc::Block::Client> background;
+  enum class Opening { kNotTried, kOpening, kDone };
+  Opening backgroundOpening = Opening::kNotTried;
+  base::Waiters backgroundOpened;
+
+  // Opens the background connection if it has not been tried, or waits for the attempt under way.
+  base::Async<bool> openBackground();
+
+  // The connection a pool's buffers were borrowed through, which its transfers must name them on.
+  rpc::Block::Client &clientFor(unsigned pool) {
+    return ((pool == kBackgroundPool) && background) ? *background : *block;
+  }
+
   CacheEntry cache[kCacheEntries];
   uint64_t stamp = 0;
 
@@ -145,13 +172,14 @@ struct Reader::State {
   void cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length);
   void cacheDrop(uint64_t block, uint64_t count);
 
-  State(base::Executor &running, ChannelHandle volume) : executor(running) {
+  State(base::Executor &running, ChannelHandle volume)
+      : executor(running), backgroundOpened(running) {
     transport.emplace(running, base::Channel(volume), rpc::Block::kInterfaceId);
     block.emplace(*transport);
     transport->start();
   }
 
-  explicit State(base::Executor &running) : executor(running) {}
+  explicit State(base::Executor &running) : executor(running), backgroundOpened(running) {}
 
   static constexpr size_t kNone = ~size_t{0};
 
@@ -256,9 +284,45 @@ private:
 };
 } // namespace
 
+base::Async<bool> Reader::State::openBackground() {
+  while (backgroundOpening == Opening::kOpening) {
+    co_await backgroundOpened;
+  }
+  if (backgroundOpening == Opening::kDone) {
+    co_return true;
+  }
+
+  backgroundOpening = Opening::kOpening;
+  if (block && blocks) {
+    auto request = block->openWindowRequest();
+    request.setBlock(0);
+    request.setCount(blocks);
+    request.setReadOnly(readOnly);
+    auto opened = co_await request.send();
+    if (opened.ok() && active) {
+      backgroundTransport.emplace(executor, base::Channel(opened.handles.channel.take()),
+                                  rpc::Block::kInterfaceId);
+      background.emplace(*backgroundTransport);
+      backgroundTransport->start();
+    }
+  }
+
+  backgroundOpening = Opening::kDone;
+  backgroundOpened.notify();
+  co_return true;
+}
+
 base::Async<size_t> Reader::State::acquire(unsigned pool) {
   if (!active) {
     co_return kNone;
+  }
+
+  // Background buffers are borrowed through the connection their transfers go to.
+  if (pool == kBackgroundPool) {
+    (void)co_await openBackground();
+    if (!active) {
+      co_return kNone;
+    }
   }
 
   auto &taken = pools[pool];
@@ -283,7 +347,7 @@ base::Async<size_t> Reader::State::acquire(unsigned pool) {
   }
 
   ++taken.borrowing;
-  auto request = block->allocateRequest();
+  auto request = clientFor(pool).allocateRequest();
   request.setSize(kPoolBufferSize[pool]);
   auto lent = co_await request.send();
   --taken.borrowing;
@@ -401,6 +465,8 @@ base::Async<bool> Reader::describe() {
   if (!blockSize_) {
     co_return false;
   }
+  state_->blocks = blockCount_;
+  state_->readOnly = readOnly_;
 
   size_t piece = kPieceSize;
   if (auto most = described.results().getMaximumTransfer(); most && (most < piece)) {
@@ -466,9 +532,11 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
     auto left = count - done;
     auto into = offset + uint64_t{done} * blockSize_;
 
+    // On the connection that lent the buffer, the only one that knows it.
+    auto &client = state_->clientFor(buffer.pool_);
     uint32_t moved = 0;
     if (writing) {
-      auto request = state_->block->writeRequest();
+      auto request = client.writeRequest();
       describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
@@ -477,7 +545,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
 
       moved = answer.results().getTransferred();
     } else {
-      auto request = state_->block->readRequest();
+      auto request = client.readRequest();
       describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
@@ -612,11 +680,18 @@ base::Async<bool> Reader::discard(const std::vector<Range> &ranges) {
     state_->cacheDrop(range.block, range.count);
   }
 
+  // Background work, so through the background connection.
+  (void)co_await state_->openBackground();
+  if (!state_->active) {
+    co_return false;
+  }
+  auto &client = state_->clientFor(kBackgroundPool);
+
   // The device answers how far through the ranges it got, in blocks; the next request starts there.
   size_t next = 0;
   uint64_t into = 0;
   while (next < ranges.size()) {
-    auto request = state_->block->discardRequest();
+    auto request = client.discardRequest();
     auto sending = std::min(ranges.size() - next, kDiscardRanges);
     auto list = request.initRanges(static_cast<unsigned>(sending));
     uint64_t asked = 0;
@@ -694,10 +769,20 @@ base::Async<Held> Reader::claim() {
   co_return co_await hold(*this, *state_, kFillPool);
 }
 
+base::Async<Held> Reader::claimBackground() {
+  if (!state_->active) {
+    co_return Held();
+  }
+  co_return co_await hold(*this, *state_, kBackgroundPool);
+}
+
 void Reader::cancel() {
   state_->active = false;
   if (state_->transport) {
     state_->transport->close();
+  }
+  if (state_->backgroundTransport) {
+    state_->backgroundTransport->close();
   }
 }
 } // namespace desktop::filesystem

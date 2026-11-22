@@ -585,7 +585,9 @@ window onto the disk the driver serves (`Block.openWindow` in
 [block.capnp](block.capnp)), whose bounds, block numbering and read-only flag
 [block/window.h](block/window.h) applies, or for a claim a connection Volumes forwards
 to. So a partition's holder holds that connection's buffers alone and closing the
-channel returns them. AtaDisk lends what Ahci allocates through
+channel returns them. A window opens windows only within itself, at most four, which close
+with it; a file system opens one for its background transfers
+([storage.md](../services/storage.md#block-cache-and-removable-media)). AtaDisk lends what Ahci allocates through
 [AtaPort](ata.capnp), applying Block's limits per caller itself, since only the
 controller copies.
 
@@ -1099,8 +1101,10 @@ been measured on hardware.
 
 Each caller that opens the disk is given the I/O queue with the fewest callers, and
 all its commands go through that queue. The Volumes service opens a connection per
-volume, so separate volumes can use separate queues, but one volume's commands
-always share one.
+volume, so separate volumes can use separate queues. A file system's background
+connection, a window within its volume's, is a caller of its own, so on a controller
+with several queues a volume's prefetch and discards usually run on another queue and
+thread than the reads its faults wait for.
 
 The Device Manager's 4 MB pool holds the admin queue and its one-page buffer, then
 an equal region per I/O queue: its submission and completion queues and seven

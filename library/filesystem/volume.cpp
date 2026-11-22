@@ -67,9 +67,9 @@ constexpr size_t kStreams = 4;
 // ordinary way beyond what it was read ahead.
 constexpr uint64_t kAheadMemory = 32 * 1024 * 1024;
 
-// How many of the volume's claimed buffers a File.prefetch reads into at once: half of them, so the
-// fills faults make go on while it reads.
-constexpr size_t kPrefetchWorkers = 2;
+// How many pieces a File.prefetch reads at once: one per buffer of the reader's background pool,
+// which is its own, so the fills faults make keep all of theirs.
+constexpr size_t kPrefetchWorkers = 4;
 
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -451,7 +451,8 @@ struct Volume::State {
 
   // File.prefetch: reads [offset, offset + length) of a file into its pages, once per file, by
   // kPrefetchWorkers coroutines taking every kPrefetchWorkers'th claimed buffer's worth from
-  // `first`, so that the fills faults make still find buffers free.
+  // `first`, in the reader's background buffers (Reader::claimBackground), so the fills faults
+  // make neither wait for a buffer nor queue at the device behind it.
   void prefetch(size_t index, uint64_t offset, uint64_t length);
   base::Task prefetchPieces(size_t index, uint64_t first, uint64_t end);
   void dropAhead(File &file);
@@ -2657,7 +2658,7 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
       co_return;
     }
 
-    auto scratch = co_await reader->claim();
+    auto scratch = co_await reader->claimBackground();
     file = files[index].get();
     if (!scratch || !active || file->released) {
       co_return;

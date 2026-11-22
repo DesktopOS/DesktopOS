@@ -77,16 +77,19 @@ interface Block {
   # discarded.
   discard @6 (ranges :List(BlockRange)) -> (discarded :UInt64);
 
-  # Opens another connection to the device that reaches only `count` blocks from `block`: its block
-  # numbers count from there, its info reports `count` blocks and read-only if `readOnly` is set or
-  # the device is, it refuses writes with kAccessDenied when read-only, and flush flushes the whole
-  # device as any connection's does. Its buffers are its own. `window` names it to closeWindow on
-  # this connection.
+  # Opens another connection to the device that reaches only `count` blocks from `block` of this
+  # connection's: its block numbers count from there, its info reports `count` blocks and read-only
+  # if `readOnly` is set or this connection is, it refuses writes with kAccessDenied when
+  # read-only, and flush flushes the whole device as any connection's does. Its buffers are its
+  # own, and a driver with several queues serves it on whichever has the fewest connections.
+  # `window` names it to closeWindow on this connection.
   #
-  # Only a connection that reaches the whole device opens windows: kAccessDenied on a window, so a
-  # window's holder cannot widen it. kInvalid for zero blocks, kOutOfBounds past the device's end.
-  # The Volumes service opens one for each partition channel it hands out, so a file system's
-  # transfers reach the driver directly; see services/storage.md#block-cache-and-removable-media.
+  # A window opens windows only within itself, so its holder cannot widen it, and at most 4 at
+  # once, kOutOfBounds past that; they close when it does. kInvalid for zero blocks, kOutOfBounds
+  # past this connection's end, kCanceled once it is closed. The Volumes service opens one for each
+  # partition channel it hands out, so a file system's transfers reach the driver directly, and a
+  # file system opens one within that for its background transfers; see
+  # services/storage.md#block-cache-and-removable-media.
   openWindow @7 (block :UInt64, count :UInt64, readOnly :Bool)
       -> (channel :UInt32 $Rpc.handle(channel), window :UInt32);
 

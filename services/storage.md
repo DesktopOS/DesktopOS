@@ -917,7 +917,15 @@ for this invalidation to remain correct.
 Every transfer goes through one of the Reader's buffers, which the block driver lends
 (see [Block buffers](../drivers/README.md#block-buffers)): up to four 64 KB buffers
 for reads and four 256 KB buffers for cache fills and writeback, borrowed as they are
-first needed. A volume that is probed and not mounted borrows one.
+first needed, and four 256 KB buffers for a prefetch's background reads. A volume that
+is probed and not mounted borrows one.
+
+Background work, a prefetch's reads and the discards, goes through a second connection,
+a window the Reader opens within its partition's (`Block.openWindow`) when it first
+needs one, with buffers of its own. A driver with several queues serves each
+connection on whichever has the fewest, so on NVMe that work has a queue and a thread
+of its own and the reads page faults wait for do not queue behind it. On a connection
+that opens no windows, it shares the Reader's.
 
 Volumes watches complete block-device membership snapshots. VFS watches volume
 snapshots, probes arrivals and names each one's mount point. Device, volume and

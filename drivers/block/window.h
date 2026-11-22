@@ -27,13 +27,25 @@ public:
   // The whole device.
   Window() = default;
 
-  // `count` blocks from `first`, read-only if `readOnly`.
+  // `count` blocks from `first` of the device, read-only if `readOnly`.
   Window(uint64_t first, uint64_t count, bool readOnly)
       : first_(first), count_(count), readOnly_(readOnly),
         closed_(std::make_shared<std::atomic<bool>>(false)) {}
 
-  // Whether this is a window rather than the whole device. Only a connection to the whole device
-  // may open windows, so one given a window cannot widen it.
+  // A window onto `count` blocks from `first` of this one, in this one's numbering: read-only if
+  // `readOnly` or this one is, and closed whenever this one is, as well as when closed itself. The
+  // caller has checked the range with checkWindow.
+  Window within(uint64_t first, uint64_t count, bool readOnly) const {
+    Window inner(first_ + first, count, readOnly || readOnly_);
+    inner.outer_ = outer_;
+    if (closed_) {
+      inner.outer_.push_back(closed_);
+    }
+    return inner;
+  }
+
+  // Whether this is a window rather than the whole device. A window opens windows only within
+  // itself, so one given a window cannot widen it.
   bool windowed() const { return count_ != 0; }
 
   // How many blocks it reaches, of a device of `deviceBlocks`.
@@ -46,7 +58,7 @@ public:
   // range past its end, and kAccessDenied for a write to a read-only one.
   SystemCallError place(uint64_t block, uint64_t count, uint64_t deviceBlocks, bool writing,
                         uint64_t &at) const {
-    if (closed_ && closed_->load(std::memory_order_acquire)) {
+    if (closed()) {
       return SystemCallError::kCanceled;
     }
     auto reach = blocks(deviceBlocks);
@@ -62,8 +74,7 @@ public:
 
   // kCanceled once closed, for the calls that name no blocks.
   SystemCallError usable() const {
-    return (closed_ && closed_->load(std::memory_order_acquire)) ? SystemCallError::kCanceled
-                                                                 : SystemCallError::kSuccess;
+    return closed() ? SystemCallError::kCanceled : SystemCallError::kSuccess;
   }
 
   // What the connection that opened it closes it through. A device's queues can run on threads of
@@ -78,10 +89,26 @@ public:
   }
 
 private:
+  // Whether this window, or any it lies within, has been closed.
+  bool closed() const {
+    if (closed_ && closed_->load(std::memory_order_acquire)) {
+      return true;
+    }
+    for (const auto &outer : outer_) {
+      if (outer->load(std::memory_order_acquire)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   uint64_t first_ = 0;
   uint64_t count_ = 0;
   bool readOnly_ = false;
   std::shared_ptr<std::atomic<bool>> closed_;
+
+  // The windows this one lies within, whose closing closes it too.
+  std::vector<std::shared_ptr<std::atomic<bool>>> outer_;
 };
 
 // The windows one connection has opened, by an id that means something on that connection only.
@@ -105,6 +132,13 @@ public:
     }
     opened_.emplace_back(id, std::move(closer));
     return id;
+  }
+
+  // How many windows this connection has open.
+  size_t open() {
+    std::erase_if(opened_,
+                  [](const auto &entry) { return entry.second->load(std::memory_order_acquire); });
+    return opened_.size();
   }
 
   // False if this connection opened no window with this id, or it is already closed.
@@ -131,17 +165,23 @@ private:
   uint32_t next_ = 1;
 };
 
-// Checks an openWindow call against the connection it arrives on, which must reach the whole
-// device: kAccessDenied from a window, kInvalid for no blocks, kOutOfBounds past the device's end.
+// How many windows a window may have open at once. A volume's file system opens one, for its
+// background transfers; the bound keeps a window's holder from multiplying what it may hold of
+// the driver (a connection's buffers, drivers/block/buffers.h).
+constexpr size_t kMostWindowsInWindow = 4;
+
+// Checks an openWindow call against the connection it arrives on, in its numbering: kCanceled if it
+// is closed, kInvalid for no blocks, and kOutOfBounds past its end.
 inline SystemCallError checkWindow(const Window &from, uint64_t first, uint64_t count,
                                    uint64_t deviceBlocks) {
-  if (from.windowed()) {
-    return SystemCallError::kAccessDenied;
+  if (auto status = from.usable(); status != SystemCallError::kSuccess) {
+    return status;
   }
   if (!count) {
     return SystemCallError::kInvalid;
   }
-  if ((first >= deviceBlocks) || (count > deviceBlocks - first)) {
+  auto reach = from.blocks(deviceBlocks);
+  if ((first >= reach) || (count > reach - first)) {
     return SystemCallError::kOutOfBounds;
   }
   return SystemCallError::kSuccess;
@@ -151,7 +191,8 @@ inline SystemCallError checkWindow(const Window &from, uint64_t first, uint64_t 
 using Opener = std::function<void(base::Channel client, Window window)>;
 
 // Answers an openWindow call arriving on a connection that reaches `from` of a device of
-// `deviceBlocks`, recording the window in `opened` and serving it through `open`.
+// `deviceBlocks`, recording the window in `opened` and serving it through `open`. A window opens
+// windows only within itself, at most kMostWindowsInWindow at once: kOutOfBounds past that.
 template <typename Context>
 void answerOpenWindow(const Window &from, Windows &opened, uint64_t deviceBlocks,
                       const Opener &open, Context &context) {
@@ -162,8 +203,12 @@ void answerOpenWindow(const Window &from, Windows &opened, uint64_t deviceBlocks
     context.fail(status);
     return;
   }
+  if (from.windowed() && (opened.open() >= kMostWindowsInWindow)) {
+    context.fail(SystemCallError::kOutOfBounds);
+    return;
+  }
 
-  Window window(first, count, context.params().getReadOnly());
+  auto window = from.within(first, count, context.params().getReadOnly());
   auto pair = base::Channel::create();
   context.results().setWindow(opened.add(window.closer()));
   open(std::move(pair.second), window);
