@@ -167,6 +167,10 @@ public:
   // regionLock_, the outer of the two.
   void revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
 
+  // revokeIn for a run of pages (Vmar::revokeRun).
+  void revokeRunIn(Vmar &vmar, const Pageset &pageset, size_t offset, const physaddr_t *frames,
+                   size_t count);
+
   // Removes every present page of this pageset from one reservation. The mapping records stay, so a
   // later access reaches the pageset and sees that it is revoked.
   void revokeAllIn(Vmar &vmar, const Pageset &pageset);

@@ -630,6 +630,12 @@ void AddressSpace::revokeIn(Vmar &vmar, const Pageset &pageset, size_t offset, p
   vmar.revoke(pageset, offset, frame);
 }
 
+void AddressSpace::revokeRunIn(Vmar &vmar, const Pageset &pageset, size_t offset,
+                               const physaddr_t *frames, size_t count) {
+  Spinlock::Region lock(regionLock_);
+  vmar.revokeRun(pageset, offset, frames, count);
+}
+
 void AddressSpace::revokeAllIn(Vmar &vmar, const Pageset &pageset) {
   Spinlock::Region lock(regionLock_);
   vmar.revokeAll(pageset);

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <algorithm>
 #include <cstring>
 #include <kernel/compress.h>
 #include <kernel/trace.h>
@@ -642,6 +643,37 @@ void Vmar::revoke(const Pageset &pageset, size_t offset, physaddr_t frame) {
     // Always a pageset page, never owned by this address space.
     if (unmapUserPageIf(space_->root(), reinterpret_cast<void *>(address), frame)) {
       space_->removePages({1, 0});
+    }
+  }
+}
+
+void Vmar::revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *frames,
+                     size_t count) {
+  for (const auto &span : mappings_) {
+    const auto &record = span.payload;
+    if ((record.kind == Kind::kAnonymous) || (record.pageset.get() != &pageset)) {
+      continue;
+    }
+
+    // Where this span shows the run, as revoke() finds one page, clipped to the span. A run that
+    // would wrap around the address space is not one any span shows.
+    auto first = offset - record.base;
+    auto last = first + count * kPageSize;
+    if (last < first) {
+      continue;
+    }
+
+    auto start = std::max<uintptr_t>(first, span.start);
+    auto end = std::min<uintptr_t>(last, span.limit);
+    if (start >= end) {
+      continue;
+    }
+
+    auto skip = (start - first) / kPageSize;
+    auto pages = (end - start) / kPageSize;
+    if (auto removed = unmapUserPagesIf(space_->root(), reinterpret_cast<void *>(start),
+                                        frames + skip, pages)) {
+      space_->removePages({removed, 0});
     }
   }
 }

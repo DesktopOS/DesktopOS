@@ -229,6 +229,12 @@ PageRelease freeUserTables(physaddr_t root, void *address, size_t size);
 // owns it.
 bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical);
 
+// unmapUserPageIf for a run of pages from `address`, one frame each, zero for a page to leave,
+// invalidating the run's translations once rather than a page at a time: on x86-64 that is one
+// round of interrupts to the processors using `root` rather than one per page. Returns how many
+// entries it removed.
+size_t unmapUserPagesIf(physaddr_t root, void *address, const physaddr_t *frames, size_t count);
+
 // Makes one page read-only, but only if the entry still refers to `physical` (see unmapUserPageIf).
 // The page stays mapped; only write access is removed, so the next write faults. Copied pages are
 // skipped, since they belong to this address space and are not written back.

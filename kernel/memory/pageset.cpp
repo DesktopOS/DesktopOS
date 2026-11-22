@@ -644,6 +644,15 @@ void Pageset::revoke(size_t offset, physaddr_t frame) {
   }
 }
 
+void Pageset::revokeRun(size_t offset, const physaddr_t *frames, size_t count) {
+  std::vector<VmarRef> walking;
+  mappers(walking);
+
+  for (const auto &vmar : walking) {
+    vmar->space().revokeRunIn(*vmar, *this, offset, frames, count);
+  }
+}
+
 void Pageset::writeProtect(size_t offset, physaddr_t frame) {
   std::vector<VmarRef> walking;
   mappers(walking);
@@ -1452,7 +1461,10 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
 
   // Frames are moved, not copied. Each is taken from the source before being unmapped from the
   // source's mappings: revoking first would let a fault map it back in, and once taken no entry can
-  // reach it until it is installed below.
+  // reach it until it is installed below. They are unmapped together once all are taken, so each
+  // mapping is invalidated once for the run rather than once a page, which on x86-64 is a round of
+  // interrupts to every processor using that address space, the block driver's that lent the
+  // buffer among them.
   std::vector<physaddr_t> arrived(count, 0);
   FinishedRequests finished;
 
@@ -1475,9 +1487,9 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
       if (!arrived[i]) {
         throw NotFoundException();
       }
-
-      from.revoke(at, arrived[i]);
     }
+
+    from.revokeRun(fromOffset, arrived.data(), count);
 
     Spinlock::Region lock(pagesLock_);
     if (detached_) {

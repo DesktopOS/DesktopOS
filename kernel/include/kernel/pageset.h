@@ -374,6 +374,10 @@ public:
   // map safe.
   void revoke(size_t offset, physaddr_t frame);
 
+  // revoke for a run of `count` pages from `offset`, one frame each, zero for a page to leave, with
+  // one invalidation per mapping rather than one per page.
+  void revokeRun(size_t offset, const physaddr_t *frames, size_t count);
+
   // Like revoke, but leaves the page mapped read-only, so the next write marks a collected page
   // dirty again.
   void writeProtect(size_t offset, physaddr_t frame);

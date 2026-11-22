@@ -191,6 +191,10 @@ private:
   // reservation mapped it, and the same offset can appear at several addresses (aliases).
   void revoke(const Pageset &pageset, size_t offset, physaddr_t frame);
 
+  // revoke for a run of `count` pages from `offset`, one frame each, zero for a page to leave,
+  // invalidating translations once per span rather than once per page.
+  void revokeRun(const Pageset &pageset, size_t offset, const physaddr_t *frames, size_t count);
+
   void revokeAll(const Pageset &pageset);
 
   // Like revoke, but makes each matching entry read-only instead of removing it.

@@ -526,7 +526,8 @@ PageRelease freeUserPages(physaddr_t root, void *address, size_t size) {
 // refer to this frame, which is normal for a mapping that never touched the page.
 //
 // The frame is not freed; the caller owns it.
-bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
+// Removes the entry if it still refers to `physical`, leaving the caller to invalidate it.
+static bool clearUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   auto pte = findUserPte(root, address);
   if (!pte || (!pte->present() && !pte->protectedPage())) {
     return false;
@@ -543,8 +544,34 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   }
 
   pte->update(Pte(Pte::Type::kInvalid));
+  return true;
+}
+
+bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
+  if (!clearUserPageIf(root, address, physical)) {
+    return false;
+  }
+
   invalidateUserTlb(root, address);
   return true;
+}
+
+size_t unmapUserPagesIf(physaddr_t root, void *address, const physaddr_t *frames, size_t count) {
+  size_t removed = 0;
+  size_t first = count;
+  size_t last = 0;
+  for (size_t index = 0; index < count; ++index) {
+    if (frames[index] && clearUserPageIf(root, addPtr(address, index * kPageSize), frames[index])) {
+      ++removed;
+      first = std::min(first, index);
+      last = index;
+    }
+  }
+
+  if (removed) {
+    invalidateUserTlbRange(root, addPtr(address, first * kPageSize), last - first + 1);
+  }
+  return removed;
 }
 
 bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
