@@ -29,9 +29,9 @@ For a committed wait, `completeSwitch` uses compare-and-exchange to publish
 the waker changes `kWaiting` to `kReady` and queues it. This prevents both missed
 wakeups and publishing a stack that is still in use.
 
-A waker must not spin waiting for `kWaitCommitted` to change. On x86, a deferred
-signal and the scheduler use the same APIC priority class, so the signal would
-block the interrupt it was waiting for.
+A waker must not spin waiting for `kWaitCommitted` to change. A deferred procedure
+call runs at dispatch level, which holds the scheduler interrupt it would be waiting
+for ([interrupt levels](interrupt-levels.md)).
 
 The debug boot self-test in [wait_test.cpp](process/wait_test.cpp) injects a signal
 after commit and delays the initial scheduler request until a timeout can wake

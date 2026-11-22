@@ -109,6 +109,10 @@ void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->apicId,
 
 void sendIpiToAll(uint8_t vector);
 
+// Interrupts this processor with `vector`, with interrupts already disabled, which keeps the wait
+// for the command register and the write to it together as sendIpi's level does.
+void sendSelfIpi(uint8_t vector);
+
 // ipiCall for only the processors in `targets`, a mask of processor numbers, which may include this
 // one. Waits for each to finish; an empty mask does nothing. For work only some processors need,
 // since every interrupt wakes a processor that may be idle in a deep state.

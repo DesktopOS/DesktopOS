@@ -219,6 +219,12 @@ highHalf:
     msr vbar_el1, x0
     isb
 
+    // The stand-in control block, which holds the protection level until this processor publishes
+    // its own (adoptControlBlock): every lock reads and writes the level there, and the boot
+    // processor allocates its block, taking the heap's lock to do so (kernel/interrupt-levels.md).
+    ldr x0, =_ZN7desktop6kernel17EarlyControlBlockE
+    msr tpidr_el1, x0
+
     // The stack grows down from the end of the array, and AAPCS64 requires 16-byte alignment (which
     // SCTLR_EL1.SA now enforces). A secondary gets its own stack, since the primary is still using
     // this one.

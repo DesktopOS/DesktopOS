@@ -282,7 +282,7 @@ void resumeProcessor() {
   boot::initializeSystemCallRegisters();
   boot::initializeLocalApic();
   resumePerformanceState();
-  setIrql(saved.irql);
+  swapIrql(saved.irql);
 
   DbgPrintf("Processor %u resumed%s", pcb->number, retyped ? "; memory types restored" : "");
   startupData().initFinished = true;

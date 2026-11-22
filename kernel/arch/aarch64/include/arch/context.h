@@ -42,13 +42,13 @@ struct TrapFrame {
   // ESR_EL1 and FAR_EL1: the exception's syndrome and faulting address.
   //
   // Separate fields rather than a union as on x86-64, where an entry carries either an error code
-  // or a protection level (only the scheduler vector saves a level). Here every exception saves
-  // both.
+  // or a protection level (the vectors the local controller delivers save a level; exceptions
+  // carry a code). Here every exception saves both.
   uint64_t errorCode;
   uint64_t faultAddress;
 
-  // ICC_PMR_EL1 when the exception was taken: the interrupted code's protection level. Stored raw,
-  // since the return path just restores it.
+  // The interrupted code's protection level, an Irql, from the control block; the return path puts
+  // it back, and the priority mask with it (kernel/interrupt-levels.md).
   //
   // This makes the protection level part of the thread's context: a switch happens inside an
   // interrupt and returns on another thread's stack, so the level must travel with the frame.

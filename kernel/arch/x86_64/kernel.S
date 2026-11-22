@@ -138,7 +138,7 @@
     # Only frames returning to ring three are asked. A kernel thread never leaves through one, and
     # the current thread pointer is null this early in boot, which is the same test.
     #
-    # The interrupt flag is off here: every interrupt path restores cr8 and clears it before
+    # The interrupt flag is off here: every interrupt path restores its level and clears it before
     # reaching this, and the exceptions arrive through interrupt gates. terminateCurrentThread ends
     # in a halt waiting for the scheduler, so it has to be entered with interrupts on. It does not
     # return, so nothing below it runs.
@@ -211,32 +211,81 @@ start_function handler ## Entry; \
 #undef TRAP
 
 
-# An entry stub for a vector the local controller delivers. The vector's own upper nibble is the
-# level it is serviced at, so the stub raises to it, runs the handler with interrupts on, drops back
-# and tells the controller it is finished. The vector is passed in rsi as well, for the handlers
-# that take one.
+# Tells the local controller the interrupt being serviced is finished.
+.macro end_of_interrupt
+    lea rax, _ZN7desktop6kernel8ApicBaseE
+    mov rdx, qword ptr [rax]
+    mov dword ptr [rdx+0xb0], 0
+.endm
+
+
+# The ending of every vector's stub, with interrupts off: puts back the protection level the frame
+# saved, and CR8 from it, which holds only kDevice and above (kernel/interrupt-levels.md), ends the
+# interrupt, and below kDispatch sends this processor the dispatch-level interrupts that were held
+# meanwhile, which arrive once iretq turns interrupts back on.
+.macro restore_level
+    mov rax, qword ptr [rsp+TrPreviousIrql]
+    mov byte ptr gs:PcbIrql, al
+    xor edx, edx
+    cmp eax, 3
+    cmovae edx, eax
+    mov cr8, rdx
+    end_of_interrupt
+    cmp byte ptr gs:PcbIrql, 2
+    jae 1f
+    cmp byte ptr gs:PcbDeferredDispatch, 0
+    je 1f
+    call _ZN7desktop6kernel23deliverDeferredDispatchEv
+1:
+.endm
+
+
+# An entry stub for a vector the local controller delivers above dispatch level. The vector's own
+# upper nibble is the level it is serviced at, so the stub raises to it, runs the handler with
+# interrupts on, drops back and tells the controller it is finished. The vector is passed in rsi as
+# well, for the handlers that take one. The frame keeps the interrupted level, which the lockup
+# watchdog reads.
 #define define_interrupt(name, vector, handler) \
 .extern handler; \
 start_function name; \
     start_exception; \
-    mov rax, cr8; \
+    movzx eax, byte ptr gs:PcbIrql; \
     mov qword ptr [rsp+TrPreviousIrql], rax; \
     mov eax, vector; \
     shr eax, 4; \
+    mov byte ptr gs:PcbIrql, al; \
     mov cr8, rax; \
     sti; \
     mov rsi, vector; \
     call handler; \
     cli; \
-    mov rax, qword ptr [rsp+TrPreviousIrql]; \
-    mov cr8, rax; \
-    lea rax, _ZN7desktop6kernel8ApicBaseE; \
-    mov rdx, qword ptr [rax]; \
-    mov dword ptr [rdx+0xb0], 0; \
+    restore_level; \
     end_exception
 
 
-define_interrupt(_ZN7desktop6kernel12dpcInterruptEv, VecDpc, _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE)
+# The DPC interrupt, at dispatch level, which CR8 does not hold: one arriving at dispatch or above
+# is held in the control block until the level drops (restore_level, swapIrql), and one arriving
+# below it runs the queue at dispatch level, which only the control block records.
+.extern _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE
+start_function _ZN7desktop6kernel12dpcInterruptEv
+    start_exception
+    movzx eax, byte ptr gs:PcbIrql
+    mov qword ptr [rsp+TrPreviousIrql], rax
+    cmp eax, 2
+    jae 8f
+    mov byte ptr gs:PcbIrql, 2
+    sti
+    mov rsi, VecDpc
+    call _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE
+    cli
+    restore_level
+    jmp 9f
+8:
+    or byte ptr gs:PcbDeferredDispatch, DeferredDpc
+    end_of_interrupt
+9:
+    end_exception
+
 define_interrupt(_ZN7desktop6kernel14timerInterruptEv, VecTimer, _ZN7desktop6kernel12timerHandlerEPNS0_9TrapFrameE)
 define_interrupt(_ZN7desktop6kernel12ipiInterruptEv, VecIpi, _ZN7desktop6kernel10ipiHandlerEPNS0_9TrapFrameE)
 define_interrupt(_ZN7desktop6kernel14sleepInterruptEv, VecSleep, _ZN7desktop6kernel12sleepHandlerEPNS0_9TrapFrameE)
@@ -412,11 +461,14 @@ start_function _ZN7desktop6kernel17kernelThreadStartEv
 start_function _ZN7desktop6kernel18schedulerInterruptEv
     start_exception
 
-    # Raise IRQL to dispatch
-    mov rax, cr8
+    # Held at dispatch level or above until the level drops, as the DPC interrupt is; otherwise the
+    # switch runs at dispatch level, which only the control block records. The frame keeps the
+    # level this thread runs at, which is put back when it is switched to again.
+    movzx eax, byte ptr gs:PcbIrql
     mov qword ptr [rsp+TrPreviousIrql], rax
-    mov eax, 2
-    mov cr8, rax
+    cmp eax, 2
+    jae 8f
+    mov byte ptr gs:PcbIrql, 2
     sti
 
     # Get current thread, which is null early in boot
@@ -443,15 +495,14 @@ select_thread:
     # takes it off and resumes it from, or the reaper that frees it.
     call _ZN7desktop6kernel6Thread14completeSwitchEv
 
-    # Restore IRQL
+    # The incoming thread's level, from its own frame.
     cli
-    mov rax, qword ptr [rsp+TrPreviousIrql]
-    mov cr8, rax
-
-    # EOI
-    lea rax, _ZN7desktop6kernel8ApicBaseE
-    mov rdx, qword ptr [rax]
-    mov dword ptr [rdx+0xb0], 0
+    restore_level
+    jmp 9f
+8:
+    or byte ptr gs:PcbDeferredDispatch, DeferredScheduler
+    end_of_interrupt
+9:
     end_exception
 
 

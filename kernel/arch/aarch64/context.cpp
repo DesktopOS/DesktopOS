@@ -46,9 +46,8 @@ void Thread::prepareKernelStack() {
   frame->fpu.fpcr = kInitialFpcr;
   frame->fpu.fpsr = kInitialFpsr;
 
-  // Threads start at passive level. A zeroed field would not work: a zero priority mask admits
-  // nothing, so the thread would start at the highest protection level and panic at its first lock.
-  frame->previousIrql = priorityForIrql(Irql::kNormal);
+  // Threads start at passive level.
+  frame->previousIrql = static_cast<uint64_t>(Irql::kNormal);
 
   // The frame's shape depends on whether there is a kernel function to enter, not on the process.
   // The trampoline reads function_ and context_, which a user thread does not have.

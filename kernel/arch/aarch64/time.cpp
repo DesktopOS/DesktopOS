@@ -113,10 +113,8 @@ bool timerIsr(void *) {
     deadline.store(sample);
   }
 
-  // So does the lockup watchdog, which checks the level that code ran at: the mask it saved, in
-  // the inverted sense getIrql reads it.
-  auto interrupted =
-      static_cast<Irql>(static_cast<unsigned>(Irql::kHigh) - (frame->previousIrql >> 4));
+  // So does the lockup watchdog, which checks the level that code ran at.
+  auto interrupted = static_cast<Irql>(frame->previousIrql);
   auto check = lockupTimer(interrupted, frame, now);
   if (check < deadline.load()) {
     deadline.store(check);

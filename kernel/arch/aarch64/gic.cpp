@@ -187,7 +187,13 @@ void initializeInterruptProtection() {
   // the mask.
   asm volatile("msr s3_0_c12_c12_3, xzr" ::: "memory");
 
-  setIrql(Irql::kNormal);
+  // Written here rather than by swapIrql, which writes the mask only for a change to or from a
+  // level of kDevice or above, and so would leave the reset value, which masks everything.
+  asm volatile("msr s3_0_c4_c6_0, %0\n"
+               "dsb sy\n"
+               "isb" ::"r"(static_cast<uint64_t>(priorityForIrql(Irql::kNormal)))
+               : "memory");
+  swapIrql(Irql::kNormal);
 }
 
 void initializeInterruptController(physaddr_t distributor, physaddr_t redistributor) {
@@ -437,14 +443,26 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       interrupt = kMessageInterruptBase + hardwareInterrupt - kLpiBase;
     }
 
+    // The dispatch-level interrupts, which the mask does not hold: one arriving while this
+    // processor is at kDispatch or above waits in the control block until the level drops below it
+    // (kernel/interrupt-levels.md). The level here is still the interrupted code's, since IRQs do
+    // not nest and the lock below has not been taken.
+    if (((interrupt == kSchedulerInterrupt) || (interrupt == kDpcInterrupt)) &&
+        (getIrql() >= Irql::kDispatch)) {
+      deferDispatch((interrupt == kSchedulerInterrupt) ? kDeferredScheduler : kDeferredDpc);
+      asm volatile("msr s3_0_c12_c12_1, %0" ::"r"(acknowledged) : "memory");
+      continue;
+    }
+
     // The scheduler interrupt has no handler: it requests a stack switch, which happens on the way
     // out of the vector rather than inside a function.
     if (interrupt == kSchedulerInterrupt) {
       // Raised for the switch itself: Thread::selectThread takes the scheduler's dispatch-level
-      // lock, and the scheduler must not be requested again until it is done. exceptionReturn
-      // restores the level from whichever thread's frame it returns to.
+      // lock, and the scheduler must not be requested again until it is done, which the level
+      // ensures by holding a second one. exceptionReturn restores the level from whichever
+      // thread's frame it returns to.
       reschedule = 1;
-      setIrql(Irql::kDispatch);
+      swapIrql(Irql::kDispatch);
       asm volatile("msr s3_0_c12_c12_1, %0" ::"r"(acknowledged) : "memory");
       continue;
     }

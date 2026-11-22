@@ -76,6 +76,15 @@ struct ProcessorControlBlock {
   ProcessorControlBlock *self;
   Process *currentProcess;
   Thread *currentThread;
+
+  // The interrupt protection level this processor runs at, which the hardware's own mask follows
+  // only at kDevice and above, and the dispatch-level interrupts (kDeferredDpc, kDeferredScheduler)
+  // that arrived or were asked for while it was at kDispatch or above, which run once it drops
+  // below. Near the front, where the assembly that reads them on aarch64 can reach them. See
+  // kernel/interrupt-levels.md.
+  uint8_t irql = 0;
+  uint8_t deferredDispatch = 0;
+
   Spinlock dpcLock;
   boost::intrusive::slist<Dpc> dpcQueue;
   ThreadRef idleThread;
@@ -242,6 +251,13 @@ void ipiCall(IpiFunction function, void *context = nullptr);
 void invokeScheduler(int number);
 void kernelThreadStart();
 ProcessorControlBlock *pcb(int number);
+
+// Where a processor's control block register (gs, TPIDR_EL1) points from its entry until it
+// publishes its own block, so that the protection level, which every lock reads and writes there,
+// has a home from the first lock: the boot processor allocates its block, taking the heap's lock to
+// do so. Its level and deferred interrupts move to the processor's own block when that is
+// published. See kernel/interrupt-levels.md.
+extern uint8_t EarlyControlBlock[];
 
 // No deadline, later than any reachable time.
 constexpr uint64_t kNoDeadline = UINT64_MAX;

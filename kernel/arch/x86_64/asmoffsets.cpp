@@ -40,6 +40,8 @@ void desktop::kernel::asmoffsets() {
   // ProcessorControlBlock
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
+  ENTRY(Irql, irql);
+  ENTRY(DeferredDispatch, deferredDispatch);
   ENTRY(KernelStack, kernelStack);
   ENTRY(UserStack, userStack);
 #undef ENTRY
@@ -99,6 +101,8 @@ void desktop::kernel::asmoffsets() {
   DEFINE(VecTimer, desktop::kernel::kTimerVector);
   DEFINE(VecIpi, desktop::kernel::kIpiVector);
   DEFINE(VecSleep, desktop::kernel::kSleepVector);
+  DEFINE(DeferredDpc, desktop::kernel::kDeferredDpc);
+  DEFINE(DeferredScheduler, desktop::kernel::kDeferredScheduler);
 
   // Number of interrupt line stubs kernel.S generates.
   DEFINE(CountInterruptLines, desktop::kernel::kInterruptLineCount);

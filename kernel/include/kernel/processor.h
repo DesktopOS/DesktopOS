@@ -126,10 +126,28 @@ void cpuRelax();
 // DSB SY.
 void completeWrites();
 
-// The processor's current protection level, so Irql's encoding belongs to the port. CR8,
-// ICC_PMR_EL1.
+// The processor's current protection level (ProcessorControlBlock::irql). Read in one step that a
+// migration cannot divide.
 Irql getIrql();
-void setIrql(Irql irql);
+
+// Sets the processor's protection level, returning the one it replaces, and the hardware mask to
+// match: CR8 or ICC_PMR_EL1, which follow the level only at kDevice and above and otherwise mask
+// nothing, since below kDevice only the dispatch-level interrupts remain, and those are held in
+// software (deferDispatch). Dropping below kDispatch sends this processor what was deferred. One
+// step that no interrupt or migration divides. See kernel/interrupt-levels.md.
+Irql swapIrql(Irql irql);
+
+// Bits of ProcessorControlBlock::deferredDispatch: the dispatch-level interrupts a processor holds.
+constexpr uint8_t kDeferredDpc = 1;
+constexpr uint8_t kDeferredScheduler = 2;
+
+// Holds this processor's dispatch-level interrupt `bit` until its level drops below kDispatch. Only
+// at kDispatch or above, where the processor cannot change under the caller.
+void deferDispatch(uint8_t bit);
+
+// Sends this processor the dispatch-level interrupts it holds, as interrupts to itself, which it
+// takes once its interrupts are enabled. Below kDispatch.
+void deliverDeferredDispatch();
 
 // Halt this processor with interrupts disabled, or wait with them enabled. Used by the end of
 // panic() and the idle thread respectively.

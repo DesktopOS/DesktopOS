@@ -31,6 +31,8 @@ void desktop::kernel::asmoffsets() {
   // ProcessorControlBlock
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
+  ENTRY(Irql, irql);
+  ENTRY(DeferredDispatch, deferredDispatch);
 #undef ENTRY
 
   // ApStartupData, which a secondary processor reads before it has a stack to call anything from.

@@ -78,6 +78,16 @@ starthigh:
     mov ax, TSS
     ltr ax
 
+    # Point gs at the stand-in control block, which holds the protection level until
+    # initializeProcessor publishes this processor's own; every lock reads and writes the level
+    # there, and the heap takes one to allocate that block (kernel/interrupt-levels.md). After the
+    # selector loads above, which zero the base.
+    lea rax, _ZN7desktop6kernel17EarlyControlBlockE
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xc0000101
+    wrmsr
+
     # Initialize exception handling and call global constructors
     call _init
 

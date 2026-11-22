@@ -67,9 +67,12 @@ context synchronization event on return to EL0. Do not remove these barriers bas
 only on emulator results.
 
 `Irql` maps to `ICC_PMR_EL1` through `priorityForIrql`; raising protection lowers
-the numeric GIC mask. Initialize that mask before boot code takes locks. Scheduler
-and deferred-call SGIs both run at dispatch level so they cannot preempt a holder
-of the scheduler's dispatch-level lock.
+the numeric GIC mask. The level itself is kept in the control block, and the mask
+follows it only from `kDevice` up ([interrupt levels](../../interrupt-levels.md)), so
+`initializeInterruptProtection` writes the mask itself, before boot code takes a lock
+at a device level. Scheduler and deferred-call SGIs both belong to dispatch level, so
+one arriving at dispatch level or above is held in software until the level drops,
+and neither preempts a holder of the scheduler's dispatch-level lock.
 
 Normal interrupt masking uses the priority mask. `PSTATE.I` must be cleared during
 initialization and synchronous exception handling: syscall and fault paths may

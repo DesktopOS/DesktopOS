@@ -11,22 +11,22 @@
 
 namespace desktop::kernel {
 
+// Zeroed, so it reads as kNormal with nothing deferred, and as no current thread or process.
+alignas(ProcessorControlBlock) uint8_t EarlyControlBlock[sizeof(ProcessorControlBlock)];
+
+// Checked after the change rather than before, which saves a read of the level on every lock taken
+// and released; a wrong direction ends in a panic either way.
 void InterruptProtection::lower(Irql irql) {
-  Irql previous = getIrql();
-  if (irql > previous) {
+  if (swapIrql(irql) < irql) {
     panic("Attempt to lower to an elevated interrupt protection level");
   }
-
-  setIrql(irql);
 }
 
 Irql InterruptProtection::raise(Irql irql) {
-  Irql previous = getIrql();
+  auto previous = swapIrql(irql);
   if (irql < previous) {
     panic("Attempt to raise to a lower interrupt protection level");
   }
-
-  setIrql(irql);
   return previous;
 }
 

@@ -130,8 +130,10 @@ exceptionEntry:
 1:
 
     // The interrupt protection level travels with the frame, since a context switch happens inside
-    // an interrupt and returns on a different thread's stack.
-    mrs x1, s3_0_c4_c6_0
+    // an interrupt and returns on a different thread's stack. It is the control block's, which the
+    // priority mask follows only from kDevice up (kernel/interrupt-levels.md).
+    mrs x1, tpidr_el1
+    ldrb w1, [x1, #PcbIrql]
     str x1, [sp, #TrPreviousIrql]
 
     mov x1, sp
@@ -159,8 +161,38 @@ exceptionReturn:
     // the interrupted PSTATE, including its mask, atomically with ELR.
     msr daifset, #2
 
+    // Put back the level the frame saved, and the mask with it where the mask the two levels need
+    // differs: priorityForIrql's (15 - level) << 4 from kDevice (3) up, and kNormal's 0xf0 below.
+    // Below kDispatch, this processor sends itself the dispatch-level interrupts held meanwhile,
+    // which arrive once eret unmasks IRQs.
     ldr x1, [sp, #TrPreviousIrql]
-    msr s3_0_c4_c6_0, x1
+    mrs x2, tpidr_el1
+    ldrb w3, [x2, #PcbIrql]
+    strb w1, [x2, #PcbIrql]
+    mov w4, #0xf0
+    cmp w1, #3
+    b.lo 6f
+    mov w4, #0xf
+    sub w4, w4, w1
+    lsl w4, w4, #4
+6:
+    mov w5, #0xf0
+    cmp w3, #3
+    b.lo 7f
+    mov w5, #0xf
+    sub w5, w5, w3
+    lsl w5, w5, #4
+7:
+    cmp w4, w5
+    b.eq 8f
+    msr s3_0_c4_c6_0, x4
+8:
+    cmp w1, #2
+    b.hs 9f
+    ldrb w3, [x2, #PcbDeferredDispatch]
+    cbz w3, 9f
+    bl _ZN7desktop6kernel23deliverDeferredDispatchEv
+9:
 
     // A thread asked to terminate dies here, on its way back to EL0. Every exception leaves through
     // this path, and it is the one point where the thread is at passive level with nothing of the

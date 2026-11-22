@@ -17,6 +17,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <utility>
 #include <vector>
 
 namespace desktop::kernel {
@@ -24,30 +25,90 @@ namespace desktop::kernel {
 void cpuRelax() { asm volatile("yield"); }
 
 // ICC_PMR_EL1, the GIC's priority mask, is the counterpart of x86's CR8: arriving interrupts must
-// outrank it to be delivered.
+// outrank it to be delivered. The protection level itself is in the control block, and the mask
+// follows it only from kDevice up; below that it masks nothing, and the dispatch-level interrupts
+// are held in software (kernel/interrupt-levels.md).
 //
 // The sense is inverted. A GIC priority is more important the lower its number, and the mask blocks
 // everything numerically greater than or equal to it, so raising the protection level lowers the
 // mask. priorityForIrql in <arch/gic.h> defines the mapping and is used both here and when setting
 // interrupt priorities, so the two stay consistent.
 //
-// These registers are inaccessible until initializeInterruptController sets ICC_SRE_EL1.SRE, so the
-// controller sets the level itself at that point instead of keeping the reset value.
-Irql getIrql() {
-  uint64_t mask;
-  asm volatile("mrs %0, s3_0_c4_c6_0" : "=r"(mask));
-  return static_cast<Irql>(static_cast<unsigned>(Irql::kHigh) - (mask >> 4));
+// Reaching the control block takes two instructions, TPIDR_EL1 and then the load or store, so each
+// of these masks IRQs around both: otherwise a thread preempted between them could finish against
+// the processor it left. Masking IRQs is a PSTATE change, far cheaper than writing the mask, which
+// is a system register of the interrupt controller's.
+namespace {
+uint64_t maskInterrupts() {
+  uint64_t daif;
+  asm volatile("mrs %0, daif\n"
+               "msr daifset, #2"
+               : "=r"(daif)::"memory");
+  return daif;
 }
 
-void setIrql(Irql irql) {
-  asm volatile("msr s3_0_c4_c6_0, %0" ::"r"(static_cast<uint64_t>(priorityForIrql(irql)))
-               : "memory");
+void restoreInterrupts(uint64_t daif) { asm volatile("msr daif, %0" ::"r"(daif) : "memory"); }
 
-  // Lowering the mask must let a pending interrupt in before the next instruction, and raising it
-  // must keep one out; neither is guaranteed without these barriers.
-  asm volatile("dsb sy\n"
-               "isb" ::
-                   : "memory");
+// The mask for a level: its own priority from kDevice, and kNormal's, which masks nothing, below.
+uint64_t maskFor(Irql irql) {
+  return priorityForIrql((irql >= Irql::kDevice) ? irql : Irql::kNormal);
+}
+
+// Sends this processor's control block's deferred interrupts to itself, with IRQs masked, so they
+// arrive once the caller unmasks them. The scheduler's first, as the DPC's would wait behind it
+// anyway at the same priority.
+void sendDeferredLocked(ProcessorControlBlock &block) {
+  auto deferred = std::exchange(block.deferredDispatch, 0);
+  if (deferred & kDeferredScheduler) {
+    sendInterrupt(block.apicId, kSchedulerInterrupt);
+  }
+  if (deferred & kDeferredDpc) {
+    sendInterrupt(block.apicId, kDpcInterrupt);
+  }
+}
+} // namespace
+
+Irql getIrql() {
+  auto daif = maskInterrupts();
+  auto irql = currentPcb()->irql;
+  restoreInterrupts(daif);
+  return static_cast<Irql>(irql);
+}
+
+Irql swapIrql(Irql irql) {
+  auto daif = maskInterrupts();
+  auto &block = *currentPcb();
+  auto previous = static_cast<Irql>(block.irql);
+  block.irql = static_cast<uint8_t>(irql);
+
+  if ((previous >= Irql::kDevice) || (irql >= Irql::kDevice)) {
+    asm volatile("msr s3_0_c4_c6_0, %0" ::"r"(maskFor(irql)) : "memory");
+
+    // Lowering the mask must let a pending interrupt in once IRQs are unmasked, and raising it must
+    // keep one out; neither is guaranteed without these barriers.
+    asm volatile("dsb sy\n"
+                 "isb" ::
+                     : "memory");
+  }
+
+  if ((irql < Irql::kDispatch) && block.deferredDispatch) {
+    sendDeferredLocked(block);
+  }
+
+  restoreInterrupts(daif);
+  return previous;
+}
+
+void deferDispatch(uint8_t bit) {
+  auto daif = maskInterrupts();
+  currentPcb()->deferredDispatch |= bit;
+  restoreInterrupts(daif);
+}
+
+void deliverDeferredDispatch() {
+  auto daif = maskInterrupts();
+  sendDeferredLocked(*currentPcb());
+  restoreInterrupts(daif);
 }
 
 void haltForever() {
@@ -252,9 +313,23 @@ ProcessorControlBlock *pcb(int number) {
 
 uint_fast32_t processorCount() { return NumProcessors; }
 
-void invokeScheduler(int number) { sendInterrupt(pcb(number)->apicId, kSchedulerInterrupt); }
+// A processor at kDispatch or above asking itself holds the request rather than interrupting
+// itself, which an interrupt arriving now would only do too (kernel/interrupt-levels.md).
+void invokeScheduler(int number) {
+  if (((number < 0) || (pcb(number) == currentPcb())) && (getIrql() >= Irql::kDispatch)) {
+    deferDispatch(kDeferredScheduler);
+    return;
+  }
+  sendInterrupt(pcb(number)->apicId, kSchedulerInterrupt);
+}
 
-void invokeDpc(int number) { sendInterrupt(pcb(number)->apicId, kDpcInterrupt); }
+void invokeDpc(int number) {
+  if (((number < 0) || (pcb(number) == currentPcb())) && (getIrql() >= Irql::kDispatch)) {
+    deferDispatch(kDeferredDpc);
+    return;
+  }
+  sendInterrupt(pcb(number)->apicId, kDpcInterrupt);
+}
 
 // Runs `function` on every processor, including this one, and returns when all have finished. Works
 // like the x86-64 version: each target reads the requester's number, so a processor asked by two

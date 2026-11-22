@@ -158,6 +158,19 @@ static void enableSupervisorProtection() {
 }
 
 static void initializeProcessor() {
+  // Set up the GS segment to point to the PCB, before anything takes a lock, since a lock reads and
+  // writes the protection level there. The boot processor has kept its level in the stand-in block
+  // until now (startup.S); an application processor has taken no lock yet, and starts at kNormal.
+  constexpr uint32_t kIA32GsBase = 0xc0000101;
+  constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
+  if (StartApData->pcb->number == 0) {
+    auto &early = *reinterpret_cast<ProcessorControlBlock *>(EarlyControlBlock);
+    StartApData->pcb->irql = early.irql;
+    StartApData->pcb->deferredDispatch = early.deferredDispatch;
+  }
+  writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
+  writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
+
   // Deny every port in this processor's TSS before anything reaches ring three: the TSS is
   // otherwise zeroed, and a zero bit allows access to that port.
   initializeIoMap(*static_cast<Tss *>(StartApData->pcb->tss));
@@ -182,12 +195,6 @@ static void initializeProcessor() {
 
   DbgPrintf("Processor %u (apic id %lu) initialized", StartApData->pcb->number,
             StartApData->pcb->apicId);
-
-  // Set up the GS segment to point to the PCB.
-  constexpr uint32_t kIA32GsBase = 0xc0000101;
-  constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
-  writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
-  writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
   initializeSystemCallRegisters();
   enableSupervisorProtection();

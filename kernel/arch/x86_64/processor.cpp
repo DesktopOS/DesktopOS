@@ -52,6 +52,80 @@ Thread *currentThread() {
   return thread;
 }
 
+// The protection level lives in the control block and CR8 follows it only from kDevice, where
+// device vectors start (kernel/interrupt-levels.md). Each read and write below is one instruction,
+// so it reaches the control block of the processor executing it whatever a migration does between
+// two of them; and an interrupt between them puts back both the level and CR8 as it found them.
+Irql getIrql() {
+  uint8_t irql;
+  asm volatile("movb %%gs:%c1, %0" : "=r"(irql) : "i"(offsetof(ProcessorControlBlock, irql)));
+  return static_cast<Irql>(irql);
+}
+
+Irql swapIrql(Irql irql) {
+  uint8_t previous;
+  asm volatile("movb %%gs:%c1, %0"
+               : "=r"(previous)
+               : "i"(offsetof(ProcessorControlBlock, irql))
+               : "memory");
+
+  // The level before CR8, raising or lowering: an interrupt between the two restores CR8 from the
+  // level it saved, which is then already the new one.
+  asm volatile("movb %0, %%gs:%c1" ::"r"(static_cast<uint8_t>(irql)),
+               "i"(offsetof(ProcessorControlBlock, irql))
+               : "memory");
+  if ((previous >= static_cast<uint8_t>(Irql::kDevice)) || (irql >= Irql::kDevice)) {
+    uint64_t mask = (irql >= Irql::kDevice) ? static_cast<uint64_t>(irql) : 0;
+    asm volatile("mov %0, %%cr8" ::"r"(mask) : "memory");
+  }
+
+  if (irql < Irql::kDispatch) {
+    uint8_t deferred;
+    asm volatile("movb %%gs:%c1, %0"
+                 : "=r"(deferred)
+                 : "i"(offsetof(ProcessorControlBlock, deferredDispatch)));
+    if (deferred) {
+      deliverDeferredDispatch();
+    }
+  }
+
+  return static_cast<Irql>(previous);
+}
+
+void deferDispatch(uint8_t bit) {
+  asm volatile("orb %0, %%gs:%c1" ::"ri"(bit),
+               "i"(offsetof(ProcessorControlBlock, deferredDispatch))
+               : "memory");
+}
+
+// With interrupts off, so the bits taken are this processor's and the interrupts sent arrive once
+// it turns them back on. A migration before this sends whatever the processor reached holds; the
+// one left holds its own until its next return from an interrupt below kDispatch, which delivers
+// them as this does.
+void deliverDeferredDispatch() {
+  uint64_t flags;
+  asm volatile("pushfq; popq %0; cli" : "=r"(flags)::"memory");
+
+  uint8_t deferred = 0;
+  asm volatile("xchgb %0, %%gs:%c1"
+               : "+r"(deferred)
+               : "i"(offsetof(ProcessorControlBlock, deferredDispatch))
+               : "memory");
+
+  // The scheduler's vector outranks the DPC's within their class, so the controller delivers it
+  // first, as it did when both were held by CR8.
+  if (deferred & kDeferredScheduler) {
+    sendSelfIpi(kSchedulerVector);
+  }
+  if (deferred & kDeferredDpc) {
+    sendSelfIpi(kDpcVector);
+  }
+
+  if (flags & (1u << 9)) {
+    asm volatile("sti" ::: "memory");
+  }
+}
+
 #pragma clang diagnostic pop
 
 int idleThread(void *context) {
@@ -61,21 +135,25 @@ int idleThread(void *context) {
   idleForever();
 }
 
-void invokeScheduler(int number) { sendIpi(kSchedulerVector, pcb(number)->apicId); }
-
-void invokeDpc(int number) { sendIpi(kDpcVector, pcb(number)->apicId); }
-
-void cpuRelax() { _mm_pause(); }
-
-// CR8 is the local APIC's task priority class, which is why the Irql values in <kernel/processor.h>
-// are what they are. Interrupts whose vector does not outrank it are held.
-Irql getIrql() {
-  Irql irql;
-  asm volatile("mov %%cr8, %0" : "=r"(irql));
-  return irql;
+// A processor at kDispatch or above asking itself holds the request rather than interrupting
+// itself, which an interrupt arriving now would only do too (kernel/interrupt-levels.md).
+void invokeScheduler(int number) {
+  if (((number < 0) || (pcb(number) == currentPcb())) && (getIrql() >= Irql::kDispatch)) {
+    deferDispatch(kDeferredScheduler);
+    return;
+  }
+  sendIpi(kSchedulerVector, pcb(number)->apicId);
 }
 
-void setIrql(Irql irql) { asm volatile("mov %0, %%cr8" ::"r"(irql)); }
+void invokeDpc(int number) {
+  if (((number < 0) || (pcb(number) == currentPcb())) && (getIrql() >= Irql::kDispatch)) {
+    deferDispatch(kDeferredDpc);
+    return;
+  }
+  sendIpi(kDpcVector, pcb(number)->apicId);
+}
+
+void cpuRelax() { _mm_pause(); }
 
 void haltForever() {
   for (;;) {
@@ -91,6 +169,10 @@ namespace {
 struct PanicIpiSnapshot {
   std::atomic<bool> ready{false};
   TrapFrame frame;
+
+  // The protection level, from the control block. The frame's level is CR8's, which the NMI stub
+  // saves, and which holds only kDevice and above.
+  uint8_t irql;
   uint64_t requesters;
   uint64_t process;
   int outstanding;
@@ -115,6 +197,7 @@ void capturePanicIpiState(TrapFrame *frame) {
     }
     auto &snapshot = PanicIpiSnapshots[i];
     snapshot.frame = *frame;
+    snapshot.irql = pcb(i)->irql;
     snapshot.requesters = pcb(i)->ipiRequesters.load(std::memory_order_relaxed);
     snapshot.outstanding = pcb(i)->ipiOutstandingProcessors.load(std::memory_order_relaxed);
     snapshot.process = pcb(i)->runningProcessId.load(std::memory_order_relaxed);
@@ -167,8 +250,8 @@ void stopOtherProcessors() {
       continue;
     }
     const auto &frame = snapshot.frame;
-    snprintf(line, sizeof(line), "CPU %u: RIP %lx CS %lx FLAGS %lx IRQL %lu RSP %lx\n", i,
-             frame.rip, frame.cs, frame.rflags, frame.previousIrql, frame.rsp);
+    snprintf(line, sizeof(line), "CPU %u: RIP %lx CS %lx FLAGS %lx IRQL %u CR8 %lu RSP %lx\n", i,
+             frame.rip, frame.cs, frame.rflags, snapshot.irql, frame.previousIrql, frame.rsp);
     panicWrite(line);
     snprintf(line, sizeof(line), "  process %llu requesters %llx outstanding %d\n",
              static_cast<unsigned long long>(snapshot.process),

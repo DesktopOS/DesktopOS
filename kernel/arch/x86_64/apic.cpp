@@ -38,6 +38,15 @@ void sendIpi(uint8_t vector, uint8_t apicId, ApicDeliveryMode mode) {
   writeApicRegister(ApicRegister::kIcrLow, (static_cast<uint32_t>(mode) << 8) | 0x4000 | vector);
 }
 
+void sendSelfIpi(uint8_t vector) {
+  while (readApicRegister(ApicRegister::kIcrLow) & 0x1000) {
+    _mm_pause();
+  }
+
+  writeApicRegister(ApicRegister::kIcrLow,
+                    (static_cast<uint32_t>(IpiShorthand::kSelf) << 18) | 0x4000 | vector);
+}
+
 void sendIpiToAll(uint8_t vector) {
   InterruptProtection::Region ipr(Irql::kHigh);
 

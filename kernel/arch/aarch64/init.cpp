@@ -17,6 +17,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <utility>
 #include <vector>
 
 namespace desktop::kernel::boot {
@@ -51,10 +52,22 @@ void enableProcessorInterrupts() {
 }
 
 // Publishes the control block this processor will use. TPIDR_EL1 is unreadable from EL0, so it can
-// safely hold a kernel pointer. Nothing that calls currentPcb() may run before this.
+// safely hold a kernel pointer. Nothing that calls currentPcb() may run before this. Until now it
+// pointed at the stand-in block (start.S), whose protection level and deferred interrupts move
+// here, with IRQs masked so nothing arrives between the copy and the switch.
 void adoptControlBlock(ProcessorControlBlock *block) {
   block->apicId = readAffinity();
-  asm volatile("msr tpidr_el1, %0" ::"r"(block));
+
+  uint64_t daif;
+  asm volatile("mrs %0, daif\n"
+               "msr daifset, #2"
+               : "=r"(daif)::"memory");
+  ProcessorControlBlock *previous;
+  asm volatile("mrs %0, tpidr_el1" : "=r"(previous));
+  block->irql = previous->irql;
+  block->deferredDispatch = std::exchange(previous->deferredDispatch, 0);
+  asm volatile("msr tpidr_el1, %0" ::"r"(block) : "memory");
+  asm volatile("msr daif, %0" ::"r"(daif) : "memory");
 }
 
 // Privileged Access Never, ARMv8.1's counterpart of SMAP; see PrivilegedAccessNever. Fetching is
@@ -151,8 +164,9 @@ void initializeKernel() {
 // nothing else set up. Does not return: the scheduler runs the idle thread on its own stack,
 // abandoning this one.
 void applicationProcessorStartup() {
-  initializeExceptionHandling();
+  // First, since every lock and initializeExceptionHandling's protection level use the block.
   adoptControlBlock(StartApData->pcb);
+  initializeExceptionHandling();
   enablePrivilegedAccessNever();
 
   // Switch to the starting processor's address space, which also drops the identity map this
