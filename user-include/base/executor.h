@@ -108,6 +108,24 @@ public:
   // Queues a task's first step.
   void spawn(Task task) { ready(task.handle); }
 
+  // Awaited by background work, to go on only with time the executor would otherwise spend waiting:
+  // the caller resumes once nothing else is ready and the port holds nothing that would make
+  // anything ready. One such coroutine resumes at a time, and the port is looked at again before
+  // the next, so work that arrives meanwhile goes first. drain leaves them waiting. See
+  // library/executor.md#background-work.
+  class IdleAwaiter {
+  public:
+    explicit IdleAwaiter(Executor &executor) : executor_(executor) {}
+    bool await_ready() const noexcept { return false; }
+    void await_suspend(std::coroutine_handle<> handle) { executor_.queue(executor_.idle_, handle); }
+    void await_resume() const noexcept {}
+
+  private:
+    Executor &executor_;
+  };
+
+  IdleAwaiter idle() { return IdleAwaiter(*this); }
+
   // Resumes ready continuations, then waits for more, until stopped. Packets not belonging to a
   // binding go to `stray`, which may be null.
   void run(void (*stray)(const PortPacket &) = nullptr);
@@ -164,8 +182,17 @@ private:
   // its flow the thread's (see <base/readylink.h>).
   std::coroutine_handle<> next();
 
+  // Puts a coroutine at the back of the list `head` heads, after the checks ready describes.
+  void queue(ReadyLink &head, std::coroutine_handle<> handle);
+
+  // Hands each packet a wait collected to the binding it names, or to `stray`.
+  void dispatch(const PortPacket *packets, size_t count, void (*stray)(const PortPacket &));
+
   // The ready queue's head: its next is the front and its previous the back.
   ReadyLink queue_;
+
+  // The head of the coroutines awaiting idle(), in the order they did.
+  ReadyLink idle_;
   Port port_;
   std::atomic<bool> running_ = false;
 

@@ -250,6 +250,16 @@ woken, `while (!condition) co_await waiters;`, and whatever makes the change
 calls `notify()`, which queues every coroutine waiting at that moment. A woken
 coroutine that waits again waits for the next `notify()`.
 
+## Background work
+
+A coroutine that `co_await executor.idle()` goes on only once nothing else is ready and the
+port holds nothing that would make anything ready: before resuming one, `run` looks at the port
+without waiting, and anything there runs first. Idle coroutines resume one at a time, in the
+order they asked, with the port looked at again before each, so work that arrives while one
+runs waits only for that one to suspend. `drain` never resumes them. A file system's
+`File.prefetch` waits for idle time before each piece it reads and supplies, so the page faults
+it serves alongside go first ([services/files.md](../services/files.md#reading-ahead)).
+
 ## Packets from elsewhere
 
 Work from another thread of the same process is best handed over with

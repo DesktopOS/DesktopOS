@@ -40,6 +40,7 @@ void Executor::flushWrites() {
 // and the caller decides. Past construction, this class throws.
 Executor::Executor() {
   queue_.next_ = queue_.previous_ = &queue_;
+  idle_.next_ = idle_.previous_ = &idle_;
 
   PortHandle port;
   if (portCreate(&port) == SystemCallError::kSuccess) {
@@ -48,14 +49,18 @@ Executor::Executor() {
 }
 
 Executor::~Executor() {
-  while (queue_.next_ != &queue_) {
-    queue_.next_->unlink();
-  }
+  for (auto *head : {&queue_, &idle_}) {
+    while (head->next_ != head) {
+      head->next_->unlink();
+    }
 
-  queue_.next_ = queue_.previous_ = nullptr;
+    head->next_ = head->previous_ = nullptr;
+  }
 }
 
-void Executor::ready(std::coroutine_handle<> handle) {
+void Executor::ready(std::coroutine_handle<> handle) { queue(queue_, handle); }
+
+void Executor::queue(ReadyLink &head, std::coroutine_handle<> handle) {
   if (!handle) {
     return;
   }
@@ -87,10 +92,10 @@ void Executor::ready(std::coroutine_handle<> handle) {
     abort();
   }
 
-  link.previous_ = queue_.previous_;
-  link.next_ = &queue_;
-  queue_.previous_->next_ = &link;
-  queue_.previous_ = &link;
+  link.previous_ = head.previous_;
+  link.next_ = &head;
+  head.previous_->next_ = &link;
+  head.previous_ = &link;
 }
 
 std::coroutine_handle<> Executor::next() {
@@ -185,7 +190,18 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     PortPacket packets[16];
     size_t count = 16;
     SystemCallError waited;
-    if (Waiting.finished) {
+    if (idle_.next_ != &idle_) {
+      // Idle work goes on only if the port has nothing for what is waiting; otherwise that runs
+      // first and the port is looked at again after it.
+      flushWrites();
+      waited = portWait(port_, packets, &count, 0);
+      if (waited == SystemCallError::kTimedOut) {
+        auto *link = idle_.next_;
+        link->unlink();
+        queue(queue_, std::coroutine_handle<ReadyLink>::from_promise(*link));
+        continue;
+      }
+    } else if (Waiting.finished) {
       auto write = std::exchange(Waiting, {});
 
       ChannelWriteWaitArguments arguments{};
@@ -219,52 +235,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
       break;
     }
 
-    for (size_t i = 0; i < count; ++i) {
-      const auto &packet = packets[i];
-
-      // A wake from post or stop, which runPosted below answers. Taking it lets the next post send
-      // another: a stop's wake taken by a later run would otherwise leave the flag set with no
-      // packet on its way, and a post from another thread would never wake this.
-      if (packet.type == PortPacket::Type::kUser &&
-          packet.key == reinterpret_cast<uintptr_t>(this)) {
-        std::lock_guard lock(postLock_);
-        woken_ = false;
-        continue;
-      }
-
-      // Only kernel-generated packets carry a key this may follow. The type identifies them, and
-      // portSend does not let a program forge that type.
-      if (packet.type != PortPacket::Type::kSignal) {
-        if (stray) {
-          stray(packet);
-        }
-
-        continue;
-      }
-
-      auto *operation = reinterpret_cast<Operation *>(packet.key);
-
-      // The waiting coroutine is gone, and this is the packet its await could not cancel. Nothing
-      // to resume, and nothing else refers to the operation.
-      if (operation->abandoned) {
-        delete operation;
-        continue;
-      }
-
-      operation->status = static_cast<SystemCallError>(packet.status);
-      operation->trigger = packet.signal.trigger;
-      operation->observed = packet.signal.observed;
-      operation->count = packet.signal.count;
-
-      // Cleared as it is resumed, so a later packet for a binding that persists (a Watch, or a
-      // level source reporting again before an Awaitable is cancelled) is kept for the next await
-      // rather than resuming a coroutine that has moved on.
-      if (operation->handle) {
-        ready(std::exchange(operation->handle, {}));
-      } else {
-        operation->pending = true;
-      }
-    }
+    dispatch(packets, count, stray);
 
     if (hasPosted_) {
       runPosted();
@@ -273,6 +244,55 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
   flushWrites();
   running_ = false;
+}
+
+void Executor::dispatch(const PortPacket *packets, size_t count,
+                        void (*stray)(const PortPacket &)) {
+  for (size_t i = 0; i < count; ++i) {
+    const auto &packet = packets[i];
+
+    // A wake from post or stop, which runPosted below answers. Taking it lets the next post send
+    // another: a stop's wake taken by a later run would otherwise leave the flag set with no
+    // packet on its way, and a post from another thread would never wake this.
+    if (packet.type == PortPacket::Type::kUser && packet.key == reinterpret_cast<uintptr_t>(this)) {
+      std::lock_guard lock(postLock_);
+      woken_ = false;
+      continue;
+    }
+
+    // Only kernel-generated packets carry a key this may follow. The type identifies them, and
+    // portSend does not let a program forge that type.
+    if (packet.type != PortPacket::Type::kSignal) {
+      if (stray) {
+        stray(packet);
+      }
+
+      continue;
+    }
+
+    auto *operation = reinterpret_cast<Operation *>(packet.key);
+
+    // The waiting coroutine is gone, and this is the packet its await could not cancel. Nothing
+    // to resume, and nothing else refers to the operation.
+    if (operation->abandoned) {
+      delete operation;
+      continue;
+    }
+
+    operation->status = static_cast<SystemCallError>(packet.status);
+    operation->trigger = packet.signal.trigger;
+    operation->observed = packet.signal.observed;
+    operation->count = packet.signal.count;
+
+    // Cleared as it is resumed, so a later packet for a binding that persists (a Watch, or a
+    // level source reporting again before an Awaitable is cancelled) is kept for the next await
+    // rather than resuming a coroutine that has moved on.
+    if (operation->handle) {
+      ready(std::exchange(operation->handle, {}));
+    } else {
+      operation->pending = true;
+    }
+  }
 }
 
 void Executor::drain() {

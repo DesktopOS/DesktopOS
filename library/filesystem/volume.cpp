@@ -2639,6 +2639,11 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "prefetch");
   auto step = kPrefetchWorkers * reader->claimSize();
   for (auto at = first; at < end; at += step) {
+    // Each piece starts only when the volume has nothing else to do, so the fills faults are
+    // waiting for go first, and the prefetch takes the time the volume spends waiting for the
+    // device.
+    co_await executor.idle();
+
     // Stops once the file is written, gone, or the volume is: what is read would not hold what is
     // written.
     auto *file = files[index].get();
@@ -2657,7 +2662,9 @@ base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t 
       co_return;
     }
 
-    // Pages a fault has had meanwhile are present already, and the kernel leaves them.
+    // Supplying moves and unmaps a buffer's worth of pages, which waits for idle time too. Pages a
+    // fault has had meanwhile are present already, and the kernel leaves them.
+    co_await executor.idle();
     file = files[index].get();
     if (!active || file->released || !supplyPages(*file, at, scratch.pages(), 0, piece)) {
       co_return;

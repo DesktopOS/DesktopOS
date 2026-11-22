@@ -147,8 +147,12 @@ The Loader also sends `File.prefetch` ([filesystem.capnp](filesystem.capnp)) for
 executable segment of 16 MiB or more of a program or library it maps, before it closes the
 file's channel. The file system library answers it once per file while the volume is
 mounted: two coroutines read the range in the volume's claimed buffers, one each at a time,
-and supply each piece's pages, leaving the other buffers to the fills faults make; pages a
-fault has had meanwhile are left as they are. It stops once the file is written or released.
+and supply each piece's pages, leaving the other buffers to the fills faults make. Each starts a
+piece, and supplies it, only when the volume's executor has nothing else to do
+([`Executor::idle`](../library/executor.md#background-work)), so the fills faults are waiting
+for go first and the prefetch takes the time the volume spends waiting for the device. Pages a
+fault has had meanwhile are left as they are: the kernel skips pages already present. It stops
+once the file is written or released.
 A later launch finds the pages unless memory pressure took them, and then faults them in as
 above. Other file systems ignore the hint.
 

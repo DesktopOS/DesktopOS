@@ -19,8 +19,9 @@
 #include <thread>
 #include <vector>
 
-// Readying only queues, however many are queued, a frame destroyed while queued is not resumed, and
-// readying a coroutine that has finished ends the program in ready. Work posted to an executor from
+// Readying only queues, however many are queued, a frame destroyed while queued is not resumed,
+// readying a coroutine that has finished ends the program in ready, and idle work waits for
+// everything else. Work posted to an executor from
 // other threads runs on its thread in order, stop from another thread wakes a run waiting on its
 // port, and a Delivery hands a worker thread's result to a coroutine. See library/executor.md.
 namespace desktop::executor_test {
@@ -82,6 +83,36 @@ void queueing(Checks &checks) {
   }
   executor.drain();
   checks.check(!resumed, "a frame destroyed while queued is not resumed");
+}
+
+// Records `id` once per step, each taken when the executor is idle, then stops it.
+base::Task idleSteps(base::Executor &executor, std::vector<int> &order, int id, int steps) {
+  for (int step = 0; step < steps; ++step) {
+    co_await executor.idle();
+    order.push_back(id);
+  }
+  executor.stop();
+}
+
+base::Task recorded(std::vector<int> &order, int id) {
+  order.push_back(id);
+  co_return;
+}
+
+// Idle work waits for everything ready and for what the port holds, here work posted before the
+// run, and drain leaves it waiting.
+void idling(Checks &checks) {
+  base::Executor executor;
+  std::vector<int> order;
+  executor.spawn(idleSteps(executor, order, 1, 2));
+  executor.spawn(recorded(order, 2));
+  executor.drain();
+  checks.check(order == std::vector<int>{2}, "drain leaves idle work waiting");
+
+  executor.post([&] { order.push_back(3); });
+  executor.run();
+  checks.check(order == std::vector<int>{2, 3, 1, 1},
+               "idle work runs after ready and posted work, one step at a time");
 }
 
 // Finishes the first time it runs, destroying its frame.
@@ -239,6 +270,7 @@ int useExecutorQueue() {
   Checks checks;
   queueing(checks);
   readyingFinished(checks);
+  idling(checks);
   return checks.failures;
 }
 
