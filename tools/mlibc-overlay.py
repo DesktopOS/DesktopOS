@@ -358,8 +358,8 @@ def overlay_pthread(source: str) -> str:
 
 
 def overlay_threads(source: str) -> str:
-    """Release control blocks, which upstream never does, report a failed creation, and let a key's
-    destructor give its key a new value.
+    """Release control blocks, which upstream never does, report a failed creation, let a key's
+    destructor give its key a new value, and take a free mutex without marking it contended.
 
     pthread_join and pthread_detach hand the block to __desktop_releaseThread, which frees it once
     the thread has also stopped; see library/base/mlibc/thread.cpp. thread_create frees the block
@@ -405,6 +405,31 @@ def overlay_threads(source: str) -> str:
         "\t// The block is freed once the thread has also stopped, which may be at once.\n"
         "\t__desktop_releaseThread(tcb);\n"
         "\treturn 0;\n",
+        1,
+    )
+    # A mutex taken while free is recorded with only its owner, as mlibc's own FutexLock takes one,
+    # so that unlocking it makes no system call: upstream set the waiters bit on every take, and so
+    # woke the futex on every unlock (2.8% of a cold Chromium launch's samples on the laptop). A
+    # thread that has waited for it takes it with the bit, since others may still be waiting; unlock
+    # wakes every waiter, and one not yet asleep again sets the bit itself before it sleeps. Worth
+    # sending upstream.
+    source = replace_counted(
+        source,
+        "\tunsigned int expected = 0;\n\twhile(true) {\n\t\tif(!expected) {\n"
+        "\t\t\t// Try to take the mutex here.\n"
+        "\t\t\tif(__atomic_compare_exchange_n(&mutex->__mlibc_state,\n"
+        "\t\t\t\t\t&expected, this_tid | __mlibc_mutex::mutex_waiters_bit, false,",
+        "\tunsigned int expected = 0;\n\tbool waited = false;\n\twhile(true) {\n\t\tif(!expected) {\n"
+        "\t\t\t// Try to take the mutex here.\n"
+        "\t\t\tif(__atomic_compare_exchange_n(&mutex->__mlibc_state,\n"
+        "\t\t\t\t\t&expected, this_tid | (waited ? __mlibc_mutex::mutex_waiters_bit : 0u), false,",
+        1,
+    )
+    source = replace_counted(
+        source,
+        "\t\t\t\t// Opportunistically try to take the lock after we wake up.\n\t\t\t\texpected = 0;\n",
+        "\t\t\t\t// Opportunistically try to take the lock after we wake up.\n"
+        "\t\t\t\twaited = true;\n\t\t\t\texpected = 0;\n",
         1,
     )
     source = replace_function(
