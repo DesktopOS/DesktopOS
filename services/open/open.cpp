@@ -365,7 +365,7 @@ public:
   // not: a bare name starts /User/Apps/<name>/<name> before a system program of that name, as the
   // Loader resolves it, and an absolute path is one where it names a bundle's program directly in
   // /User/Apps. The catalog's spelling is used where it lists the bundle, so the application is
-  // named the same however it is typed.
+  // named the same however it is typed: the catalog as this request read it (refresh).
   std::string installedProgram(const std::string &name) {
     namespace view = filesystem::view;
     std::string path;
@@ -387,7 +387,6 @@ public:
       }
       path = name;
     }
-    catalog_.read();
     for (const auto &entry : catalog_.entries()) {
       if (filesystem::sameName(entry.path, path)) {
         return entry.path;
@@ -594,7 +593,7 @@ public:
   // then the system's before bundles, then by name. See services/open.md#plumbing.
   std::vector<Ranked> rankScheme(const std::string &scheme) {
     std::vector<Ranked> ranked;
-    catalog_.read();
+    refresh();
     for (const auto &handler : catalog_.handlers()) {
       if (std::ranges::contains(handler.schemes, scheme)) {
         ranked.push_back({&handler, false});
@@ -629,7 +628,7 @@ public:
     if (!registry || types.empty()) {
       return ranked;
     }
-    catalog_.read();
+    refresh();
     settings::opening::Choices choices;
     std::string error;
     if (!settings::opening::read(choices, error)) {
@@ -692,7 +691,6 @@ public:
   std::vector<std::string> related(const std::string &application,
                                    const std::vector<std::string> &paths) {
     std::vector<std::string> extensions;
-    catalog_.read();
     for (const auto &handler : catalog_.handlers()) {
       if (handler.application() == application) {
         extensions = handler.related;
@@ -720,6 +718,7 @@ public:
   base::Async<bool> giveRelated(uint64_t session, const std::string &application,
                                 const std::vector<std::string> &paths, uint64_t grantor,
                                 uint64_t asker = 0) {
+    refresh();
     auto siblings = related(application, paths);
     if (siblings.empty()) {
       co_return true;
@@ -737,11 +736,10 @@ public:
     co_return status == SystemCallError::kSuccess;
   }
 
-  // The installed application `path` names, with the entry `entry` names, or null. The catalog is
-  // read again each time, so a bundle installed since is found; the system's manifests are read
-  // once, since the system volume is sealed.
+  // The installed application `path` names, with the entry `entry` names, or null. Reads the
+  // catalog for the request (refresh).
   const applications::Entry *installed(const std::string &path, const std::string &entry) {
-    catalog_.read();
+    refresh();
     for (const auto &found : catalog_.entries()) {
       if ((found.path == path) && (entry.empty() || (found.name == entry))) {
         return &found;
@@ -908,11 +906,17 @@ public:
     co_return launched.handles.process.take();
   }
 
-  // Whether the application declares a single instance (services/open.md#single-instances).
-  bool single(const std::string &application) {
-    catalog_.read();
-    return catalog_.single(application);
-  }
+  // Whether the application declares a single instance (services/open.md#single-instances), by the
+  // catalog as this request read it (refresh).
+  bool single(const std::string &application) { return catalog_.single(application); }
+
+  // Reads the catalog again, so that what a request finds includes a bundle installed, replaced or
+  // removed before it was made; the system's manifests are read once, since the system volume is
+  // sealed. Once a request: by the lookup that starts its use of the catalog (installed, rank,
+  // rankScheme, giveRelated) or by the request itself, and not by those that follow it in the same
+  // request (installedProgram, related, single), so opening a bundle reads every bundle's manifest
+  // once rather than at each step.
+  void refresh() { catalog_.read(); }
 
   // Makes the running program `session`, the application `application`, its instance, setting
   // `openings` to the end its openings arrive on; or gives `opening` to the instance already
@@ -1530,6 +1534,7 @@ public:
     // Only the program knows what its arguments mean, so one declaring a single instance claims it
     // as it starts rather than being given them here.
     opening.instance = false;
+    broker_.refresh();
     if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -1794,6 +1799,7 @@ public:
   // A program claiming its application's instance as it starts, or handing its opening to the one
   // running. See Open.claim and services/open.md#single-instances.
   base::rpc::Handled claim(ClaimContext context) override {
+    broker_.refresh();
     if (application_.empty() || !broker_.single(application_)) {
       // Routine: the window library claims for every program that opens a window.
       base::logDebug("%s claimed a single instance, which it does not declare.",
