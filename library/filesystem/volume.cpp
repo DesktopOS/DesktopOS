@@ -2465,14 +2465,25 @@ base::Async<bool> Volume::State::fillAhead(File &file, uint64_t offset, uint64_t
     if (stream.chunks.empty() || (offset < stream.next) || (offset >= stream.fetched)) {
       continue;
     }
+    // A reader that skipped a whole chunk strides through the file, as one reading where each of a
+    // film's clusters begins does, rather than reading it: read ahead of, it would be given the
+    // whole file for a page a stride. It is followed again from past the fault, and read ahead
+    // once its faults come in order again; what was read ahead of it beyond the fault goes.
+    auto strides = offset >= stream.chunks.front()->offset + stream.chunks.front()->length;
     while (!stream.chunks.empty() && (stream.next < end)) {
       taken.push_back(std::move(stream.chunks.front()));
       stream.chunks.pop_front();
       stream.next = taken.back()->offset + taken.back()->length;
     }
     stream.used = ++file.streamUses;
-    stream.window = std::min(window, stream.window * 2);
-    readAhead(file, stream);
+    if (strides) {
+      stream.chunks.clear();
+      stream.fetched = stream.next;
+      stream.window = 0;
+    } else {
+      stream.window = std::min(window, stream.window * 2);
+      readAhead(file, stream);
+    }
     break;
   }
   if (taken.empty()) {

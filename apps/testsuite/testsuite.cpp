@@ -9790,6 +9790,47 @@ static int useSmbMount() {
     }
   }
 
+  // A reader that starts in order and then strides through a file, a page every 1.5 MiB, as one
+  // reading where each of a film's clusters begins does, is not read ahead of once it skips a chunk
+  // (services/files.md#reading-ahead): the share sends a few of the file's 32 MiB, not all of it.
+  {
+    constexpr size_t kStriding = 32 * 1024 * 1024, kStride = 1536 * 1024;
+    auto received = [] {
+      desktop::stats::Network network;
+      uint64_t bytes = 0;
+      if (desktop::stats::readNetwork(network)) {
+        for (const auto &entry : network.interfaces) {
+          bytes += entry.receivedBytes;
+        }
+      }
+      return bytes;
+    };
+    auto striding = open((target + "/striding.bin").c_str(), O_RDONLY);
+    auto before = received();
+    std::vector<char> piece(64 * 1024);
+    auto ok = striding >= 0;
+    for (size_t at = 0; ok && (at < 2 * piece.size()); at += piece.size()) {
+      ok = pread(striding, piece.data(), piece.size(), static_cast<off_t>(at)) ==
+           static_cast<ssize_t>(piece.size());
+    }
+    for (size_t at = kStride; ok && (at < kStriding); at += kStride) {
+      char byte = 0;
+      ok = (pread(striding, &byte, 1, static_cast<off_t>(at)) == 1) && (byte == 0x33);
+    }
+    // Chunks being read as the reader skipped still arrive.
+    usleep(300 * 1000);
+    auto sent = received() - before;
+    check(ok, "a file on a share did not read where a reader strode through it");
+    check(sent < kStriding / 4, "a share's volume read ahead of a reader striding through a file");
+    if (sent >= kStriding / 4) {
+      desktop::base::logError("striding.bin: %llu bytes received for a page every %zu KiB of %zu.",
+                              static_cast<unsigned long long>(sent), kStride / 1024, kStriding);
+    }
+    if (striding >= 0) {
+      close(striding);
+    }
+  }
+
   // A file another machine adds is reported to whatever watches the share's directory, by the
   // server's change notifications, with nothing here using the directory meanwhile.
   {

@@ -897,6 +897,10 @@ SMB_FIXTURE_BIG = 3 * 1024 * 1024 + 12345
 # for the suite to check that what was read ahead of a reader is not read once another client changes the file.
 SMB_FIXTURE_FLIPPING = 4 * 1024 * 1024
 
+# The SMB fixture's striding.bin: this many bytes of 0x33, which the suite reads a page of every 1.5 MiB, to check that
+# the share's volume does not read a reader striding through a file ahead of it (services/files.md#reading-ahead).
+SMB_FIXTURE_STRIDING = 32 * 1024 * 1024
+
 # How the SMB fixture's smbd is started, its program, configuration and port, which /smb/restart starts it with again.
 smb_fixture_server: tuple[str, str, int] | None = None
 
@@ -941,6 +945,8 @@ def start_smb_server() -> str:
         out.write("before\n")
     with open(os.path.join(directory, "plain", "flipping.bin"), "wb") as out:
         out.write(b"\x11" * SMB_FIXTURE_FLIPPING)
+    with open(os.path.join(directory, "plain", "striding.bin"), "wb") as out:
+        out.write(b"\x33" * SMB_FIXTURE_STRIDING)
     smb_fixture_directory = directory
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:

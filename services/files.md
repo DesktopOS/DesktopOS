@@ -145,7 +145,11 @@ volume's claimed buffers, the only memory the block driver reads into, 256 KiB a
 and copied into the chunk. A fault in what was read ahead is answered from memory: the
 chunk holding it, and any before it the reader skipped, are given to the kernel whole,
 waiting for one still being read, and the reader is read further ahead. Its next fault is
-at the next chunk, so the volume hears how far it has got once a chunk. A fault outside
+at the next chunk, so the volume hears how far it has got once a chunk. A fault that
+skipped a whole chunk shows a reader striding through the file rather than reading it, as
+one reading where each of a film's clusters begins does, which reading ahead would give
+the whole file for a page a stride: what was read ahead of it past the fault goes, and it
+is followed again from there, read ahead once two of its faults come in order. A fault outside
 every reader's read-ahead is filled as before. A volume holds at most 32 MiB read ahead of
 all its readers at once; a reader past that goes on being filled as before beyond what it
 was read ahead.
