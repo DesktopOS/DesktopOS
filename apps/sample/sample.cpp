@@ -20,10 +20,13 @@
 #include <cstring>
 #include <ctime>
 #include <desktop/trace_record.h>
+#include <fcntl.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <string>
+#include <unistd.h>
 
 // Samples what every busy processor runs on the machine it runs on, for a few seconds, and writes
 // the kernel's records to a file for tools/trace-report.py on the build machine: the kernel's
@@ -71,20 +74,30 @@ int usage(int status) {
   return status;
 }
 
+// What a capture of the default length with scheduling recorded comes to on a laptop with eight
+// processors, so that holding it seldom reallocates.
+constexpr size_t kExpectedBytes = 32 * 1024 * 1024;
+
+// How much of the capture each write gives the file.
+constexpr size_t kWriteBytes = 4 * 1024 * 1024;
+
 struct Capture {
   uint64_t categories = 0;
   double seconds = kDefaultSeconds;
-  FILE *output = nullptr;
-  size_t bytes = 0;
+
+  // Everything read, held until recording has stopped and written to the file only then: writing
+  // as it goes made thousands of small writes to the filesystem being measured (the C library's
+  // stream buffer is 4 KB whatever setvbuf asks), which cost DesktopFs a tenth of its time in a
+  // capture of a launch.
+  std::string held;
   int result = 0;
 };
 
-// Takes what the kernel's buffers hold, writing it to the capture's file, or to nowhere when
-// `output` is null: until it is all taken once recording has stopped, or while it goes on
-// (`going`), until a read takes less than kPartial. `first` has the kernel name the processes and
-// threads alive first.
-desktop::base::Async<bool> drain(desktop::rpc::Logger::Client &logger, bool first, FILE *output,
-                                 size_t &bytes, bool going = false) {
+// Takes what the kernel's buffers hold, appending it to `into`, or dropping it when `into` is null:
+// until it is all taken once recording has stopped, or while it goes on (`going`), until a read
+// takes less than kPartial. `first` has the kernel name the processes and threads alive first.
+desktop::base::Async<bool> drain(desktop::rpc::Logger::Client &logger, bool first,
+                                 std::string *into, bool going = false) {
   for (;;) {
     auto request = logger.readTraceRequest();
     request.setFirst(first);
@@ -101,11 +114,9 @@ desktop::base::Async<bool> drain(desktop::rpc::Logger::Client &logger, bool firs
       co_return true;
     }
 
-    if (output && (fwrite(data.begin(), 1, data.size(), output) != data.size())) {
-      fprintf(stderr, "sample: writing the file failed (%d).\n", errno);
-      co_return false;
+    if (into) {
+      into->append(reinterpret_cast<const char *>(data.begin()), data.size());
     }
-    bytes += data.size();
     if (going && (data.size() < kPartial)) {
       co_return true;
     }
@@ -139,8 +150,7 @@ desktop::base::Task capture(desktop::base::Executor &executor, Capture &into) {
   // earlier capture, are not this capture's, so they are taken first and dropped.
   uint64_t previous = 0;
   auto ok = desktop::base::traceControl(previous, &previous) == desktop::SystemCallError::kSuccess;
-  size_t discarded = 0;
-  ok = ok && (!(previous & kKernelCategories) || co_await drain(logger, false, nullptr, discarded));
+  ok = ok && (!(previous & kKernelCategories) || co_await drain(logger, false, nullptr));
 
   if (ok && (desktop::base::traceControl(previous | into.categories, nullptr) !=
              desktop::SystemCallError::kSuccess)) {
@@ -160,18 +170,33 @@ desktop::base::Task capture(desktop::base::Executor &executor, Capture &into) {
       }
       left -= slice;
       if (left > 0) {
-        ok = co_await drain(logger, first, into.output, into.bytes, true);
+        ok = co_await drain(logger, first, &into.held, true);
         first = false;
       }
     }
 
     (void)desktop::base::traceControl(previous, nullptr);
-    ok = ok && co_await drain(logger, true, into.output, into.bytes);
+    ok = ok && co_await drain(logger, true, &into.held);
   }
 
   into.result = ok ? 0 : 1;
   transport.stop();
   executor.stop();
+}
+
+// Writes all of `data` to `file`, a few megabytes a write.
+bool writeAll(int file, const std::string &data) {
+  for (size_t done = 0; done < data.size();) {
+    auto written = write(file, data.data() + done, std::min(kWriteBytes, data.size() - done));
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    done += static_cast<size_t>(written);
+  }
+  return true;
 }
 } // namespace
 
@@ -218,18 +243,23 @@ int main(int argc, char *argv[], char *[]) {
                     "they are left out.\n");
   }
 
-  capture.output = fopen(path, "w");
-  if (!capture.output) {
+  // Opened before recording, so a path that cannot be written fails at once rather than after it.
+  auto output = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (output < 0) {
     fprintf(stderr, "sample: opening %s failed (%d).\n", path, errno);
     return 1;
   }
-  fprintf(capture.output, "# sample: %g s of %s on %s\n", capture.seconds, categories,
-          kArchitecture);
+
+  char header[128];
+  auto length = snprintf(header, sizeof(header), "# sample: %g s of %s on %s\n", capture.seconds,
+                         categories, kArchitecture);
+  capture.held.reserve(kExpectedBytes);
+  capture.held.append(header, static_cast<size_t>(std::clamp(length, 0, int{sizeof(header) - 1})));
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
     fprintf(stderr, "sample: could not create an executor.\n");
-    fclose(capture.output);
+    close(output);
     return 1;
   }
 
@@ -237,14 +267,14 @@ int main(int argc, char *argv[], char *[]) {
   fflush(stdout);
   executor.spawn(::capture(executor, capture));
   executor.run();
-  if (fclose(capture.output)) {
+  if (!writeAll(output, capture.held) || close(output)) {
     fprintf(stderr, "sample: writing %s failed (%d).\n", path, errno);
     capture.result = 1;
   }
 
   if (!capture.result) {
     printf("Wrote %zu KB to %s. On the machine that built this system, from its checkout:\n",
-           capture.bytes / 1024, path);
+           capture.held.size() / 1024, path);
     printf("  tools/trace-report.py %s --symbols build/%s --kernel "
            "build/%s/kernel/production-Kernel.dbg\n",
            path, kArchitecture, kArchitecture);

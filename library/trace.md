@@ -542,7 +542,9 @@ It switches the kernel's `sample` category on with `traceControl` for that many 
 ten at most, then back to what it was. It reads what the buffers hold through the
 Logger's `readTrace`, which asks the kernel with `traceReadKernel` and needs the right to
 read the log (`sample` declares `logger:read`), each second while recording, so that no
-processor's buffer fills, and once more at the end. The first read and the last record the
+processor's buffer fills, and once more at the end. It holds what it reads in memory and
+writes the file only once recording has stopped, so the capture's own writes do not load
+the filesystem it is measuring. The first read and the last record the
 name of every live process and named thread, and the objects each process has placed, as
 `traceFlushKernel` does, so a thread that lived only between them is shown by number.
 Records already buffered when it starts, from a boot that traced, are read and dropped
