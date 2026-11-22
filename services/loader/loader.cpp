@@ -453,6 +453,37 @@ private:
   std::string where_;
 };
 
+// Asks the file system to read a large program's code into the file's pages in the background
+// (File.prefetch), which a program otherwise faults in a window at a time where its calls lead,
+// each fault a round trip to the file system and the disk (services/files.md#reading-ahead).
+// Only for code segments this large, the size of a browser's rather than an ordinary library's.
+constexpr uint64_t kPrefetchSegment = 16 * 1024 * 1024;
+
+void prefetchCode(desktop::rpc::File::Client &file, const loader::Payload &payload) {
+  if (payload.size < sizeof(Elf64_Ehdr)) {
+    return;
+  }
+
+  auto &header = *static_cast<const Elf64_Ehdr *>(payload.data);
+  if (memcmp(header.e_ident, ELFMAG, SELFMAG) || (header.e_phentsize != sizeof(Elf64_Phdr)) ||
+      (header.e_phoff > payload.size) ||
+      (header.e_phnum > (payload.size - header.e_phoff) / sizeof(Elf64_Phdr))) {
+    return;
+  }
+
+  auto *phdrs = reinterpret_cast<const Elf64_Phdr *>(static_cast<const uint8_t *>(payload.data) +
+                                                     header.e_phoff);
+  for (size_t index = 0; index < header.e_phnum; ++index) {
+    const auto &phdr = phdrs[index];
+    if ((phdr.p_type == PT_LOAD) && (phdr.p_flags & PF_X) && (phdr.p_filesz >= kPrefetchSegment)) {
+      auto request = file.prefetchRequest();
+      request.setOffset(phdr.p_offset);
+      request.setLength(phdr.p_filesz);
+      (void)request.send();
+    }
+  }
+}
+
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
                                     desktop::base::Channel channel, MappedImage &into) {
   desktop::base::rpc::Client transport(executor, std::move(channel),
@@ -461,7 +492,6 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
   transport.start();
 
   auto placed = co_await file.mapRequest().send();
-  transport.close();
 
   // A file its owner may not read is refused, which whoever asked reports.
   if (!placed.ok()) {
@@ -497,6 +527,10 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
     co_return false;
   }
 
+  if (size >= kPrefetchSegment) {
+    prefetchCode(file, into.payload);
+  }
+  transport.close();
   co_return true;
 }
 

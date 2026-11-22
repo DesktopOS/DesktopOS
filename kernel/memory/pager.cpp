@@ -38,6 +38,12 @@ void PagerRequest::shorten(size_t length) {
   length_ = length;
 }
 
+void PagerRequest::startAt(size_t offset) {
+  assert((offset >= offset_) && (offset < offset_ + length_) && !queued_);
+  length_ -= offset - offset_;
+  offset_ = offset;
+}
+
 void PagerRequest::announce() {
   Spinlock::Region lock(queueLock_);
   if (queued_ || finished_.load(std::memory_order_acquire)) {

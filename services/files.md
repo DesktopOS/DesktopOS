@@ -128,12 +128,29 @@ it, until a read that copies through the kernel, as `pagesetWrite` does for writ
 
 ### Reading ahead
 
-The kernel asks a pager for at most 16 pages a fault, and reads nothing further ahead, so
-a file read in order costs the volume a request every 64 KiB, and the reader waits through
-each: a round trip to a share's server, and through whatever stalls the network
+The kernel asks a pager for at most 16 pages a fault, from the faulting page on, and reads
+nothing further ahead, so a file read in order costs the volume a request every 64 KiB, and
+the reader waits through each: a round trip to a share's server, and through whatever stalls the network
 meanwhile, or a request through the block driver to a disk. A format may therefore have
 the volume read a file ahead of a reader going through it in order (`Format::readAhead`),
 into memory of the volume's own, as Linux's page cache reads ahead of its readers.
+
+A program's code and constant data are read where its calls lead rather than in order, so
+a fault in an image mapping ([code files](../library/loader.md#code-files)) asks instead for
+the aligned 256 KiB around it, as far as its pages on either side are unrequested
+(`Pageset::kImageFaultWindow`), the most the file system library fills from one buffer, and
+the mapping maps up to as many present pages after the fault. A cold launch of Chromium
+waited out about 2,000 faults of 64 KiB on its main thread before its first window, each a
+round trip of about 1.4 ms of which the disk took 0.15 ms (the HP laptop, 2026-11-21).
+
+The Loader also sends `File.prefetch` ([filesystem.capnp](filesystem.capnp)) for each
+executable segment of 16 MiB or more of a program or library it maps, before it closes the
+file's channel. The file system library answers it once per file while the volume is
+mounted: two coroutines read the range in the volume's claimed buffers, one each at a time,
+and supply each piece's pages, leaving the other buffers to the fills faults make; pages a
+fault has had meanwhile are left as they are. It stops once the file is written or released.
+A later launch finds the pages unless memory pressure took them, and then faults them in as
+above. Other file systems ignore the hint.
 
 The volume follows up to four readers of each file from the faults they make, since
 `read()` copies through a mapping and the volume hears of nothing else. A fault where

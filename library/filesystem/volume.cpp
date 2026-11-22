@@ -67,6 +67,10 @@ constexpr size_t kStreams = 4;
 // ordinary way beyond what it was read ahead.
 constexpr uint64_t kAheadMemory = 32 * 1024 * 1024;
 
+// How many of the volume's claimed buffers a File.prefetch reads into at once: half of them, so the
+// fills faults make go on while it reads.
+constexpr size_t kPrefetchWorkers = 2;
+
 uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
 
 uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
@@ -252,6 +256,10 @@ struct Volume::State {
     std::vector<Stream> streams;
     uint64_t streamUses = 0;
     uint64_t aheadDrops = 0;
+
+    // Whether File.prefetch has read the file once, which it does at most once while the volume is
+    // mounted.
+    bool prefetched = false;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -440,6 +448,12 @@ struct Volume::State {
   void noted(File &file, uint64_t offset, uint64_t length);
   void readAhead(File &file, Stream &stream);
   base::Task fetchAhead(size_t index, std::shared_ptr<Chunk> chunk);
+
+  // File.prefetch: reads [offset, offset + length) of a file into its pages, once per file, by
+  // kPrefetchWorkers coroutines taking every kPrefetchWorkers'th claimed buffer's worth from
+  // `first`, so that the fills faults make still find buffers free.
+  void prefetch(size_t index, uint64_t offset, uint64_t length);
+  base::Task prefetchPieces(size_t index, uint64_t first, uint64_t end);
   void dropAhead(File &file);
 
   // Answers a write request: has the format allocate space, then tells the kernel the write may
@@ -1420,6 +1434,14 @@ public:
     context.results().setInode(file.inode);
     context.results().setMode(file.mode);
     context.reply();
+    co_return;
+  }
+
+  // No reply: the method is one-way, and only a hint.
+  base::rpc::Handled prefetch(PrefetchContext context) override {
+    if (readable_ && volume_.active) {
+      volume_.prefetch(index_, context.params().getOffset(), context.params().getLength());
+    }
     co_return;
   }
 
@@ -2595,6 +2617,52 @@ void Volume::State::dropAhead(File &file) {
   // A fault waiting for a chunk it took sees this and leaves the chunk be.
   ++file.aheadDrops;
   file.streams.clear();
+}
+
+void Volume::State::prefetch(size_t index, uint64_t offset, uint64_t length) {
+  auto &file = *files[index];
+  if (!active || file.released || file.prefetched || !aheadWindow(file) || (offset >= file.size)) {
+    return;
+  }
+  file.prefetched = true;
+
+  // Whole pages, inside the file.
+  auto first = roundDown(offset, kPageSize);
+  auto end = roundUp(std::min(length, file.size - offset) + offset, kPageSize);
+  for (size_t worker = 0; (worker < kPrefetchWorkers) && (first < end); ++worker) {
+    executor.spawn(prefetchPieces(index, first, end));
+    first += reader->claimSize();
+  }
+}
+
+base::Task Volume::State::prefetchPieces(size_t index, uint64_t first, uint64_t end) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "prefetch");
+  auto step = kPrefetchWorkers * reader->claimSize();
+  for (auto at = first; at < end; at += step) {
+    // Stops once the file is written, gone, or the volume is: what is read would not hold what is
+    // written.
+    auto *file = files[index].get();
+    if (!active || file->released || !aheadWindow(*file)) {
+      co_return;
+    }
+
+    auto scratch = co_await reader->claim();
+    file = files[index].get();
+    if (!scratch || !active || file->released) {
+      co_return;
+    }
+
+    auto piece = std::min<uint64_t>(reader->claimSize(), end - at);
+    if (!co_await readBytes(*file, at, piece, scratch.data(), &scratch)) {
+      co_return;
+    }
+
+    // Pages a fault has had meanwhile are present already, and supplyPages leaves them.
+    file = files[index].get();
+    if (!active || file->released || !supplyPages(*file, at, scratch.pages(), 0, piece)) {
+      co_return;
+    }
+  }
 }
 
 bool Volume::State::supplyPages(File &file, uint64_t offset, const base::PagesetRef &from,

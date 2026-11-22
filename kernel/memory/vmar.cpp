@@ -264,7 +264,10 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   auto mayWrite = true;
 
   if (record.kind != Kind::kAnonymous) {
-    auto backing = record.pageset->fault(record.base + page, writeThrough, allowPager);
+    // Code and constant data are read where calls lead, not in order, so an image mapping asks for
+    // the window around the fault rather than the run after it.
+    auto backing = record.pageset->fault(record.base + page, writeThrough, allowPager,
+                                         record.image ? Pageset::kImageFaultWindow : 0);
 
     if (backing.kind == PagesetFault::Kind::kWait) {
       return {FaultAnswer::Kind::kWait, std::move(backing.request), SystemCallError::kNotReady};
@@ -366,7 +369,8 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   // fault each. A copy-on-write span does too, read-only, where a page has no entry yet: past the
   // first write it mixes private and pageset pages, and a private one always has an entry.
   if (record.kind != Kind::kAnonymous) {
-    mapAhead(record, page + kPageSize, mapping->limit);
+    mapAhead(record, page + kPageSize, mapping->limit,
+             record.image ? Pageset::kImageFaultWindow : kMapAhead);
   }
 
   return {FaultAnswer::Kind::kResolved};
@@ -529,8 +533,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
   return freed;
 }
 
-void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
-  auto end = from + kMapAhead * kPageSize;
+void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit, size_t pages) {
+  auto end = from + pages * kPageSize;
   if (end > limit) {
     end = limit;
   }

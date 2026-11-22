@@ -23,6 +23,7 @@
 #include <kernel/slot_table.h>
 #include <kernel/spinlock.h>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace desktop::kernel {
@@ -165,13 +166,17 @@ public:
   // must cover exactly the pages it claimed, since that decides when it is finished.
   void shorten(size_t length);
 
+  // Starts the request at `offset`, inside it, before it is announced, keeping its end: for a
+  // window whose pages before the fault were claimed meanwhile.
+  void startAt(size_t offset);
+
 private:
   PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset, size_t length);
 
   PortRef port_;
   const uintptr_t key_;
   const PagerCommand command_;
-  const size_t offset_;
+  size_t offset_;
   size_t length_;
   Spinlock queueLock_{"page request queue"};
   bool queued_ = false;
@@ -211,6 +216,14 @@ public:
   // page: one answered for part of its run stays outstanding for the rest, and a page it was
   // answered for may be claimed again (see settle).
   static constexpr size_t kFaultRun = 16;
+
+  // Pages around a fault requested from a pager for a mapping of program code or constant data (an
+  // image mapping), which a program reads where its calls lead rather than in order: the window of
+  // this many aligned pages holding the fault, as far as its pages around the fault are
+  // unrequested. A request costs about the same round trip however much it reads
+  // (services/files.md#reading- ahead), and this is the most the file system library fills from one
+  // buffer.
+  static constexpr size_t kImageFaultWindow = 64;
 
   // Pages per collect call, limited by the one-bit-per-page result. Callers with more to write call
   // again.
@@ -269,7 +282,9 @@ public:
   // Gets or produces the shared page at `offset`. Returns kAbsent for an unclaimed
   // or out-of-range offset, and kWait while a pager request is pending.
   // A write may need a separate pager grant; readers can use the page while it waits.
-  PagesetFault fault(size_t offset, bool write, bool allowPager = true);
+  // A read that asks the pager asks for kFaultRun pages from `offset`, or with `window` the window
+  // of that many aligned pages around it (kImageFaultWindow).
+  PagesetFault fault(size_t offset, bool write, bool allowPager = true, size_t window = 0);
 
   // The page at `offset` for a mapping to show before anything touches it, as Vmar::mapAhead does:
   // fault() for a read without the pager, except that a compressed page, or one being compressed,
@@ -663,6 +678,11 @@ private:
   // Number of pages from `index` that have not been requested from the pager, up to kFaultRun and
   // the end of the pageset. Called with pagesLock_ held.
   size_t missingRun(size_t index) const;
+
+  // The run of pages around `index` that have not been requested from the pager, within the window
+  // of `window` aligned pages holding it and the pageset: its first page, and its length, which is
+  // zero if `index` itself has been requested. Called with pagesLock_ held.
+  std::pair<size_t, size_t> missingWindow(size_t index, size_t window) const;
 
   // Number of present pages from `index` without write permission.
   size_t unbackedRun(size_t index) const;

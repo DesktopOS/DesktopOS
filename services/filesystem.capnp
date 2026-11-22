@@ -369,6 +369,13 @@ interface File {
   # the other open. This is how a file descriptor is passed to another process, which then speaks
   # to the file system itself (services/local-sockets.md#what-can-be-passed).
   clone @7 () -> (file :UInt32 $Rpc.handle(channel));
+
+  # A hint that bytes [offset, offset + length) of the file are about to be read through a mapping
+  # where a program's calls lead rather than in order, as the Loader sends for a large program's
+  # code: the file system may read them into the file's pages in the background, a few buffers at a
+  # time, while faults go on being answered. A file system may ignore it, and the file systems built
+  # on library/filesystem do it once per file while it is mounted. See services/files.md#reading-ahead.
+  prefetch @8 (offset :UInt64, length :UInt64) -> () $Rpc.oneWay;
 }
 
 enum LockKind {

@@ -134,7 +134,8 @@ private:
   void privatise(uintptr_t start, size_t size, const Mapping &anonymous);
 
   // Maps the pages after `from` that this mapping covers and the pageset already has, up to the end
-  // of `span` and at most kMapAhead pages.
+  // of `span` and at most `pages` pages: kMapAhead, or for an image mapping the window its faults
+  // ask for (Pageset::kImageFaultWindow).
   //
   // A fault that asked a pager for a run gets the whole run back, and without this the program
   // would take fifteen more traps to reach it. The pager is not asked here: the pageset is asked
@@ -145,7 +146,7 @@ private:
   //
   // In a copy-on-write span, only pages with no entry at all are mapped, and read-only, as a read
   // fault maps them: an entry there may be the reservation's own copy.
-  void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit);
+  void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit, size_t pages);
 
   // Compresses up to `wanted` pages of this reservation's own memory and returns how many frames
   // were freed. `cursor` is where to start and receives where the walk stopped, so repeated sweeps

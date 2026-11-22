@@ -787,7 +787,7 @@ SystemCallError Pageset::write(size_t offset, const void *source, size_t length)
   }
 }
 
-PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
+PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager, size_t window) {
   if (revoked()) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
   }
@@ -818,6 +818,7 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   // Missing pages and present pages that are not yet writable both take this path.
   auto command = PagerCommand::kRead;
   size_t run = 0;
+  auto first = index;
   {
     Spinlock::Region lock(pagesLock_);
     auto answer = produce(index, write);
@@ -828,6 +829,10 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
     if (present(slots_.get(index))) {
       command = PagerCommand::kWrite;
       run = unbackedRun(index);
+    } else if (window) {
+      auto [start, length] = missingWindow(index, window);
+      first = start;
+      run = length;
     } else {
       run = missingRun(index);
     }
@@ -839,15 +844,29 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   }
 
   // Pages per request. The run is capped at kFaultRun, so sequential reads cost one round trip per
-  // 64 KB, and the kernel reads no further ahead; a pager may, by supplying more than was asked
-  // for, as the file system library does for a format that asks (services/files.md#reading-ahead).
+  // 64 KB, or at an image mapping's window, and the kernel reads no further ahead; a pager may, by
+  // supplying more than was asked for, as the file system library does for a format that asks
+  // (services/files.md#reading-ahead).
   traceCounter(TraceCategory::kPager, "pagerRun", run);
 
-  auto candidate = PagerRequest::create(std::move(port), key_, command, offset, run * kPageSize);
+  auto candidate =
+      PagerRequest::create(std::move(port), key_, command, first * kPageSize, run * kPageSize);
 
   Spinlock::Region lock(pagesLock_);
   if (detached_) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
+  }
+
+  // A window's pages before the fault may have been claimed by another fault meanwhile, which would
+  // leave the run claimed below short of this one's page. It then starts at the fault, as a run
+  // without a window does.
+  for (auto at = first; at < index; ++at) {
+    if (slots_.get(at) != kAllocated) {
+      run -= index - first;
+      first = index;
+      candidate->startAt(first * kPageSize);
+      break;
+    }
   }
 
   // Claim only the pages still unrequested, which may be fewer than the run if another fault
@@ -866,9 +885,9 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
     }
   } else {
     // Unrequested pages may share an entry, so the run is given entries before any is claimed.
-    reserveSlots(index, run);
-    while ((claimed < run) && (slots_.get(index + claimed) == kAllocated)) {
-      writeSlot(index + claimed, kPending);
+    reserveSlots(first, run);
+    while ((claimed < run) && (slots_.get(first + claimed) == kAllocated)) {
+      writeSlot(first + claimed, kPending);
       ++claimed;
     }
   }
@@ -905,6 +924,28 @@ size_t Pageset::missingRun(size_t index) const {
   }
 
   return run;
+}
+
+std::pair<size_t, size_t> Pageset::missingWindow(size_t index, size_t window) const {
+  auto pages = size_ / kPageSize;
+  if ((index >= pages) || (slots_.get(index) != kAllocated)) {
+    return {index, 0};
+  }
+
+  auto start = index - (index % window);
+  auto limit = std::min(start + window, pages);
+
+  auto first = index;
+  while ((first > start) && (slots_.get(first - 1) == kAllocated)) {
+    --first;
+  }
+
+  auto end = index + 1;
+  while ((end < limit) && (slots_.get(end) == kAllocated)) {
+    ++end;
+  }
+
+  return {first, end - first};
 }
 
 size_t Pageset::unbackedRun(size_t index) const {
