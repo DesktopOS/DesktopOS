@@ -43,6 +43,15 @@ uint64_t nodesAt(uint64_t count, uint32_t level) {
 // How many blocks of the volume one block of the free map describes.
 constexpr uint64_t kMapSpan = uint64_t{desktopfs::kBlockSize} * 8;
 
+// The run file data looks for when it cannot go on from the block before it: 1 MB, as much as a
+// prefetch reads in one piece. Shorter free runs are left to metadata and to small files that fit
+// them.
+constexpr uint64_t kDataRun = 256;
+
+// A write this many blocks long, a page fault's worth, is taken to be a file written in order,
+// which may start a run of its own (DesktopFormat::takeNear).
+constexpr uint64_t kStreamingWrite = 16;
+
 // How many leaves DesktopFormat keeps, each a block's worth of pointers covering 512 KiB of a file:
 // 32 MiB of files in about 256 KiB.
 constexpr size_t kCachedLeaves = 64;
@@ -164,6 +173,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
 
   freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
   cursor_ = 0;
+  dataWindow_ = 0;
   free_ = 0;
   for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
     free_ += !used(block);
@@ -710,19 +720,113 @@ uint64_t DesktopFormat::take() {
     return 0;
   }
 
-  for (uint64_t tried = 0; tried < blocks; ++tried) {
-    auto block = (cursor_ + tried) % blocks;
-    if (used(block)) {
-      continue;
-    }
+  // Past the data window first, and into it only when nothing else is free.
+  auto windowed = [this](uint64_t block) {
+    return (block >= dataWindow_) && (block - dataWindow_ < kDataRun);
+  };
+  for (auto avoiding : {true, false}) {
+    for (uint64_t tried = 0; tried < blocks; ++tried) {
+      auto block = (cursor_ + tried) % blocks;
+      if (used(block) || (avoiding && windowed(block))) {
+        continue;
+      }
 
-    mark(block);
-    cursor_ = (block + 1) % blocks;
-    --free_;
-    return block;
+      mark(block);
+      cursor_ = (block + 1) % blocks;
+      --free_;
+      return block;
+    }
   }
 
   return 0;
+}
+
+uint64_t DesktopFormat::findRun(uint64_t from, uint64_t length) const {
+  auto blocks = superblock_.blockCount;
+  if (!length || (length > blocks)) {
+    return 0;
+  }
+
+  // Twice over the end, so a run that starts before `from` on the second pass is found, a byte of
+  // the map at a time where it is full or empty.
+  auto search = [&](uint64_t start, uint64_t end) -> uint64_t {
+    uint64_t run = 0;
+    for (auto block = start; block < end;) {
+      if (!(block % 8) && (block + 8 <= end)) {
+        auto byte = freeMap_[block / 8];
+        if (byte == 0xff) {
+          run = 0;
+          block += 8;
+          continue;
+        }
+        if (!byte && (run + 8 < length)) {
+          run += 8;
+          block += 8;
+          continue;
+        }
+      }
+
+      run = used(block) ? 0 : run + 1;
+      ++block;
+      if (run == length) {
+        return block - length;
+      }
+    }
+    return 0;
+  };
+
+  from %= blocks;
+  if (auto found = search(from, blocks)) {
+    return found;
+  }
+  return search(0, std::min(blocks, from + length));
+}
+
+uint64_t DesktopFormat::takeNear(uint64_t goal, uint64_t wanted) {
+  auto blocks = superblock_.blockCount;
+  if (!free_) {
+    return 0;
+  }
+
+  // The window follows the data, so commits keep out of the megabyte a file is growing into.
+  if (goal && (goal < blocks) && !used(goal)) {
+    mark(goal);
+    --free_;
+    dataWindow_ = goal;
+    return goal;
+  }
+
+  // A new run: for a file going on, the next one after where it stopped, and for a new file, past
+  // the window, so two files written at once each have room; never one starting in the window,
+  // which is the run ahead of whichever file data last went to.
+  uint64_t start = 0;
+  if (wanted) {
+    auto past = (dataWindow_ + kDataRun) % blocks;
+    auto windowed = [this](uint64_t block) {
+      return (block >= dataWindow_) && (block - dataWindow_ < kDataRun);
+    };
+    for (auto length : {std::max(wanted, kDataRun), kDataRun}) {
+      start = findRun(goal ? goal : past, length);
+      if (start && windowed(start)) {
+        start = findRun(past, length);
+      }
+      if (start) {
+        break;
+      }
+    }
+  }
+  if (!start) {
+    auto block = take();
+    if (block && wanted) {
+      dataWindow_ = block;
+    }
+    return block;
+  }
+
+  dataWindow_ = start;
+  mark(start);
+  --free_;
+  return start;
 }
 
 void DesktopFormat::mark(uint64_t block) {
@@ -837,7 +941,8 @@ uint64_t DesktopFormat::deadSpace() const {
   return 2 * (lists + lists / (desktopfs::kFanout - 1) + desktopfs::kMaximumLevels);
 }
 
-uint64_t DesktopFormat::takeData(const Object *changing, bool freeing) {
+uint64_t DesktopFormat::takeData(const Object *changing, bool freeing, uint64_t goal,
+                                 uint64_t wanted) {
   // Counting every changed object's tree is linear in the objects changed, so it is skipped while
   // the volume is far from full. A tree needs at most one node per 127 blocks it covers plus one
   // per level, and five levels cover 128 TB. The changed objects, all of them in active_, cover no
@@ -850,11 +955,12 @@ uint64_t DesktopFormat::takeData(const Object *changing, bool freeing) {
     return 0;
   }
 
-  return take();
+  return (goal || wanted) ? takeNear(goal, wanted) : take();
 }
 
-base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changing, bool freeing) {
-  if (auto block = takeData(changing, freeing)) {
+base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changing, bool freeing,
+                                            uint64_t goal, uint64_t wanted) {
+  if (auto block = takeData(changing, freeing, goal, wanted)) {
     co_return block;
   }
 
@@ -868,7 +974,7 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
   auto held = co_await committing_->lock();
 
   // Another commit may have run while this waited.
-  if (auto block = takeData(changing, freeing)) {
+  if (auto block = takeData(changing, freeing, goal, wanted)) {
     co_return block;
   }
 
@@ -876,7 +982,7 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
     co_return 0;
   }
 
-  co_return takeData(changing, freeing);
+  co_return takeData(changing, freeing, goal, wanted);
 }
 
 Inode DesktopFormat::takeObject() {
@@ -1800,8 +1906,29 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uin
   auto last = (end + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
   for (auto index = first; index < last; ++index) {
+    // A page granted again before anything was written to it keeps the block it was given, which no
+    // checkpoint names and which holds nothing: taking another would only move the page, and a file
+    // appended to a little at a time, whose growing length drops the library's grant over its last
+    // page at every write, would otherwise lie a block per run.
+    if ((index < object->blocks.size()) && object->blocks[static_cast<size_t>(index)].block &&
+        object->unsettled.count(index) && object->unwritten.count(index)) {
+      object->changed.insert(index);
+      continue;
+    }
+
+    // Next to the block before it in the file, so a file written in order lies in order, which is
+    // what lets it be read in few requests. A hint only: it was read before the commit obtaining a
+    // block may make, and takeNear checks it is free. Only a file growing, or a write of a fault's
+    // worth or more, starts a run elsewhere when that block is taken: a small rewrite inside a
+    // file, as a database makes, would otherwise spend a long free run on each block.
+    uint64_t goal = 0;
+    if (index && (index - 1 < object->blocks.size()) && object->blocks[index - 1].block) {
+      goal = object->blocks[index - 1].block + 1;
+    }
+    auto streaming = (index >= object->blocks.size()) || (last - first >= kStreamingWrite);
+
     // Before reading the block list, since obtaining a block may commit, and a commit trims it.
-    auto where = co_await obtain(reader, object, false);
+    auto where = co_await obtain(reader, object, false, goal, streaming ? last - index : 0);
     if (!where) {
       co_return false;
     }

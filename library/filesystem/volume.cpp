@@ -3306,8 +3306,13 @@ base::Async<SystemCallError> Volume::State::resizeLocked(size_t index, uint64_t 
   // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
   // blocks, and the page the old length ended in was allocated only up to that length, which on a
   // format with blocks smaller than a page leaves the rest of it unbacked. Dropping them makes the
-  // next File.allocate over them ask the format. See File::Granted.
-  auto allocated = roundDown(std::min(before, size), kPageSize);
+  // next File.allocate over them ask the format. See File::Granted. A format that backs whole pages
+  // backed that page to its end, so a file growing keeps the run over it: a program appending a
+  // little at a time would otherwise write the file back at every write, and each time the format
+  // would have to move the last page to a new block.
+  auto allocated = ((size >= before) && format->allocatesPages())
+                       ? roundUp(before, kPageSize)
+                       : roundDown(std::min(before, size), kPageSize);
   uint64_t reach = allocated;
   for (const auto &run : file.granted) {
     reach = std::max(reach, run.offset + run.length);

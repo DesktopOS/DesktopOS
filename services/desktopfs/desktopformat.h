@@ -56,6 +56,9 @@ public:
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
   bool links() const override { return true; }
+
+  // Blocks are a page, so allocate() backs whole pages.
+  bool allocatesPages() const override { return desktopfs::kBlockSize == 4096; }
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
@@ -368,7 +371,9 @@ private:
   void mark(uint64_t block);
   void unmark(uint64_t block);
 
-  // Allocates and marks one unused block. Zero when the volume is full.
+  // Allocates and marks one unused block, the next after the last it took. Zero when the volume is
+  // full. It passes over the run file data is growing into (dataWindow) while anything else is
+  // free, so a commit's blocks do not land in the middle of a file being written.
   //
   // Blocks this transaction freed are excluded: the previous checkpoint still references them, so
   // reusing one and then failing to commit would leave that checkpoint reading other data. They
@@ -377,6 +382,19 @@ private:
   // Only commit allocates with this directly. Everything else uses obtain(), which leaves what a
   // commit needs.
   uint64_t take();
+
+  // A block for file data, so a file lies in long runs and reads in few requests: `goal`, the block
+  // after the one before it in the file, if that is free; otherwise, for a write that may start a
+  // run (`wanted` blocks of it still to come), the start of a free run of kDataRun blocks or of
+  // `wanted`, if longer, searched for from `goal` for a file going on and from past the data window
+  // for a new one, never starting in the window; and failing both, take()'s. The
+  // data window moves to what it takes, so commits keep out of the run ahead of a file being
+  // written, and another file written at the same time starts its own run past it.
+  uint64_t takeNear(uint64_t goal, uint64_t wanted);
+
+  // The first block of a free run of at least `length` blocks, searching from `from` to the end
+  // and then from the start, or zero if there is none.
+  uint64_t findRun(uint64_t from, uint64_t length) const;
 
   // Returns a block take() handed out that nothing references yet, as when a write using it failed,
   // or one a commit has just stopped referring to. `committed` is for the second, which the map
@@ -389,11 +407,14 @@ private:
   // `freeing` is for a change that frees space once committed (a removal), which may use a margin
   // kept for it: otherwise a full volume could not remove anything, since rewriting the directory
   // takes a block.
-  uint64_t takeData(const Object *changing, bool freeing);
+  //
+  // With `goal` or `wanted`, a block of a file's data, placed by takeNear; without, take()'s.
+  uint64_t takeData(const Object *changing, bool freeing, uint64_t goal = 0, uint64_t wanted = 0);
 
   // takeData, committing first when nothing is left, since a commit is what makes the blocks this
   // transaction freed reusable. Zero if the volume is full even so.
-  base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing);
+  base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing,
+                               uint64_t goal = 0, uint64_t wanted = 0);
 
   // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
   // rewrites only the paths to what changed, but a bound has to allow for everything having
@@ -671,6 +692,10 @@ private:
   // MB volume, so holding it costs less than reading a page of it.
   std::vector<uint8_t> freeMap_;
   uint64_t cursor_ = 0;
+
+  // The block file data last took, and the run ahead of it, [dataWindow_, dataWindow_ + kDataRun),
+  // which take() passes over while it can and the next search for a run starts after.
+  uint64_t dataWindow_ = 0;
 
   // Per block of the map: whether mark() or unmark() changed it since the last commit wrote it,
   // and how many blocks the version on the volume marks used, which the checkpoint totals.

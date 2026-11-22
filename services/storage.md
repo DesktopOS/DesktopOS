@@ -91,6 +91,28 @@ Commits are serialized, since the writeback timer and an explicit flush can ask 
 once. See `DesktopFormat::obtain` in
 [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
+**A file's data is placed in runs.** Every run of contiguous blocks is a request to
+the disk when the file is read, so each block of a file's data goes first to the
+block after the one before it in the file (`DesktopFormat::takeNear`). When that is
+taken, a file growing, or a write of a page fault's worth or more, starts a new run at
+the start of a free run of at least 1 MB: the next after where the file stopped, or
+for a new file the next past the megabyte ahead of the block data last took, and
+never one starting in that megabyte, so two files written at once each have room to
+grow before they meet. A small rewrite inside a file, as a database makes, takes the next free block
+instead, leaving long free runs for files that need them. A page granted again before
+anything was written to it keeps its block, so a file appended to a little at a time,
+whose growing length drops the library's grant over its last page at every write,
+stays in order too. Commits take their blocks
+one after another from a cursor of their own (`take`), passing over the megabyte
+after the block data last took while anything else is free, so they do not land in
+the path of a file being written. Neither position is stored: a mount starts
+both at the volume's start. A file written before this placement, by blocks taken
+one after another across everything allocating at the time, can lie in runs of a
+few blocks: reading Chromium's code on the laptop took requests averaging at most
+about 40 KB (a cold launch, x86_64 production, 2026-11-22), which points to runs
+that short. Rewriting such a file lays it out again. A fill reads all of a range's
+runs in one `Block.read` either way.
+
 **A checkpoint is the volume at the instant its commit started.** Commits are not
 serialized against anything else: every other call runs while one writes. So a
 commit takes what it publishes before it writes anything (each changed object's
@@ -141,12 +163,16 @@ block would accept a write that writeback had nowhere to put.
 volume is ENOSPC rather than a refused fault that kills the process. A store
 through `mmap` still asks at its first fault. The library remembers granted runs
 until writeback collects them or a length change drops them, and grants a page in
-one again without calling the format. A dropped run's clean pages lose their kernel
+one again without calling the format. Growing a file drops none on a format that
+backs whole pages (`Format::allocatesPages`, which desktopfs is), since the page the
+old length ended in is backed to its end; on another it drops the run over that
+page, writing the file back first. A dropped run's clean pages lose their kernel
 grants too (`pagerRevokeWrites`), since a granted page is written without asking and
 writeback collects only the runs the library remembers. That matters because the page `File.allocate`
 granted ahead may be reclaimed, or not yet read in, when the store reaches it:
-desktopfs's `allocate` takes a block on every call, so a second allocation would
-cost a block and could fail on the volume the first one just filled. A commit
+desktopfs's `allocate` keeps the block of a page granted again before anything was
+written to it, but takes another for a page written since, so a second allocation
+could cost a block and fail on the volume the first one just filled. A commit
 between the two revokes nothing, and needs to revoke nothing, as follows.
 
 **A commit publishes no block that a grant can still write in place.** A granted

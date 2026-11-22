@@ -404,6 +404,12 @@ public:
   // services/files.md#formats-without-a-device.
   virtual bool movesBytes() const { return false; }
 
+  // Whether allocate() backs a file's pages whole, as a format whose blocks are a page does, so the
+  // page a file's length ends in stays backed to its end as the file grows and the library keeps
+  // its grant there. Otherwise, the default, a file growing past the middle of a page drops the
+  // grant over it, which writes the file back, since the rest of that page may be unbacked.
+  virtual bool allocatesPages() const { return false; }
+
   // How far ahead of a reader going through a file in order the volume may read the file into
   // memory of its own before any fault asks for it, in bytes; none for zero, the default. Only
   // while what it reads stays what the file holds: always for a volume nothing else changes, and
