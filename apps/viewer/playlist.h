@@ -15,7 +15,7 @@ namespace desktop::viewer {
 struct Entry {
   std::string path;
   std::string name;
-  // Its media type, as the Open service found it, or empty when not known.
+  // Its media type, as its name gives it, or empty when that names none.
   std::string type;
   uint64_t size = 0;
   uint64_t modified = 0;

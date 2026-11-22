@@ -5,7 +5,7 @@
 #include <vector>
 
 // The order a Viewer window shows its files in: as given, shuffled, and repeating or not, with
-// entries added as a folder's types come in. See apps/viewer/README.md#playlists.
+// entries added as each folder is listed. See apps/viewer/README.md#playlists.
 namespace desktop::viewer {
 namespace {
 

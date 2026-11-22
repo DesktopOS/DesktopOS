@@ -16,16 +16,25 @@ unless a person chooses the Viewer in Open With. Each opening starts a window of
 It reads nothing it was not given. An opened program sees the files it was opened with and
 nothing else ([the powerbox](../../services/open.md#the-powerbox)), and the Viewer declares no
 folders, so a folder it shows is one a person opened with it. It never reads a file's contents
-itself: the Open service's [sniffer](../../services/open.md#the-sniffer) gives each file's type,
-and Previewer decodes it.
+itself: Previewer decodes each file as it is shown, or as it is decoded ahead of being shown, and
+until then the Viewer knows a file by its name and what listing its folder said.
 
 ## Playlists
 
 The window goes through what it was opened with in order: each file as it is, whatever it holds,
-and in place of each folder the files directly in it of the types it declares, sorted by name as Files sorts them, leaving out hidden files and the folders within it. A folder's types
-are asked of the Open service sixteen files at a time (`Open.handlers`), and the first file is shown
-as soon as its batch is known, while the rest are still being looked at; a file the sniffer cannot
-answer for, as one removed meanwhile, is known by its name. The order is
+and in place of each folder what is in it and in the folders within it, depth first: the folder's
+files sorted by name as Files sorts them, then each folder within it, in the same order, the same
+way, down to 32 folders deep. Hidden files and folders are left out, as is a folder reached again
+through a link. A file in a folder goes on the playlist when the type its name gives
+(`Types::byExtension`) is one the Viewer declares, or is any file at all where the registry of
+types could not be read.
+
+No file is opened to make the playlist, since a folder may hold many, or be on a network share where
+each file read is slow: the Viewer lists each folder once and takes each file's size and time from
+the listing. A file whose name says it is a picture or a film but which holds something else is on
+the playlist all the same, and shows as a preview shows a file it cannot decode, as a card saying
+so, when it is reached. Each folder's files go on the playlist as it is listed, so the first is
+shown while the rest are still being looked through. The order is
 [playlist.cpp](playlist.cpp)'s, which the `viewer playlist` host test checks:
 
 - **Shuffle** goes through the files in a random order, starting with the one shown, and
@@ -47,18 +56,34 @@ file moved to out of order, is decoded when it is shown.
 
 ## The window
 
-A toolbar along the top holds the previous and next buttons, the slide show's, Shuffle and Repeat,
-where the file shown is in the playlist (`3 of 12`), and Full Screen. Below it the pane shows the
-file as a preview shows it, with its status line and its controls: a recording's button and
-slider, a film's the same over its picture, which hide while it plays with the pointer still
-([films](../../library/ui/files.md#films)), and a document's page buttons. It is given the window's size, so a picture, a page or a
-specimen is decoded for the room there is and drawn again as the window changes
-(`PreviewPane::give`). A film is decoded for the screen instead, since it is drawn larger or
-smaller as the window changes rather than decoded again, which would start it over.
+The pane fills the window and shows the file as a preview shows it, with its status line and a
+document's page buttons. It is given the window's size, so a picture, a page or a specimen is
+decoded for the room there is and drawn again as the window changes (`PreviewPane::give`). A film
+is decoded for the screen instead, since it is drawn larger or smaller as the window changes rather
+than decoded again, which would start it over.
 
-Full screen hides the toolbar and the status line, leaving the file and, for a recording or film,
-its controls, a film's over it and hiding with the cursor as it plays; Escape leaves it. With nothing opened the window says what to open, and with nothing
-that can be shown among what was, it says so.
+Over the foot of the file, above its status line, lies the HUD, a panel in the
+[HUD look](../../library/ui/style.md#hud-surfaces). Its first row is the file's name, and where it
+is in the playlist (`3 of 12`) when there is more than one. Its second holds the controls, each a
+symbol with its name as its tooltip:
+
+- **Previous** and **Next**, while there is more than one file, enabled where there is a file
+  there.
+- For a recording or film, its **Play** or **Pause** between them, and its slider and the time
+  played after them: the pane's own controls (`PreviewPane::controls`), which the Viewer lays here
+  rather than on the pane (`Options::controls`). A film that could not be shown playing says so in
+  their place, and a recording with no sound output to play on has none.
+- The **Slide Show**, **Shuffle** and **Repeat**, while there is more than one file, each a
+  [latched](../../library/ui/style.md) button pressed while on.
+- **Full Screen**, or **Leave Full Screen** in full screen.
+
+The HUD hides, with the cursor, three seconds after the pointer last moved over the window, unless
+the pointer is over it, and shows again as the pointer moves. It stays over a recording, whose card
+it hides nothing of, and over a recording or film that is paused or has ended.
+
+Full screen hides the status line, leaving the file and the HUD; Escape leaves it as well. With
+nothing opened the window says what to open, and with nothing that can be shown among what was, it
+says so.
 
 ## Commands
 
@@ -75,6 +100,7 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Repeat | `repeat` | Control+T | Checked while on |
 | Full Screen | `fullscreen` | F11 | Checked while full screen; Escape also leaves it |
 | Open… | `open` | Control+O | Show a file chosen in the system's dialog instead |
+| Open Folder… | `open-folder` | Control+Shift+O | Show what is in a folder chosen in the system's dialog instead |
 | Close | `close` | Control+W | |
 | Settings | `settings` | Super+, | |
 
@@ -100,7 +126,8 @@ run them.
 
 ## Limitations
 
-- A folder's playlist holds what is directly in it, not what is in the folders within it.
+- A file in a folder is known by its name, so one with no extension, or one its type registry
+  does not know, is left out of the playlist even when it holds a picture.
 - Files dropped on the window are not shown.
 - Video decoded on the GPU is shown from where it was decoded only where the compositor composes
   on the GPU; elsewhere it is read back and copied to the surface embedded beneath the picture, as

@@ -6,7 +6,6 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
-#include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <base/timer.h>
 #include <chrono>
@@ -15,10 +14,10 @@
 #include <keyboard.capnp.h>
 #include <locale/locale.h>
 #include <memory>
-#include <open.rpc.h>
 #include <open/intent.h>
 #include <optional>
 #include <random>
+#include <set>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
@@ -40,11 +39,18 @@
 namespace desktop {
 namespace {
 
-// The height of the toolbar along the window's top, which full screen hides.
-constexpr float kToolbarHeight = 30;
+// The HUD over what is shown: its margin within the window, the room inside it and between its
+// rows, and how long it stays after the pointer last moved over the window.
+constexpr float kHudMargin = 8;
+constexpr float kHudInset = 6;
+constexpr float kHudGap = 4;
+constexpr auto kHudLinger = std::chrono::seconds(3);
 
-// The most files the Open service is asked the types of at once.
-constexpr size_t kTypeBatch = open::Intent::kMaximumFiles;
+// Where the HUD is in the window's tree, to tell whether the pointer is over it.
+constexpr std::string_view kHudPath = "window/stage/over/hud";
+
+// How many folders down a folder's playlist looks within the folders in it.
+constexpr unsigned kDeepest = 32;
 
 // The slide show's interval, in seconds, and the most it may be.
 constexpr uint32_t kDefaultInterval = 5;
@@ -143,8 +149,6 @@ public:
     preferences_ = preferencesFrom(settings_.get());
     playlist_.shuffle(preferences_.shuffle);
     playlist_.repeat(preferences_.repeat);
-    shuffled_.set(preferences_.shuffle);
-    repeating_.set(preferences_.repeat);
     ui::rebind(commands_, settings_.get(), "Viewer");
     std::string why;
     typed_ = registry_.read(applications::kTypesPath, why);
@@ -198,7 +202,9 @@ public:
     }
     pace_.set(base::deadlineAfter(std::chrono::hours(24)));
     executor_.spawn(paced());
-    executor_.spawn(gather(std::exchange(given_, {})));
+    stir();
+    executor_.spawn(rests());
+    executor_.spawn(gather(std::exchange(given_, {}), generation_));
   }
 
   void stop() {
@@ -209,8 +215,9 @@ public:
     ahead_.reset();
     previewer_->stop();
     spare_->stop();
-    // Ends the slide show's wait.
+    // Ends the slide show's wait, and the HUD's.
     pace_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+    restTimer_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
     region_.reset();
     watcher_.reset();
     host.stop();
@@ -265,31 +272,33 @@ private:
       fullscreen_ = full;
       commands_.refresh();
     }
-    // The pane is all of the window but the toolbar, so files are decoded for that.
+    // The pane is all of the window, so files are decoded for that.
     auto scale =
         static_cast<float>(configuration.scale ? configuration.scale : window::kUnitScale) /
         static_cast<float>(window::kUnitScale);
     auto width = static_cast<float>(configuration.width);
-    auto height = static_cast<float>(configuration.height) - (full ? 0 : kToolbarHeight);
+    auto height = static_cast<float>(configuration.height);
     if (width > 0 && height > 0) {
       pane_.give({width, height}, scale);
     }
     noticeEnd();
 
-    std::vector<ui::Element> parts;
-    if (!full) {
-      parts.push_back(toolbar());
-    }
     ui::Element shown;
     if (pane_.item()) {
-      shown = pane_.view(lifetime_);
+      // The HUD over what is shown, which hides with the cursor while the pointer is still.
+      auto idle = resting();
+      std::vector<ui::Element> layered{pane_.view(lifetime_)};
+      if (!idle) {
+        layered.push_back(overlay());
+      }
+      shown = ui::layers("stage", std::move(layered),
+                         {.moved = {lifetime_.token(), [this] { stir(); }}, .idle = idle});
     } else {
       shown = message();
     }
     shown.height = ui::fill();
     shown.width = ui::fill();
-    parts.push_back(std::move(shown));
-    auto root = ui::column("window", std::move(parts), {.gap = 0});
+    auto root = ui::column("window", {std::move(shown)}, {.gap = 0});
     root.width = ui::fill();
     root.height = ui::fill();
     return root;
@@ -307,42 +316,148 @@ private:
     return ui::column("message", {filler("above"), std::move(centered), filler("below")});
   }
 
-  // Going back and forward, the slide show, shuffling and repeating, where in the playlist the file
-  // shown is, and full screen.
-  ui::Element toolbar() {
-    auto token = lifetime_.token();
-    auto previous =
-        ui::icon("previous", ui::Icon::Back, "Previous", {token, [this] { step(false); }});
-    previous.enabled = playlist_.preceding().has_value();
-    previous.tooltip = "Previous";
-    auto next = ui::icon("next", ui::Icon::Forward, "Next", {token, [this] { step(true); }});
-    next.enabled = playlist_.following().has_value();
-    next.tooltip = "Next";
-    auto show = ui::button("slideshow", slideshow_ ? "Stop Slide Show" : "Slide Show",
-                           {token, [this] { slideshow(!slideshow_); }}, playlist_.size() > 1);
-    show.width = 120;
-    auto shuffle = ui::checkbox("shuffle", "Shuffle", shuffled_.bind(),
-                                {token, [this] { setShuffle(shuffled_.get()); }});
-    shuffle.width = ui::content();
-    auto repeat = ui::checkbox("repeat", "Repeat", repeating_.bind(),
-                               {token, [this] { setRepeat(repeating_.get()); }});
-    repeat.width = ui::content();
-    std::string where;
-    if (!playlist_.empty()) {
+  // ---- The HUD ----
+
+  // A panel along the foot of what is shown, above its status line: the file's name and where it
+  // is in the playlist, over its controls.
+  ui::Element overlay() {
+    auto panel = ui::hud("hud", {heading(), controls()}, {.gap = kHudGap, .inset = kHudInset});
+    auto foot = ui::column("foot", {});
+    foot.height = pane_.foot();
+    return ui::column("over", {filler("above"), std::move(panel), std::move(foot)},
+                      {.gap = 0, .inset = kHudMargin});
+  }
+
+  // The name of the file shown, and where it is in the playlist (3 of 12) when there is more than
+  // one.
+  ui::Element heading() {
+    const auto *entry = playlist_.current();
+    auto name = ui::label("title", entry ? entry->name : std::string(), ui::LabelStyle::Heading);
+    std::vector<ui::Element> parts{std::move(name)};
+    if (playlist_.size() > 1) {
       const auto &locale = region_ ? region_->locale() : fallback_;
-      where = locale.integer(playlist_.position() + 1) + " of " + locale.integer(playlist_.size());
+      auto where = ui::label("position", locale.integer(playlist_.position() + 1) + " of " +
+                                             locale.integer(playlist_.size()));
+      where.width = ui::content();
+      parts.push_back(std::move(where));
     }
-    auto position = ui::label("position", where);
-    auto full = ui::button("fullscreen", "Full Screen", {token, [this] { fullscreen(true); }});
-    full.width = 100;
-    auto tools = ui::row("tools",
-                         {std::move(previous), std::move(next), std::move(show), std::move(shuffle),
-                          std::move(repeat), std::move(position), std::move(full)},
-                         {.gap = 6});
-    // A column, which alone keeps an inset.
-    auto bar = ui::column("toolbar", {std::move(tools)}, {.gap = 0, .inset = 3});
-    bar.height = kToolbarHeight;
-    return bar;
+    return ui::row("heading", std::move(parts), {.gap = 8});
+  }
+
+  // Previous and Next while there is more than one file, a recording's or film's controls between
+  // them, and the slide show, Shuffle and Repeat, and Full Screen at the end; each a symbol.
+  ui::Element controls() {
+    auto token = lifetime_.token();
+    auto many = playlist_.size() > 1;
+    auto symbol = [&](std::string key, ui::Icon glyph, std::string name, bool enabled,
+                      std::function<void()> run) {
+      auto made = ui::icon(std::move(key), glyph, name, {token, std::move(run)});
+      made.enabled = enabled;
+      made.tooltip = std::move(name);
+      return made;
+    };
+    auto latched = [&](std::string key, ui::Icon glyph, std::string name, bool on,
+                       std::function<void()> run) {
+      auto made = ui::latch(std::move(key), glyph, name, on, {token, std::move(run)});
+      made.tooltip = std::move(name);
+      return made;
+    };
+    std::vector<ui::Element> parts;
+    if (many) {
+      parts.push_back(symbol("previous", ui::Icon::SkipBack, "Previous",
+                             playlist_.preceding().has_value(), [this] { step(false); }));
+    }
+    std::vector<ui::Element> playing;
+    if (pane_.plays()) {
+      playing = pane_.controls(lifetime_);
+    }
+    // The play button between Previous and Next, and the slider and time after them.
+    if (!playing.empty()) {
+      parts.push_back(std::move(playing.front()));
+    }
+    if (many) {
+      parts.push_back(symbol("next", ui::Icon::SkipForward, "Next",
+                             playlist_.following().has_value(), [this] { step(true); }));
+    }
+    if (playing.size() > 1) {
+      for (auto part = playing.begin() + 1; part != playing.end(); ++part) {
+        parts.push_back(std::move(*part));
+      }
+    } else if (pane_.preview().kind == ui::files::Preview::Kind::Video &&
+               pane_.playback().unavailable) {
+      parts.push_back(
+          ui::label("why", "It could not be shown playing.", ui::LabelStyle::Secondary));
+    } else {
+      parts.push_back(ui::spacer("between"));
+    }
+    if (many) {
+      parts.push_back(latched("slideshow", ui::Icon::SlideShow,
+                              slideshow_ ? "Stop Slide Show" : "Slide Show", slideshow_,
+                              [this] { slideshow(!slideshow_); }));
+      parts.push_back(latched("shuffle", ui::Icon::Shuffle, "Shuffle", preferences_.shuffle,
+                              [this] { setShuffle(!preferences_.shuffle); }));
+      parts.push_back(latched("repeat", ui::Icon::Repeat, "Repeat", preferences_.repeat,
+                              [this] { setRepeat(!preferences_.repeat); }));
+    }
+    auto full = host.window().configuration().fullscreen;
+    parts.push_back(symbol("fullscreen", full ? ui::Icon::LeaveFullScreen : ui::Icon::FullScreen,
+                           full ? "Leave Full Screen" : "Full Screen", true,
+                           [this, full] { fullscreen(!full); }));
+    return ui::row("controls", std::move(parts));
+  }
+
+  // The pointer moved over the window: the HUD shows, and hides kHudLinger after it last moved.
+  void stir() {
+    rest_ = base::deadlineAfter(kHudLinger);
+    if (!armed_) {
+      armed_ = true;
+      restTimer_.set(rest_);
+    }
+  }
+
+  // Whether the HUD is hidden: the pointer has been still for kHudLinger and is not over it. It
+  // stays over a recording, whose card it does not hide, and over a recording or film that is not
+  // playing.
+  bool resting() const {
+    if (base::MonotonicClock::now() < rest_) {
+      return false;
+    }
+    const auto &preview = pane_.preview();
+    if (preview.status == ui::files::Preview::Status::Decoded &&
+        preview.kind == ui::files::Preview::Kind::Sound) {
+      return false;
+    }
+    if (pane_.plays() && (!pane_.playback().playing || pane_.playback().ended)) {
+      return false;
+    }
+    const auto &tree = host.tree();
+    if (const auto *over = tree.find(kHudPath)) {
+      const auto &bounds = over->bounds;
+      auto x = tree.pointerX(), y = tree.pointerY();
+      if (x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y &&
+          y < bounds.y + bounds.height) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Draws the window again once the pointer has rested, to hide the HUD.
+  base::Task rests() {
+    Work held(*this);
+    while (running_) {
+      (void)co_await base::Awaitable(executor_, restTimer_.handle());
+      if (!running_) {
+        break;
+      }
+      if (base::MonotonicClock::now() < rest_) {
+        restTimer_.set(rest_);
+        continue;
+      }
+      armed_ = false;
+      restTimer_.set(base::deadlineAfter(std::chrono::hours(24)));
+      host.invalidate();
+    }
   }
 
   // Shows the playlist's current file, from the start, and decodes the one after it meanwhile.
@@ -537,8 +652,6 @@ private:
       playlist_.repeat(preferences.repeat);
       ahead();
     }
-    shuffled_.set(preferences.shuffle);
-    repeating_.set(preferences.repeat);
     commands_.refresh();
     host.invalidate();
   }
@@ -619,7 +732,10 @@ private:
                         .keywords = {"pause", "resume", "film", "recording"},
                         .chord = chord("Space"),
                         .run = [this] {
-                          pane_.playOrPause();
+                          // The HUD shows a while, saying which it did.
+                          if (pane_.playOrPause()) {
+                            stir();
+                          }
                           host.invalidate();
                         }});
     commands.push_back(
@@ -657,8 +773,14 @@ private:
                         .chord = chord("F11"),
                         .checked = full,
                         .run = [this] { fullscreen(!host.window().configuration().fullscreen); }});
-    commands.push_back(
-        {.id = "open", .title = "Open…", .chord = chord("Ctrl+O"), .run = [this] { choose(); }});
+    commands.push_back({.id = "open", .title = "Open…", .chord = chord("Ctrl+O"), .run = [this] {
+                          choose(ui::files::FileDialog::Mode::Open);
+                        }});
+    commands.push_back({.id = "open-folder",
+                        .title = "Open Folder…",
+                        .keywords = {"directory", "album"},
+                        .chord = chord("Ctrl+Shift+O"),
+                        .run = [this] { choose(ui::files::FileDialog::Mode::Folder); }});
     commands.push_back(
         {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = [this] { stop(); }});
     commands.push_back({.id = "settings",
@@ -671,156 +793,156 @@ private:
 
   // ---- Finding what to show ----
 
-  // Shows a file chosen in the system's dialog in place of what was shown.
-  void choose() {
+  // Shows a file, or a folder, chosen in the system's dialog in place of what was shown.
+  void choose(ui::files::FileDialog::Mode mode) {
     ui::files::SystemFileDialog::Request request;
-    request.mode = ui::files::FileDialog::Mode::Open;
+    request.mode = mode;
     if (const auto *entry = playlist_.current()) {
       request.path = ui::files::parent(entry->path);
     }
     request.chosen = [this](ui::files::SystemFileDialog::Chosen chosen) {
+      // Ends gathering what was shown before.
+      ++generation_;
       dropAhead();
       playlist_.clear();
       pane_.show(nullptr);
-      executor_.spawn(gather({chosen.path}));
-      host.invalidate();
+      slideshow(false);
+      opened_ = 0;
+      executor_.spawn(gather({chosen.path}, generation_));
     };
     dialog_.show(std::move(request));
   }
 
-  // The files and folders given, in order: each file as it is, and each folder as what in it can be
-  // shown, sorted by name.
-  base::Task gather(std::vector<std::string> given) {
+  // Whether what `generation` gathers is still wanted: nothing has been chosen in its place.
+  bool wanted(uint64_t generation) const { return running_ && generation == generation_; }
+
+  // The files and folders given, in order: each file as it is, and each folder as what in it and
+  // in the folders within it can be shown. Nothing given is read until it is shown, so a file is
+  // known by its name alone.
+  base::Task gather(std::vector<std::string> given, uint64_t generation) {
     Work held(*this);
     gathering_ = true;
     opened_ += given.size();
-    std::vector<std::string> files;
+    std::vector<viewer::Entry> files;
     for (auto &path : given) {
       struct stat status{};
-      if (::stat(path.c_str(), &status) == 0 && S_ISDIR(status.st_mode)) {
-        co_await add(std::exchange(files, {}), false);
-        co_await addFolder(path);
+      auto found = ::stat(path.c_str(), &status) == 0;
+      if (found && S_ISDIR(status.st_mode)) {
+        add(std::exchange(files, {}));
+        co_await addFolder(path, generation);
       } else {
-        files.push_back(std::move(path));
-      }
-      if (!running_) {
-        co_return;
-      }
-    }
-    co_await add(std::move(files), false);
-    gathering_ = false;
-    if (running_) {
-      commands_.refresh();
-      host.invalidate();
-    }
-  }
-
-  base::Async<bool> addFolder(std::string path) {
-    auto listing = co_await ui::files::list(executor_, path);
-    if (!running_) {
-      co_return false;
-    }
-    if (listing.status != ui::files::Listing::Status::Listed) {
-      base::logWarning("The folder %s could not be listed.", path.c_str());
-      co_return false;
-    }
-    const auto &locale = region_ ? region_->locale() : fallback_;
-    ui::files::sort(listing.entries, {std::string(ui::files::kName), false}, locale);
-    std::vector<std::string> files;
-    for (const auto &entry : listing.entries) {
-      if (!entry.folder && !entry.hidden()) {
-        files.push_back(ui::files::join(path, entry.name));
-      }
-    }
-    co_return co_await add(std::move(files), true);
-  }
-
-  // Adds `paths` to the playlist, a batch at a time as the Open service gives their types, each
-  // only if it can be shown where `filtered`.
-  base::Async<bool> add(std::vector<std::string> paths, bool filtered) {
-    for (size_t at = 0; at < paths.size() && running_; at += kTypeBatch) {
-      std::vector<std::string> batch(
-          paths.begin() + static_cast<std::ptrdiff_t>(at),
-          paths.begin() + static_cast<std::ptrdiff_t>(std::min(paths.size(), at + kTypeBatch)));
-      auto types = co_await typesOf(batch);
-      if (!running_) {
-        co_return false;
-      }
-      std::vector<viewer::Entry> entries;
-      for (size_t index = 0; index < batch.size(); ++index) {
-        if (filtered &&
-            !viewer::shows(types[index], [this](std::string_view type, std::string_view family) {
-              return conforms(type, family);
-            })) {
-          continue;
-        }
-        viewer::Entry entry;
-        entry.path = batch[index];
-        entry.name = ui::files::leaf(entry.path);
-        entry.type = types[index];
-        struct stat status{};
-        if (::stat(entry.path.c_str(), &status) == 0) {
+        auto entry = entryFor(std::move(path));
+        if (found) {
           entry.size = static_cast<uint64_t>(status.st_size);
           entry.modified = static_cast<uint64_t>(status.st_mtime);
         }
-        entries.push_back(std::move(entry));
+        files.push_back(std::move(entry));
       }
-      if (entries.empty()) {
+      if (!wanted(generation)) {
+        co_return;
+      }
+    }
+    add(std::move(files));
+    gathering_ = false;
+    commands_.refresh();
+    host.invalidate();
+  }
+
+  // Adds what can be shown in the folder `root` and the folders within it, depth first: each
+  // folder's files sorted by name as Files sorts them, then each folder within it in the same
+  // order, leaving out hidden files and folders. Each folder's files are added as it is listed, so
+  // the first shows while the rest are still being looked through. A folder reached again through
+  // a link is not looked through twice.
+  base::Async<bool> addFolder(std::string root, uint64_t generation) {
+    struct Waiting {
+      std::string path;
+      unsigned depth = 0;
+    };
+    std::vector<Waiting> waiting{{std::move(root), 0}};
+    std::set<std::pair<uint64_t, uint64_t>> seen;
+    while (!waiting.empty()) {
+      auto folder = std::move(waiting.back());
+      waiting.pop_back();
+      struct stat status{};
+      if (::stat(folder.path.c_str(), &status) == 0 && status.st_ino != 0 &&
+          !seen.insert({static_cast<uint64_t>(status.st_dev), static_cast<uint64_t>(status.st_ino)})
+               .second) {
         continue;
       }
-      auto first = playlist_.empty();
-      playlist_.add(std::move(entries));
-      if (first) {
-        showCurrent();
-      } else {
-        ahead();
-        commands_.refresh();
-        host.invalidate();
+      auto listing = co_await ui::files::list(executor_, folder.path);
+      if (!wanted(generation)) {
+        co_return false;
+      }
+      if (listing.status != ui::files::Listing::Status::Listed) {
+        base::logWarning("The folder %s could not be listed.", folder.path.c_str());
+        continue;
+      }
+      const auto &locale = region_ ? region_->locale() : fallback_;
+      ui::files::sort(listing.entries, {std::string(ui::files::kName), false}, locale);
+      std::vector<viewer::Entry> files;
+      std::vector<std::string> within;
+      for (auto &listed : listing.entries) {
+        if (listed.hidden()) {
+          continue;
+        }
+        auto path = ui::files::join(folder.path, listed.name);
+        if (listed.folder) {
+          if (folder.depth < kDeepest) {
+            within.push_back(std::move(path));
+          }
+          continue;
+        }
+        auto entry = entryFor(std::move(path));
+        if (!showable(entry.type)) {
+          continue;
+        }
+        entry.size = listed.size;
+        entry.modified = listed.modified;
+        files.push_back(std::move(entry));
+      }
+      add(std::move(files));
+      // The first folder within it is looked through next.
+      for (auto next = within.rbegin(); next != within.rend(); ++next) {
+        waiting.push_back({std::move(*next), folder.depth + 1});
       }
     }
     co_return true;
   }
 
-  bool conforms(std::string_view type, std::string_view family) const {
-    if (typed_) {
-      return registry_.conforms(type, family);
-    }
-    // Without the registry, a family is everything named under it.
-    return family.ends_with("/*") ? type.starts_with(family.substr(0, family.size() - 1))
-                                  : type == family;
+  // A file to show, its type known by its name.
+  viewer::Entry entryFor(std::string path) const {
+    viewer::Entry entry;
+    entry.name = ui::files::leaf(path);
+    entry.type = typed_ ? registry_.byExtension(entry.name) : std::string();
+    entry.path = std::move(path);
+    return entry;
   }
 
-  // The types of `paths`, as the Open service's sniffer reads them from their contents, or by their
-  // names alone where it cannot, as when one is no longer there.
-  base::Async<std::vector<std::string>> typesOf(std::vector<std::string> paths) {
-    std::vector<std::string> types;
-    auto opened = co_await base::openService(executor_, "open");
-    if (opened.ok() && running_) {
-      base::rpc::Client transport(executor_, opened.handles.service.take(),
-                                  rpc::Open::kInterfaceId);
-      rpc::Open::Client broker(transport);
-      transport.start();
-      auto request = broker.handlersRequest();
-      auto files = request.initFiles(static_cast<unsigned>(paths.size()));
-      for (unsigned index = 0; index < files.size(); ++index) {
-        files.set(index, paths[index].c_str());
-      }
-      auto answer = co_await request.send();
-      transport.stop();
-      if (answer.ok()) {
-        auto listed = answer.results().getTypes();
-        if (listed.size() == paths.size()) {
-          for (auto type : listed) {
-            types.emplace_back(type.cStr());
-          }
-          co_return types;
-        }
-      }
+  // Whether a file in a folder of `type`, by its name, goes on the playlist: one of a type the
+  // viewer shows, or any file when the registry of types could not be read.
+  bool showable(std::string_view type) const {
+    if (!typed_) {
+      return true;
     }
-    for (const auto &path : paths) {
-      types.push_back(typed_ ? registry_.byExtension(ui::files::leaf(path)) : std::string());
+    return viewer::shows(type, [this](std::string_view type, std::string_view family) {
+      return registry_.conforms(type, family);
+    });
+  }
+
+  // Adds `entries` to the playlist, showing the first if nothing was shown.
+  void add(std::vector<viewer::Entry> entries) {
+    if (entries.empty()) {
+      return;
     }
-    co_return types;
+    auto first = playlist_.empty();
+    playlist_.add(std::move(entries));
+    if (first) {
+      showCurrent();
+    } else {
+      ahead();
+      commands_.refresh();
+      host.invalidate();
+    }
   }
 
   // ---- The window ----
@@ -859,7 +981,6 @@ private:
   std::unique_ptr<locale::Follower> region_;
   locale::Locale fallback_;
   Preferences preferences_;
-  ui::State<bool> shuffled_{false}, repeating_{false};
   applications::Types registry_;
   bool typed_ = false;
 
@@ -882,6 +1003,15 @@ private:
   bool ended_ = false;
   bool fullscreen_ = false;
 
+  // When the HUD hides unless the pointer moves first, the timer waiting for it, and whether it is
+  // set to.
+  base::Deadline rest_{};
+  base::Timer restTimer_ = base::Timer::create();
+  bool armed_ = false;
+
+  // Counts what has been chosen to show, so gathering what was shown before stops.
+  uint64_t generation_ = 0;
+
   std::string title_ = "Viewer";
   ui::Commands commands_;
 
@@ -896,7 +1026,8 @@ private:
        .ask =
            [this](uint64_t request, ui::files::Asking asking) {
              ui::files::ask(*previewer_, host, pane_, lifetime_, request, asking);
-           }}};
+           },
+       .controls = false}};
   ui::files::SystemFileDialog dialog_;
   ui::launcher::ApplicationMenu menu_;
 };
