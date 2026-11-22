@@ -313,6 +313,7 @@ program_sources += {
     'testsuite/signals.cpp',
     'testsuite/crashreporter.cpp',
     'testsuite/debugger.cpp',
+    'testsuite/meters.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/attention.cpp',
     'testsuite/rpc.cpp',
@@ -1225,7 +1226,9 @@ package_manifests += files('editor/editor.json')
 # What the machine is doing, in a window: its processes and their threads, and the processors',
 # memory's, GPUs' and power's use over time; see apps/monitor/README.md. It formats figures as the
 # statistics tools do, with their text source.
-program_sources += {'Monitor': files('monitor/main.cpp', 'monitor/model.cpp') + stats_text_source}
+program_sources += {
+  'Monitor': files('monitor/main.cpp', 'monitor/model.cpp', 'monitor/reader.cpp') + stats_text_source,
+}
 program_libraries += {'Monitor': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
 program_schemas += {'Monitor': ['keyboard', 'pointer', 'open', 'service_registry']}
 program_extra_flags += {'Monitor': skia_public_flags + stats_include_flags}

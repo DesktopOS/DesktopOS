@@ -7,19 +7,21 @@
  *   Desktop Applications
  **********************************************************/
 #include "model.h"
+#include "reader.h"
 #include <algorithm>
-#include <base/delivery.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <base/timer.h>
 #include <cctype>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 #include <cstring>
-#include <mutex>
+#include <open.capnp.h>
+#include <open.rpc.h>
 #include <open/instance.h>
 #include <open/intent.h>
 #include <optional>
@@ -28,7 +30,6 @@
 #include <settings/watcher.h>
 #include <string>
 #include <text.h>
-#include <thread>
 #include <ui/appearance.h>
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
@@ -144,99 +145,6 @@ float wattsCeiling(float highest) {
   }
   return std::ceil(highest / 1000.0f) * 1000.0f;
 }
-
-// ---- Reading ----
-
-// Takes readings on a thread of its own, since the statistics and power clients wait on each
-// answer, and hands each to the window's executor, so the window draws on while a service is slow
-// to answer. One reading at a time; asked again before answering, it takes the latest request.
-class Reader {
-public:
-  Reader() = default;
-  ~Reader() { stop(); }
-  Reader(const Reader &) = delete;
-  Reader &operator=(const Reader &) = delete;
-
-  void start() {
-    thread_ = std::thread([this] { loop(); });
-  }
-
-  // A reading, with the threads of the processes in `threadsOf`, or nothing once stopped.
-  base::Async<std::optional<Sample>> read(base::Executor &executor, std::set<uint64_t> threadsOf) {
-    base::Delivery<Sample> delivery(executor);
-    {
-      std::lock_guard held(lock_);
-      if (stopping_) {
-        co_return std::nullopt;
-      }
-      wanted_ = Wanted{std::move(threadsOf), delivery.sender()};
-    }
-    wake_.notify_one();
-    co_return co_await delivery;
-  }
-
-  // Drops a request not yet taken, and waits for one being read, whose answer is then dropped.
-  void stop() {
-    {
-      std::lock_guard held(lock_);
-      stopping_ = true;
-      wanted_.reset();
-    }
-    wake_.notify_one();
-    if (thread_.joinable()) {
-      thread_.join();
-    }
-  }
-
-private:
-  struct Wanted {
-    std::set<uint64_t> threadsOf;
-    base::Delivery<Sample>::Sender sender;
-  };
-
-  void loop() {
-    for (;;) {
-      std::optional<Wanted> wanted;
-      {
-        std::unique_lock held(lock_);
-        wake_.wait(held, [this] { return stopping_ || wanted_.has_value(); });
-        if (stopping_) {
-          return;
-        }
-        wanted = std::exchange(wanted_, std::nullopt);
-      }
-      wanted->sender(take(wanted->threadsOf));
-    }
-  }
-
-  // The processors first, since the processes are differenced against their uptime and a process
-  // read after it can only have run more.
-  static Sample take(const std::set<uint64_t> &threadsOf) {
-    Sample sample;
-    stats::readProcessors(sample.processors, sample.upMicroseconds);
-    stats::readMemory(sample.memory);
-    stats::readProcesses(sample.processes);
-    for (auto process : threadsOf) {
-      std::vector<stats::Thread> threads;
-      if (stats::readThreads(process, threads)) {
-        sample.threads[process] = std::move(threads);
-      }
-    }
-    stats::readEnergy(sample.energy);
-    stats::readGpus(sample.gpus);
-    power::Status status;
-    if (power::readStatus(status)) {
-      sample.power = std::move(status);
-    }
-    return sample;
-  }
-
-  std::mutex lock_;
-  std::condition_variable wake_;
-  bool stopping_ = false;
-  std::optional<Wanted> wanted_;
-  std::thread thread_;
-};
 
 // ---- The window ----
 
@@ -415,7 +323,7 @@ private:
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      auto sample = co_await reader_.read(executor_, expanded_);
+      auto sample = co_await reader_.read(executor_, {.threadsOf = expanded_});
       if (!running_ || !sample) {
         co_return;
       }
@@ -1088,6 +996,10 @@ private:
            .checked = std::fabs(now - speed.seconds) < 0.01,
            .run = [this, seconds = speed.seconds] { save("interval", settings::Value(seconds)); }});
     }
+    commands.push_back({.id = "meters",
+                        .title = "Meters on the Bar\u2026",
+                        .keywords = {"bar", "panel", "graph", "processor", "memory", "gpu"},
+                        .run = [this] { executor_.spawn(openUrl("settings:system.meters")); }});
     commands.push_back({.id = "settings",
                         .title = "Settings",
                         .keywords = {"preferences"},
@@ -1132,6 +1044,27 @@ private:
   }
 
   // Monitor --settings, in a process of its own, so it stays open when this window closes.
+  // Opens a URL as plumbing would, as the bar's meters are chosen in Settings at
+  // settings:system.meters.
+  base::Task openUrl(std::string url) {
+    Work held(*this);
+    auto opened = co_await base::openService(executor_, "open");
+    if (!opened.ok()) {
+      base::logError("The Open service is unavailable (%ld).", static_cast<long>(opened.status()));
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.urlRequest();
+    request.setUrl(url.c_str());
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      base::logError("Could not open %s (%ld).", url.c_str(), static_cast<long>(answer.status()));
+    }
+  }
+
   void showSettings() {
     const char *self = *base::programPath() ? base::programPath() : "Monitor";
     const char *arguments[] = {"Monitor", "--settings"};

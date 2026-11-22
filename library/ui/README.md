@@ -217,7 +217,7 @@ color. It has no natural width and is 100 units tall unless declared otherwise.
 A meter (`ui::meter`) is a level, as a progress bar shows one: a sunken bar 14 units tall, in the
 middle of the 18 units it is unless declared otherwise, filled from the left to its fraction, in its
 color or the selection's. In a flat palette both are plain fields without edges, and a graph's tint
-is stronger, to show on a dark field.
+is stronger and a series without a color has its line in the text color, to show on a dark field.
 
 Both are readings: never focused, pressed or hovered. To an accessibility provider a meter's value
 is its level as a percentage of a range from 0 to 100, and a graph's what its declaration says it
@@ -634,7 +634,8 @@ its size that fits, as a file's preview shows a page or a folder. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
 A graph icon (`ui::graphIcon`) is 48 wide: its picture in the usual square, then a
 [graph](#graphs-and-meters) of up to its last 24 readings, from 0 to 1, 24 units wide and 16 tall,
-with no grid, as a meter on the bar would show the processors' use beside a chip.
+with no grid, as a [meter on the bar](../../services/meters.md) shows the processors' use beside a
+chip.
 The battery's middle shows what the icon's `Supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a mains-power plug. The caller
 selects the symbol; the [Power service's battery](../../services/power.md#the-battery-on-the-bar)

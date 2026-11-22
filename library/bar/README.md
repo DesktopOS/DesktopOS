@@ -14,6 +14,7 @@ person does with it.
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
 | `bar.bluetooth` | [BluetoothDevices](../../drivers/bluetooth.md#the-bar-item) | a menu of paired devices, and of devices to pair with |
 | `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
+| `bar.processor`, `bar.memory`, `bar.gpu` | [Meters](../../services/meters.md) | a menu of the figures behind the meter's graph, Open Monitor, and Hide from the Bar |
 
 ## The protocol
 
@@ -32,8 +33,10 @@ fails, or if the service ended before it ever answered.
 An item's state is what the bar shows of it:
 
 - **The icon**: one of the pictures the bar draws in its own colors (`Picture`), with a value for
-  those that show one, a battery's charge or whether Wi-Fi is connected; or a picture of a compiled
-  icon set in `/Desktop/Icons`.
+  those that show one, a battery's charge or whether Wi-Fi is connected, or with a graph of the
+  latest readings beside it (`graphed`, `history`), as a meter draws the processors' use, which the
+  bar draws as a [graph icon](../ui/README.md#icons-and-alignment); or a picture of a compiled icon
+  set in `/Desktop/Icons`.
 - **The name and tooltip**: the name names the icon for accessibility rather than being drawn; the
   tooltip is shown as the bar's own icons' are.
 - **What pressing it does**: nothing, as for a reading; `activate` with no entry; open its first

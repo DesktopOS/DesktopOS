@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Meters",
+  "description": "Graphs on the bar of what the machine has been doing: the processors', memory's and GPU's use over the last readings. Pressing one shows the figures behind it and opens Monitor. Each reading wakes the machine, so they are off until chosen here.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "processor": {
+      "type": "boolean",
+      "title": "Processors",
+      "description": "A graph of how busy the processors have been.",
+      "default": false
+    },
+    "memory": {
+      "type": "boolean",
+      "title": "Memory",
+      "description": "A graph of how much memory has been in use, besides the cache.",
+      "default": false
+    },
+    "gpu": {
+      "type": "boolean",
+      "title": "GPU",
+      "description": "A graph of how busy the GPU has been, where its driver reports it, as the AMD driver does.",
+      "default": false
+    },
+    "interval": {
+      "type": "number",
+      "title": "Read every",
+      "description": "Seconds between readings while a meter is shown. A graph shows the last 24, so it spans 24 times this. A shorter interval wakes the machine more often and costs more power.",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 2,
+      "x-ui-unit": "s",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [1, 2, 5, 10],
+      "x-ui-enum-titles": ["1 second", "2 seconds", "5 seconds", "10 seconds"]
+    }
+  }
+}

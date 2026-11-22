@@ -214,7 +214,9 @@ controls as plates rather than bevels: a push button is a plate in the field col
 has none at rest, and either is `latched` under the pointer and the selection while held. A latched
 toolbar icon (`ui::latch`) is on the selection while it is on. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
-color under the pointer, and a menu's rule is `latched` rather than `shadow`. Only the background
+color under the pointer, and a menu's rule is `latched` rather than `shadow`. A graph or meter is a
+plain field with no edge, and a graph's series is its line in the text color over a tint of the
+selection at about two thirds opacity, as the bar's meters draw it. Only the background
 is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition
 effect, and is not built.
 

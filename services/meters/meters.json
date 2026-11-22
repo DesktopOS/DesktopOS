@@ -1,0 +1,5 @@
+{
+  "program": "Meters",
+  "services": ["bar.processor", "bar.memory", "bar.gpu"],
+  "uses": ["stats", "open"]
+}

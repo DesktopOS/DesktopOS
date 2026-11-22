@@ -418,6 +418,32 @@ program_libraries += {'CrashReporter': ['bar']}
 program_extra_flags += {'CrashReporter': ['-I' + llvm_compiler_rt / 'lib']}
 service_programs += ['CrashReporter']
 package_manifests += files('crashreporter/crashreporter.json')
+
+# The meters on the bar: the processors', memory's and GPU's use as graphs, read and reckoned with
+# Monitor's reader and model so the bar and the window agree, and formatted as the statistics tools
+# do. See services/meters.md.
+meters_include_flags = ['-I' + src_root / 'apps' / 'monitor', '-I' + src_root / 'apps' / 'stats']
+meters_shared_sources = files('../apps/monitor/model.cpp', '../apps/stats/text.cpp')
+program_sources += {
+  'Meters': files('meters/meters.cpp', 'meters/item.cpp', '../apps/monitor/reader.cpp') + meters_shared_sources,
+}
+program_schemas += {'Meters': ['baritem', 'open', 'service_registry', 'logger']}
+program_libraries += {'Meters': ['settings', 'bar']}
+program_extra_flags += {'Meters': meters_include_flags}
+service_programs += ['Meters']
+package_manifests += files('meters/meters.json')
+
+meters_item_test = executable(
+  'meters-item-test',
+  files('meters/item_test.cpp', 'meters/item.cpp') + meters_shared_sources,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + meters_include_flags + first_party_warning_flags,
+)
+test('bar meters', meters_item_test)
 capnp_schemas += {'crashreporter': 'services/crashreporter/crashreporter.capnp'}
 
 # The system's interface headers, and their generated .calls.h, describe the reports and registers

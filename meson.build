@@ -2086,6 +2086,7 @@ settings_schemas = {
   'system.display': files('services/compositor/display.json')[0],
   'system.files': files('library/ui/files.json')[0],
   'system.install': files('apps/install/settings.json')[0],
+  'system.meters': files('services/meters/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
   'system.opening': files('services/open/opening.json')[0],

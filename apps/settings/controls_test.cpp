@@ -4826,6 +4826,29 @@ int tests(const char *output) {
           "an item's icon opens its popup");
     check(icon && icon->element.tooltip == "Connected to Home", "an item's tooltip is its own");
 
+    // A meter's icon is its picture with a graph of its readings, which its tooltip reads out.
+    {
+      bar::State meter;
+      meter.shown = true;
+      meter.name = "Processor use";
+      meter.tooltip = "Processors: 25% in use";
+      meter.icon.picture = bar::Picture::Processor;
+      meter.icon.graphed = true;
+      meter.icon.history = {0.25f, 0.25f};
+      meter.popup = bar::Popup::Menus;
+      meter.menus = {{"processor", {bar::Entry::note("use", "In use")}}};
+      shell::Item graphed("bar.processor");
+      graphed.receive(meter);
+      ui::Tree meters;
+      meters.update(ui::row("bar", {shell::itemIcon(graphed, {model.lifetime.token(), [] {}})}));
+      meters.layout(200, 28, 3);
+      const auto *drawn = meters.find("bar.processor");
+      auto read = meters.semantics("bar.processor");
+      check(drawn && drawn->bounds.width == ui::kGraphIconWidth && read &&
+                read->value == "Processors: 25% in use",
+            "a meter is drawn as a graph icon, which reads as its tooltip");
+    }
+
     std::vector<std::string> chosen;
     auto menu =
         shell::menuView(item.state.menus.front(), model.lifetime.token(),

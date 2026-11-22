@@ -144,7 +144,10 @@ void Painter::graph(Rect area, const Graph &graph) {
         below[back] = top;
       }
     }
+    // On a flat palette's dark field, a series of the selection color has its line in the text
+    // color, which a thin line in the selection color would barely show against.
     auto color = series.color.value_or(colors.selection);
+    auto edge = series.color || !colors.flat ? color : colors.text;
 
     SkPathBuilder fill;
     fill.moveTo(tops.front());
@@ -171,7 +174,7 @@ void Painter::graph(Rect area, const Graph &graph) {
       stroke.setStyle(SkPaint::kStroke_Style);
       stroke.setStrokeWidth(1);
       stroke.setStrokeJoin(SkPaint::kRound_Join);
-      stroke.setColor(drawing::opaque(color));
+      stroke.setColor(drawing::opaque(edge));
       canvas.drawPath(line.detach(), stroke);
     }
   }

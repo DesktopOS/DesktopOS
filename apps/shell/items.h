@@ -141,6 +141,12 @@ inline ui::Icon glyphOf(bar::Picture picture) {
     return ui::Icon::Bluetooth;
   case bar::Picture::BluetoothOff:
     return ui::Icon::BluetoothOff;
+  case bar::Picture::Processor:
+    return ui::Icon::Processor;
+  case bar::Picture::Memory:
+    return ui::Icon::Memory;
+  case bar::Picture::Gpu:
+    return ui::Icon::Gpu;
   }
   return ui::Icon::None;
 }
@@ -170,6 +176,10 @@ inline ui::Element itemIcon(const Item &item, ui::Action pressed,
   if (!state.icon.set.empty()) {
     element = controls::application(item.service, state.name, std::move(picture), false,
                                     std::move(pressed));
+  } else if (state.icon.graphed) {
+    // A meter: its picture and a graph of its readings, which the tooltip reads out.
+    element = ui::graphIcon(item.service, glyphOf(state.icon.picture), state.name,
+                            state.icon.history, state.tooltip, std::move(pressed));
   } else {
     element = ui::icon(item.service, glyphOf(state.icon.picture), state.name, std::move(pressed),
                        state.icon.value, supplyOf(state.icon.supply));

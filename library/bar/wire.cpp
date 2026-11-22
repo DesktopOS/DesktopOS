@@ -23,11 +23,21 @@ void write(const Icon &icon, ::BarItem::Icon::Builder into) {
   into.setName(icon.name.c_str());
   into.setValue(icon.value);
   into.setSupply(as<::BarItem::Supply>(icon.supply));
+  into.setGraphed(icon.graphed);
+  auto history = into.initHistory(static_cast<unsigned>(icon.history.size()));
+  for (unsigned index = 0; index < history.size(); ++index) {
+    history.set(index, icon.history[index]);
+  }
 }
 
 Icon read(::BarItem::Icon::Reader from) {
-  return {as<Picture>(from.getPicture()), from.getSet().cStr(), from.getName().cStr(),
-          from.getValue(), as<Supply>(from.getSupply())};
+  Icon icon{as<Picture>(from.getPicture()), from.getSet().cStr(), from.getName().cStr(),
+            from.getValue(), as<Supply>(from.getSupply())};
+  icon.graphed = from.getGraphed();
+  for (auto value : from.getHistory()) {
+    icon.history.push_back(value);
+  }
+  return icon;
 }
 
 void write(const Entry &entry, ::BarItem::Entry::Builder into) {

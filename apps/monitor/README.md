@@ -3,17 +3,18 @@
 `Monitor` shows what the machine is doing, in a window: its processes and their threads, and the
 processors', memory's, GPUs' and power's use over the last readings. It is opened from the
 launcher, run as `Monitor [page]`, or opened on a page by a `monitor:` URL, such as
-`monitor:memory`. It runs as a
+`monitor:memory`, as the [meters on the bar](../../services/meters.md) open it. It runs as a
 [single instance](../../services/open.md#single-instances): opening it again brings its window
 forward, on the page the opening names.
 
 Its figures are the [Stats service](../../services/stats.md)'s and the
 [Power service](../../services/power.md)'s battery status, the same the command-line tools report,
 formatted by the same code as `free` and `top` ([text.h](../stats/text.h)). A thread of its own
-takes each reading, since the clients wait on each answer, and hands it to the window, so the window
-draws on while a service is slow to answer. [model.h](model.h) works out shares and rates from each
-reading and the one before it, and keeps the last 60 of each for the graphs, so a graph spans a
-minute at the usual interval.
+takes each reading ([reader.h](reader.h)), since the clients wait on each answer, and hands it to the
+window, so the window draws on while a service is slow to answer. [model.h](model.h) works out shares
+and rates from each reading and the one before it, and keeps the last 60 of each for the graphs, so a
+graph spans a minute at the usual interval. The [meters on the bar](../../services/meters.md) read
+and reckon with the same two, so the bar and the window agree.
 
 ## Pages
 
@@ -70,6 +71,7 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Processes, Processor, Memory, GPU, Power | `page-processes` … `page-power` | Control+1 … Control+5 | Show the page, the one shown checked |
 | Next Page, Previous Page | `next-page`, `previous-page` | Control+Tab, Control+Shift+Tab | |
 | Update Every Half Second … Update Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use checked |
+| Meters on the Bar… | `meters` | | Opens Settings at `settings:system.meters`, which chooses the [meters on the bar](../../services/meters.md) |
 | Settings | `settings` | Super+, | |
 | Close | `close` | Control+W | |
 

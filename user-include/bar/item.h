@@ -33,7 +33,10 @@ enum class Picture : uint8_t {
   WirelessJoining,
   Power,
   Bluetooth,
-  BluetoothOff
+  BluetoothOff,
+  Processor,
+  Memory,
+  Gpu
 };
 enum class Supply : uint8_t { Battery, Charging, Mains };
 enum class Mark : uint8_t { None, Check, Radio };
@@ -45,6 +48,11 @@ struct Icon {
   std::string name;
   float value = 0;
   Supply supply = Supply::Battery;
+
+  // A graph of `history` beside the picture, each reading from 0 to 1, oldest first; see
+  // BarItem.Icon.
+  bool graphed = false;
+  std::vector<float> history;
 
   bool operator==(const Icon &) const = default;
 };

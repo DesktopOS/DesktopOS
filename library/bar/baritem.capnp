@@ -20,6 +20,11 @@ interface BarItem {
     power @8;
     bluetooth @9;
     bluetoothOff @10;
+    # A processor chip, a memory module and a graphics card, for meters of what the machine is
+    # doing, which draw a graph beside them (`graphed`).
+    processor @11;
+    memory @12;
+    gpu @13;
   }
 
   # What a battery shows in its middle: the percentage `value` stands for, a charging bolt or a
@@ -48,6 +53,13 @@ interface BarItem {
     # positive while connected, and otherwise drawn gray.
     value @3 :Float32;
     supply @4 :Supply;
+
+    # A graph beside the picture, as a meter on the bar draws what the machine has been doing: the
+    # latest readings, oldest first, each from 0 to 1, of which the bar draws the last 24. `value`
+    # is then unused. With `graphed` set and no readings yet, the graph's room is kept empty, so
+    # the icon keeps its width as they arrive.
+    graphed @5 :Bool;
+    history @6 :List(Float32);
   }
 
   # A row of a menu.
