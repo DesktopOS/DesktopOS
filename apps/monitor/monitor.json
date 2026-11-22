@@ -1,11 +1,11 @@
 {
   "program": "Monitor",
-  "uses": ["windows", "open", "stats", "power.status"],
+  "uses": ["windows", "open", "stats", "power.status", "loader:signal"],
   "application": {
     "launch": [
       {
         "name": "Monitor",
-        "keywords": ["activity", "task manager", "system monitor", "resources", "performance", "processes", "threads", "processor", "cpu", "memory", "gpu", "power", "battery"],
+        "keywords": ["activity", "task manager", "system monitor", "kill", "end process", "resources", "performance", "processes", "threads", "processor", "cpu", "memory", "gpu", "power", "battery"],
         "icon": "monitor"
       }
     ],

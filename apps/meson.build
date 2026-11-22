@@ -1230,7 +1230,7 @@ program_sources += {
   'Monitor': files('monitor/main.cpp', 'monitor/model.cpp', 'monitor/reader.cpp') + stats_text_source,
 }
 program_libraries += {'Monitor': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
-program_schemas += {'Monitor': ['keyboard', 'pointer', 'open', 'service_registry']}
+program_schemas += {'Monitor': ['keyboard', 'pointer', 'open', 'service_registry', 'loader']}
 program_extra_flags += {'Monitor': skia_public_flags + stats_include_flags}
 app_programs += ['Monitor']
 package_manifests += files('monitor/monitor.json')

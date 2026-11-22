@@ -15,11 +15,14 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/spawn.h>
+#include <base/system/object.h>
 #include <base/timer.h>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
 #include <open.capnp.h>
 #include <open.rpc.h>
 #include <open/instance.h>
@@ -516,6 +519,140 @@ private:
   void remember() {
     auto index = selected_.get();
     selectedIdentity_ = index && *index < rows_.size() ? rows_[*index].shown.identity : "";
+    commands_.refresh();
+  }
+
+  // ---- Ending a process ----
+
+  // The process the selected row is, or a thread row's process, while the Processes page shows it.
+  // Not the kernel, which no program ends.
+  struct Chosen {
+    uint64_t id = 0;
+    std::string name;
+  };
+  std::optional<Chosen> chosen() const {
+    auto index = selected_.get();
+    if (page_.get() != "processes" || !index || *index >= rows_.size()) {
+      return std::nullopt;
+    }
+    auto id = rows_[*index].process;
+    for (const auto &use : model_.processes()) {
+      if (use.process.id == id && !use.process.system) {
+        return Chosen{id, use.process.name};
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Asks whether to end the selected process, which endProcess() then does.
+  void confirmEnd(bool force) {
+    if (auto process = chosen()) {
+      ending_ = Ending{*process, force};
+      host.invalidate();
+    }
+  }
+
+  // Asks the Loader to end it: by a request to terminate, which a program may catch to stop
+  // cleanly and which ends one that does not, or outright. See
+  // library/loader.md#ending-a-chosen-program.
+  base::Task endProcess(Chosen process, bool force) {
+    Work held(*this);
+    auto opened = co_await base::openService(executor_, "loader");
+    auto status = opened.status();
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Loader::kInterfaceId);
+      rpc::Loader::Client loader(transport);
+      transport.start();
+      auto request = loader.signalRequest();
+      request.setProcess(process.id);
+      request.setEvents(force ? 0 : kSignalTerminate);
+      request.setEnd(force);
+      auto answer = co_await request.send();
+      transport.stop();
+      status = answer.ok() ? SystemCallError::kSuccess : answer.status();
+    }
+
+    // One that ended meanwhile is what was asked for.
+    if (status != SystemCallError::kSuccess && status != SystemCallError::kNotFound) {
+      refusal_ = status == SystemCallError::kAccessDenied
+                     ? process.name + " cannot be ended, since the machine cannot run without it."
+                     : process.name + " could not be ended (" +
+                           std::to_string(static_cast<long>(status)) + ").";
+      base::logWarning("Ending %s (%llu) failed: %ld.", process.name.c_str(),
+                       static_cast<unsigned long long>(process.id), static_cast<long>(status));
+      host.invalidate();
+    }
+    soon();
+  }
+
+  // The question ending asks, and what refused an end.
+  void endingDialogs(ui::Element &root) {
+    if (ending_) {
+      auto cancel = ui::Action{lifetime_.token(), [this] {
+                                 ending_.reset();
+                                 host.invalidate();
+                               }};
+      const auto &[process, force] = *ending_;
+      auto named = process.name + " (" + number(process.id) + ")";
+      auto question = ui::paragraph(
+          "question",
+          force ? "Force " + named +
+                      " to end? It ends at once, and anything it has not saved is lost."
+                : "End " + named +
+                      "? It is asked to stop, which lets a program that listens save its work "
+                      "first; one that does not ends at once.");
+      auto title = force ? "Force End" : "End";
+      auto buttons = ui::row(
+          "answer", {ui::spacer("gap"),
+                     ui::defaultButton("end", title,
+                                       {lifetime_.token(),
+                                        [this] {
+                                          auto [process, force] = *std::exchange(ending_, {});
+                                          executor_.spawn(endProcess(std::move(process), force));
+                                          host.invalidate();
+                                        }}),
+                     ui::button("keep", "Cancel", cancel)});
+      auto dialog = ui::dialog("ending", force ? "Force End Process" : "End Process",
+                               ui::column("confirm", {std::move(question), std::move(buttons)}),
+                               380, 96, cancel);
+      dialog.focus = true;
+      dialog.escape = true;
+      root.popups.push_back(std::move(dialog));
+    }
+    if (refusal_) {
+      auto dismiss = ui::Action{lifetime_.token(), [this] {
+                                  refusal_.reset();
+                                  host.invalidate();
+                                }};
+      auto dialog = ui::dialog(
+          "refused", "Monitor",
+          ui::column("refusal", {ui::paragraph("reason", *refusal_),
+                                 ui::row("answer", {ui::spacer("gap"),
+                                                    ui::defaultButton("ok", "OK", dismiss)})}),
+          380, 80, dismiss);
+      dialog.focus = true;
+      dialog.escape = true;
+      root.popups.push_back(std::move(dialog));
+    }
+  }
+
+  // The keys a command has now, as a context menu row shows them.
+  std::string keys(std::string_view id) const {
+    const auto *command = commands_.find(id);
+    return command ? commands_.chord(*command).text() : std::string();
+  }
+
+  // The table's context menu: ending the process selected.
+  std::vector<ui::Element> processMenu() {
+    auto act = [this](bool force) {
+      return ui::Action{lifetime_.token(), [this, force] { confirmEnd(force); }};
+    };
+    auto can = chosen().has_value();
+    return {ui::menuItem("end-process", "End Process\u2026", act(false), can, ui::MenuMark::None,
+                         keys("end-process")),
+            ui::menuItem("force-end-process", "Force End Process\u2026", act(true), can,
+                         ui::MenuMark::None, keys("force-end-process"))};
   }
 
   ui::Element processesPage() {
@@ -539,6 +676,7 @@ private:
     table.contents = "processes";
     table.outline = true;
     table.disclose = [this](size_t index, bool open) { disclose(index, open); };
+    table.menu = [this] { return processMenu(); };
     table.selectionChanged = {lifetime_.token(), [this] { remember(); }};
     table.sorted = {lifetime_.token(), [this] {
                       arrange();
@@ -947,13 +1085,14 @@ private:
                            {.gap = 0});
     root.width = ui::fill();
     root.height = ui::fill();
+    endingDialogs(root);
     return root;
   }
 
   // ---- Commands ----
 
-  // The window's commands: a page each, the next and previous pages, how often to read, and the
-  // settings. See apps/monitor/README.md#commands.
+  // The window's commands: a page each, the next and previous pages, ending the selected process,
+  // how often to read, and the settings. See apps/monitor/README.md#commands.
   std::vector<ui::Command> commands() {
     std::vector<ui::Command> commands;
     auto shown = page_.get();
@@ -977,6 +1116,19 @@ private:
                         .keywords = {"tab"},
                         .chord = ui::Chord::parse("Ctrl+Shift+Tab").value_or(ui::Chord()),
                         .run = [this] { step(-1); }});
+    auto endable = chosen().has_value();
+    commands.push_back({.id = "end-process",
+                        .title = "End Process\u2026",
+                        .keywords = {"kill", "quit", "terminate", "stop", "task"},
+                        .chord = ui::Chord::parse("Delete").value_or(ui::Chord()),
+                        .enabled = endable,
+                        .run = [this] { confirmEnd(false); }});
+    commands.push_back({.id = "force-end-process",
+                        .title = "Force End Process\u2026",
+                        .keywords = {"kill", "force quit", "terminate", "task"},
+                        .chord = ui::Chord::parse("Shift+Delete").value_or(ui::Chord()),
+                        .enabled = endable,
+                        .run = [this] { confirmEnd(true); }});
     struct Speed {
       const char *id;
       const char *title;
@@ -1114,6 +1266,15 @@ private:
   std::string selectedIdentity_;
   ui::State<ui::TableSort> sort_{ui::TableSort{"cpu", true}};
   ui::State<ui::TableWidths> widths_{ui::TableWidths()};
+
+  // The process ending asks about, while its question is shown, and why the last end was refused,
+  // until dismissed.
+  struct Ending {
+    Chosen process;
+    bool force = false;
+  };
+  std::optional<Ending> ending_;
+  std::optional<std::string> refusal_;
 
 public:
   ui::WindowHost host;

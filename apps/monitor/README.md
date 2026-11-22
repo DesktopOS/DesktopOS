@@ -33,6 +33,14 @@ Monitor then reads with every reading. A click on a column's header sorts by it;
 share, busiest first, to begin with, and rows that read the same go by name, so they hold still
 from one reading to the next. The selection stays on the process or thread it was on as rows move.
 
+**End Process…** asks the selected process, or a selected thread's process, to stop, as `kill`
+does: a program that listens for the request can save its work first, and one that does not ends
+at once. **Force End Process…** ends it outright, as `kill -9` does. Each asks first, and the
+table's context menu has both. The [Loader](../../library/loader.md#ending-a-chosen-program) ends
+it for Monitor, which declares `loader:signal`, and refuses a program the machine cannot run
+without, which Monitor then says; a service or driver ended is started again. The kernel's row
+cannot be ended.
+
 **Processor** graphs every processor's use together and each one's alone, with the performance
 state each last asked for where it has them, and gives how many processors, processes and threads
 there are, how long the machine has been up, and how many calls processors had one another run by
@@ -70,6 +78,7 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 |---|---|---|---|
 | Processes, Processor, Memory, GPU, Power | `page-processes` … `page-power` | Control+1 … Control+5 | Show the page, the one shown checked |
 | Next Page, Previous Page | `next-page`, `previous-page` | Control+Tab, Control+Shift+Tab | |
+| End Process…, Force End Process… | `end-process`, `force-end-process` | Delete, Shift+Delete | End the selected process, asking first; see Processes |
 | Update Every Half Second … Update Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use checked |
 | Meters on the Bar… | `meters` | | Opens Settings at `settings:system.meters`, which chooses the [meters on the bar](../../services/meters.md) |
 | Settings | `settings` | Super+, | |
@@ -87,9 +96,9 @@ Settings runs `Monitor --settings`, a form over the application's domain `apps.m
 
 ## Limitations
 
-- It cannot end a process: a listed identity does not lead to a process handle
-  ([services/stats.md](../../services/stats.md#process-and-cpu-accounting)), and only the program
-  that started one holds its handle.
+- It does not say which processes are services or essential until ending one is refused, and
+  cannot stop and resume a process, which only its starter can
+  ([ending a chosen program](../../library/loader.md#ending-a-chosen-program)).
 - The page shown, the sort, the column widths and the threads shown last only while the window is
   open.
 - A reading is several calls, not a snapshot, as the Stats service's listings are not; a process that
