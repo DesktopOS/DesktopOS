@@ -217,6 +217,8 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
 
   object.strings = strings;
 
+  uintptr_t packedAddress = 0;
+  size_t packedSize = 0;
   for (auto entry = entries; entry->d_tag != DT_NULL; ++entry) {
     auto address = entry->d_un.d_ptr;
 
@@ -249,6 +251,24 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
 
     case DT_JMPREL:
       object.pltRelocations = static_cast<const Elf64_Rela *>(object.at(address));
+      break;
+
+    case DT_RELR:
+      packedAddress = address;
+      break;
+
+    case DT_RELRSZ:
+      packedSize = entry->d_un.d_val;
+      break;
+
+    // The only entry size there is. Another would be a format this does not know.
+    case DT_RELRENT:
+      if (entry->d_un.d_val != sizeof(Elf64_Relr)) {
+        desktop::base::logError("%s has packed relocations of %llu bytes each.",
+                                object.name.c_str(),
+                                static_cast<unsigned long long>(entry->d_un.d_val));
+        return false;
+      }
       break;
 
     case DT_PLTRELSZ:
@@ -286,6 +306,19 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
   if (!object.symbols || !object.hash) {
     desktop::base::logError("%s has no symbol table to resolve against.", object.name.c_str());
     return false;
+  }
+
+  // Checked whole, since every word of it is read, unlike the other tables, whose entries are
+  // reached one at a time through at().
+  if (packedSize) {
+    object.packedRelocations =
+        static_cast<const Elf64_Relr *>(object.at(packedAddress, packedSize));
+    if (!object.packedRelocations || (packedSize % sizeof(Elf64_Relr))) {
+      desktop::base::logError("%s has packed relocations outside its own segments.",
+                              object.name.c_str());
+      return false;
+    }
+    object.packedRelocationCount = packedSize / sizeof(Elf64_Relr);
   }
 
   return true;
@@ -387,7 +420,7 @@ bool readObject(const Located &image, const char *name, Object &object) {
 }
 } // namespace
 
-const void *Object::at(uintptr_t address) const {
+const void *Object::at(uintptr_t address, size_t size) const {
   for (size_t i = 0; i < phdrCount; ++i) {
     const auto &phdr = phdrs[i];
     if (phdr.p_type != PT_LOAD) {
@@ -396,7 +429,8 @@ const void *Object::at(uintptr_t address) const {
 
     // Checked against the file size rather than the memory size, since the part of a segment past
     // its file content is zero-filled and not in the file.
-    if ((address >= phdr.p_vaddr) && (address - phdr.p_vaddr < phdr.p_filesz)) {
+    if ((address >= phdr.p_vaddr) && (address - phdr.p_vaddr < phdr.p_filesz) &&
+        (size <= phdr.p_filesz - (address - phdr.p_vaddr))) {
       return static_cast<const uint8_t *>(payload.data) + phdr.p_offset + (address - phdr.p_vaddr);
     }
   }
@@ -1076,6 +1110,46 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
     put64(value);
     ++applied;
   };
+
+  // Packed relative relocations, which an image's reference copy already holds as the leading
+  // relative ones of the table below. Each adds the base to the word it names, read from the file,
+  // which is where its segment's bytes came from.
+  if (!reused) {
+    auto relocate = [&](uintptr_t offset) {
+      auto *word = static_cast<const uint64_t *>(object.at(offset, sizeof(uint64_t)));
+      uint64_t value = 0;
+      if (word) {
+        memcpy(&value, word, sizeof(value));
+        value += object.base;
+      }
+      if (!word || !placement.store(object.base + offset, &value, sizeof(value))) {
+        desktop::base::logError("%s has a packed relocation at %llx outside any writable segment.",
+                                object.name.c_str(), static_cast<unsigned long long>(offset));
+        throw desktop::InvalidFormatException();
+      }
+      ++applied;
+    };
+
+    // An even entry is the address of a word to relocate, and starts a run there; an odd one is a
+    // bitmap of the 63 words after the run's last, whose low bit only marks it as a bitmap.
+    uintptr_t next = 0;
+    for (size_t i = 0; i < object.packedRelocationCount; ++i) {
+      auto entry = object.packedRelocations[i];
+      if (!(entry & 1)) {
+        relocate(entry);
+        next = entry + sizeof(uint64_t);
+        continue;
+      }
+
+      auto bits = entry >> 1;
+      for (uintptr_t at = next; bits; bits >>= 1, at += sizeof(uint64_t)) {
+        if (bits & 1) {
+          relocate(at);
+        }
+      }
+      next += 63 * sizeof(uint64_t);
+    }
+  }
 
   // The leading DT_RELACOUNT entries are relative, and are most of the table; handling them here
   // keeps symbol lookup off most of the work, and skipping them all of it.

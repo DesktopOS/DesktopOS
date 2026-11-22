@@ -72,8 +72,10 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
   leave out what they name. `-pie` and `-no-pie` are ignored, so every program is a
   position-independent executable, as the system's own are. Objects are `-fPIE` by
   clang's default; a build system asks for `-fPIC` for a shared library's objects, and
-  `desktop-cc` adds it when it compiles a shared library's sources itself. Each image gets
-  a `.dbg` companion, a build ID, and is stripped, as in-tree images are, except that it
+  `desktop-cc` adds it when it compiles a shared library's sources itself. Each image is
+  linked with `-z now` and `-z pack-relative-relocs`, as the tree's are
+  ([image placement](loader.md#image-placement-and-relocation)), gets a `.dbg` companion and
+  a build ID, and is stripped, as in-tree images are, except that it
   keeps only its exported names rather than every function's
   ([naming frames](../services/crashreporter.md#naming-frames)).
 - `-Wl,--version` prints ld.lld's version, which is how Meson identifies the linker.

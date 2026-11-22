@@ -65,9 +65,13 @@ def link_and_split(
     #
     # Every image carries a build ID, which a crash report records for each object, so what reads
     # it can tell whether a file is the one that ran.
+    #
+    # Relative relocations are packed as DT_RELR, a word per run of them rather than 24 bytes each,
+    # which the Loader reads (library/loader.md#image-placement-and-relocation): Chromium's 1.01
+    # million took 24.7 MB of RELA, all read from the disk at its first launch after boot.
     if style != "kernel":
         build_id = "-Wl,--build-id=sha1" if driver else "--build-id=sha1"
-        ld_args = ["-z", "now", build_id, *ld_args]
+        ld_args = ["-z", "now", "-z", "pack-relative-relocs", build_id, *ld_args]
 
     run([ld, *ld_args, "-o", output])
 

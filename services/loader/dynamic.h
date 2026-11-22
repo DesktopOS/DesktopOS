@@ -74,6 +74,12 @@ struct Object {
   const Elf64_Rela *pltRelocations = nullptr;
   size_t pltRelocationCount = 0;
 
+  // DT_RELR's packed relative relocations, as `-z pack-relative-relocs` links them: an address
+  // word, then bitmaps of the words after it. Each adds the base to the word it names, which holds
+  // the addend. Null if absent.
+  const Elf64_Relr *packedRelocations = nullptr;
+  size_t packedRelocationCount = 0;
+
   // The GNU hash table used for name lookup. Every object here has one.
   const uint32_t *hash = nullptr;
 
@@ -110,9 +116,10 @@ struct Object {
   // opened with RTLD_GLOBAL. An object in a local group is visible only to objects loaded with it.
   bool global = true;
 
-  // The file image address of a virtual address, or null if no PT_LOAD covers it. Dynamic section
-  // entries are loaded addresses; this reads them from the file.
-  const void *at(uintptr_t address) const;
+  // The file image address of a virtual address, or null if no PT_LOAD's file bytes hold it and the
+  // `size` bytes after it. Dynamic section entries are loaded addresses; this reads them from the
+  // file.
+  const void *at(uintptr_t address, size_t size = 1) const;
 
   // The address of this object's program headers once placed, which is neither where they were read
   // from nor the ELF header's file offset. Zero if the object does not load them.

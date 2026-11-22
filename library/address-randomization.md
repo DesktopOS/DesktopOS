@@ -87,7 +87,8 @@ writes, RELRO above all, stay shared. One it writes becomes its own, including a
 a copy-on-write span maps the following pages that have no entry yet, read-only, as one in a
 pageset span does ([compression.md](../kernel/memory/compression.md)).
 
-Relative relocations depend only on the base, so a later process skips them. The rest can differ
+Relative relocations, packed (`DT_RELR`) or not, depend only on the base, so a later process skips
+them. The rest can differ
 between graphs, and it resolves them as the first did, comparing each value with the reference
 copy's (`Placement::store` in [dynamic.cpp](../services/loader/dynamic.cpp)). A page holding any
 value it binds differently is its own from the start: a copy of the reference page with its values,
@@ -199,9 +200,6 @@ kernel's bounded search against a walk of the holes.
   making libbase's relocated pages the same in every program.
 - **Library TLS offsets independent of the program**, by reserving room for the program's own block
   ahead of the libraries'.
-- **`-z pack-relative-relocs`**, with `DT_RELR` support in the Loader. Chromium's 25 MiB of relocation
-  entries would shrink to a small fraction; relative relocations now run once per image, so this
-  would speed the first launch and shrink files.
 
 ## Alternatives not taken
 

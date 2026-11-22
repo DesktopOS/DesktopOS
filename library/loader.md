@@ -799,12 +799,16 @@ read-only after relocation and before the first thread starts. Every image is li
 `-z now`, by [link-and-split.py](../tools/link-and-split.py) for the tree and the SDK and by
 the desktopos clang driver for ports that call it themselves
 ([the target](../toolchain/README.md#the-target)), so the PLT's slots in `.got.plt` are inside
-that range rather than writable for the program's life.
+that range rather than writable for the program's life. link-and-split.py also links with
+`-z pack-relative-relocs`, so the tree's and the SDK's images carry their relative
+relocations as `DT_RELR`, a word for each run of them rather than a 24-byte `Elf64_Rela`
+apiece; the driver does not add it, so a port that calls clang itself passes it, as
+Chromium's does. The Loader reads both forms.
 
 Architecture-specific relocation constants and TLS layout are in
-`services/loader/arch/<arch>/machine.h`. Supported classes include relative,
-absolute, global-data, jump-slot, copy, TLS module/offset, thread-pointer offset
-and TLS descriptor relocations. Do not infer the supported set from a particular
+`services/loader/arch/<arch>/machine.h`. Supported classes include relative (in
+`DT_RELA` and packed in `DT_RELR`), absolute, global-data, jump-slot, copy, TLS
+module/offset, thread-pointer offset and TLS descriptor relocations. Do not infer the supported set from a particular
 binary's relocation counts.
 
 A copy relocation, which an `ET_EXEC` program addressing a library's data directly
