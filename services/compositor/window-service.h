@@ -662,9 +662,18 @@ public:
     }
   }
 
-  // A channel from connect, or the window's own, has closed: the buffers it acquired or attached go
-  // now, or once nothing shows them.
+  // A channel from connect, or an embedded surface's, has closed: the calls it left waiting for a
+  // configuration, input or an automation channel, which nothing would answer, go now, so its
+  // server can become idle (base::rpc::Server::idle) and be reaped; and the buffers it acquired or
+  // attached go now, or once nothing shows them. Its commits are answered by the passes that carry
+  // them, as anyone's are.
   void disconnected(const desktop::base::rpc::Server *channel) {
+    auto from = [channel](const auto &context) { return context.replyTarget().server == channel; };
+    std::erase_if(configuring_, from);
+    std::erase_if(reading_, from);
+    if (offering_ && from(*offering_)) {
+      offering_.reset();
+    }
     for (auto &buffer : storage_) {
       buffer.orphaned |= buffer.owner == channel;
     }

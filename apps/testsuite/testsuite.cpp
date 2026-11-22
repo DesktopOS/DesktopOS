@@ -17213,6 +17213,53 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
   answered = true;
 }
 
+// Embeds a surface in `window` `count` times, as a viewer does for each film it shows, and closes
+// each with a call still waiting for its configuration, as the helper drawing a film leaves one as
+// it ends. More than window::kMaximumEmbedded at once are refused, so each closed surface must make
+// room for the next. The compositor takes a closed one away in a pass its closing starts, which
+// can come after the next Window.embed, so one refused is asked for again for a while. `embedded`
+// counts those made.
+static desktop::base::Task embedInTurn(desktop::base::Executor &executor,
+                                       desktop::window::Window &window, size_t count,
+                                       size_t &embedded) {
+  auto timer = desktop::base::Timer::create();
+  for (size_t film = 0; film < count; ++film) {
+    desktop::window::Window::Embedding made;
+    for (int tries = 0; tries < 200 && !made.channel.valid(); ++tries) {
+      if (tries) {
+        timer.setAfter(std::chrono::milliseconds(10));
+        (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      }
+      made = co_await window.embed();
+    }
+    if (!made.channel.valid()) {
+      break;
+    }
+    desktop::base::rpc::Client transport(executor, std::move(made.channel),
+                                         desktop::rpc::Window::kInterfaceId);
+    desktop::rpc::Window::Client surface(transport);
+    transport.start();
+    auto current = surface.configureRequest();
+    current.setSince(UINT32_MAX);
+    auto answered = co_await current.send();
+    if (!answered.ok()) {
+      break;
+    }
+    // Never answered: the surface is never placed. Not awaited, so closing the channel resumes
+    // nothing; the round trip after it shows it has arrived.
+    auto waiting = surface.configureRequest();
+    waiting.setSince(answered.results().getGeneration());
+    (void)waiting.send();
+    auto after = surface.configureRequest();
+    after.setSince(UINT32_MAX);
+    if (!(co_await after.send()).ok()) {
+      break;
+    }
+    ++embedded;
+  }
+  executor.stop();
+}
+
 // Paints the bar and the launcher, then the Wi-Fi picker after a scan and its connection dialog
 // when the simulator is available. Control editing is checked on the host; this covers service
 // watches, popup/dialog transport, and closing with those watches outstanding.
@@ -17658,6 +17705,16 @@ static int useWindows() {
 
     if (!committed) {
       debugf("  the window library could not show a frame.\n");
+      ++failures;
+    }
+
+    constexpr auto kFilms = 3 * desktop::window::kMaximumEmbedded;
+    size_t embedded = 0;
+    executor.spawn(embedInTurn(executor, window, kFilms, embedded));
+    executor.run();
+    if (embedded != kFilms) {
+      debugf("  a window embedded %zu of %zu surfaces in turn, each closed before the next.\n",
+             embedded, kFilms);
       ++failures;
     }
     window.stop();

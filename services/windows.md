@@ -714,7 +714,11 @@ for them and cannot be attacked through them. `Window.embed` makes a surface and
 it, which the window's program passes to the other; `Window.placeEmbedded` puts it beneath a
 rectangle of the window's buffer, in the buffer's pixels, from the window's next commit on, so it
 moves in step with what the window draws around it and over it. A window may have
-`window::kMaximumEmbedded` surfaces at once.
+`window::kMaximumEmbedded` surfaces at once. One whose channel has closed stops counting once the
+compositor takes it away, in the pass its closing starts or the first after that answers a commit
+it left, whatever `configure` it left waiting. So a window can show films one after another, each
+on a surface of its own, without running out, provided the program drawing each closes its channel
+as the film ends (`useWindows` in the test suite embeds three times the limit in turn).
 
 The channel serves the [Window protocol](compositor/window.capnp), of which a surface takes the
 calls that give it buffers and show them: `configure`, `acquire`, `release`, `commit`, `attach` and

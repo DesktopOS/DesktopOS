@@ -288,9 +288,21 @@ base::Task gpuBufferTests(Harness &test) {
                  committed.results().getReleased()[0] == shownFirst,
              "replacing an attached buffer releases the one before");
 
+  // A configure left waiting as the channel closes goes with it, so its server can be reaped. Not
+  // awaited, so closing resumes nothing; the round trip after it shows it has arrived.
+  auto watching = other.configureRequest();
+  watching.setSince(test.service.generation());
+  (void)watching.send();
+  auto current = other.configureRequest();
+  current.setSince(UINT32_MAX);
+  (void)co_await current.send();
+  test.check(!test.connections.back()->idle(), "a configure waits on another channel");
+
   // Closing the channel releases what it attached, but the buffer shown stays until replaced.
   transport.close();
   test.service.disconnected(&test.connections.back()->transport());
+  test.check(test.connections.back()->idle(),
+             "a closed channel's wait for a configuration goes with it");
   auto gone = co_await release(shownFirst);
   test.check(!gone.ok() && gone.status() == SystemCallError::kNotFound,
              "a closed channel's unused buffer is released with it");
