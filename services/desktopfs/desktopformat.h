@@ -412,8 +412,11 @@ private:
   // snapshot held, allocation for data leaves it free.
   uint64_t deadSpace() const;
 
-  // Discards the free blocks in [first, end), a piece at a time. False if the device failed one.
-  base::Async<bool> discardWithin(Reader &reader, uint64_t first, uint64_t end);
+  // Discards the free blocks of `runs`, ascending [first, end) pairs, a request at a time: as many
+  // free ranges as one takes, up to 64 MB in all, each request once the volume is idle. False if
+  // the device failed one.
+  base::Async<bool> discardWithin(Reader &reader,
+                                  const std::vector<std::pair<uint64_t, uint64_t>> &runs);
 
   // One object as a commit publishes it: as it was when the commit started, with unsettled blocks
   // replaced by what they replaced.

@@ -506,6 +506,12 @@ struct Volume::State {
   base::Async<bool> flushEverything();
   base::Task flusher();
 
+  // Has the format discard what its last commit freed (Format::discardFree), apart from the timer,
+  // whose writeback would otherwise wait for a pass that goes on only while the volume is idle.
+  // `discarding` keeps it to one pass at a time.
+  base::Task discardPass();
+  bool discarding = false;
+
   // Sets a file's length, growing its pages if needed. kBusy for shortening a program or library
   // something is running; kNoMemory for anything else that fails.
   base::Async<SystemCallError> resize(size_t index, uint64_t size);
@@ -3243,10 +3249,16 @@ base::Task Volume::State::flusher() {
     }
 
     // After the commit, which is what makes the blocks it replaced free.
-    if (active) {
-      (void)co_await format->discardFree(*reader);
+    if (active && !discarding) {
+      discarding = true;
+      executor.spawn(discardPass());
     }
   }
+}
+
+base::Task Volume::State::discardPass() {
+  (void)co_await format->discardFree(*reader);
+  discarding = false;
 }
 
 base::Async<SystemCallError> Volume::State::resize(size_t index, uint64_t size) {

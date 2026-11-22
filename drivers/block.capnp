@@ -15,6 +15,12 @@ enum Medium {
   nvme @5;
 }
 
+# Blocks of a device, `count` of them from `block`, in the numbering of the connection naming them.
+struct BlockRange {
+  block @0 :UInt64;
+  count @1 :UInt64;
+}
+
 interface Block {
   # `discards` says whether the device accepts `discard`. `maximumTransfer` is the most bytes one
   # read or write moves, beyond which the count it returns is short, or zero for no limit of the
@@ -56,16 +62,20 @@ interface Block {
   # not use kNoCall to conceal a failed flush on a device with pending volatile writes.
   flush @3 () -> ();
 
-  # Tells the device that `count` blocks at `block` hold nothing the caller will read, so a device
+  # Tells the device that the blocks of `ranges` hold nothing the caller will read, so a device
   # that maps blocks to storage, as a solid-state drive does, can stop preserving them. It is
   # advice: the device may keep them. Until written again, a discarded block reads as unspecified
-  # contents, which may be zeroes, what it held, or anything else.
+  # contents, which may be zeroes, what it held, or anything else. A device that takes several
+  # ranges in one command, as NVMe and ATA do, is sent as many of them at once as it takes.
   #
-  # The returned count may be short; ask again for the rest. Nothing orders a discard against a
-  # transfer of the same blocks that is in flight at the same time, so a caller must not overlap
-  # the two. kNoCall from a device whose info reports `discards` false, which a read-only one
-  # does; otherwise kInvalid for zero blocks and kOutOfBounds for a range past the end.
-  discard @6 (block :UInt64, count :UInt64) -> (discarded :UInt64);
+  # `discarded` counts the blocks discarded through the ranges in order: all of every range before
+  # the last one reached, and the start of that one. It may be short of them all; ask again for
+  # the rest. Nothing orders a discard against a transfer of the same blocks that is in flight at
+  # the same time, so a caller must not overlap the two. kNoCall from a device whose info reports
+  # `discards` false, which a read-only one does; otherwise kInvalid for no ranges, more than 256,
+  # or a range of zero blocks, and kOutOfBounds for a range past the end, all before any is
+  # discarded.
+  discard @6 (ranges :List(BlockRange)) -> (discarded :UInt64);
 
   # Opens another connection to the device that reaches only `count` blocks from `block`: its block
   # numbers count from there, its info reports `count` blocks and read-only if `readOnly` is set or

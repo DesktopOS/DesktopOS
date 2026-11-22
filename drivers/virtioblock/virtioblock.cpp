@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/discards.h"
 #include "../block/window.h"
 
 #include <virtio/pci.h>
@@ -76,7 +77,7 @@ constexpr uint64_t kFeatureFlush = uint64_t{1} << 9;
 constexpr uint64_t kFeatureDiscard = uint64_t{1} << 13;
 
 // One range a discard request names, in its payload. The device takes several at once, up to
-// max_discard_seg, but a Block.discard names one.
+// max_discard_seg.
 struct DiscardSegment {
   uint64_t sector;
   uint32_t sectors;
@@ -88,8 +89,10 @@ static_assert(sizeof(DiscardSegment) == 16);
 // The capacity's position in configuration space, in 512-byte sectors.
 constexpr size_t kConfigurationCapacity = 0;
 
-// The most sectors one discard request covers. Valid only with the discard feature.
+// The most sectors one segment of a discard request covers, and the most segments one names. Valid
+// only with the discard feature.
 constexpr size_t kConfigurationMaxDiscardSectors = 36;
+constexpr size_t kConfigurationMaxDiscardSegments = 40;
 
 // How many transfers may be outstanding at once, and how much each moves.
 //
@@ -214,8 +217,10 @@ struct BoundDevice {
   bool readOnly = false;
   bool flushes = false;
 
-  // How many sectors a discard request may cover, or zero for a device that takes none.
+  // How many sectors a discard segment may cover, or zero for a device that takes none, and how
+  // many segments one request may name, at most as many as a slot's payload holds.
   uint32_t discardMost = 0;
+  uint32_t discardSegments = 0;
 
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
 };
@@ -427,6 +432,11 @@ bool configure(BoundDevice &device) {
   device.discardMost = (settled & kFeatureDiscard)
                            ? device.transport->readConfiguration(kConfigurationMaxDiscardSectors)
                            : 0;
+  if (device.discardMost) {
+    auto segments = device.transport->readConfiguration(kConfigurationMaxDiscardSegments);
+    device.discardSegments = std::clamp<uint32_t>(
+        segments, 1, static_cast<uint32_t>(kSlotSize / sizeof(DiscardSegment)));
+  }
 
   // The capacity is in the device's configuration space rather than a transport register, in
   // 512-byte sectors regardless of the device's block size.
@@ -558,29 +568,20 @@ public:
     co_return;
   }
 
-  // One request naming one range, in the slot's payload, at most discardMost sectors long.
+  // One request naming as many of the ranges as it takes, in the slot's payload, each segment at
+  // most discardMost sectors long.
   desktop::base::rpc::Handled discard(DiscardContext context) override {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-
     if (!device_.discardMost || device_.readOnly || window_.readOnly()) {
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
 
-    if (!count) {
-      context.fail(desktop::SystemCallError::kInvalid);
-      co_return;
-    }
-
-    if (auto status = window_.place(block, count, device_.capacity, true, block);
+    std::vector<desktop::block::Range> ranges;
+    if (auto status = desktop::block::placeDiscards(context.params().getRanges(), window_,
+                                                    device_.capacity, ranges);
         status != desktop::SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
-    }
-
-    if (count > device_.discardMost) {
-      count = device_.discardMost;
     }
 
     auto index = co_await claim();
@@ -594,14 +595,18 @@ public:
     slot.request->reserved = 0;
     slot.request->sector = 0;
 
-    auto *segment = reinterpret_cast<DiscardSegment *>(slot.payload);
-    segment->sector = block;
-    segment->sectors = static_cast<uint32_t>(count);
-    segment->flags = 0;
+    uint32_t used = 0;
+    auto count = desktop::block::packDiscards(
+        ranges, device_.discardSegments, device_.discardMost, UINT64_MAX,
+        [&](uint64_t first, uint64_t sectors) {
+          DiscardSegment segment{first, static_cast<uint32_t>(sectors), 0};
+          memcpy(slot.payload + used * sizeof(segment), &segment, sizeof(segment));
+          ++used;
+        });
 
     desktop::virtio::Queue::Buffer buffers[] = {
         {slot.requestAddress, sizeof(Request), false},
-        {slot.payloadAddress, sizeof(DiscardSegment), false},
+        {slot.payloadAddress, used * static_cast<uint32_t>(sizeof(DiscardSegment)), false},
         {slot.statusAddress, 1, true},
     };
 

@@ -344,8 +344,9 @@ base::Async<bool> discard(Disk &disk, uint64_t first, uint64_t end) {
   auto at = first;
   while (at < end) {
     auto request = disk.block->discardRequest();
-    request.setBlock(at);
-    request.setCount(end - at);
+    auto range = request.initRanges(1)[0];
+    range.setBlock(at);
+    range.setCount(end - at);
     auto answer = co_await request.send();
     if (!answer.ok() || !answer.results().getDiscarded()) {
       if (answer.status() != SystemCallError::kNoCall) {

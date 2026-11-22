@@ -431,17 +431,24 @@ or a snapshot reaches. A discarded block reads as
 unspecified contents, and desktopfs never reads a free one. If a bug made it read
 one, the pointer's checksum would catch it, but nothing would recover the data.
 
-The pass runs on the writeback timer after its commit (`flusher` in
-[volume.cpp](../library/filesystem/volume.cpp)). It sends nothing until a
+The pass starts after the writeback timer's commit, as a task of its own, one at a
+time (`flusher` and `discardPass` in
+[volume.cpp](../library/filesystem/volume.cpp)), so the timer's next writeback does
+not wait for it. It sends nothing until a
 megabyte of blocks has been freed since the last pass, so a volume that changes a
 little at a time does not send a discard for every block a commit replaces. The
 first pass after mount covers every free block, since nothing records what earlier
 mounts discarded. So does a pass after more than 65536 blocks were freed, since past
-that the list of freed blocks gives way to the free map. Runs of free blocks go to the device in pieces of up to 64 MB. While the
-device works on a piece, its blocks are marked used so nothing allocates and writes
+that the list of freed blocks gives way to the free map. Runs of free blocks go to the
+device in requests of up to 256 runs and 64 MB in all, which a device taking several
+ranges a command (NVMe, ATA, virtio) discards in one; a fragmented volume's first pass
+was otherwise a request per free run. Each request waits until the volume's executor
+has nothing else to do ([`Executor::idle`](../library/executor.md#background-work)),
+so the page faults and file calls it serves go first. While the
+device works on a request, its blocks are marked used so nothing allocates and writes
 them, and `committing_` is held so no commit writes the map with them marked.
-An allocation that finds the volume full waits for the piece rather than failing,
-and the free space `statvfs` and `Stats.space` report counts the piece as free, as
+An allocation that finds the volume full waits for the request rather than failing,
+and the free space `statvfs` and `Stats.space` report counts its blocks as free, as
 does the check that refuses a write growing a file by more than the volume has free (made
 for growth of a megabyte or more). That check commits and looks again before refusing, since blocks freed since the last
 commit are not counted free until one releases them; allocation commits for them the same way

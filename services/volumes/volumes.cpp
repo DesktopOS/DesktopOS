@@ -39,6 +39,9 @@
 namespace desktop::volumes {
 namespace {
 
+// The most ranges one Block.discard names (drivers/block.capnp).
+constexpr unsigned kMostDiscardRanges = 256;
+
 // Both partitioning schemes are read, since both are used: UEFI machines use a GUID partition
 // table, and the Raspberry Pi firmware reads only a master boot record. A GPT is identified by a
 // protective MBR whose single entry covers the disk; any other MBR is read as an MBR. See
@@ -363,33 +366,41 @@ public:
   }
 
   base::rpc::Handled discard(DiscardContext context) override {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
+    auto ranges = context.params().getRanges();
 
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
-    // Refused here as the disk would, so the answer does not depend on the range.
+    // Refused here as the disk would, so the answer does not depend on the ranges.
     if (!disk_.discards) {
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
 
-    if (!count) {
+    if (!ranges.size() || (ranges.size() > kMostDiscardRanges)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
-    if (!within(block, count)) {
-      context.fail(SystemCallError::kOutOfBounds);
-      co_return;
+    auto request = block_.discardRequest();
+    auto forwarded = request.initRanges(ranges.size());
+    for (unsigned index = 0; index < ranges.size(); ++index) {
+      auto block = ranges[index].getBlock();
+      auto count = ranges[index].getCount();
+      if (!count) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      if (!within(block, count)) {
+        context.fail(SystemCallError::kOutOfBounds);
+        co_return;
+      }
+      forwarded[index].setBlock(first_ + block);
+      forwarded[index].setCount(count);
     }
 
-    auto request = block_.discardRequest();
-    request.setBlock(first_ + block);
-    request.setCount(count);
     auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);

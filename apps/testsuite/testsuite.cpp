@@ -15729,27 +15729,37 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              described.results().getReadOnly() ? ", read only" : "", discards ? ", discards" : "");
 
       // Only requests the device must refuse, since these disks hold the volumes the system runs
-      // from. A device that discards checks the range first; one that does not refuses whatever is
-      // asked. The volume tests show discards reaching a disk.
-      auto discardOf = [&disk](uint64_t at, uint64_t count) {
+      // from: each pairs a bad range with a good one, which is not discarded either, since a device
+      // that discards checks every range first. One that does not refuses whatever is asked. The
+      // volume tests show discards reaching a disk.
+      auto discardOf = [&disk](std::vector<std::pair<uint64_t, uint64_t>> ranges) {
         auto request = disk.discardRequest();
-        request.setBlock(at);
-        request.setCount(count);
+        auto list = request.initRanges(static_cast<unsigned>(ranges.size()));
+        for (unsigned index = 0; index < ranges.size(); ++index) {
+          list[index].setBlock(ranges[index].first);
+          list[index].setCount(ranges[index].second);
+        }
         return request.send();
       };
-      auto none = co_await discardOf(0, 0);
-      auto past = co_await discardOf(blocks, 1);
-      auto across = co_await discardOf(blocks - 1, 2);
+      auto empty = co_await discardOf({});
+      auto none = co_await discardOf({{blocks - 1, 1}, {0, 0}});
+      auto past = co_await discardOf({{blocks - 1, 1}, {blocks, 1}});
+      auto across = co_await discardOf({{blocks - 1, 2}});
+      auto tooMany = co_await discardOf(std::vector<std::pair<uint64_t, uint64_t>>(
+          257, std::pair<uint64_t, uint64_t>{blocks, 1}));
       auto expected = [discards](desktop::SystemCallError status, desktop::SystemCallError wanted) {
         return status == (discards ? wanted : desktop::SystemCallError::kNoCall);
       };
-      if (!expected(none.status(), desktop::SystemCallError::kInvalid) ||
+      if (!expected(empty.status(), desktop::SystemCallError::kInvalid) ||
+          !expected(none.status(), desktop::SystemCallError::kInvalid) ||
           !expected(past.status(), desktop::SystemCallError::kOutOfBounds) ||
-          !expected(across.status(), desktop::SystemCallError::kOutOfBounds)) {
-        debugf("  %s answered discards of nothing, past its end and across it with %ld, %ld and "
-               "%ld.\n",
-               name.cStr(), static_cast<long>(none.status()), static_cast<long>(past.status()),
-               static_cast<long>(across.status()));
+          !expected(across.status(), desktop::SystemCallError::kOutOfBounds) ||
+          !expected(tooMany.status(), desktop::SystemCallError::kInvalid)) {
+        debugf("  %s answered discards of no ranges, of nothing, past its end, across it and of "
+               "257 ranges with %ld, %ld, %ld, %ld and %ld.\n",
+               name.cStr(), static_cast<long>(empty.status()), static_cast<long>(none.status()),
+               static_cast<long>(past.status()), static_cast<long>(across.status()),
+               static_cast<long>(tooMany.status()));
         ++failures;
       }
 

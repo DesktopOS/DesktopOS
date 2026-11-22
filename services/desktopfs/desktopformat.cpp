@@ -2809,21 +2809,21 @@ base::Async<bool> DesktopFormat::discardFree(Reader &reader) {
   undiscarded_ = {};
   undiscardedAll_ = false;
 
-  for (const auto &[first, end] : runs) {
-    if (!co_await discardWithin(reader, first, end)) {
-      // Most likely the volume going away. A device that fails discards is not asked again, since
-      // nothing depends on them.
-      base::logWarning("Discarding free blocks failed; this volume sends no more discards.");
-      discards_ = false;
-      undiscarded_ = {};
-      co_return false;
-    }
+  if (!co_await discardWithin(reader, runs)) {
+    // Most likely the volume going away. A device that fails discards is not asked again, since
+    // nothing depends on them.
+    base::logWarning("Discarding free blocks failed; this volume sends no more discards.");
+    discards_ = false;
+    undiscarded_ = {};
+    co_return false;
   }
 
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::discardWithin(Reader &reader, uint64_t first, uint64_t end) {
+base::Async<bool>
+DesktopFormat::discardWithin(Reader &reader,
+                             const std::vector<std::pair<uint64_t, uint64_t>> &runs) {
   // The most blocks marked at once, which bounds how long a commit waits for a discard: 64 MB.
   constexpr uint64_t kPiece = 16384;
 
@@ -2838,44 +2838,69 @@ base::Async<bool> DesktopFormat::discardWithin(Reader &reader, uint64_t first, u
     }
   };
 
-  end = std::min(end, superblock_.blockCount);
-  for (auto at = first; at < end;) {
+  size_t run = 0;
+  auto at = runs.empty() ? uint64_t{0} : runs.front().first;
+  while (run < runs.size()) {
+    // Background work, which waits until the volume has nothing else to do, so the page faults
+    // and file calls it serves meanwhile go first.
+    co_await reader.executor().idle();
+
     // A discarded block is marked used while the device works on it, so nothing allocates and
     // writes it meanwhile, which the device would not order against the discard. committing_ is
     // held for as long, so no commit writes the map with it marked: a volume stopped then would
     // have lost the block for good.
     auto held = co_await committing_->lock();
 
-    // Only what is free now, since blocks may have been taken while this waited.
-    while ((at < end) && used(at)) {
-      at = ((at % 8) || (freeMap_[at / 8] != 0xff)) ? (at + 1) : (at + 8);
+    // As many free ranges as one request takes, from where the last stopped, and only what is free
+    // now, since blocks may have been taken while this waited.
+    std::vector<std::pair<uint64_t, uint64_t>> taken;
+    std::vector<Reader::Range> ranges;
+    uint64_t total = 0;
+    while ((run < runs.size()) && (ranges.size() < Reader::kDiscardRanges) && (total < kPiece)) {
+      auto end = std::min(runs[run].second, superblock_.blockCount);
+      at = std::max(at, runs[run].first);
+      while ((at < end) && used(at)) {
+        at = ((at % 8) || (freeMap_[at / 8] != 0xff)) ? (at + 1) : (at + 8);
+      }
+
+      if (at >= end) {
+        if (++run < runs.size()) {
+          at = runs[run].first;
+        }
+        continue;
+      }
+
+      auto stop = at;
+      while ((stop < end) && (total + (stop - at) < kPiece) && !used(stop)) {
+        ++stop;
+      }
+
+      mark(at, stop, true);
+      taken.emplace_back(at, stop);
+      ranges.push_back({deviceBlock(at), (stop - at) * perBlock_});
+      total += stop - at;
+      at = stop;
     }
 
-    auto stop = at;
-    while ((stop < end) && (stop - at < kPiece) && !used(stop)) {
-      ++stop;
-    }
-
-    if (at == stop) {
+    if (ranges.empty()) {
       break;
     }
 
-    auto count = stop - at;
-    mark(at, stop, true);
-    free_ -= count;
-    discarding_ += count;
+    free_ -= total;
+    discarding_ += total;
 
-    auto ok = co_await reader.discard(deviceBlock(at), count * perBlock_);
+    auto ok = co_await reader.discard(ranges);
 
-    mark(at, stop, false);
-    free_ += count;
-    discarding_ -= count;
+    for (const auto &[from, to] : taken) {
+      mark(from, to, false);
+    }
+    free_ += total;
+    discarding_ -= total;
     if (!ok) {
       co_return false;
     }
 
-    discarded_ += count;
-    at = stop;
+    discarded_ += total;
   }
 
   co_return true;

@@ -591,23 +591,28 @@ controller copies.
 
 ## Discarding blocks
 
-`Block.discard` tells a device that a range of blocks holds nothing the caller will
-read, so a solid-state device can stop preserving it; `Block.info` reports whether a
-device accepts it. See [block.capnp](block.capnp) for the contract. desktopfs
+`Block.discard` tells a device that ranges of blocks, up to 256 of them, hold nothing
+the caller will read, so a solid-state device can stop preserving them; `Block.info`
+reports whether a device accepts it. See [block.capnp](block.capnp) for the contract,
+and [discards.h](block/discards.h) for the checking and packing the drivers share. desktopfs
 discards the blocks it frees (see
 [storage.md](../services/storage.md#discarding-free-blocks)), and sysinstall the
 part of a system slot past the volume it writes.
 
+Each driver puts as many of the call's ranges in one command as the command takes,
+splitting a range longer than one entry allows, and answers how many blocks that
+covered; the caller asks again for the rest.
+
 | Driver | Discards with | Most per call |
 |---|---|---|
-| VirtioBlock | A discard request with one range, when the device offers `VIRTIO_BLK_F_DISCARD` | The device's `max_discard_sectors` |
-| Nvme | Dataset Management with Deallocate and one range, when Identify Controller's ONCS reports it | 1 GB, so a command finishes well within the watchdog's five seconds |
-| AtaDisk | DATA SET MANAGEMENT's TRIM function with one 512-byte list of 64 ranges, on a 48-bit device whose IDENTIFY word 169 reports it | 64 × 65535 sectors |
+| VirtioBlock | A discard request, when the device offers `VIRTIO_BLK_F_DISCARD` | The device's `max_discard_seg` segments of `max_discard_sectors` each |
+| Nvme | Dataset Management with Deallocate, when Identify Controller's ONCS reports it | 256 ranges and 1 GB in all, so a command finishes well within the watchdog's five seconds |
+| AtaDisk | DATA SET MANAGEMENT's TRIM function with one 512-byte list, on a 48-bit device whose IDENTIFY word 169 reports it | 64 entries of 65535 sectors |
 | UsbStorage, RamDisk | Nothing: `kNoCall` | |
 
 AtaDisk sends the non-queued command, as it does everything; the queued form is
-unreliable on many drives. The Volumes service checks the range against the
-partition and forwards it.
+unreliable on many drives. The Volumes service checks the ranges against the
+partition and forwards them.
 
 QEMU's writable volume drive is given `discard=unmap`, so a discard punches a hole
 in `Data.img` and the range reads back as zeroes. Whether a discard reaches the host

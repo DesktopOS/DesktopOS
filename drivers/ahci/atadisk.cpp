@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/discards.h"
 #include "../block/window.h"
 
 #include <algorithm>
@@ -485,18 +486,11 @@ public:
     co_return;
   }
 
-  // One TRIM of up to a list's worth of ranges, each as long as a range can be.
+  // One TRIM of up to a list's worth of entries, each as long as an entry can be, taken from the
+  // ranges in order.
   base::rpc::Handled discard(DiscardContext context) override {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-
     if (!device_.trims) {
       context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-
-    if (!count) {
-      context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
@@ -509,19 +503,23 @@ public:
       co_return;
     }
 
-    if (auto status = window_.place(block, count, device_.blockCount, true, block);
+    std::vector<block::Range> ranges;
+    if (auto status =
+            block::placeDiscards(context.params().getRanges(), window_, device_.blockCount, ranges);
         status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
     }
 
-    count = std::min(count, kTrimRanges * kTrimRangeSectors);
-
     auto held = co_await device_.trimLock->lock();
-    for (size_t range = 0; range < kTrimRanges; ++range) {
-      auto at = range * kTrimRangeSectors;
-      auto length = (at < count) ? std::min(count - at, kTrimRangeSectors) : 0;
-      device_.trimList[range] = length ? ((block + at) | (length << 48)) : 0;
+    size_t used = 0;
+    auto count =
+        block::packDiscards(ranges, kTrimRanges, kTrimRangeSectors, kTrimRanges * kTrimRangeSectors,
+                            [&](uint64_t first, uint64_t sectors) {
+                              device_.trimList[used++] = first | (sectors << 48);
+                            });
+    for (auto entry = used; entry < kTrimRanges; ++entry) {
+      device_.trimList[entry] = 0;
     }
 
     auto request = device_.port->commandRequest();

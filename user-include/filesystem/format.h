@@ -232,13 +232,23 @@ public:
   // rather than commit.
   base::Async<bool> flush();
 
-  // Tells the device that a run of blocks holds nothing the format will read again, so a
-  // solid-state device can stop preserving it. Until written again, the blocks read as
-  // unspecified contents. See Block.discard in drivers/block.capnp.
+  // `count` blocks from `block`, in the device's blocks.
+  struct Range {
+    uint64_t block = 0;
+    uint64_t count = 0;
+  };
+
+  // The most ranges one discard() sends to the device at once.
+  static constexpr size_t kDiscardRanges = 256;
+
+  // Tells the device that runs of blocks hold nothing the format will read again, so a solid-state
+  // device can stop preserving them. Until written again, the blocks read as unspecified contents.
+  // Up to kDiscardRanges ranges go to the device in one request, which a device that takes several
+  // ranges a command discards together. See Block.discard in drivers/block.capnp.
   //
   // The caller must not be transferring any of these blocks at the same time. False if the device
   // does not discard, refused or failed.
-  base::Async<bool> discard(uint64_t block, uint64_t count);
+  base::Async<bool> discard(const std::vector<Range> &ranges);
 
   // Fills a run of blocks with zeroes.
   //
@@ -623,8 +633,10 @@ public:
   }
 
   // Tells the device which free blocks it need not keep, through Reader::discard, for a device that
-  // discards. Called by the library after the writeback timer's commit, so a format sends what
-  // accumulated in a pass rather than a command per freed block. False if a discard failed.
+  // discards. Started by the library after the writeback timer's commit, as a task of its own and
+  // one at a time, so a format sends what accumulated in a pass rather than a command per freed
+  // block, and the timer's next writeback does not wait for it. A pass may wait for idle time
+  // (Executor::idle). False if a discard failed.
   virtual base::Async<bool> discardFree(Reader &reader) {
     (void)reader;
     co_return true;

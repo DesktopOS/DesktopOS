@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/discards.h"
 #include "../block/window.h"
 
 #include <pci/pci.h>
@@ -33,6 +34,7 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <device.capnp.h>
@@ -176,6 +178,10 @@ static_assert(sizeof(DatasetRange) == 16);
 // The most one discard deallocates, in bytes. A range could name four billion blocks, but a
 // controller may take time in proportion, and the watchdog allows each command five seconds.
 constexpr uint64_t kDiscardMost = uint64_t{1} << 30;
+
+// The most ranges one Dataset Management names: 256, which fill the one page prp1 points at.
+constexpr size_t kDatasetRanges = kPageSize / sizeof(DatasetRange);
+static_assert(kDatasetRanges == 256);
 
 // Identify Controller fields for power states: the number of states less one, whether autonomous
 // transitions are supported, and the first of 32 descriptors (5.17.2.1, figure 276).
@@ -641,29 +647,22 @@ public:
     co_return;
   }
 
-  // Dataset Management with Deallocate, naming one range in the slot's payload.
+  // Dataset Management with Deallocate, naming as many of the ranges as one command takes in the
+  // slot's payload.
   base::rpc::Handled discard(rpc::Block::Service::DiscardContext context,
                              const block::Window &window) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-
     if (!disk_.deallocates || window.readOnly()) {
       context.fail(SystemCallError::kNoCall);
       co_return;
     }
 
-    if (!count) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-
-    if (auto status = window.place(block, count, disk_.capacity, true, block);
+    std::vector<block::Range> ranges;
+    if (auto status =
+            block::placeDiscards(context.params().getRanges(), window, disk_.capacity, ranges);
         status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
     }
-
-    count = std::min<uint64_t>(count, kDiscardMost / disk_.blockSize);
 
     auto index = co_await SlotAwaiter(*this);
     if (index == kNoSlot) {
@@ -672,22 +671,27 @@ public:
     }
 
     auto &slot = slots_[index];
-    DatasetRange range{0, static_cast<uint32_t>(count), block};
-    memcpy(slot.payload, &range, sizeof(range));
+    size_t used = 0;
+    auto count =
+        block::packDiscards(ranges, kDatasetRanges, UINT32_MAX, kDiscardMost / disk_.blockSize,
+                            [&](uint64_t first, uint64_t blocks) {
+                              DatasetRange range{0, static_cast<uint32_t>(blocks), first};
+                              memcpy(slot.payload + used * sizeof(range), &range, sizeof(range));
+                              ++used;
+                            });
 
     // Dword 10 is the number of ranges less one.
     Command command{};
     command.dword0 = kDatasetManagement;
     command.namespaceId = disk_.id;
     command.prp1 = slot.payloadAddress;
-    command.dword10 = 0;
+    command.dword10 = static_cast<uint32_t>(used - 1);
     command.dword11 = kDatasetDeallocate;
 
     auto status = co_await issueTransfer(index, command);
     if (status != SystemCallError::kSuccess) {
-      base::logError("%s failed to deallocate %llu blocks at %llu.", name_.c_str(),
-                     static_cast<unsigned long long>(count),
-                     static_cast<unsigned long long>(block));
+      base::logError("%s failed to deallocate %llu blocks in %zu ranges.", name_.c_str(),
+                     static_cast<unsigned long long>(count), used);
       context.fail(status);
       co_return;
     }

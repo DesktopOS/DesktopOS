@@ -6,6 +6,7 @@
  *   Reading a volume
  *   Desktop File System Library
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/handle.h>
 #include <base/rpc/client.h>
@@ -601,29 +602,52 @@ base::Async<bool> Reader::flush() {
   co_return answer.ok() || (answer.status() == SystemCallError::kNoCall);
 }
 
-base::Async<bool> Reader::discard(uint64_t block, uint64_t count) {
+base::Async<bool> Reader::discard(const std::vector<Range> &ranges) {
   if (!state_->active || !discards_) {
     co_return false;
   }
 
   // Whatever the cache holds for these blocks is no longer what the device would return.
-  state_->cacheDrop(block, count);
+  for (const auto &range : ranges) {
+    state_->cacheDrop(range.block, range.count);
+  }
 
-  for (uint64_t done = 0; done < count;) {
+  // The device answers how far through the ranges it got, in blocks; the next request starts there.
+  size_t next = 0;
+  uint64_t into = 0;
+  while (next < ranges.size()) {
     auto request = state_->block->discardRequest();
-    request.setBlock(block + done);
-    request.setCount(count - done);
+    auto sending = std::min(ranges.size() - next, kDiscardRanges);
+    auto list = request.initRanges(static_cast<unsigned>(sending));
+    uint64_t asked = 0;
+    for (size_t index = 0; index < sending; ++index) {
+      const auto &range = ranges[next + index];
+      auto skip = index ? 0 : into;
+      list[index].setBlock(range.block + skip);
+      list[index].setCount(range.count - skip);
+      asked += range.count - skip;
+    }
+
     auto answer = co_await request.send();
     if (!answer.ok() || !state_->active) {
       co_return false;
     }
 
     auto discarded = answer.results().getDiscarded();
-    if (!discarded || (discarded > count - done)) {
+    if (!discarded || (discarded > asked)) {
       co_return false;
     }
 
-    done += discarded;
+    discarded += into;
+    while (discarded && (next < ranges.size())) {
+      auto whole = ranges[next].count;
+      if (discarded < whole) {
+        break;
+      }
+      discarded -= whole;
+      ++next;
+    }
+    into = discarded;
   }
 
   co_return true;
