@@ -1,0 +1,15 @@
+{
+  "program": "Activity",
+  "uses": ["windows", "open", "stats", "power.status", "loader:signal"],
+  "application": {
+    "launch": [
+      {
+        "name": "Activity",
+        "keywords": ["monitor", "task manager", "system monitor", "kill", "end process", "resources", "performance", "processes", "threads", "processor", "cpu", "memory", "gpu", "power", "battery"],
+        "icon": "activity"
+      }
+    ],
+    "opens": { "schemes": ["activity"] },
+    "instances": "single"
+  }
+}

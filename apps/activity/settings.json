@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Monitor",
-  "description": "How often Monitor reads what the machine is doing. A change reaches an open window at once.",
+  "title": "Activity",
+  "description": "How often Activity reads what the machine is doing. A change reaches an open window at once.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -20,7 +20,7 @@
     "shortcuts": {
       "type": "object",
       "title": "Keyboard shortcuts",
-      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"page-memory\": \"Ctrl+M\". An empty value leaves a command without keys. apps/monitor/README.md lists the commands.",
+      "description": "Keys for the window's commands in place of their own, by command id, written as menus show keys: \"page-memory\": \"Ctrl+M\". An empty value leaves a command without keys. apps/activity/README.md lists the commands.",
       "x-ui-entry-noun": "command",
       "default": {},
       "additionalProperties": {

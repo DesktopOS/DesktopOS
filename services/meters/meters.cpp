@@ -31,7 +31,7 @@
 #include <vector>
 
 // The meters on the bar: the processors', memory's and GPU's use as graphs, each under its own
-// bar. name while system.meters shows it, read and reckoned as Monitor does. See
+// bar. name while system.meters shows it, read and reckoned as Activity does. See
 // services/meters.md.
 namespace desktop::meters {
 namespace {
@@ -68,7 +68,7 @@ private:
 
     base::Async<bar::Form> activate(std::string entry) override {
       if (entry == kOpen) {
-        co_await owner.openMonitor(keyOf(meter));
+        co_await owner.openActivity(keyOf(meter));
       } else if (entry == kHide) {
         owner.save(keyOf(meter), false);
       }
@@ -105,8 +105,8 @@ private:
       if (!anyShown()) {
         // Nothing to draw: no readings, and a fresh history once a meter is shown again.
         reader_->stop();
-        reader_ = std::make_unique<monitor::Reader>();
-        model_ = monitor::Model();
+        reader_ = std::make_unique<activity::Reader>();
+        model_ = activity::Model();
         co_await changed_;
         continue;
       }
@@ -171,9 +171,9 @@ private:
     settingsChanged();
   }
 
-  // Opens Monitor on a meter's page, through the Open service as a monitor: URL, as the launcher
+  // Opens Activity on a meter's page, through the Open service as an activity: URL, as the launcher
   // would open it.
-  base::Async<bool> openMonitor(std::string page) {
+  base::Async<bool> openActivity(std::string page) {
     auto opened = co_await base::openService(executor_, "open");
     if (!opened.ok()) {
       base::logError("The Open service is unavailable (%ld).", static_cast<long>(opened.status()));
@@ -183,12 +183,12 @@ private:
     rpc::Open::Client broker(transport);
     transport.start();
     auto request = broker.urlRequest();
-    auto url = "monitor:" + page;
+    auto url = "activity:" + page;
     request.setUrl(url.c_str());
     auto answer = co_await request.send();
     transport.stop();
     if (!answer.ok()) {
-      base::logError("Could not open Monitor (%ld).", static_cast<long>(answer.status()));
+      base::logError("Could not open Activity (%ld).", static_cast<long>(answer.status()));
       co_return false;
     }
     co_return true;
@@ -199,8 +199,8 @@ private:
   bool started_ = false;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
-  std::unique_ptr<monitor::Reader> reader_ = std::make_unique<monitor::Reader>();
-  monitor::Model model_;
+  std::unique_ptr<activity::Reader> reader_ = std::make_unique<activity::Reader>();
+  activity::Model model_;
   base::Timer timer_;
   std::vector<std::unique_ptr<Item>> items_;
 };

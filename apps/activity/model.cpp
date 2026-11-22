@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   What Monitor shows
+ *   What Activity shows
  *   Desktop Applications
  **********************************************************/
 #include "model.h"
@@ -11,7 +11,7 @@
 #include <text.h>
 #include <unordered_map>
 
-namespace desktop::monitor {
+namespace desktop::activity {
 namespace {
 
 // `part` of `whole`, kept from 0 to 1, since counters read a moment apart can overshoot.
@@ -283,4 +283,4 @@ std::string programName(const std::string &application) {
              ? application.substr(slash + 1)
              : application;
 }
-} // namespace desktop::monitor
+} // namespace desktop::activity

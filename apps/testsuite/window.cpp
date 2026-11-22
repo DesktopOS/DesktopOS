@@ -2713,7 +2713,7 @@ int testWindowPresentation() {
     removeSettingsTree(root);
     failures += test.failures;
   }
-  for (const char *program : {"Settings", "Shell", "Files", "Editor", "Viewer", "Monitor"}) {
+  for (const char *program : {"Settings", "Shell", "Files", "Editor", "Viewer", "Activity"}) {
     const char *arguments[] = {program, "--smoke"};
     base::SpawnRequest request;
     request.name = program;
@@ -2743,8 +2743,8 @@ int testWindowPresentation() {
     }
   }
   // An application's settings window: the same form, over the Terminal's own domain, the
-  // Editor's, the Viewer's and Monitor's.
-  for (const char *program : {"Editor", "Viewer", "Monitor"}) {
+  // Editor's, the Viewer's and Activity's.
+  for (const char *program : {"Editor", "Viewer", "Activity"}) {
     const char *arguments[] = {program, "--settings", "--smoke"};
     base::SpawnRequest request;
     request.name = program;

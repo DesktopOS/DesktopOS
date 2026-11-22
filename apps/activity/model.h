@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   What Monitor shows
+ *   What Activity shows
  *   Desktop Applications
  **********************************************************/
 #pragma once
@@ -15,15 +15,15 @@
 #include <string>
 #include <vector>
 
-// What Monitor shows, worked out from the readings it takes: the shares of time and the rates that
+// What Activity shows, worked out from the readings it takes: the shares of time and the rates that
 // two readings in a row give, and the histories its graphs draw. Nothing here reads a service, so
-// it is tested on the build machine. See apps/monitor/README.md.
-namespace desktop::monitor {
+// it is tested on the build machine. See apps/activity/README.md.
+namespace desktop::activity {
 
 // How many readings a history keeps, which a graph draws across its width.
 inline constexpr size_t kHistory = 60;
 
-// One reading of everything Monitor shows, as the services gave it.
+// One reading of everything Activity shows, as the services gave it.
 struct Sample {
   // The uptime the processors were read at, which the processes' times are differenced against.
   uint64_t upMicroseconds = 0;
@@ -195,4 +195,4 @@ std::optional<float> wattHours(const power::Battery &battery, uint32_t figure);
 
 // A program's name as the GPU driver gives it, without its directory, or "the driver" for none.
 std::string programName(const std::string &application);
-} // namespace desktop::monitor
+} // namespace desktop::activity

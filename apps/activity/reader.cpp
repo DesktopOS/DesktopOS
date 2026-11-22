@@ -3,13 +3,13 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Taking Monitor's readings
+ *   Taking Activity's readings
  *   Desktop Applications
  **********************************************************/
 #include "reader.h"
 #include <utility>
 
-namespace desktop::monitor {
+namespace desktop::activity {
 
 void Reader::start() {
   if (!thread_.joinable()) {
@@ -82,4 +82,4 @@ Sample Reader::take(const Asked &asked) {
   }
   return sample;
 }
-} // namespace desktop::monitor
+} // namespace desktop::activity

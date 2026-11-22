@@ -670,12 +670,6 @@ program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root 
 app_programs += ['graphitepresent']
 package_manifests += files('vulkan/graphitepresent.json')
 
-# top is the one with a launcher entry (apps/shell/launcher.md#application-entries); the Loader opens
-# it in a Terminal, since it does not use windows.
-stats_applications = {
-  'top': ', "application": { "launch": [{ "name": "top", "keywords": ["processes", "activity", "task manager", "monitor"], "icon": "top" }] }',
-}
-
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
@@ -684,7 +678,7 @@ foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   package_manifests += configure_file(
     input: 'stats/manifest.json.in',
     output: name + '.json',
-    configuration: {'PROGRAM': name, 'APPLICATION': stats_applications.get(name, '')},
+    configuration: {'PROGRAM': name},
   )
 endforeach
 
@@ -1224,21 +1218,21 @@ app_programs += ['Editor']
 package_manifests += files('editor/editor.json')
 
 # What the machine is doing, in a window: its processes and their threads, and the processors',
-# memory's, GPUs' and power's use over time; see apps/monitor/README.md. It formats figures as the
+# memory's, GPUs' and power's use over time; see apps/activity/README.md. It formats figures as the
 # statistics tools do, with their text source.
 program_sources += {
-  'Monitor': files('monitor/main.cpp', 'monitor/model.cpp', 'monitor/reader.cpp') + stats_text_source,
+  'Activity': files('activity/main.cpp', 'activity/model.cpp', 'activity/reader.cpp') + stats_text_source,
 }
-program_libraries += {'Monitor': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
-program_schemas += {'Monitor': ['keyboard', 'pointer', 'open', 'service_registry', 'loader']}
-program_extra_flags += {'Monitor': skia_public_flags + stats_include_flags}
-app_programs += ['Monitor']
-package_manifests += files('monitor/monitor.json')
+program_libraries += {'Activity': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
+program_schemas += {'Activity': ['keyboard', 'pointer', 'open', 'service_registry', 'loader']}
+program_extra_flags += {'Activity': skia_public_flags + stats_include_flags}
+app_programs += ['Activity']
+package_manifests += files('activity/activity.json')
 
-# The shares, rates and histories Monitor works out from its readings.
-monitor_model_test = executable(
-  'monitor-model-test',
-  files('monitor/model_test.cpp', 'monitor/model.cpp') + stats_text_source,
+# The shares, rates and histories Activity works out from its readings.
+activity_model_test = executable(
+  'activity-model-test',
+  files('activity/model_test.cpp', 'activity/model.cpp') + stats_text_source,
   native: true,
   cpp_args: [
     '-std=gnu++23',
@@ -1246,7 +1240,7 @@ monitor_model_test = executable(
     '-I' + meson.project_source_root() / 'common-include',
   ] + stats_include_flags + first_party_warning_flags,
 )
-test('monitor model', monitor_model_test)
+test('activity model', activity_model_test)
 
 # Shows pictures, films, recordings and documents in a window, one at a time, through the same pane
 # and helper as a preview; see apps/viewer/README.md.

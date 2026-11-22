@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Monitor
+ *   Activity
  *   Desktop Applications
  **********************************************************/
 #include "model.h"
@@ -38,11 +38,11 @@
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
 
-// Monitor: what the machine is doing, in a window. See apps/monitor/README.md.
-namespace desktop::monitor {
+// Activity: what the machine is doing, in a window. See apps/activity/README.md.
+namespace desktop::activity {
 namespace {
 
-// The pages, in the order of their tabs, by the key the monitor: scheme and the commands name them
+// The pages, in the order of their tabs, by the key the activity: scheme and the commands name them
 // by.
 const std::vector<ui::TabPage> kPages = {{"processes", "Processes"},
                                          {"processor", "Processor"},
@@ -50,10 +50,10 @@ const std::vector<ui::TabPage> kPages = {{"processes", "Processes"},
                                          {"gpu", "GPU"},
                                          {"power", "Power"}};
 
-// The scheme that opens Monitor on a page: monitor:memory.
-constexpr std::string_view kScheme = "monitor:";
+// The scheme that opens Activity on a page: activity:memory.
+constexpr std::string_view kScheme = "activity:";
 
-// The page a monitor: URL names, or empty for none.
+// The page an activity: URL names, or empty for none.
 std::string pageOf(std::string_view url) {
   if (!url.starts_with(kScheme)) {
     return {};
@@ -151,11 +151,11 @@ float wattsCeiling(float highest) {
 
 // ---- The window ----
 
-class Monitor {
+class Activity {
   // Counts a coroutine of this application's, so stopping waits for it.
   struct Work {
-    Monitor &owner;
-    explicit Work(Monitor &owner) : owner(owner) { ++owner.work_; }
+    Activity &owner;
+    explicit Work(Activity &owner) : owner(owner) { ++owner.work_; }
     ~Work() {
       --owner.work_;
       owner.stopIfIdle();
@@ -163,13 +163,13 @@ class Monitor {
   };
 
 public:
-  Monitor(base::Executor &executor, std::string page, bool smoke)
+  Activity(base::Executor &executor, std::string page, bool smoke)
       : executor_(executor), smoke_(smoke),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),
         menu_(executor, host.window(), commands_, appearance_.current(),
-              {.program = "Monitor", .idle = [this] { stopIfIdle(); }}) {
+              {.program = "Activity", .idle = [this] { stopIfIdle(); }}) {
     page_.set(page.empty() ? kPages.front().key : page);
     commands_.declare([this] { return commands(); });
   }
@@ -181,10 +181,10 @@ public:
     settings::Diagnostic error;
     settings_ = settings::domain::openApplication(error);
     if (!settings_) {
-      base::logWarning("Monitor's settings could not be read: %s.", error.format().c_str());
+      base::logWarning("Activity's settings could not be read: %s.", error.format().c_str());
     }
-    ui::rebind(commands_, settings_.get(), "Monitor");
-    auto opened = co_await host.window().open("Monitor");
+    ui::rebind(commands_, settings_.get(), "Activity");
+    auto opened = co_await host.window().open("Activity");
     if (!running_) {
       co_return;
     }
@@ -207,16 +207,17 @@ public:
       settings_->subscribe(
           "", [this](std::string_view, const settings::Value *, const settings::Value *) {
             if (running_) {
-              ui::rebind(commands_, settings_.get(), "Monitor");
+              ui::rebind(commands_, settings_.get(), "Activity");
               commands_.refresh();
               // The next reading waits the new interval; this one is taken at once.
               soon();
             }
           });
       watcher_ = std::make_unique<settings::Watcher>(
-          executor_, *settings_, settings::Roots{}, "apps.monitor",
+          executor_, *settings_, settings::Roots{}, "apps.activity",
           [](const settings::Diagnostic &failure) {
-            base::logWarning("Monitor's settings were not reloaded: %s.", failure.format().c_str());
+            base::logWarning("Activity's settings were not reloaded: %s.",
+                             failure.format().c_str());
           });
     }
     if (!host.start()) {
@@ -257,7 +258,7 @@ public:
 private:
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;
-    options.name = "Monitor";
+    options.name = "Activity";
     options.padding = 0;
     options.tooltips = true;
     options.intercept = [this](const window::Event &event) { return menu_.accept(event); };
@@ -626,7 +627,7 @@ private:
                                   host.invalidate();
                                 }};
       auto dialog = ui::dialog(
-          "refused", "Monitor",
+          "refused", "Activity",
           ui::column("refusal", {ui::paragraph("reason", *refusal_),
                                  ui::row("answer", {ui::spacer("gap"),
                                                     ui::defaultButton("ok", "OK", dismiss)})}),
@@ -1092,7 +1093,7 @@ private:
   // ---- Commands ----
 
   // The window's commands: a page each, the next and previous pages, ending the selected process,
-  // how often to read, and the settings. See apps/monitor/README.md#commands.
+  // how often to read, and the settings. See apps/activity/README.md#commands.
   std::vector<ui::Command> commands() {
     std::vector<ui::Command> commands;
     auto shown = page_.get();
@@ -1195,7 +1196,7 @@ private:
     soon();
   }
 
-  // Monitor --settings, in a process of its own, so it stays open when this window closes.
+  // Activity --settings, in a process of its own, so it stays open when this window closes.
   // Opens a URL as plumbing would, as the bar's meters are chosen in Settings at
   // settings:system.meters.
   base::Task openUrl(std::string url) {
@@ -1218,15 +1219,15 @@ private:
   }
 
   void showSettings() {
-    const char *self = *base::programPath() ? base::programPath() : "Monitor";
-    const char *arguments[] = {"Monitor", "--settings"};
+    const char *self = *base::programPath() ? base::programPath() : "Activity";
+    const char *arguments[] = {"Activity", "--settings"};
     base::SpawnRequest request;
     request.name = self;
     request.arguments = arguments;
     request.argumentCount = 2;
     uint64_t id = 0;
     if (base::spawn(request, &id) != 0) {
-      base::logError("Monitor's settings window could not be opened.");
+      base::logError("Activity's settings window could not be opened.");
     }
   }
 
@@ -1283,12 +1284,12 @@ private:
   ui::launcher::ApplicationMenu menu_;
 };
 
-// Monitor --settings [--smoke]: Monitor's settings window, a form over its own domain.
+// Activity --settings [--smoke]: Activity's settings window, a form over its own domain.
 int settingsWindow(bool smoke) {
   settings::Diagnostic error;
   auto store = settings::domain::openApplication(error);
   if (!store) {
-    base::logError("Monitor's settings could not be read: %s.", error.format().c_str());
+    base::logError("Activity's settings could not be read: %s.", error.format().c_str());
     return 1;
   }
   base::Executor executor;
@@ -1296,9 +1297,9 @@ int settingsWindow(bool smoke) {
     return 1;
   }
   settings::Registry registry;
-  registry.adopt("apps.monitor", std::move(store));
+  registry.adopt("apps.activity", std::move(store));
   settings::FormWindow window(executor, std::move(registry),
-                              {.name = "Monitor Settings", .smoke = smoke});
+                              {.name = "Activity Settings", .smoke = smoke});
   executor.spawn(window.start());
   executor.run();
   window.stop();
@@ -1308,7 +1309,7 @@ int settingsWindow(bool smoke) {
 }
 } // namespace
 
-// Monitor [--smoke] [page] | Monitor --settings [--smoke]
+// Activity [--smoke] [page] | Activity --settings [--smoke]
 int run(int argc, char **argv) {
   if (argc > 1 && std::strcmp(argv[1], "--settings") == 0) {
     return settingsWindow(argc > 2 && std::strcmp(argv[2], "--smoke") == 0);
@@ -1322,8 +1323,8 @@ int run(int argc, char **argv) {
                !pageOf(std::string(kScheme) + argv[i]).empty()) {
       page = argv[i];
     } else {
-      std::fprintf(stderr, "Usage: Monitor [--smoke] [processes|processor|memory|gpu|power]\n"
-                           "       Monitor --settings [--smoke]\n");
+      std::fprintf(stderr, "Usage: Activity [--smoke] [processes|processor|memory|gpu|power]\n"
+                           "       Activity --settings [--smoke]\n");
       return 1;
     }
   }
@@ -1348,13 +1349,13 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  Monitor application(executor, page, smoke);
+  Activity application(executor, page, smoke);
   executor.spawn(application.start());
   if (!smoke) {
     open::follow(executor, [&](open::Opening opening) { application.opened(opening); });
   }
   executor.run();
-  // Openings from now on start another Monitor rather than reaching one that is closing.
+  // Openings from now on start another Activity rather than reaching one that is closing.
   if (!smoke) {
     open::leave();
   }
@@ -1362,11 +1363,11 @@ int run(int argc, char **argv) {
   executor.drain();
   application.close();
   if (!application.drained()) {
-    base::logError("Monitor did not drain pending work.");
+    base::logError("Activity did not drain pending work.");
     return 1;
   }
   return application.result;
 }
-} // namespace desktop::monitor
+} // namespace desktop::activity
 
-int main(int argc, char **argv, char **) { return desktop::monitor::run(argc, argv); }
+int main(int argc, char **argv, char **) { return desktop::activity::run(argc, argv); }

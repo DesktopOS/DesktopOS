@@ -215,7 +215,7 @@ interface Loader {
 
   # Asks the running program whose process has the identity `process`, as Stats lists it and
   # objectInfo reports it, for attention, or ends it: what `kill` does with a process ID naming
-  # neither its caller nor a child it started, and what Monitor's End and Force End do.
+  # neither its caller nor a child it started, and what Activity's End and Force End do.
   #
   # `events` are posted to the process's attention object as attentionPost posts them
   # (kernel/attention.md), so a request to terminate ends a program that does not catch it. `end`

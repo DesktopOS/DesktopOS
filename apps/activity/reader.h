@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Taking Monitor's readings
+ *   Taking Activity's readings
  *   Desktop Applications
  **********************************************************/
 #pragma once
@@ -18,7 +18,7 @@
 #include <set>
 #include <thread>
 
-namespace desktop::monitor {
+namespace desktop::activity {
 
 // What a reading asks for besides the processors, memory, energy counters and GPUs, which it always
 // reads: the processes, and the threads of those in `threadsOf`; and the batteries and power
@@ -32,7 +32,7 @@ struct Asked {
 // Takes readings on a thread of its own, since the statistics and power clients wait on each
 // answer, and hands each to an executor, so what is on it carries on while a service is slow to
 // answer. One reading at a time; asked again before answering, it takes the latest request. Used by
-// Monitor's window and by the bar's meters (services/meters.md), so both read alike.
+// Activity's window and by the bar's meters (services/meters.md), so both read alike.
 class Reader {
 public:
   Reader() = default;
@@ -65,4 +65,4 @@ private:
   std::optional<Wanted> wanted_;
   std::thread thread_;
 };
-} // namespace desktop::monitor
+} // namespace desktop::activity

@@ -3,7 +3,7 @@
 The Stats service combines kernel accounting with information from VFS, Volumes,
 the Device Manager, the GPU drivers and the network service. The synchronous client is in `library/base-cpp/stats.cpp`;
 `apps/stats` contains `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `lsdev` and
-`df`, and [Monitor](../apps/monitor/README.md) shows the same figures in a window. The service reuses connections but does not cache query results.
+`df`, and [Activity](../apps/activity/README.md) shows the same figures in a window. The service reuses connections but does not cache query results.
 
 The typed [Stats interface](stats/stats.capnp) is the shared API. `sysctl` maps its
 fields to dotted names in `apps/stats/text.cpp`; those textual names are a command

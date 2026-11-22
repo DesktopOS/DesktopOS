@@ -1,9 +1,9 @@
-# Monitor
+# Activity
 
-`Monitor` shows what the machine is doing, in a window: its processes and their threads, and the
+`Activity` shows what the machine is doing, in a window: its processes and their threads, and the
 processors', memory's, GPUs' and power's use over the last readings. It is opened from the
-launcher, run as `Monitor [page]`, or opened on a page by a `monitor:` URL, such as
-`monitor:memory`, as the [meters on the bar](../../services/meters.md) open it. It runs as a
+launcher, run as `Activity [page]`, or opened on a page by an `activity:` URL, such as
+`activity:memory`, as the [meters on the bar](../../services/meters.md) open it. It runs as a
 [single instance](../../services/open.md#single-instances): opening it again brings its window
 forward, on the page the opening names.
 
@@ -29,7 +29,7 @@ once shows more, up to 100% for each, and the shares add up to the Processor pag
 number of processors. A process first seen in the latest reading has no share yet. The memory is what its page limit counts, its owned pages
 ([services/stats.md](../../services/stats.md#memory-and-allocators)). The table is an outline: a
 process's triangle shows its threads beneath it, with their names, states, shares and times, which
-Monitor then reads with every reading. A click on a column's header sorts by it; it is sorted by
+Activity then reads with every reading. A click on a column's header sorts by it; it is sorted by
 share, busiest first, to begin with, and rows that read the same go by name, so they hold still
 from one reading to the next. The selection stays on the process or thread it was on as rows move.
 
@@ -37,8 +37,8 @@ from one reading to the next. The selection stays on the process or thread it wa
 does: a program that listens for the request can save its work first, and one that does not ends
 at once. **Force End Process…** ends it outright, as `kill -9` does. Each asks first, and the
 table's context menu has both. The [Loader](../../library/loader.md#ending-a-chosen-program) ends
-it for Monitor, which declares `loader:signal`, and refuses a program the machine cannot run
-without, which Monitor then says; a service or driver ended is started again. The kernel's row
+it for Activity, which declares `loader:signal`, and refuses a program the machine cannot run
+without, which Activity then says; a service or driver ended is started again. The kernel's row
 cannot be ended.
 
 **Processor** graphs every processor's use together and each one's alone, with the performance
@@ -86,7 +86,7 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 
 ## Settings
 
-Settings runs `Monitor --settings`, a form over the application's domain `apps.monitor`
+Settings runs `Activity --settings`, a form over the application's domain `apps.activity`
 ([settings.json](settings.json)), as the Editor's is.
 
 | Setting | Default | |
@@ -105,5 +105,5 @@ Settings runs `Monitor --settings`, a form over the application's domain `apps.m
   starts or ends between them may be missing or counted once without its threads.
 - A thread's memory is its process's, so threads have none of their own to show.
 
-`Monitor --smoke`, which the suite runs, reads every 0.2 seconds, shows one process's threads, draws
+`Activity --smoke`, which the suite runs, reads every 0.2 seconds, shows one process's threads, draws
 each page once and exits.

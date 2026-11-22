@@ -420,12 +420,12 @@ service_programs += ['CrashReporter']
 package_manifests += files('crashreporter/crashreporter.json')
 
 # The meters on the bar: the processors', memory's and GPU's use as graphs, read and reckoned with
-# Monitor's reader and model so the bar and the window agree, and formatted as the statistics tools
+# Activity's reader and model so the bar and the window agree, and formatted as the statistics tools
 # do. See services/meters.md.
-meters_include_flags = ['-I' + src_root / 'apps' / 'monitor', '-I' + src_root / 'apps' / 'stats']
-meters_shared_sources = files('../apps/monitor/model.cpp', '../apps/stats/text.cpp')
+meters_include_flags = ['-I' + src_root / 'apps' / 'activity', '-I' + src_root / 'apps' / 'stats']
+meters_shared_sources = files('../apps/activity/model.cpp', '../apps/stats/text.cpp')
 program_sources += {
-  'Meters': files('meters/meters.cpp', 'meters/item.cpp', '../apps/monitor/reader.cpp') + meters_shared_sources,
+  'Meters': files('meters/meters.cpp', 'meters/item.cpp', '../apps/activity/reader.cpp') + meters_shared_sources,
 }
 program_schemas += {'Meters': ['baritem', 'open', 'service_registry', 'logger']}
 program_libraries += {'Meters': ['settings', 'bar']}

@@ -444,18 +444,18 @@ against whatever the end decided.
 ## Ending a chosen program
 
 The Loader holds every program's process handle, and gives one only to the program's launcher, so
-a process ID read from a listing, as `ps`, `top` and Monitor read them from the
+a process ID read from a listing, as `ps`, `top` and Activity read them from the
 [Stats service](../services/stats.md#process-and-cpu-accounting), leads to no handle.
 `Loader.signal` ([loader.capnp](../services/loader/loader.capnp)) acts on one by its ID instead,
 for a caller given `loader:signal`: it posts attention events to the program
 ([attention](../kernel/attention.md)), so a request to terminate ends one that does not catch it,
 or ends it outright with the exit code `SIGKILL` gives. The C library's `kill` asks it for a
 process that is neither the caller nor a child the caller started
-([spawn.h](../user-include/base/spawn.h)'s `signalProgram`), and Monitor's End and Force End do
-the same ([apps/monitor/README.md](../apps/monitor/README.md)).
+([spawn.h](../user-include/base/spawn.h)'s `signalProgram`), and Activity's End and Force End do
+the same ([apps/activity/README.md](../apps/activity/README.md)).
 
 - **Who may ask.** Full access carries `loader:signal`, so a shell in a Terminal, the programs it
-  runs and Monitor may; a restricted launch, a sandbox profile that leaves it out and a bundle,
+  runs and Activity may; a restricted launch, a sandbox profile that leaves it out and a bundle,
   which cannot declare it, may not, and are left with the children they started.
 - **What may be named.** Any running program the Loader started, apps, command-line programs,
   services and drivers alike, other than an essential one, whose end would restart the machine

@@ -21,8 +21,8 @@ void check(bool condition, const char *what) {
 }
 
 // A reading of two processors, a second after the last at `up`, the first busy for `busy` of it.
-monitor::Sample reading(uint64_t up, uint64_t idle, bool gpu) {
-  monitor::Sample sample;
+activity::Sample reading(uint64_t up, uint64_t idle, bool gpu) {
+  activity::Sample sample;
   sample.upMicroseconds = up;
   sample.processors = {{.number = 0, .idleMicroseconds = idle},
                        {.number = 1, .idleMicroseconds = up}};
@@ -52,7 +52,7 @@ const bar::Entry *entry(const bar::State &state, const std::string &identifier) 
 }
 
 void meters() {
-  monitor::Model model;
+  activity::Model model;
   check(!stateOf(Meter::Processor, false, model).shown, "a meter its setting hides is absent");
   auto before = stateOf(Meter::Processor, true, model);
   check(before.shown && before.icon.graphed && before.icon.history.empty() &&
@@ -73,7 +73,7 @@ void meters() {
             entry(processor, "use")->detail == "25%" && !entry(processor, "use")->enabled,
         "its menu says so too, as a row that does nothing");
   check(entry(processor, kOpen) && entry(processor, kOpen)->enabled && entry(processor, kHide),
-        "and ends with Open Monitor and Hide from the Bar");
+        "and ends with Open Activity and Hide from the Bar");
 
   auto memory = stateOf(Meter::Memory, true, model);
   check(memory.icon.picture == bar::Picture::Memory && memory.icon.history.back() == 0.4f,
@@ -88,7 +88,7 @@ void meters() {
   check(entry(gpu, "ring-0") && entry(gpu, "ring-0")->label == "Video decode ring",
         "and lists its rings");
 
-  monitor::Model silent;
+  activity::Model silent;
   silent.add(reading(1'000'000, 0, false));
   silent.add(reading(2'000'000, 0, false));
   check(!stateOf(Meter::Gpu, true, silent).shown, "with no GPU reporting, the GPU meter is absent");

@@ -2804,7 +2804,7 @@ public:
   }
 
   // Asks a running program for attention, or ends it, on behalf of a caller given `loader:signal`,
-  // as `kill` names a process by its ID and Monitor ends the one selected. The program is found by
+  // as `kill` names a process by its ID and Activity ends the one selected. The program is found by
   // its process's identity, since that is all a listing gives the caller. See
   // library/loader.md#ending-a-chosen-program.
   desktop::base::rpc::Handled signal(uint64_t sessionId,

@@ -11,7 +11,7 @@ order of `system.panel.items`.
 
 Each reading wakes the processor, the Stats service and what it asks, so every meter is off until
 the `system.meters` settings turn it on ([settings.json](meters/settings.json)), on the Meters page
-of Settings, which Monitor's Meters on the Bar command opens:
+of Settings, which Activity's Meters on the Bar command opens:
 
 | Setting | Default | |
 |---|---|---|
@@ -26,8 +26,8 @@ meter at once and takes a reading straight away.
 
 ## What they show
 
-The meters read and reckon as [Monitor](../apps/monitor/README.md) does, with its reader and model
-([reader.h](../apps/monitor/reader.h), [model.h](../apps/monitor/model.h)), so the bar and the window
+The meters read and reckon as [Activity](../apps/activity/README.md) does, with its reader and model
+([reader.h](../apps/activity/reader.h), [model.h](../apps/activity/model.h)), so the bar and the window
 agree: a reading is taken on a thread of the service's own through the synchronous Stats client, and
 the shares are the model's. A graph shows the last 24 readings, each from 0 to 1, newest at the
 right, so it spans 24 intervals; until there are that many the rest of its room is empty.
@@ -40,8 +40,8 @@ machine.
 | Memory | What is in use, which is neither free nor cache | What is in use of the total | In use, cache and free, what is held compressed if anything is, and the pressure unless it is normal |
 | GPU | The first GPU whose driver reports its use: busy by its firmware's count, or by the work its graphics ring retired | The share in use | The share, the graphics clock, and each ring's share of the interval |
 
-Every menu ends with **Open Monitor**, which opens Monitor on the meter's page through the Open
-service, as the URL `monitor:processor`, `monitor:memory` or `monitor:gpu`, and **Hide from the
+Every menu ends with **Open Activity**, which opens Activity on the meter's page through the Open
+service, as the URL `activity:processor`, `activity:memory` or `activity:gpu`, and **Hide from the
 Bar**, which turns the meter's setting off. The GPU's meter is absent while no GPU's driver reports
 its use, whatever its setting says, as on QEMU, whose display has no GPU serving programs; only the
 [AMD driver](../drivers/amdgpu/README.md) reports.
@@ -60,5 +60,5 @@ Bar hiding the meter and turning its setting off. It puts the settings back to t
 
 - The meters read while they are on, whether or not the bar can be seen: with the screen off, or a
   window full screen over the bar, they go on waking the machine at the interval.
-- A meter shows one GPU, the first that reports, though Monitor shows each.
+- A meter shows one GPU, the first that reports, though Activity shows each.
 - A graph has no scale: each is a share from 0 to 1 of its whole, and the menu gives the figures.

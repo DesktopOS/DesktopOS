@@ -49,7 +49,7 @@ files it sees itself: the Loader checks each against the caller's view, and refu
 `kAccessDenied` otherwise.
 
 The Settings application takes `settings:<domain>` and shows that domain, which is how the
-launcher's Settings menu opens it, and [Monitor](../apps/monitor/README.md) takes `monitor:<page>`
+launcher's Settings menu opens it, and [Activity](../apps/activity/README.md) takes `activity:<page>`
 and shows that page.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and

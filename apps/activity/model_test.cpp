@@ -3,14 +3,14 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   What Monitor shows, checked on the build machine
+ *   What Activity shows, checked on the build machine
  *   Desktop Applications
  **********************************************************/
 #include "model.h"
 #include <cmath>
 #include <cstdio>
 
-namespace desktop::monitor {
+namespace desktop::activity {
 namespace {
 int failures = 0;
 
@@ -213,15 +213,15 @@ void histories() {
   check(history.highest() == static_cast<float>(kHistory + 4), "and knows its highest");
 }
 } // namespace
-} // namespace desktop::monitor
+} // namespace desktop::activity
 
 int main() {
-  using namespace desktop::monitor;
+  using namespace desktop::activity;
   processors();
   processes();
   memoryAndPower();
   gpus();
   histories();
-  std::printf("Monitor model: %d failures\n", failures);
+  std::printf("Activity model: %d failures\n", failures);
   return failures ? 1 : 0;
 }

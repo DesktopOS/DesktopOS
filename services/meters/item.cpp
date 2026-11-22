@@ -15,7 +15,7 @@ namespace desktop::meters {
 namespace {
 
 // The last kGraphed of a history's readings.
-std::vector<float> graphed(const monitor::History &history) {
+std::vector<float> graphed(const activity::History &history) {
   const auto &values = history.values();
   auto first = values.size() > kGraphed ? values.end() - kGraphed : values.begin();
   return {first, values.end()};
@@ -36,9 +36,9 @@ std::string capitalized(std::string name) {
 }
 
 // What every meter shows: its picture, a graph of `history`, and a menu of `figures` above Open
-// Monitor and Hide from the Bar.
+// Activity and Hide from the Bar.
 bar::State meterState(Meter meter, bar::Picture picture, std::string name, std::string tooltip,
-                      const monitor::History &history, std::vector<bar::Entry> figures) {
+                      const activity::History &history, std::vector<bar::Entry> figures) {
   bar::State state;
   state.shown = true;
   state.name = std::move(name);
@@ -49,7 +49,7 @@ bar::State meterState(Meter meter, bar::Picture picture, std::string name, std::
   state.popup = bar::Popup::Menus;
   bar::Menu menu{keyOf(meter), std::move(figures), 0, 0};
   menu.entries.push_back(bar::Entry::separator("separator"));
-  menu.entries.push_back(bar::Entry::action(kOpen, "Open Monitor"));
+  menu.entries.push_back(bar::Entry::action(kOpen, "Open Activity"));
   menu.entries.push_back(bar::Entry::action(kHide, "Hide from the Bar"));
   state.menus.push_back(std::move(menu));
   return state;
@@ -62,7 +62,7 @@ bar::Entry figure(std::string identifier, std::string label, std::string value) 
   return entry;
 }
 
-bar::State processorState(const monitor::Model &model) {
+bar::State processorState(const activity::Model &model) {
   auto count = model.latest().processors.size();
   std::vector<bar::Entry> figures;
   std::string tooltip = "Processors";
@@ -78,7 +78,7 @@ bar::State processorState(const monitor::Model &model) {
                     model.busyHistory(), std::move(figures));
 }
 
-bar::State memoryState(const monitor::Model &model) {
+bar::State memoryState(const activity::Model &model) {
   const auto &memory = model.latest().memory;
   auto summary = stats::text::summarise(memory);
   auto used = stats::text::formatBytes(summary.usedBytes) + " of " +
@@ -102,7 +102,7 @@ bar::State memoryState(const monitor::Model &model) {
 }
 
 // The first GPU whose driver reports its use, or none.
-bar::State gpuState(const monitor::Model &model) {
+bar::State gpuState(const activity::Model &model) {
   for (const auto &use : model.gpus()) {
     if (!use.gpu.reports) {
       continue;
@@ -148,7 +148,7 @@ std::string wholePercent(float share) {
   return std::to_string(std::lround(std::max(0.0f, share) * 100)) + "%";
 }
 
-bar::State stateOf(Meter meter, bool shown, const monitor::Model &model) {
+bar::State stateOf(Meter meter, bool shown, const activity::Model &model) {
   if (!shown) {
     return {};
   }

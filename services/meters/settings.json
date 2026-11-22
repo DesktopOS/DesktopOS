@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Meters",
-  "description": "Graphs on the bar of what the machine has been doing: the processors', memory's and GPU's use over the last readings. Pressing one shows the figures behind it and opens Monitor. Each reading wakes the machine, so they are off until chosen here.",
+  "description": "Graphs on the bar of what the machine has been doing: the processors', memory's and GPU's use over the last readings. Pressing one shows the figures behind it and opens Activity. Each reading wakes the machine, so they are off until chosen here.",
   "type": "object",
   "additionalProperties": false,
   "properties": {

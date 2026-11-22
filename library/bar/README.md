@@ -14,7 +14,7 @@ person does with it.
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
 | `bar.bluetooth` | [BluetoothDevices](../../drivers/bluetooth.md#the-bar-item) | a menu of paired devices, and of devices to pair with |
 | `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
-| `bar.processor`, `bar.memory`, `bar.gpu` | [Meters](../../services/meters.md) | a menu of the figures behind the meter's graph, Open Monitor, and Hide from the Bar |
+| `bar.processor`, `bar.memory`, `bar.gpu` | [Meters](../../services/meters.md) | a menu of the figures behind the meter's graph, Open Activity, and Hide from the Bar |
 
 ## The protocol
 

@@ -21,12 +21,12 @@ inline constexpr size_t kGraphed = 24;
 enum class Meter : uint8_t { Processor, Memory, Gpu };
 inline constexpr Meter kMeters[] = {Meter::Processor, Meter::Memory, Meter::Gpu};
 
-// The key a meter's setting, its service name and Monitor's page have: `processor` is
-// system.meters.processor, bar.processor and monitor:processor.
+// The key a meter's setting, its service name and Activity's page have: `processor` is
+// system.meters.processor, bar.processor and activity:processor.
 const char *keyOf(Meter meter);
 std::string serviceOf(Meter meter);
 
-// The entries every meter's menu ends with: Open Monitor on the meter's page, and Hide from the
+// The entries every meter's menu ends with: Open Activity on the meter's page, and Hide from the
 // Bar, which turns its setting off.
 inline constexpr const char *kOpen = "open";
 inline constexpr const char *kHide = "hide";
@@ -34,7 +34,7 @@ inline constexpr const char *kHide = "hide";
 // The item a meter shows from the model's readings while its setting shows it: its picture with a
 // graph of the readings beside it, a tooltip and a menu of the figures behind them. Absent while
 // its setting hides it, and the GPU's while no GPU's driver reports its use.
-bar::State stateOf(Meter meter, bool shown, const monitor::Model &model);
+bar::State stateOf(Meter meter, bool shown, const activity::Model &model);
 
 // A share from 0 to 1 as a whole percentage: "23%".
 std::string wholePercent(float share);

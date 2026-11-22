@@ -237,7 +237,7 @@ inline constexpr std::string_view kProfileScope = "profile";
 inline constexpr std::string_view kOpenScope = "open";
 
 // The scope of `loader` that lets a program ask any program the Loader started, other than an
-// essential one, for attention or end it, as `kill` and Monitor do. Full access carries it. See
+// essential one, for attention or end it, as `kill` and Activity do. Full access carries it. See
 // library/loader.md#ending-a-chosen-program.
 inline constexpr std::string_view kSignalScope = "signal";
 
