@@ -21,6 +21,14 @@ struct BlockRange {
   count @1 :UInt64;
 }
 
+# Blocks to read, `count` of them from `block` in the connection's numbering, into a buffer from
+# `offset` bytes into it.
+struct BlockSegment {
+  block @0 :UInt64;
+  count @1 :UInt32;
+  offset @2 :UInt64;
+}
+
 interface Block {
   # `discards` says whether the device accepts `discard`. `maximumTransfer` is the most bytes one
   # read or write moves, beyond which the count it returns is short, or zero for no limit of the
@@ -48,12 +56,18 @@ interface Block {
   # first; the caller's mapping stays valid, but the memory is no longer the driver's to use.
   release @5 (buffer :UInt32) -> ();
 
-  # Bulk I/O between `count` blocks at `block` and an allocated buffer, starting `offset` bytes
-  # into it. The returned count may be short; retry the remainder as needed. kNotFound names no
-  # buffer this connection holds, and kOutOfBounds a range past the end of the buffer or the
-  # device.
-  read @1 (block :UInt64, count :UInt32, buffer :UInt32, offset :UInt64) -> (transferred :UInt32);
+  # Bulk I/O between blocks and an allocated buffer. A read names up to 256 segments, each a run of
+  # blocks and where in the buffer it goes, so the pieces of a fragmented file come in one call; a
+  # driver that runs several commands at once, as NVMe does, reads them together. `transferred`
+  # counts the blocks read through the segments in order, all of each before the last reached and
+  # the start of that one, and may be short; ask again for the rest. kInvalid for no segments, more
+  # than 256, or one of no blocks, kNotFound for a buffer this connection does not hold, and
+  # kOutOfBounds for a segment past the end of the buffer or the device: from the first segment,
+  # the call's answer, and from a later one, a count short of it.
+  read @1 (buffer :UInt32, segments :List(BlockSegment)) -> (transferred :UInt32);
 
+  # A write moves `count` blocks at `block` from the buffer at `offset`. The returned count may be
+  # short; retry the remainder as needed, with kNotFound and kOutOfBounds as for a read.
   write @2 (block :UInt64, count :UInt32, buffer :UInt32, offset :UInt64) -> (transferred :UInt32);
 
   # Flushes prior writes to durable storage for the whole underlying device, including when

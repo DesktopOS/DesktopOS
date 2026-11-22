@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../block/buffers.h"
 #include "../block/discards.h"
+#include "../block/transfers.h"
 #include "../block/window.h"
 
 #include <virtio/pci.h>
@@ -505,11 +506,25 @@ public:
   }
 
   desktop::base::rpc::Handled read(ReadContext context) override {
-    return transfer(std::move(context), false);
+    auto buffer = context.params().getBuffer();
+    co_await desktop::block::answerRead(
+        context, [this, buffer](uint64_t at, uint32_t count, uint64_t offset) {
+          return transferOne(buffer, at, count, offset, false);
+        });
+    co_return;
   }
 
   desktop::base::rpc::Handled write(WriteContext context) override {
-    return transfer(std::move(context), true);
+    auto params = context.params();
+    auto moved = co_await transferOne(params.getBuffer(), params.getBlock(), params.getCount(),
+                                      params.getOffset(), true);
+    if (moved.status != desktop::SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   desktop::base::rpc::Handled allocate(AllocateContext context) override {
@@ -671,25 +686,22 @@ private:
   //
   // Reads and writes differ in one request field and the copy direction, so they share one function
   // rather than two copies of the bounds arithmetic, only one of which a read test would exercise.
-  template <typename Context> desktop::base::rpc::Handled transfer(Context context, bool writing) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-    auto offset = context.params().getOffset();
+  // One slot's worth of a transfer, or less, between `count` blocks at `block` and the lent buffer
+  // `bufferId` at `offset`.
+  desktop::base::Async<desktop::block::Moved>
+  transferOne(uint32_t bufferId, uint64_t block, uint32_t count, uint64_t offset, bool writing) {
 
     if (!count) {
-      context.fail(desktop::SystemCallError::kInvalid);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kInvalid, 0};
     }
 
     if (writing && device_.readOnly) {
-      context.fail(desktop::SystemCallError::kAccessDenied);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kAccessDenied, 0};
     }
 
     if (auto status = window_.place(block, count, device_.capacity, writing, block);
         status != desktop::SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
+      co_return desktop::block::Moved{status, 0};
     }
 
     // At most one slot's worth, which bounds a single request. A caller wanting more asks again,
@@ -701,10 +713,9 @@ private:
 
     auto length = static_cast<size_t>(count) * kBlockSize;
     std::shared_ptr<desktop::block::Buffer> buffer;
-    if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+    if (auto found = buffers_.find(bufferId, offset, length, buffer);
         found != desktop::SystemCallError::kSuccess) {
-      context.fail(found);
-      co_return;
+      co_return desktop::block::Moved{found, 0};
     }
 
     // Waits rather than refusing, through a suspend as for a slot. kNotReady only helps a caller
@@ -715,8 +726,7 @@ private:
 
     auto index = co_await SlotAwaiter(device_);
     if (index == kNoSlot) {
-      context.fail(desktop::SystemCallError::kNotReady);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kNotReady, 0};
     }
 
     auto &slot = device_.slots[index];
@@ -746,8 +756,7 @@ private:
 
     if (!device_.queue.offer(buffers, 3, slot.head)) {
       releaseSlot(device_, index);
-      context.fail(desktop::SystemCallError::kNotReady);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kNotReady, 0};
     }
 
     slot.offered = true;
@@ -760,8 +769,7 @@ private:
 
     if (device_.stopped) {
       releaseSlot(device_, index);
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kCanceled, 0};
     }
 
     auto status = *slot.status;
@@ -769,8 +777,7 @@ private:
       desktop::base::logError("%s failed a transfer at block %llu with status %u.",
                               device_.name.c_str(), static_cast<unsigned long long>(block), status);
       releaseSlot(device_, index);
-      context.fail(desktop::SystemCallError::kUnexpected);
-      co_return;
+      co_return desktop::block::Moved{desktop::SystemCallError::kUnexpected, 0};
     }
 
     if (!writing) {
@@ -778,9 +785,7 @@ private:
     }
 
     releaseSlot(device_, index);
-    context.results().setTransferred(count);
-    context.reply();
-    co_return;
+    co_return desktop::block::Moved{desktop::SystemCallError::kSuccess, count};
   }
 
   BoundDevice &device_;

@@ -591,6 +591,15 @@ with it; a file system opens one for its background transfers
 [AtaPort](ata.capnp), applying Block's limits per caller itself, since only the
 controller copies.
 
+## Reading segments
+
+`Block.read` names up to 256 segments, each a run of blocks and where in the buffer it
+goes, so a file system reads every run of a fragmented range in one call
+([block.capnp](block.capnp)). Nvme sends all their commands at once. AtaDisk,
+VirtioBlock, UsbStorage and RamDisk read them one after another through
+[block/transfers.h](block/transfers.h), each through the code that serves a write.
+`Block.write` names one run, since a file system writes runs it has just allocated.
+
 ## Discarding blocks
 
 `Block.discard` tells a device that ranges of blocks, up to 256 of them, hold nothing
@@ -1112,8 +1121,8 @@ an equal region per I/O queue: its submission and completion queues and seven
 and the caller's lent buffer as VirtioBlock's does, limited to the slot and to the
 controller's MDTS. One read or write is sent as up to eight such commands at once, as much
 as the largest buffer a caller borrows (1 MB with 128 KB slots), which `Block.info`
-reports as its `maximumTransfer`, and answers how far through them it got before the
-first that failed. Up to seven commands are outstanding on each queue, and one
+reports as its `maximumTransfer`; a read's segments, each split the same way, all go at
+once too. The call answers how far through them it got before the first that failed. Up to seven commands are outstanding on each queue, and one
 arriving when all of its queue's slots are busy waits for one, even if another queue has
 some free. `Block.flush` sends Flush, on the caller's queue, when the controller
 reports a volatile write cache, and succeeds at once when it has none. Flush covers

@@ -1,4 +1,5 @@
 #include "../block/buffers.h"
+#include "../block/transfers.h"
 #include "../block/window.h"
 
 #include <base/channel.h>
@@ -37,11 +38,25 @@ public:
   base::rpc::Handled info(InfoContext context) override;
 
   base::rpc::Handled read(ReadContext context) override {
-    return transfer(std::move(context), false);
+    auto buffer = context.params().getBuffer();
+    co_await block::answerRead(context,
+                               [this, buffer](uint64_t at, uint32_t count, uint64_t offset) {
+                                 return transferOne(buffer, at, count, offset, false);
+                               });
+    co_return;
   }
 
   base::rpc::Handled write(WriteContext context) override {
-    return transfer(std::move(context), true);
+    auto params = context.params();
+    auto moved = co_await transferOne(params.getBuffer(), params.getBlock(), params.getCount(),
+                                      params.getOffset(), true);
+    if (moved.status != SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   // Memory is as durable as this device gets: nothing it holds survives the machine stopping, and
@@ -84,7 +99,8 @@ public:
 
 private:
   // Reads and writes differ only in the copy direction, as in drivers/virtioblock.
-  template <typename Context> base::rpc::Handled transfer(Context context, bool writing);
+  base::Async<block::Moved> transferOne(uint32_t bufferId, uint64_t block, uint32_t count,
+                                        uint64_t offset, bool writing);
 
   Disk &disk_;
   block::Opener open_;
@@ -183,29 +199,23 @@ base::rpc::Handled BlockService::openWindow(OpenWindowContext context) {
   co_return;
 }
 
-template <typename Context>
-base::rpc::Handled BlockService::transfer(Context context, bool writing) {
-  auto block = context.params().getBlock();
-  auto count = context.params().getCount();
-  auto offset = context.params().getOffset();
+base::Async<block::Moved> BlockService::transferOne(uint32_t bufferId, uint64_t block,
+                                                    uint32_t count, uint64_t offset, bool writing) {
 
   if (!count) {
-    context.fail(SystemCallError::kInvalid);
-    co_return;
+    co_return block::Moved{SystemCallError::kInvalid, 0};
   }
 
   if (auto status = window_.place(block, count, disk_.blocks(), writing, block);
       status != SystemCallError::kSuccess) {
-    context.fail(status);
-    co_return;
+    co_return block::Moved{status, 0};
   }
 
   auto length = static_cast<size_t>(count) * kBlockSize;
   std::shared_ptr<block::Buffer> buffer;
-  if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+  if (auto found = buffers_.find(bufferId, offset, length, buffer);
       found != SystemCallError::kSuccess) {
-    context.fail(found);
-    co_return;
+    co_return block::Moved{found, 0};
   }
 
   auto *disk = disk_.contents() + block * kBlockSize;
@@ -215,9 +225,7 @@ base::rpc::Handled BlockService::transfer(Context context, bool writing) {
     memcpy(buffer->base() + offset, disk, length);
   }
 
-  context.results().setTransferred(count);
-  context.reply();
-  co_return;
+  co_return block::Moved{SystemCallError::kSuccess, count};
 }
 
 class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {

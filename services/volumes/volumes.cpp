@@ -39,8 +39,9 @@
 namespace desktop::volumes {
 namespace {
 
-// The most ranges one Block.discard names (drivers/block.capnp).
+// The most ranges one Block.discard names, and segments one Block.read does (drivers/block.capnp).
 constexpr unsigned kMostDiscardRanges = 256;
+constexpr unsigned kMostReadSegments = 256;
 
 // Both partitioning schemes are read, since both are used: UEFI machines use a GUID partition
 // table, and the Raspberry Pi firmware reads only a master boot record. A GPT is identified by a
@@ -273,24 +274,44 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
+    auto segments = context.params().getSegments();
 
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
-    if (!within(block, count)) {
+    if (!segments.size() || (segments.size() > kMostReadSegments)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // As far as the segments lie inside the partition: one past it ends the call there, as the
+    // disk would end it at one past its own end.
+    auto request = block_.readRequest();
+    request.setBuffer(context.params().getBuffer());
+    unsigned inside = 0;
+    for (auto segment : segments) {
+      if (!segment.getCount()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      if (!within(segment.getBlock(), segment.getCount())) {
+        break;
+      }
+      ++inside;
+    }
+    if (!inside) {
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
 
-    auto request = block_.readRequest();
-    request.setBlock(first_ + block);
-    request.setCount(count);
-    request.setBuffer(context.params().getBuffer());
-    request.setOffset(context.params().getOffset());
+    auto forwarded = request.initSegments(inside);
+    for (unsigned index = 0; index < inside; ++index) {
+      forwarded[index].setBlock(first_ + segments[index].getBlock());
+      forwarded[index].setCount(segments[index].getCount());
+      forwarded[index].setOffset(segments[index].getOffset());
+    }
     auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
@@ -833,10 +854,11 @@ private:
       auto wanted = (frontBytes(blockSize) + blockSize - 1) / blockSize;
       auto blocks = static_cast<uint32_t>(std::min<uint64_t>(wanted, disk->blockCount));
       auto readRequest = disk->block->readRequest();
-      readRequest.setBlock(0);
-      readRequest.setCount(blocks);
       readRequest.setBuffer(buffer);
-      readRequest.setOffset(0);
+      auto front = readRequest.initSegments(1)[0];
+      front.setBlock(0);
+      front.setCount(blocks);
+      front.setOffset(0);
 
       auto answer = co_await readRequest.send();
       if (!answer.ok() || (answer.results().getTransferred() != blocks)) {

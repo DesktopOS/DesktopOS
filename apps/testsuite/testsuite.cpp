@@ -15541,6 +15541,15 @@ static int useRegistryChannels() {
   return failures;
 }
 
+// Names one segment of a Block.read: `count` blocks at `block` into the buffer at `offset`.
+template <typename Request>
+static void oneSegment(Request &request, uint64_t block, uint32_t count, uint64_t offset) {
+  auto segment = request.initSegments(1)[0];
+  segment.setBlock(block);
+  segment.setCount(count);
+  segment.setOffset(offset);
+}
+
 // Asks the Device Manager what it bound.
 //
 // Opening "devices" starts the manager, which reads the device table, matches it against driver
@@ -15887,19 +15896,65 @@ static desktop::base::Async<bool> borrowBuffer(desktop::rpc::Block::Client &bloc
 static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
                                              uint32_t count, const LentBuffer &into) {
   auto request = block.readRequest();
-  request.setBlock(at);
-  request.setCount(count);
   request.setBuffer(into.id);
-  request.setOffset(0);
+  auto segment = request.initSegments(1)[0];
+  segment.setBlock(at);
+  segment.setCount(count);
+  segment.setOffset(0);
   auto answer = co_await request.send();
   co_return answer.ok() && (answer.results().getTransferred() == count);
 }
 
+// A read naming several segments puts each where it says, in one call: the disk's first two
+// blocks, swapped, match what a plain read of them brings. One past the end after a good one makes
+// the count short, and one past the end first is refused. False, having said why, otherwise.
+static desktop::base::Async<bool> readsSegments(desktop::rpc::Block::Client &block,
+                                                const char *name, uint64_t blocks,
+                                                uint32_t blockSize) {
+  LentBuffer plain;
+  LentBuffer swapped;
+  if ((blocks < 2) || !co_await borrowBuffer(block, 2 * blockSize, plain) ||
+      !co_await borrowBuffer(block, 2 * blockSize, swapped) ||
+      !co_await readBlocks(block, 0, 2, plain)) {
+    debugf("  %s could not be read for the segment test.\n", name);
+    co_return false;
+  }
+
+  auto segmented = [&](std::vector<std::pair<uint64_t, uint64_t>> segments) {
+    auto request = block.readRequest();
+    request.setBuffer(swapped.id);
+    auto list = request.initSegments(static_cast<unsigned>(segments.size()));
+    for (unsigned index = 0; index < segments.size(); ++index) {
+      list[index].setBlock(segments[index].first);
+      list[index].setCount(1);
+      list[index].setOffset(segments[index].second);
+    }
+    return request.send();
+  };
+
+  auto both = co_await segmented({{1, 0}, {0, blockSize}});
+  auto inOrder = both.ok() && (both.results().getTransferred() == 2) &&
+                 !memcmp(swapped.bytes, plain.bytes + blockSize, blockSize) &&
+                 !memcmp(swapped.bytes + blockSize, plain.bytes, blockSize);
+  auto shortened = co_await segmented({{0, 0}, {blocks, blockSize}});
+  auto refused = co_await segmented({{blocks, 0}, {0, blockSize}});
+  if (!inOrder || !shortened.ok() || (shortened.results().getTransferred() != 1) ||
+      (refused.status() != desktop::SystemCallError::kOutOfBounds)) {
+    debugf("  %s read two segments %s, one before its end and one past it as %ld (%u blocks), "
+           "and one past it first as %ld.\n",
+           name, inOrder ? "into place" : "wrongly", static_cast<long>(shortened.status()),
+           shortened.ok() ? shortened.results().getTransferred() : 0,
+           static_cast<long>(refused.status()));
+    co_return false;
+  }
+  co_return true;
+}
+
 // Asks every device to prepare for the machine stopping, then reads the first block of every disk
-// straight from its driver, past any cache. A prepared device must go on serving, since services
-// page code in until the power goes and the stop may fail: on the hardware device set this wakes
-// the SATA disks from standby and brings the NVMe controller back from its shutdown. See
-// services/power.md.
+// straight from its driver, past any cache, and reads segments from it (readsSegments). A prepared
+// device must go on serving, since services page code in until the power goes and the stop may
+// fail: on the hardware device set this wakes the SATA disks from standby and brings the NVMe
+// controller back from its shutdown. See services/power.md.
 static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &executor,
                                                  desktop::rpc::DeviceRegistry::Client &devices,
                                                  int &failures) {
@@ -15943,6 +15998,9 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
     if (!described.ok() || (described.results().getBlockSize() > 0x1000) ||
         !co_await borrowBuffer(disk, 0x1000, buffer) || !co_await readBlocks(disk, 0, 1, buffer)) {
       debugf("  reading %s after preparing it failed.\n", name.cStr());
+      ++failures;
+    } else if (!co_await readsSegments(disk, name.cStr(), described.results().getBlockCount(),
+                                       described.results().getBlockSize())) {
       ++failures;
     }
 
@@ -21027,10 +21085,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   // volume by identity for the same reason). The master boot record that would be there instead has
   // neither a plausible sector size nor the desktopfs magic.
   auto request = volume.readRequest();
-  request.setBlock(0);
-  request.setCount(1);
   request.setBuffer(buffer.id);
-  request.setOffset(0);
+  oneSegment(request, 0, 1, 0);
 
   auto answer = co_await request.send();
   if (!answer.ok() || (answer.results().getTransferred() != 1)) {
@@ -21055,10 +21111,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   // The bound. A volume holder reaches the disk through it, so a block past the end of the
   // partition must be refused here rather than passed to a disk that would read it.
   auto refused = volume.readRequest();
-  refused.setBlock(blocks);
-  refused.setCount(1);
   refused.setBuffer(buffer.id);
-  refused.setOffset(0);
+  oneSegment(refused, blocks, 1, 0);
 
   auto declined = co_await refused.send();
   debugf("  reading one block past the end of %s said %ld.\n", first.c_str(),
@@ -21080,15 +21134,14 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   };
 
   auto unknown = volume.readRequest();
-  unknown.setCount(1);
   unknown.setBuffer(buffer.id + 1000);
+  oneSegment(unknown, 0, 1, 0);
   refusedWith((co_await unknown.send()).status(), desktop::SystemCallError::kNotFound,
               "reading into a buffer never lent");
 
   auto past = volume.readRequest();
-  past.setCount(1);
   past.setBuffer(buffer.id);
-  past.setOffset(kBufferSize - 256);
+  oneSegment(past, 0, 1, kBufferSize - 256);
   refusedWith((co_await past.send()).status(), desktop::SystemCallError::kOutOfBounds,
               "reading past the end of a lent buffer");
 
@@ -21163,8 +21216,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     otherTransport.start();
 
     auto borrowedElsewhere = otherVolume.readRequest();
-    borrowedElsewhere.setCount(1);
     borrowedElsewhere.setBuffer(buffer.id);
+    oneSegment(borrowedElsewhere, 0, 1, 0);
     refusedWith((co_await borrowedElsewhere.send()).status(), desktop::SystemCallError::kNotFound,
                 "reading into another channel's buffer");
     otherTransport.close();
@@ -21193,10 +21246,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   for (uint32_t index = 0; index < kAtOnce; ++index) {
     auto concurrent = volume.readRequest();
-    concurrent.setBlock(0);
-    concurrent.setCount(1);
     concurrent.setBuffer(overlapping.id);
-    concurrent.setOffset(uint64_t{index} * kOverlapPage);
+    oneSegment(concurrent, 0, 1, uint64_t{index} * kOverlapPage);
 
     // Sent here and awaited below, so every read is outstanding by the end of this loop.
     sent.push_back(concurrent.send());
@@ -29483,10 +29534,11 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
     LentBuffer buffer;
     auto lent = co_await borrowBuffer(block, kSize, buffer);
     auto read = block.readRequest();
-    read.setBlock(0);
-    read.setCount(1);
     read.setBuffer(buffer.id);
-    read.setOffset(0);
+    auto segment = read.initSegments(1)[0];
+    segment.setBlock(0);
+    segment.setCount(1);
+    segment.setOffset(0);
     auto readAnswer = co_await read.send();
 
     auto write = block.writeRequest();

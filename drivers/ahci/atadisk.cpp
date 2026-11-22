@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../block/buffers.h"
 #include "../block/discards.h"
+#include "../block/transfers.h"
 #include "../block/window.h"
 
 #include <algorithm>
@@ -435,11 +436,25 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    return transfer(std::move(context), false);
+    auto buffer = context.params().getBuffer();
+    co_await block::answerRead(context,
+                               [this, buffer](uint64_t at, uint32_t count, uint64_t offset) {
+                                 return transferOne(buffer, at, count, offset, false);
+                               });
+    co_return;
   }
 
   base::rpc::Handled write(WriteContext context) override {
-    return transfer(std::move(context), true);
+    auto params = context.params();
+    auto moved = co_await transferOne(params.getBuffer(), params.getBlock(), params.getCount(),
+                                      params.getOffset(), true);
+    if (moved.status != SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   // Flushes the device's write-back cache, replying only once done.
@@ -545,22 +560,19 @@ public:
   }
 
 private:
-  template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-    auto offset = context.params().getOffset();
-    auto buffer = context.params().getBuffer();
+  // One command's worth of a transfer, or less, between `count` blocks at `block` and the lent
+  // buffer `buffer` at `offset`.
+  base::Async<block::Moved> transferOne(uint32_t buffer, uint64_t block, uint32_t count,
+                                        uint64_t offset, bool writing) {
 
     if (!count) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
+      co_return block::Moved{SystemCallError::kInvalid, 0};
     }
 
     // The controller checks the range against the buffer; whose buffer it is, only this knows.
     if (std::none_of(lent_.begin(), lent_.end(),
                      [buffer](const Lent &lent) { return lent.id == buffer; })) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
+      co_return block::Moved{SystemCallError::kNotFound, 0};
     }
 
     while (device_.suspended) {
@@ -568,14 +580,12 @@ private:
     }
 
     if (!device_.online) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
+      co_return block::Moved{SystemCallError::kCanceled, 0};
     }
 
     if (auto status = window_.place(block, count, device_.blockCount, writing, block);
         status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
+      co_return block::Moved{status, 0};
     }
 
     // At most one command's worth, which is what the controller can hold. A caller wanting more
@@ -587,8 +597,7 @@ private:
 
     auto length = static_cast<uint64_t>(count) * device_.blockSize;
     if (offset > std::numeric_limits<uint64_t>::max() - length) {
-      context.fail(SystemCallError::kOutOfBounds);
-      co_return;
+      co_return block::Moved{SystemCallError::kOutOfBounds, 0};
     }
 
     auto request = device_.port->commandRequest();
@@ -617,16 +626,13 @@ private:
     // No separate diagnostic for a device error: the controller already logged the task file
     // registers, which is more than this side can see.
     if (!response.ok()) {
-      context.fail(device_.online ? response.status() : SystemCallError::kCanceled);
-      co_return;
+      co_return block::Moved{device_.online ? response.status() : SystemCallError::kCanceled, 0};
     }
 
     // A device that stopped early moved whole sectors or nothing reportable: a partial sector is
     // not a block the caller can be told about.
     auto transferred = response.results().getTransferred() / device_.blockSize;
-    context.results().setTransferred(transferred);
-    context.reply();
-    co_return;
+    co_return block::Moved{SystemCallError::kSuccess, static_cast<uint32_t>(transferred)};
   }
 
   struct Lent {

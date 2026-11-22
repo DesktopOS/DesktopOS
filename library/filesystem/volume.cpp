@@ -2412,7 +2412,10 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
   } else if (!device) {
     ok = false;
   } else {
+    // Where each run of the range lies, then all of them in one read: a fragmented file's runs
+    // would otherwise each be a round trip to the driver, one after another.
     auto blockSize = reader->blockSize();
+    std::vector<Reader::Segment> segments;
     for (uint64_t done = 0; done < length;) {
       auto at = offset + done;
       if (at >= file.size) {
@@ -2442,18 +2445,13 @@ base::Async<bool> Volume::State::readBytes(File &file, uint64_t offset, uint64_t
       //
       // Skip rather than stop: data can follow a hole in a sparse file, and stopping would deliver
       // the rest of the run as zeroes.
-      if (!where.block) {
-        done += uint64_t{blocks} * blockSize;
-        continue;
+      if (where.block) {
+        segments.push_back({where.block, blocks, done});
       }
-
-      if (!co_await reader->readInto(where.block, blocks, *device, done)) {
-        ok = false;
-        break;
-      }
-
       done += uint64_t{blocks} * blockSize;
     }
+
+    ok = ok && (segments.empty() || co_await reader->readSegments(segments, *device));
   }
 
   // Zero the tail again, since the last block read contains whatever the volume holds after the

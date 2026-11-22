@@ -217,6 +217,22 @@ public:
   // its pages to the file. False if the blocks do not fit there or the transfer failed.
   base::Async<bool> readInto(uint64_t block, uint32_t count, const Held &into, uint64_t offset);
 
+  // `count` blocks from `block`, in the device's blocks, to go `offset` bytes into a buffer.
+  struct Segment {
+    uint64_t block = 0;
+    uint32_t count = 0;
+    uint64_t offset = 0;
+  };
+
+  // The most segments readSegments() sends to the device at once.
+  static constexpr size_t kReadSegments = 256;
+
+  // Reads several runs of blocks into a held buffer, up to kReadSegments in one request to the
+  // device, which a driver that runs several commands at once, as NVMe does, reads together: the
+  // pieces of a fragmented file cost one round trip rather than one each. False if a segment does
+  // not fit the buffer or the transfer failed.
+  base::Async<bool> readSegments(const std::vector<Segment> &segments, const Held &into);
+
   // The reverse, used by writeback: pages collected into a claimed buffer go to the device from
   // there. False if the device is read-only, the blocks do not fit, or the transfer failed.
   base::Async<bool> writeFrom(uint64_t block, uint32_t count, const Held &from, uint64_t offset);

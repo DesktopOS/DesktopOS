@@ -317,10 +317,11 @@ base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t s
       transferred = answer.results().getTransferred();
     } else {
       auto request = disk.block->readRequest();
-      request.setBlock(first);
-      request.setCount(count);
       request.setBuffer(buffer.id);
-      request.setOffset(done);
+      auto segment = request.initSegments(1)[0];
+      segment.setBlock(first);
+      segment.setCount(count);
+      segment.setOffset(done);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         fprintf(stderr, "%s: reading at byte %llu failed (%ld).\n", disk.program,

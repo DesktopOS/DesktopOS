@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../block/buffers.h"
 #include "../block/discards.h"
+#include "../block/transfers.h"
 #include "../block/window.h"
 
 #include <pci/pci.h>
@@ -613,12 +614,51 @@ public:
 
   base::rpc::Handled read(rpc::Block::Service::ReadContext context, const block::Buffers &buffers,
                           const block::Window &window) {
-    return transfer(std::move(context), buffers, window, false);
+    auto list = context.params().getSegments();
+    if (!list.size() || (list.size() > block::kMostReadSegments)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::vector<Segment> segments;
+    segments.reserve(list.size());
+    for (auto segment : list) {
+      if (!segment.getCount()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      segments.push_back({segment.getBlock(), segment.getCount(), segment.getOffset()});
+    }
+
+    auto moved = co_await transfer(context.params().getBuffer(), std::move(segments), buffers,
+                                   window, false);
+    if (moved.status != SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   base::rpc::Handled write(rpc::Block::Service::WriteContext context, const block::Buffers &buffers,
                            const block::Window &window) {
-    return transfer(std::move(context), buffers, window, true);
+    auto params = context.params();
+    if (!params.getCount()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto moved = co_await transfer(params.getBuffer(),
+                                   {{params.getBlock(), params.getCount(), params.getOffset()}},
+                                   buffers, window, true);
+    if (moved.status != SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   // A controller without a volatile write cache has nothing to lose, so it is already flushed; one
@@ -823,67 +863,86 @@ private:
   // way if the controller cannot be brought back.
   base::Async<SystemCallError> issueTransfer(size_t index, Command command);
 
+  // Segments of a transfer, in the connection's numbering until placed on the disk.
+  struct Segment {
+    uint64_t block;
+    uint32_t count;
+    uint64_t offset;
+  };
+
+  // Moves the segments between the disk and the lent buffer `bufferId`, at most mostPerCall() in
+  // all: a command per slot's worth, all started at once, each taking a slot as one comes free.
+  // Answers what the commands moved in order up to the first that failed, or that one's failure if
+  // it was the first. A segment that cannot be placed or does not fit the buffer ends the transfer
+  // there the same way.
+  //
   // The buffers and window are the calling connection's, which outlive the call: a connection's
   // service is destroyed only once no call to it is being answered.
-  template <typename Context>
-  base::rpc::Handled transfer(Context context, const block::Buffers &buffers,
-                              const block::Window &window, bool writing) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-    auto offset = context.params().getOffset();
+  base::Async<block::Moved> transfer(uint32_t bufferId, std::vector<Segment> segments,
+                                     const block::Buffers &buffers, const block::Window &window,
+                                     bool writing) {
+    struct Piece {
+      uint64_t block;
+      uint32_t count;
+      size_t offset;
+      std::shared_ptr<block::Buffer> buffer;
+    };
 
-    if (!count) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-
-    if (auto status = window.place(block, count, disk_.capacity, writing, block);
-        status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-
-    // At most what one call moves. A caller wanting more asks again from where the returned count
-    // leaves off.
-    count = std::min<uint32_t>(count, static_cast<uint32_t>(mostPerCall() / disk_.blockSize));
-
-    auto length = static_cast<size_t>(count) * disk_.blockSize;
-    std::shared_ptr<block::Buffer> buffer;
-    if (auto found = buffers.find(context.params().getBuffer(), offset, length, buffer);
-        found != SystemCallError::kSuccess) {
-      context.fail(found);
-      co_return;
-    }
-
-    // A command per slot's worth, all started at once, each taking a slot as one comes free. The
-    // count answered is what the commands moved in order up to the first that failed.
+    auto budget = static_cast<uint32_t>(mostPerCall() / disk_.blockSize);
     auto each = static_cast<uint32_t>(mostTransfer() / disk_.blockSize);
-    std::vector<std::unique_ptr<base::Async<SystemCallError>>> commands;
-    for (uint32_t done = 0; done < count; done += each) {
-      auto blocks = std::min(each, count - done);
-      commands.emplace_back(new base::Async<SystemCallError>(transferSlot(
-          block + done, blocks, buffer, offset + size_t{done} * disk_.blockSize, writing)));
+    auto refused = SystemCallError::kSuccess;
+    std::vector<Piece> pieces;
+    for (auto &segment : segments) {
+      if (!budget) {
+        break;
+      }
+
+      auto count = std::min(segment.count, budget);
+      auto at = segment.block;
+      std::shared_ptr<block::Buffer> buffer;
+      auto status = window.place(segment.block, count, disk_.capacity, writing, at);
+      if (status == SystemCallError::kSuccess) {
+        status = buffers.find(bufferId, segment.offset,
+                              static_cast<size_t>(count) * disk_.blockSize, buffer);
+      }
+      if (status != SystemCallError::kSuccess) {
+        refused = status;
+        break;
+      }
+
+      for (uint32_t done = 0; done < count; done += each) {
+        pieces.push_back({at + done, std::min(each, count - done),
+                          segment.offset + size_t{done} * disk_.blockSize, buffer});
+      }
+      budget -= count;
+    }
+
+    if (pieces.empty()) {
+      co_return block::Moved{refused, 0};
+    }
+
+    std::vector<std::unique_ptr<base::Async<SystemCallError>>> started;
+    started.reserve(pieces.size());
+    for (const auto &piece : pieces) {
+      started.emplace_back(new base::Async<SystemCallError>(
+          transferSlot(piece.block, piece.count, piece.buffer, piece.offset, writing)));
     }
 
     uint32_t transferred = 0;
     auto failed = SystemCallError::kSuccess;
-    for (size_t index = 0; index < commands.size(); ++index) {
-      auto status = co_await *commands[index];
+    for (size_t index = 0; index < started.size(); ++index) {
+      auto status = co_await *started[index];
       if ((status == SystemCallError::kSuccess) && (failed == SystemCallError::kSuccess)) {
-        transferred += std::min(each, count - static_cast<uint32_t>(index) * each);
+        transferred += pieces[index].count;
       } else if (failed == SystemCallError::kSuccess) {
         failed = status;
       }
     }
 
     if (!transferred) {
-      context.fail(failed);
-      co_return;
+      co_return block::Moved{failed, 0};
     }
-
-    context.results().setTransferred(transferred);
-    context.reply();
-    co_return;
+    co_return block::Moved{SystemCallError::kSuccess, transferred};
   }
 
   // One command of a transfer, through a slot: at most mostTransfer() bytes between `count` blocks

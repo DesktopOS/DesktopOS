@@ -482,17 +482,6 @@ base::Async<bool> Reader::describe() {
   co_return true;
 }
 
-// The parameters of one transfer in either direction. Reads and writes are separate generated
-// request types, so the loop cannot hold one request, but it can share this.
-template <typename Request>
-static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint32_t buffer,
-                             uint64_t offset) {
-  request.setBlock(block);
-  request.setCount(count);
-  request.setBuffer(buffer);
-  request.setOffset(offset);
-}
-
 base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const Held &buffer,
                                    uint64_t offset, bool writing) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kBlock, "transfer");
@@ -543,7 +532,10 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
     uint32_t moved = 0;
     if (writing) {
       auto request = client.writeRequest();
-      describeTransfer(request, at, left, buffer.id(), into);
+      request.setBlock(at);
+      request.setCount(left);
+      request.setBuffer(buffer.id());
+      request.setOffset(into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         co_return false;
@@ -552,7 +544,11 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
       moved = answer.results().getTransferred();
     } else {
       auto request = client.readRequest();
-      describeTransfer(request, at, left, buffer.id(), into);
+      request.setBuffer(buffer.id());
+      auto segment = request.initSegments(1)[0];
+      segment.setBlock(at);
+      segment.setCount(left);
+      segment.setOffset(into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         co_return false;
@@ -584,6 +580,64 @@ base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const Held &i
   }
 
   co_return co_await transfer(block, count, into, offset, false);
+}
+
+base::Async<bool> Reader::readSegments(const std::vector<Segment> &segments, const Held &into) {
+  DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kBlock, "transfer");
+  if (!state_->active || !state_->block || !into) {
+    co_return false;
+  }
+
+  for (const auto &segment : segments) {
+    auto length = uint64_t{segment.count} * blockSize_;
+    if (!segment.count || (segment.offset > into.size()) ||
+        (length > into.size() - segment.offset)) {
+      co_return false;
+    }
+  }
+
+  // The device answers how far through the segments it got, in blocks; the next request starts
+  // there.
+  auto &client = state_->clientFor(into.pool_);
+  size_t next = 0;
+  uint32_t done = 0;
+  while (next < segments.size()) {
+    auto request = client.readRequest();
+    request.setBuffer(into.id());
+    auto sending = std::min(segments.size() - next, kReadSegments);
+    auto list = request.initSegments(static_cast<unsigned>(sending));
+    uint64_t asked = 0;
+    for (size_t index = 0; index < sending; ++index) {
+      const auto &segment = segments[next + index];
+      auto skip = index ? 0 : done;
+      list[index].setBlock(segment.block + skip);
+      list[index].setCount(segment.count - skip);
+      list[index].setOffset(segment.offset + uint64_t{skip} * blockSize_);
+      asked += segment.count - skip;
+    }
+
+    auto answer = co_await request.send();
+    if (!answer.ok() || !state_->active) {
+      co_return false;
+    }
+
+    uint64_t moved = answer.results().getTransferred();
+    if (!moved || (moved > asked)) {
+      co_return false;
+    }
+
+    moved += done;
+    while (moved && (next < segments.size())) {
+      if (moved < segments[next].count) {
+        break;
+      }
+      moved -= segments[next].count;
+      ++next;
+    }
+    done = static_cast<uint32_t>(moved);
+  }
+
+  co_return true;
 }
 
 base::Async<bool> Reader::writeFrom(uint64_t block, uint32_t count, const Held &from,

@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../block/buffers.h"
+#include "../block/transfers.h"
 #include "../block/window.h"
 
 #include <algorithm>
@@ -457,11 +458,25 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    return transfer(std::move(context), false);
+    auto buffer = context.params().getBuffer();
+    co_await block::answerRead(context,
+                               [this, buffer](uint64_t at, uint32_t count, uint64_t offset) {
+                                 return transferOne(buffer, at, count, offset, false);
+                               });
+    co_return;
   }
 
   base::rpc::Handled write(WriteContext context) override {
-    return transfer(std::move(context), true);
+    auto params = context.params();
+    auto moved = co_await transferOne(params.getBuffer(), params.getBlock(), params.getCount(),
+                                      params.getOffset(), true);
+    if (moved.status != SystemCallError::kSuccess) {
+      context.fail(moved.status);
+      co_return;
+    }
+    context.results().setTransferred(moved.blocks);
+    context.reply();
+    co_return;
   }
 
   base::rpc::Handled allocate(AllocateContext context) override {
@@ -513,43 +528,37 @@ public:
   }
 
 private:
-  template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-    auto offset = context.params().getOffset();
+  // One command's worth of a transfer, or less, between `count` blocks at `block` and the lent
+  // buffer `bufferId` at `offset`.
+  base::Async<block::Moved> transferOne(uint32_t bufferId, uint64_t block, uint32_t count,
+                                        uint64_t offset, bool writing) {
 
     if (!count) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
+      co_return block::Moved{SystemCallError::kInvalid, 0};
     }
     if (!device_.online) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
+      co_return block::Moved{SystemCallError::kCanceled, 0};
     }
     if (writing && device_.readOnly) {
-      context.fail(SystemCallError::kAccessDenied);
-      co_return;
+      co_return block::Moved{SystemCallError::kAccessDenied, 0};
     }
     if (auto status = window_.place(block, count, device_.blockCount, writing, block);
         status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
+      co_return block::Moved{status, 0};
     }
     auto maximum = static_cast<uint32_t>(kTransferSize / device_.blockSize);
     count = std::min(count, maximum);
     auto length = static_cast<size_t>(count) * device_.blockSize;
 
     std::shared_ptr<block::Buffer> buffer;
-    if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+    if (auto found = buffers_.find(bufferId, offset, length, buffer);
         found != SystemCallError::kSuccess) {
-      context.fail(found);
-      co_return;
+      co_return block::Moved{found, 0};
     }
 
     auto held = co_await device_.commandLock.lock();
     if (!device_.online) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
+      co_return block::Moved{SystemCallError::kCanceled, 0};
     }
 
     if (writing) {
@@ -575,21 +584,17 @@ private:
     auto result = co_await transport_.command(command, commandLength, static_cast<uint32_t>(length),
                                               !writing);
     if (result.outcome != CommandOutcome::good) {
-      context.fail(commandError(result.outcome));
-      co_return;
+      co_return block::Moved{commandError(result.outcome), 0};
     }
     if (result.transferred % device_.blockSize) {
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
+      co_return block::Moved{SystemCallError::kUnexpected, 0};
     }
     auto transferred = result.transferred / device_.blockSize;
     if (!writing && transferred) {
       memcpy(buffer->base() + offset, device_.memory + kPayloadOffset,
              static_cast<size_t>(transferred) * device_.blockSize);
     }
-    context.results().setTransferred(transferred);
-    context.reply();
-    co_return;
+    co_return block::Moved{SystemCallError::kSuccess, static_cast<uint32_t>(transferred)};
   }
 
   BoundDevice &device_;
