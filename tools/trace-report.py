@@ -721,26 +721,28 @@ def messages_report(trace: Trace, location: str | None, only: list[str] | None) 
 
 def within(trace: Trace, name: str) -> list[Sample]:
     """The samples taken while their thread was inside a span called `name`."""
-    intervals: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    # A kernel span names the thread it ran on but not its process, so it is found by thread alone.
+    intervals: dict[tuple[int | None, int], list[tuple[int, int]]] = defaultdict(list)
     for span in trace.spans:
         if (span.name == name) and (span.end is not None) and not span.asynchronous:
-            intervals[(span.process, span.thread)].append((span.start, span.end))
+            intervals[(span.process or None, span.thread)].append((span.start, span.end))
 
     starts = {key: [start for start, _ in sorted(spans)] for key, spans in intervals.items()}
     ordered = {key: sorted(spans) for key, spans in intervals.items()}
 
-    found = []
-    for sample in trace.samples:
-        key = (sample.process, sample.thread)
+    def inside(key: tuple[int | None, int], timestamp: int) -> bool:
         if key not in ordered:
-            continue
+            return False
 
         # Spans of one thread with one name can nest, so look back past the last that started before the sample.
-        index = bisect.bisect_right(starts[key], sample.timestamp)
-        if any(start <= sample.timestamp < end for start, end in ordered[key][:index]):
-            found.append(sample)
+        index = bisect.bisect_right(starts[key], timestamp)
+        return any(start <= timestamp < end for start, end in ordered[key][:index])
 
-    return found
+    return [
+        sample
+        for sample in trace.samples
+        if inside((sample.process, sample.thread), sample.timestamp) or inside((None, sample.thread), sample.timestamp)
+    ]
 
 
 def folded(trace: Trace, symbols: Symbols, samples: list[Sample]) -> str:
@@ -1003,9 +1005,11 @@ class Labels:
             if call.arrived is not None:
                 self.serving[call.arrived.thread].append(call)
 
+        # A kernel span counts once it names its thread: the kernel's records name the thread they ran on, its spans'
+        # older ones zero.
         self.spans: dict[int, list[Span]] = defaultdict(list)
         for span in trace.spans:
-            if (not span.asynchronous) and (span.end is not None) and span.process:
+            if (not span.asynchronous) and (span.end is not None) and (span.process or span.thread):
                 self.spans[span.thread].append(span)
         for spans in self.spans.values():
             spans.sort(key=lambda span: span.start)
@@ -1048,10 +1052,16 @@ class Labels:
         if spans:
             index = bisect.bisect_right(self.starts[thread], time)
             innermost = None
+
             # Back through the spans started before this moment, as far as an enclosing one could reasonably begin.
+            # A kernel span is inside whatever the thread's own spans were doing when it entered the kernel, and depths
+            # are counted separately for the two, so it ranks above any of the thread's own.
+            def rank(span: Span) -> tuple[bool, int]:
+                return (not span.process, span.depth)
+
             for span in reversed(spans[max(0, index - 64) : index]):
                 inside = span.start < time <= span.end
-                if inside and ((innermost is None) or (span.depth > innermost.depth)):
+                if inside and ((innermost is None) or (rank(span) > rank(innermost))):
                     innermost = span
             if innermost is not None:
                 return innermost.name

@@ -199,6 +199,26 @@ class SpanTest(unittest.TestCase):
         self.assertEqual(outer.children, [inner])
         self.assertEqual(trace.unterminated, 0)
 
+    def test_kernel_spans_pair_by_thread_across_processors(self):
+        # The kernel writes a stream per processor, and a span that blocks can end on another one. Its records name the
+        # thread, so two threads' overlapping spans each keep their own, not one nested in the other.
+        first = b"".join(
+            [
+                encode(0, 5, 0, report.KIND_BEGIN, processor=0, name="fault"),
+                encode(60, 6, 0, report.KIND_END, processor=0, name="fault"),
+            ]
+        )
+        second = b"".join(
+            [
+                encode(10, 6, 0, report.KIND_BEGIN, processor=1, name="fault"),
+                encode(50, 5, 0, report.KIND_END, processor=1, name="fault"),
+            ]
+        )
+        trace = build("\n".join(lines(0, 0, first) + lines(0, 1, second)))
+        durations = sorted((span.thread, span.duration, span.depth) for span in trace.spans)
+        self.assertEqual(durations, [(5, 50, 0), (6, 50, 0)])
+        self.assertEqual(trace.unmatched_ends, 0)
+
     def test_a_span_whose_end_was_lost_does_not_swallow_the_rest(self):
         # The end names its span, so an outer end can close an inner one that never arrived rather
         # than leaving every later span nested inside it.
@@ -532,6 +552,19 @@ class SampleTest(unittest.TestCase):
         trace = self.trace()
         inside = report.within(trace, "busy")
         self.assertEqual([sample.timestamp for sample in inside], [20, 21])
+
+    def test_within_finds_samples_inside_a_kernel_span_of_their_thread(self):
+        # A kernel span names its thread but not the thread's process.
+        kernel = b"".join(
+            [
+                encode(15, 9, 0, report.KIND_BEGIN, processor=0, name="fault"),
+                encode(25, 9, 0, report.KIND_END, processor=0, name="fault"),
+            ]
+        )
+        trace = self.trace()
+        records = sorted(trace.records + build("\n".join(lines(0, 0, kernel))).records, key=lambda r: r.timestamp)
+        trace = report.build(records, 0, 0)
+        self.assertEqual([sample.timestamp for sample in report.within(trace, "fault")], [20, 21])
 
     def test_the_image_recorded_last_before_a_sample_names_it(self):
         payload = b"".join(

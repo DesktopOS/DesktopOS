@@ -29,15 +29,19 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
                  uint64_t argument, uint64_t timestamp, const uint64_t *values = nullptr,
                  size_t count = 0);
 
+// Appends a span's begin or end record naming the calling thread, so the host pairs a span's two
+// records by thread: one that blocks can end on another processor.
+void traceSpanRecord(TraceKind kind, TraceCategory category, const char *name);
+
 inline void traceBegin(TraceCategory category, const char *name) {
   if (traceEnabled(category)) {
-    traceRecord(TraceKind::kBegin, category, name, 0, 0, 0);
+    traceSpanRecord(TraceKind::kBegin, category, name);
   }
 }
 
 inline void traceEnd(TraceCategory category, const char *name) {
   if (traceEnabled(category)) {
-    traceRecord(TraceKind::kEnd, category, name, 0, 0, 0);
+    traceSpanRecord(TraceKind::kEnd, category, name);
   }
 }
 
@@ -53,13 +57,13 @@ public:
   TraceScope(TraceCategory category, const char *name) : category_(category) {
     if (traceEnabled(category)) {
       name_ = name;
-      traceRecord(TraceKind::kBegin, category, name, 0, 0, 0);
+      traceSpanRecord(TraceKind::kBegin, category, name);
     }
   }
 
   ~TraceScope() {
     if (name_) {
-      traceRecord(TraceKind::kEnd, category_, name_, 0, 0, 0);
+      traceSpanRecord(TraceKind::kEnd, category_, name_);
     }
   }
 

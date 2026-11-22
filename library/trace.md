@@ -71,7 +71,9 @@ flushes its own buffer without a shared writer lock. `traceFlush` flushes only t
 calling thread. Records attempted during a flush are counted as dropped to avoid
 modifying the buffer being emitted.
 
-Kernel buffers are per processor. Trace paths never flush them: doing so could hold
+Kernel buffers are per processor. A kernel span's records name the thread that ran it,
+so the report pairs them by thread: a span that blocks, as a fault waiting for its pager
+does, can end on another processor. Trace paths never flush them: doing so could hold
 scheduler or memory locks while writing to the debug device. `traceFlushKernel`
 drains them explicitly to the debug port and reports overflow, and `traceReadKernel`
 drains them to its caller instead ([sampling a running
@@ -340,7 +342,7 @@ wake to when the block began, and then carries on with the first thread from the
 an interrupt handler or deferred call ends that branch, named from the kernel's symbols as
 samples are: `Interrupt::deliver` for a device, `processTimers` for a timer. Running time is
 labelled with the call the thread was serving, preferring one of the span's flows, or else its
-innermost span.
+innermost span, a kernel span such as a fault counting as inside any of the thread's own.
 
 Noting a wake reads the clock once, and only while `sched` is traced. A switch record with a
 wake carries three values, or four from an interrupt handler or deferred call. In the run
@@ -358,7 +360,6 @@ Limitations:
 - **Gaps mislead.** A switch record lost to a full buffer joins two runs or loses a wake;
   see [Capacity](#limitations). A thread asleep since before tracing began is blocked from the
   start of the trace.
-- **Kernel spans name no thread**, so they cannot label one.
 
 ## Input to photon
 

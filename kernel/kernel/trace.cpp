@@ -9,6 +9,7 @@
 #include <atomic>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/sampling.h>
 #include <kernel/trace.h>
@@ -309,6 +310,11 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
   if (!append(held, kind, category, name, thread, argument, timestamp, values, count)) {
     ++held.dropped;
   }
+}
+
+void traceSpanRecord(TraceKind kind, TraceCategory category, const char *name) {
+  auto *thread = currentThread();
+  traceRecord(kind, category, name, thread ? thread->getId() : 0, 0, 0);
 }
 
 SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
