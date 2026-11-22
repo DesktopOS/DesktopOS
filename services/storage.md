@@ -463,14 +463,23 @@ time (`flusher` and `discardPass` in
 not wait for it. It sends nothing until a
 megabyte of blocks has been freed since the last pass, so a volume that changes a
 little at a time does not send a discard for every block a commit replaces. The
-first pass after mount covers every free block, since nothing records what earlier
-mounts discarded. So does a pass after more than 65536 blocks were freed, since past
-that the list of freed blocks gives way to the free map. Runs of free blocks go to the
-device in requests of up to 256 runs and 64 MB in all, which a device taking several
-ranges a command (NVMe, ATA, virtio) discards in one; a fragmented volume's first pass
-was otherwise a request per free run. Each request waits until the volume's executor
-has nothing else to do ([`Executor::idle`](../library/executor.md#background-work)),
-so the page faults and file calls it serves go first. While the
+first pass after mount covers every free block, unless the checkpoint mount read
+says they were all discarded (below). So does a pass after more than 65536 blocks
+were freed, since past that the list of freed blocks gives way to the free map. Runs
+of free blocks go to the device in requests of up to 256 runs and 64 MB in all, which
+a device taking several ranges a command (NVMe, ATA, virtio) discards in one; a
+fragmented volume's first pass was otherwise a request per free run.
+
+Each request waits until the volume has been quiet: no read, write or flush that
+something waits for in flight for a quarter of a second
+([`Reader::quiet`](../user-include/filesystem/format.h)). Another queue is not
+enough, since a solid-state device may answer no read on any queue until a discard
+finishes. On 2026-11-22, in a `sample -t 10 -c sample,sched,pager` capture of a
+Chromium launch on the HP laptop's NVMe SSD, taken 39 s after boot while the first
+pass ran, each 256-range request took about 2.1 ms. Reads on the faults' queue waited
+a median of 1.99 ms for the device while one was outstanding, against 0.07 ms while
+that queue was idle or reading a prefetch; that pass waited only for the volume's
+executor to be idle, which it is whenever every caller waits on the device. While the
 device works on a request, its blocks are marked used so nothing allocates and writes
 them, and `committing_` is held so no commit writes the map with them marked.
 An allocation that finds the volume full waits for the request rather than failing,
@@ -479,6 +488,18 @@ does the check that refuses a write growing a file by more than the volume has f
 for growth of a megabyte or more). That check commits and looks again before refusing, since blocks freed since the last
 commit are not counted free until one releases them; allocation commits for them the same way
 when it runs short (`DesktopFormat::obtain`).
+
+`Vfs.flush`, which `sync()` asks and which runs before the machine stops or sleeps
+([power.md](power.md)), does not wait for quiet: after its commit, each volume
+discards whatever has been freed at once (`settleDiscards`), with a pass already
+under way going on without waiting, and commits again. A commit's checkpoint records
+whether every block free when it started had been discarded (`kCheckpointDiscarded`
+in [desktopfs.h](desktopfs/desktopfs.h)), and a mount from one that says so does not
+discard every free block again. What that commit itself freed, the blocks of the
+volume's own structures it replaced, is not discarded until it is freed again, and
+neither is anything written after it into blocks a crash leaves free, at most what
+the writeback timer had not yet committed. A pass over the whole volume is not
+hurried: it stops, and the next mount starts it again.
 A failed discard stops discards on that volume until it is mounted again.
 
 `Stats.space` reports `discardedBlocks`, the blocks the device has been told about

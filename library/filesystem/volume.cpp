@@ -3481,7 +3481,17 @@ base::Async<bool> Volume::flush() {
     co_return true;
   }
 
-  co_return co_await state_->flushEverything();
+  if (!co_await state_->flushEverything()) {
+    co_return false;
+  }
+
+  // Every volume's flush (Vfs.flush), which sync() asks and which comes before the machine stops or
+  // sleeps, so discards cannot wait for a quiet volume. A failure costs the next mount a pass over
+  // every free block, not data, so it does not fail the flush.
+  if (state_->active) {
+    (void)co_await state_->format->settleDiscards(*state_->reader);
+  }
+  co_return true;
 }
 
 base::Async<bool> Volume::snapshot(const std::string &name) {

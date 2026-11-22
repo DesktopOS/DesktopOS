@@ -26656,10 +26656,69 @@ static desktop::base::Task askDataDiscards(desktop::base::Executor &executor, in
   executor.stop();
 }
 
+// The flags of the newest checkpoint on the build's data volume, read from the partition it is
+// mounted from (services/desktopfs/desktopfs.h: four slots from block 1, the generation at 0 and
+// the flags at 48 of each). `found` stays false if they could not be read.
+static desktop::base::Task readDataCheckpointFlags(desktop::base::Executor &executor,
+                                                   uint64_t &flags, bool &found) {
+  desktop::base::Channel volumes;
+  if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumes),
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client registry(volumesTransport);
+  volumesTransport.start();
+
+  auto openRequest = registry.openRequest();
+  openRequest.setName(testDataSource.c_str());
+  auto opened = co_await openRequest.send();
+  if (opened.ok()) {
+    desktop::base::rpc::Client blockTransport(executor, opened.handles.volume.take(),
+                                              desktop::rpc::Block::kInterfaceId);
+    desktop::rpc::Block::Client block(blockTransport);
+    blockTransport.start();
+
+    constexpr uint32_t kVolumeBlock = 4096;
+    auto described = co_await block.infoRequest().send();
+    auto deviceBlock = described.ok() ? described.results().getBlockSize() : 0;
+    LentBuffer slot;
+    if (deviceBlock && !(kVolumeBlock % deviceBlock) &&
+        co_await borrowBuffer(block, kVolumeBlock, slot)) {
+      uint64_t newest = 0;
+      for (uint64_t index = 1; index <= 4; ++index) {
+        if (!co_await readBlocks(block, index * (kVolumeBlock / deviceBlock),
+                                 kVolumeBlock / deviceBlock, slot)) {
+          found = false;
+          break;
+        }
+
+        uint64_t generation = 0;
+        uint64_t slotFlags = 0;
+        memcpy(&generation, slot.bytes, sizeof(generation));
+        memcpy(&slotFlags, slot.bytes + 48, sizeof(slotFlags));
+        if (generation > newest) {
+          newest = generation;
+          flags = slotFlags;
+          found = true;
+        }
+      }
+    }
+    blockTransport.close();
+  }
+
+  volumesTransport.close();
+  executor.stop();
+}
+
 // A removed file's blocks reach the device as discards. The commit that frees them comes on the
-// writeback timer, and the discard pass after it, so the volume's count of discarded blocks grows
-// by at least the file within a few of its five-second intervals. Whether the device acts on them
-// is not visible here; under QEMU, Data.img gives the space back to the host.
+// writeback timer, and the discard pass after it once the volume is quiet, so the volume's count of
+// discarded blocks grows by at least the file within a few of its five-second intervals. Whether
+// the device acts on them is not visible here; under QEMU, Data.img gives the space back to the
+// host. Then, with nothing left for a pass to do, sync() discards what is left at once and records
+// in the checkpoint that every free block was discarded, so the next mount need not.
 static int discardsFreedBlocks() {
   debugf("Discarding a removed file's blocks:\n");
 
@@ -26704,20 +26763,54 @@ static int discardsFreedBlocks() {
 
   auto wanted = kLength / before.blockSize;
   desktop::stats::Space after;
+  auto discarded = false;
   for (int tries = 0; tries < 120; ++tries) {
     if (desktop::stats::readSpace(testDataRoot.c_str(), after) &&
         (after.discardedBlocks - before.discardedBlocks >= wanted)) {
-      return 0;
+      discarded = true;
+      break;
     }
 
     timespec pause{0, 250 * 1000 * 1000};
     nanosleep(&pause, nullptr);
   }
 
-  debugf("  %llu blocks were discarded in 30 seconds after removing a file of %llu.\n",
-         static_cast<unsigned long long>(after.discardedBlocks - before.discardedBlocks),
-         static_cast<unsigned long long>(wanted));
-  return 1;
+  if (!discarded) {
+    debugf("  %llu blocks were discarded in 30 seconds after removing a file of %llu.\n",
+           static_cast<unsigned long long>(after.discardedBlocks - before.discardedBlocks),
+           static_cast<unsigned long long>(wanted));
+    return 1;
+  }
+
+  // The rest of that pass, if the file was part of a pass over the whole volume, which sync() would
+  // stop rather than finish: until the count has not moved for a second.
+  for (int tries = 0; tries < 30; ++tries) {
+    desktop::stats::Space settled;
+    timespec pause{1, 0};
+    nanosleep(&pause, nullptr);
+    if (!desktop::stats::readSpace(testDataRoot.c_str(), settled) ||
+        (settled.discardedBlocks == after.discardedBlocks)) {
+      break;
+    }
+    after = settled;
+  }
+
+  sync();
+  uint64_t flags = 0;
+  auto found = false;
+  executor.spawn(readDataCheckpointFlags(executor, flags, found));
+  executor.run();
+  if (!found) {
+    debugf("  reading the data volume's checkpoints failed.\n");
+    return 1;
+  }
+  if (!(flags & 1)) {
+    debugf("  after sync(), the newest checkpoint does not say every free block was discarded "
+           "(flags %llx).\n",
+           static_cast<unsigned long long>(flags));
+    return 1;
+  }
+  return 0;
 }
 
 static int overwritesOnAFullVolume() {

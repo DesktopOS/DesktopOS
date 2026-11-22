@@ -1113,7 +1113,10 @@ all its commands go through that queue. The Volumes service opens a connection p
 volume, so separate volumes can use separate queues. A file system's background
 connection, a window within its volume's, is a caller of its own, so on a controller
 with several queues a volume's prefetch and discards usually run on another queue and
-thread than the reads its faults wait for.
+thread than the reads its faults wait for. That keeps them from waiting behind those
+reads, but not a discard from holding them up: the laptop's SSD answered no read on
+any queue while a discard was in the device, so desktopfs sends discards only while
+its volume is quiet ([storage.md](../services/storage.md#discarding-free-blocks)).
 
 The Device Manager's 4 MB pool holds the admin queue and its one-page buffer, then
 an equal region per I/O queue: its submission and completion queues and seven

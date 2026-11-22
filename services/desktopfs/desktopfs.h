@@ -238,7 +238,15 @@ struct Checkpoint {
   // used, or zero for none: what fsync made durable since, which a mount replays. Zero in a volume
   // the host writer or EmptyVolume writes. See services/storage.md#the-intent-log.
   uint64_t log = 0;
+
+  // kCheckpointDiscarded or not. Zero in a volume the host writer or EmptyVolume writes.
+  uint64_t flags = 0;
 };
+
+// Every block free before the commit that wrote this checkpoint had been discarded, so a mount
+// need not discard them all again; only the blocks that commit freed may not have been. See
+// services/storage.md#discarding-free-blocks.
+constexpr uint64_t kCheckpointDiscarded = 1;
 
 // The intent log. Each block holds this header, then records, and is written whole, once, to the
 // block the one before named as `next`, so a torn write fails its checksum and ends the log.

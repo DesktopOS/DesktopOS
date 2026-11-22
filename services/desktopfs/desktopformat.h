@@ -95,6 +95,7 @@ public:
   base::Async<bool> sync(Reader &reader, Inode file) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<bool> discardFree(Reader &reader) override;
+  base::Async<bool> settleDiscards(Reader &reader) override;
 
   base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) override;
   base::Async<bool> listSnapshots(Reader &reader, std::vector<std::string> &into) override;
@@ -433,11 +434,17 @@ private:
   // snapshot held, allocation for data leaves it free.
   uint64_t deadSpace() const;
 
+  // One pass of discardFree(), or settleDiscards()'s when `now`, which sends whatever has been
+  // freed at once, and nothing for a volume no pass has discarded whole since mount.
+  base::Async<bool> discardPending(Reader &reader, bool now);
+
   // Discards the free blocks of `runs`, ascending [first, end) pairs, a request at a time: as many
-  // free ranges as one takes, up to 64 MB in all, each request once the volume is idle. False if
-  // the device failed one.
+  // free ranges as one takes, up to 64 MB in all, each request once the volume is quiet
+  // (Reader::quiet) unless `now`. A pass over the `whole` volume gives up, leaving it all to the
+  // next pass, when settleDiscards() is waiting. False if the device failed one.
   base::Async<bool> discardWithin(Reader &reader,
-                                  const std::vector<std::pair<uint64_t, uint64_t>> &runs);
+                                  const std::vector<std::pair<uint64_t, uint64_t>> &runs,
+                                  bool whole, bool now);
 
   // One object as a commit publishes it: as it was when the commit started, with unsettled blocks
   // replaced by what they replaced.
@@ -514,6 +521,9 @@ private:
     // The first block of the intent log of the checkpoint it writes, taken for it before the map
     // is, or zero if none could be.
     uint64_t log = 0;
+
+    // Whether every block free when it started had been discarded: kCheckpointDiscarded.
+    bool discarded = false;
   };
 
   // commit() with committing_ already held.
@@ -713,11 +723,19 @@ private:
 
   // Blocks freed since the last discard pass, which it tells the device about; see discardFree().
   // untake() adds each block that becomes allocatable. `undiscardedAll_` stands for every free
-  // block instead: at mount, since nothing records what earlier mounts discarded, and when the list
-  // grows past its bound.
+  // block instead: at mount, unless the checkpoint says every block free before it was discarded
+  // (kCheckpointDiscarded), and when the list grows past its bound.
   bool discards_ = false;
   std::vector<uint64_t> undiscarded_;
   bool undiscardedAll_ = false;
+
+  // Held by each discard pass, so the timer's and settleDiscards()'s take turns. Made at probe.
+  std::optional<base::AsyncMutex> discardTurn_;
+
+  // Whether a pass has taken blocks from undiscarded_, or the whole volume, and not yet discarded
+  // them all, and how many settleDiscards() wait for it, which then stops waiting for quiet.
+  bool passHolding_ = false;
+  size_t hurry_ = 0;
 
   // Blocks a discard holds marked in the map, which no allocation may take until it finishes. An
   // allocation that finds the volume full waits for it in obtain(), so space() counts them as free.

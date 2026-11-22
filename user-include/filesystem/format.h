@@ -208,9 +208,8 @@ public:
   // A buffer for background reading, as a prefetch does, from a pool of its own of the largest
   // buffers a driver lends, 1 MiB: size() says how much it holds. Its transfers, and discard()'s,
   // go through a second connection to the device, a window the reader opens within its own, which
-  // a driver with several queues serves on another, so they neither wait behind nor hold up the
-  // transfers faults wait for. If the reader's connection opens no windows, a buffer like
-  // claim()'s, through it.
+  // a driver with several queues serves on another, so they do not wait behind the transfers faults
+  // wait for. If the reader's connection opens no windows, a buffer like claim()'s, through it.
   base::Async<Held> claimBackground();
 
   // Reads into a held buffer at `offset`, as cache filling does into a claimed one before giving
@@ -275,7 +274,16 @@ public:
   //
   // The caller must not be transferring any of these blocks at the same time. False if the device
   // does not discard, refused or failed.
+  //
+  // A solid-state device may answer no read, on any queue, until a discard finishes, so background
+  // discards wait for quiet() first.
   base::Async<bool> discard(const std::vector<Range> &ranges);
+
+  // Waits until the executor is idle and no transfer anything waits for has been in flight for a
+  // quarter of a second: reads and writes through the reader's own connection and flushes, not a
+  // background buffer's transfers. For background work that would hold such transfers up. False
+  // once the volume is gone.
+  base::Async<bool> quiet();
 
   // Fills a run of blocks with zeroes.
   //
@@ -668,9 +676,18 @@ public:
   // Tells the device which free blocks it need not keep, through Reader::discard, for a device that
   // discards. Started by the library after the writeback timer's commit, as a task of its own and
   // one at a time, so a format sends what accumulated in a pass rather than a command per freed
-  // block, and the timer's next writeback does not wait for it. A pass may wait for idle time
-  // (Executor::idle). False if a discard failed.
+  // block, and the timer's next writeback does not wait for it. A pass should wait for
+  // Reader::quiet before each discard. False if a discard failed.
   virtual base::Async<bool> discardFree(Reader &reader) {
+    (void)reader;
+    co_return true;
+  }
+
+  // Called when every volume is flushed (Vfs.flush: sync(), and before the machine stops or
+  // sleeps), after the commit: discards what is still to be discarded at once rather than when the
+  // volume is quiet, and records that, so the next mount need not discard every free block. False
+  // if a discard or the commit recording it failed.
+  virtual base::Async<bool> settleDiscards(Reader &reader) {
     (void)reader;
     co_return true;
   }

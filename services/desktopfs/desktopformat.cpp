@@ -188,13 +188,19 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
         static_cast<uint32_t>(__builtin_popcount(bytes[index]));
   }
 
+  // Every free block is discarded again unless the checkpoint says they all were, which every
+  // volume's flush records (settleDiscards), as before the machine stops or sleeps.
   discards_ = reader.discards() && !superblock_.sealed();
   undiscarded_.clear();
-  undiscardedAll_ = discards_;
+  undiscardedAll_ = discards_ && !(checkpoint_.flags & desktopfs::kCheckpointDiscarded);
   discarded_ = 0;
+  passHolding_ = false;
 
   if (!committing_) {
     committing_.emplace(reader.executor());
+  }
+  if (!discardTurn_) {
+    discardTurn_.emplace(reader.executor());
   }
 
   if (!naming_) {
@@ -2909,16 +2915,47 @@ base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
 }
 
 base::Async<bool> DesktopFormat::discardFree(Reader &reader) {
+  co_return co_await discardPending(reader, false);
+}
+
+base::Async<bool> DesktopFormat::settleDiscards(Reader &reader) {
+  if (!discards_) {
+    co_return true;
+  }
+
+  // A pass already under way stops waiting for quiet, or, over the whole volume, stops.
+  ++hurry_;
+  auto ok = co_await discardPending(reader, true);
+  --hurry_;
+  if (!ok) {
+    co_return false;
+  }
+
+  // Recorded by a commit of its own, which writes nothing else unless something changed. Not if
+  // something is left: blocks freed meanwhile, or a whole volume, which would take too long now.
+  if (!discards_ || undiscardedAll_ || !undiscarded_.empty() || passHolding_ ||
+      (checkpoint_.flags & desktopfs::kCheckpointDiscarded)) {
+    co_return true;
+  }
+  dirty_ = true;
+  co_return co_await commit(reader);
+}
+
+base::Async<bool> DesktopFormat::discardPending(Reader &reader, bool now) {
+  auto turn = co_await discardTurn_->lock();
+
   // Freed blocks wait until there are a megabyte of them, so a volume changing a little at a time
   // does not send a discard for each block a commit replaced.
   constexpr size_t kDiscardAtLeast = 256;
-  if (!discards_ || (!undiscardedAll_ && (undiscarded_.size() < kDiscardAtLeast))) {
+  if (!discards_ || (now && undiscardedAll_) ||
+      (!undiscardedAll_ && (undiscarded_.size() < (now ? 1 : kDiscardAtLeast)))) {
     co_return true;
   }
 
   // Taken before the first await, so blocks freed meanwhile wait for the next pass.
   std::vector<std::pair<uint64_t, uint64_t>> runs;
-  if (undiscardedAll_) {
+  auto whole = undiscardedAll_;
+  if (whole) {
     runs.emplace_back(0, superblock_.blockCount);
   } else {
     auto blocks = std::move(undiscarded_);
@@ -2936,7 +2973,10 @@ base::Async<bool> DesktopFormat::discardFree(Reader &reader) {
   undiscarded_ = {};
   undiscardedAll_ = false;
 
-  if (!co_await discardWithin(reader, runs)) {
+  passHolding_ = true;
+  auto ok = co_await discardWithin(reader, runs, whole, now);
+  passHolding_ = false;
+  if (!ok) {
     // Most likely the volume going away. A device that fails discards is not asked again, since
     // nothing depends on them.
     base::logWarning("Discarding free blocks failed; this volume sends no more discards.");
@@ -2949,8 +2989,8 @@ base::Async<bool> DesktopFormat::discardFree(Reader &reader) {
 }
 
 base::Async<bool>
-DesktopFormat::discardWithin(Reader &reader,
-                             const std::vector<std::pair<uint64_t, uint64_t>> &runs) {
+DesktopFormat::discardWithin(Reader &reader, const std::vector<std::pair<uint64_t, uint64_t>> &runs,
+                             bool whole, bool now) {
   // The most blocks marked at once, which bounds how long a commit waits for a discard: 64 MB.
   constexpr uint64_t kPiece = 16384;
 
@@ -2968,9 +3008,21 @@ DesktopFormat::discardWithin(Reader &reader,
   size_t run = 0;
   auto at = runs.empty() ? uint64_t{0} : runs.front().first;
   while (run < runs.size()) {
-    // Background work, which waits until the volume has nothing else to do, so the page faults
-    // and file calls it serves meanwhile go first.
-    co_await reader.executor().idle();
+    // Background work, which waits until the device has had nothing else to do for a while: until a
+    // discard finishes, a solid-state device may answer no read, on any queue, so one sent while
+    // page faults come in holds each of them up.
+    if (!now) {
+      if (!hurry_ && !co_await reader.quiet()) {
+        co_return false;
+      }
+
+      // Every volume's flush is waiting (settleDiscards), as before the machine stops or sleeps.
+      // The whole volume could take seconds, so it is left to the next pass, or the next mount.
+      if (hurry_ && whole) {
+        undiscardedAll_ = true;
+        co_return true;
+      }
+    }
 
     // A discarded block is marked used while the device works on it, so nothing allocates and
     // writes it meanwhile, which the device would not order against the discard. committing_ is
@@ -3402,6 +3454,11 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   deadPending_.clear();
   dirty_ = false;
 
+  // Whether every block free now has been discarded. What this commit frees cannot be until the
+  // checkpoint that frees it is written, so a mount from that checkpoint leaves those few blocks
+  // undiscarded.
+  transaction.discarded = discards_ && !undiscardedAll_ && undiscarded_.empty() && !passHolding_;
+
   // The checkpoint's intent log starts empty, at a block taken now, before the map is written, so
   // that the map marks it. The current log's blocks are freed with what this commit stops using:
   // what they recorded, this commit publishes, since a record is written with committing_ held.
@@ -3771,6 +3828,7 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   next.snapshots = snapshots_.header;
   next.dead = transaction.deadHeader;
   next.log = transaction.log;
+  next.flags = transaction.discarded ? desktopfs::kCheckpointDiscarded : 0;
 
   // What the map marks used, which the checkpoint records: the blocks of it this commit rewrote as
   // counted while writing them, and the rest as counted when they were last written.

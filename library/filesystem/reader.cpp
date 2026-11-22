@@ -8,8 +8,10 @@
  **********************************************************/
 #include <algorithm>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/handle.h>
 #include <base/rpc/client.h>
+#include <base/timer.h>
 #include <base/trace.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
@@ -66,6 +68,12 @@ constexpr unsigned kBackgroundPool = 2;
 constexpr unsigned kPools = 3;
 constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize,
                                             kBackgroundBufferSize};
+
+// How long quiet() waits after the last transfer something waits for. Background work that holds
+// the device up is held back until then: a discard keeps a solid-state device from answering reads
+// on any queue until it finishes. A quarter of a second outlasts the gaps between a program's page
+// faults while it starts, which the work would otherwise fall into.
+constexpr std::chrono::milliseconds kQuietInterval{250};
 
 // A cache of completed reads, since formats read the same blocks repeatedly. Both formats walk from
 // a root on every operation (desktopfs its object table, FAT its allocation table), so blocks near
@@ -150,9 +158,10 @@ struct Reader::State {
 
   // A second connection to the device, for background transfers: a window the reader opens within
   // its own (Block.openWindow), which a driver with several queues serves on another, so a
-  // prefetch's reads and the discards neither wait behind nor hold up the transfers faults wait
-  // for. Opened when first needed. Absent if the connection opens no windows, as one Volumes
-  // forwards does not, and then background transfers go through `block`.
+  // prefetch's reads and the discards do not wait behind the transfers faults wait for. A discard
+  // can still hold those up in the device, which is what quiet() is for. Opened when first needed.
+  // Absent if the connection opens no windows, as one Volumes forwards does not, and then
+  // background transfers go through `block`.
   std::optional<base::rpc::Client> backgroundTransport;
   std::optional<rpc::Block::Client> background;
   enum class Opening { kNotTried, kOpening, kDone };
@@ -166,6 +175,11 @@ struct Reader::State {
   rpc::Block::Client &clientFor(unsigned pool) {
     return ((pool == kBackgroundPool) && background) ? *background : *block;
   }
+
+  // Transfers in flight that something waits for: those through the reader's own connection, and
+  // its flushes, but not a background buffer's. And when the last of them ended, for quiet().
+  size_t foreground = 0;
+  base::Deadline foregroundEnded{};
 
   CacheEntry cache[kCacheEntries];
   uint64_t stamp = 0;
@@ -259,6 +273,29 @@ void Reader::State::cacheDrop(uint64_t block, uint64_t count) {
 }
 
 namespace {
+
+// Counts a transfer through a buffer of `pool`, or a flush, as foreground for as long as it lasts.
+// A background buffer's transfers are not: their connection is the background one.
+class Foreground {
+public:
+  Foreground(Reader::State &state, unsigned pool)
+      : state_((pool == kBackgroundPool) ? nullptr : &state) {
+    if (state_) {
+      ++state_->foreground;
+    }
+  }
+  Foreground(const Foreground &) = delete;
+  Foreground &operator=(const Foreground &) = delete;
+  ~Foreground() {
+    if (state_) {
+      --state_->foreground;
+      state_->foregroundEnded = base::MonotonicClock::now();
+    }
+  }
+
+private:
+  Reader::State *state_;
+};
 
 // Waits for a buffer from one pool and returns its index.
 class BufferAwaiter {
@@ -522,6 +559,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const He
                                         uint64_t offset, bool writing) {
   // One loop for both directions, as the block driver's own transfer() does, so the bounds
   // arithmetic exists once and read tests exercise the write path too.
+  Foreground counted(*state_, buffer.pool_);
   for (uint32_t done = 0; done < count;) {
     auto at = block + done;
     auto left = count - done;
@@ -598,6 +636,7 @@ base::Async<bool> Reader::readSegments(const std::vector<Segment> &segments, con
 
   // The device answers how far through the segments it got, in blocks; the next request starts
   // there.
+  Foreground counted(*state_, into.pool_);
   auto &client = state_->clientFor(into.pool_);
   size_t next = 0;
   uint32_t done = 0;
@@ -726,6 +765,7 @@ base::Async<bool> Reader::flush() {
     co_return true;
   }
 
+  Foreground counted(*state_, kReadPool);
   auto answer = co_await state_->block->flushRequest().send();
   co_return answer.ok() || (answer.status() == SystemCallError::kNoCall);
 }
@@ -786,6 +826,27 @@ base::Async<bool> Reader::discard(const std::vector<Range> &ranges) {
   }
 
   co_return true;
+}
+
+base::Async<bool> Reader::quiet() {
+  for (;;) {
+    co_await state_->executor.idle();
+    if (!state_->active) {
+      co_return false;
+    }
+
+    // Checked again after each wait, since a transfer may have started meanwhile.
+    auto now = base::MonotonicClock::now();
+    auto until =
+        state_->foreground ? now + kQuietInterval : state_->foregroundEnded + kQuietInterval;
+    if (until <= now) {
+      co_return true;
+    }
+
+    auto timer = base::TimerRef::create();
+    timer.set(until);
+    co_await base::Awaitable(state_->executor, timer.handle());
+  }
 }
 
 base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {

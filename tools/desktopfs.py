@@ -109,6 +109,10 @@ CHECKPOINT_DEAD_OFFSET = 256
 CHECKPOINT_LOG = struct.Struct("<Q")
 CHECKPOINT_LOG_OFFSET = 40
 
+# The checkpoint's flags. Bit 0 says every block free before the commit that wrote it had been discarded, so a mount
+# need not discard them all. Zero in every checkpoint this writes. See services/storage.md, Discarding free blocks.
+CHECKPOINT_FLAGS_OFFSET = 48
+
 # One block of an intent log: magic, the generation of the checkpoint it extends, its place in the log, the block the
 # next is written to, its checksum, and the records and bytes after this header it holds. A block that does not carry
 # its checkpoint's generation and its place, or fails its checksum, ends the log.
