@@ -1,13 +1,16 @@
 #include "reader.h"
 #include <algorithm>
-#include <cstring>
+#include <common/webmids.h>
 #include <mkvparser/mkvparser.h>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 // Matroska and WebM files, read with libwebm's mkvparser through a reader of the engine's own.
-// Every cluster's place is read as the file opens; a cluster's blocks are parsed as a cursor
-// reaches them, under one lock, since the parser keeps what it has parsed in the segment the
+// Opening reads the headers before the first cluster, the cues where the seek head says they are,
+// and the first cluster's place; each later cluster's place is read as a cursor reaches it, and a
+// seek goes straight to the cluster a cue names. A cluster's blocks are parsed as a cursor reaches
+// them. All of it is under one lock, since the parser keeps what it has parsed in the segment the
 // cursors share. See library/media/README.md#containers.
 namespace desktop::media {
 namespace {
@@ -77,6 +80,10 @@ Codec codecOf(std::string_view id) {
   return Codec::kUnknown;
 }
 
+// How many cues before the last one at or before a time a seek looks back through, for a track the
+// cues do not name, before it reads the clusters from the start instead.
+constexpr int kCuesBack = 8;
+
 class Matroska;
 
 // A cursor's place: the cluster, the block in it, and the frame of a laced block.
@@ -89,7 +96,8 @@ public:
   Time seek(Time time) override;
 
 private:
-  // The next block of this track after the place, from the cluster's start when there is none.
+  // The next block of this track after the place, from the first cluster's start when there is
+  // none.
   bool advance();
 
   Matroska &container_;
@@ -98,6 +106,12 @@ private:
   const mkvparser::BlockEntry *entry_ = nullptr;
   int frame_ = 0;
   bool started_ = false;
+};
+
+// A block and the cluster holding it.
+struct Placed {
+  const mkvparser::Cluster *cluster = nullptr;
+  const mkvparser::BlockEntry *entry = nullptr;
 };
 
 class Matroska : public Container {
@@ -116,13 +130,11 @@ public:
     std::string_view type = header.m_docType ? header.m_docType : "";
     format = type == "webm" ? "WebM" : "Matroska";
     if (mkvparser::Segment::CreateInstance(&reader_, position, segment_) != 0 || !segment_ ||
-        segment_->Load() < 0) {
+        segment_->ParseHeaders() != 0) {
       return false;
     }
-    const auto *cues = segment_->GetCues();
-    while (cues && !cues->DoneParsing()) {
-      cues->LoadCuePoint();
-    }
+    findCues();
+    loadCluster();
 
     const auto *information = segment_->GetInfo();
     auto nanoseconds = information ? information->GetDuration() : -1;
@@ -177,39 +189,197 @@ public:
     return std::make_unique<MatroskaCursor>(*this, tracked_[track]);
   }
 
+  // The first cluster, or the end of the stream when there is none.
+  const mkvparser::Cluster *first() {
+    if (segment_->GetCount() == 0) {
+      loadCluster();
+    }
+    return segment_->GetFirst();
+  }
+
+  // The cluster after `cluster`, its place read when cursors have read no further: the end of the
+  // stream, or null, after the last.
+  const mkvparser::Cluster *after(const mkvparser::Cluster *cluster) {
+    for (;;) {
+      const auto *next = segment_->GetNext(cluster);
+      if (!next || !next->EOS() || !loadCluster()) {
+        return next;
+      }
+    }
+  }
+
+  // Where reading `track` from `nanoseconds` begins: the last of its key blocks at or before the
+  // time, or nothing when it has none before it. A cue for the track names one. A track no cue
+  // names, as a film's sound seldom is, is looked for from the cluster the last cue at or before
+  // the time names, for any track, and from a few cues back where it has no key block between that
+  // and the time. A file without cues is read from its first cluster as far as the time.
+  Placed keyBefore(const mkvparser::Track *track, long long nanoseconds) {
+    Placed found;
+    if (cued()) {
+      auto last = std::upper_bound(points_.begin(), points_.end(), nanoseconds,
+                                   [&](long long time, const mkvparser::CuePoint *point) {
+                                     return time < point->GetTime(segment_);
+                                   });
+      for (auto at = last; at != points_.begin();) {
+        const auto *point = *--at;
+        if (const auto *position = point->Find(track)) {
+          if (const auto *entry = segment_->GetCues()->GetBlock(point, position)) {
+            return {entry->GetCluster(), entry};
+          }
+          break;
+        }
+      }
+      auto back = 0;
+      for (auto at = last; at != points_.begin() && back < kCuesBack; ++back) {
+        const auto *cluster = clusterOf(*--at);
+        if (cluster && fromCluster(cluster, track, nanoseconds, found)) {
+          return found;
+        }
+      }
+    }
+
+    // The clusters beginning no later than the time, and the last of them holding a key block of
+    // the track before it.
+    std::vector<const mkvparser::Cluster *> passed;
+    for (const auto *cluster = first(); cluster && !cluster->EOS(); cluster = after(cluster)) {
+      auto time = cluster->GetTime();
+      if (time < 0 || (time > nanoseconds && !passed.empty())) {
+        break;
+      }
+      passed.push_back(cluster);
+    }
+    for (auto at = passed.rbegin(); at != passed.rend() && !found.entry; ++at) {
+      within(*at, track, nanoseconds, found);
+    }
+    return found;
+  }
+
   std::mutex lock;
-  mkvparser::Segment *segment() { return segment_; }
   Reader &reader() { return reader_; }
 
 private:
-  // When the last cluster's last block is, for a file that does not say how long it lasts.
-  Time lastTime() {
-    Time last = 0;
-    const auto *cluster = segment_->GetLast();
+  // The cues, wherever the seek head says they are, as it says they follow the clusters in most
+  // files; read whole, as they lie together and are small beside the clusters.
+  void findCues() {
+    if (!segment_->GetCues()) {
+      const auto *head = segment_->GetSeekHead();
+      for (int index = 0; head && index < head->GetCount(); ++index) {
+        const auto *entry = head->GetEntry(index);
+        if (entry && entry->id == libwebm::kMkvCues) {
+          long long position = 0;
+          long length = 0;
+          segment_->ParseCues(entry->pos, position, length);
+          break;
+        }
+      }
+    }
+    const auto *cues = segment_->GetCues();
+    if (!cues) {
+      return;
+    }
+    while (!cues->DoneParsing() && cues->LoadCuePoint()) {
+    }
+    for (const auto *point = cues->GetFirst(); point; point = cues->GetNext(point)) {
+      points_.push_back(point);
+    }
+  }
+
+  // Whether a seek can go to the clusters cues name. The parser finds the cluster after one it was
+  // sent to only within a segment that says how long it is.
+  bool cued() const { return !points_.empty() && segment_->m_size >= 0; }
+
+  // The cluster a cue names for any track.
+  const mkvparser::Cluster *clusterOf(const mkvparser::CuePoint *point) {
+    const auto *listed = segment_->GetTracks();
+    for (unsigned long index = 0; index < listed->GetTracksCount(); ++index) {
+      const auto *track = listed->GetTrackByIndex(index);
+      if (const auto *position = track ? point->Find(track) : nullptr) {
+        return segment_->FindOrPreloadCluster(position->m_pos);
+      }
+    }
+    return nullptr;
+  }
+
+  // The last key block of `track` at or before `nanoseconds` in `cluster`, into `found`; true once
+  // a block past the time is reached.
+  static bool within(const mkvparser::Cluster *cluster, const mkvparser::Track *track,
+                     long long nanoseconds, Placed &found) {
     const mkvparser::BlockEntry *entry = nullptr;
-    if (!cluster || cluster->EOS() || cluster->GetFirst(entry) < 0) {
-      return last;
+    if (cluster->GetFirst(entry) < 0) {
+      return true;
     }
     while (entry && !entry->EOS()) {
-      last = std::max<Time>(last, entry->GetBlock()->GetTime(cluster) / 1000);
+      const auto *block = entry->GetBlock();
+      if (block->GetTime(cluster) > nanoseconds) {
+        return true;
+      }
+      if (block->GetTrackNumber() == track->GetNumber() && block->IsKey()) {
+        found = {cluster, entry};
+      }
       if (cluster->GetNext(entry, entry) < 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The last key block of `track` at or before `nanoseconds`, from `cluster` on; whether there is
+  // one there.
+  bool fromCluster(const mkvparser::Cluster *cluster, const mkvparser::Track *track,
+                   long long nanoseconds, Placed &found) {
+    for (; cluster && !cluster->EOS(); cluster = after(cluster)) {
+      if (within(cluster, track, nanoseconds, found)) {
         break;
       }
     }
-    return last;
+    return found.entry != nullptr;
+  }
+
+  // Reads the place of the cluster after the last one read; whether there was one.
+  bool loadCluster() {
+    auto before = segment_->GetCount();
+    long long position = 0;
+    long length = 0;
+    return segment_->LoadCluster(position, length) == 0 && segment_->GetCount() > before;
+  }
+
+  // When the last block is, for a file that does not say how long it lasts: read on from the
+  // cluster the last cue names, or from the first cluster in a file without cues, to the last.
+  Time lastTime() {
+    const mkvparser::Cluster *cluster = cued() ? clusterOf(points_.back()) : nullptr;
+    if (!cluster) {
+      cluster = first();
+    }
+    const mkvparser::Cluster *last = nullptr;
+    for (; cluster && !cluster->EOS(); cluster = after(cluster)) {
+      last = cluster;
+    }
+    Time time = 0;
+    const mkvparser::BlockEntry *entry = nullptr;
+    if (!last || last->GetFirst(entry) < 0) {
+      return time;
+    }
+    while (entry && !entry->EOS()) {
+      time = std::max<Time>(time, entry->GetBlock()->GetTime(last) / 1000);
+      if (last->GetNext(entry, entry) < 0) {
+        break;
+      }
+    }
+    return time;
   }
 
   Reader reader_;
   mkvparser::Segment *segment_ = nullptr;
   std::vector<const mkvparser::Track *> tracked_;
+  // The cue points, in the order of their times.
+  std::vector<const mkvparser::CuePoint *> points_;
 };
 
 bool MatroskaCursor::advance() {
-  auto *segment = container_.segment();
   for (;;) {
     if (!started_) {
       started_ = true;
-      cluster_ = segment->GetFirst();
+      cluster_ = container_.first();
       entry_ = nullptr;
       if (!cluster_ || cluster_->EOS() || cluster_->GetFirst(entry_) < 0) {
         return false;
@@ -218,7 +388,7 @@ bool MatroskaCursor::advance() {
       return false;
     }
     while (!entry_ || entry_->EOS()) {
-      cluster_ = segment->GetNext(cluster_);
+      cluster_ = container_.after(cluster_);
       if (!cluster_ || cluster_->EOS() || cluster_->GetFirst(entry_) < 0) {
         return false;
       }
@@ -254,49 +424,9 @@ bool MatroskaCursor::next(Packet &packet) {
 
 Time MatroskaCursor::seek(Time time) {
   std::lock_guard guard(container_.lock);
-  auto *segment = container_.segment();
-  auto nanoseconds = static_cast<long long>(std::max<Time>(time, 0)) * 1000;
-  const mkvparser::Cluster *chosenCluster = nullptr;
-  const mkvparser::BlockEntry *chosen = nullptr;
-  // A cue for the track at or before the time names a key block, where the file has cues.
-  if (const auto *cues = segment->GetCues()) {
-    const mkvparser::CuePoint *point = nullptr;
-    const mkvparser::CuePoint::TrackPosition *position = nullptr;
-    if (cues->Find(nanoseconds, track_, point, position) && point && position) {
-      chosen = cues->GetBlock(point, position);
-      chosenCluster = chosen ? chosen->GetCluster() : nullptr;
-    }
-  }
-  // Otherwise the last key block of the track at or before the time, from the start.
-  if (!chosen) {
-    for (const auto *cluster = segment->GetFirst(); cluster && !cluster->EOS();
-         cluster = segment->GetNext(cluster)) {
-      const mkvparser::BlockEntry *entry = nullptr;
-      if (cluster->GetFirst(entry) < 0) {
-        break;
-      }
-      auto past = false;
-      while (entry && !entry->EOS()) {
-        const auto *block = entry->GetBlock();
-        if (block->GetTime(cluster) > nanoseconds) {
-          past = true;
-          break;
-        }
-        if (block->GetTrackNumber() == track_->GetNumber() && block->IsKey()) {
-          chosen = entry;
-          chosenCluster = cluster;
-        }
-        if (cluster->GetNext(entry, entry) < 0) {
-          break;
-        }
-      }
-      if (past) {
-        break;
-      }
-    }
-  }
+  auto found = container_.keyBefore(track_, static_cast<long long>(std::max<Time>(time, 0)) * 1000);
   frame_ = 0;
-  if (!chosen || !chosenCluster) {
+  if (!found.entry || !found.cluster) {
     // Nothing to begin with before the time: from the start.
     started_ = false;
     entry_ = nullptr;
@@ -304,9 +434,9 @@ Time MatroskaCursor::seek(Time time) {
   }
   // next() reads this block's frames first.
   started_ = true;
-  cluster_ = chosenCluster;
-  entry_ = chosen;
-  return static_cast<Time>(chosen->GetBlock()->GetTime(chosenCluster) / 1000);
+  cluster_ = found.cluster;
+  entry_ = found.entry;
+  return static_cast<Time>(found.entry->GetBlock()->GetTime(found.cluster) / 1000);
 }
 } // namespace
 

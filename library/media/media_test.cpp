@@ -1,5 +1,6 @@
 // The media engine's containers and picture drawing, on the build machine, reading the clips in
 // external/chromium/media/test/data. See library/media/README.md.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -8,6 +9,8 @@
 #include <fstream>
 #include <iterator>
 #include <media/media.h>
+#include <memory>
+#include <mkvmuxer/mkvmuxer.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -187,6 +190,182 @@ void matroska() {
     expect(undated->format == "Matroska" && undated->tracks.size() == 1 &&
                undated->tracks[0].codec == Codec::kH264 && undated->duration > 500000,
            "a Matroska file without its length did not take its last block's time");
+  }
+}
+
+// Bytes in memory, written as libwebm's muxer writes a file, going back to fill in sizes, or as it
+// writes a stream, which it cannot go back in.
+class Written : public mkvmuxer::IMkvWriter {
+public:
+  explicit Written(bool seekable) : seekable_(seekable) {}
+  mkvmuxer::int32 Write(const void *from, mkvmuxer::uint32 size) override {
+    if (at_ + size > bytes.size()) {
+      bytes.resize(at_ + size);
+    }
+    std::memcpy(bytes.data() + at_, from, size);
+    at_ += size;
+    return 0;
+  }
+  mkvmuxer::int64 Position() const override { return static_cast<mkvmuxer::int64>(at_); }
+  mkvmuxer::int32 Position(mkvmuxer::int64 position) override {
+    if (!seekable_ || position < 0) {
+      return -1;
+    }
+    at_ = static_cast<size_t>(position);
+    return 0;
+  }
+  bool Seekable() const override { return seekable_; }
+  void ElementStartNotify(mkvmuxer::uint64, mkvmuxer::int64) override {}
+
+  std::vector<uint8_t> bytes;
+
+private:
+  bool seekable_;
+  size_t at_ = 0;
+};
+
+// A film as ffmpeg, mkvmerge and libwebm's muxer write them: a cluster from each key picture, one
+// every two seconds, so each cluster is larger than a volume's fault; the sound's packets between
+// the pictures; and cues, after the clusters, naming the key pictures alone. `cued` false leaves
+// the cues out; `streamed` writes it as a stream, saying neither its length nor its clusters'
+// sizes.
+constexpr uint64_t kFilmSeconds = 120;
+constexpr uint64_t kPicturesASecond = 30, kSoundsASecond = 50;
+constexpr uint64_t kPicture = 1000000000 / kPicturesASecond, kSound = 1000000000 / kSoundsASecond;
+
+std::vector<uint8_t> film(bool cued, bool streamed) {
+  Written written(!streamed);
+  mkvmuxer::Segment segment;
+  segment.Init(&written);
+  segment.set_mode(streamed ? mkvmuxer::Segment::kLive : mkvmuxer::Segment::kFile);
+  segment.OutputCues(cued);
+  auto video = segment.AddVideoTrack(320, 240, 0);
+  auto sound = segment.AddAudioTrack(48000, 2, 0);
+  segment.CuesTrack(video);
+  std::vector<uint8_t> picture(5000, 0x55), key(20000, 0xaa), samples(200, 0x33);
+  uint64_t pictures = 0, sounds = 0;
+  while (pictures < kFilmSeconds * kPicturesASecond || sounds < kFilmSeconds * kSoundsASecond) {
+    auto pictureAt = pictures * kPicture, soundAt = sounds * kSound;
+    if (pictures < kFilmSeconds * kPicturesASecond &&
+        (sounds >= kFilmSeconds * kSoundsASecond || pictureAt <= soundAt)) {
+      auto isKey = pictures % (2 * kPicturesASecond) == 0;
+      const auto &bytes = isKey ? key : picture;
+      segment.AddFrame(bytes.data(), bytes.size(), video, pictureAt, isKey);
+      ++pictures;
+    } else {
+      segment.AddFrame(samples.data(), samples.size(), sound, soundAt, true);
+      ++sounds;
+    }
+  }
+  segment.Finalize();
+  return std::move(written.bytes);
+}
+
+// A source in memory that notes which 64 KiB stretches reads reach, each a volume's fault.
+class Noting : public desktop::media::Source {
+public:
+  static constexpr uint64_t kStretch = 64 * 1024;
+
+  explicit Noting(std::vector<uint8_t> bytes)
+      : bytes_(std::move(bytes)), reached_((bytes_.size() + kStretch - 1) / kStretch) {}
+  uint64_t length() const override { return bytes_.size(); }
+  bool read(uint64_t offset, void *into, size_t size) const override {
+    if (offset > bytes_.size() || size > bytes_.size() - offset) {
+      return false;
+    }
+    std::memcpy(into, bytes_.data() + offset, size);
+    for (auto at = offset / kStretch; size && at <= (offset + size - 1) / kStretch; ++at) {
+      reached_[at] = true;
+    }
+    return true;
+  }
+
+  size_t stretches() const { return reached_.size(); }
+  size_t reached() const {
+    return static_cast<size_t>(std::count(reached_.begin(), reached_.end(), true));
+  }
+  // The first stretch reached, or stretches() when none is.
+  size_t firstReached() const {
+    return static_cast<size_t>(std::find(reached_.begin(), reached_.end(), true) -
+                               reached_.begin());
+  }
+  void forget() { std::fill(reached_.begin(), reached_.end(), false); }
+
+private:
+  std::vector<uint8_t> bytes_;
+  mutable std::vector<bool> reached_;
+};
+
+// Films of many clusters: opening one reads its headers, cues and first cluster rather than every
+// cluster's place, and a seek reads near where it goes, for the sound, which no cue names, too.
+void manyClusters() {
+  struct Case {
+    const char *name;
+    bool cued, streamed;
+  };
+  for (auto [name, cued, streamed] :
+       {Case{"a cued film", true, false}, Case{"a film without cues", false, false},
+        Case{"a streamed film", false, true}}) {
+    auto noting = std::make_shared<Noting>(film(cued, streamed));
+    auto container = desktop::media::open(noting);
+    std::string what = name;
+    expect(bool(container) && container->tracks.size() == 2, (what + " did not open").c_str());
+    if (!container) {
+      continue;
+    }
+    std::fprintf(stderr, "%s: %zu stretches of 64 KiB, %zu read opening it, lasting %lld us\n",
+                 name, noting->stretches(), noting->reached(),
+                 static_cast<long long>(container->duration));
+    // A streamed film says neither how long it is nor where its clusters are, so opening it reads
+    // every cluster's place for its last block's time.
+    if (!streamed) {
+      expect(noting->reached() <= 4,
+             (what + " read more than its headers, cues and first cluster as it opened").c_str());
+    }
+    auto lasting = static_cast<desktop::media::Time>(kFilmSeconds) * 1000000;
+    expect(container->duration > lasting - 100000 && container->duration <= lasting,
+           (what + " did not last as long as it was made to").c_str());
+
+    size_t video = container->tracks[0].video ? 0 : 1, sound = 1 - video;
+    constexpr desktop::media::Time kTo = 100000000 + 10000;
+    noting->forget();
+    auto sounds = container->cursor(sound);
+    auto at = sounds->seek(kTo);
+    desktop::media::Packet packet;
+    expect(at <= kTo && at > kTo - static_cast<desktop::media::Time>(kSound / 1000) &&
+               sounds->next(packet) && packet.pts == at,
+           (what + "'s sound did not go to the packet at the time sought").c_str());
+    if (cued) {
+      expect(noting->firstReached() > noting->stretches() * 3 / 4 && noting->reached() <= 12,
+             (what + "'s sound read far from where it was sought to").c_str());
+    }
+    noting->forget();
+    auto pictures = container->cursor(video);
+    at = pictures->seek(kTo);
+    // The key picture at 100 s, as the file keeps its time, in milliseconds.
+    auto keyAt =
+        static_cast<desktop::media::Time>(100 * kPicturesASecond * kPicture / 1000000 * 1000);
+    expect(at == keyAt && pictures->next(packet) && packet.key && packet.pts == at,
+           (what + "'s pictures did not go to the key picture before the time").c_str());
+    if (cued) {
+      expect(noting->firstReached() > noting->stretches() * 3 / 4 && noting->reached() <= 12,
+             (what + "'s pictures read far from where they were sought to").c_str());
+    }
+
+    // On from there to the end, through clusters reached by seeking rather than in order, and
+    // every packet from the start, through those clusters again.
+    size_t after = 1;
+    while (sounds->next(packet)) {
+      ++after;
+    }
+    expect(after == (kFilmSeconds - 100) * kSoundsASecond,
+           (what + "'s sound did not go on to its end after a seek").c_str());
+    auto counted = count(*container, sound);
+    expect(counted.packets == kFilmSeconds * kSoundsASecond,
+           (what + "'s sound did not have every packet").c_str());
+    counted = count(*container, video);
+    expect(counted.packets == kFilmSeconds * kPicturesASecond && counted.keys == kFilmSeconds / 2,
+           (what + "'s pictures did not have every packet").c_str());
   }
 }
 
@@ -479,6 +658,7 @@ void readingAhead() {
 int main() {
   mp4();
   matroska();
+  manyClusters();
   adts();
   drawing();
   bandedDrawing();

@@ -28,18 +28,27 @@ whole as it reads a picture.
   the quarter turns a picture is shown at. iTunes-style tags give the title, artist, album and
   cover. A file whose brand is a picture format's, such as AVIF or HEIF, is a picture.
 - **Matroska and WebM** ([matroska.cpp](matroska.cpp)), with [libwebm](../../ports/libwebm/README.md)'s
-  parser. Every cluster's place is read as the file opens, and each cluster's blocks as a cursor
-  reaches them, under one lock, since the parser keeps what it parsed in the segment the cursors
-  share. Each frame of a laced block is a packet. A seek goes to the cue for the track at or before
-  the time, or, in a file without cues, to the last key block of the track at or before it from the
-  start. A codec delay is a sound's `delay`, and a file that does not say how long it lasts lasts
-  until its last cluster's last block.
+  parser. Opening reads the headers before the first cluster, the cues where the seek head says they
+  are (most files keep them after the clusters), and the first cluster's place, not the rest of a
+  file that may be gigabytes on a share. Each later cluster's place is read as a cursor reaches it,
+  and each cluster's blocks too, under one lock, since the parser keeps what it parsed in the
+  segment the cursors share. Each frame of a laced block is a packet. A seek goes to the cue for the
+  track at or before the time. A track no cue names, as muxers leave a film's sound, is looked for
+  from the cluster that the last cue at or before the time names, for any track, and from up to
+  eight cues further back while the track has no key block between there and the time. In a file
+  without cues, a seek reads each cluster's place from the start as far as the time, and looks back
+  from there for the track's last key block. A codec delay is a sound's `delay`, and a file that
+  does not say how long it lasts lasts until its last cluster's last block, read on to from the
+  cluster the last cue names, or from the start in a file without cues.
 - **AAC in ADTS** ([adts.cpp](adts.cpp)): the frames are found as the file opens, since nothing
   else says where each is, and the configuration is made from the first frame's header.
 
 [media_test.cpp](media_test.cpp), the `media containers` host test, reads Chromium's test clips
 in [external/chromium](../../external/chromium/README.md): plain and fragmented MP4, a turned
-picture, AV1 with Opus, WebM, a Matroska file without its length, and ADTS, and seeks in them. The test suite's previews decode and play
+picture, AV1 with Opus, WebM, a Matroska file without its length, and ADTS, and seeks in them. It
+also makes two-minute WebM films of 60 clusters with libwebm's muxer, cued, without cues, and
+written as a stream, and checks which 64 KiB stretches opening one and seeking its sound and
+pictures read, and that every packet is read after a seek. The test suite's previews decode and play
 them, check each codec's colors against a picture of four known blocks, and check those blocks fill
 an embedded surface a playing film is shown on.
 
@@ -153,5 +162,9 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
   container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
   files with its own decoders.
 - A track's edit list is read for its start alone; a later edit that skips part of the media is not.
+- A Matroska file without cues, as one written as a stream is, is read a cluster's place at a time
+  from the start as far as each seek goes, and to its end as it opens when it does not say how long
+  it lasts either. Cues are not used in a segment that does not say its size, nor are cues that the
+  seek head does not point to and that do not come before the first cluster.
 - Pixels are taken as square: an aspect ratio a container or stream gives is ignored.
 - Drawing is plain C++, without vector instructions.

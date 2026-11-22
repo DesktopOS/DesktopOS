@@ -38,10 +38,21 @@ media_webm_native = static_library(
   native: true,
   cpp_args: ['-std=gnu++23', '-I' + libwebm_root, '-w'],
 )
+# Its muxer too, for the test alone, which makes films of many clusters with it.
+media_webm_muxer_native = static_library(
+  'webm-muxer-native',
+  files(
+    '../../external/libwebm/mkvmuxer/mkvmuxer.cc',
+    '../../external/libwebm/mkvmuxer/mkvmuxerutil.cc',
+    '../../external/libwebm/mkvmuxer/mkvwriter.cc',
+  ),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + libwebm_root, '-w'],
+)
 media_test = executable(
   'media-test',
   files('media_test.cpp') + media_reading_sources,
-  link_with: media_webm_native,
+  link_with: [media_webm_native, media_webm_muxer_native],
   native: true,
   cpp_args: [
     '-std=gnu++23',
