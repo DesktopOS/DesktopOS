@@ -1058,6 +1058,13 @@ public:
     co_return;
   }
 
+  // Pages here are memory with no generations to count, so no version (File.version).
+  base::rpc::Handled version(VersionContext context) override {
+    context.results().setVersion(0);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled setSize(SetSizeContext context) override {
     if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);

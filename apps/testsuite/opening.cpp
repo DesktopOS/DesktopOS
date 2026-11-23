@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <exception>
+#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -21,7 +22,9 @@
 #include <open/intent.h>
 #include <open/recent.h>
 #include <policy.rpc.h>
+#include <settings/json.h>
 #include <settings/opening.h>
+#include <settings/value.h>
 #include <spawn.h>
 #include <string>
 #include <string_view>
@@ -388,6 +391,52 @@ void commands(Checks &checks, const std::string &outside) {
 }
 
 // An application installed as a bundle with launch entries, opened as the launcher opens one.
+// The stamp the Policy service keeps of `program`'s bundle, as Approvals.json has it, or empty.
+std::string stampKept(const std::string &program) {
+  settings::Value value;
+  settings::Diagnostic error;
+  if (!settings::parseJson(read(kApprovals), value, error) || !value.isObject()) {
+    return {};
+  }
+  const auto *applications = value.find("applications");
+  const auto *kept =
+      (applications && applications->isObject()) ? applications->find(program) : nullptr;
+  const auto *stamp = (kept && kept->isObject()) ? kept->find("stamp") : nullptr;
+  return (stamp && stamp->isString()) ? stamp->asString() : std::string();
+}
+
+// An opening stamps the bundle and opening it again unchanged keeps the stamp; a file in it written
+// over with the time set back, its length the same, stamps differently. Opening a bundle changed
+// since its stamp shows a sheet, which needs a person, so the suite writes its answers again
+// without one, as it always does, and the next opening stamps afresh. See
+// services/policy.md#changed-applications.
+void stamps(Checks &checks, const std::string &program, const std::string &declared) {
+  const auto bundle = program.substr(0, program.rfind('/'));
+  const auto notes = bundle + "/Notes.txt";
+  auto opened = [&] {
+    return answer(program, declared, true, true) &&
+           (application(program, "Bundle", kNoTerminal) == kAllowed);
+  };
+  checks.expect(write(notes, "first") && opened(), true, "opening a bundle to stamp it");
+  auto first = stampKept(program);
+  checks.expect(static_cast<int>(first.size()), 64, "the length of the stamp of an opened bundle");
+  checks.expect(application(program, "Bundle", kNoTerminal), kAllowed,
+                "opening an unchanged bundle again");
+  checks.expect(stampKept(program) == first, true, "the stamp of a bundle opened again unchanged");
+
+  struct stat before{};
+  (void)stat(notes.c_str(), &before);
+  struct timespec times[2] = {{0, UTIME_OMIT}, {before.st_mtime, 0}};
+  checks.expect(write(notes, "FIRST") && !utimensat(AT_FDCWD, notes.c_str(), times, 0) && opened(),
+                true, "opening a bundle changed with its time set back");
+  auto second = stampKept(program);
+  checks.expect((second.size() == 64) && (second != first), true,
+                "the stamp of a bundle changed with its time set back");
+  (void)unlink(notes.c_str());
+  checks.expect(opened() && (stampKept(program) != second), true,
+                "the stamp of a bundle a file was taken from");
+}
+
 void bundled(Checks &checks, const std::string &root, const std::string &outside) {
   const std::string apps = "/User/Apps";
   const auto bundle = apps + "/OpenProbe";
@@ -440,6 +489,7 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
 
   checks.expect(application(program, "Outside", kNoTerminal), kMissing,
                 "a file outside an opened bundle's view");
+  stamps(checks, program, declared);
   checks.expect(application(program, "Declared", kNoTerminal), kAllowed,
                 "a folder an opened bundle's manifest declares");
   checks.expect(application(program, "Bundle", kNoTerminal), kAllowed,

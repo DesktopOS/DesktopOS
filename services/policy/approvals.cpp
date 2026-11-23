@@ -113,6 +113,9 @@ bool Approvals::load(const settings::Value &value) {
     Review review;
     loadItems(kept.find("approved"), review.approved);
     loadItems(kept.find("declined"), review.declined);
+    if (const auto *stamp = kept.find("stamp"); stamp && stamp->isString()) {
+      review.stamp = stamp->asString();
+    }
     reviews_.insert_or_assign(application, std::move(review));
   }
   return true;
@@ -121,10 +124,14 @@ bool Approvals::load(const settings::Value &value) {
 settings::Value Approvals::save() const {
   settings::Value::Object applications;
   for (const auto &[application, review] : reviews_) {
-    applications.emplace_back(application, settings::Value(settings::Value::Object{
-                                               {"approved", saveItems(review.approved)},
-                                               {"declined", saveItems(review.declined)},
-                                           }));
+    settings::Value::Object kept{
+        {"approved", saveItems(review.approved)},
+        {"declined", saveItems(review.declined)},
+    };
+    if (!review.stamp.empty()) {
+      kept.emplace_back("stamp", settings::Value(review.stamp));
+    }
+    applications.emplace_back(application, settings::Value(std::move(kept)));
   }
   return settings::Value(
       settings::Value::Object{{"applications", settings::Value(std::move(applications))}});
@@ -203,5 +210,14 @@ bool Approvals::forget(std::string_view application) {
   }
   reviews_.erase(found);
   return true;
+}
+
+std::string Approvals::stampOf(std::string_view application) const {
+  const auto *review = find(application);
+  return review ? review->stamp : std::string();
+}
+
+void Approvals::keepStamp(const std::string &application, std::string stamp) {
+  reviews_[application].stamp = std::move(stamp);
 }
 } // namespace desktop::policy

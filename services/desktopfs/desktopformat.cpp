@@ -13,6 +13,7 @@
 #include <base/trace.h>
 #include <desktop/lz4.h>
 #include <filesystem/name.h>
+#include <limits>
 #include <set>
 #include <string.h>
 #include <utility>
@@ -3129,6 +3130,33 @@ base::Async<bool> DesktopFormat::sync(Reader &reader, Inode file) {
   }
 
   co_return co_await commitLocked(reader);
+}
+
+base::Async<uint64_t> DesktopFormat::version(Reader &reader, Inode file) {
+  // The root's birth is the generation of the commit that last published a change to the file's
+  // tree, which is every change to its bytes: no block is written in place once a commit names it,
+  // so a store takes a new block, born in the next generation, and its path up to the root is
+  // rewritten with it. A change not published yet is not in the root, so one commit publishes it
+  // first. A time or a mode leaves the tree as it is.
+  auto unpublished = [](const Object &object) { return object.dirty || object.publishing; };
+  auto *object = co_await objectAt(reader, file);
+  if (!object || (object->header.type != desktopfs::kTypeFile)) {
+    co_return 0;
+  }
+  if (unpublished(*object)) {
+    if (!co_await commit(reader)) {
+      co_return 0;
+    }
+    object = co_await objectAt(reader, file);
+    if (!object || unpublished(*object)) {
+      co_return 0;
+    }
+  }
+
+  // A file with no blocks reads as zeros, however long it is and whenever it became so, so it has
+  // one number of its own, which no generation reaches.
+  const auto &root = object->header.root;
+  co_return root.block ? root.birth : std::numeric_limits<uint64_t>::max();
 }
 
 base::Async<bool> DesktopFormat::logLocked(Reader &reader, Object &object) {

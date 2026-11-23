@@ -777,7 +777,9 @@ and the files the powerbox gave it. The Loader decides this as it starts the pro
 Open service apply the same rule. `/User/Apps` is read-only in every
 [file view](../services/files.md#file-views), so only a program with the whole namespace, such as a
 full-access terminal, installs, changes or removes a bundle, and nothing confined can change what an
-installed application runs.
+installed application runs. Since a full-access program can, and nothing signs a bundle yet, each
+opening asks the Policy service first, which asks the person before opening a bundle changed since
+it was last opened ([changed applications](../services/policy.md#changed-applications)).
 
 Any other bundle, one elsewhere or one in `/User/Apps` without a manifest or named like a system
 program, is a set of files whoever can write them controls. It runs as any bundle does, with its

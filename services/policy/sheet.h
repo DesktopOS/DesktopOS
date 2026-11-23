@@ -53,13 +53,23 @@ struct Meaning {
 };
 Meaning meaningOf(const Item &item);
 
+// Why a sheet is shown, which its first words say.
+enum class Asking : uint8_t {
+  // The application was never opened, and its manifest asks for something.
+  kFirst,
+  // It was, and its manifest now asks for more than was answered.
+  kMore,
+  // It was, and its bundle changed since (services/policy.md#changed-applications). The questions
+  // are what it asks for that was not answered, and may be none.
+  kChanged,
+};
+
 class Sheet {
 public:
   // `name` is the application's bundle name and `where` its program's path, which the sheet shows
-  // rather than anything its manifest says about itself. `update` says it was reviewed before and
-  // asks only for what is new.
+  // rather than anything its manifest says about itself.
   Sheet(base::Executor &executor, Look &look, std::string name, std::string where,
-        std::vector<Question> questions, bool update);
+        std::vector<Question> questions, Asking asking);
   Sheet(const Sheet &) = delete;
   Sheet &operator=(const Sheet &) = delete;
 
@@ -87,7 +97,7 @@ private:
   std::string name_;
   std::string where_;
   std::vector<Question> questions_;
-  bool update_;
+  Asking asking_;
   std::vector<std::unique_ptr<ui::State<bool>>> checked_;
   ui::Lifetime lifetime_;
   base::Waiters waiters_;

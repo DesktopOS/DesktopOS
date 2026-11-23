@@ -10281,7 +10281,12 @@ static int useKeyAgent() {
               "a secret, for a program another started");
 
   // As far as its scopes name it: a bundle of AccessProbe installed with keys:secret/suite, opened.
+  // The Policy service's answers are put back after, so its stamp of the bundle goes with them.
   {
+    const std::string approvals = "/User/State/Policy/Approvals.json";
+    std::ifstream approved(approvals, std::ios::binary);
+    std::string answers((std::istreambuf_iterator<char>(approved)),
+                        std::istreambuf_iterator<char>());
     const std::string apps = "/User/Apps";
     const std::string bundle = apps + "/SecretProbe";
     const std::string program = bundle + "/SecretProbe";
@@ -10315,6 +10320,11 @@ static int useKeyAgent() {
     (void)rmdir("/User/State/SecretProbe");
     if (madeApps) {
       (void)rmdir(apps.c_str());
+    }
+    if (answers.empty()) {
+      (void)unlink(approvals.c_str());
+    } else {
+      std::ofstream(approvals, std::ios::binary | std::ios::trunc) << answers;
     }
   }
   run({"keys", "secrets"}, 0, "AccessProbe");
@@ -26699,6 +26709,92 @@ static int useSync() {
   return failures;
 }
 
+// File.version of `path`, or nothing if it could not be asked.
+static std::optional<uint64_t> versionOf(const std::string &path) {
+  desktop::base::Channel root;
+  uint64_t device = 0;
+  if (desktop::vfs::openRoot(root, device) != desktop::SystemCallError::kSuccess) {
+    return std::nullopt;
+  }
+  desktop::base::rpc::Client rootTransport(std::move(root), desktop::rpc::Directory::kInterfaceId);
+  desktop::rpc::Directory::Client rootDirectory(rootTransport);
+  auto opened = desktop::vfs::openPath(rootDirectory, path, device);
+  if (!opened.ok() || !opened.file.valid()) {
+    return std::nullopt;
+  }
+  desktop::base::rpc::Client transport(std::move(opened.file), desktop::rpc::File::kInterfaceId);
+  desktop::rpc::File::Client file(transport);
+  auto asked = file.versionRequest().send().wait();
+  if (!asked.ok()) {
+    return std::nullopt;
+  }
+  return asked.results().getVersion();
+}
+
+// File.version (services/storage.md#file-versions), which no program can set: on desktopfs it
+// changes with a file's bytes, written in place with the time set back after, and counts what a
+// writer stored before asking while it still has the file open; a change of mode leaves it. A file
+// with no blocks answers the largest number, and a file system that keeps none zero.
+static int useFileVersions() {
+  int failures = 0;
+  auto expect = [&](bool ok, const char *what) {
+    if (!ok) {
+      debugf("  File versions: %s.\n", what);
+      ++failures;
+    }
+  };
+  auto put = [](const std::string &path, const char *text, int flags) {
+    auto descriptor = open(path.c_str(), O_WRONLY | flags, 0644);
+    auto length = static_cast<ssize_t>(strlen(text));
+    auto wrote = (descriptor >= 0) && (pwrite(descriptor, text, strlen(text), 0) == length);
+    return (descriptor >= 0) && !close(descriptor) && wrote;
+  };
+
+  auto path = onTestData("/Versioned.txt");
+  (void)unlink(path.c_str());
+  if (!put(path, "", O_CREAT | O_TRUNC)) {
+    expect(false, "the file could not be made");
+    return failures;
+  }
+  expect(versionOf(path) == std::numeric_limits<uint64_t>::max(),
+         "an empty file did not answer the largest number");
+
+  expect(put(path, "first", O_TRUNC), "the file could not be written");
+  auto first = versionOf(path);
+  expect(first && *first && (*first != std::numeric_limits<uint64_t>::max()),
+         "a written file answered no generation");
+  expect(versionOf(path) == first, "asking again changed the version");
+
+  // The same length, and the time set back, so only the version tells.
+  struct stat before{};
+  struct stat after{};
+  expect(!stat(path.c_str(), &before) && put(path, "FIRST", 0), "the file could not be rewritten");
+  struct timespec times[2] = {{0, UTIME_OMIT}, {before.st_mtime, 0}};
+  expect(!utimensat(AT_FDCWD, path.c_str(), times, 0) && !stat(path.c_str(), &after) &&
+             (after.st_size == before.st_size) && (after.st_mtime == before.st_mtime),
+         "the time could not be set back");
+  auto second = versionOf(path);
+  expect(second && (second != first), "a store with the time set back left the version as it was");
+
+  auto held = open(path.c_str(), O_RDWR);
+  expect((held >= 0) && (pwrite(held, "x", 1, 0) == 1), "the file could not be written again");
+  auto third = versionOf(path);
+  expect(third && (third != second), "a store by a writer still holding the file was not counted");
+  if (held >= 0) {
+    close(held);
+  }
+
+  expect(!chmod(path.c_str(), 0600) && (versionOf(path) == third),
+         "a change of mode changed the version");
+  failures += unlink(path.c_str()) != 0;
+
+  auto temporary = "/tmp/versioned-" + std::to_string(getpid());
+  expect(put(temporary, "temporary", O_CREAT | O_TRUNC) && (versionOf(temporary) == uint64_t{0}),
+         "a file in /tmp answered a version");
+  (void)unlink(temporary.c_str());
+  return failures;
+}
+
 // The inode a file created at `path` gets, which on desktopfs is the lowest free object number.
 // The file is removed again, so that number is free once more. Zero if it could not be created.
 static ino_t numberCreatedAt(const std::string &path) {
@@ -31939,6 +32035,12 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  // What the Policy service kept of bundles a run before this one opened: the test volume keeps it,
+  // and the fixtures the build installs in /User/Apps change with each build, so opening one would
+  // ask a person whether to open it changed (services/policy.md#changed-applications). The suites
+  // that need answers write their own.
+  (void)unlink("/User/State/Policy/Approvals.json");
+
   // A traced program's calls, through the in-process services of useFlows, the test service and the
   // namespace.
   if (auto result =
@@ -32538,6 +32640,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useSync", useSync)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFileVersions", useFileVersions)) {
     return result;
   }
 

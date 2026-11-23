@@ -1479,6 +1479,21 @@ public:
     co_return;
   }
 
+  // Written back first, so the format has every store made before the call to count.
+  base::rpc::Handled version(VersionContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!co_await volume_.writeBack(index_)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.results().setVersion(
+        co_await volume_.format->version(*volume_.reader, volume_.files[index_]->inode));
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled setSize(SetSizeContext context) override {
     if (!available(context)) {
       co_return;

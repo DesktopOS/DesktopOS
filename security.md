@@ -151,9 +151,17 @@ saved powerbox grants. That leaves running a sandbox's output to [quarantine](#q
 
 No program or library can be written while something runs it
 ([code files](library/loader.md#code-files)), so a writer cannot change code already running.
-**Built.** An installer service that alone writes the store would close the rest; bundles signed by
-their developers, identified by key and name so that they keep their grants wherever they are
-installed, would come with it.
+**Built.** Nothing signs a bundle yet, so the Policy service stamps an installed bundle each time it
+is opened, by every file's version, which no program can set, and asks the person before opening
+one changed since it was last opened with everything kept for its name
+([changed applications](services/policy.md#changed-applications)). That tells a person a bundle
+changed between openings; it does not stop a full-access program from changing a file a running
+application reads later. **Proposed:** bundles signed on the machine that builds them, identified by
+key and name, so that an update signed by the same key keeps its identity without a sheet, and what
+the Loader maps is checked against the signature. How the keys are kept and trusted is open.
+Installing stays copying a bundle into `/User/Apps` from a full-access context, as macOS installs by
+dragging into `/Applications`; an installer service that alone writes there was weighed and set
+aside as friction a person would meet at every update.
 
 ## What authority is made of
 
@@ -466,11 +474,13 @@ folders and recent documents,
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
 `sandbox`, a [key agent](#keys) for keys and passwords that asks on first use, identity from the connection
 in the [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
-applications only, the AMD driver's reset and per-client [GPU](#gpu) limits, and code files no one
-can write while they run are built. Each remaining phase can be tested and committed by itself:
+applications only, with a sheet before opening an installed bundle changed since it was last opened,
+the AMD driver's reset and per-client [GPU](#gpu) limits, and code files no one can write while
+they run are built. Each remaining phase can be tested and committed by itself:
 
 1. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
-2. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
+2. Bundles signed where they are built and identified by signing key, with what the Loader maps
+   checked against the signature ([identity](#identity)).
 
 ## Open questions
 

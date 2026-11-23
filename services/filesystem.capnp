@@ -376,6 +376,16 @@ interface File {
   # time, while faults go on being answered. A file system may ignore it, and the file systems built
   # on library/filesystem do it once per file while it is mounted. See services/files.md#reading-ahead.
   prefetch @8 (offset :UInt64, length :UInt64) -> () $Rpc.oneWay;
+
+  # A number the file system changes whenever the file's bytes on the volume change, which no
+  # program can set as it can a modification time: two answers alike for one file, of one inode and
+  # one length, mean its bytes did not change between them. Stores made before the call count, since it first writes
+  # the file back, as flush() does, and has the format publish it, which costs a commit for a file
+  # changed since the last one; a store made while it runs may be counted by the next answer
+  # instead. Zero from a format that keeps no such number: only desktopfs keeps one, the generation
+  # of the commit that last changed the file (services/storage.md#file-versions). The Policy service
+  # stamps an installed bundle with it (services/policy.md#changed-applications).
+  version @9 () -> (version :UInt64);
 }
 
 enum LockKind {

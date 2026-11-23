@@ -673,6 +673,15 @@ public:
     co_return (co_await commit(reader)) && (co_await reader.flush());
   }
 
+  // A number that changes whenever the bytes of `file` change and that nothing but the format sets,
+  // which File.version answers once writeback has given the format every store made before it.
+  // Zero for a format that keeps none, or when it cannot say, as for an object changed again while
+  // this published it. May commit, so that what it answers is what the volume holds.
+  virtual base::Async<uint64_t> version(Reader &reader, Inode file) {
+    (void)reader, (void)file;
+    co_return 0;
+  }
+
   // Tells the device which free blocks it need not keep, through Reader::discard, for a device that
   // discards. Started by the library after the writeback timer's commit, as a task of its own and
   // one at a time, so a format sends what accumulated in a pass rather than a command per freed

@@ -93,6 +93,7 @@ public:
                           uint64_t length, bool settled) override;
   base::Async<bool> commit(Reader &reader) override;
   base::Async<bool> sync(Reader &reader, Inode file) override;
+  base::Async<uint64_t> version(Reader &reader, Inode file) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<bool> discardFree(Reader &reader) override;
   base::Async<bool> settleDiscards(Reader &reader) override;

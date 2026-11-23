@@ -159,6 +159,13 @@ public:
   base::rpc::Handled openLocks(OpenLocksContext context) override;
   base::rpc::Handled clone(CloneContext context) override;
 
+  // The archive keeps no version (File.version), so zero.
+  base::rpc::Handled version(VersionContext context) override {
+    context.results().setVersion(0);
+    context.reply();
+    co_return;
+  }
+
 private:
   ArchiveVolume &volume_;
   archive::File file_;

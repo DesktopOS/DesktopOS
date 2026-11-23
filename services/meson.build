@@ -328,7 +328,8 @@ tool_programs += ['Sniffer']
 
 # Keeps what a person approved applications to do and the files they chose for them, and asks them
 # on the trusted path; see policy.md. It reads bundles' manifests with the Loader's parser, compiled
-# again here, and draws its review sheets with the UI library in the compositor's trusted window.
+# again here, draws its review sheets with the UI library in the compositor's trusted window, and
+# stamps bundles with libcrypto's SHA-256.
 program_sources += {
   'Policy': files(
     'policy/policy.cpp',
@@ -339,6 +340,7 @@ program_sources += {
     'policy/keysheet.cpp',
     'policy/pairingsheet.cpp',
     'policy/sheet.cpp',
+    'policy/stamp.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ),
@@ -356,8 +358,8 @@ program_schemas += {
     'logger',
   ],
 }
-program_libraries += {'Policy': ['settings', 'ui', 'window', 'skia', 'drawing']}
-program_extra_flags += {'Policy': skia_public_flags + boost_include}
+program_libraries += {'Policy': ['settings', 'ui', 'window', 'skia', 'drawing', 'libcrypto']}
+program_extra_flags += {'Policy': skia_public_flags + boost_include + openssl_include}
 service_programs += ['Policy']
 package_manifests += files('policy/policy.json')
 capnp_schemas += {'policy': 'services/policy/policy.capnp'}

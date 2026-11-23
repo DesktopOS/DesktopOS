@@ -120,12 +120,35 @@ void testSaving() {
         "malformed items and those not asked about are left out");
   check(!loaded.load(Value(Value::Array{})), "a file of another shape is refused");
 }
+
+// A stamp is kept with or without answers, loads as it was saved, outlives answering and goes when
+// the answers are forgotten.
+void testStamps() {
+  Approvals approvals;
+  auto declared = desktop::policy::itemsOf(doom());
+  check(approvals.stampOf(kDoom).empty(), "nothing is stamped at first");
+  approvals.keepStamp(kDoom, "first");
+  check((approvals.stampOf(kDoom) == "first") &&
+            (approvals.unanswered(kDoom, declared) == declared),
+        "a stamp alone answers nothing");
+  approvals.answer(kDoom, {declared[0]}, {});
+  check(approvals.stampOf(kDoom) == "first", "answering keeps the stamp");
+  Approvals loaded;
+  check(loaded.load(approvals.save()) && (loaded.stampOf(kDoom) == "first") &&
+            (loaded.all() == approvals.all()),
+        "a stamp loads as it was saved");
+  approvals.keepStamp(kDoom, "second");
+  check(approvals.stampOf(kDoom) == "second", "a later stamp replaces it");
+  check(approvals.forget(kDoom) && approvals.stampOf(kDoom).empty(),
+        "forgetting the answers forgets the stamp");
+}
 } // namespace
 
 int main() {
   testItems();
   testAnswers();
   testSaving();
+  testStamps();
   if (failures) {
     fprintf(stderr, "%d failure(s)\n", failures);
     return 1;

@@ -81,9 +81,9 @@ Meaning meaningOf(const Item &item) {
 }
 
 Sheet::Sheet(base::Executor &executor, Look &look, std::string name, std::string where,
-             std::vector<Question> questions, bool update)
+             std::vector<Question> questions, Asking asking)
     : look_(look), name_(std::move(name)), where_(std::move(where)),
-      questions_(std::move(questions)), update_(update), waiters_(executor),
+      questions_(std::move(questions)), asking_(asking), waiters_(executor),
       host(
           executor, [this] { return view(); }, look.fonts, look.pictures,
           look.appearance.current().colors, hostOptions()) {
@@ -127,14 +127,30 @@ ui::WindowHost::Options Sheet::hostOptions() {
 }
 
 std::string Sheet::introduction() const {
-  if (update_) {
+  switch (asking_) {
+  case Asking::kFirst:
+    return "This is the first time " + name_ + " is opened. It asks to:";
+  case Asking::kMore:
     return name_ + " has changed since you last opened it. What you allowed it before is kept, "
                    "and it now also asks to:";
+  case Asking::kChanged:
+    break;
   }
-  return "This is the first time " + name_ + " is opened. It asks to:";
+  // Nothing signs a bundle, so the system cannot say whether this is an update or another program's
+  // doing; the person may know.
+  auto said = name_ +
+              " has changed since you last opened it, and nothing says who changed it. "
+              "Open it only if you installed the change, or trust the program that did: "
+              "it is given everything " +
+              name_ + " keeps, its documents and secrets among them.";
+  return questions_.empty() ? said : said + " It now also asks to:";
 }
 
 std::string Sheet::footnote() const {
+  if (questions_.empty()) {
+    return "What you allowed it before is kept. You can take it back in Settings, on the Privacy "
+           "page.";
+  }
   return "Uncheck anything it should not do, and it does without. You can take back what you "
          "allow in Settings, on the Privacy page.";
 }

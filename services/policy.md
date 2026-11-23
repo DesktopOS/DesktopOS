@@ -78,6 +78,41 @@ namespace is followed; the test suite answers sheets this way in `useOpening`
 whether a bundle is opened by entry, bare name or path, and that what is not asked about is given
 whatever was declined. The sheet itself needs a person, so it is checked by hand.
 
+## Changed applications
+
+Nothing signs a bundle in `/User/Apps` yet, and a program with the whole namespace, such as one run
+from a full-access terminal, may write there, so a bundle's name does not say that its program is
+the one a person opened before. Yet what is kept for the name goes to whatever opens under it: its
+answers, data directory, recent documents, chosen folders and the secrets the
+[key agent](keys.md) keeps for it. So the service stamps a bundle each time the Open service has it
+review one, and asks before opening one changed since it was last opened:
+
+- **The stamp** ([stamp.h](policy/stamp.h)) is a SHA-256 over every name in the bundle, taken in
+  order and directories walked into: its path within the bundle, kind and mode, a file's inode,
+  length and version, and a link's text. A file's version is `File.version`
+  ([file versions](storage.md#file-versions)), which desktopfs changes with the file's bytes and
+  no program can set, so a file written over with its time set back, its length the same, stamps
+  differently. Where a file system keeps no version, the modification time stands in.
+- **Comparing.** `review` stamps the bundle before deciding anything and compares the stamp with the
+  one kept beside its answers in `Approvals.json`. A bundle without one kept, one never opened or
+  whose answers were written without it or forgotten, is stamped without asking. One that cannot
+  be stamped, as when a walk of it fails, is asked about as a changed one is.
+- **The sheet.** A bundle that stamps differently shows the review sheet saying that it has changed
+  since it was last opened and that nothing says who changed it: open it only if the person
+  installed the change, or trusts the program that did, since it is given everything kept for the
+  name. It asks, too, about what its manifest now declares that was not answered. Open keeps the
+  answers and the new stamp; Don't Open keeps nothing, so the next opening asks again. The bundle is
+  stamped again once the sheet is answered, and one changed while the sheet was shown is asked about
+  again, as that is not what the person agreed to open.
+
+Stamping costs an open and a `File.version` call for each file in the bundle, a list for each
+directory, and a commit for a file changed since the last one. It runs on the service's thread, so
+other calls wait for it. The Privacy page does not list a stamp, which is kept of the bundle rather
+than for the application; forgetting an application's answers forgets it. `useOpening` checks that
+an opening stamps a bundle, that opening it again unchanged keeps the stamp, and that a file written
+over with its time set back stamps differently; `useFileVersions` checks the versions themselves.
+The sheet needs a person, so it is checked by hand.
+
 ## Recent documents
 
 Each file or folder given to an application by a file dialog, a drop or an opening
@@ -177,9 +212,16 @@ permissions and view it started with. The test suite checks the calls in `useOpe
 
 ## Limitations
 
-- **Full access can still write the answers.** The files are protected from file views, not from a
-  program that sees the whole namespace, such as one run from a full-access terminal, which already
-  has more than any approval gives.
+- **A stamp says a bundle changed between openings, nothing more.** A program that may write
+  `/User/Apps` can still change a bundle after it is stamped: in the moment before the Loader
+  starts it, or while it runs, in a library it loads later, a script its interpreter reads or a
+  data file. No program or library can be written while something runs it
+  ([code files](../library/loader.md#code-files)), but the rest can. Only bundles signed where they
+  are built, with what is loaded checked against the signature, would close this; that is
+  [proposed](../security.md#phases).
+- **A stamp trusts what it is not told.** A bundle on a file system with no versions is stamped by
+  modification times, which a program may set back; `/User` is always desktopfs. A bundle whose
+  answers are forgotten, or never stamped, is stamped at its next opening without asking.
 - **Sandboxes are named by their private `/tmp`.** An opened application's is `app-` and its name,
   and the key sheet calls a sandbox by that name an application, so a profile named that way would
   be shown as one.

@@ -371,6 +371,13 @@ public:
     co_return;
   }
 
+  // A generated file keeps no version (File.version), so zero.
+  base::rpc::Handled version(VersionContext context) override {
+    context.results().setVersion(0);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled setSize(SetSizeContext context) override {
     context.fail(SystemCallError::kAccessDenied);
     co_return;

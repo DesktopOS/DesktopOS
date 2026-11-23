@@ -10,8 +10,9 @@ using Loader = import "/loader.capnp";
 interface Policy {
   # What the installed application whose program is at `program`, such as /User/Apps/Doom/Doom, may
   # have of what its manifest declares, to open it with (Loader.launch's `approval`). The first time,
-  # and whenever its manifest declares something the person has not answered, this shows its review
-  # sheet on the trusted path and answers once they choose; otherwise it answers at once.
+  # whenever its manifest declares something the person has not answered, and whenever the bundle
+  # changed since it was last opened (services/policy.md#changed-applications), this shows its
+  # review sheet on the trusted path and answers once they choose; otherwise it answers at once.
   #
   # kAccessDenied unless the caller was given `policy:open`, which only the Open service is, and
   # for an application the person did not let have everything when it declares nothing; kInvalid

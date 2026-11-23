@@ -41,10 +41,15 @@ struct Item {
 // folders, each in the order declared. The rest, `jit` among it, an application has as declared.
 std::vector<Item> itemsOf(const loader::Declaration &declaration);
 
-// The answers kept for one application.
+// The answers kept for one application, and what its bundle held when it was last opened.
 struct Review {
   std::vector<Item> approved;
   std::vector<Item> declined;
+
+  // The bundle's stamp as of the opening that kept it, which a later opening compares with the
+  // bundle's then (services/policy.md#changed-applications); empty when none was kept, as for
+  // answers the test suite wrote.
+  std::string stamp;
 
   bool operator==(const Review &) const = default;
 };
@@ -79,9 +84,15 @@ public:
   // not approved.
   bool revoke(std::string_view application, const Item &item);
 
-  // Forgets every answer for `application`, so its next opening asks again. False if there were
-  // none.
+  // Forgets every answer for `application`, and its stamp, so its next opening asks again. False
+  // if there were none.
   bool forget(std::string_view application);
+
+  // The stamp kept for `application`, or empty for none.
+  std::string stampOf(std::string_view application) const;
+
+  // Keeps `stamp` for `application`, which keeps an entry for it even with nothing answered.
+  void keepStamp(const std::string &application, std::string stamp);
 
   const std::map<std::string, Review, std::less<>> &all() const { return reviews_; }
 

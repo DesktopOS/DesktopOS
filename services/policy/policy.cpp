@@ -14,6 +14,7 @@
 #include "pairingsheet.h"
 #include "recents.h"
 #include "sheet.h"
+#include "stamp.h"
 
 #include <algorithm>
 #include <applications/identity.h>
@@ -117,6 +118,7 @@ bool readFile(const std::string &path, std::string &text, bool &missing) {
 // One review: an application, what it declares, and what its manifest says each is for.
 struct Asked {
   std::string program;
+  std::string bundle;
   std::string name;
   std::vector<Item> items;
   std::vector<std::pair<std::string, std::string>> reasons;
@@ -291,7 +293,10 @@ public:
     }
     std::map<std::string, Kept> kept;
     for (const auto &[application, review] : approvals.all()) {
-      kept[application].review = &review;
+      // A stamp alone is kept of the bundle, not for the application, so it is not listed.
+      if (!review.approved.empty() || !review.declined.empty()) {
+        kept[application].review = &review;
+      }
     }
     for (const auto &held : recents.all()) {
       if (kept[held.application].recent.empty()) {
@@ -458,6 +463,7 @@ private:
       return SystemCallError::kInvalid;
     }
     asked.program = program;
+    asked.bundle = bundle;
     asked.name = bundle.substr(bundle.rfind('/') + 1);
 
     std::string text;
@@ -488,16 +494,32 @@ private:
     return SystemCallError::kSuccess;
   }
 
+  // Asks the person about what is unanswered, and whether to open the bundle if it changed since
+  // it was last opened, until neither is left: a bundle changed again while a sheet was shown is
+  // asked about again, as that is not what the person agreed to open. Then keeps the bundle's
+  // stamp. See services/policy.md#changed-applications.
   base::Async<SystemCallError> ask(const Asked &asked, std::vector<Item> &approved) {
+    auto stamp = stampOf(asked.bundle);
     auto approvals = load();
-    auto unanswered = approvals.unanswered(asked.program, asked.items);
-    if (!unanswered.empty()) {
+    // What the person last agreed to open. A bundle with no stamp kept, one never opened or whose
+    // answers were written without one or forgotten, is stamped without asking; one that cannot be
+    // stamped now differs from any kept, so it is asked about.
+    auto agreed = approvals.stampOf(asked.program);
+    for (;;) {
+      auto unanswered = approvals.unanswered(asked.program, asked.items);
+      auto changed = !agreed.empty() && (stamp != agreed);
+      if (unanswered.empty() && !changed) {
+        break;
+      }
+
       std::vector<Question> questions;
       for (const auto &item : unanswered) {
         questions.push_back({item, reasonFor(asked, item)});
       }
-      Sheet sheet(executor_, look_, asked.name, asked.program, std::move(questions),
-                  approvals.find(asked.program) != nullptr);
+      auto asking = changed                                      ? Asking::kChanged
+                    : (approvals.find(asked.program) != nullptr) ? Asking::kMore
+                                                                 : Asking::kFirst;
+      Sheet sheet(executor_, look_, asked.name, asked.program, std::move(questions), asking);
       auto shown = false;
       auto answers = co_await sheet.run(shown);
       if (!answers) {
@@ -512,8 +534,14 @@ private:
       }
       approvals.answer(asked.program, yes, no);
       keepAnswers(approvals);
+      agreed = stamp;
+      stamp = stampOf(asked.bundle);
     }
 
+    if (!stamp.empty() && (approvals.stampOf(asked.program) != stamp)) {
+      approvals.keepStamp(asked.program, stamp);
+      keepAnswers(approvals);
+    }
     approved = approvals.approved(asked.program, asked.items);
     co_return SystemCallError::kSuccess;
   }

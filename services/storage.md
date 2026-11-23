@@ -589,6 +589,26 @@ stopped with an orphan leaves its clusters marked used and reached from nothing,
 an interrupted growth does (see [FAT](#fat)), and `fsck.fat` reclaims them. `release`
 frees the chain. See `FatFormat::orphan` in [fatformat.cpp](fatfs/fatformat.cpp).
 
+## File versions
+
+`File.version` ([filesystem.capnp](filesystem.capnp)) answers a number that
+changes whenever a file's bytes do and that no program can set, as
+`Directory.setModified` sets a modification time to anything. Desktopfs answers the
+birth of the file's root pointer: the generation of the commit that last published
+a change to its tree. A store never writes into a block a commit has published, so
+it takes a new block born in the next generation, and the commit publishing it
+rewrites the path up to the root. A change to the file's time or mode leaves the
+tree, and the number, as they were, and so can a change to its length alone, so the
+number is compared with the length. The library writes the file back first, and the
+format commits when the file has a change no commit has published yet, so an answer
+counts every store made before the call, at the cost of a commit for a file changed
+since the last one. A store made while the call runs, into a page already granted
+for writing, may be counted only by the next answer. A file with no blocks reads as
+zeros, so it answers the largest number, which no generation reaches. The other
+formats answer zero. See `DesktopFormat::version` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp); the Policy service stamps
+installed bundles with it ([changed applications](policy.md#changed-applications)).
+
 ## Compression and sealing
 
 The host writer can compress files in chunks of sixteen blocks using LZ4. A chunk
