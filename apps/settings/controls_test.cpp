@@ -2510,6 +2510,27 @@ void listBoxes() {
   opening.layout(300, 40);
   check(ui::TableGeometry::of(*opening.find("items")).offset == 0,
         "a list shorter than a row shows its selection's top, and so stays at the top once taller");
+
+  // A long list given a width asks for none of its rows to lay out, only those it draws.
+  size_t asked = 0;
+  ui::State<std::optional<size_t>> chosen(std::optional<size_t>(0));
+  ui::Table many;
+  many.columns = {{"name", {}, ui::fill()}};
+  many.count = 100000;
+  many.row = [&](size_t index) {
+    ++asked;
+    return ui::TableRow{.cells = {"Row " + std::to_string(index)}};
+  };
+  many.selected = chosen.bind();
+  many.header = false;
+  auto list = ui::table("long", std::move(many));
+  list.width = 200;
+  list.height = ui::fill();
+  ui::Tree longer;
+  longer.measure([](std::string_view text) { return float(text.size()) * 6; });
+  longer.update(ui::column("root", {std::move(list)}));
+  longer.layout(300, 300);
+  check(asked < 100, "a list given a width does not ask for every row to lay out");
 }
 
 // The controls the schema's annotations choose beyond a field: a spin box, presets, a font, a list

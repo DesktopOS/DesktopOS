@@ -545,8 +545,9 @@ untitled column with no header, sharing a table's selection keys and type-ahead.
 its widest item with its insets, rule and a scroll bar's room, once the tree has a text measure, and
 240 units tall unless declared otherwise. A press below its rows keeps its selection, unlike a
 table's (`Table::keepSelection`), and its column takes the width the bar would use while it has no
-bar. `changed` runs after input changes the selection. The rows are measured when it lays out, so
-a list of very many strings is a table's job.
+bar. `changed` runs after input changes the selection. The rows are measured each time it lays out
+while its width is its content's, so a list of very many rows, such as the Viewer's playlist, is a
+header-less table given a width, which asks only for the rows it shows.
 
 ### Color picking
 

@@ -170,10 +170,13 @@ public:
   }
 
   // A header's columns decide how wide it is. Without one, it is as wide as its widest first cell,
-  // with the cell's insets, its rule and room for its bar.
-  Size measure(const Tree &tree, const Node &, Constraints) const override {
+  // with the cell's insets, its rule and room for its bar. That asks for every row and measures its
+  // text, so it is done only for a table whose width is its content's: one given a width, or a
+  // share of its row's, asks only for the rows it shows.
+  Size measure(const Tree &tree, const Node &node, Constraints) const override {
     float widest = 0;
-    if (!table_.header && table_.count && tree.measurer()) {
+    if (!table_.header && table_.count && tree.measurer() &&
+        node.element.width.kind == Length::Kind::Content) {
       for (size_t index = 0; index < table_.count; ++index) {
         auto row = table_.row(index);
         widest = std::max(widest, row.cells.empty() ? 0.0f : tree.measureText(row.cells.front()));

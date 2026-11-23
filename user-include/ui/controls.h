@@ -570,7 +570,8 @@ struct Table {
   std::string contents;
 
   // Whether it has a header. Without one the rows take its place, the columns have no titles to
-  // sort or resize by, and its natural width is its widest first cell (see ui::listBox).
+  // sort or resize by, and its natural width is its widest first cell (see ui::listBox), which it
+  // measures every row for only while its width is its content's.
   bool header = true;
 
   // Whether a press below the last row leaves the selection as it is, as in a list of choices,
