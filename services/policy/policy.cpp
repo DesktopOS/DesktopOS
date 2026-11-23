@@ -87,6 +87,15 @@ std::string bundleOf(const std::string &program) {
   return bundle;
 }
 
+// Where /User leads, the user volume's mount under /Volumes, or empty if it leads nowhere.
+std::string userVolume() {
+  char target[1024];
+  auto length = ::readlink("/User", target, sizeof(target));
+  return ((length > 0) && (static_cast<size_t>(length) < sizeof(target)))
+             ? std::string(target, static_cast<size_t>(length))
+             : std::string();
+}
+
 // Reads a file whole. False, with `missing` set, for one that is not there.
 bool readFile(const std::string &path, std::string &text, bool &missing) {
   missing = false;
@@ -157,9 +166,6 @@ void fillItems(capnp::List<::Item>::Builder list, const std::vector<Item> &items
     case Item::Kind::kFolder:
       entry.setKind(::Item::Kind::FOLDER);
       break;
-    case Item::Kind::kEverything:
-      entry.setKind(::Item::Kind::EVERYTHING);
-      break;
     }
     entry.setName(item.name.c_str());
     entry.setWrite(item.write);
@@ -176,9 +182,6 @@ std::optional<Item> itemOf(::Item::Reader item) {
     break;
   case ::Item::Kind::FOLDER:
     read.kind = Item::Kind::kFolder;
-    break;
-  case ::Item::Kind::EVERYTHING:
-    read.kind = Item::Kind::kEverything;
     break;
   default:
     return std::nullopt;
@@ -460,21 +463,19 @@ private:
     std::string text;
     auto missing = false;
     auto path = bundle + "/Manifest.json";
+    // Without a manifest it is not installed, and the Open service reviews only what is
+    // (library/loader.md#installed-bundles).
     if (!readFile(path, text, missing)) {
-      if (!missing) {
-        base::logWarning("%s could not be read.", path.c_str());
-        return SystemCallError::kNotFound;
-      }
-      // Without a manifest it has whatever opened it has: everything.
-      asked.items.push_back({Item::Kind::kEverything, {}, false});
-      return SystemCallError::kSuccess;
+      base::logWarning(missing ? "%s is missing, so it is not installed." : "%s could not be read.",
+                       path.c_str());
+      return SystemCallError::kNotFound;
     }
 
     loader::Declaration declaration;
     loader::Application application;
     std::string error;
     if (!loader::parseManifest(text, declaration, error) ||
-        !loader::checkBundleDeclaration(declaration, asked.name, error)) {
+        !loader::checkBundleDeclaration(declaration, asked.name, error, userVolume())) {
       base::logWarning("%s is not a manifest the Loader would accept: %s.", path.c_str(),
                        error.c_str());
       return SystemCallError::kNotFound;
@@ -514,13 +515,6 @@ private:
     }
 
     approved = approvals.approved(asked.program, asked.items);
-    // An application that declares nothing has everything, which the Loader gives it whatever it is
-    // approved, so it is not opened unless that was.
-    if ((asked.items.size() == 1) && (asked.items.front().kind == Item::Kind::kEverything) &&
-        approved.empty()) {
-      base::logInfo("%s was not allowed everything, so it is not opened.", asked.program.c_str());
-      co_return SystemCallError::kAccessDenied;
-    }
     co_return SystemCallError::kSuccess;
   }
 

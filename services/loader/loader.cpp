@@ -664,6 +664,11 @@ struct Session {
   // for any other, so a program elsewhere cannot pass for an installed one. See Provider.connect.
   std::string application;
 
+  // Whether it is an application, whose own state services keep under `application`: a program
+  // from the system, or one in a bundle installed in /User/Apps (see installedApplication). Given
+  // its services with each connection as Provider.connect's `kept`.
+  bool kept = false;
+
   // What the program declares: its catalog declaration's for a program installed in the system's
   // Apps or Services directory, its Manifest.json's for a bundle, and full access for a program
   // without either, and the `uses` entries of it a person declined on its review sheet. Kept to
@@ -890,16 +895,16 @@ struct StartOptions {
   }
 
   // For an opened program, the file view it sees in place of its launcher's, given its declaration
-  // (null for none), its declared name and its bundle's directory (empty outside one), and what
-  // that bounds. Its authority is recomputed, since the view is part of it. See
-  // library/loader.md#opened-programs.
+  // (null for none), its declared name, its bundle's directory (empty outside one) and whether it
+  // is an application of its own, and what that bounds. Its authority is recomputed, since the view
+  // is part of it. See library/loader.md#opened-programs.
   void openAs(const loader::Declaration *declaration, std::string_view program,
-              std::string_view bundle, Bounds &bounds) const {
+              std::string_view bundle, bool application, Bounds &bounds) const {
     if (!opened) {
       return;
     }
-    bounds.permissions.files =
-        desktop::filesystem::view::widen(loader::openedView(declaration, program, bundle), grants);
+    bounds.permissions.files = desktop::filesystem::view::widen(
+        loader::openedView(declaration, program, bundle, application), grants);
     bounds.authority = loader::authorityOf(bounds.permissions, nullptr);
   }
 };
@@ -1528,7 +1533,8 @@ public:
     if (!options.permissionsFor(name, declared, bounds)) {
       return nullptr;
     }
-    options.openAs(declaration ? &*declaration : nullptr, name, {}, bounds);
+    // A program from the archive is the system's, and so an application of its own.
+    options.openAs(declaration ? &*declaration : nullptr, name, {}, true, bounds);
     grants.jit = bounds.permissions.jit;
     grants.memory = bounds.permissions.memory;
 
@@ -1587,7 +1593,9 @@ public:
       auto session = std::make_unique<Session>();
       session->id = ++lastSessionId_;
       session->name = name;
+      // A program from the system, until startFromRoot says otherwise for one found elsewhere.
       session->application = name;
+      session->kept = true;
       session->declared = std::move(bounds.declared);
       session->declined = std::move(bounds.declined);
       session->permissions = std::move(bounds.permissions);
@@ -1833,6 +1841,7 @@ public:
       if (const auto *asking = sessionById(requester)) {
         request.setApplication(asking->application);
         request.setSandbox(asking->permissions.files.temporary);
+        request.setKept(asking->kept);
       }
 
       auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));
@@ -2116,6 +2125,11 @@ public:
         co_return nullptr;
       }
     }
+
+    // Whether it is an application of its own, which services keep state for and which is opened
+    // with a view of its own: a program of the system's, or one in an installed bundle.
+    auto kept = installed ||
+                (bundled && co_await installedApplication(root, bundle, declaration.has_value()));
     Bounds bounds;
     declaration = options.approve(std::move(declaration), bounds.declined);
     if (declaration) {
@@ -2126,7 +2140,7 @@ public:
       co_return nullptr;
     }
     options.openAs(declaration ? &*declaration : nullptr, name, bundled ? bundle : std::string(),
-                   bounds);
+                   kept, bounds);
     grants.jit = bounds.permissions.jit;
     grants.memory = bounds.permissions.memory;
 
@@ -2152,8 +2166,39 @@ public:
     if (session && !installed) {
       session->application = path;
     }
+    if (session) {
+      session->kept = kept;
+    }
 
     co_return session;
+  }
+
+  // Whether the bundle at `bundle` is installed, and so an application of its own: directly in
+  // /User/Apps (loader::installedBundle), with a Manifest.json, which `manifested` says it has, and
+  // named like no program of the system's, so that no bundle takes a system program's name, data
+  // directory, sandbox or settings. See library/loader.md#installed-bundles.
+  desktop::base::Async<bool> installedApplication(desktop::rpc::Directory::Client &root,
+                                                  const std::string &bundle, bool manifested) {
+    if (!loader::installedBundle(bundle)) {
+      co_return false;
+    }
+    if (!manifested) {
+      desktop::base::logDebug("%s has no %.*s, so it is not installed.", bundle.c_str(),
+                              static_cast<int>(kBundleManifestName.size()),
+                              kBundleManifestName.data());
+      co_return false;
+    }
+    auto name = bundle.substr(bundle.rfind('/') + 1);
+    for (auto directory : {kAppsDirectory, kServicesDirectory}) {
+      auto system = std::string(directory) + '/' + name;
+      auto opened = co_await desktop::vfs::openPath(executor_, root, system);
+      if (opened.status != SystemCallError::kNotFound) {
+        desktop::base::logWarning("%s is named like the system's %s, so it is not installed.",
+                                  bundle.c_str(), system.c_str());
+        co_return false;
+      }
+    }
+    co_return true;
   }
 
   // Makes the directory at `path`, and the one holding it, where they are missing. A failure is
@@ -2547,7 +2592,9 @@ public:
       }
     }
 
-    auto application = target->application;
+    // Empty for a program nothing is kept for, whose recent documents the Open service then keeps
+    // nowhere.
+    auto application = target->kept ? target->application : std::string();
     auto given = grants;
     auto status = co_await widenSandbox(*target, std::move(grants), asking->application);
     if (status != SystemCallError::kSuccess) {
@@ -3271,12 +3318,20 @@ private:
       co_return false;
     }
 
+    // Where /User leads, so a folder holding applications' data is refused however it is named.
+    std::string user;
+    auto reading = root.readLinkRequest();
+    reading.setName("User");
+    if (auto read = co_await reading.send(); read.ok()) {
+      user = read.results().getTarget().cStr();
+    }
+
     std::string error;
     auto text =
         std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
     loader::Declaration parsed;
     if (!loader::parseManifest(text, parsed, error) ||
-        !loader::checkBundleDeclaration(parsed, name, error)) {
+        !loader::checkBundleDeclaration(parsed, name, error, user)) {
       desktop::base::logError("%s is not a bundle manifest: %s.", path.c_str(), error.c_str());
       co_return false;
     }
@@ -3541,13 +3596,14 @@ private:
                                              std::vector<std::string> arguments = {},
                                              std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
-      // An application bundle on the user volume wins over the system's program of the same name.
-      // Services come only from the system install.
-      std::vector<std::string> candidates;
+      // The system's program of a name comes first, so a bundle named like it is never what the
+      // name starts, and any other name goes on to the user volume's bundles. Services come only
+      // from the system install. See library/loader.md#application-bundles.
+      std::vector<std::string> candidates{
+          std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name};
       if (!service) {
         candidates.push_back(std::string(kInstalledBundles) + '/' + name + '/' + name);
       }
-      candidates.push_back(std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name);
       co_return co_await startFromNamespace(std::move(candidates), service, grants,
                                             std::move(options), std::move(arguments),
                                             std::move(environment));

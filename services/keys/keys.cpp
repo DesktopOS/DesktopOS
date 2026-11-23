@@ -527,8 +527,8 @@ public:
       co_return;
     }
     // Only what has an identity of its own keeps one: a program anywhere else is whatever was last
-    // written at its path.
-    if (!applications::keptFor(caller_.application)) {
+    // written at its path, and the Loader says which is which.
+    if (!caller_.kept || !applications::keptFor(caller_.application)) {
       base::logInfo("%s asked for a secret, but none is kept for a program that is not installed.",
                     caller_.application.c_str());
       context.fail(SystemCallError::kAccessDenied);
@@ -625,7 +625,7 @@ public:
     });
 
     auto params = context.params();
-    Caller caller{params.getApplication().cStr(), params.getSandbox().cStr(), {}};
+    Caller caller{params.getApplication().cStr(), params.getSandbox().cStr(), {}, params.getKept()};
     for (auto scope : params.getScopes()) {
       caller.scopes.emplace_back(scope.cStr());
     }

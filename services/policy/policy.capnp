@@ -132,17 +132,15 @@ struct KeyAnswer {
   text @6 :Text;
 }
 
-# One thing a review sheet asks about: a `uses` entry, a folder of `files`, or everything, for an
-# application with no manifest.
+# One thing a review sheet asks about: a `uses` entry or a folder of `files`.
 struct Item {
   kind @0 :Kind;
   enum Kind {
     use @0;
     folder @1;
-    everything @2;
   }
 
-  # The `uses` entry or the folder's path; empty for the others.
+  # The `uses` entry or the folder's path.
   name @1 :Text;
 
   # Whether a folder is changed as well as read.

@@ -92,7 +92,7 @@ void testSaving() {
   Approvals approvals;
   auto declared = desktop::policy::itemsOf(doom());
   approvals.answer(kDoom, {declared[0], declared[2]}, {declared[1]});
-  approvals.answer("/User/Apps/Tool/Tool", {{Kind::kEverything, {}, false}}, {});
+  approvals.answer("/User/Apps/Tool/Tool", {}, {{Kind::kUse, "network:local", false}});
   Approvals loaded;
   check(loaded.load(approvals.save()) && (loaded.all() == approvals.all()),
         "what is saved loads as it was");

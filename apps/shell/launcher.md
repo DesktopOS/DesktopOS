@@ -178,9 +178,10 @@ the compositor and the Open service, reads `/Desktop/Manifests` once (the system
 `/User/Apps/<name>/Manifest.json`. Its `Watcher` follows the names in `/User/Apps` and, in each
 directory there, the manifest and the program, whether or not the directory was a bundle when last
 read, so a bundle replaced in steps, as rsync replaces each file, is listed again after the last.
-A bundle whose name matches a system program replaces that program's entries and what it opens, as
-bare-name resolution does, even when it declares none. An entry carries the absolute path of its program, so
-what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
+Only [installed](../../library/loader.md#installed-bundles) bundles are listed: one without a
+manifest is left out, and one named like a system program or service is left out and logged, since
+a bare name starts the system's program and the system's entries stay. An entry carries the
+absolute path of its program, so what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
 is left out and logged. Bundles under `/Volumes` are not listed. The catalog is tested on the build
 machine (`application catalog`), and its `Watcher` in the suite (`followsApplications`).
 
@@ -223,7 +224,7 @@ floating a window is Super+F.
 
 - On the build machine: the model's matching, ordering, confirmation, keys, history and Run row
   (`launcher model`); parsing the `application` section (`service manifests`); the catalog's
-  shadowing, refusals and lookups (`application catalog`); HUD placement (the seat test); blending a
+  reserved names, refusals and lookups (`application catalog`); HUD placement (the seat test); blending a
   translucent window (the scene test); the Super+Space binding (the shortcuts test); and the bar's
   launcher icon (`declarative controls`).
 - In the suite: `followsApplications` follows a directory of bundles as one is added, loses its

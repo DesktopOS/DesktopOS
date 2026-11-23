@@ -83,10 +83,8 @@ program spawned under a [sandbox profile](loader.md#sandbox-profiles) sees the d
 the profile does.
 
 A bundle carries its schema beside its program, so it brings its settings with it wherever it is
-installed. A bundle in `/User/Apps` declares the same name a system application of its name would,
-and wins, as the Loader runs it in that application's place
-([loader.md](loader.md#application-bundles)); the two then share a user file, as they share a name
-and a data directory.
+installed. No two applications share a domain, since a bundle named like a system program is not
+installed ([loader.md](loader.md#installed-bundles)) and `/User/Apps` holds one bundle of a name.
 A bundle's schema may be at most 64 KiB, since a bundle is not trusted and the Settings command
 reads its schema as the program does.
 

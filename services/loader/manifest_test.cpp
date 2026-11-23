@@ -878,6 +878,40 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["keys:password","keys:password/example.com"]})", true,
                  "");
     expectBundle(R"({"program":"Doom","uses":["keys"]})", true, "");
+    // Folders a Choose Folder dialog would refuse: those holding applications' data or within it,
+    // through /User or where it leads.
+    expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
+    {
+      loader::Declaration bundle;
+      std::string bundleError;
+      auto expect = [&](bool okay, const char *what) {
+        if (!okay) {
+          std::fprintf(stderr, "A bundle manifest's folders: %s.\n", what);
+          ++failures;
+        }
+      };
+      auto parsed = loader::parseManifest(
+          R"({"program":"Doom","files":{"/Volumes/Data/Games":"write"}})", bundle, bundleError);
+      expect(parsed && loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
+             "a folder on the user volume outside its state was refused");
+      parsed = loader::parseManifest(
+          R"({"program":"Doom","files":{"/Volumes/Data/State/Mail":"read"}})", bundle, bundleError);
+      expect(parsed &&
+                 !loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
+             "a folder within applications' data, reached through where /User leads, was allowed");
+      parsed = loader::parseManifest(R"({"program":"Doom","files":{"/Volumes":"read"}})", bundle,
+                                     bundleError);
+      expect(parsed &&
+                 !loader::checkBundleDeclaration(bundle, "Doom", bundleError, "/Volumes/Data"),
+             "a folder holding the user volume was allowed");
+    }
+    expectBundle(R"({"program":"Doom","files":{"/User/State/Chromium":"read"}})", false,
+                 "applications' data");
+    expectBundle(R"({"program":"Doom","files":{"/user/state":"read"}})", false,
+                 "applications' data");
+    expectBundle(R"({"program":"Doom","files":{"/User":"read"}})", false, "applications' data");
+    expectBundle(R"({"program":"Doom","files":{"/":"read"}})", false, "applications' data");
+
     expectBundle(R"({"program":"Doom","uses":["keys:secret","keys:secret/saves"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["keys:manage"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:wireless"]})", false, "system");
@@ -955,7 +989,7 @@ int run() {
     namespace view = filesystem::view;
     parsed.allFiles = false;
     parsed.files = {{"/Home/Doom", true}, {"/etc", true}};
-    auto opened = loader::openedView(&parsed, "Doom", "/User/Apps/Doom");
+    auto opened = loader::openedView(&parsed, "Doom", "/User/Apps/Doom", true);
     auto expectView = [&](bool okay, const char *what) {
       if (!okay) {
         std::fprintf(stderr, "An opened program's view %s.\n", what);
@@ -981,22 +1015,25 @@ int run() {
     expectView(view::writable(opened, "/dev/null") && view::writable(opened, "/tmp/file") &&
                    (opened.temporary == "app-Doom"),
                "did not hold /dev and a /tmp of its own");
-    expectView(loader::openedView(nullptr, "Doom", "").full, "without a declaration was not whole");
+    expectView(loader::openedView(nullptr, "Doom", "", true).full,
+               "without a declaration was not whole");
     parsed.allFiles = true;
-    expectView(loader::openedView(&parsed, "Doom", "").full,
+    expectView(loader::openedView(&parsed, "Doom", "", true).full,
                "declaring all of the namespace was not whole");
 
-    // Only a bundle installed in /User/Apps is opened with a view of its own; one anywhere else
-    // sees what it would from a terminal.
+    // Only an application of its own is opened with a view of its own; any other program sees what
+    // it would from a terminal. A bundle is one only where an installed one is: directly in
+    // /User/Apps, named without . or ..; the Loader checks its manifest and name besides.
     parsed.allFiles = false;
-    expectView(!loader::openedView(&parsed, "Doom", "/user/apps/Doom").full,
-               "of an installed bundle named in another case was whole");
-    expectView(loader::openedView(&parsed, "Doom", "/Home/Build/Doom").full,
-               "of a bundle that is not installed was not whole");
-    expectView(loader::openedView(&parsed, "Doom", "/User/Apps/Games/Doom").full,
-               "of a bundle below one in /User/Apps was not whole");
-    expectView(loader::openedView(&parsed, "Doom", "/User/Apps/../Home/Doom").full,
-               "of a bundle reached through .. was not whole");
+    expectView(loader::openedView(&parsed, "Doom", "/User/Apps/Doom", false).full,
+               "of a program that is not an application was not whole");
+    expectView(loader::installedBundle("/User/Apps/Doom") &&
+                   loader::installedBundle("/user/apps/Doom"),
+               "was not an installed bundle's where one is, in either case");
+    expectView(!loader::installedBundle("/Home/Build/Doom") &&
+                   !loader::installedBundle("/User/Apps/Games/Doom") &&
+                   !loader::installedBundle("/User/Apps/../Home/Doom"),
+               "was an installed bundle's outside /User/Apps, below a bundle there or through ..");
 
     // Widening adds grants, each replacing whatever was at its path, and leaves a whole view be.
     auto widened = view::widen(opened, {{"/Home/Mail/letter", false}, {"/Home/Doom", false}});

@@ -6,6 +6,7 @@
  *   Application catalog
  **********************************************************/
 #include <applications/catalog.h>
+#include <applications/identity.h>
 
 #include "manifest.h"
 #include <algorithm>
@@ -23,9 +24,6 @@ namespace {
 
 // What the names of the services that serve bar items start with; see library/bar/README.md.
 constexpr std::string_view kBarPrefix = "bar.";
-
-// The name of a bundle's manifest, as the Loader reads it.
-constexpr std::string_view kBundleManifest = "Manifest.json";
 
 // Manifests are a few hundred bytes; a bundle's is untrusted, so one far larger is refused before
 // it is read rather than parsed.
@@ -51,6 +49,11 @@ std::vector<std::string> listDirectory(const std::string &path) {
 bool isFile(const std::string &path) {
   struct stat information{};
   return (::stat(path.c_str(), &information) == 0) && S_ISREG(information.st_mode);
+}
+
+bool exists(const std::string &path) {
+  struct stat information{};
+  return ::stat(path.c_str(), &information) == 0;
 }
 
 bool isDirectory(const std::string &path) {
@@ -160,6 +163,15 @@ void addExtension(const loader::Application &application, const loader::Media &m
 // whose manifest could not be read or that the Loader would refuse, since it could not be started
 // from the launcher either. A single instance it could not claim is a problem too, and it runs as
 // many times as it is opened.
+// Where /User leads, the user volume's mount under /Volumes, or empty if it leads nowhere.
+std::string userVolume() {
+  char target[1024];
+  auto length = ::readlink("/User", target, sizeof(target));
+  return ((length > 0) && (static_cast<size_t>(length) < sizeof(target)))
+             ? std::string(target, static_cast<size_t>(length))
+             : std::string();
+}
+
 bool readBundle(const std::string &directory, const std::string &name,
                 loader::Declaration &declaration, loader::Application &application,
                 loader::Media &media, std::vector<std::string> &problems) {
@@ -175,7 +187,7 @@ bool readBundle(const std::string &directory, const std::string &name,
 
   std::string error;
   if (!loader::parseManifest(text, declaration, error) ||
-      !loader::checkBundleDeclaration(declaration, name, error) ||
+      !loader::checkBundleDeclaration(declaration, name, error, userVolume()) ||
       !loader::parseApplication(text, application, error) ||
       !loader::parseMedia(text, media, error)) {
     problems.push_back(path + " is not a bundle manifest: " + error + ".");
@@ -239,22 +251,22 @@ bool Catalog::single(std::string_view application) const {
   });
 }
 
+bool Catalog::reserved(std::string_view name) const {
+  return exists(roots_.system + '/' + std::string(name)) ||
+         exists(roots_.services + '/' + std::string(name));
+}
+
 bool Catalog::readSingle(std::string_view application) {
   readSystem();
 
-  // The bundle whose answer it is: the one whose program the path names, or for a name, the one
-  // sharing it, which replaces the system program and is known by its path instead, as single()
-  // knows it after a read.
+  // A name is a system program's, and a path the installed bundle whose program it names, which
+  // is read as it is now.
   auto named = !application.starts_with('/');
-  for (const auto &name : listDirectory(roots_.user)) {
+  for (const auto &name : named ? std::vector<std::string>() : listDirectory(roots_.user)) {
     auto directory = roots_.user + '/' + name;
     auto program = directory + '/' + name;
-    if ((named ? !filesystem::sameName(name, application) : (program != application)) ||
-        !isDirectory(directory) || !isFile(program)) {
+    if ((program != application) || !isDirectory(directory) || !isFile(program) || reserved(name)) {
       continue;
-    }
-    if (named) {
-      return false;
     }
 
     loader::Declaration declaration;
@@ -350,6 +362,11 @@ bool Catalog::read() {
       continue;
     }
     bundles.push_back(directory);
+    if (reserved(name)) {
+      problems.push_back(directory + " is named like a program of the system's, so it is not " +
+                         "installed.");
+      continue;
+    }
 
     loader::Declaration declaration;
     loader::Application application;
@@ -365,27 +382,9 @@ bool Catalog::read() {
     }
   }
 
-  auto replaced = [&](const std::string &program) {
-    return std::ranges::any_of(bundles, [&](const std::string &bundle) {
-      auto slash = bundle.rfind('/');
-      return filesystem::sameName(std::string_view(bundle).substr(slash + 1), program);
-    });
-  };
-  for (const auto &entry : system_) {
-    if (!replaced(entry.program)) {
-      entries.push_back(entry);
-    }
-  }
-  for (const auto &handler : systemHandlers_) {
-    if (!replaced(handler.program)) {
-      handlers.push_back(handler);
-    }
-  }
-  for (const auto &program : systemSingle_) {
-    if (!replaced(program)) {
-      single.push_back(program);
-    }
-  }
+  entries.insert(entries.end(), system_.begin(), system_.end());
+  handlers.insert(handlers.end(), systemHandlers_.begin(), systemHandlers_.end());
+  single.insert(single.end(), systemSingle_.begin(), systemSingle_.end());
 
   std::ranges::sort(entries, lessByName<Entry>);
   std::ranges::sort(handlers, lessByName<Handler>);

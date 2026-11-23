@@ -36,9 +36,9 @@ sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
   the reason its manifest gives (`application.reasons`, see
   [declared use](../library/loader.md#declared-use)). Below them it says that what is unchecked the
   application does without, and that the Privacy page takes back what is allowed.
-- **No manifest.** A bundle without one has its launcher's authority, which for an opened program
-  is everything, so its sheet asks no question but says so: Open gives it everything, and Don't Open
-  leaves it unopened.
+- **No manifest, no sheet.** A bundle without one is not
+  [installed](../library/loader.md#installed-bundles), so the Open service never asks for its
+  review, and the service refuses one asked for with `kNotFound`.
 - **Answering.** Everything starts checked. Open keeps the answers and opens it with what was left
   checked; Don't Open, Escape or the window closing records nothing and fails the opening with
   `kCanceled`. There is no default button, so Enter does not answer it; the compositor already

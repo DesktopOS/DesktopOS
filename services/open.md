@@ -66,8 +66,8 @@ An application runs once at a time when its manifest's `application` section say
 `"instances": "single"`; `"multiple"`, the default, starts a process for every opening. The Open
 service keeps the roster of running instances, by application
 [identity](../security.md#identity): a system program by its name, an installed bundle by its
-program's path, so a bundle shadowing a system program decides for it, and a copy of a bundle
-anywhere else is another application. Claiming an instance takes the Open service, so an
+program's path, so a copy of a bundle anywhere else is another application, and a bundle named like
+a system program, which is not installed, decides nothing for it. Claiming an instance takes the Open service, so an
 application declaring a single one declares `open` too: the build refuses a system manifest that
 does not, and the [application catalog](../apps/shell/launcher.md#application-catalog) treats a
 bundle that does not as running as many times as it is opened, noting why
@@ -92,9 +92,9 @@ bundle that does not as running as many times as it is opened, noting why
   as the claimant sees them, and the claimant ends. A program whose application does not declare a
   single instance is refused with `kInvalid`, and one claiming an instance it holds already, through
   openings it reads itself, with `kExists`, which leaves them where they are. Whether it declares
-  one is read from its own manifest as it is then, or for a system program the bundle sharing its
-  name (`Catalog::readSingle`), not from every installed bundle's, since every program that opens
-  a window claims.
+  one is read from its own manifest as it is then, or for a system program from the system's
+  (`Catalog::readSingle`), not from every installed bundle's, since every program that opens a
+  window claims.
 - **Opening a window claims it.** A program joins its application's instance, once, as it opens its
   first ordinary window (`window::Window::open`, not the panel, an overlay, a dialog or a popup),
   as Haiku's `BApplication` registers every application, so a program on the window library has

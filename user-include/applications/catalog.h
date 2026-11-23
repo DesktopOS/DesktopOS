@@ -25,6 +25,9 @@ struct Roots {
   std::string manifests = "/Desktop/Manifests";
   std::string system = "/Desktop/Apps";
 
+  // The system's services, whose names no bundle may be installed under either.
+  std::string services = "/Desktop/Services";
+
   // The user volume's bundles, each a directory holding a program of the same name.
   std::string user = "/User/Apps";
 
@@ -118,11 +121,11 @@ struct Extension {
 // Every launch entry and handler of the programs installed on the system volume and in bundles
 // under Roots::user, read from their manifests' `application` sections.
 //
-// A bundle whose name matches a system program replaces that program's entries, as bare-name
-// resolution does (library/loader.md#application-bundles), even when it declares none of its own.
-// A manifest whose `application` section is invalid, a bundle manifest the Loader would refuse,
-// and a system manifest naming a program the system's Apps directory does not hold are left out,
-// each with a problem saying why.
+// Only installed bundles are read (library/loader.md#installed-bundles): one without a manifest is
+// left out, and so, with a problem saying why, is one named like a program of the system's, which
+// bare names start instead. A manifest whose `application` section is invalid, a bundle manifest
+// the Loader would refuse, and a system manifest naming a program the system's Apps directory does
+// not hold are left out too, each with a problem saying why.
 //
 // Reads with the C library, on the calling thread, like the settings Registry. Built on the build
 // machine too, so it is tested there.
@@ -145,7 +148,7 @@ public:
   // What the last read left out, one sentence each.
   const std::vector<std::string> &problems() const { return problems_; }
 
-  // The bundle directories the last read found.
+  // The bundle directories the last read found, installed or not.
   const std::vector<std::string> &bundles() const { return bundles_; }
 
   // Every directory under Roots::user the last read looked in, including those that are not
@@ -169,16 +172,19 @@ public:
 
   // Whether the application, named as forProgram names it, declares `"instances": "single"`, so
   // that the Open service gives its running instance each later opening
-  // (services/open.md#single-instances). As for entries, a bundle decides for the system program
-  // whose name it shares.
+  // (services/open.md#single-instances).
   bool single(std::string_view application) const;
 
-  // What single() would answer after a read(), from only what decides it: the names under
-  // Roots::user, the system's manifests, read once, and the manifest of the bundle that is the
-  // application or shares its name. For a caller asking about one application, as the Open service
-  // is when a program claims its instance, for which reading every bundle would cost far more.
-  // Leaves what the other calls return as the last read() left it.
+  // What single() would answer after a read(), from only what decides it: the system's manifests,
+  // read once, for a name, and for a path the manifest of the installed bundle whose program it is.
+  // For a caller asking about one application, as the Open service is when a program claims its
+  // instance, for which reading every bundle would cost far more. Leaves what the other calls
+  // return as the last read() left it.
   bool readSingle(std::string_view application);
+
+  // Whether the system has a program named `name`, in Roots::system or Roots::services, so that no
+  // bundle of that name is installed.
+  bool reserved(std::string_view name) const;
 
 private:
   // The system's manifests, the first time.

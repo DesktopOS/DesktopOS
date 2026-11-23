@@ -199,10 +199,10 @@ std::vector<std::string> relatedTo(const std::string &path,
 }
 
 // What a Choose Folder dialog tells the person choosing for `application`.
-std::string folderNote(const std::string &application, bool write) {
+std::string folderNote(const std::string &application, bool kept, bool write) {
   auto note = nameOf(application) + (write ? " will see and change" : " will see") +
               " everything in the folder you choose, including what is added to it later";
-  return note + (applications::keptFor(application)
+  return note + ((kept && applications::keptFor(application))
                      ? ", every time it starts, until you revoke it in Settings > Privacy."
                      : ", while it runs.");
 }
@@ -361,23 +361,32 @@ public:
     co_return reviewed.status();
   }
 
+  // Whether the system has a program named `name`, which no bundle may then be installed as. See
+  // library/loader.md#installed-bundles.
+  static bool systemProgram(std::string_view name) {
+    return std::ranges::any_of(applications::kSystemPrograms, [&](std::string_view directory) {
+      return access((std::string(directory) + '/' + std::string(name)).c_str(), F_OK) == 0;
+    });
+  }
+
   // The installed bundle's program that the command name `name` starts, or empty for one that is
-  // not: a bare name starts /User/Apps/<name>/<name> before a system program of that name, as the
-  // Loader resolves it, and an absolute path is one where it names a bundle's program directly in
-  // /User/Apps. The catalog's spelling is used where it lists the bundle, so the application is
-  // named the same however it is typed: the catalog as this request read it (refresh).
+  // not: a bare name starts the system's program of that name, or failing one
+  // /User/Apps/<name>/<name>, as the Loader resolves it, and an absolute path is one where it names
+  // a bundle's program directly in /User/Apps. Either way the bundle is installed only with a
+  // Manifest.json and a name no system program has. The catalog's spelling is used where it lists
+  // the bundle, so the application is named the same however it is typed: the catalog as this
+  // request read it (refresh).
   std::string installedProgram(const std::string &name) {
     namespace view = filesystem::view;
     std::string path;
+    std::string_view bundle;
     if (!name.starts_with('/')) {
       if (name.empty() || (name.find('/') != std::string::npos) || (name == ".") ||
           (name == "..")) {
         return {};
       }
       path = std::string(kInstalledBundles) + "/" + name + "/" + name;
-      if (access(path.c_str(), F_OK) != 0) {
-        return {};
-      }
+      bundle = name;
     } else {
       auto parts = view::components(name);
       if (!view::checkPath(name) || !view::holds(kInstalledBundles, name) ||
@@ -386,6 +395,13 @@ public:
         return {};
       }
       path = name;
+      bundle = parts[parts.size() - 1];
+    }
+    auto manifest =
+        path.substr(0, path.rfind('/') + 1) + std::string(applications::kBundleManifest);
+    if (systemProgram(bundle) || (access(path.c_str(), F_OK) != 0) ||
+        (access(manifest.c_str(), F_OK) != 0)) {
+      return {};
     }
     for (const auto &entry : catalog_.entries()) {
       if (filesystem::sameName(entry.path, path)) {
@@ -975,13 +991,23 @@ public:
       return bundle;
     }
     if (!name.starts_with('/')) {
-      return name;
+      return systemProgram(name) ? name : std::string();
     }
     if (name.starts_with(kSystemApplications) &&
         (name.find('/', kSystemApplications.size()) == std::string::npos)) {
       return name.substr(kSystemApplications.size());
     }
     return {};
+  }
+
+  // Whether `application` names an application of its own, as the Loader names one to its
+  // services: a system program by its name, or an installed bundle's program by its path.
+  bool isApplication(const std::string &application) {
+    if (!application.starts_with('/')) {
+      return !application.empty() && (application.find('/') == std::string::npos) &&
+             systemProgram(application);
+    }
+    return filesystem::sameName(installedProgram(application), application);
   }
 
   // The folders a person chose for `application`, each a path and whether it may be changed, as
@@ -1174,9 +1200,9 @@ bool checkIntent(const Intent &intent) {
 // One caller's connection, which knows who the caller is from what the Loader said as it connected.
 class Connection final : public rpc::Open::Service {
 public:
-  Connection(Broker &broker, uint64_t session, std::string application, bool mayCommand,
+  Connection(Broker &broker, uint64_t session, std::string application, bool kept, bool mayCommand,
              bool mayGive, bool mayFolders)
-      : broker_(broker), session_(session), application_(std::move(application)),
+      : broker_(broker), session_(session), application_(std::move(application)), kept_(kept),
         mayCommand_(mayCommand), mayGive_(mayGive), mayFolders_(mayFolders) {}
 
   base::rpc::Handled application(ApplicationContext context) override {
@@ -1580,12 +1606,13 @@ public:
         context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
-      if (!folder || !applications::keptFor(other)) {
+      if (!folder || !broker_.isApplication(other)) {
         context.fail(SystemCallError::kInvalid);
         co_return;
       }
     }
     const auto &owner = other.empty() ? application_ : other;
+    const auto ownerKept = other.empty() ? kept_ : true;
 
     request.mode = save     ? ui::files::FileDialog::Mode::Save
                    : folder ? ui::files::FileDialog::Mode::Folder
@@ -1598,7 +1625,7 @@ public:
     }
     if (folder) {
       request.check = checkChoosingFolder;
-      request.note = folderNote(owner, write);
+      request.note = folderNote(owner, ownerKept, write);
     }
     for (auto filter : context.params().getFilters()) {
       auto &kept = request.filters.emplace_back();
@@ -1649,7 +1676,7 @@ public:
 
   // What this application was given before, given again. See services/open.md#recent-documents.
   base::rpc::Handled recent(RecentContext context) override {
-    if (!applications::keptFor(application_)) {
+    if (!kept_ || !applications::keptFor(application_)) {
       context.results().initFiles(0);
       context.reply();
       co_return;
@@ -1726,7 +1753,7 @@ public:
       }
     }
     const auto &application = other.empty() ? application_ : other;
-    if (applications::keptFor(application)) {
+    if ((!other.empty() || kept_) && applications::keptFor(application)) {
       auto status = SystemCallError::kSuccess;
       auto connection = co_await broker_.policy(status);
       if (!connection) {
@@ -1930,6 +1957,9 @@ private:
   Broker &broker_;
   const uint64_t session_;
   const std::string application_;
+  // Whether the caller is an application of its own, which recent documents and chosen folders are
+  // kept for (Provider.connect's `kept`).
+  const bool kept_;
   const bool mayCommand_;
   const bool mayGive_;
   const bool mayFolders_;
@@ -1955,9 +1985,9 @@ public:
     }
 
     Caller caller;
-    caller.connection = std::make_unique<Connection>(broker_, context.params().getSession(),
-                                                     context.params().getApplication().cStr(),
-                                                     mayCommand, mayGive, mayFolders);
+    caller.connection = std::make_unique<Connection>(
+        broker_, context.params().getSession(), context.params().getApplication().cStr(),
+        context.params().getKept(), mayCommand, mayGive, mayFolders);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },

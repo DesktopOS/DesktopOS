@@ -371,9 +371,11 @@ std::string dataDirectory(std::string_view program);
 // library/loader.md#installed-bundles.
 inline constexpr std::string_view kInstalledBundles = "/User/Apps";
 
-// Whether the bundle whose directory is `bundle` is installed: directly in kInstalledBundles, named
-// by a path without `.` or `..`. Only an installed bundle is opened as an application of its own;
-// one anywhere else is opened as a full-access terminal would run it.
+// Whether the bundle whose directory is `bundle` is where an installed one is: directly in
+// kInstalledBundles, named by a path without `.` or `..`. Being installed also takes a
+// Manifest.json and a name no program of the system's has, which only a reader of the namespace can
+// tell (library/loader.md#installed-bundles). Only an installed bundle is opened as an application
+// of its own; any other is opened as a full-access terminal would run it.
 bool installedBundle(std::string_view bundle);
 
 // What a person approved of an installed application's declaration on its review sheet, which an
@@ -393,13 +395,14 @@ Declaration approved(Declaration declaration, const Approval &approval);
 
 // The file view a program opened as itself starts with: the whole namespace for a program without a
 // declaration, which has its launcher's authority and so the Open service's, for one declaring
-// `"files": "all"`, and for one in a bundle that is not installed, which whatever can write it
-// controls, so that it sees what it would from a terminal. Otherwise the system volume, /etc, the
-// settings and the user's fonts to read, /dev and its data directory to write, its bundle's
-// directory to read for a program in one at `bundle`, what its declaration's `files` adds, and a
-// private /tmp of its own. See library/loader.md#opened-programs.
+// `"files": "all"`, and for one that is not an `application` of its own, as a bundle that is not
+// installed is not, which whatever can write it controls, so that it sees what it would from a
+// terminal. Otherwise the system volume, /etc, the settings and the user's fonts to read, /dev and
+// its data directory to write, its bundle's directory to read for a program in one at `bundle`,
+// what its declaration's `files` adds, and a private /tmp of its own. See
+// library/loader.md#opened-programs.
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
-                                std::string_view bundle);
+                                std::string_view bundle, bool application);
 
 // How a bundle's `uses` entry is treated. See library/loader.md#what-a-bundle-may-use.
 enum class BundleUse : uint8_t {
@@ -421,8 +424,10 @@ BundleUse bundleUse(std::string_view entry);
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
 // and what it sees when opened (`files`) and nothing else, names itself, uses only what bundleUse
-// does not refuse, and does not ask for the whole namespace when opened. False, with `error` set,
-// if it breaks any of those rules. See library/loader.md#application-bundles.
+// does not refuse, does not ask for the whole namespace when opened, and names no folder holding
+// applications' data or within it: /User/State, or the same reached through `user`, where /User
+// leads, when that is known. False, with `error` set, if it breaks any of those rules. See
+// library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
-                            std::string &error);
+                            std::string &error, std::string_view user = {});
 } // namespace desktop::loader

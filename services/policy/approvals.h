@@ -23,13 +23,12 @@ struct Declaration;
 namespace desktop::policy {
 
 // One thing an application's manifest declares that a person approves or declines: a `uses` entry
-// a person is asked about (loader::bundleUse) or a folder its `files` names; or, for one with no
-// manifest, which has whatever opened it has, everything.
+// a person is asked about (loader::bundleUse) or a folder its `files` names.
 struct Item {
-  enum class Kind : uint8_t { kUse, kFolder, kEverything };
+  enum class Kind : uint8_t { kUse, kFolder };
   Kind kind = Kind::kUse;
 
-  // The `uses` entry, or the folder's path; empty for everything.
+  // The `uses` entry, or the folder's path.
   std::string name;
 
   // Whether a folder is written rather than only read.

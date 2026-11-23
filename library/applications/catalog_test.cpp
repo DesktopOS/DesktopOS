@@ -66,10 +66,13 @@ int run() {
   Roots roots{
       .manifests = std::string(base) + "/Manifests",
       .system = std::string(base) + "/Apps",
+      .services = std::string(base) + "/Services",
       .user = std::string(base) + "/User",
   };
   makeDirectory(roots.manifests);
   makeDirectory(roots.system);
+  makeDirectory(roots.services);
+  write(roots.services + "/Network", "program");
 
   write(roots.system + "/Settings", "program");
   write(roots.system + "/Terminal", "program");
@@ -156,6 +159,8 @@ int run() {
       R"({"program":"Doom","uses":["windows","open"],"application":{"launch":[{"name":"Doom"}],
                  "opens":{"types":["application/x-doom"]},"instances":"single"}})");
   makeBundle(roots, "Viewer", R"({"program":"Viewer"})");
+  makeBundle(roots, "network",
+             R"({"program":"network","application":{"launch":[{"name":"My Network"}]}})");
   makeBundle(roots, "settings",
              R"({"program":"settings","application":{"launch":[{"name":"My Settings"}]}})");
   makeBundle(roots, "Plain", "");
@@ -173,15 +178,19 @@ int run() {
   for (const auto &entry : catalog.entries()) {
     names.push_back(entry.name);
   }
-  expect(names == std::vector<std::string>{"Doom", "Lonely", "My Settings", "terminal", "Top"},
-         "A bundle's entries are listed and replace those of the system program it shares a name "
-         "with, ignoring case.");
+  expect(names == std::vector<std::string>{"Doom", "Lonely", "Settings", "terminal", "Top"},
+         "An installed bundle's entries are listed, and none of a bundle named like a system "
+         "program or service, ignoring case, whose own stay.");
+  expect(hasProblem(catalog, "/User/settings is named like a program of the system's") &&
+             hasProblem(catalog, "/User/network is named like a program of the system's") &&
+             hasProblem(catalog, "/User/Viewer is named like a program of the system's"),
+         "A bundle named like a system program or service is reported as not installed.");
   names.clear();
   for (const auto &handler : catalog.handlers()) {
     names.push_back(handler.application());
   }
-  expect(names == std::vector<std::string>{roots.user + "/Doom/Doom", "Terminal"},
-         "A bundle's handler is known by its path, and one opening nothing replaces the system's.");
+  expect(names == std::vector<std::string>{roots.user + "/Doom/Doom", "Terminal", "Viewer"},
+         "A bundle's handler is known by its path, and the system's stay.");
   if (!catalog.entries().empty()) {
     const auto &doom = catalog.entries().front();
     expect((doom.path == roots.user + "/Doom/Doom") && (doom.bundle == roots.user + "/Doom"),
@@ -192,8 +201,8 @@ int run() {
          "A bundle's program is found by its path, as the Loader names it.");
   expect(catalog.single(roots.user + "/Doom/Doom") && !catalog.single("Doom"),
          "A bundle declaring a single instance is known by its program's path.");
-  expect(!catalog.single("Settings"),
-         "A bundle sharing a system program's name decides how many of it run.");
+  expect(catalog.single("Settings") && !catalog.single(roots.user + "/settings/settings"),
+         "A bundle named like a system program decides nothing for it, nor for itself.");
   expect(!catalog.single(roots.user + "/Lonely/Lonely") &&
              hasProblem(catalog, "declares a single instance but not `open`"),
          "A single instance that could not claim itself, declaring no `open`, runs as many.");
@@ -208,6 +217,8 @@ int run() {
                                           roots.user + "/doom/doom",
                                           roots.user + "/Lonely/Lonely",
                                           roots.user + "/Plain/Plain",
+                                          roots.user + "/settings/settings",
+                                          roots.user + "/Viewer/Viewer",
                                           roots.user + "/Broken/Broken",
                                           roots.user + "/Empty/Empty",
                                           roots.user + "/Absent/Absent",
@@ -237,18 +248,12 @@ int run() {
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");
   expect(!hasProblem(catalog, "Plain"), "A bundle without a manifest is not a problem.");
-  expect(catalog.bundles().size() == 7, "Only directories holding their program are bundles.");
-  expect(catalog.directories().size() == 8, "Every directory is looked in, bundle or not.");
+  expect(catalog.bundles().size() == 8, "Only directories holding their program are bundles.");
+  expect(catalog.directories().size() == 9, "Every directory is looked in, bundle or not.");
 
-  // A bundle that declares nothing still replaces the system program.
+  // Whatever a bundle named like a system program declares, nothing changes.
   write(roots.user + "/settings/Manifest.json", R"({"program":"settings"})");
-  expect(catalog.read(), "A changed bundle manifest reports a change.");
-  names.clear();
-  for (const auto &entry : catalog.entries()) {
-    names.push_back(entry.name);
-  }
-  expect(names == std::vector<std::string>{"Doom", "Lonely", "terminal", "Top"},
-         "A bundle without entries hides the system program's.");
+  expect(!catalog.read(), "A bundle named like a system program changes nothing.");
 
   // A media extension lists what the system knows of what it claims, and what it does not is a
   // problem.

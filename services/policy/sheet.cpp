@@ -51,11 +51,6 @@ Meaning meaningOfUse(const std::string &entry) {
   }
   return {entry, {}};
 }
-
-// Whether a sheet asks only whether an application with no manifest may have everything.
-bool everything(const std::vector<Question> &questions) {
-  return (questions.size() == 1) && (questions.front().item.kind == Item::Kind::kEverything);
-}
 } // namespace
 
 uint32_t Look::lines(const std::string &text) {
@@ -79,8 +74,6 @@ Meaning meaningOf(const Item &item) {
   switch (item.kind) {
   case Item::Kind::kFolder:
     return {(item.write ? "Read, change and delete files in " : "Read files in ") + item.name, {}};
-  case Item::Kind::kEverything:
-    return {"Everything you have, all of your files and the internet among it", {}};
   case Item::Kind::kUse:
     break;
   }
@@ -134,11 +127,6 @@ ui::WindowHost::Options Sheet::hostOptions() {
 }
 
 std::string Sheet::introduction() const {
-  if (everything(questions_)) {
-    return name_ + " does not say what it needs, so it would have everything you have, all of "
-                   "your files and the internet among it. Open it only if you trust it as you "
-                   "would a program you run yourself.";
-  }
   if (update_) {
     return name_ + " has changed since you last opened it. What you allowed it before is kept, "
                    "and it now also asks to:";
@@ -147,9 +135,6 @@ std::string Sheet::introduction() const {
 }
 
 std::string Sheet::footnote() const {
-  if (everything(questions_)) {
-    return "You can take this back in Settings, on the Privacy page.";
-  }
   return "Uncheck anything it should not do, and it does without. You can take back what you "
          "allow in Settings, on the Privacy page.";
 }
@@ -164,19 +149,16 @@ ui::Element Sheet::view() {
   rows.push_back(ui::label("title", "Open " + name_ + "?", ui::LabelStyle::Heading));
   rows.push_back(ui::label("where", where_, ui::LabelStyle::Secondary));
   rows.push_back(ui::paragraph("introduction", introduction()));
-  // Everything is not a choice: an application with no manifest is opened with it or not at all.
-  if (!everything(questions_)) {
-    for (size_t index = 0; index < questions_.size(); ++index) {
-      const auto &question = questions_[index];
-      auto meaning = meaningOf(question.item);
-      auto key = "item" + std::to_string(index);
-      rows.push_back(ui::checkbox(key, meaning.text, checked_[index]->bind()));
-      if (!meaning.detail.empty()) {
-        rows.push_back(ui::paragraph(key + "-detail", meaning.detail, ui::LabelStyle::Secondary));
-      }
-      if (auto why = reason(question); !why.empty()) {
-        rows.push_back(ui::paragraph(key + "-reason", why, ui::LabelStyle::Secondary));
-      }
+  for (size_t index = 0; index < questions_.size(); ++index) {
+    const auto &question = questions_[index];
+    auto meaning = meaningOf(question.item);
+    auto key = "item" + std::to_string(index);
+    rows.push_back(ui::checkbox(key, meaning.text, checked_[index]->bind()));
+    if (!meaning.detail.empty()) {
+      rows.push_back(ui::paragraph(key + "-detail", meaning.detail, ui::LabelStyle::Secondary));
+    }
+    if (auto why = reason(question); !why.empty()) {
+      rows.push_back(ui::paragraph(key + "-reason", why, ui::LabelStyle::Secondary));
     }
   }
   rows.push_back(ui::paragraph("footnote", footnote(), ui::LabelStyle::Secondary));
@@ -193,12 +175,10 @@ uint32_t Sheet::height() const {
   // The title, the path, the introduction, the footnote and the buttons, with the gaps between.
   auto height = 2 * kPadding + kHeading + kLine + kLine * look_.lines(introduction()) +
                 kLine * look_.lines(footnote()) + kButtons + 4 * kGap;
-  if (!everything(questions_)) {
-    for (const auto &question : questions_) {
-      height += kCheckbox + kGap;
-      for (const auto &text : {meaningOf(question.item).detail, reason(question)}) {
-        height += text.empty() ? 0 : kLine * look_.lines(text) + kGap;
-      }
+  for (const auto &question : questions_) {
+    height += kCheckbox + kGap;
+    for (const auto &text : {meaningOf(question.item).detail, reason(question)}) {
+      height += text.empty() ? 0 : kLine * look_.lines(text) + kGap;
     }
   }
   return height;

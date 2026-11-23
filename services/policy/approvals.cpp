@@ -33,8 +33,6 @@ bool same(const Item &first, const Item &second) {
 
 settings::Value saveItem(const Item &item) {
   switch (item.kind) {
-  case Item::Kind::kEverything:
-    return settings::Value(settings::Value::Object{{"everything", settings::Value(true)}});
   case Item::Kind::kFolder:
     return settings::Value(settings::Value::Object{{"folder", settings::Value(item.name)},
                                                    {"write", settings::Value(item.write)}});
@@ -56,13 +54,6 @@ bool loadItem(const settings::Value &value, Item &item) {
       return false;
     }
     item = {Item::Kind::kUse, use->asString(), false};
-    return true;
-  }
-  if (const auto *flag = value.find("everything")) {
-    if (!flag->isBoolean() || !flag->asBoolean() || (value.asObject().size() != 1)) {
-      return false;
-    }
-    item = {Item::Kind::kEverything, {}, false};
     return true;
   }
   const auto *folder = value.find("folder");

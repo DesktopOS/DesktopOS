@@ -191,8 +191,9 @@ interface Loader {
   # a Terminal passes on the files its shell sees. With `optional`, one the grantor does not wholly
   # see is left out rather than refusing the call, as related files are. Answers with the
   # program's `application`, as the Loader names it to its services (Provider.connect), which the
-  # Open service keeps recent documents under, and the grants `given` as they were added, which
-  # with a grantor may be narrower than asked.
+  # Open service keeps recent documents under, or empty for a program nothing is kept for
+  # (Provider.connect's `kept`), and the grants `given` as they were added, which with a grantor
+  # may be narrower than asked.
   #
   # kAccessDenied unless the caller was given `loader:open`, for a file the grantor does not see,
   # or for a grantor that is not the asker or launched by it; kNotFound for a session that has

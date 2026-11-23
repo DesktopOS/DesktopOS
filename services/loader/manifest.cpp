@@ -860,9 +860,9 @@ bool installedBundle(std::string_view bundle) {
 }
 
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
-                                std::string_view bundle) {
+                                std::string_view bundle, bool application) {
   filesystem::FileView view;
-  if (!declaration || declaration->allFiles || (!bundle.empty() && !installedBundle(bundle))) {
+  if (!declaration || declaration->allFiles || !application) {
     return view;
   }
 
@@ -924,7 +924,7 @@ BundleUse bundleUse(std::string_view entry) {
 }
 
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
-                            std::string &error) {
+                            std::string &error, std::string_view user) {
   if (!desktop::filesystem::sameName(declaration.program, bundle)) {
     error = "\"program\" is \"" + declaration.program + "\" in the bundle " + std::string(bundle);
     return false;
@@ -948,6 +948,21 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
   if (declaration.allFiles) {
     error = "\"files\": \"all\" is granted only by the system's manifests";
     return false;
+  }
+
+  // Nor may it ask for applications' data, as a Choose Folder dialog refuses it
+  // (services/open.md#chosen-folders): a folder holding /User/State or within it, which / and /User
+  // hold, reached through /User or through where it leads, the user volume's mount under /Volumes.
+  std::string states[] = {"/User/State",
+                          user.empty() ? std::string() : std::string(user) + "/State"};
+  for (const auto &folder : declaration.files) {
+    for (const auto &state : states) {
+      if (!state.empty() && (filesystem::view::holds(folder.path, state) ||
+                             filesystem::view::holds(state, folder.path))) {
+        error = "\"files\" names " + folder.path + ", which holds applications' data";
+        return false;
+      }
+    }
   }
 
   return true;

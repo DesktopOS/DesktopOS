@@ -231,9 +231,9 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   has full access, and Terminal's [profile launches](#profile-launches) of its shell are bounded
   by full access, or by what its profile gives.
 - **Applications.** Only the system's programs and [installed bundles](#installed-bundles) are
-  opened as applications, with the file view below. A bundle anywhere else, such as one a build
-  just wrote, runs as a full-access terminal would run it: its declaration bounds what it uses, it
-  sees the whole namespace and the shared `/tmp`, and the Loader makes it no data directory.
+  opened as applications, with the file view below. Any other bundle, such as one a build just
+  wrote, runs as a full-access terminal would run it: its declaration bounds what it uses, it sees
+  the whole namespace and the shared `/tmp`, and the Loader makes it no data directory.
 - **Environment.** It starts with the initial program's environment, `initialEnvironment` in
   `system.boot`, whatever the request carries. Its working directory, `PWD` there, may be outside
   what it sees, so a relative path fails until it changes directory; it is not moved, since what it
@@ -651,12 +651,14 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 /User/Apps/Doom/Settings.schema.json  its settings, optional; see sdk.md#bundle-settings
 ```
 
-- **Bare names.** An application name resolves to `/User/Apps/<name>/<name>` if that
-  is there, then to `/Desktop/Apps/<name>`, so a bundle on the
-  [user volume](../services/storage.md#the-system-and-user-volumes) replaces a system
-  application of the same name. A candidate that is missing moves on to the next; one
-  that is there but cannot start fails the launch. `/Desktop/Apps/<name>` always
-  reaches the system's. Services resolve only from `/Desktop/Services`.
+- **Bare names.** An application name resolves to `/Desktop/Apps/<name>` if that is
+  there, then to `/User/Apps/<name>/<name>` on the
+  [user volume](../services/storage.md#the-system-and-user-volumes), so a name means the
+  system's program wherever it has one, and a bundle named like a system program is
+  reached only by its path. A candidate that is missing moves on to the next; one that
+  is there but cannot start fails the launch. A bundle in `/User/Apps` is reached by its
+  name whether or not it is [installed](#installed-bundles), and runs as it would by its
+  path. Services resolve only from `/Desktop/Services`.
 - **Other programs.** A program further inside a bundle, such as a helper in a
   subdirectory, belongs to the nearest directory at most four levels above it that
   holds a program named after itself, and has that bundle's manifest and
@@ -676,7 +678,9 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files`,
   `application` and `media`, which makes the bundle a [media extension](media/extensions.md), may
   appear. `uses` may name only what [a bundle may use](#what-a-bundle-may-use),
-  and `files` may not be `"all"`. The manifest is not authenticated, so it limits honest programs rather
+  and `files` may not be `"all"`, nor name a folder holding applications' data or within it,
+  `/User/State` reached through `/User` or where it leads, as a
+  [Choose Folder dialog](../services/open.md#chosen-folders) refuses one. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with
@@ -688,8 +692,10 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
   a stick can arrive with a different identity, and workspace placement memory with
   it. What is kept for an application, its data directory, its
-  [recent documents](../services/open.md#recent-documents) and the folders chosen for it, belongs
-  only to [installed bundles](#installed-bundles).
+  [recent documents](../services/open.md#recent-documents), the folders chosen for it and its
+  [secrets](../services/keys.md#secrets), belongs only to [installed bundles](#installed-bundles),
+  and the Loader tells each service it connects a program to whether the program is one
+  (`kept` in [Provider.connect](../services/loader/service_registry.capnp)).
 - **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
   bundle is launched from a shell by its absolute path. The desktop panel's launcher
   goes through the Loader and resolves a bare name.
@@ -722,19 +728,31 @@ in [friction](../security.md#friction).
 
 ### Installed bundles
 
-A bundle directly in `/User/Apps`, such as `/User/Apps/Doom`, is **installed**: the application
-catalog lists it, the launcher opens it, and [opened](#opened-programs) it is an application of its
-own, with a file view, a data directory under `/User/State` and the files the powerbox gave it.
-`/User/Apps` is read-only in every [file view](../services/files.md#file-views), so only a program
-with the whole namespace, such as a full-access terminal, installs, changes or removes a bundle, and
-nothing confined can change what an installed application runs. `installedBundle` in
-[manifest.h](../services/loader/manifest.h) is the rule, and a path with `.` or `..` in it names no
-installed bundle.
+A bundle is **installed** when it is
 
-A bundle anywhere else is a set of files whoever can write them controls. It runs as any bundle does,
-with its own libraries and its manifest as a ceiling, but nothing kept for an application is given
-to it: opened, it runs as a full-access terminal would run it. A bundle is installed by
-copying it into `/User/Apps`.
+- directly in `/User/Apps`, such as `/User/Apps/Doom`, named by a path without `.` or `..`
+  (`installedBundle` in [manifest.h](../services/loader/manifest.h));
+- with a `Manifest.json`, so what it may do is declared and its
+  [review sheet](../services/policy.md#the-review-sheet) can ask about it; and
+- named like no program in `/Desktop/Apps` or `/Desktop/Services`, ignoring case as names match
+  (`kSystemPrograms` in [identity.h](../user-include/applications/identity.h)), so that no bundle
+  takes a system program's name, data directory, private `/tmp`, key answers or settings.
+
+An installed bundle is an application of its own: the application catalog lists it, the launcher
+opens it, and [opened](#opened-programs) it has a file view, a data directory under `/User/State`
+and the files the powerbox gave it. The Loader decides this as it starts the program
+(`installedApplication` in [loader.cpp](../services/loader/loader.cpp)), and the catalog and the
+Open service apply the same rule. `/User/Apps` is read-only in every
+[file view](../services/files.md#file-views), so only a program with the whole namespace, such as a
+full-access terminal, installs, changes or removes a bundle, and nothing confined can change what an
+installed application runs.
+
+Any other bundle, one elsewhere or one in `/User/Apps` without a manifest or named like a system
+program, is a set of files whoever can write them controls. It runs as any bundle does, with its
+own libraries and its manifest as a ceiling, but nothing kept for an application is given to it:
+opened, it runs as a full-access terminal would run it, and the catalog leaves it out, noting why
+when its name is a system program's. A bundle is installed by copying it, with its manifest, into
+`/User/Apps`.
 
 ### Limitations
 

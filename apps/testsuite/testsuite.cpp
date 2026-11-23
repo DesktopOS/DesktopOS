@@ -11715,8 +11715,9 @@ static int useUserFonts() {
 
 // Application bundles on the user volume. The same BundleFixture image is installed in the system
 // and in two bundles, and exits with what its libbundlefixture.so answers: 1 from the system's
-// copy, 42 from the copy in the BundleFixture bundle. So the exit code says which bundle the Loader
-// chose for a bare name, and which libraries it bound. Every program here is built with the SDK
+// copy, 42 from the copy in the BundleFixture bundle. So the exit code says which program the
+// Loader chose for a bare name, the system's ahead of a bundle named like it, and which libraries
+// it bound. Every program here is built with the SDK
 // (apps/testsuite/sdk), so this also shows that what the SDK builds runs. See library/sdk.md.
 static int useBundles() {
   int failures = 0;
@@ -11734,7 +11735,8 @@ static int useBundles() {
     }
   };
 
-  expect({"BundleFixture"}, 42, "a bare name prefers the user volume's bundle and its library");
+  expect({"BundleFixture"}, 1,
+         "a bare name starts the system's program, not a bundle named like it");
   expect({"/User/Apps/BundleFixture/BundleFixture"}, 42, "a bundle launched by path");
   expect({"/Desktop/Apps/BundleFixture"}, 1, "a system program never sees a bundle's library");
   expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
@@ -11822,12 +11824,12 @@ static int useBundles() {
     desktop::base::logError("  the bundle's library could not be replaced.");
     return failures + 1;
   }
-  expect({"BundleFixture"}, 1, "a replaced bundle library is read again");
+  expect({"/User/Apps/BundleFixture/BundleFixture"}, 1, "a replaced bundle library is read again");
   if (!write(kBundled, bundled)) {
     desktop::base::logError("  the bundle's library could not be put back.");
     ++failures;
   }
-  expect({"BundleFixture"}, 42, "the bundle's library put back");
+  expect({"/User/Apps/BundleFixture/BundleFixture"}, 42, "the bundle's library put back");
 
   return failures;
 }

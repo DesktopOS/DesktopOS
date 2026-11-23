@@ -28,6 +28,10 @@ struct Caller {
   std::string sandbox;
   std::vector<std::string> scopes;
 
+  // Whether it is an application of its own, which secrets are kept for (Provider.connect's
+  // `kept`).
+  bool kept = false;
+
   // keys:manage: adding, making, removing and renaming keys.
   bool mayManage() const;
 

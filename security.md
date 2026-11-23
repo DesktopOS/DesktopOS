@@ -117,7 +117,13 @@ itself.
 ## Identity
 
 Grants belong to an identity, and only an **application** has one: a program in the system image,
-or a bundle [installed](library/loader.md#installed-bundles) in `/User/Apps`.
+or a bundle [installed](library/loader.md#installed-bundles) in `/User/Apps`, which takes a manifest
+and a name no system program has. **Built.** A name means one program everywhere: a bare name
+starts the system's program where there is one, and a bundle named like one is not installed, so no
+bundle takes a system program's identity, data directory, sandbox or settings. The Loader decides
+which programs are applications and tells each service with the connection (`kept` in
+[Provider.connect](services/loader/service_registry.capnp)), so nothing a program says makes it
+one.
 
 | Program | Identity |
 |---|---|
@@ -251,7 +257,8 @@ does an application that declares nothing a person is asked about.
 **Built**: the [Policy service](services/policy.md#the-review-sheet) shows it on the trusted path
 when the Open service opens an installed bundle, by entry or by command line, and keeps the answers;
 [what a bundle may use](library/loader.md#what-a-bundle-may-use) says what is asked. A bundle with
-no manifest would have everything its opener has, so its sheet says so and asks whether to open it.
+no manifest is not installed, so it has no sheet: it runs only by path or name, as a command line
+runs it.
 
 ### The powerbox
 
