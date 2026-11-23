@@ -2809,31 +2809,43 @@ public:
   // library/loader.md#ending-a-chosen-program.
   desktop::base::rpc::Handled signal(uint64_t sessionId,
                                      desktop::rpc::Loader::SignalContext context) {
-    const auto *caller = sessionById(sessionId);
-    if (!caller || caller->ended || !hasScope(*caller, loader::kSignalScope)) {
-      desktop::base::logWarning("%s asked to signal a program without being given loader:signal.",
-                                caller ? caller->application.c_str() : "A collected session");
-      context.fail(SystemCallError::kAccessDenied);
-      co_return;
-    }
-    auto asker = caller->application.empty() ? caller->name : caller->application;
-
     auto process = context.params().getProcess();
     auto events = context.params().getEvents();
     auto end = context.params().getEnd();
-    if (events & ~kSignalAttention) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
 
+    // An ID naming no running program is answered as one whoever asks, since processList already
+    // names every process to any program. kill() of a child the caller has collected arrives here,
+    // because its C library no longer counts the ID as a child's, and fails as it would elsewhere
+    // rather than as a refusal. A process that has ended counts as gone even before its reaper
+    // records the end, since the caller may already have collected it.
     Session *target = nullptr;
     for (const auto &session : sessions_) {
       if (!session->ended && (session->processId == process) && session->launched.process.valid()) {
         target = session.get();
       }
     }
-    if (!target) {
+    uint32_t signals = 0;
+    if (!target || ((desktop::base::objectSignals(target->launched.process.handle(), &signals) ==
+                     SystemCallError::kSuccess) &&
+                    (signals & desktop::kSignalReady))) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    const auto *caller = sessionById(sessionId);
+    if (!caller || caller->ended || !hasScope(*caller, loader::kSignalScope)) {
+      const char *named = !caller                       ? "A collected session"
+                          : caller->application.empty() ? caller->name.c_str()
+                                                        : caller->application.c_str();
+      desktop::base::logWarning("%s asked to signal %s without being given loader:signal.", named,
+                                target->name.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto asker = caller->application.empty() ? caller->name : caller->application;
+
+    if (events & ~kSignalAttention) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
@@ -2922,10 +2934,19 @@ public:
     }
 
     if (byPath) {
-      file = co_await mapFileAt(name);
+      auto found = false;
+      file = co_await mapFileAt(name, found);
       if (!file) {
-        desktop::base::logWarning("%s asked for %s, which could not be opened.",
-                                  session->name.c_str(), name.c_str());
+        // Nothing at the path is an ordinary answer: programs probe for optional objects with
+        // dlopen, as ANGLE looks for libvulkan.so beside its own module before the library
+        // directory. A file there that cannot be placed is not.
+        if (found) {
+          desktop::base::logWarning("%s asked for %s, which could not be mapped.",
+                                    session->name.c_str(), name.c_str());
+        } else {
+          desktop::base::logDebug("%s asked for %s, which is not there.", session->name.c_str(),
+                                  name.c_str());
+        }
         context.fail(SystemCallError::kNotFound);
         co_return;
       }
@@ -3091,12 +3112,14 @@ private:
   }
 
   // One namespace file, mapped for reading. Null if nothing is at the path or the file fails to
-  // map.
+  // map; `found` says whether the walk reached a file.
   //
   // Used by openObject for names that are paths. startFromNamespace does the same walk inline,
   // since it also needs the install's library directory from the same root, and reaching the
   // namespace twice would add a round trip to every launch.
-  desktop::base::Async<std::unique_ptr<MappedImage>> mapFileAt(const std::string &path) {
+  desktop::base::Async<std::unique_ptr<MappedImage>> mapFileAt(const std::string &path,
+                                                               bool &found) {
+    found = false;
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
     if (!service.valid()) {
@@ -3129,6 +3152,7 @@ private:
       desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
     } else {
+      found = true;
       file = std::make_unique<MappedImage>();
       file->name = path;
       if (!co_await mapImage(executor_, std::move(opened.file), *file)) {

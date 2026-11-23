@@ -195,9 +195,9 @@ Export int signalChild(uint64_t id, int signal);
 // to end it with 137, or with zero only whether this process may (Loader.signal). The process may
 // be any program the Loader started other than an essential one, and this process must have been
 // given `loader:signal`, which full access carries (library/loader.md#ending-a-chosen-program).
-// EPERM if it was not, or for an essential program; ESRCH for an ID naming no program the Loader
-// started, such as the kernel's or the Loader's own; EINVAL for any other signal, since stopping
-// and resuming are only for a child.
+// EPERM if it was not, or for an essential program; ESRCH, whether or not it was, for an ID naming
+// no running program the Loader started, such as the kernel's, the Loader's own or a child already
+// collected; EINVAL for any other signal, since stopping and resuming are only for a child.
 Export int signalProgram(uint64_t id, int signal);
 
 // A new handle, owned by the caller, to a child spawn() started and waitFor() has not collected,

@@ -39,6 +39,8 @@
 #include <open/intent.h>
 #include <poll.h>
 #include <service_registry.capnp.h>
+#include <signal.h>
+#include <spawn.h>
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -141,6 +143,10 @@
 //   AccessProbe keys wireless    asks the key agent for the Wi-Fi networks' keys
 //   AccessProbe secret <name>    asks the key agent for its own secret <name>, and prints it in
 //                                hexadecimal: kRefused if it is not given
+//   AccessProbe kill <id>        asks with kill(<id>, 0) whether it may signal process <id>:
+//                                kRefused for EPERM, kMissing for ESRCH
+//   AccessProbe kill collected   starts `AccessProbe service logger`, collects it, and then asks
+//                                the same of the child it collected, which SIGKILL must not find
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -1114,6 +1120,38 @@ int probeSecret(const char *name) {
   return kAllowed;
 }
 
+// See `AccessProbe kill` above. A collected child is no longer the C library's, so its kill() asks
+// the Loader, as for any other program (library/loader.md#ending-a-chosen-program).
+int probeKill(const char *target) {
+  pid_t id = 0;
+  if (!strcmp(target, "collected")) {
+    const char *arguments[] = {desktop::base::programPath(), "service", "logger", nullptr};
+    char *environment[] = {nullptr};
+    int status = 0;
+    if (posix_spawn(&id, arguments[0], nullptr, nullptr, const_cast<char *const *>(arguments),
+                    environment) ||
+        (waitpid(id, &status, 0) != id)) {
+      fprintf(stderr, "AccessProbe kill: the child did not start and end.\n");
+      return kFailed;
+    }
+    errno = 0;
+    if ((kill(id, SIGKILL) != -1) || (errno != ESRCH)) {
+      fprintf(stderr, "AccessProbe kill: SIGKILL of a collected child gave errno %d.\n", errno);
+      return kFailed;
+    }
+  } else {
+    id = static_cast<pid_t>(strtoll(target, nullptr, 10));
+  }
+
+  if (!kill(id, 0)) {
+    return kAllowed;
+  }
+  if (errno == ESRCH) {
+    return kMissing;
+  }
+  return (errno == EPERM) ? kRefused : kFailed;
+}
+
 // See `AccessProbe placement` above and apps/testsuite/placement.cpp.
 int probePlacement() {
   auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
@@ -1234,6 +1272,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "secret")) {
     return probeSecret(argv[2]);
   }
+  if ((argc == 3) && !strcmp(argv[1], "kill")) {
+    return probeKill(argv[2]);
+  }
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
@@ -1266,7 +1307,7 @@ int main(int argc, char *argv[], char *[]) {
             "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
             "reach|connect|send <address> <port> | "
             "listen <address> | pair | lookup <name> | agent <key> | "
-            "password <host> | keys wireless | secret <name>\n");
+            "password <host> | keys wireless | secret <name> | kill <id>|collected\n");
     return kFailed;
   }
 

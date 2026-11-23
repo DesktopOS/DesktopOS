@@ -32,6 +32,7 @@ namespace {
 
 // AccessProbe's exit codes; see apps/accessprobe/accessprobe.cpp.
 constexpr int kAllowed = 0;
+constexpr int kMissing = 2;
 constexpr int kRefused = 13;
 
 // What a launch that the Loader would not start reports, distinct from any exit code.
@@ -97,6 +98,15 @@ void installed(Checks &checks) {
                 "reading the kernel's log without logger:read");
   checks.expect(run(kProbe, {"logger", "keep"}), kRefused,
                 "keeping the log, as only the Loader may");
+
+  // kill() of a running program it did not start needs loader:signal, which AccessProbe was not
+  // given, while an ID naming no running program, a child it has collected among them, is ESRCH
+  // whoever asks. See library/loader.md#ending-a-chosen-program.
+  const auto suite = std::to_string(getpid());
+  checks.expect(run(kProbe, {"kill", suite.c_str()}), kRefused,
+                "asking to signal a program without loader:signal");
+  checks.expect(run(kProbe, {"kill", "collected"}), kMissing,
+                "signalling a child it collected, without loader:signal");
 
   // Names match ignoring case, as the file system matches them, so any spelling that starts the
   // program finds its declaration.

@@ -456,7 +456,12 @@ the same ([apps/activity/README.md](../apps/activity/README.md)).
 
 - **Who may ask.** Full access carries `loader:signal`, so a shell in a Terminal, the programs it
   runs and Activity may; a restricted launch, a sandbox profile that leaves it out and a bundle,
-  which cannot declare it, may not, and are left with the children they started.
+  which cannot declare it, may not, and are left with the children they started. An ID naming no
+  running program is `kNotFound`, which `kill` reports as `ESRCH`, whoever asks, since the process
+  list names every process to any program. A program's `kill` of a child it has already collected
+  arrives here, as the C library no longer counts the ID as a child's, and fails as it would on
+  Linux rather than being refused and logged. A process that has ended counts as gone before the
+  Loader's reaper records it.
 - **What may be named.** Any running program the Loader started, apps, command-line programs,
   services and drivers alike, other than an essential one, whose end would restart the machine
   (see [When a service ends](#when-a-service-ends)): the Loader refuses those with
