@@ -60,9 +60,13 @@ SUCCESS = {
 # loader could not start, a panic, or a CPU that cannot run the target instruction set.
 # "which the machine cannot run without" is the Loader's and the kernel's line when an essential service ends and they
 # restart the machine, which a run otherwise sees only as the console stopping.
+# "after it settled" is desktopfs writing over a block a commit may have published, which leaves a checkpoint naming
+# contents the block no longer holds; nothing a test does should cause it. See
+# services/storage.md#transactions-and-free-space.
 FAILURE = re.compile(
     r"failed with \d+ failed check|matched no test that ran|could not be started|KERNEL PANIC:"
     r"|has encountered a problem|CPU requires x86-64-v3|which the machine cannot run without"
+    r"|written in place after it settled"
 )
 
 # How long to keep reading after a failure matches. A panic prints its reason first, then processor snapshots and a

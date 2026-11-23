@@ -187,9 +187,10 @@ writes leaves unsettled replacements clear, since its checkpoint does not refere
 them.
 A volume stopped at any point therefore holds, in every block its latest checkpoint
 names, what that checkpoint hashed: a write not settled before that commit is lost,
-not torn. Truncation's cleared final block is settled when written, since the
+not torn. A shrink's cleared final block is settled when written, since the
 library drops the grant over the page holding the new end, and withdraws it from
-the kernel before writing the file back.
+the kernel before writing the file back. A file growing keeps its final block as
+it is, since the library keeps its grant over the page the old length ended in.
 
 The cost is space. An unsettled block keeps the block it replaced, and a page
 granted but never written keeps both for as long as its grant lasts. When

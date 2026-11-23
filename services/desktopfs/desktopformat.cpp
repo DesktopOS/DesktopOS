@@ -2061,18 +2061,23 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
 
   auto wanted = (size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
-  // The new last block's slack is cleared, the part of this that is not arithmetic.
+  // A shorter file's new last block has its slack cleared, the part of this that is not arithmetic.
   //
   // The bytes past the new length are old file contents, and a block keeping them would expose them
   // again the next time the file grew: bytes past the length read as zeroes only because the fill
   // path zeroes past the current length. So the block is rewritten (to a new block, like everything
   // here) with its tail cleared. A last block that is a hole already reads as zeroes.
   //
+  // A file growing, or set to the length it has, has no old contents past its length to clear, and
+  // keeps its last block as it is. The library keeps its grant over the page the old length ended
+  // in (Format::allocatesPages), so writeback may still write that block in place: a cleared block
+  // settled here would be written over after a commit had published it.
+  //
   // Done before anything changes, since obtaining a block may commit, and the commit must find the
   // object as it was.
   auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
   desktopfs::Pointer cleared;
-  if (tail && (wanted <= object->blocks.size()) &&
+  if (tail && (size < object->header.size) && (wanted <= object->blocks.size()) &&
       contents(*object, static_cast<size_t>(wanted) - 1).block) {
     // Before claiming a buffer, since a commit made while obtaining it claims one too.
     auto where = co_await obtain(reader, object, false);

@@ -26343,6 +26343,55 @@ static int writesThroughAGrownMapping() {
   return failures;
 }
 
+// A file appended to a little at a time grows within the page its length ends in while the store
+// before is still granted there, and set to the length it has while one is. desktopfs keeps that
+// page's block, which writeback writes in place; settling it would have DesktopFs log that it was
+// written in place after it settled, which tools/run.py fails a run for
+// (services/storage.md#transactions-and-free-space).
+static int appendsWithinAPage() {
+  debugf("Appending within one page:\n");
+
+  constexpr size_t kPiece = 100;
+  constexpr int kPieces = 4;
+
+  const std::string path = onTestData("/appended");
+  unlink(path.c_str());
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR | O_APPEND, 0644);
+  if (descriptor < 0) {
+    debugf("  open with O_CREAT said errno %d.\n", errno);
+    return 1;
+  }
+
+  int failures = 0;
+  std::string written;
+  for (int piece = 0; piece < kPieces; ++piece) {
+    std::string bytes(kPiece, static_cast<char>('a' + piece));
+    failures += write(descriptor, bytes.data(), bytes.size()) != static_cast<ssize_t>(kPiece);
+    written += bytes;
+
+    // The first piece settled, so the next ones grow over a page granted again.
+    if (!piece) {
+      failures += fsync(descriptor) != 0;
+    }
+  }
+
+  failures += ftruncate(descriptor, static_cast<off_t>(written.size())) != 0;
+  failures += fsync(descriptor) != 0;
+
+  std::string seen(written.size() + 1, '\0');
+  auto count = pread(descriptor, seen.data(), seen.size(), 0);
+  if ((count != static_cast<ssize_t>(written.size())) ||
+      (seen.compare(0, written.size(), written) != 0)) {
+    debugf("  read back %zd byte(s) that are not the %zu appended.\n", count, written.size());
+    ++failures;
+  }
+
+  failures += close(descriptor) != 0;
+  failures += unlink(path.c_str()) != 0;
+  return failures;
+}
+
 // Forgets every snapshot of the test data volume, then keeps one named `keep` unless it is null.
 static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
@@ -32364,6 +32413,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("writesThroughAGrownMapping", writesThroughAGrownMapping)) {
+    return result;
+  }
+
+  if (auto result = runTest("appendsWithinAPage", appendsWithinAPage)) {
     return result;
   }
 
