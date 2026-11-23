@@ -147,7 +147,9 @@ decodes ([video.md](../drivers/video.md#what-the-engine-can-do)) have a hardware
 | AV1 | [dav1d](../external/dav1d), already a system library (BSD) | No |
 | MPEG-2 | [libmpeg2](https://android.googlesource.com/platform/external/libmpeg2/) (Apache-2.0, Android's) | Yes, not through the stateless layer, which has no MPEG-2 |
 | AAC | [FDK AAC](https://github.com/mstorsjo/fdk-aac) (Fraunhofer's own license, which is not the GPL and grants no patent license) | No audio on the engine |
-| Opus, Vorbis, FLAC, MP3, PCM | Already in Previewer ([recordings](ui/files.md#recordings)) | No audio on the engine |
+| Opus, Vorbis | libopus, libvorbis | No audio on the engine |
+| FLAC, MP3, MP2, PCM | dr_libs' and the engine's own ([decoders](media/README.md#decoders)) | No audio on the engine |
+| Apple Lossless | [Apple's ALAC](../ports/alac/README.md) (Apache-2.0) | No audio on the engine |
 
 Software decoding of AV1 at 4K is likely to be too slow on the laptop's processor; 1080p is not.
 

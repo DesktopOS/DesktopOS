@@ -347,6 +347,7 @@ program_libraries += {
   'TestSuite': [
     'open',
     'applications',
+    'mediaextension',
     'window',
     'automation',
     'skia',
@@ -379,6 +380,8 @@ program_schemas += {
   'TestSuite': [
     'testservice',
     'playback',
+    'media',
+    'media_extension',
     'loader',
     'open',
     'service_registry',
@@ -439,6 +442,8 @@ program_extra_flags += {
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
     # The amdgpu native-context test includes the driver's protocol header.
     '-I' + src_root / 'drivers',
+    # The previews test speaks to a media extension through Previewer's end of the protocol.
+    '-I' + src_root / 'library' / 'media' / 'extension',
   ] + amdgpu_protocol_flags + libva_include,
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}

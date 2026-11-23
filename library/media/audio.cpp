@@ -1,3 +1,4 @@
+#include "decoders.h"
 #include <aacdecoder_lib.h>
 #include <algorithm>
 #include <cmath>
@@ -290,6 +291,6 @@ std::unique_ptr<AudioDecoder> openAudio(const Track &track) {
     auto decoder = std::make_unique<Vorbis>();
     return decoder->open(track) ? std::move(decoder) : nullptr;
   }
-  return nullptr;
+  return openSmallAudio(track);
 }
 } // namespace desktop::media

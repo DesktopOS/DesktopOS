@@ -3,8 +3,9 @@
 #
 # media_reading_sources are the containers and drawing, which need nothing but the C++ library and
 # are checked on the build machine; media_sources add the decoders, over libavcdec, libhevcdec,
-# libvpx, libfdk-aac, libdav1d and libopus, with media_archives, which also hold decoding on the GPU
-# through VA-API with Chromium's decoders (below).
+# libvpx, libfdk-aac, libdav1d, libopus and libalac and dr_libs' FLAC and MP3 decoders, with
+# media_archives, which also hold decoding on the GPU through VA-API with Chromium's decoders (below).
+# dr_libs.cpp is dr_libs' implementations, which Previewer's own readers of files use too.
 media_reading_sources = files(
   'adts.cpp',
   'ahead.cpp',
@@ -14,11 +15,14 @@ media_reading_sources = files(
   'mp4.cpp',
   'riff.cpp',
 )
-media_sources = media_reading_sources + files('audio.cpp', 'video.cpp', 'vpx.cpp')
-media_libraries = ['libavc', 'libhevc', 'libvpx', 'libwebm', 'fdk-aac', 'dav1d', 'opus', 'libvorbis']
-media_include = fdk_aac_include + dav1d_include + libwebm_include + libvorbis_include + libogg_include + [
+media_sources = media_reading_sources + files('audio.cpp', 'video.cpp', 'vpx.cpp', 'sounds.cpp', 'dr_libs.cpp')
+media_libraries = ['libavc', 'libhevc', 'libvpx', 'libwebm', 'fdk-aac', 'dav1d', 'opus', 'libvorbis', 'alac']
+media_include = fdk_aac_include + dav1d_include + libwebm_include + libvorbis_include + libogg_include + alac_include + [
   '-I' + opus_root / 'include',
   '-I' + libvpx_root,
+  '-I' + src_root / 'external' / 'dr_libs',
+  # As ports/alac builds it.
+  '-DTARGET_RT_LITTLE_ENDIAN=1',
 ]
 
 # The H.264 and HEVC decoders' wrappers, each compiled against its own library's headers alone,
@@ -70,6 +74,37 @@ media_test = executable(
   ] + first_party_warning_flags,
 )
 test('media containers', media_test)
+
+# The decoders sounds.cpp makes of dr_libs and Apple's ALAC, checked on the build machine: PCM's
+# layouts, MP3 and FLAC as Matroska and MP4 carry them, and Apple Lossless that the build's own copy
+# of Apple's encoder makes, which this alone builds.
+media_alac_native = static_library(
+  'alac-native',
+  alac_sources + files(
+    '../../external/alac/codec/ALACEncoder.cpp',
+    '../../external/alac/codec/ag_enc.c',
+    '../../external/alac/codec/dp_enc.c',
+    '../../external/alac/codec/matrix_enc.c',
+  ),
+  native: true,
+  c_args: alac_include + ['-DTARGET_RT_LITTLE_ENDIAN=1', '-w'],
+  cpp_args: ['-std=gnu++23'] + alac_include + ['-DTARGET_RT_LITTLE_ENDIAN=1', '-w'],
+)
+media_sounds_test = executable(
+  'media-sounds-test',
+  files('sounds_test.cpp', 'sounds.cpp', 'dr_libs.cpp') + media_reading_sources,
+  link_with: [media_webm_native, media_webm_muxer_native, media_alac_native],
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + libwebm_root,
+    '-I' + src_root / 'external' / 'dr_libs',
+    '-DTARGET_RT_LITTLE_ENDIAN=1',
+    '-DTEST_DATA="' + meson.project_source_root() / 'external/chromium/media/test/data' + '"',
+  ] + alac_include + first_party_warning_flags,
+)
+test('media decoders', media_sounds_test)
 
 # Chromium's video decoders and parsers (external/chromium), compiled unmodified against the
 # compatibility layer in chromium/, which gives them what they include from Chromium's base, ui/gfx

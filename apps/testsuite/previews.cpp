@@ -10,13 +10,18 @@
 #include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/timer.h>
 #include <chrono>
+#include <client.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <dirent.h>
 #include <functional>
+#include <media.rpc.h>
+#include <media/streams.h>
 #include <memory>
 #include <settings/registry.h>
 #include <settings/store.h>
@@ -200,9 +205,9 @@ std::vector<std::string> page(int at, const std::string &content,
 }
 
 // An AVI of kAviPictures uncompressed I420 pictures of red, ten a second, and as long a silence of
-// 16-bit PCM in stereo at 8 kHz, a tenth of a second after each picture: what the suite's media
-// extension reads and decodes (apps/testsuite/sdk/media.cpp). Picture `ending`, if it is one,
-// begins with the sample that ends the extension.
+// mono IMA ADPCM at 8 kHz, a block of 801 samples after each picture: what the suite's media
+// extension reads and decodes (apps/testsuite/sdk/media.cpp), and the system does not. Picture
+// `ending`, if it is one, begins with the sample that ends the extension.
 constexpr uint32_t kAviWidth = 64, kAviHeight = 48, kAviPictures = 20;
 constexpr const char *kMediaFixture = "/User/Apps/MediaFixture/MediaFixture";
 
@@ -269,17 +274,20 @@ std::vector<uint8_t> avi(uint32_t ending = kAviPictures) {
   chunk(video, "strf", bitmap);
   list(header, "strl", video);
 
-  constexpr uint32_t kRate = 8000;
+  // A block of 404 bytes is its first sample, then 800 more at four bits each.
+  constexpr uint32_t kRate = 8000, kBlock = 404, kBlockSamples = 801;
+  constexpr uint32_t kBytesASecond = (kBlock * kRate + kBlockSamples / 2) / kBlockSamples;
   Bytes sound;
-  chunk(sound, "strh", streamHeader("auds", "\0\0\0\0", kRate, kRate * kAviPictures / 10, 4));
+  chunk(sound, "strh", streamHeader("auds", "\0\0\0\0", kBytesASecond, kAviPictures, kBlock));
   Bytes wave;
+  u16(wave, 0x11);
   u16(wave, 1);
-  u16(wave, 2);
   u32(wave, kRate);
-  u32(wave, kRate * 4);
+  u32(wave, kBytesASecond);
+  u16(wave, kBlock);
   u16(wave, 4);
-  u16(wave, 16);
-  u16(wave, 0);
+  u16(wave, 2);
+  u16(wave, kBlockSamples);
   chunk(sound, "strf", wave);
   list(header, "strl", sound);
 
@@ -292,7 +300,7 @@ std::vector<uint8_t> avi(uint32_t ending = kAviPictures) {
       picture[0] = 0xee;
     }
     chunk(movie, "00dc", picture);
-    chunk(movie, "01wb", Bytes(kRate / 10 * 4, 0));
+    chunk(movie, "01wb", Bytes(kBlock, 0));
   }
 
   Bytes body;
@@ -410,6 +418,48 @@ base::Task overtaken(ui::files::Previewer &previewer, std::string path,
   into->started = true;
   into->preview = co_await previewer.decode(std::move(path), 64, 64);
   into->done = true;
+}
+
+// The suite's media extension decodes sound through the protocol, as Previewer has it do: the Media
+// service gives the extension that decodes IMA ADPCM, which turns a block whose first sample is
+// 1000 and whose steps are all naught into 801 samples of 1000.
+void extensionSound(Checks &checks) {
+  auto opened = base::openService("media");
+  if (!checks.check(opened.ok(), "the Media service is reached")) {
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::MediaExtensions::kInterfaceId);
+  rpc::MediaExtensions::Client service(transport);
+  auto request = service.decoderRequest();
+  request.setCodec("adpcm-ima");
+  auto answered = request.send().wait();
+  auto channel = answered.ok() ? answered.handles.extension.take() : base::Channel();
+  if (!checks.check(answered.ok() &&
+                        std::string_view(answered.results().getProgram().cStr()) == kMediaFixture &&
+                        channel.valid(),
+                    "the Media service starts the extension that decodes a codec")) {
+    return;
+  }
+  auto connection = std::make_shared<media::extension::Connection>(std::move(channel));
+  media::Track track;
+  track.codec = media::Codec::kAdpcmIma;
+  track.channels = 1;
+  track.rate = 8000;
+  track.blockAlign = 404;
+  auto decoder = connection->openAudio(track);
+  if (!checks.check(decoder && decoder->rate == 8000 && decoder->channels == 1,
+                    "an extension's sound decoder opens")) {
+    return;
+  }
+  media::Packet packet;
+  packet.data.assign(404, 0);
+  packet.data[0] = 1000 & 0xff;
+  packet.data[1] = 1000 >> 8;
+  std::vector<int16_t> samples;
+  checks.check(decoder->decode(packet, samples) && samples.size() == 801 &&
+                   std::all_of(samples.begin(), samples.end(),
+                               [](int16_t sample) { return sample == 1000; }),
+               "an extension decodes sound through the protocol");
 }
 
 base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks &checks,
@@ -649,16 +699,20 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
                  "and goes where it is asked to");
   }
 
-  // A recording kept in a container the media engine reads plays as any other does.
+  // A recording kept in a container the media engine reads plays as any other does, FLAC and PCM
+  // with the engine's own decoders too, rather than an extension's.
   struct Contained {
     const char *name;
     const char *format;
     uint64_t length;
+    uint64_t seek = 1000;
   };
   for (auto contained :
        {Contained{"bear-audio-lc-aac.aac", "AAC", 2794},
         Contained{"bear-640x360-a_frag.mp4", "AAC", 2803},
-        Contained{"bear-opus.webm", "Opus", 2741}, Contained{"bear-vorbis.webm", "Vorbis", 2744}}) {
+        Contained{"bear-opus.webm", "Opus", 2741}, Contained{"bear-vorbis.webm", "Vorbis", 2744},
+        Contained{"sfx-flac.mp4", "FLAC", 289, 150},
+        Contained{"bear_pcm_s16be.mov", "PCM", 1069}}) {
     preview = co_await previewer.decode(media + "/" + contained.name, 2048, 2048, 1);
     auto lengthOkay =
         preview.length + 30 >= contained.length && preview.length <= contained.length + 30;
@@ -671,9 +725,10 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
       continue;
     }
     auto before = co_await previewer.playback(0);
-    (void)co_await previewer.seek(1000);
+    (void)co_await previewer.seek(contained.seek);
     auto sought = before ? co_await previewer.playback(before->generation) : std::nullopt;
-    checks.check(sought && sought->playback.position >= 990 && sought->playback.position <= 1010,
+    checks.check(sought && sought->playback.position + 10 >= contained.seek &&
+                     sought->playback.position <= contained.seek + 10,
                  "a contained recording goes where it is asked to");
   }
 
@@ -822,7 +877,7 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     constexpr uint64_t kLength = kAviPictures * 100;
     preview = co_await previewer.decode(folder + "/extension.avi", 2048, 2048, 1);
     if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Video &&
-                          preview.format == "AVI, Uncompressed video, PCM" &&
+                          preview.format == "AVI, Uncompressed video, IMA ADPCM" &&
                           int(preview.width) == int(kAviWidth) &&
                           int(preview.height) == int(kAviHeight) &&
                           preview.length + 100 >= kLength && preview.length <= kLength + 100 &&
@@ -1191,6 +1246,8 @@ int usePreviews(std::string media) {
           write(folder + "/binary.dat", binary, sizeof(binary)) &&
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),
       "the pictures are written");
+
+  extensionSound(checks);
 
   {
     base::Executor executor;

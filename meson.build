@@ -769,6 +769,7 @@ subdir('ports/libogg')
 subdir('ports/libvorbis')
 subdir('ports/opusfile')
 subdir('ports/libavc')
+subdir('ports/alac')
 subdir('ports/fdk-aac')
 subdir('ports/libhevc')
 subdir('ports/libvpx')
@@ -1931,6 +1932,7 @@ system_libraries = {
   'libvorbisenc.so': libvorbisenc_shared_library[0],
   'libopusfile.so': opusfile_shared_library[0],
   'libavcdec.so': libavc_shared_library[0],
+  'libalac.so': alac_shared_library[0],
   'libfdk-aac.so': fdk_aac_shared_library[0],
   'libhevcdec.so': libhevc_shared_library[0],
   'libvpx.so': libvpx_shared_library[0],
@@ -2359,6 +2361,7 @@ license_files = {
   'opus': 'external/opus/COPYING',
   'opusfile': 'external/opusfile/COPYING',
   'libavc/LICENSE': 'external/libavc/LICENSE',
+  'alac': 'external/alac/LICENSE',
   'libavc/NOTICE': 'external/libavc/NOTICE',
   'fdk-aac': 'external/fdk-aac/NOTICE',
   'libhevc/LICENSE': 'external/libhevc/LICENSE',
@@ -2672,6 +2675,8 @@ media_test_clips = {
   'bear-av1.webm': files('external/chromium/media/test/data/bear-av1.webm')[0],
   'bear-opus.webm': files('external/chromium/media/test/data/bear-opus.webm')[0],
   'bear-vorbis.webm': files('external/chromium/media/test/data/bear-320x240-audio-only.webm')[0],
+  'sfx-flac.mp4': files('external/chromium/media/test/data/sfx-flac.mp4')[0],
+  'bear_pcm_s16be.mov': files('external/chromium/media/test/data/bear_pcm_s16be.mov')[0],
   'testsrc.mkv': files('external/chromium/media/test/data/testsrc-no-durations-h264.mkv')[0],
 }
 test_data_command = [

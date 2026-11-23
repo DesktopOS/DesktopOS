@@ -18,4 +18,8 @@ std::unique_ptr<VideoDecoder> openHevc(const Track &track, unsigned threads);
 
 // VP8 and VP9 through libvpx; see vpx.cpp.
 std::unique_ptr<VideoDecoder> openVpx(const Track &track, unsigned threads);
+
+// PCM, MPEG audio, FLAC and Apple Lossless, through small decoders: dr_libs' and Apple's; see
+// sounds.cpp.
+std::unique_ptr<AudioDecoder> openSmallAudio(const Track &track);
 } // namespace desktop::media

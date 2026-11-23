@@ -109,8 +109,8 @@ std::unique_ptr<VideoDecoder> openVideo(const Track &track, unsigned threads = 1
 // lasts as long as the decoder. See library/media/README.md#decoding-on-the-gpu.
 std::unique_ptr<VideoDecoder> openHardwareVideo(const Track &track);
 
-// A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC, Opus
-// and Vorbis.
+// A decoder for `track`'s samples, or null for a codec the system does not decode here: AAC, Opus,
+// Vorbis, PCM, MP3 and MP2, FLAC and Apple Lossless.
 std::unique_ptr<AudioDecoder> openAudio(const Track &track);
 
 // Copies a 4:2:0 picture's samples as they are, neither turned nor scaled, into a plane of luma,

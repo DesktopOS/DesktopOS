@@ -436,7 +436,8 @@ does not open is `Failed`.
 
 A file holding a recording, as its contents rather than its name say, is shown as what its tags
 call it and played by the helper itself ([sound.cpp](../../apps/previewer/sound.cpp)): WAV and
-AIFF, FLAC and MP3 through [dr_libs](../../external/dr_libs), compiled into Previewer, and Ogg
+AIFF, FLAC and MP3 through [dr_libs](../../external/dr_libs), compiled into Previewer with the
+media engine ([dr_libs.cpp](../media/dr_libs.cpp)), and Ogg
 Vorbis and Ogg Opus through [libvorbisfile](../../ports/libvorbis/README.md) and
 [opusfile](../../ports/opusfile/README.md). An MP3 must begin with its ID3v2 tag or a frame header.
 `open` answers the format, the title, artist and album its tags give (ID3v2.3 and 2.4 frames, an

@@ -14,8 +14,9 @@
 
 // A media extension built against the SDK as a port's is: it reads the AVI files the suite's
 // previews write (apps/testsuite/previews.cpp), whose pictures are uncompressed I420 and whose
-// sound is 16-bit PCM, and decodes both. A picture whose first sample is 0xee ends it at once, as
-// an extension failing in the middle of a film would.
+// sound is mono IMA ADPCM, and decodes both, neither of which the system decodes itself. A picture
+// whose first sample is 0xee ends it at once, as an extension failing in the middle of a film
+// would.
 namespace {
 
 using namespace desktop::media;
@@ -141,8 +142,8 @@ private:
       auto fourcc = body.data() + 16;
       track.tag = static_cast<uint32_t>(fourcc[0]) << 24 | static_cast<uint32_t>(fourcc[1]) << 16 |
                   static_cast<uint32_t>(fourcc[2]) << 8 | fourcc[3];
-    } else if (!track.video && body.size() >= 16 && le16(body.data()) == 1) {
-      track.codec = Codec::kPcm;
+    } else if (!track.video && body.size() >= 16 && le16(body.data()) == 0x11) {
+      track.codec = Codec::kAdpcmIma;
       track.channels = le16(body.data() + 2);
       track.rate = le32(body.data() + 4);
       stream.bytesASecond = le32(body.data() + 8);
@@ -234,22 +235,52 @@ private:
   bool waiting_ = false;
 };
 
-// 16-bit little-endian PCM, of one or two channels.
+// Mono IMA ADPCM as WAVE keeps it: blocks of `blockAlign` bytes, each a header of its first sample
+// and the step's index, then two samples a byte, the low four bits first.
 class Samples : public AudioDecoder {
 public:
-  explicit Samples(const Track &track) {
+  explicit Samples(const Track &track) : block_(track.blockAlign) {
     rate = track.rate;
-    channels = track.channels;
+    channels = 1;
   }
 
   bool decode(const Packet &packet, std::vector<int16_t> &into) override {
-    for (size_t at = 0; at + 1 < packet.data.size(); at += 2) {
-      into.push_back(static_cast<int16_t>(le16(packet.data.data() + at)));
+    static constexpr int kSteps[] = {
+        7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,   21,    23,
+        25,    28,    31,    34,    37,    41,    45,    50,    55,    60,    66,   73,    80,
+        88,    97,    107,   118,   130,   143,   157,   173,   190,   209,   230,  253,   279,
+        307,   337,   371,   408,   449,   494,   544,   598,   658,   724,   796,  876,   963,
+        1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,  2272,  2499,  2749, 3024,  3327,
+        3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,  9493, 10442, 11487,
+        12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+    static constexpr int kIndices[] = {-1, -1, -1, -1, 2, 4, 6, 8};
+    const auto *data = packet.data.data();
+    for (size_t start = 0; start + 4 <= packet.data.size(); start += block_) {
+      auto end = std::min<size_t>(start + block_, packet.data.size());
+      int predictor = static_cast<int16_t>(le16(data + start));
+      int index = std::min<int>(data[start + 2], 88);
+      into.push_back(static_cast<int16_t>(predictor));
+      for (auto at = start + 4; at < end; ++at) {
+        for (int nibble : {data[at] & 0xf, data[at] >> 4}) {
+          auto step = kSteps[index];
+          auto difference = step >> 3;
+          difference += (nibble & 1) ? step >> 2 : 0;
+          difference += (nibble & 2) ? step >> 1 : 0;
+          difference += (nibble & 4) ? step : 0;
+          predictor =
+              std::clamp(predictor + ((nibble & 8) ? -difference : difference), -32768, 32767);
+          index = std::clamp(index + kIndices[nibble & 7], 0, 88);
+          into.push_back(static_cast<int16_t>(predictor));
+        }
+      }
     }
     return true;
   }
 
   void reset() override {}
+
+private:
+  size_t block_;
 };
 
 class Fixture : public extension::Provider {
@@ -273,8 +304,8 @@ public:
   }
 
   std::unique_ptr<AudioDecoder> openAudio(const Track &track) override {
-    if (track.codec != Codec::kPcm || track.bits != 16 || track.bigEndian || track.floating ||
-        track.channels == 0 || track.channels > 2) {
+    if (track.codec != Codec::kAdpcmIma || track.channels != 1 || track.blockAlign <= 4 ||
+        track.rate == 0) {
       return nullptr;
     }
     return std::make_unique<Samples>(track);

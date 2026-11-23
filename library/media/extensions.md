@@ -24,7 +24,7 @@ decodes, by the names `kCodecNames` gives them:
   "program": "MediaFixture",
   "media": {
     "reads": ["video/x-msvideo"],
-    "decodes": ["raw-video", "pcm"]
+    "decodes": ["raw-video", "adpcm-ima"]
   }
 }
 ```
@@ -114,10 +114,13 @@ A decoder gives pictures in the engine's planar layouts (gray, or 4:2:0, 4:2:2 o
 bits) and sound as interleaved 16-bit samples of one or two channels.
 
 [MediaFixture](../../apps/testsuite/sdk/media.cpp), built with the SDK as a port's program is, is an
-extension that reads AVI files of uncompressed I420 pictures and 16-bit PCM. The
+extension that reads AVI files of uncompressed I420 pictures and mono IMA ADPCM, neither of which the
+system decodes. The
 suite's `usePreviews` writes two and plays them through Previewer: the format, size, length and
 first picture are checked, the pictures reach the film's surface, it plays to its end and seeks,
-and a picture marked to end the extension stops the second film there.
+and a picture marked to end the extension stops the second film there. Since nothing a preview
+answers says whether its sound plays, the test also asks the Media service for the extension's
+ADPCM decoder itself and decodes a block through the protocol.
 
 ## Licenses
 

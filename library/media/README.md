@@ -87,6 +87,16 @@ two channels.
 | AAC | [FDK AAC](../../ports/fdk-aac/README.md) ([audio.cpp](audio.cpp)) | Raw frames configured by the audio specific config; SBR and parametric stereo, which may change the rate and channels the first frame decodes to; more than two channels mixed down to two |
 | Opus | [libopus](../../ports/opus/README.md) | Mapping families 0 and 1; of more than two channels, the front left and right |
 | Vorbis | [libvorbis](../../ports/libvorbis/README.md) | Configured by the three headers Matroska keeps laced together; of more than two channels, the front left and right |
+| PCM | Its own ([sounds.cpp](sounds.cpp)) | 8, 16, 24 and 32-bit integers and 32 and 64-bit floating point, either byte order, as the track says; 8-bit unsigned but where QuickTime's `twos` says signed; the first two channels of more |
+| MP3, MP2 | [dr_mp3](../../external/dr_libs/dr_mp3.h) ([sounds.cpp](sounds.cpp)) | MPEG-1 and MPEG-2 audio of any layer, a packet holding one frame or more |
+| FLAC | [dr_flac](../../external/dr_libs/dr_flac.h) ([sounds.cpp](sounds.cpp)) | Configured by "fLaC" and its metadata blocks, as MP4's `dfLa` and Matroska keep them; dr_flac reads streams rather than frames, so each frame is decoded as a stream of its own after the stream information; the first two channels of more |
+| Apple Lossless | [Apple's ALAC](../../ports/alac/README.md) ([sounds.cpp](sounds.cpp)) | Configured by its ALACSpecificConfig; 16, 20, 24 and 32 bits; of more than two channels, the front left and right, which come after the center in its order |
+
+dr_libs' implementations are compiled once, in [dr_libs.cpp](dr_libs.cpp), for these and for
+Previewer's own readers of FLAC, MP3 and WAVE files. The `media decoders` host test
+([sounds_test.cpp](sounds_test.cpp)) checks every PCM layout, QuickTime's PCM, MP3 in Matroska
+against dr_mp3 reading the whole file, FLAC from MP4 and from Matroska, and Apple Lossless that the
+encoder of Apple's, built for the test alone, makes from tones, which must come back exactly.
 
 ## Decoding on the GPU
 
@@ -176,8 +186,9 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
   compositor samples it once Previewer has committed it, rather than its GPU waiting for the video
   engine's work.
 - The engine reads no MPEG transport or program streams, Ogg video, AVI, ASF or Flash video, and
-  decodes no MPEG-2, FLAC or MP3 inside a container, which only a [media extension](extensions.md)
-  plays; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3 files with its own decoders.
+  decodes no MPEG-1/2 or older video, nor Dolby, DTS or WMA sound, which only a
+  [media extension](extensions.md) plays; Previewer plays Ogg Vorbis, Ogg Opus, FLAC, MP3 and WAVE
+  files with its own readers.
 - A track's edit list is read for its start alone; a later edit that skips part of the media is not.
 - A Matroska file without cues, as one written as a stream is, is read a cluster's place at a time
   from the start as far as each seek goes, and to its end as it opens when it does not say how long

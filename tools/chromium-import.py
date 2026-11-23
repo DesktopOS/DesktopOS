@@ -173,6 +173,10 @@ PATHS = [
     "media/test/data/bear.ogv",
     "media/test/data/bear.ac3",
     "media/test/data/bear.eac3",
+    # Sound the engine decodes with small decoders, as containers carry it: MP3, whose frames the
+    # decoders' test puts in Matroska, and FLAC in MP4.
+    "media/test/data/sfx.mp3",
+    "media/test/data/sfx-flac.mp4",
     # Streams the decoders' and parsers' tests read.
     *[
         f"media/test/data/{name}"

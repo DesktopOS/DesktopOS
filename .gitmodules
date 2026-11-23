@@ -187,3 +187,6 @@
 [submodule "external/libwebm"]
 	path = external/libwebm
 	url = https://chromium.googlesource.com/webm/libwebm
+[submodule "external/alac"]
+	path = external/alac
+	url = https://github.com/macosforge/alac.git
