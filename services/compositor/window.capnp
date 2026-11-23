@@ -1174,9 +1174,10 @@ interface Window {
   # handled; a configure brings the size that goes with it.
   #
   # Entering needs the window to be shown and focused, or to own the focused popup, since only the
-  # window in use may take the screen; leaving needs neither. kNoCall for the panel, an overlay or
-  # a dialog, none of which can be fullscreen, and kNotReady for entering from a window that is
-  # hidden or unfocused. See services/windows.md, Layout and decorations.
+  # window in use may take the screen, or for a modeless dialog, which is never focused, its parent
+  # to be; leaving needs neither. kNoCall for the panel, an overlay or a modal dialog, none of which
+  # can be fullscreen, and kNotReady for entering from a window that is hidden or unfocused. See
+  # services/windows.md, Layout and decorations.
   setFullscreen @22 (enabled :Bool) -> (fullscreen :Bool);
 
   # Moves or resizes this window, a popup Window.popup opened, as that call would have placed it

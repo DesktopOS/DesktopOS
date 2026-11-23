@@ -19989,6 +19989,47 @@ static int openPresented() {
     window.close();
   }
 
+  // A modeless dialog, as a preview is, can show what it shows over the display while its parent
+  // has the keyboard, and goes back to its place.
+  reset();
+  {
+    desktop::window::Window window(executor), preview(executor);
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      desktop::window::Window &preview, auto &fail) -> desktop::base::Task {
+      if (!co_await window.open("Has a preview") ||
+          !co_await window.openDialog(preview, "Preview", true) ||
+          !co_await preview.setSize(200, 120)) {
+        fail("a window with a modeless dialog did not open.");
+        executor.stop();
+        co_return;
+      }
+      (void)co_await preview.reconfigured();
+      auto normal = preview.configuration();
+      auto fullscreen = false;
+      if (!co_await preview.setFullscreen(true, &fullscreen) || !fullscreen ||
+          !co_await preview.reconfigured() || !preview.configuration().fullscreen ||
+          preview.configuration().width <= normal.width ||
+          preview.configuration().height <= normal.height) {
+        fail("a modeless dialog asking for fullscreen while its parent is focused was not given "
+             "the display.");
+      }
+      if (!co_await preview.setFullscreen(false, &fullscreen) || fullscreen ||
+          !co_await preview.reconfigured() || preview.configuration().fullscreen ||
+          preview.configuration().width != normal.width ||
+          preview.configuration().height != normal.height) {
+        fail("a modeless dialog leaving fullscreen did not go back to its place.");
+      }
+      executor.stop();
+    }(executor, window, preview, fail));
+    executor.run();
+    for (auto *each : {&preview, &window}) {
+      each->stop();
+    }
+    executor.drain();
+    preview.close();
+    window.close();
+  }
+
   reset();
   transport.stop();
   executor.drain();

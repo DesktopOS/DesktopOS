@@ -1050,6 +1050,11 @@ public:
   // only the target and these owned surfaces, hiding independent overlays such as shell menus.
   bool belongsTo(uint32_t window, uint32_t owner);
 
+  // Whether `window` stays shown, and may be focused, while `fullscreen` is fullscreen: it belongs
+  // to it, or `fullscreen` is a modeless dialog and it belongs to the dialog's parent, which keeps
+  // the keyboard beneath it.
+  bool under(uint32_t window, uint32_t fullscreen);
+
   // Whether `window` is a popup `owner` opened, or a popup of one of its popups.
   bool ownsPopup(uint32_t owner, uint32_t window);
 
@@ -2796,11 +2801,14 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
           }
         });
   }
-  if (!overlay && !panel && !parent) {
+  // A modeless dialog may show what it shows over the whole display, as a preview does.
+  if (!overlay && !panel && (!parent || modeless)) {
     service->allowFullscreen(
         [this, identifier](bool enabled, bool &fullscreen, desktop::SystemCallError &error) {
           return requestFullscreen(identifier, enabled, fullscreen, error);
         });
+  }
+  if (!overlay && !panel && !parent) {
     service->allowActivate([this, identifier, session] { return activate(identifier, session); });
     service->allowPlace([this, identifier, session](uint32_t placement) {
       return placeWindow(identifier, session, placement);
@@ -5758,9 +5766,12 @@ bool Screen::requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
     fullscreen = false;
     return true;
   }
+  // A modeless dialog never has the keyboard; its parent is the window being used.
   auto focused = seat_.focus();
+  const auto *entry = entryFor(window);
+  auto typedAt = entry && entry->modeless ? entry->parent : window;
   if (!workspace || workspace != workspaces_.shownOn(workspace->output) || !visible(window) ||
-      (focused != window && !ownsPopup(window, focused))) {
+      (focused != typedAt && !ownsPopup(typedAt, focused))) {
     error = desktop::SystemCallError::kNotReady;
     return false;
   }
@@ -5823,7 +5834,16 @@ bool Screen::visible(uint32_t window) {
   // A fullscreen window hides the rest of its own output.
   const auto *shown = workspaces_.shownOn(key);
   auto fullscreen = shown ? shown->fullScreen() : 0;
-  return !fullscreen || belongsTo(window, fullscreen);
+  return !fullscreen || under(window, fullscreen);
+}
+
+bool Screen::under(uint32_t window, uint32_t fullscreen) {
+  if (belongsTo(window, fullscreen)) {
+    return true;
+  }
+  // A modeless dialog's parent keeps the keyboard, and its own popups and dialogs, beneath it.
+  const auto *entry = entryFor(fullscreen);
+  return entry && entry->modeless && entry->parent && belongsTo(window, entry->parent);
 }
 
 void Screen::focus(uint32_t window) {
@@ -5836,7 +5856,7 @@ void Screen::focus(uint32_t window) {
   // Focusing another window on a fullscreen window's output leaves fullscreen there.
   auto *shown = workspaces_.shownOn(outputOf(window));
   if (auto fullscreen = shown ? shown->fullScreen() : 0;
-      fullscreen && !belongsTo(window, fullscreen) && !isHud(window) && !trusted_) {
+      fullscreen && !under(window, fullscreen) && !isHud(window) && !trusted_) {
     shown->fullScreen(0);
     arrange(window);
     wake();

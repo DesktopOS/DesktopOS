@@ -560,8 +560,8 @@ public:
   // to whether it is once the compositor has handled it. A person can still take it out and put it
   // back, so follow Configuration::fullscreen, which a reconfiguration brings with the new size,
   // rather than what was asked for. Entering needs a shown window that is focused or owns the
-  // focused popup. False for the panel, an overlay or a dialog, or a refused request. See
-  // services/windows.md, Layout and decorations.
+  // focused popup, or a modeless dialog whose parent is. False for the panel, an overlay or a modal
+  // dialog, or a refused request. See services/windows.md, Layout and decorations.
   base::Async<bool> setFullscreen(bool enabled, bool *fullscreen = nullptr);
 
   // Brings this window forward and gives it focus, showing its workspace and its tab, as a person

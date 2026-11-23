@@ -888,7 +888,7 @@ available. The fullscreen button beside Close enters fullscreen for its own wind
 using the same command as Super+Enter. A dialog has none.
 Super+Enter toggles once per press; holding the keys does not toggle again.
 Since fullscreen hides the caption buttons, Super+Enter restores the normal placement.
-The panel, overlays and dialogs cannot enter fullscreen on their own.
+The panel, overlays and modal dialogs cannot enter fullscreen on their own.
 
 A program can ask for a window to open fullscreen with `Compositor.createWindow`'s
 `presentation` (`window::Presentation::kFullscreen` in the window library). It opens in its
@@ -901,14 +901,17 @@ was. Only a tiled window can ask; the panel or an overlay asking is refused.
 An open window asks to enter or leave fullscreen with `Window.setFullscreen`
 ([`Window::setFullscreen`](../user-include/window/window.h)), which does what Super+Enter does
 on it. Entering needs the window to be shown and focused, or to own the focused popup, so only
-the window being used can take the screen; a window whose dialog has focus cannot enter. Leaving
-needs neither, and a window in a hidden workspace leaves without that workspace being shown. The
-reply says whether the window is fullscreen afterwards. The panel, overlays and dialogs get
-`kNoCall`. Every window's configuration says whether it is fullscreen (`configure`'s `fullscreen`,
+the window being used can take the screen; a window whose dialog has focus cannot enter. A modeless
+dialog, which is never focused, can enter while its parent is focused or owns the focused popup;
+its parent, with its own dialogs and popups, stays shown and focused beneath it, so the keys typed
+at the parent, as a browser's arrows choosing what its preview shows, still reach it, and focusing
+it does not end the dialog's fullscreen. Leaving needs neither, and a window in a hidden workspace
+leaves without that workspace being shown. The reply says whether the window is fullscreen
+afterwards. The panel, overlays and modal dialogs get `kNoCall`. Every window's configuration says whether it is fullscreen (`configure`'s `fullscreen`,
 `Configuration::fullscreen`), and changes its generation when that changes, however it changed:
 a person takes a window out and puts it back as they would any other, so a client follows its
 configuration rather than what it asked for. The suite's `openPresented` checks entering, leaving
-and the refusals.
+and the refusals, and a modeless dialog entering and leaving.
 
 The workspace keeps the window's normal tile or floating rectangle, so toggling back
 restores its placement. Moving or floating the window, selecting another tab,
@@ -1042,9 +1045,9 @@ included, focuses the dialog instead and reaches neither the parent's client nor
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
 takes them in turn, the newest over each. Motion and scrolling still reach the parent.
 A dialog always floats: Super+F leaves it be, and dropping it on a stack's
-caption only moves it. Nor can it be fullscreen, so its caption has only Close. An overlay
-has no dialogs. A dialog outlives a parent that closes first, and is then drawn and focused
-as an ordinary floating window, though it still cannot be tiled or fullscreen.
+caption only moves it. Nor can it be fullscreen, so its caption has only Close; a modeless one can
+ask to be (below). An overlay has no dialogs. A dialog outlives a parent that closes first, and is
+then drawn and focused as an ordinary floating window, though it still cannot be tiled.
 
 A dialog opened `modeless` is neither modal nor ever focused, for a window that shows what its
 parent chooses, as a file's preview follows the selection while the person types at the parent.
@@ -1060,9 +1063,12 @@ it, and focusing it focuses its parent instead. Its parent is pressed and typed 
 not there, and is not shaded. It stays above its parent in the floating layer, raised whenever the
 parent is, and its caption is active while its parent's is. Since it never has the keyboard, its
 client takes any keys it answers, such as Escape to close it, through its parent. A window can have
-a modal and a modeless dialog at once, the modal one taking the parent's presses as usual. The
-suite's `useDialogs` checks the sizes, the focus and the refusals, and that a modeless dialog
-leaves the focus where it was; the seat's handling of one is tested on the build machine.
+a modal and a modeless dialog at once, the modal one taking the parent's presses as usual. A
+modeless dialog's client can ask for it to be fullscreen
+([Layout and decorations](#layout-and-decorations)) while its parent has the focus, as a preview
+shows its file over the whole display; its parent keeps the keyboard, beneath it. The suite's
+`useDialogs` checks the sizes, the focus and the refusals, and that a modeless dialog leaves the
+focus where it was; the seat's handling of one is tested on the build machine.
 
 ### Workspaces
 
