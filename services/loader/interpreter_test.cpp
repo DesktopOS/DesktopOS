@@ -59,17 +59,18 @@ int main() {
   auto cut = readInterpreterLine(over + "more");
   expect(cut.present && !cut.valid, "A line past the limit was cut short and run.");
 
-  const char *apps = "/Desktop/Apps";
-  expect(posixProgramPath("/bin/sh", apps) == "/Desktop/Apps/sh", "/bin was not mapped.");
-  expect(posixProgramPath("/usr/bin/env", apps) == "/Desktop/Apps/env", "/usr/bin was not mapped.");
-  expect(posixProgramPath("//BIN//sh", apps) == "/Desktop/Apps//sh",
+  const char *tools = "/Desktop/Tools";
+  expect(posixProgramPath("/bin/sh", tools) == "/Desktop/Tools/sh", "/bin was not mapped.");
+  expect(posixProgramPath("/usr/bin/env", tools) == "/Desktop/Tools/env",
+         "/usr/bin was not mapped.");
+  expect(posixProgramPath("//BIN//sh", tools) == "/Desktop/Tools//sh",
          "/bin was not matched ignoring case and doubled slashes.");
-  expect(posixProgramPath("/bin", apps) == "/bin", "/bin itself was mapped.");
-  expect(posixProgramPath("/bin/", apps) == "/bin/", "/bin/ itself was mapped.");
-  expect(posixProgramPath("/usr/share/x", apps) == "/usr/share/x", "/usr/share was mapped.");
-  expect(posixProgramPath("/binary/x", apps) == "/binary/x", "A prefix of a name was mapped.");
-  expect(posixProgramPath("/Home/bin/x", apps) == "/Home/bin/x", "A bin below / was mapped.");
-  expect(posixProgramPath("sh", apps) == "sh", "A bare name was mapped.");
+  expect(posixProgramPath("/bin", tools) == "/bin", "/bin itself was mapped.");
+  expect(posixProgramPath("/bin/", tools) == "/bin/", "/bin/ itself was mapped.");
+  expect(posixProgramPath("/usr/share/x", tools) == "/usr/share/x", "/usr/share was mapped.");
+  expect(posixProgramPath("/binary/x", tools) == "/binary/x", "A prefix of a name was mapped.");
+  expect(posixProgramPath("/Home/bin/x", tools) == "/Home/bin/x", "A bin below / was mapped.");
+  expect(posixProgramPath("sh", tools) == "sh", "A bare name was mapped.");
 
   return failures ? 1 : 0;
 }

@@ -782,7 +782,7 @@ void windowedSingle(Checks &checks) {
   };
   remove();
 
-  auto image = read("/Desktop/Apps/ui-demo");
+  auto image = read("/Desktop/Tools/ui-demo");
   (void)mkdir("/User/State/Policy", 0700);
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) ||
@@ -806,7 +806,7 @@ void windowedSingle(Checks &checks) {
     checks.expect(command({program}), kAllowed,
                   "a second copy of a window library program handing over before its window");
     checks.expect(windowsOf(program).count, 1, "the windows a single window program has open");
-    cover = launched("/Desktop/Apps/ui-demo");
+    cover = launched("/Desktop/Tools/ui-demo");
     checks.expect(cover.valid() && awaitWindows("ui-demo", 1, true) && !windowsOf(program).focused,
                   true, "another program's window taking focus");
     checks.expect(delivered(openSingle(program, "SingleDemo", "")), true,
@@ -990,7 +990,7 @@ uint64_t sleeper(const std::vector<std::string> &view, base::Process &child) {
   base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
   rpc::Loader::Client loader(transport);
   auto request = loader.launchRequest();
-  request.setName("/Desktop/Apps/sleep");
+  request.setName("/Desktop/Tools/sleep");
   auto arguments = request.initArguments(2);
   arguments.set(0, "sleep");
   arguments.set(1, "20");

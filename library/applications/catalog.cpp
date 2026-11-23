@@ -253,6 +253,7 @@ bool Catalog::single(std::string_view application) const {
 
 bool Catalog::reserved(std::string_view name) const {
   return exists(roots_.system + '/' + std::string(name)) ||
+         exists(roots_.tools + '/' + std::string(name)) ||
          exists(roots_.services + '/' + std::string(name));
 }
 

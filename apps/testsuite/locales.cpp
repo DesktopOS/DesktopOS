@@ -101,7 +101,7 @@ void dateCommand(Checks &checks) {
   posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
   const char *arguments[] = {"date", "-u", "-d", "@1792595045", "+%s %u %V %G %-I%P", nullptr};
   pid_t child = -1;
-  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+  auto error = posix_spawn(&child, "/Desktop/Tools/toybox", &actions, nullptr,
                            const_cast<char *const *>(arguments), nullptr);
   posix_spawn_file_actions_destroy(&actions);
   close(ends[1]);

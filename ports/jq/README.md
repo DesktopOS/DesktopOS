@@ -1,6 +1,6 @@
 # jq port
 
-DesktopOS installs jq as `/Desktop/Apps/jq` in both test and production system
+DesktopOS installs jq as `/Desktop/Tools/jq` in both test and production system
 images. The pinned upstream submodule is [jq 1.8.2](https://github.com/jqlang/jq/releases/tag/jq-1.8.2),
 with its bundled Oniguruma regex engine and decNumber decimal representation.
 Initialize both repositories with:

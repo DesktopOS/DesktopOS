@@ -20,7 +20,8 @@ inline constexpr std::string_view kBundleManifest = "Manifest.json";
 
 // Where the system's programs are. A bundle named like any program in them is not installed, so a
 // name means the same program everywhere. See library/loader.md#installed-bundles.
-inline constexpr std::string_view kSystemPrograms[] = {"/Desktop/Apps", "/Desktop/Services"};
+inline constexpr std::string_view kSystemPrograms[] = {"/Desktop/Apps", "/Desktop/Tools",
+                                                       "/Desktop/Services"};
 
 // Whether `application`, as the Loader names a program to its services (Provider.connect), has
 // the shape of an application's identity: a program in the system, which it names by its catalog

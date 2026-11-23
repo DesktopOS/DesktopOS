@@ -448,11 +448,12 @@ program_extra_flags += {
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
-app_programs += ['zsh']
+tool_programs += ['zsh']
 
 # The suite, the program it launches to check loading from the volume, and the one it launches to
 # check what a manifest allows, are installed only in the test media.
-test_app_programs += ['TestSuite', 'Hello', 'AccessProbe']
+test_app_programs += ['TestSuite', 'AccessProbe']
+test_tool_programs += ['Hello']
 test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json')
 
 #############################################################
@@ -461,7 +462,7 @@ test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessp
 #   One program per command, sharing the formatting in text.cpp rather
 #   than an argv[0] dispatch, since what they share is how figures are
 #   printed, not how they start. Lowercase names, since the shell
-#   resolves /Desktop/Apps/ps.
+#   resolves /Desktop/Tools/ps.
 #############################################################
 
 stats_text_source = files('stats/text.cpp')
@@ -470,36 +471,36 @@ stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', '
 
 # Shutdown, which also restarts and suspends. Not a statistic, so declared separately; it shares
 # only the naming rule with the group below: lowercase, since the shell resolves
-# /Desktop/Apps/shutdown.
+# /Desktop/Tools/shutdown.
 program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logger']}
-app_programs += ['shutdown']
+tool_programs += ['shutdown']
 package_manifests += files('power/shutdown.json')
 
 # Battery readings, the average draw over a period for measuring power changes, and the processor
 # package's power from its energy counters.
 program_sources += {'battery': files('power/battery.cpp')}
 program_schemas += {'battery': ['power', 'stats', 'service_registry', 'terminal', 'logger']}
-app_programs += ['battery']
+tool_programs += ['battery']
 package_manifests += files('power/battery.json')
 
 # A display's outputs, what is connected to them and how they are lit; see drivers/display.capnp.
 program_sources += {'displays': files('displays/displays.cpp')}
 program_schemas += {'displays': ['device', 'display', 'service_registry', 'logger']}
-app_programs += ['displays']
+tool_programs += ['displays']
 package_manifests += files('displays/displays.json')
 
 # The compositor's composition passes on an output; see services/windows.md, Measuring composition.
 program_sources += {'passes': files('displays/passes.cpp')}
 program_schemas += {'passes': ['window', 'keyboard', 'pointer', 'service_registry', 'logger']}
-app_programs += ['passes']
+tool_programs += ['passes']
 package_manifests += files('displays/passes.json')
 
 # What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
 program_sources += {'gpupower': files('power/gpupower.cpp')}
 program_schemas += {'gpupower': ['stats', 'service_registry', 'terminal', 'logger']}
 program_libraries += {'gpupower': ['gpu']}
-app_programs += ['gpupower']
+tool_programs += ['gpupower']
 package_manifests += files('power/gpupower.json')
 
 # Hangs the AMD GPU on purpose and checks the driver recovers it; see Resetting the GPU in
@@ -508,7 +509,7 @@ program_sources += {'gpuhang': files('gpu/gpuhang.cpp')}
 program_schemas += {'gpuhang': ['service_registry', 'terminal', 'logger']}
 program_libraries += {'gpuhang': ['gpu']}
 program_extra_flags += {'gpuhang': ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
-app_programs += ['gpuhang']
+tool_programs += ['gpuhang']
 package_manifests += files('gpu/gpuhang.json')
 
 # What the network service has configured, and echo requests through it; see services/network.md.
@@ -516,13 +517,13 @@ program_sources += {'net': files('network/net.cpp')}
 program_schemas += {
   'net': ['network', 'wirelessnetworks', 'wireless', 'service_registry', 'terminal', 'logger'],
 }
-app_programs += ['net']
+tool_programs += ['net']
 package_manifests += files('network/net.json')
 
 # The bluetooth service's devices: scanning, pairing and forgetting; see drivers/bluetooth.md.
 program_sources += {'bt': files('bluetooth/bt.cpp')}
 program_schemas += {'bt': ['bluetoothdevices', 'bluetooth', 'service_registry', 'terminal', 'logger']}
-app_programs += ['bt']
+tool_programs += ['bt']
 package_manifests += files('bluetooth/bt.json')
 
 # Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
@@ -537,7 +538,7 @@ program_schemas += {
 }
 program_libraries += {'sysinstall': ['libcurl', 'libcrypto', 'settings']}
 program_extra_flags += {'sysinstall': curl_include + openssl_include}
-app_programs += ['sysinstall']
+tool_programs += ['sysinstall']
 package_manifests += files('install/sysinstall.json')
 
 # Formats a partition as an empty desktopfs volume, laid out by the same file the DesktopFs
@@ -548,32 +549,32 @@ program_sources += {
 program_schemas += {
   'mkdesktopfs': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
-app_programs += ['mkdesktopfs']
+tool_programs += ['mkdesktopfs']
 package_manifests += files('disks/mkdesktopfs.json')
 
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
-app_programs += ['logview']
+tool_programs += ['logview']
 package_manifests += files('logview/logview.json')
 
 # Samples what the processors run for a few seconds and writes the kernel's records for
 # tools/trace-report.py; see library/trace.md#sampling-a-running-system.
 program_sources += {'sample': files('sample/sample.cpp')}
 program_schemas += {'sample': ['logger', 'service_registry', 'terminal']}
-app_programs += ['sample']
+tool_programs += ['sample']
 package_manifests += files('sample/sample.json')
 
 # Runs a command under a sandbox profile; see library/loader.md#sandbox-profiles.
 program_sources += {'sandbox': files('sandbox/sandbox.cpp')}
 program_schemas += {'sandbox': ['loader', 'service_registry', 'terminal', 'logger']}
 program_libraries += {'sandbox': ['settings']}
-app_programs += ['sandbox']
+tool_programs += ['sandbox']
 
 # Lists, makes, removes and renames the SSH keys the key agent keeps; see services/keys.md.
 program_sources += {'keys': files('keys/keys.cpp')}
 program_schemas += {'keys': ['keys', 'service_registry', 'logger']}
-app_programs += ['keys']
+tool_programs += ['keys']
 package_manifests += files('keys/keys.json')
 
 # Lists a server's SMB shares and a share's directories, copies files out of one and has SmbFs mount
@@ -582,13 +583,13 @@ program_sources += {'smb': files('smb/smb.cpp') + smb_sources}
 program_schemas += {'smb': ['keys', 'network', 'smbfs', 'service_registry', 'logger']}
 program_libraries += {'smb': ['libcrypto']}
 program_extra_flags += {'smb': openssl_include}
-app_programs += ['smb']
+tool_programs += ['smb']
 package_manifests += files('smb/smb.json')
 
 # Git's credential helper over the key agent's passwords, which curl starts too; see services/keys.md.
 program_sources += {'git-credential-desktop': files('keys/credential.cpp')}
 program_schemas += {'git-credential-desktop': ['keys', 'service_registry', 'logger']}
-app_programs += ['git-credential-desktop']
+tool_programs += ['git-credential-desktop']
 package_manifests += files('keys/git-credential-desktop.json')
 
 # Shows a window's controls as automation reaches them, and highlights one over the window; see
@@ -604,19 +605,19 @@ package_manifests += files('inspector/inspector.json')
 program_sources += {'hey': files('hey/hey.cpp')}
 program_libraries += {'hey': ['automation', 'window']}
 program_schemas += {'hey': ['service_registry']}
-app_programs += ['hey']
+tool_programs += ['hey']
 package_manifests += files('hey/hey.json')
 
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
 program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}
-app_programs += ['loglevel']
+tool_programs += ['loglevel']
 package_manifests += files('loglevel/loglevel.json')
 
 # Measures how fast the C library's memory functions run, for comparing builds of it.
 program_sources += {'memspeed': files('memspeed/memspeed.cpp')}
 program_schemas += {'memspeed': ['service_registry', 'terminal', 'logger']}
-app_programs += ['memspeed']
+tool_programs += ['memspeed']
 package_manifests += files('memspeed/memspeed.json')
 
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
@@ -624,7 +625,7 @@ package_manifests += files('memspeed/memspeed.json')
 program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
 program_schemas += {'vkinfo': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
-app_programs += ['vkinfo']
+tool_programs += ['vkinfo']
 package_manifests += files('vulkan/vkinfo.json')
 
 # Reports the VA-API driver and what it decodes and encodes, and sets up decoding with each profile
@@ -633,7 +634,7 @@ program_sources += {'vainfo': files('video/vainfo.cpp')}
 program_schemas += {'vainfo': ['service_registry', 'terminal', 'logger']}
 program_libraries += {'vainfo': ['libva', 'libva-desktop']}
 program_extra_flags += {'vainfo': libva_include}
-app_programs += ['vainfo']
+tool_programs += ['vainfo']
 package_manifests += files('video/vainfo.json')
 
 # Checks the media engine's decoding on the GPU against its decoding on the processor, picture by
@@ -644,7 +645,7 @@ program_schemas += {'videocheck': ['service_registry', 'terminal', 'logger']}
 program_archives += {'videocheck': media_archives}
 program_libraries += {'videocheck': media_libraries}
 program_extra_flags += {'videocheck': media_include}
-app_programs += ['videocheck']
+tool_programs += ['videocheck']
 package_manifests += files('video/videocheck.json')
 
 # Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
@@ -652,7 +653,7 @@ package_manifests += files('video/videocheck.json')
 program_sources += {'vkpresent': files('vulkan/vkpresent.cpp')}
 program_schemas += {'vkpresent': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'include']}
-app_programs += ['vkpresent']
+tool_programs += ['vkpresent']
 package_manifests += files('vulkan/vkpresent.json')
 
 # Opens a window and presents a cleared swapchain image into it each frame through
@@ -662,7 +663,7 @@ program_sources += {'vkwindow': files('vulkan/vkwindow.cpp')}
 program_schemas += {'vkwindow': ['service_registry', 'terminal', 'logger']}
 program_libraries += {'vkwindow': ['window']}
 program_extra_flags += {'vkwindow': ['-I' + src_root / 'external' / 'mesa' / 'include']}
-app_programs += ['vkwindow']
+tool_programs += ['vkwindow']
 package_manifests += files('vulkan/vkwindow.json')
 
 # Takes the screen through drawing::VulkanDisplay and presents a compositor-shaped frame drawn with
@@ -672,14 +673,14 @@ program_schemas += {'graphitepresent': ['service_registry', 'terminal', 'logger'
 # gpu and the amdgpu protocol headers are for reading the AMD GPU's clocks.
 program_libraries += {'graphitepresent': ['skia', 'drawing', 'gpu']}
 program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
-app_programs += ['graphitepresent']
+tool_programs += ['graphitepresent']
 package_manifests += files('vulkan/graphitepresent.json')
 
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
   program_extra_flags += {name: stats_include_flags}
-  app_programs += [name]
+  tool_programs += [name]
   package_manifests += configure_file(
     input: 'stats/manifest.json.in',
     output: name + '.json',
@@ -705,7 +706,7 @@ test('statistics rendering', stats_text_test)
 #   toybox
 #
 #   A coreutils-equivalent suite, 0BSD licensed, built as the single
-#   multicall binary upstream intends: /Desktop/Apps/toybox holds every
+#   multicall binary upstream intends: /Desktop/Tools/toybox holds every
 #   command and dispatches on its first argument.
 #
 #   See ports/toybox/README.md for the enabled commands and their
@@ -797,7 +798,7 @@ toybox_generated = custom_target(
 
 # The command names installed as links to the binary, computed like the source list from the same
 # resolved configuration, so no link names a missing command. The multicall binary reads argv[0],
-# which makes /Desktop/Apps/ls run ls. See meson.build.
+# which makes /Desktop/Tools/ls run ls. See meson.build.
 toybox_commands = run_command(
   toybox_port_tool,
   toybox_source_root,
@@ -864,7 +865,7 @@ program_extra_c_flags += {
 program_extra_flags += {'toybox': toybox_include_flags}
 program_generated_headers += {'toybox': [toybox_generated[0]]}
 
-app_programs += ['toybox']
+tool_programs += ['toybox']
 
 # CPython with built-in extension modules and a separate standard-library zip.
 # ports/python/pyconfig.h supplies target configuration without running configure;
@@ -1087,7 +1088,7 @@ program_sources += {
 }
 program_libraries += {'ui-demo': ['window', 'skia', 'drawing']}
 program_schemas += {'ui-demo': ['keyboard']}
-app_programs += ['ui-demo']
+tool_programs += ['ui-demo']
 package_manifests += files('ui-demo/ui-demo.json')
 
 drawing_test = executable(
@@ -1331,7 +1332,7 @@ program_extra_flags += {
     '-I' + src_root / 'library' / 'media' / 'extension',
   ],
 }
-app_programs += ['Previewer']
+tool_programs += ['Previewer']
 
 # The items services publish on the bar, whose interface services implement and libbar.so carries;
 # see library/bar/README.md. Registered here since library/ is read after the schemas are generated.
@@ -1380,5 +1381,5 @@ test('shell hints', shell_hints_test)
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
 program_schemas += {'sound-tone': ['playback', 'service_registry', 'terminal', 'logger']}
-app_programs += ['sound-tone']
+tool_programs += ['sound-tone']
 package_manifests += files('audio/sound-tone.json')

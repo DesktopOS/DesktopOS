@@ -23,7 +23,7 @@ instead of waiting for space.
 
 The Logger writes each line under the program that sent it, as the Loader named
 the connection ([Provider.connect](loader/service_registry.capnp)): the name it was
-installed under in `/Desktop/Apps` or `/Desktop/Services`, or the path it was
+installed under in `/Desktop/Apps`, `/Desktop/Tools` or `/Desktop/Services`, or the path it was
 started from anywhere else. So a program cannot log as another, and one at a plain
 path is told apart from an installed one of the same name. A program's tag
 defaults to its `argv[0]`, which for an installed program is that name. A line

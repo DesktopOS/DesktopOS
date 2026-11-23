@@ -50,7 +50,7 @@ struct Checks {
 constexpr int kRecords = 64;
 constexpr size_t kRecord = 4096;
 
-char *const kEnvironment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+char *const kEnvironment[] = {const_cast<char *>("PATH=/Desktop/Tools:/Desktop/Apps"), nullptr};
 
 // Starts `arguments` with `input` and `output` as its standard input and output, or this process's
 // own where -1. Returns the child's process ID, or -1.

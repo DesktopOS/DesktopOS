@@ -14,7 +14,7 @@
 namespace desktop::open {
 
 // Where the helper is installed.
-inline constexpr const char *kSnifferProgram = "/Desktop/Apps/Sniffer";
+inline constexpr const char *kSnifferProgram = "/Desktop/Tools/Sniffer";
 
 // The startup handle it is given its Examination on, one message written before it starts, and
 // answers with its Findings on.

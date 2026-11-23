@@ -171,7 +171,7 @@ std::pair<int, std::string> bt(std::vector<std::string> words) {
     arguments.push_back(word.data());
   }
   arguments.push_back(nullptr);
-  char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+  char *environment[] = {const_cast<char *>("PATH=/Desktop/Tools:/Desktop/Apps"), nullptr};
   pid_t child = -1;
   auto error = posix_spawnp(&child, "bt", &actions, nullptr, arguments.data(), environment);
   posix_spawn_file_actions_destroy(&actions);

@@ -14,17 +14,21 @@
 // types its `opens` names must be in the registry of file types, which would otherwise never match
 // them. Each is named after its `program`, `<program>.json` as names match ignoring case, so the
 // one directory they are installed in holds one per program and its names say whose each is; since
-// programs are already refused when their names fold together, so are the files.
+// programs are already refused when their names fold together, so are the files. A program in
+// /Desktop/Tools has no `application` section, since the catalog lists applications only from
+// /Desktop/Apps.
 //
 //   manifest-check --stamp <output> --types <registry> --installed <manifest>... --boot
-//   <manifest>...
+//   <manifest>... --tools <program>...
 //
-// `--installed` names the manifests on the system volume and `--boot` those in the boot archive.
+// `--installed` names the manifests on the system volume and `--boot` those in the boot archive;
+// `--tools` names the programs installed in /Desktop/Tools.
 // Each set must form a catalog, and every boot manifest must be installed too, since the Loader
 // requires each bootstrap declaration to be unchanged in the installed catalog. The stamp is
 // written only when everything passes, which is what the build depends on.
 #include "manifest.h"
 
+#include <algorithm>
 #include <applications/types.h>
 #include <cstdio>
 #include <filesystem/name.h>
@@ -48,7 +52,7 @@ bool readFile(const std::string &path, std::string &text) {
 
 // Parses each of `paths` and adds it to `catalog`, reporting every failure rather than the first.
 bool check(const std::vector<std::string> &paths, const applications::Types &types,
-           std::vector<Declaration> &catalog) {
+           const std::vector<std::string> &tools, std::vector<Declaration> &catalog) {
   bool passed = true;
   for (const auto &path : paths) {
     std::string text;
@@ -83,6 +87,18 @@ bool check(const std::vector<std::string> &paths, const applications::Types &typ
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
     }
+    auto describes = !application.launch.empty() || !application.opens.types.empty() ||
+                     !application.opens.schemes.empty() || application.single;
+    auto tool = std::ranges::any_of(tools, [&](const std::string &named) {
+      return filesystem::sameName(named, declaration.program);
+    });
+    if (describes && tool) {
+      std::fprintf(stderr,
+                   "%s: describes an application, so %s is installed in /Desktop/Apps rather than "
+                   "/Desktop/Tools.\n",
+                   path.c_str(), declaration.program.c_str());
+      passed = false;
+    }
 
     if (!addDeclaration(std::move(declaration), catalog, error)) {
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
@@ -104,6 +120,7 @@ int run(int argc, char **argv) {
   std::string registry;
   std::vector<std::string> installed;
   std::vector<std::string> boot;
+  std::vector<std::string> tools;
   std::vector<std::string> *list = nullptr;
   for (int index = 1; index < argc; ++index) {
     std::string_view argument = argv[index];
@@ -115,6 +132,8 @@ int run(int argc, char **argv) {
       list = &installed;
     } else if (argument == "--boot") {
       list = &boot;
+    } else if (argument == "--tools") {
+      list = &tools;
     } else if (list && !argument.starts_with("--")) {
       list->emplace_back(argument);
     } else {
@@ -137,8 +156,8 @@ int run(int argc, char **argv) {
 
   std::vector<Declaration> installedCatalog;
   std::vector<Declaration> bootCatalog;
-  bool passed = check(installed, types, installedCatalog);
-  passed = check(boot, types, bootCatalog) && passed;
+  bool passed = check(installed, types, tools, installedCatalog);
+  passed = check(boot, types, tools, bootCatalog) && passed;
 
   for (const auto &declaration : bootCatalog) {
     bool found = false;

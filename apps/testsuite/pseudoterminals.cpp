@@ -369,7 +369,7 @@ void session(Checks &checks) {
     }
     const char *arguments[] = {"sleep", "100", nullptr};
     pid_t pid = -1;
-    auto error = posix_spawn(&pid, "/Desktop/Apps/sleep", &actions, nullptr,
+    auto error = posix_spawn(&pid, "/Desktop/Tools/sleep", &actions, nullptr,
                              const_cast<char **>(arguments), environ);
     posix_spawn_file_actions_destroy(&actions);
     close(slave);

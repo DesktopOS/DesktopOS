@@ -34,7 +34,7 @@ NETRCcode curl_port_netrc_scan(struct Curl_easy *data, struct store_netrc *store
                                struct Curl_creds **pcreds);
 
 /* The helper, which speaks Git's credential protocol over the key agent's passwords. */
-#define HELPER "/Desktop/Apps/git-credential-desktop"
+#define HELPER "/Desktop/Tools/git-credential-desktop"
 
 /* The most the helper's answer may be: a user name and a password, each on a line. */
 #define LONGEST_ANSWER 8192

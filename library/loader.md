@@ -8,11 +8,24 @@ The proposed kernel-owned data mapping and auxiliary-vector discovery are descri
 in [the user-runtime proposal](../kernel/user-runtime-proposal.md).
 
 The boot archive supplies services needed to mount the system volume. After the
-installed catalog is available, applications and services are resolved through the
-namespace under `/Desktop/Apps` and `/Desktop/Services`, with shared libraries in
-`/Desktop/Libraries`. An absolute path names a program anywhere in the namespace.
-Archive and namespace sources both provide pagesets and file windows to the same
-image-placement code.
+installed catalog is available, the system's programs are resolved through the
+namespace under three directories, with shared libraries in `/Desktop/Libraries`:
+
+- `/Desktop/Apps`, the applications, which a person opens and the
+  [application catalog](../apps/shell/launcher.md#application-catalog) lists, with the
+  Shell;
+- `/Desktop/Tools`, the command-line programs and the helpers the system starts, such as
+  the toybox commands, zsh, curl, Previewer and Sniffer, which `PATH` names first and
+  `/bin` and `/usr/bin` lead to ([POSIX names](../services/files.md#posix-names)); and
+- `/Desktop/Services`, the services and drivers.
+
+A program in `/Desktop/Tools` has its manifest's declaration, as the others do, but is no
+application of its own: whoever starts it, nothing is kept for it, and
+[opened](#opened-programs) it runs as a full-access terminal runs it. The build refuses
+one whose manifest describes an application, since the catalog lists only
+`/Desktop/Apps` (`--tools` in [manifest_check.cpp](../services/loader/manifest_check.cpp)).
+An absolute path names a program anywhere in the namespace. Archive and namespace
+sources both provide pagesets and file windows to the same image-placement code.
 
 ## Declared use
 
@@ -60,8 +73,8 @@ can narrow it further:
 
 | Started from | Declaration |
 |---|---|
-| The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or none |
-| A symbolic link in `/Desktop/Apps` or `/Desktop/Services` | The catalog declaration of the program its target names beside it, or none for a target with a slash |
+| The boot archive, `/Desktop/Apps/<name>`, `/Desktop/Tools/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or none |
+| A symbolic link in `/Desktop/Apps`, `/Desktop/Tools` or `/Desktop/Services` | The catalog declaration of the program its target names beside it, or none for a target with a slash |
 | A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or none; see [Application bundles](#application-bundles) |
 | Further inside a bundle, such as `<dir>/<name>/libexec/<helper>` | The same bundle's `Manifest.json`, or none |
 | Any other path | None |
@@ -628,7 +641,7 @@ service must be one too. A line naming a relative path, or none, or one too long
 as a file that is not a program does. A file without a `#!` line is not run by any shell: name the
 shell, as `sh file` does.
 
-A program named under `/bin` or `/usr/bin`, which are links to `/Desktop/Apps`
+A program named under `/bin` or `/usr/bin`, which are links to `/Desktop/Tools`
 ([POSIX names](../services/files.md#posix-names)), is started as the one there, so `#!/bin/sh`
 and `#!/usr/bin/env python3` start the installed `sh` and `env` with their declarations.
 [interpreter.h](../services/loader/interpreter.h) reads the line and maps the two directories.
@@ -652,7 +665,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 ```
 
 - **Bare names.** An application name resolves to `/Desktop/Apps/<name>` if that is
-  there, then to `/User/Apps/<name>/<name>` on the
+  there, then to `/Desktop/Tools/<name>`, then to `/User/Apps/<name>/<name>` on the
   [user volume](../services/storage.md#the-system-and-user-volumes), so a name means the
   system's program wherever it has one, and a bundle named like a system program is
   reached only by its path. A candidate that is missing moves on to the next; one that
@@ -686,7 +699,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   fails the launch, with the reason in the log, rather than running the program with
   grants it did not expect. Without a manifest the program has its launcher's
   authority.
-- **Identity.** A program launched from outside `/Desktop/Apps` and
+- **Identity.** A program launched from outside `/Desktop/Apps`, `/Desktop/Tools` and
   `/Desktop/Services` is identified by its full path (see
   [where windows go back to](../services/windows.md#where-windows-go-back-to)). `/User/Apps/Doom/Doom` is stable, but a
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
@@ -696,8 +709,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   [secrets](../services/keys.md#secrets), belongs only to [installed bundles](#installed-bundles),
   and the Loader tells each service it connects a program to whether the program is one
   (`kept` in [Provider.connect](../services/loader/service_registry.capnp)).
-- **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
-  bundle is launched from a shell by its absolute path. The desktop panel's launcher
+- **Launching from zsh.** zsh searches `PATH`, `/Desktop/Tools` and then `/Desktop/Apps`,
+  itself and skips directories, so a bundle is launched from a shell by its absolute path. The desktop panel's launcher
   goes through the Loader and resolves a bare name.
 
 Bundles are built outside this tree with the SDK ([sdk.md](sdk.md)).
@@ -734,7 +747,8 @@ A bundle is **installed** when it is
   (`installedBundle` in [manifest.h](../services/loader/manifest.h));
 - with a `Manifest.json`, so what it may do is declared and its
   [review sheet](../services/policy.md#the-review-sheet) can ask about it; and
-- named like no program in `/Desktop/Apps` or `/Desktop/Services`, ignoring case as names match
+- named like no program in `/Desktop/Apps`, `/Desktop/Tools` or `/Desktop/Services`, ignoring
+  case as names match
   (`kSystemPrograms` in [identity.h](../user-include/applications/identity.h)), so that no bundle
   takes a system program's name, data directory, private `/tmp`, key answers or settings.
 

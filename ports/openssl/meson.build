@@ -105,5 +105,5 @@ openssl_trust_stores = {
 program_sources += {'openssl': []}
 program_archives += {'openssl': openssl_archives['openssl']}
 program_libraries += {'openssl': ['libssl', 'libcrypto']}
-app_programs += ['openssl']
+tool_programs += ['openssl']
 package_manifests += files('openssl.json')

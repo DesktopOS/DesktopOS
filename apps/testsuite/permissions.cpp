@@ -286,7 +286,7 @@ void checksExecute(Checks &checks, const std::string &root) {
   // Toybox, which runs the command its name says. Written with the umask's 0644, as a download is.
   auto program = root + "/true";
   {
-    std::ifstream in("/Desktop/Apps/toybox", std::ios::binary);
+    std::ifstream in("/Desktop/Tools/toybox", std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     std::ofstream out(program, std::ios::binary | std::ios::trunc);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -358,10 +358,10 @@ void fixedModes(Checks &checks) {
   checks.check(modeOf("/dev/null") == 0666, "/dev/null is not 0666");
   checks.check(modeOf("/dev") == 0555, "/dev is not 0555");
   checks.check(modeOf("/etc/passwd") == 0644, "/etc/passwd is not 0644");
-  checks.check(modeOf("/Desktop/Apps/toybox") == 0755, "a program is not 0755");
+  checks.check(modeOf("/Desktop/Tools/toybox") == 0755, "a program is not 0755");
   checks.check(modeOf("/Desktop/Data/Types.json") == 0644, "a system file is not 0644");
 
-  checks.check(fails(chmod("/Desktop/Apps/toybox", 0700), EROFS),
+  checks.check(fails(chmod("/Desktop/Tools/toybox", 0700), EROFS),
                "chmod on the sealed system volume was not EROFS");
   checks.check(fails(chmod("/etc/passwd", 0600), EROFS), "chmod in /etc was not EROFS");
   checks.check(fails(chmod("/dev/null", 0600), EPERM), "chmod of a device was not EPERM");

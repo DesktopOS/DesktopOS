@@ -1,6 +1,6 @@
 # lldb-server
 
-`/Desktop/Apps/lldb-server` is LLVM's debug server, from the same `external/llvm-project`
+`/Desktop/Tools/lldb-server` is LLVM's debug server, from the same `external/llvm-project`
 revision as the toolchain, with a process plugin built on the kernel's
 [exception channels, suspension and inspection](../../kernel/exceptions.md) in place of
 ptrace. A debugger on another machine, such as lldb on the Mac building the system, connects

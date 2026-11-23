@@ -23,7 +23,7 @@ namespace desktop::ui::files {
 
 // Where the helper is installed, and the startup handle it is given its request on, one message
 // written before it starts, and answers on.
-inline constexpr const char *kPreviewerProgram = "/Desktop/Apps/Previewer";
+inline constexpr const char *kPreviewerProgram = "/Desktop/Tools/Previewer";
 inline constexpr uint32_t kPreviewStartupHandle = 1;
 
 // The system's fonts, which the helper may read as well as the file, for a document naming fonts it

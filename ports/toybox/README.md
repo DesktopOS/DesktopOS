@@ -1,6 +1,6 @@
 # Toybox port
 
-Toybox is installed as `/Desktop/Apps/toybox`, with symlinks for enabled commands.
+Toybox is installed as `/Desktop/Tools/toybox`, with symlinks for enabled commands.
 It dispatches using `argv[0]`; `toybox <command>` also works. Upstream source is a
 pinned submodule under `external`, licensed under 0BSD.
 
@@ -150,7 +150,8 @@ and `sntp -d` are the built commands that start children.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
-  Loader: a bare name within `/Desktop/Apps`, or a path. `PATH` is not searched, including by
+  Loader: a bare name as it [resolves one](../../library/loader.md#application-bundles), or a
+  path. `PATH` is not searched, including by
   `env`, whose upstream searches it itself.
 - The child starts in this process's working directory, which `posix_spawn` passes on, so
   `find -execdir` runs its command where it changed to.

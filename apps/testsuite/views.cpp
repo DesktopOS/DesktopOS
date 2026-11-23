@@ -425,7 +425,7 @@ int run(const char *program, std::vector<std::string> arguments) {
 }
 
 void profiles(Checks &checks, const std::string &root) {
-  constexpr const char *kSandbox = "/Desktop/Apps/sandbox";
+  constexpr const char *kSandbox = "/Desktop/Tools/sandbox";
   constexpr const char *kSettings = "/User/Settings/System/Sandbox.json";
   const auto inside = root + "/sandboxed";
   (void)mkdir(inside.c_str(), 0755);

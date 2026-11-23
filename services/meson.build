@@ -324,7 +324,7 @@ capnp_schemas += {'open': 'services/open/open.capnp'}
 program_sources += {'Sniffer': files('open/sniffer.cpp')}
 program_schemas += {'Sniffer': ['open']}
 program_libraries += {'Sniffer': ['applications', 'open']}
-app_programs += ['Sniffer']
+tool_programs += ['Sniffer']
 
 # Keeps what a person approved applications to do and the files they chose for them, and asks them
 # on the trusted path; see policy.md. It reads bundles' manifests with the Loader's parser, compiled

@@ -145,7 +145,7 @@ program_archives += {
   ],
 }
 program_extra_flags += {'OpenBsdLayerTest': openbsd_include_flags}
-test_app_programs += ['OpenBsdLayerTest']
+test_tool_programs += ['OpenBsdLayerTest']
 
 #############################################################
 #   The simulated radio

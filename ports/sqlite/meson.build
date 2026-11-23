@@ -94,4 +94,4 @@ program_extra_c_flags += {
 }
 program_generated_headers += {'sqlite3': [sqlite_generated[1], sqlite_generated[2]]}
 program_libraries += {'sqlite3': ['sqlite3', 'zlib']}
-app_programs += ['sqlite3']
+tool_programs += ['sqlite3']

@@ -259,7 +259,7 @@ void relayed(Checks &checks) {
   const char *arguments[] = {"cat"};
   const char *environment[] = {nullptr};
   base::SpawnRequest request;
-  request.name = "/Desktop/Apps/cat";
+  request.name = "/Desktop/Tools/cat";
   request.arguments = arguments;
   request.argumentCount = 1;
   request.environment = environment;

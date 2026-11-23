@@ -25,7 +25,9 @@ struct Roots {
   std::string manifests = "/Desktop/Manifests";
   std::string system = "/Desktop/Apps";
 
-  // The system's services, whose names no bundle may be installed under either.
+  // The system's command-line programs and helpers, and its services, whose names no bundle may be
+  // installed under either.
+  std::string tools = "/Desktop/Tools";
   std::string services = "/Desktop/Services";
 
   // The user volume's bundles, each a directory holding a program of the same name.
@@ -182,8 +184,8 @@ public:
   // return as the last read() left it.
   bool readSingle(std::string_view application);
 
-  // Whether the system has a program named `name`, in Roots::system or Roots::services, so that no
-  // bundle of that name is installed.
+  // Whether the system has a program named `name`, in Roots::system, Roots::tools or
+  // Roots::services, so that no bundle of that name is installed.
   bool reserved(std::string_view name) const;
 
 private:

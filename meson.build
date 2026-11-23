@@ -162,7 +162,7 @@ display_height = 1920
 # environment to applications and Terminal launches.
 initial_programs = {'test': 'TestSuite', 'production': 'Shell'}
 shell_environment = [
-  'PATH=/Desktop/Apps',
+  'PATH=/Desktop/Tools:/Desktop/Apps',
   'HOME=/Home',
   # In memory, so temporary files never reach a disk; see services/files.md#temporary-files.
   'TMPDIR=/tmp',
@@ -705,7 +705,11 @@ exporting_programs = []
 # default visibility in the source, since a hidden symbol cannot be exported.
 program_exports = {}
 
+# Where each program is installed: the applications, which a person opens and the catalog lists, in
+# /Desktop/Apps, the command-line programs and helpers in /Desktop/Tools, and the services in
+# /Desktop/Services. See library/loader.md.
 app_programs = []
+tool_programs = []
 service_programs = []
 capnp_schemas = {}
 package_manifests = []
@@ -713,6 +717,7 @@ package_manifests = []
 # What only the test media install: the suite, the programs and services it starts, and their
 # manifests. Compiled with everything else; only installing them depends on the mode.
 test_app_programs = []
+test_tool_programs = []
 test_service_programs = []
 test_package_manifests = []
 
@@ -1636,7 +1641,7 @@ foreach name, sources : program_sources
   # behavior checks for test media (see trap_sanitizer_flags). The test media are the only place
   # those run, so the checks cost production nothing. A program only the test media hold has just
   # the checked build, under its plain name, and a port with no source of its own just the one.
-  if test_app_programs.contains(name) or test_service_programs.contains(name)
+  if (test_app_programs.contains(name) or test_tool_programs.contains(name) or test_service_programs.contains(name))
     program_variants = ['test']
   elif sources.length() == 0
     program_variants = ['production']
@@ -2066,10 +2071,16 @@ endforeach
 foreach name : test_app_programs
   test_desktop_programs += {'/Apps/' + name: name}
 endforeach
+foreach name : tool_programs
+  desktop_programs += {'/Tools/' + name: name}
+endforeach
+foreach name : test_tool_programs
+  test_desktop_programs += {'/Tools/' + name: name}
+endforeach
 
 # Built through the SDK rather than the program rules above, and run from the system install as
 # well as from bundles; see apps/testsuite/sdk.
-test_desktop_command += ['--executable', '/Apps/BundleFixture', sdk_fixtures[0]]
+test_desktop_command += ['--executable', '/Tools/BundleFixture', sdk_fixtures[0]]
 test_desktop_inputs += sdk_fixtures[0]
 
 # The settings schemas, the contract the GUI, CLI and automation read rather than embedding copies,
@@ -2129,7 +2140,7 @@ test_desktop_inputs += test_network_settings
 desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
 desktop_inputs += python_stdlib
 
-desktop_command += ['--executable', '/Apps/lldb-server', lldb_server]
+desktop_command += ['--executable', '/Tools/lldb-server', lldb_server]
 desktop_inputs += lldb_server
 
 # The extension modules not built into the interpreter, in their own directory beside it. Not in
@@ -2254,12 +2265,12 @@ endforeach
 # multicall binary. The shell finds the link on PATH, the Loader follows it to the image, and the
 # image reads its name from argv[0]. The shell needs no list of commands.
 foreach name : toybox_commands
-  desktop_command += ['--symlink', '/Apps/' + name, 'toybox']
+  desktop_command += ['--symlink', '/Tools/' + name, 'toybox']
 endforeach
 
 # sh, a link to zsh, which emulates a POSIX shell when it is started under that name, as upstream
 # intends. Scripts written for sh run with `sh script` or `sh -c`; see ports/zsh/README.md#sh.
-desktop_command += ['--symlink', '/Apps/sh', 'zsh']
+desktop_command += ['--symlink', '/Tools/sh', 'zsh']
 
 foreach name : service_programs
   desktop_programs += {'/Services/' + name: name}
@@ -2319,7 +2330,7 @@ desktop_command += [
   '/Desktop/Data/Zoneinfo',
   '--symlink',
   '/Data/Posix/usr/bin',
-  '/Desktop/Apps',
+  '/Desktop/Tools',
 ]
 
 # The license notices that the system's own code and the third-party code built into the image
@@ -3268,14 +3279,15 @@ foreach mode : build_modes
   endforeach
 
   # Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
-  # catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
+  # catalog per image, and the programs in /Desktop/Tools, which may not describe an application;
+  # see services/loader/manifest_check.cpp. Both images depend on it.
   manifests_checked = custom_target(
     mode + '-manifests.checked',
     output: mode + '-manifests.checked',
     input: mode_manifests + boot_service_manifests + [types_registry],
     command: [manifest_check, '--stamp', '@OUTPUT@', '--types', types_registry, '--installed'] + mode_manifests + [
       '--boot',
-    ] + boot_service_manifests,
+    ] + boot_service_manifests + ['--tools'] + tool_programs + (testing ? test_tool_programs : []),
   )
 
   # The mode's settings schemas and trust store, and the test media's additions. The seal's digest

@@ -58,7 +58,7 @@ extern "C" [[gnu::noinline, gnu::used]] int DebuggeeTarget(int value) {
 namespace desktop {
 namespace {
 
-constexpr const char *kServer = "/Desktop/Apps/lldb-server";
+constexpr const char *kServer = "/Desktop/Tools/lldb-server";
 constexpr const char *kSuite = "/Desktop/Apps/TestSuite";
 constexpr auto kTimeout = std::chrono::seconds(30);
 

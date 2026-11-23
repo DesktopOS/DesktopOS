@@ -66,7 +66,7 @@ program_extra_c_flags += {
   ] + zlib_include,
 }
 program_libraries += {'rsync': ['zlib']}
-app_programs += ['rsync']
+tool_programs += ['rsync']
 # The network, for rsync:// servers and through ssh, and the person's SSH keys for the ssh it starts,
 # as scp's and sftp's manifests have (ports/openssh/meson.build).
 package_manifests += files('rsync.json')

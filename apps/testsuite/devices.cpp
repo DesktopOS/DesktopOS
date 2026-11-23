@@ -159,7 +159,7 @@ void shell(Checks &checks) {
       "echo gone > /dev/null; "
       "toybox echo gone too > /dev/null; toybox cat /dev/null | toybox wc -c",
       nullptr};
-  char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+  char *environment[] = {const_cast<char *>("PATH=/Desktop/Tools:/Desktop/Apps"), nullptr};
   pid_t child = -1;
   auto error = posix_spawnp(&child, "zsh", &actions, nullptr, const_cast<char *const *>(arguments),
                             environment);

@@ -8,10 +8,10 @@
 // Paths: configuration in the system volume, keys and known hosts in the user's home directory
 // (the user database's /Home), and programs where the Loader finds them.
 #define SSHDIR "/Desktop/Data/ssh"
-#define _PATH_SSH_PROGRAM "/Desktop/Apps/ssh"
+#define _PATH_SSH_PROGRAM "/Desktop/Tools/ssh"
 #define _PATH_SFTP_SERVER "/Desktop/Apps/sftp-server"
 #define _PATH_SSH_ASKPASS_DEFAULT "/Desktop/Apps/ssh-askpass"
-#define _PATH_BSHELL "/Desktop/Apps/zsh"
+#define _PATH_BSHELL "/Desktop/Tools/zsh"
 #define _PATH_STDPATH "/Desktop/Apps"
 #define _PATH_PRIVSEP_CHROOT_DIR "/Desktop/Data/ssh/empty"
 #define SSH_PRIVSEP_USER "user"

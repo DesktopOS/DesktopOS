@@ -218,7 +218,7 @@ void followsFile(Checks &checks, const std::string &path) {
   posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
   const char *arguments[] = {"tail", "-f", path.c_str(), nullptr};
   pid_t child = 0;
-  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+  auto error = posix_spawn(&child, "/Desktop/Tools/toybox", &actions, nullptr,
                            const_cast<char *const *>(arguments), nullptr);
   posix_spawn_file_actions_destroy(&actions);
   close(ends[1]);

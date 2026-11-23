@@ -1203,8 +1203,8 @@ title, the menu's placement and a closed window ceasing to be current.
 ### Where windows go back to
 
 Each window is for an application: the name the Loader gives the program that opened the
-compositor connection the window was made on, which is its name in `/Desktop/Apps` or
-`/Desktop/Services`, or the absolute path it was launched from anywhere else. The Loader passes
+compositor connection the window was made on, which is its name in `/Desktop/Apps`,
+`/Desktop/Tools` or `/Desktop/Services`, or the absolute path it was launched from anywhere else. The Loader passes
 it with each connection (`Provider.connect` in
 [service_registry.capnp](loader/service_registry.capnp)), so a program cannot claim another's
 name or a name of its own choosing. Dialogs float over their parents and are not remembered,

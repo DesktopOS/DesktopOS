@@ -1,7 +1,7 @@
 # OpenSSH port
 
 DesktopOS builds the client half of [OpenSSH 10.6p1](https://www.openssh.com/portable.html)
-from the unmodified submodule in `external/openssh`: `/Desktop/Apps/ssh`, `scp`, `sftp`,
+from the unmodified submodule in `external/openssh`: `/Desktop/Tools/ssh`, `scp`, `sftp`,
 `ssh-add`, `ssh-keygen` and `ssh-keyscan`, in test and production images on both architectures.
 
 ```sh
@@ -62,7 +62,7 @@ so `ssh` can forward Unix-domain sockets named under `/tmp`, which has not been 
 [config.h](config.h) takes the place of what upstream's configure would write. It began as
 configure's output against the [SDK](../../library/sdk.md) and lost what the system does not
 back, since configure only links when cross-compiling and a declared function can still be a
-missing sysdep. Its paths put programs in `/Desktop/Apps` and the shell, for remote commands
+missing sysdep. Its paths put programs in `/Desktop/Tools` and the shell, for remote commands
 started locally, at zsh.
 
 [include/](include) holds the headers configure would write where the system lacks one

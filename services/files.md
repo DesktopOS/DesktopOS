@@ -628,10 +628,10 @@ names at the root give them those paths:
 |---|---|
 | `/dev` | [Devices](#devices), served by [PosixFs](posixfs/posixfs.cpp) as its `dev` source |
 | `/etc` | [Settings files](#settings-files), served by PosixFs as its `etc` source |
-| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database), and `bin` one to `/Desktop/Apps` |
-| `/bin` | A link the namespace makes to `/Desktop/Apps`, so `/bin/sh` is the [system's sh](../ports/zsh/README.md#sh) |
+| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database), and `bin` one to `/Desktop/Tools` |
+| `/bin` | A link the namespace makes to `/Desktop/Tools`, so `/bin/sh` is the [system's sh](../ports/zsh/README.md#sh) |
 
-The Loader starts a program named under `/bin` or `/usr/bin` as the one under `/Desktop/Apps`,
+The Loader starts a program named under `/bin` or `/usr/bin` as the one under `/Desktop/Tools`,
 with its declaration, rather than as a program outside the system's directories; see
 [interpreter lines](../library/loader.md#interpreter-lines).
 

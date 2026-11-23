@@ -54,5 +54,5 @@ program_upstream_sources += {
 }
 program_extra_c_flags += {'curl': curl_flags + ['-I' + curl_root / 'src']}
 program_libraries += {'curl': ['libcurl']}
-app_programs += ['curl']
+tool_programs += ['curl']
 package_manifests += files('curl.json')

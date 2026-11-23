@@ -27,8 +27,8 @@
 namespace desktop::codefiles_test {
 namespace {
 
-// The toybox binary every command in /Desktop/Apps is, which runs the command its name says.
-constexpr const char *kToybox = "/Desktop/Apps/cat";
+// The toybox binary every command in /Desktop/Tools is, which runs the command its name says.
+constexpr const char *kToybox = "/Desktop/Tools/cat";
 
 struct Checks {
   int failures = 0;

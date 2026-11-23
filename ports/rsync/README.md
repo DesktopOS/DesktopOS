@@ -1,6 +1,6 @@
 # rsync port
 
-DesktopOS installs `/Desktop/Apps/rsync`, client and server, in test and production images on
+DesktopOS installs `/Desktop/Tools/rsync`, client and server, in test and production images on
 both architectures. It is [openrsync](https://github.com/kristapsdz/openrsync), the ISC-licensed
 implementation of the rsync protocol, from the unmodified submodule in `external/openrsync`, at
 its main branch of 2026-07-29 (`8235c68`). It speaks protocol 27, which upstream says works with any rsync
@@ -14,7 +14,7 @@ rsync -av /Home/Projects/ user@example.com:backup/projects/
 ```
 
 A remote host needs an rsync on its `PATH`, or `--rsync-path`. rsync starts `ssh` by its bare
-name, which the Loader resolves to `/Desktop/Apps/ssh` ([OpenSSH](../openssh/README.md)); `-e`
+name, which the Loader resolves to `/Desktop/Tools/ssh` ([OpenSSH](../openssh/README.md)); `-e`
 names another remote shell, split at spaces. A local transfer starts `rsync --server` the same
 way, so its server is always this one.
 

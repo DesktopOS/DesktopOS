@@ -101,7 +101,7 @@ foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
   }
   program_link_archives += {name: openssh_libraries}
   program_libraries += {name: ['libcrypto', 'zlib']}
-  app_programs += [name]
+  tool_programs += [name]
   if name in openssh_uses
     quoted_uses = []
     foreach use : openssh_uses[name]

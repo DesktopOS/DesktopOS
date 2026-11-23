@@ -10,14 +10,14 @@
       "title": "Program",
       "description": "What a Terminal runs when it is not given a program: a name the Loader resolves, or a path. Read when a Terminal starts.",
       "minLength": 1,
-      "default": "/Desktop/Apps/zsh"
+      "default": "/Desktop/Tools/zsh"
     },
     "editor": {
       "type": "string",
       "title": "Editor",
       "description": "What a Terminal runs on a text file it is opened with, as from the Files window: a name the Loader resolves, or a path. It is given the file's path, under the same sandbox profile as the program.",
       "minLength": 1,
-      "default": "/Desktop/Apps/vi"
+      "default": "/Desktop/Tools/vi"
     },
     "lineArgument": {
       "type": "string",

@@ -2926,12 +2926,13 @@ int testWindowPresentation() {
   }
   {
     const char *arguments[] = {
-        "Terminal", "/Desktop/Apps/zsh", "-f", "-c",
-        "[[ $HOME == /Home && $PWD == /Home && $PATH == /Desktop/Apps && "
+        "Terminal", "/Desktop/Tools/zsh", "-f", "-c",
+        "[[ $HOME == /Home && $PWD == /Home && $PATH == /Desktop/Tools:/Desktop/Apps && "
         "$TERM == xterm-256color && $COLORTERM == truecolor && $DESKTOP_LAUNCH_TEST == inherited "
         "&& -t 0 && -t 1 && -t 2 ]] || exit 17"};
-    const char *environment[] = {"HOME=/Home", "PATH=/Desktop/Apps", "TERM=xterm-256color",
-                                 "COLORTERM=truecolor", "DESKTOP_LAUNCH_TEST=inherited"};
+    const char *environment[] = {"HOME=/Home", "PATH=/Desktop/Tools:/Desktop/Apps",
+                                 "TERM=xterm-256color", "COLORTERM=truecolor",
+                                 "DESKTOP_LAUNCH_TEST=inherited"};
     base::SpawnRequest request;
     request.name = "Terminal";
     request.arguments = arguments;

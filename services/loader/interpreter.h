@@ -81,11 +81,11 @@ inline InterpreterLine readInterpreterLine(std::string_view file) {
   return line;
 }
 
-// /bin and /usr/bin, the names POSIX programs and scripts give the system's programs, are links to
-// `apps` (services/files.md#posix-names). A path under either is returned under `apps` instead, so
-// /bin/sh starts as the installed sh does, with its declaration; any other path is returned as it
-// is. Names are matched ignoring case, as the volumes match them.
-inline std::string posixProgramPath(std::string_view path, std::string_view apps) {
+// /bin and /usr/bin, the names POSIX programs and scripts give the system's command-line programs,
+// are links to `tools`, /Desktop/Tools (services/files.md#posix-names). A path under either is
+// returned under `tools` instead, so /bin/sh starts as the installed sh does, with its declaration;
+// any other path is returned as it is. Names are matched ignoring case, as the volumes match them.
+inline std::string posixProgramPath(std::string_view path, std::string_view tools) {
   if (!path.starts_with('/')) {
     return std::string(path);
   }
@@ -117,6 +117,6 @@ inline std::string posixProgramPath(std::string_view path, std::string_view apps
   if (rest.find_first_not_of('/') == std::string_view::npos) {
     return std::string(path);
   }
-  return std::string(apps) + std::string(rest);
+  return std::string(tools) + std::string(rest);
 }
 } // namespace desktop::loader

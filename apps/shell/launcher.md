@@ -58,7 +58,7 @@ A program the Open service starts that opens no windows gets a Terminal window o
 With text in the field, the last row is **Run "text"**. It splits the text into words, honoring
 double quotes and backslashes, with no other expansion, and runs them as a command line through the
 Open service, so a command-line program gets a Terminal window of its own. The row moves to the top when the first word names an installed program, one in
-`/Desktop/Apps` or a bundle in `/User/Apps`, and no row matches as a whole name, so `vi notes.txt`
+`/Desktop/Apps` or `/Desktop/Tools` or a bundle in `/User/Apps`, and no row matches as a whole name, so `vi notes.txt`
 followed by Enter runs vi even when a looser match exists. This is how programs without launcher
 entries stay one keystroke away. A command run this way joins usage history under its text, and is
 offered as a row of its own when later text matches it.

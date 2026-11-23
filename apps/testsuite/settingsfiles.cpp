@@ -172,7 +172,7 @@ void mounts(Checks &checks) {
   posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
   const char *arguments[] = {"stat", "-c", "%m", "/Desktop/Data/Posix", nullptr};
   pid_t child = -1;
-  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+  auto error = posix_spawn(&child, "/Desktop/Tools/toybox", &actions, nullptr,
                            const_cast<char *const *>(arguments), nullptr);
   posix_spawn_file_actions_destroy(&actions);
   close(ends[1]);

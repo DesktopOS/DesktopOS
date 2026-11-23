@@ -92,7 +92,7 @@ constexpr const char *kSettingsSource = "etc";
 constexpr const char *kSharedMount = "usr";
 constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 constexpr const char *kProgramsMount = "bin";
-constexpr const char *kProgramsTarget = "/Desktop/Apps";
+constexpr const char *kProgramsTarget = "/Desktop/Tools";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is

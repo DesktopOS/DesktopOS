@@ -43,7 +43,7 @@ program_extra_c_flags += {'jq': jq_flags}
 # Upstream's depth limits allow recursive operations on 10,000 nested values.
 program_stack_sizes += {'jq': 8 * 1024 * 1024}
 program_generated_headers += {'jq': [jq_generated[0], jq_generated[1], jq_generated[2]]}
-app_programs += ['jq']
+tool_programs += ['jq']
 
 # Upstream's interpreter/regex/manual suites run inside the guest, using the same
 # executable installed in production. Fixtures belong only to the test media.

@@ -1296,7 +1296,7 @@ int main(int argc, char *argv[], char *envp[]) {
       }
     }
   }
-  std::string configured = editing.empty() ? "/Desktop/Apps/zsh" : "/Desktop/Apps/vi";
+  std::string configured = editing.empty() ? "/Desktop/Tools/zsh" : "/Desktop/Tools/vi";
   if (const auto *named =
           settings ? settings->get(editing.empty() ? "program" : "editor") : nullptr;
       named && named->isString()) {

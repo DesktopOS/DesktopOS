@@ -75,7 +75,10 @@ namespace {
 
 using desktop::SystemCallError;
 
+// Where the system's programs are: the applications, the command-line programs and helpers, which
+// are no applications of their own (Session::kept), and the services. See library/loader.md.
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
+constexpr std::string_view kToolsDirectory = "/Desktop/Tools";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 
 // The system install, whose programs use only its own libraries. A program anywhere else is in a
@@ -665,8 +668,8 @@ struct Session {
   std::string application;
 
   // Whether it is an application, whose own state services keep under `application`: a program
-  // from the system, or one in a bundle installed in /User/Apps (see installedApplication). Given
-  // its services with each connection as Provider.connect's `kept`.
+  // from the system but a tool in /Desktop/Tools, or one in a bundle installed in /User/Apps (see
+  // installedApplication). Given its services with each connection as Provider.connect's `kept`.
   bool kept = false;
 
   // What the program declares: its catalog declaration's for a program installed in the system's
@@ -1985,7 +1988,7 @@ public:
     desktop::vfs::Opened opened;
     desktop::base::traceBegin(kTrace, "walkToProgram");
     for (auto &candidate : candidates) {
-      candidate = posixProgramPath(candidate, kAppsDirectory);
+      candidate = posixProgramPath(candidate, kToolsDirectory);
       opened = co_await desktop::vfs::openPath(executor_, root, candidate);
       if (opened.status != SystemCallError::kNotFound) {
         path = std::move(candidate);
@@ -2079,7 +2082,8 @@ public:
     }
 
     auto bundle = directory;
-    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) ||
+    auto tool = desktop::filesystem::sameName(directory, kToolsDirectory);
+    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) || tool ||
                      desktop::filesystem::sameName(directory, kServicesDirectory);
     auto bundled = !installed &&
                    desktop::filesystem::sameName(directory.substr(directory.rfind('/') + 1), name);
@@ -2127,8 +2131,9 @@ public:
     }
 
     // Whether it is an application of its own, which services keep state for and which is opened
-    // with a view of its own: a program of the system's, or one in an installed bundle.
-    auto kept = installed ||
+    // with a view of its own: a program of the system's but a tool, which runs as a command line
+    // runs it however it is started, or one in an installed bundle.
+    auto kept = (installed && !tool) ||
                 (bundled && co_await installedApplication(root, bundle, declaration.has_value()));
     Bounds bounds;
     declaration = options.approve(std::move(declaration), bounds.declined);
@@ -2189,7 +2194,7 @@ public:
       co_return false;
     }
     auto name = bundle.substr(bundle.rfind('/') + 1);
-    for (auto directory : {kAppsDirectory, kServicesDirectory}) {
+    for (auto directory : {kAppsDirectory, kToolsDirectory, kServicesDirectory}) {
       auto system = std::string(directory) + '/' + name;
       auto opened = co_await desktop::vfs::openPath(executor_, root, system);
       if (opened.status != SystemCallError::kNotFound) {
@@ -3430,8 +3435,10 @@ private:
     // Both are required parts of an install. Applications are checked against the manifests below;
     // libraries are not read here, so their absence is found now rather than at a later launch.
     std::vector<std::string> applicationFiles;
+    std::vector<std::string> toolFiles;
     std::vector<std::string> libraryFiles;
     if (!co_await listFiles(root, kAppsDirectory, applicationFiles) ||
+        !co_await listFiles(root, kToolsDirectory, toolFiles) ||
         !co_await listFiles(root, kLibrariesDirectory, libraryFiles)) {
       co_return false;
     }
@@ -3485,17 +3492,21 @@ private:
       co_return false;
     }
 
-    // A program providing services is started from Services; one that only uses them, an
-    // application, from Apps.
+    // A program providing services is started from Services; one that only uses them from Apps,
+    // an application, or Tools.
+    auto holds = [](const std::vector<std::string> &files, const std::string &program) {
+      return std::find(files.begin(), files.end(), program) != files.end();
+    };
     for (const auto &declaration : installed) {
-      const auto &files = declaration.services.empty() ? applicationFiles : serviceFiles;
-      if (std::find(files.begin(), files.end(), declaration.program) == files.end()) {
-        desktop::base::logWarning(
-            "The installed catalog declares %s, but %.*s does not hold it.",
-            declaration.program.c_str(),
-            static_cast<int>(
-                (declaration.services.empty() ? kAppsDirectory : kServicesDirectory).size()),
-            (declaration.services.empty() ? kAppsDirectory : kServicesDirectory).data());
+      auto present = declaration.services.empty() ? (holds(applicationFiles, declaration.program) ||
+                                                     holds(toolFiles, declaration.program))
+                                                  : holds(serviceFiles, declaration.program);
+      if (!present) {
+        desktop::base::logWarning("The installed catalog declares %s, but %s does not hold it.",
+                                  declaration.program.c_str(),
+                                  declaration.services.empty()
+                                      ? "neither /Desktop/Apps nor /Desktop/Tools"
+                                      : std::string(kServicesDirectory).c_str());
         co_return false;
       }
     }
@@ -3596,12 +3607,14 @@ private:
                                              std::vector<std::string> arguments = {},
                                              std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
-      // The system's program of a name comes first, so a bundle named like it is never what the
-      // name starts, and any other name goes on to the user volume's bundles. Services come only
+      // The system's program of a name comes first, an application's and then a tool's, so a
+      // bundle named like it is never what the name starts, and any other name goes on to the user
+      // volume's bundles. Services come only
       // from the system install. See library/loader.md#application-bundles.
       std::vector<std::string> candidates{
           std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name};
       if (!service) {
+        candidates.push_back(std::string(kToolsDirectory) + '/' + name);
         candidates.push_back(std::string(kInstalledBundles) + '/' + name + '/' + name);
       }
       co_return co_await startFromNamespace(std::move(candidates), service, grants,

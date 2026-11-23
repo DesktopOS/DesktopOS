@@ -2,7 +2,7 @@
 
 DesktopOS builds [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0) from the
 unmodified submodule in `external/curl`, into `/Desktop/Libraries/libcurl.so` and the
-`/Desktop/Apps/curl` command, in test and production images on both architectures. One change is
+`/Desktop/Tools/curl` command, in test and production images on both architectures. One change is
 made to libcurl, for [logins](#logins).
 
 ```sh
@@ -53,7 +53,7 @@ keys keep-password https://andrew@api.example.com      # the token, on standard 
 curl -n https://api.example.com/user
 ```
 
-libcurl starts `/Desktop/Apps/git-credential-desktop get`, writes it the URL's protocol and host,
+libcurl starts `/Desktop/Tools/git-credential-desktop get`, writes it the URL's protocol and host,
 with the port where it is not the scheme's own, and the user name if the URL gives one, and takes
 the user name and password it answers ([netrc-agent.c](netrc-agent.c)). A file named with
 `--netrc-file` is the only place asked. curl's manifest declares `keys:password`, so the helper has

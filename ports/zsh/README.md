@@ -1,6 +1,6 @@
 # zsh port
 
-The port installs `/Desktop/Apps/zsh` from the pinned upstream source. Local build
+The port installs `/Desktop/Tools/zsh` from the pinned upstream source. Local build
 generation in [zsh-port.py](../../tools/zsh-port.py) replaces Autoconf and target-side
 build tools. It includes shell syntax, variables, functions, builtins, pathname
 expansion, sourced scripts, redirection, pipelines, subshells, command and process substitution,
@@ -25,7 +25,7 @@ first, since the Loader walks none.
 
 ## sh
 
-`/Desktop/Apps/sh` is a link to zsh, which `/bin/sh` reaches too. Started under that name, zsh
+`/Desktop/Tools/sh` is a link to zsh, which `/bin/sh` reaches too. Started under that name, zsh
 emulates a POSIX shell, as upstream's `--emulate sh` does. A script starting `#!/bin/sh` runs as a
 command, since the Loader starts the interpreter a `#!` line names
 ([interpreter lines](../../library/loader.md#interpreter-lines)). One without the line is not run

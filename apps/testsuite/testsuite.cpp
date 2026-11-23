@@ -4954,7 +4954,7 @@ static int useNiceness() {
   }
 
   // toybox nice lowers itself and starts its command, which reports the idle level's value.
-  if (auto child = startNicenessChild("report", "/Desktop/Apps/nice")) {
+  if (auto child = startNicenessChild("report", "/Desktop/Tools/nice")) {
     auto status = statusOf(child);
     if (status != 19 + 20) {
       desktop::base::logError("Niceness: a command under nice -n 15 exited with %d.", status);
@@ -7744,11 +7744,11 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- start:$PWD; "
       "print -- builtin:$DESKTOP_ZSH_TEST; "
       "shell_function() { print -- function:$1; }; shell_function works; "
-      "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
-      "print -- /Desktop/Apps/H*; "
+      "cd /Desktop/Tools || exit 10; print -- cwd:$PWD; "
+      "print -- /Desktop/Tools/H*; "
       "Hello; print -- external:$?; "
       // Relative names with dot components, which the Loader walks only once they are resolved.
-      "./Hello; print -- relative:$?; ../Apps/Hello; print -- parent:$?; "
+      "./Hello; print -- relative:$?; ../Tools/Hello; print -- parent:$?; "
       // A command that is not found fails with 127, and the rest of the list still runs.
       "nothere; print -- not-found:$?; "
       // sh is zsh under another name, found on PATH, which makes it emulate one.
@@ -7760,44 +7760,44 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // Every pipeline stage but the last is a separately launched program. Absolute names are
       // used where zsh has a builtin of the same name, since a builtin before a pipe would have to
       // run beside the shell, in a copy of it.
-      "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
-      "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
-      "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
-      "/Desktop/Apps/printf 'three\\n' | /Desktop/Apps/tr a-z A-Z | "
-      "  /Desktop/Apps/sed 's/^/pipeline-three:/'; "
-      "value=expanded; /Desktop/Apps/printf 'pipeline-arg:%s\\n' \"$value\" | "
-      "  /Desktop/Apps/cat; "
-      "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
-      "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
+      "/Desktop/Tools/printf 'alpha\\nbeta\\n' | "
+      "  /Desktop/Tools/sed 's/^/pipeline-basic:/'; "
+      "/Desktop/Tools/cat | /Desktop/Tools/sed 's/^/pipeline-input:/'; "
+      "/Desktop/Tools/printf 'three\\n' | /Desktop/Tools/tr a-z A-Z | "
+      "  /Desktop/Tools/sed 's/^/pipeline-three:/'; "
+      "value=expanded; /Desktop/Tools/printf 'pipeline-arg:%s\\n' \"$value\" | "
+      "  /Desktop/Tools/cat; "
+      "/Desktop/Tools/printf '%s\\n' /Desktop/Tools/H* | "
+      "  /Desktop/Tools/sed 's#^#pipeline-glob:#'; "
       // More than the relay's 64 KB capacity, showing that writer and reader make progress
       // together rather than the shell buffering a command's entire output.
-      "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
-      "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
+      "/Desktop/Tools/seq 1 20000 | /Desktop/Tools/wc -l | "
+      "  /Desktop/Tools/sed 's/^/pipeline-large:/'; "
       // head closes its input while yes is still writing. yes's next write raises SIGPIPE, which
       // ends it with 141.
-      "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
-      "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
+      "/Desktop/Tools/yes early | /Desktop/Tools/head -n 1 | "
+      "  /Desktop/Tools/sed 's/^/pipeline-early:/'; "
       "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
       // The diagnostic starts on stderr, and |& redirects it into sed's stdin.
-      "/Desktop/Apps/ls /definitely-not-present |& "
-      "  /Desktop/Apps/sed 's/^/pipeline-stderr:/'; "
-      "/Desktop/Apps/false | /Desktop/Apps/true; "
+      "/Desktop/Tools/ls /definitely-not-present |& "
+      "  /Desktop/Tools/sed 's/^/pipeline-stderr:/'; "
+      "/Desktop/Tools/false | /Desktop/Tools/true; "
       "print -- pipeline-status:${(j:,:)pipestatus}:$?; "
-      "setopt pipefail; /Desktop/Apps/false | /Desktop/Apps/true; "
+      "setopt pipefail; /Desktop/Tools/false | /Desktop/Tools/true; "
       "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
-      "! /Desktop/Apps/true | /Desktop/Apps/false; "
+      "! /Desktop/Tools/true | /Desktop/Tools/false; "
       "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
       // A builtin before a pipe runs first, in this shell, and the next stage reads what it wrote.
-      "print -l one two | /Desktop/Apps/wc -l | /Desktop/Apps/sed 's/^ "
+      "print -l one two | /Desktop/Tools/wc -l | /Desktop/Tools/sed 's/^ "
       "*/pipeline-builtin-first:/'; "
-      "{ print inner; /Desktop/Apps/printf 'nested\\n' | /Desktop/Apps/cat } | "
-      "  /Desktop/Apps/sed 's/^/pipeline-compound-first:/'; "
+      "{ print inner; /Desktop/Tools/printf 'nested\\n' | /Desktop/Tools/cat } | "
+      "  /Desktop/Tools/sed 's/^/pipeline-compound-first:/'; "
       // A stage that is not found reports 127, as its child would have, and the rest still run.
-      "/Desktop/Apps/not-there | /Desktop/Apps/true; "
+      "/Desktop/Apps/not-there | /Desktop/Tools/true; "
       "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
       // The last stage runs in this shell, as upstream runs it, so it can be a builtin whose
       // variable outlives the pipeline.
-      "/Desktop/Apps/printf 'read-last\\n' | read last; print -- pipeline-builtin-last:$last; "
+      "/Desktop/Tools/printf 'read-last\\n' | read last; print -- pipeline-builtin-last:$last; "
       // Redirection. The shell applies it to its own descriptors, as upstream does, and the
       // launcher gives a child whatever descriptors 0, 1 and 2 have become, so builtins, compound
       // commands and external commands all redirect the same way. The test creates the directory
@@ -7819,20 +7819,20 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // The line showing fixfds() restored descriptor 1. Everything after it in the capture shows
       // the same, but this line identifies it.
       "print -- redir-restored; "
-      "/Desktop/Apps/sed 's/^/redir-in:/' < $dir/out; "
-      "/Desktop/Apps/printf 'copied\\n' > $dir/copied; "
+      "/Desktop/Tools/sed 's/^/redir-in:/' < $dir/out; "
+      "/Desktop/Tools/printf 'copied\\n' > $dir/copied; "
       "read copied < $dir/copied; print -- redir-copied:$copied; "
-      "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors; "
+      "/Desktop/Tools/ls /definitely-not-present 2> $dir/errors; "
       "print -- redir-status:$?; "
       "read failure < $dir/errors; print -- redir-stderr:${failure:+seen}; "
-      "/Desktop/Apps/ls /definitely-not-present > $dir/merged 2>&1; "
+      "/Desktop/Tools/ls /definitely-not-present > $dir/merged 2>&1; "
       "read merged < $dir/merged; print -- redir-merged:${merged:+seen}; "
       // Both ends of one child, neither of them this shell's.
-      "/Desktop/Apps/cat < $dir/out > $dir/session; "
+      "/Desktop/Tools/cat < $dir/out > $dir/session; "
       "{ read through } < $dir/session; print -- redir-through:$through; "
       // A closed descriptor. The child gets a stream that discards writes rather than one where
       // writes fail, unlike POSIX; see ports/zsh/README.md.
-      "/Desktop/Apps/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
+      "/Desktop/Tools/printf 'discarded\\n' >&-; print -- redir-closed:$?; "
       // MULTIOS is off, so the last redirection wins rather than a tee being forked.
       "print -- last > $dir/out > $dir/appended; "
       "read multios < $dir/appended; print -- redir-multios:$multios; "
@@ -7840,8 +7840,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // into, which would have to run beside it, is rejected before anything is opened. Under
       // eval, since the diagnostic is an error, which would end a -c script; eval recovers so the
       // rest can run.
-      "/Desktop/Apps/sed 's/^/redir-substitution:/' < <(print -- read); "
-      "eval 'print -- lost > $dir/unopened > >(/Desktop/Apps/cat)'; refused=$?; "
+      "/Desktop/Tools/sed 's/^/redir-substitution:/' < <(print -- read); "
+      "eval 'print -- lost > $dir/unopened > >(/Desktop/Tools/cat)'; refused=$?; "
       "[[ -e $dir/unopened ]] && opened=opened || opened=unopened; "
       "print -- redir-output-substitution:$refused:$opened; "
       // A subshell runs in this shell, its redirection around it.
@@ -7850,7 +7850,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // A here-string and a here-document, one path in zsh, implemented here as an in-memory
       // descriptor rather than a temporary file.
       "read here <<< 'string'; print -- redir-herestring:$here; "
-      "/Desktop/Apps/sed 's/^/redir-heredoc:/' <<EOF\n"
+      "/Desktop/Tools/sed 's/^/redir-heredoc:/' <<EOF\n"
       "first\n"
       "second\n"
       "EOF\n"
@@ -7859,7 +7859,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "beta\n"
       "EOF\n"
       "print -- redir-heredoc-read:$one:$two; "
-      "/Desktop/Apps/cat <<EOF > $dir/here\n"
+      "/Desktop/Tools/cat <<EOF > $dir/here\n"
       "written\n"
       "EOF\n"
       "read stored < $dir/here; print -- redir-heredoc-file:$stored; "
@@ -7867,7 +7867,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // the usual one: save a copy of the descriptor first. A child launched in between gets the
       // file, since the launcher asks what descriptor 1 is now.
       "exec 3>&1; exec > $dir/session; "
-      "print -- session-builtin; /Desktop/Apps/printf 'session-child\\n'; "
+      "print -- session-builtin; /Desktop/Tools/printf 'session-child\\n'; "
       "exec 1>&3 3>&-; "
       "{ read builtinLine; read childLine } < $dir/session; "
       "print -- redir-exec:$builtinLine:$childLine; "
@@ -7876,30 +7876,30 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "[[ -t 1 ]] && print -- tty-shell:yes || print -- tty-shell:no; "
       "{ [[ -t 1 ]] && print -- yes || print -- no } > $dir/out; "
       "read watched < $dir/out; print -- tty-file:$watched; "
-      "/Desktop/Apps/tty | /Desktop/Apps/sed 's/^/tty-piped:/'; "
+      "/Desktop/Tools/tty | /Desktop/Tools/sed 's/^/tty-piped:/'; "
       // A pipeline stage's own redirections, which the collector opens before launching any stage:
       // the shell has not become any of these processes, so it cannot use its own descriptors for
       // them.
       "print -- gamma > $dir/out; print -- delta >> $dir/out; "
-      "/Desktop/Apps/cat < $dir/out | /Desktop/Apps/sed 's/^/stage-in:/'; "
-      "/Desktop/Apps/printf 'piped\\n' | /Desktop/Apps/tr a-z A-Z > $dir/copied; "
+      "/Desktop/Tools/cat < $dir/out | /Desktop/Tools/sed 's/^/stage-in:/'; "
+      "/Desktop/Tools/printf 'piped\\n' | /Desktop/Tools/tr a-z A-Z > $dir/copied; "
       "read piped < $dir/copied; print -- stage-out:$piped; "
-      "/Desktop/Apps/sed 's/^/stage-here:/' <<EOF | /Desktop/Apps/cat\n"
+      "/Desktop/Tools/sed 's/^/stage-here:/' <<EOF | /Desktop/Tools/cat\n"
       "document\n"
       "EOF\n"
-      "/Desktop/Apps/ls /definitely-not-present 2> $dir/errors | /Desktop/Apps/cat; "
+      "/Desktop/Tools/ls /definitely-not-present 2> $dir/errors | /Desktop/Tools/cat; "
       "read staged < $dir/errors; print -- stage-error:${staged:+seen}; "
-      "/Desktop/Apps/ls /definitely-not-present |& /Desktop/Apps/sed 's/^/stage-merged:/' "
+      "/Desktop/Tools/ls /definitely-not-present |& /Desktop/Tools/sed 's/^/stage-merged:/' "
       "  > $dir/merged; "
       "read staged < $dir/merged; print -- stage-merged-file:${staged:+seen}; "
       // A middle stage's output redirected: the file wins over the pipe, as the last redirection
       // does with MULTIOS off, and the next stage reads nothing.
-      "/Desktop/Apps/printf 'middle\\n' > $dir/session | /Desktop/Apps/wc -l | "
-      "  /Desktop/Apps/sed 's/^ */stage-middle:/'; "
+      "/Desktop/Tools/printf 'middle\\n' > $dir/session | /Desktop/Tools/wc -l | "
+      "  /Desktop/Tools/sed 's/^ */stage-middle:/'; "
       "read middle < $dir/session; print -- stage-middle-file:$middle; "
       // In the background, and waited for. Output to a file, so it cannot interleave with this
       // shell's.
-      "/Desktop/Apps/printf 'background\\n' > $dir/background & wait $!; "
+      "/Desktop/Tools/printf 'background\\n' > $dir/background & wait $!; "
       "print -- background-status:$?; read background < $dir/background; "
       "print -- background:$background; "
       // A builtin, function or compound command in the background runs here, to completion, as a
@@ -7917,36 +7917,36 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "word=$'\\u00e9t\\u00e9'; print -- multibyte:${#word}:${(U)word}; "
       // Toybox commands that replace or remove files: sed -i writes a temporary file beside the
       // original and renames it over it, and find -delete removes depth first with unlinkat.
-      "print -- before > $dir/edited; /Desktop/Apps/sed -i 's/before/after/' $dir/edited; "
+      "print -- before > $dir/edited; /Desktop/Tools/sed -i 's/before/after/' $dir/edited; "
       "read edited < $dir/edited; print -- sed-in-place:$edited; "
-      "/Desktop/Apps/mkdir -p $dir/tree/inner; print -- leaf > $dir/tree/inner/leaf; "
-      "/Desktop/Apps/find $dir/tree -delete; "
+      "/Desktop/Tools/mkdir -p $dir/tree/inner; print -- leaf > $dir/tree/inner/leaf; "
+      "/Desktop/Tools/find $dir/tree -delete; "
       "[[ -e $dir/tree ]] && print -- find-delete:left || print -- find-delete:gone; "
       // And awk, selecting a field by another's value.
-      "print -l 'one true' 'two false' | /Desktop/Apps/awk '$2 == \"true\" {print \"awk:\" $1}'; "
+      "print -l 'one true' 'two false' | /Desktop/Tools/awk '$2 == \"true\" {print \"awk:\" $1}'; "
       // Toybox restarting itself in a child, as it does without fork: cpio -p copies by writing an
       // archive to a copy of itself in the target directory, and tar reading a compressed stream
       // it cannot seek back in feeds the decompressor and unpacks its output in another
       // (ports/toybox/README.md#starting-children).
-      "/Desktop/Apps/mkdir $dir/cpio-copy; "
-      "(cd /Desktop/Test && print Sectors.txt | /Desktop/Apps/cpio -pd $dir/cpio-copy); "
-      "/Desktop/Apps/cmp $dir/cpio-copy/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
+      "/Desktop/Tools/mkdir $dir/cpio-copy; "
+      "(cd /Desktop/Test && print Sectors.txt | /Desktop/Tools/cpio -pd $dir/cpio-copy); "
+      "/Desktop/Tools/cmp $dir/cpio-copy/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
       "cpio-pass:same; "
-      "/Desktop/Apps/tar czf $dir/packed.tgz -C /Desktop/Test Sectors.txt; "
-      "/Desktop/Apps/mkdir $dir/untarred; "
-      "/Desktop/Apps/cat $dir/packed.tgz | /Desktop/Apps/tar x -C $dir/untarred; "
-      "/Desktop/Apps/cmp $dir/untarred/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
+      "/Desktop/Tools/tar czf $dir/packed.tgz -C /Desktop/Test Sectors.txt; "
+      "/Desktop/Tools/mkdir $dir/untarred; "
+      "/Desktop/Tools/cat $dir/packed.tgz | /Desktop/Tools/tar x -C $dir/untarred; "
+      "/Desktop/Tools/cmp $dir/untarred/Sectors.txt /Desktop/Test/Sectors.txt && print -- "
       "tar-piped:same; "
       // netcat accepting one connection on loopback and serving it to httpd, a child given the
       // connection as its standard streams, and wget fetching through them. wget tries again
       // until netcat listens, and timeout ends netcat if nothing ever connects.
-      "/Desktop/Apps/timeout 30 /Desktop/Apps/nc -s 127.0.0.1 -l -p 8123 "
-      "/Desktop/Apps/httpd /Desktop/Test & served=$!; "
+      "/Desktop/Tools/timeout 30 /Desktop/Tools/nc -s 127.0.0.1 -l -p 8123 "
+      "/Desktop/Tools/httpd /Desktop/Test & served=$!; "
       "for try in 1 2 3 4 5 6 7 8 9 10; do "
-      "/Desktop/Apps/wget -O $dir/fetched http://127.0.0.1:8123/Sectors.txt 2>/dev/null && break; "
-      "/Desktop/Apps/sleep 0.2; done; "
+      "/Desktop/Tools/wget -O $dir/fetched http://127.0.0.1:8123/Sectors.txt 2>/dev/null && break; "
+      "/Desktop/Tools/sleep 0.2; done; "
       "wait $served; print -- netcat-served:$?; "
-      "/Desktop/Apps/cmp $dir/fetched /Desktop/Test/Sectors.txt && print -- wget-fetched:same; "
+      "/Desktop/Tools/cmp $dir/fetched /Desktop/Test/Sectors.txt && print -- wget-fetched:same; "
       // :A follows a symbolic link on the system volume, through the C library's readlink.
       "link=/Desktop/Test/Relative.txt; print -- link-resolved:${link:A}; "
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
@@ -7977,11 +7977,11 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // into words without its trailing newlines, the status of what ran, and what a subshell keeps
       // to itself: an exit, a break, the working directory, the parameters it declares and the
       // shell's own output.
-      "print -- subst-external:$(/Desktop/Apps/printf 'one\\ntwo\\n'); "
+      "print -- subst-external:$(/Desktop/Tools/printf 'one\\ntwo\\n'); "
       "lines=(\"${(@f)$(print -l a b)}\"); print -- subst-lines:${#lines}:${(j:,:)lines}; "
       "print -- subst-backtick:`print tick`; "
       "print -- subst-nested:$(print outer-$(print inner)); "
-      "out=$(/Desktop/Apps/false); print -- subst-status:$?; "
+      "out=$(/Desktop/Tools/false); print -- subst-status:$?; "
       "out=$(print kept; exit 3); print -- subst-exit:$?:$out; "
       "for word in a b; do out=$(break); print -- subst-loop:$word; done; "
       "here=$PWD; out=$(cd /Desktop/Apps && typeset inner=set && print $PWD); "
@@ -7994,43 +7994,43 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // and through a function, which the files outlast, and `< <(...)` is the file itself. Its
       // status is not $?, the file is gone once the job that named it is done, and =(...) is given
       // $TMPSUFFIX. =(<<<string) holds the string. >(...) is still rejected.
-      "/Desktop/Apps/paste -d , <(print -- procsubst-names) =(print -- equals); "
-      "pasted() { /Desktop/Apps/paste -d , $@ }; "
+      "/Desktop/Tools/paste -d , <(print -- procsubst-names) =(print -- equals); "
+      "pasted() { /Desktop/Tools/paste -d , $@ }; "
       "pasted <(print -- procsubst-function) =(print -- kept); "
       "while read word; do print -- procsubst-while:$word; done < <(print -l a b); "
       "read line < <(print -- builtin); print -- procsubst-read:$line; "
       "source <(print -- 'sourced=yes'); print -- procsubst-source:$sourced; "
-      "/Desktop/Apps/true <(print kept; exit 3); print -- procsubst-status:$?; "
+      "/Desktop/Tools/true <(print kept; exit 3); print -- procsubst-status:$?; "
       "name=$(print -- <(true)); [[ -e $name ]] && print -- procsubst-removed:no || "
       "  print -- procsubst-removed:${name:h}; "
       "TMPSUFFIX=.txt; name=$(print -- =(true)); print -- procsubst-suffix:${name:e}; "
       "unset TMPSUFFIX; "
-      "/Desktop/Apps/cat =(<<< procsubst-herestring); "
-      "eval '/Desktop/Apps/cat >(true)'; print -- procsubst-output:$?; "
+      "/Desktop/Tools/cat =(<<< procsubst-herestring); "
+      "eval '/Desktop/Tools/cat >(true)'; print -- procsubst-output:$?; "
       // A subshell, run in this shell where upstream forks one, keeps the same to itself as a
       // command substitution does, and its status is the job's.
       "here=$PWD; ( cd /Desktop/Apps; typeset inner=set; print -- subshell:$PWD; exit 4 ); "
       "print -- subshell-status:$?:${PWD:t}:${inner:-unset}; "
       "for word in a b; do ( break ); print -- subshell-loop:$word; done; "
       "print -- piped | ( read line; print -- subshell-last:$line ); "
-      "( print -- first; /Desktop/Apps/printf 'second\\n' ) | /Desktop/Apps/sed "
+      "( print -- first; /Desktop/Tools/printf 'second\\n' ) | /Desktop/Tools/sed "
       "'s/^/subshell-first:/'; "
       "print -- subshell-nested:$( (print inner) ); "
       // A builtin, function or compound command before a pipe joins the pipeline's job as an
       // ended process, so its status is in $pipestatus and the last stage's is $?.
-      "print -- x | /Desktop/Apps/false; print -- pipeline-cursh-status:${(j:,:)pipestatus}:$?; "
-      "false | /Desktop/Apps/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
-      "inner() { print -- function-piped }; outer() { inner | /Desktop/Apps/sed 's/^/nested-/' }; "
+      "print -- x | /Desktop/Tools/false; print -- pipeline-cursh-status:${(j:,:)pipestatus}:$?; "
+      "false | /Desktop/Tools/true; print -- pipeline-cursh-first:${(j:,:)pipestatus}:$?; "
+      "inner() { print -- function-piped }; outer() { inner | /Desktop/Tools/sed 's/^/nested-/' }; "
       "outer; print -- pipeline-nested-status:$?; "
       // fc writes the lines it edits to a temporary file, which the editor changes and the shell
       // then runs. With no history file read, the last line added counts as the one being typed,
       // which fc leaves out.
       "print -s 'print -- fc-edited:before'; print -s current; "
-      "fc -e '/Desktop/Apps/sed -i s/before/after/'; print -- fc-status:$?; "
+      "fc -e '/Desktop/Tools/sed -i s/before/after/'; print -- fc-status:$?; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
-  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(0, "PATH=/Desktop/Tools:/Desktop/Apps");
   // A HOME deliberately different from where the shell starts, which makes the check above
   // meaningful, since zsh prefers $HOME when it cannot tell the two apart.
   environment.set(1, "HOME=/");
@@ -8118,8 +8118,8 @@ static int useZsh() {
       "start:/Desktop",
       "builtin:passed",
       "function:works",
-      "cwd:/Desktop/Apps",
-      "/Desktop/Apps/Hello",
+      "cwd:/Desktop/Tools",
+      "/Desktop/Tools/Hello",
       "Hello from Hello",
       "external:7",
       "relative:7",
@@ -8138,7 +8138,7 @@ static int useZsh() {
       "pipeline-input:inherited",
       "pipeline-three:THREE",
       "pipeline-arg:expanded",
-      "pipeline-glob:/Desktop/Apps/Hello",
+      "pipeline-glob:/Desktop/Tools/Hello",
       "pipeline-large:20000",
       "pipeline-early:early",
       "pipeline-early-status:141,0,0:0",
@@ -8472,76 +8472,77 @@ static int useZle() {
   // and still edits did not do that to itself.
   using Step = ScriptedTerminal::Step;
   ScriptedTerminal terminal(
-      executor, {
-                    Step{"print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"},
-                    // The first TAB loads zsh/compctl and completes a builtin command name. No
-                    // space follows it: an accepted command completion supplies its own.
-                    Step{"ec\tcompletion-command\r"},
-                    // A command argument takes the default file-completion path. basename makes
-                    // what ran distinct from the completed path ZLE drew on the line.
-                    Step{"basename /Desktop/Test/Rel\t\r"},
-                    Step{"/Desktop/Apps/true\r"},
-                    // The interrupt character typed while a command runs ends it with 130.
-                    Step{"/Desktop/Apps/sleep 100\r"},
-                    Step{"", true},
-                    Step{"echo foreground:$?\r"},
-                    Step{"/Desktop/Apps/sleep 100 | /Desktop/Apps/sleep 100\r"},
-                    Step{"", true},
-                    Step{"echo pipeline:${(j:,:)pipestatus}:$?\r"},
-                    Step{"/Desktop/Apps/sleep 100 < /Desktop/Test/Relative.txt\r"},
-                    Step{"", true},
-                    Step{"echo redirected:$?\r"},
-                    // Job control: Ctrl-Z stops the command, which then waits in the job table to
-                    // be continued in the background and brought back, where Ctrl-C ends it.
-                    Step{"/Desktop/Apps/sleep 100\r"},
-                    Step{"\32", true},
-                    Step{"jobs\r"},
-                    Step{"bg\r"},
-                    Step{"fg\r"},
-                    Step{"", true},
-                    Step{"echo resumed:$?\r"},
-                    Step{"/Desktop/Apps/true &\r"},
-                    Step{"wait; echo waited:$?\r"},
-                    Step{"echo $((6*7))\r"},
-                    Step{"\33[A\r"},
-                    // Typed once the editor has read the line and waits for more, the interrupt
-                    // character abandons the line, and the command after it proves the editor
-                    // remains usable. Typed in one write with the line, it would be the terminal
-                    // that dropped the line, before the editor read any of it.
-                    Step{"echo should-not-run"},
-                    Step{"\3"},
-                    Step{"echo after-interrupt\r"},
-                    // Delete is CSI 3 ~ from the terminal. It removes the character at the cursor
-                    // rather than inserting the trailing tilde into the command.
-                    Step{"echo delete:ab\33[D\33[3~\r"},
-                    // Home and End are CSI H and CSI F: the line is typed out of order, and only
-                    // reads as a command once both have moved the cursor.
-                    Step{"ho first\33[Hec\33[F-last\r"},
-                    // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
-                    Step{"echo one three\33[1;3Dtwo \r"},
-                    Step{"echo xb\33[H\33[1;5Ca\r"},
-                    // compinit's function library: an option name is what only its _setopt
-                    // completes, and the dump it writes is what later shells start from.
-                    Step{"autoload -Uz compinit && compinit -d /tmp/zcompdump\r"},
-                    Step{"setopt pipefai\t\r"},
-                    Step{"print -- compinit:$options[pipefail]:$_comps[setopt]\r"},
-                    Step{"[[ -s /tmp/zcompdump ]] && print -- compinit-dumped\r"},
-                    // _cat asks `cat --version` which variant it is, through a command
-                    // substitution, before completing the file name.
-                    Step{"cat /Desktop/Test/Rel\t > /dev/null && print -- cat-completed\r"},
-                    // bashcompinit, which oh-my-zsh loads, gives bash's complete and compgen over
-                    // compinit: the word list complete is given is what frob's argument completes
-                    // from.
-                    Step{"autoload -U +X bashcompinit && bashcompinit\r"},
-                    Step{"frob() { print -- bashcomp:$1 }; complete -W 'alpha beta' frob\r"},
-                    Step{"frob al\t\r"},
-                    // The system's settings, which a user's .zshrc sources, parse.
-                    Step{"/Desktop/Apps/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
-                    // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
-                    Step{"echo xy\33[D\4\r"},
-                    // On an empty line the same byte tells ZLE to exit.
-                    Step{"\4"},
-                });
+      executor,
+      {
+          Step{"print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"},
+          // The first TAB loads zsh/compctl and completes a builtin command name. No
+          // space follows it: an accepted command completion supplies its own.
+          Step{"ec\tcompletion-command\r"},
+          // A command argument takes the default file-completion path. basename makes
+          // what ran distinct from the completed path ZLE drew on the line.
+          Step{"basename /Desktop/Test/Rel\t\r"},
+          Step{"/Desktop/Tools/true\r"},
+          // The interrupt character typed while a command runs ends it with 130.
+          Step{"/Desktop/Tools/sleep 100\r"},
+          Step{"", true},
+          Step{"echo foreground:$?\r"},
+          Step{"/Desktop/Tools/sleep 100 | /Desktop/Tools/sleep 100\r"},
+          Step{"", true},
+          Step{"echo pipeline:${(j:,:)pipestatus}:$?\r"},
+          Step{"/Desktop/Tools/sleep 100 < /Desktop/Test/Relative.txt\r"},
+          Step{"", true},
+          Step{"echo redirected:$?\r"},
+          // Job control: Ctrl-Z stops the command, which then waits in the job table to
+          // be continued in the background and brought back, where Ctrl-C ends it.
+          Step{"/Desktop/Tools/sleep 100\r"},
+          Step{"\32", true},
+          Step{"jobs\r"},
+          Step{"bg\r"},
+          Step{"fg\r"},
+          Step{"", true},
+          Step{"echo resumed:$?\r"},
+          Step{"/Desktop/Tools/true &\r"},
+          Step{"wait; echo waited:$?\r"},
+          Step{"echo $((6*7))\r"},
+          Step{"\33[A\r"},
+          // Typed once the editor has read the line and waits for more, the interrupt
+          // character abandons the line, and the command after it proves the editor
+          // remains usable. Typed in one write with the line, it would be the terminal
+          // that dropped the line, before the editor read any of it.
+          Step{"echo should-not-run"},
+          Step{"\3"},
+          Step{"echo after-interrupt\r"},
+          // Delete is CSI 3 ~ from the terminal. It removes the character at the cursor
+          // rather than inserting the trailing tilde into the command.
+          Step{"echo delete:ab\33[D\33[3~\r"},
+          // Home and End are CSI H and CSI F: the line is typed out of order, and only
+          // reads as a command once both have moved the cursor.
+          Step{"ho first\33[Hec\33[F-last\r"},
+          // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
+          Step{"echo one three\33[1;3Dtwo \r"},
+          Step{"echo xb\33[H\33[1;5Ca\r"},
+          // compinit's function library: an option name is what only its _setopt
+          // completes, and the dump it writes is what later shells start from.
+          Step{"autoload -Uz compinit && compinit -d /tmp/zcompdump\r"},
+          Step{"setopt pipefai\t\r"},
+          Step{"print -- compinit:$options[pipefail]:$_comps[setopt]\r"},
+          Step{"[[ -s /tmp/zcompdump ]] && print -- compinit-dumped\r"},
+          // _cat asks `cat --version` which variant it is, through a command
+          // substitution, before completing the file name.
+          Step{"cat /Desktop/Test/Rel\t > /dev/null && print -- cat-completed\r"},
+          // bashcompinit, which oh-my-zsh loads, gives bash's complete and compgen over
+          // compinit: the word list complete is given is what frob's argument completes
+          // from.
+          Step{"autoload -U +X bashcompinit && bashcompinit\r"},
+          Step{"frob() { print -- bashcomp:$1 }; complete -W 'alpha beta' frob\r"},
+          Step{"frob al\t\r"},
+          // The system's settings, which a user's .zshrc sources, parse.
+          Step{"/Desktop/Tools/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
+          // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
+          Step{"echo xy\33[D\4\r"},
+          // On an empty line the same byte tells ZLE to exit.
+          Step{"\4"},
+      });
   if (!terminal.valid()) {
     debugf("  no pseudoterminal could be made.\n");
     return 1;
@@ -8553,8 +8554,8 @@ static int useZle() {
   transport.start();
   desktop::base::Process child;
   executor.spawn(launchOnTerminal(executor, loader, terminal.terminal(), {"zsh"},
-                                  {"PATH=/Desktop/Apps", "HOME=/", "TERM=xterm-256color",
-                                   "PWD=/Desktop", "COLORTERM=truecolor"},
+                                  {"PATH=/Desktop/Tools:/Desktop/Apps", "HOME=/",
+                                   "TERM=xterm-256color", "PWD=/Desktop", "COLORTERM=truecolor"},
                                   child, failures));
   executor.run();
   long code = -1;
@@ -8628,8 +8629,8 @@ static int useZle() {
     debugf("  Ctrl-C did not terminate every foreground pipeline stage with status 130.\n");
     ++failures;
   }
-  if ((text.find("suspended  /Desktop/Apps/sleep 100") == std::string::npos) ||
-      (text.find("continued  /Desktop/Apps/sleep 100") == std::string::npos) ||
+  if ((text.find("suspended  /Desktop/Tools/sleep 100") == std::string::npos) ||
+      (text.find("continued  /Desktop/Tools/sleep 100") == std::string::npos) ||
       !hasOutputLine("resumed:130") || !hasOutputLine("waited:0")) {
     debugf("  Ctrl-Z, jobs, bg, fg and & did not stop, list, continue and resume jobs.\n");
     ++failures;
@@ -8704,7 +8705,7 @@ static int useZle() {
 //
 // The image is named by argv[0], as a shell does, which makes both ways of reaching a command the
 // same launch: "toybox" is the multicall binary with the command in argv[1], and every other name
-// in /Desktop/Apps is a link to that binary, which reads the name from argv[0].
+// in /Desktop/Tools is a link to that binary, which reads the name from argv[0].
 static desktop::base::Task
 toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                desktop::ChannelHandle output, desktop::ChannelHandle errors,
@@ -8718,7 +8719,7 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
   }
 
   auto environment = request.initEnvironment(4);
-  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(0, "PATH=/Desktop/Tools:/Desktop/Apps");
   environment.set(1, "TERM=dumb");
   const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
   environment.set(2, temporaryDirectory.c_str());
@@ -10921,7 +10922,7 @@ static int usePython() {
 
 // The statistics utilities, run as a shell would run them.
 //
-// runToybox launches whatever argv[0] names in /Desktop/Apps, so it launches these as readily as
+// runToybox launches whatever argv[0] names in /Desktop/Tools, so it launches these as readily as
 // toybox commands. This covers what the host test cannot: that each program links, starts, reaches
 // the service and prints what was asked. Output is not compared exactly, since the figures come
 // from a running machine, so the checks target the stable parts.
@@ -10950,7 +10951,7 @@ static int usePosixAdditions() {
     posix_spawn_file_actions_init(&actions);
     arrange(actions, ends[1]);
     arguments.push_back(nullptr);
-    char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+    char *environment[] = {const_cast<char *>("PATH=/Desktop/Tools:/Desktop/Apps"), nullptr};
     pid_t child = -1;
     int error = posix_spawnp(&child, arguments.front(), &actions, nullptr,
                              const_cast<char *const *>(arguments.data()), environment);
@@ -11031,9 +11032,9 @@ static int usePosixAdditions() {
                             output.c_str());
     ++failures;
   }
-  output = where({"./Apps/toybox", "pwd"}, {"/Desktop"});
+  output = where({"./Tools/toybox", "pwd"}, {"/Desktop"});
   if (code != 0 || output != "/Desktop\n") {
-    desktop::base::logError("posix_spawn ./Apps/toybox from /Desktop exited %d with \"%s\".", code,
+    desktop::base::logError("posix_spawn ./Tools/toybox from /Desktop exited %d with \"%s\".", code,
                             output.c_str());
     ++failures;
   }
@@ -11055,8 +11056,8 @@ static int usePosixAdditions() {
 
   // A program's mode says it can be run, as access(X_OK) does, so a PATH search by mode finds it.
   struct stat program{};
-  if (stat("/Desktop/Apps/toybox", &program) || !S_ISREG(program.st_mode) ||
-      !(program.st_mode & S_IXUSR) || access("/Desktop/Apps/toybox", X_OK)) {
+  if (stat("/Desktop/Tools/toybox", &program) || !S_ISREG(program.st_mode) ||
+      !(program.st_mode & S_IXUSR) || access("/Desktop/Tools/toybox", X_OK)) {
     desktop::base::logError("toybox's mode is %o, not executable.",
                             static_cast<unsigned>(program.st_mode));
     ++failures;
@@ -11738,7 +11739,7 @@ static int useBundles() {
   expect({"BundleFixture"}, 1,
          "a bare name starts the system's program, not a bundle named like it");
   expect({"/User/Apps/BundleFixture/BundleFixture"}, 42, "a bundle launched by path");
-  expect({"/Desktop/Apps/BundleFixture"}, 1, "a system program never sees a bundle's library");
+  expect({"/Desktop/Tools/BundleFixture"}, 1, "a system program never sees a bundle's library");
   expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
   expect({"UiFixture"}, 0, "a bundle built with the SDK against libui and Skia");
   expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
@@ -11880,9 +11881,10 @@ static std::string runOnTerminal(const std::vector<std::string> &command, std::s
   transport.start();
   desktop::base::Process child;
   const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
-  executor.spawn(launchOnTerminal(executor, loader, terminal.terminal(), command,
-                                  {"PATH=/Desktop/Apps", "TERM=xterm-256color", temporaryDirectory},
-                                  child, failures, input));
+  executor.spawn(launchOnTerminal(
+      executor, loader, terminal.terminal(), command,
+      {"PATH=/Desktop/Tools:/Desktop/Apps", "TERM=xterm-256color", temporaryDirectory}, child,
+      failures, input));
   executor.run();
   if (child.valid()) {
     executor.spawn(runScript(executor, terminal, child, 30, code));
@@ -11945,12 +11947,12 @@ static int useToybox() {
       {"cat", {"toybox", "cat", "/Desktop/Settings/System/Log.schema.json"}, "\"level\"", 0},
 
       // Listing a directory, walking the namespace a component at a time.
-      {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
+      {"ls", {"toybox", "ls", "/Desktop/Tools"}, "toybox", 0},
 
-      // Tests the links. No "toybox" prefix: the Loader is asked for /Desktop/Apps/ls, follows the
+      // Tests the links. No "toybox" prefix: the Loader is asked for /Desktop/Tools/ls, follows the
       // link to the multicall binary, and the binary runs ls because that is the name it was
       // started under.
-      {"ls under its own name", {"ls", "/Desktop/Apps"}, "whoami", 0},
+      {"ls under its own name", {"ls", "/Desktop/Tools"}, "whoami", 0},
 
       // Tests openat(). find walks with lib/dirtree.c, which opens each directory relative to its
       // parent's descriptor and fstatat()s each entry against it, which needs the Openat sysdep and
@@ -14975,7 +14977,7 @@ static int samplesARunningSystem() {
   });
 
   long code = 0;
-  auto output = runToybox({"/Desktop/Apps/sample", "-t", "2", "-c", "sample,sched", "-o", path},
+  auto output = runToybox({"/Desktop/Tools/sample", "-t", "2", "-c", "sample,sched", "-o", path},
                           code, failures);
   busy = false;
   spinner.join();
@@ -23602,6 +23604,8 @@ static desktop::base::Task catalogCaller(desktop::base::Executor &executor, int 
   desktop::applications::Catalog catalog({
       .manifests = top + "/none",
       .system = top + "/none",
+      .tools = top + "/none",
+      .services = top + "/none",
       .user = apps,
       .icons = top + "/none",
   });
@@ -24693,7 +24697,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     desktop::rpc::Loader::Client loader(loaderTransport);
     loaderTransport.start();
 
-    constexpr const char *fromVolume = "/Desktop/Apps/Hello";
+    constexpr const char *fromVolume = "/Desktop/Tools/Hello";
     auto request = loader.launchRequest();
     request.setName(fromVolume);
 
@@ -25235,7 +25239,7 @@ static int usePosixFiles() {
     closedir(top);
   }
 
-  DIR *apps = opendir("/Desktop/Apps");
+  DIR *apps = opendir("/Desktop/Tools");
   bool helloFound = false;
   if (!apps) {
     debugf("  opendir said errno %d.\n", errno);
@@ -25246,7 +25250,7 @@ static int usePosixFiles() {
     }
     closedir(apps);
     if (!helloFound) {
-      debugf("  readdir did not find Hello in /Desktop/Apps.\n");
+      debugf("  readdir did not find Hello in /Desktop/Tools.\n");
       ++failures;
     }
   }
@@ -25263,7 +25267,7 @@ static int usePosixFiles() {
       debugf("  relative lookup from the current directory failed.\n");
       ++failures;
     }
-    if (chdir("../Apps") || access("Hello", X_OK)) {
+    if (chdir("../Tools") || access("Hello", X_OK)) {
       debugf("  normalized .. or executable access failed with errno %d.\n", errno);
       ++failures;
     }
@@ -28923,7 +28927,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   arguments.set(0, "zsh");
 
   auto environment = request.initEnvironment(5);
-  environment.set(0, "PATH=/Desktop/Apps");
+  environment.set(0, "PATH=/Desktop/Tools:/Desktop/Apps");
 
   // The only shell here whose home is writable. /Home is the namespace's link to a directory on the
   // user volume, so .zshrc is read from there and history is kept there, which is why this shell's
@@ -30127,7 +30131,7 @@ static int useFormatting() {
     return 0;
   }
 
-  constexpr const char *kProgram = "/Desktop/Apps/mkdesktopfs";
+  constexpr const char *kProgram = "/Desktop/Tools/mkdesktopfs";
   constexpr const char *kLabel = "FORMATTEST";
   constexpr const char *kMount = "/Volumes/FORMATTEST";
   constexpr const char *kUuid = "f0e1d2c3-b4a5-4697-8879-6a5b4c3d2e1f";
@@ -30219,7 +30223,7 @@ static int useFormatting() {
 static int installSystem() {
   int failures = 0;
   long code = 0;
-  constexpr const char *kProgram = "/Desktop/Apps/sysinstall";
+  constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
 
   // The first slot of tools/run.py's Install.disk, whose unique GUID tools/gpt.py derives from
   // "partition:empty0", so no disk made any other way has it. The install below writes whatever
@@ -30387,7 +30391,7 @@ static int useFallenBackSystem() {
   int failures =
       expectBootSource("/EFI/BOOT.previous", desktop::kBootUncounted, desktop::kBootFellBack);
   long code = 0;
-  auto confirmed = runToybox({"/Desktop/Apps/sysinstall", "--confirm"}, code, failures);
+  auto confirmed = runToybox({"/Desktop/Tools/sysinstall", "--confirm"}, code, failures);
   logOutput("sysinstall --confirm", confirmed);
   if ((code != 0) || (confirmed.find("nothing to confirm") == std::string::npos)) {
     desktop::base::logError(
@@ -30405,7 +30409,7 @@ static int useFallenBackSystem() {
 static int installFetchedSystem() {
   int failures = 0;
   long code = 0;
-  constexpr const char *kProgram = "/Desktop/Apps/sysinstall";
+  constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
   auto port = desktop::base::commandLineOption("nethttp");
   if (!port) {
     desktop::base::logError(

@@ -66,6 +66,7 @@ int run() {
   Roots roots{
       .manifests = std::string(base) + "/Manifests",
       .system = std::string(base) + "/Apps",
+      .tools = std::string(base) + "/Tools",
       .services = std::string(base) + "/Services",
       .user = std::string(base) + "/User",
   };

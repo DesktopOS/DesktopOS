@@ -1759,17 +1759,19 @@ private:
     invalidate();
   }
 
-  // The names of every program in the system's Apps directory, which is sealed, so it is read once:
-  // a name the Run row starts with puts it first.
+  // The names of every program in the system's Apps and Tools directories, which are sealed, so
+  // they are read once: a name the Run row starts with puts it first.
   void findInstalled() {
-    if (DIR *directory = ::opendir("/Desktop/Apps")) {
-      while (auto *entry = ::readdir(directory)) {
-        std::string name = entry->d_name;
-        if (name != "." && name != "..") {
-          installed_.push_back(folded(std::move(name)));
+    for (const char *path : {"/Desktop/Apps", "/Desktop/Tools"}) {
+      if (DIR *directory = ::opendir(path)) {
+        while (auto *entry = ::readdir(directory)) {
+          std::string name = entry->d_name;
+          if (name != "." && name != "..") {
+            installed_.push_back(folded(std::move(name)));
+          }
         }
+        ::closedir(directory);
       }
-      ::closedir(directory);
     }
     launcher_.model().setInstalled([this](std::string_view name) {
       auto wanted = folded(std::string(name));
