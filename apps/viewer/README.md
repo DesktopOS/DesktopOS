@@ -7,7 +7,9 @@ Previewer, started for each file restricted to reading only that file. It is ope
 launcher, run as `Viewer [file or folder...]`, or opened with files. It declares each type it
 shows ([viewer.json](viewer.json), and `kShown` in [playlist.h](playlist.h)): pictures (`image/*`),
 the fonts and PDFs Previewer draws, and the recordings and films in the containers the
-[media engine](../../library/media/README.md) reads, each by its own type. The
+[media engine](../../library/media/README.md) reads and in those it identifies for
+[media extensions](../../library/media/extensions.md) to read, each by its own type; with no
+extension installed that reads one, such a file shows its format and that it cannot be played. The
 [Open service](../../services/open.md#choosing-an-application) chooses the system's program before
 a bundle declaring the same type, so the Viewer opens them before Chromium, which declares many of
 them too. It declares folders (`inode/directory`) as well, which Files, first by name, still opens

@@ -39,6 +39,7 @@
 #include <ui/files/preview.h>
 #include <unistd.h>
 
+#include "extensions.h"
 #include "previewer.h"
 
 // Shows what one file holds, for a program showing a preview of it: its picture, an animation's
@@ -278,16 +279,23 @@ std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &a
   }
   uint8_t head[media::kIdentifiedHead] = {};
   auto size = static_cast<size_t>(std::min<uint64_t>(file->length(), sizeof(head)));
-  if (!file->read(0, head, size) || media::identify({head, size}).empty()) {
+  auto type = file->read(0, head, size) ? media::identify({head, size}) : std::string_view();
+  if (type.empty()) {
     return std::nullopt;
   }
   // Read ahead once it plays, as far as its length and how much of the file that takes say, which
   // reading its container tells.
   auto ahead = media::readAhead(file);
   std::shared_ptr<media::Source> source = ahead ? std::shared_ptr<media::Source>(ahead) : file;
+  // The engine's own reader, or else a media extension's; a container neither reads is named, with
+  // nothing to show.
   std::shared_ptr<media::Container> container = media::open(source);
   if (!container) {
-    return std::nullopt;
+    container = openExtensionContainer(source, type);
+  }
+  if (!container) {
+    answer.setFormat(media::shownNameOf(type));
+    return ::PreviewStatus::UNKNOWN;
   }
   if (ahead) {
     ahead->window(aheadFor(source->length(), container->duration));
@@ -312,7 +320,11 @@ std::optional<::PreviewStatus> Shown::openMedia(const char *path, const Asked &a
     // As many as the processors run at once, which each decoder caps as it can use: AV1's at eight,
     // the others at four.
     auto threads = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
-    auto decoder = media::openVideo(container->tracks[*video], threads);
+    const auto &track = container->tracks[*video];
+    auto decoder = media::openVideo(track, threads);
+    if (!decoder) {
+      decoder = openExtensionVideo(track, threads);
+    }
     if (!decoder) {
       return ::PreviewStatus::UNKNOWN;
     }

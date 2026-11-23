@@ -1,3 +1,4 @@
+#include "extensions.h"
 #include "include/core/SkColorSpace.h"
 #include "previewer.h"
 #include <algorithm>
@@ -182,6 +183,9 @@ std::unique_ptr<Decoder> openContainerSound(std::shared_ptr<media::Container> co
     return nullptr;
   }
   auto decoder = media::openAudio(container->tracks[track]);
+  if (!decoder) {
+    decoder = openExtensionAudio(container->tracks[track]);
+  }
   if (!decoder) {
     return nullptr;
   }

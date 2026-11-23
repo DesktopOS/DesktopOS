@@ -9,7 +9,8 @@ decoding H.264, HEVC and VP9 on the GPU through VA-API with Chromium's decoders
 and of phase 4, [embedded surfaces](../services/windows.md#embedded-surfaces) taking the window's
 own pixel formats and video samples, NV12 and P010, which films are shown on, and buffers of samples
 in the GPU's memory, which pictures decoded on the GPU are shown from where they were decoded, not
-yet run.
+yet run; and [media extensions](media/extensions.md), which read and decode what the system names
+but does not play itself.
 The laptop's video engine also decodes through VA-API ([drivers/video.md](../drivers/video.md)) for
 Chromium, which plays video with its own FFmpeg. This page is the plan for the system to play video
 itself, in both the preview and the Viewer, and the one place that plan is described.
@@ -163,16 +164,18 @@ Software decoding of AV1 at 4K is likely to be too slow on the laptop's processo
 
 - **Dolby and DTS sound**: AC-3, E-AC-3, DTS and TrueHD, which films and television recordings
   often carry. No permissively licensed decoder for them is known, so such a file plays without
-  sound. [Extensions](#extensions) are where they would come from.
+  sound but through a [media extension](#extensions).
 - **Older and professional video**: MPEG-4 part 2 (DivX and Xvid), WMV and VC-1, RealVideo,
   ProRes. Theora could be added through libtheora (BSD).
 - **Styled subtitles**: plain SRT and WebVTT subtitles the engine draws itself. ASS needs libass
   (ISC), which needs fribidi (LGPL); it would have to use ICU's bidirectional algorithm, which the
   system already has, instead.
 
-FFmpeg stays in the Ports repository ([ffmpeg](../../DesktopOS-Ports/ffmpeg/README.md)), as the
-command-line programs, as the reference the system's decoders are checked against (as its
-`vaapi-check.sh` checks VA-API decoding now), and as the likely first extension.
+The system names each of these, and the containers it does not read, so that a
+[media extension](#extensions) can supply them. FFmpeg stays in the Ports repository
+([ffmpeg](../../DesktopOS-Ports/ffmpeg/README.md)), as the command-line programs, as the reference
+the system's decoders are checked against (as its `vaapi-check.sh` checks VA-API decoding now), and
+as the first extension.
 
 ## Hardware decoding
 
@@ -242,15 +245,13 @@ What changes from the preview's model ([files.md](ui/files.md#decoding-pictures-
 
 ## Extensions
 
-Deferred until the formats under [Not covered](#not-covered) are wanted. Since the engine owns
-reading the container, the clock, seeking and presentation, an extension would supply a decoder
-(packets in, sound or pictures out) and perhaps a container reader, not a whole player, and would
-run in a restricted process of its own that the helper talks to. Only a bundle
-[installed](loader.md#installed-bundles) in `/User/Apps`, which only full-access contexts can
-write, could provide one; it would claim only types the [registry](../services/open.md#file-types)
-has; the system's own decoders would be chosen first; and Settings would list extensions with a
-way to turn each off. macOS's Media Extensions split third-party format readers and video
-decoders into sandboxed extensions the same way.
+Built: [media/extensions.md](media/extensions.md) is their description. The engine owns reading
+the container, the clock, seeking and presentation, so an extension supplies a container reader or
+a decoder, not a whole player, in a process the [Media service](../services/media.md) starts
+restricted to nothing but its channel to Previewer. Only a bundle
+[installed](loader.md#installed-bundles) in `/User/Apps` provides one; it claims only containers and
+codecs the system names; the system's own readers and decoders are chosen first; and `system.media`
+turns each off.
 
 ## Related work
 
@@ -283,6 +284,7 @@ Each can be tested and committed by itself.
    planes. Built: the surfaces, in 32-bit pixels and in NV12 and P010, which Previewer shows films
    on as their samples, and buffers of samples in the GPU's memory, which it shows pictures decoded
    on the GPU from; on the GPU, not yet run.
+5. **Extensions**, for what the system names but does not read or decode. Built.
 
 ## Decisions
 

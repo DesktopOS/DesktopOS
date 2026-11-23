@@ -21,13 +21,14 @@ namespace desktop::loader {
 namespace {
 
 // The keys a manifest may use. Anything else is rejected by name, so the error identifies the key
-// rather than leaving the author to discover it had no effect. `application` is known but not read
-// here: parseApplication is its parser, for the desktop's readers.
+// rather than leaving the author to discover it had no effect. `application` and `media` are known
+// but not read here: parseApplication and parseMedia are their parsers, for the desktop's readers.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
          (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
-         (key == "jit") || (key == "files") || (key == "application") || (key == "essential");
+         (key == "jit") || (key == "files") || (key == "application") || (key == "media") ||
+         (key == "essential");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -1243,6 +1244,68 @@ bool parseApplication(std::string_view text, Application &application, std::stri
 
   return true;
 }
+bool parseMedia(std::string_view text, Media &media, std::string &error) {
+  media = Media();
+
+  boost::json::value document;
+  try {
+    document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
+  } catch (const std::exception &thrown) {
+    error = thrown.what();
+    return false;
+  }
+
+  auto object = document.if_object();
+  if (!object) {
+    error = "a manifest is a JSON object";
+    return false;
+  }
+
+  auto section = object->if_contains("media");
+  if (!section) {
+    return true;
+  }
+
+  auto members = section->if_object();
+  if (!members) {
+    error = "\"media\" is an object";
+    return false;
+  }
+
+  for (const auto &member : *members) {
+    auto key = std::string(member.key());
+    if ((key != "reads") && (key != "decodes")) {
+      error = "unknown media key \"" + key + "\"";
+      return false;
+    }
+    auto names = member.value().if_array();
+    if (!names) {
+      error = "media \"" + key + "\" is a list of names";
+      return false;
+    }
+    if (names->size() > Media::kMaximumClaims) {
+      error = "media \"" + key + "\" names more than " + std::to_string(Media::kMaximumClaims);
+      return false;
+    }
+    auto &into = key == "reads" ? media.reads : media.decodes;
+    for (const auto &value : *names) {
+      auto name = value.if_string();
+      if (!name || name->empty() || name->size() > Media::kMaximumName) {
+        error = "media \"" + key + "\" holds a name that is not text of 1 to " +
+                std::to_string(Media::kMaximumName) + " bytes";
+        return false;
+      }
+      std::string named(name->data(), name->size());
+      if (std::ranges::find(into, named) != into.end()) {
+        error = "media \"" + key + "\" names \"" + named + "\" twice";
+        return false;
+      }
+      into.push_back(std::move(named));
+    }
+  }
+  return true;
+}
+
 bool checkInstances(const Declaration &declaration, const Application &application,
                     std::string &error) {
   if (!application.single) {

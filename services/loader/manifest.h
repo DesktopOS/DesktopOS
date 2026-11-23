@@ -188,6 +188,23 @@ struct Application {
   bool operator==(const Application &) const = default;
 };
 
+// A manifest's `media` section: what a media extension reads and decodes, which the Media service
+// starts it for (library/media/extensions.md). As with `application`, the Loader knows the key but
+// never reads inside it; parseMedia is for the application catalog, which checks the names against
+// the system's own (<media/streams.h>).
+struct Media {
+  // Bounds on each list.
+  static constexpr size_t kMaximumClaims = 128;
+  static constexpr size_t kMaximumName = 64;
+
+  // The media types of the containers it reads, and the codecs it decodes by their manifest names.
+  std::vector<std::string> reads;
+  std::vector<std::string> decodes;
+
+  bool empty() const { return reads.empty() && decodes.empty(); }
+  bool operator==(const Media &) const = default;
+};
+
 // Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
 // The text is a bounded payload, so boot archive entries and files mapped from the system volume
@@ -204,6 +221,12 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 // unknown key, a wrong type, an empty or repeated name, or a bound exceeded is an error. A type
 // `opens` names is checked only as a name, since the registry is the desktop's to read.
 bool parseApplication(std::string_view text, Application &application, std::string &error);
+
+// Parses one manifest's `media` section into `media`, which is left empty when the manifest has
+// none. False, with `error` set to the reason, if the text is not JSON or the section is invalid:
+// an unknown key, a list that is not of strings, an empty, repeated or overlong name, or more than
+// Media::kMaximumClaims of either.
+bool parseMedia(std::string_view text, Media &media, std::string &error);
 
 // Whether an application declaring a single instance also declares `open`, which claiming the
 // instance takes (services/open.md#single-instances); false, with `error` saying so, otherwise.

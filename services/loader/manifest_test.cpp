@@ -1060,6 +1060,44 @@ int run() {
     }
   }
 
+  // The media section, like the application section: parseManifest reads nothing inside it, and
+  // parseMedia is strict.
+  {
+    loader::Declaration ignored;
+    std::string error;
+    if (!loader::parseManifest(R"({"program":"Codecs","media":{"reads":7}})", ignored, error)) {
+      std::fprintf(stderr, "parseManifest read inside the media section: %s.\n", error.c_str());
+      ++failures;
+    }
+    loader::Media media;
+    if (!loader::parseMedia(
+            R"({"program":"Codecs","media":{"reads":["video/x-msvideo"],"decodes":["ac3","dts"]}})",
+            media, error) ||
+        media.reads != std::vector<std::string>{"video/x-msvideo"} ||
+        media.decodes != std::vector<std::string>{"ac3", "dts"}) {
+      std::fprintf(stderr, "A media section was read wrongly: %s.\n", error.c_str());
+      ++failures;
+    }
+    if (!loader::parseMedia(R"({"program":"Codecs"})", media, error) || !media.empty()) {
+      std::fprintf(stderr, "A manifest without a media section was refused.\n");
+      ++failures;
+    }
+    for (auto [text, expected] : std::initializer_list<std::pair<std::string_view, const char *>>{
+             {R"({"media":[]})", "is an object"},
+             {R"({"media":{"plays":[]}})", "unknown media key"},
+             {R"({"media":{"reads":"video/x-msvideo"}})", "list of names"},
+             {R"({"media":{"decodes":["ac3","ac3"]}})", "twice"},
+             {R"({"media":{"decodes":[""]}})", "not text"},
+         }) {
+      loader::Media refused;
+      if (loader::parseMedia(text, refused, error) || error.find(expected) == std::string::npos) {
+        std::fprintf(stderr, "A media section was judged wrongly (%s), expecting \"%s\".\n",
+                     error.c_str(), expected);
+        ++failures;
+      }
+    }
+  }
+
   // The application section: parseManifest knows the key and reads nothing inside it, so a mistake
   // there leaves the declaration valid; parseApplication is strict.
   {

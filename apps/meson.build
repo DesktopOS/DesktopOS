@@ -1110,7 +1110,9 @@ program_generated_headers += {
   'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers + [sqlite_generated[1]],
 }
 
-program_sources += {'Settings': files('settings/main.cpp', 'settings/privacy.cpp', 'settings/displays.cpp')}
+program_sources += {
+  'Settings': files('settings/main.cpp', 'settings/privacy.cpp', 'settings/displays.cpp', 'settings/media.cpp'),
+}
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
 program_schemas += {'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry', 'window']}
 program_extra_flags += {'Settings': skia_public_flags}
@@ -1295,9 +1297,10 @@ program_sources += {
     'previewer/archive.cpp',
     'previewer/thumbnail.cpp',
     'previewer/movie.cpp',
+    'previewer/extensions.cpp',
   ) + media_sources,
 }
-program_schemas += {'Previewer': ['preview', 'playback', 'window']}
+program_schemas += {'Previewer': ['preview', 'playback', 'window', 'media', 'media_extension']}
 program_archives += {'Previewer': media_archives}
 program_libraries += {
   'Previewer': [
@@ -1311,12 +1314,14 @@ program_libraries += {
     'libarchive',
     'expat',
     'window',
+    'mediaextension',
   ] + media_libraries,
 }
 program_extra_flags += {
   'Previewer': skia_public_flags + harfbuzz_include + pdfium_public_include + opusfile_include + libvorbis_include + libogg_include + libarchive_include + expat_include + media_include + [
     '-I' + opus_root / 'include',
     '-I' + src_root / 'external' / 'dr_libs',
+    '-I' + src_root / 'library' / 'media' / 'extension',
   ],
 }
 app_programs += ['Previewer']

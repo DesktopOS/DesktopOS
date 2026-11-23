@@ -46,6 +46,7 @@ subdir('vulkan')
 subdir('libva')
 subdir('settings')
 subdir('applications')
+subdir('media/extension')
 
 # Libraries above the base system, which link against it and the interfaces they use. A program
 # names these in program_libraries. The window library joins a program's single instance through

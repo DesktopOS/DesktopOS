@@ -1460,6 +1460,7 @@ sdk_fixtures = custom_target(
     'CompressionFixture',
     'ImageFixture',
     'OpusFixture',
+    'MediaFixture',
   ],
   input: sdk_export,
   depend_files: files(
@@ -1475,6 +1476,7 @@ sdk_fixtures = custom_target(
     'apps/testsuite/sdk/compression.c',
     'apps/testsuite/sdk/image.cpp',
     'apps/testsuite/sdk/opus.c',
+    'apps/testsuite/sdk/media.cpp',
   ),
   command: [
     find_program(src_root / 'tools' / 'build-with-sdk.py'),
@@ -1496,6 +1498,7 @@ sdk_fixtures = custom_target(
     'CompressionFixture=@OUTPUT7@',
     'ImageFixture=@OUTPUT8@',
     'OpusFixture=@OUTPUT9@',
+    'MediaFixture=@OUTPUT10@',
   ],
   build_by_default: true,
 )
@@ -1960,6 +1963,7 @@ system_libraries = {
   'libui.so': ui_shared_library[0],
   'libsettings.so': settings_shared_library[0],
   'libapplications.so': applications_shared_library[0],
+  'libmediaextension.so': media_extension_shared_libraries['production'][0],
   'libopen.so': open_shared_library[0],
   'libbar.so': bar_shared_library[0],
 }
@@ -1979,6 +1983,7 @@ test_library_builds = {
   'libui.so': ui_shared_libraries['test'][0],
   'libsettings.so': settings_shared_libraries['test'][0],
   'libapplications.so': applications_shared_libraries['test'][0],
+  'libmediaextension.so': media_extension_shared_libraries['test'][0],
   'libopen.so': open_shared_libraries['test'][0],
   'libbar.so': bar_shared_libraries['test'][0],
 }
@@ -2086,6 +2091,7 @@ settings_schemas = {
   'system.display': files('services/compositor/display.json')[0],
   'system.files': files('library/ui/files.json')[0],
   'system.install': files('apps/install/settings.json')[0],
+  'system.media': files('services/media/settings.json')[0],
   'system.meters': files('services/meters/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
@@ -2633,6 +2639,8 @@ data_command = [
 # them, with two of libavif's test images beside it, OpusFixture, which uses opus, and RustFixture,
 # which cargo builds, with LibcTest, the libc crate's check.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
+# The media extension fixture's manifest, declaring what it reads and decodes.
+media_fixture_manifest = files('apps/testsuite/sdk/media.json')[0]
 avif_test_images = files(
   'external/libavif/tests/data/white_1x1.avif',
   'external/libavif/tests/data/colors-animated-8bpc.avif',
@@ -2710,6 +2718,12 @@ test_data_command = [
   '/Apps/OpusFixture/OpusFixture',
   sdk_fixtures[9],
   '--executable',
+  '/Apps/MediaFixture/MediaFixture',
+  sdk_fixtures[10],
+  '--entry',
+  '/Apps/MediaFixture/Manifest.json',
+  media_fixture_manifest,
+  '--executable',
   '/Apps/RustFixture/RustFixture',
   rust_fixtures[0],
   '--executable',
@@ -2731,7 +2745,9 @@ test_data_inputs = [
   sdk_fixtures[7],
   sdk_fixtures[8],
   sdk_fixtures[9],
+  sdk_fixtures[10],
   sdk_settings_schema,
+  media_fixture_manifest,
 ] + avif_test_images + media_test_clips.values()
 
 # The drive the suite plugs in over QMP, and a person by hand with tools/run.py --usb. The same for

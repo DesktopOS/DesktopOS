@@ -1,0 +1,7 @@
+{
+  "program": "MediaFixture",
+  "media": {
+    "reads": ["video/x-msvideo"],
+    "decodes": ["raw-video", "pcm"]
+  }
+}

@@ -93,6 +93,28 @@ struct Handler {
   bool operator==(const Handler &) const = default;
 };
 
+// An installed bundle that is a media extension, as its manifest's `media` section declares: the
+// containers it reads and the codecs it decodes for Previewer, of those the system has names for
+// (<media/streams.h>). See library/media/extensions.md.
+struct Extension {
+  // The program as people see it: its first launch entry's name, or the program's own.
+  std::string name;
+
+  // The program as its manifest names it, the absolute path that starts it, and the bundle's
+  // directory, as for an Entry.
+  std::string program;
+  std::string path;
+  std::string bundle;
+
+  // Media types of containers, and codecs by their manifest names, each known to the system.
+  std::vector<std::string> reads;
+  std::vector<std::string> decodes;
+  // What else its manifest claims, which the system has no name for and so never asks it for.
+  std::vector<std::string> unknown;
+
+  bool operator==(const Extension &) const = default;
+};
+
 // Every launch entry and handler of the programs installed on the system volume and in bundles
 // under Roots::user, read from their manifests' `application` sections.
 //
@@ -109,12 +131,16 @@ public:
   explicit Catalog(Roots roots = {});
 
   // Reads the system's manifests on the first call, since the system volume is sealed, and the
-  // bundles' on every call. True if the entries or handlers changed.
+  // bundles' on every call. True if the entries, handlers or extensions changed.
   bool read();
 
   // In order of name, ignoring case, then path.
   const std::vector<Entry> &entries() const { return entries_; }
   const std::vector<Handler> &handlers() const { return handlers_; }
+
+  // The media extensions installed in bundles under Roots::user, in order of path. A name a
+  // manifest's `media` section gives that the system does not know is in `unknown`, and a problem.
+  const std::vector<Extension> &extensions() const { return extensions_; }
 
   // What the last read left out, one sentence each.
   const std::vector<std::string> &problems() const { return problems_; }
@@ -171,6 +197,7 @@ private:
 
   std::vector<Entry> entries_;
   std::vector<Handler> handlers_;
+  std::vector<Extension> extensions_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;
   std::vector<std::string> directories_;

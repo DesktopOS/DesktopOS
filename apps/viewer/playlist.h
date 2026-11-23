@@ -22,12 +22,17 @@ struct Entry {
 };
 
 // The types the Viewer shows, as its manifest (viewer.json) declares them: pictures, the fonts and
-// PDFs Previewer draws, and the recordings and films in the containers the media engine reads.
+// PDFs Previewer draws, the recordings and films in the containers the media engine reads, and
+// those it identifies for media extensions to read, which play where one is installed
+// (library/media/extensions.md).
 inline constexpr const char *kShown[] = {
     "image/*",         "font/ttf",   "font/otf",         "font/collection",  "application/pdf",
     "audio/wav",       "audio/aiff", "audio/flac",       "audio/mpeg",       "audio/ogg",
     "audio/aac",       "audio/mp4",  "audio/webm",       "audio/x-matroska", "video/mp4",
-    "video/quicktime", "video/webm", "video/x-matroska",
+    "video/quicktime", "video/webm", "video/x-matroska", "video/3gpp",       "video/3gpp2",
+    "audio/x-ms-wma",  "audio/ac3",  "audio/eac3",       "audio/vnd.dts",    "audio/x-ape",
+    "audio/x-wavpack", "audio/amr",  "video/x-msvideo",  "video/x-ms-asf",   "video/x-flv",
+    "video/mp2t",      "video/mpeg", "video/ogg",
 };
 
 // Whether a file of `type` is one a folder's playlist shows: of one of kShown's types or a type

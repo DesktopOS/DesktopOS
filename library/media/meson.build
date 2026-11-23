@@ -179,3 +179,8 @@ media_chromium_test = executable(
   build_by_default: false,
 )
 test('Chromium video decoders', media_chromium_test)
+
+# The protocol between Previewer and a media extension (extensions.md#the-protocol), registered
+# here since the schemas are generated before library/ is read; libmediaextension.so, which speaks
+# both ends of it, is built from extension/ with the other libraries.
+capnp_schemas += {'media_extension': 'library/media/extension/media_extension.capnp'}

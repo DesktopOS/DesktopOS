@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem/name.h>
+#include <media/streams.h>
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -121,6 +122,39 @@ void addHandler(const loader::Application &application, const std::string &progr
   });
 }
 
+// A bundle's media extension, if its manifest's `media` section declares one, keeping the names the
+// system knows apart from those it does not, which are each a problem too.
+void addExtension(const loader::Application &application, const loader::Media &media,
+                  const std::string &program, const std::string &path, const std::string &bundle,
+                  std::vector<Extension> &extensions, std::vector<std::string> &problems) {
+  if (media.empty()) {
+    return;
+  }
+  Extension extension{
+      .name = application.launch.empty() ? program : application.launch.front().name,
+      .program = program,
+      .path = path,
+      .bundle = bundle,
+  };
+  for (const auto &type : media.reads) {
+    if (media::isContainerType(type)) {
+      extension.reads.push_back(type);
+    } else {
+      extension.unknown.push_back(type);
+      problems.push_back(bundle + " reads " + type + ", which is no container the system knows.");
+    }
+  }
+  for (const auto &codec : media.decodes) {
+    if (media::codecNamed(codec) != media::Codec::kUnknown) {
+      extension.decodes.push_back(codec);
+    } else {
+      extension.unknown.push_back(codec);
+      problems.push_back(bundle + " decodes " + codec + ", which is no codec the system knows.");
+    }
+  }
+  extensions.push_back(std::move(extension));
+}
+
 // What the manifest of the bundle `name` in `directory` declares. False for one without a
 // manifest, which runs with the baseline and has no entries, and, adding to `problems`, for one
 // whose manifest could not be read or that the Loader would refuse, since it could not be started
@@ -128,7 +162,7 @@ void addHandler(const loader::Application &application, const std::string &progr
 // many times as it is opened.
 bool readBundle(const std::string &directory, const std::string &name,
                 loader::Declaration &declaration, loader::Application &application,
-                std::vector<std::string> &problems) {
+                loader::Media &media, std::vector<std::string> &problems) {
   auto path = directory + '/' + std::string(kBundleManifest);
   std::string text;
   bool missing = false;
@@ -142,7 +176,8 @@ bool readBundle(const std::string &directory, const std::string &name,
   std::string error;
   if (!loader::parseManifest(text, declaration, error) ||
       !loader::checkBundleDeclaration(declaration, name, error) ||
-      !loader::parseApplication(text, application, error)) {
+      !loader::parseApplication(text, application, error) ||
+      !loader::parseMedia(text, media, error)) {
     problems.push_back(path + " is not a bundle manifest: " + error + ".");
     return false;
   }
@@ -224,8 +259,9 @@ bool Catalog::readSingle(std::string_view application) {
 
     loader::Declaration declaration;
     loader::Application declared;
+    loader::Media media;
     std::vector<std::string> problems;
-    return readBundle(directory, name, declaration, declared, problems) && declared.single;
+    return readBundle(directory, name, declaration, declared, media, problems) && declared.single;
   }
 
   return named && std::ranges::any_of(systemSingle_, [&](const std::string &program) {
@@ -297,6 +333,7 @@ bool Catalog::read() {
 
   std::vector<Entry> entries;
   std::vector<Handler> handlers;
+  std::vector<Extension> extensions;
   std::vector<std::string> single;
   std::vector<std::string> problems = systemProblems_;
   std::vector<std::string> bundles;
@@ -316,11 +353,13 @@ bool Catalog::read() {
 
     loader::Declaration declaration;
     loader::Application application;
-    if (!readBundle(directory, name, declaration, application, problems)) {
+    loader::Media media;
+    if (!readBundle(directory, name, declaration, application, media, problems)) {
       continue;
     }
     addEntries(application, declaration.program, program, directory, entries);
     addHandler(application, declaration.program, program, directory, handlers);
+    addExtension(application, media, declaration.program, program, directory, extensions, problems);
     if (application.single) {
       single.push_back(program);
     }
@@ -353,9 +392,13 @@ bool Catalog::read() {
   std::ranges::sort(bundles);
   std::ranges::sort(directories);
 
-  auto changed = (entries != entries_) || (handlers != handlers_) || (single != single_);
+  std::ranges::sort(extensions, {}, &Extension::path);
+
+  auto changed = (entries != entries_) || (handlers != handlers_) || (single != single_) ||
+                 (extensions != extensions_);
   entries_ = std::move(entries);
   handlers_ = std::move(handlers);
+  extensions_ = std::move(extensions);
   single_ = std::move(single);
   problems_ = std::move(problems);
   bundles_ = std::move(bundles);

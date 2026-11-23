@@ -236,6 +236,18 @@ again each time it is chosen and after each change, so what changed while anothe
 appears then. Settings holds `policy:manage` and `open:folders` for it, which no bundle may
 declare.
 
+## Media Extensions
+
+The Media Extensions page stands in for the `system.media` domain, as the Display page does for
+`system.display`, so `Settings --domain system.media` and a `settings:system.media` intent open on
+it, as do `Settings --domain media` and `settings:media` ([media.cpp](media.cpp)). It lists each
+[media extension](../../library/media/extensions.md) installed in `/User/Apps`, as the application
+catalog does: its name and its program's path, the containers it reads and the codecs it decodes by
+the names a person knows them by, what else its manifest names that the system does not, and a Use
+checkbox, which writes `system.media.disabled` at once, as the Privacy page acts. What is turned off
+applies to what is opened from then on. The page reads the catalog and the domain each time it is
+chosen.
+
 ## Application settings windows
 
 An application shows its own settings in a window of its own, 496 by 540 units, built the same

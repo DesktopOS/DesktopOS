@@ -163,23 +163,52 @@ inline std::string_view manifestNameOf(Codec codec) {
   return {};
 }
 
+struct ContainerType {
+  // The registry's media type, and what a person knows the format by.
+  std::string_view type;
+  const char *shown;
+};
+
 // The containers the system tells apart by their first bytes (media::identify), each a media type
 // of the system's registry (library/applications/types.json), whether the engine reads it or not.
 // An extension can read only these.
-inline constexpr std::string_view kContainerTypes[] = {
-    "video/mp4",       "video/quicktime", "video/x-matroska", "video/webm",    "audio/aac",
-    "video/x-msvideo", "video/x-ms-asf",  "video/x-flv",      "video/mp2t",    "video/mpeg",
-    "video/ogg",       "audio/ac3",       "audio/eac3",       "audio/vnd.dts", "audio/x-ape",
-    "audio/x-wavpack", "audio/amr",
+inline constexpr ContainerType kContainerTypes[] = {
+    {"video/mp4", "MP4"},
+    {"video/quicktime", "QuickTime"},
+    {"video/x-matroska", "Matroska"},
+    {"video/webm", "WebM"},
+    {"audio/aac", "AAC"},
+    {"video/x-msvideo", "AVI"},
+    {"video/x-ms-asf", "Windows Media"},
+    {"video/x-flv", "Flash video"},
+    {"video/mp2t", "MPEG transport stream"},
+    {"video/mpeg", "MPEG program stream"},
+    {"video/ogg", "Ogg"},
+    {"audio/ac3", "AC-3"},
+    {"audio/eac3", "E-AC-3"},
+    {"audio/vnd.dts", "DTS"},
+    {"audio/x-ape", "Monkey's Audio"},
+    {"audio/x-wavpack", "WavPack"},
+    {"audio/amr", "AMR"},
 };
 
 inline bool isContainerType(std::string_view type) {
-  for (auto each : kContainerTypes) {
-    if (each == type) {
+  for (const auto &each : kContainerTypes) {
+    if (each.type == type) {
       return true;
     }
   }
   return false;
+}
+
+// What a person knows the container of `type` by, such as "AVI", or "" for none of kContainerTypes.
+inline const char *shownNameOf(std::string_view type) {
+  for (const auto &each : kContainerTypes) {
+    if (each.type == type) {
+      return each.shown;
+    }
+  }
+  return "";
 }
 
 // Where a container reads from: a file, or bytes in memory. Reads may come from several threads at

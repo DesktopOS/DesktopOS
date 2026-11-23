@@ -1,6 +1,6 @@
 {
   "program": "Files",
-  "uses": ["windows", "open", "smb", "audio", "devices:gpu"],
+  "uses": ["windows", "open", "smb", "audio", "devices:gpu", "media"],
   "files": "all",
   "application": {
     "launch": [

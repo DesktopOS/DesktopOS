@@ -433,6 +433,15 @@ program_extra_flags += {'Meters': meters_include_flags}
 service_programs += ['Meters']
 package_manifests += files('meters/meters.json')
 
+# The Media service, which starts media extensions for Previewer, each restricted to the channel it
+# serves. See services/media.md.
+capnp_schemas += {'media': 'services/media/media.capnp'}
+program_sources += {'Media': files('media/media.cpp')}
+program_schemas += {'Media': ['media', 'loader', 'service_registry', 'logger']}
+program_libraries += {'Media': ['applications', 'settings']}
+service_programs += ['Media']
+package_manifests += files('media/media.json')
+
 meters_item_test = executable(
   'meters-item-test',
   files('meters/item_test.cpp', 'meters/item.cpp') + meters_shared_sources,

@@ -1,4 +1,5 @@
 #include "displays.h"
+#include "media.h"
 #include "privacy.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
@@ -205,15 +206,16 @@ int run(int argc, char **argv) {
   if (!openRegistry(registry)) {
     return 1;
   }
-  // The Privacy and Display pages follow the domains; settings:privacy and settings:displays open
-  // on them.
+  // The Privacy, Display and Media Extensions pages follow the domains; settings:privacy,
+  // settings:displays and settings:media open on them.
   PrivacyPage privacy(executor);
   DisplaysPage displays(executor);
+  MediaPage media;
   FormWindow application(executor, std::move(registry),
                          {.name = "Settings",
                           .smoke = smoke,
                           .domain = std::move(domain),
-                          .pages = {privacy.page(), displays.page()},
+                          .pages = {privacy.page(), displays.page(), media.page()},
                           .applications = [] {
                             applications::Catalog catalog;
                             catalog.read();
@@ -225,6 +227,7 @@ int run(int argc, char **argv) {
                           }});
   privacy.attach(application.host);
   displays.attach(application.host);
+  media.attach(application.host);
   executor.spawn(application.start());
   open::follow(executor, [&](open::Opening opening) {
     if (auto shown = domainOf(opening.intent.url); !shown.empty()) {

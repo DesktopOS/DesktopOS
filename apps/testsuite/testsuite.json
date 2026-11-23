@@ -9,6 +9,7 @@
     "windows:automate",
     "windows:activate",
     "audio",
+    "media",
     "power",
     "power.status",
     "stats",

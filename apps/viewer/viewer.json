@@ -1,6 +1,6 @@
 {
   "program": "Viewer",
-  "uses": ["windows", "open", "audio", "devices:gpu"],
+  "uses": ["windows", "open", "audio", "devices:gpu", "media"],
   "application": {
     "launch": [
       {
@@ -29,6 +29,21 @@
         "video/quicktime",
         "video/webm",
         "video/x-matroska",
+        "video/3gpp",
+        "video/3gpp2",
+        "audio/x-ms-wma",
+        "audio/ac3",
+        "audio/eac3",
+        "audio/vnd.dts",
+        "audio/x-ape",
+        "audio/x-wavpack",
+        "audio/amr",
+        "video/x-msvideo",
+        "video/x-ms-asf",
+        "video/x-flv",
+        "video/mp2t",
+        "video/mpeg",
+        "video/ogg",
         "inode/directory"
       ]
     }

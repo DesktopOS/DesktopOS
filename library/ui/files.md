@@ -317,7 +317,11 @@ also open the GPU (`devices:gpu`), to decode the film there ([films](#films)); t
 optional, so one whose launcher does not declare it, as Files, the Open service and the Viewer do,
 decodes on the processor. Such a helper also keeps `loader`, since libva loads the GPU's VA-API
 driver with `dlopen`, which the Loader serves; it may then start programs too, though none able to
-do more than it ([bounded launches](../loader.md#bounded-launches)). The Files application
+do more than it ([bounded launches](../loader.md#bounded-launches)). A helper for a file whose name
+gives it a `video/` or `audio/` type may also open the Media service (`media`), optional in the same
+way, which starts a [media extension](../media/extensions.md) for a container or codec the system
+does not read or decode itself; the extension runs restricted to nothing but its channel to the
+helper. The Files application
 sees every file a person has, and the Open service draws the system's file dialogs, so neither
 parses what a file holds itself, as the [sniffer](../../services/open.md#the-sniffer) keeps the Open
 service from reading a file's contents to learn its type. One helper shows one file, so what a

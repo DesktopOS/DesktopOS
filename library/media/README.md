@@ -20,8 +20,9 @@ different threads; a cursor reads through its container, which outlives it.
 `media::identify` names the container the first 4 KiB of a file hold, as a type of the
 [registry](../../services/open.md#file-types): those this reads, and AVI, ASF, Flash video, MPEG
 transport and program streams, Ogg Theora, and AC-3, E-AC-3, DTS, Monkey's Audio, WavPack and AMR
-streams, which a media extension may read. Previewer reads a file it names this way where it is,
-rather than whole as it reads a picture. The types and interfaces a reader and a decoder implement,
+streams, which a [media extension](extensions.md) may read. Previewer reads a file it names this way
+where it is, rather than whole as it reads a picture, and asks an extension for a reader where
+`open` has none, and for a decoder where the engine has none for a track's codec. The types and interfaces a reader and a decoder implement,
 and the codecs and containers the system has names for, are in
 [`<media/streams.h>`](../../user-include/media/streams.h), which media extensions share; the
 engine's own functions are in [`<media/media.h>`](../../user-include/media/media.h).
@@ -174,9 +175,9 @@ ahead too ([reading ahead](../../services/files.md#reading-ahead)).
 - Sharing a picture waits on the processor for its decoding to finish (`vaSyncSurface`), and the
   compositor samples it once Previewer has committed it, rather than its GPU waiting for the video
   engine's work.
-- No MPEG transport or program streams, Ogg video or AVI, and no MPEG-2, FLAC or MP3 inside a
-  container; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3
-  files with its own decoders.
+- The engine reads no MPEG transport or program streams, Ogg video, AVI, ASF or Flash video, and
+  decodes no MPEG-2, FLAC or MP3 inside a container, which only a [media extension](extensions.md)
+  plays; Previewer plays Ogg Vorbis, Ogg Opus, FLAC and MP3 files with its own decoders.
 - A track's edit list is read for its start alone; a later edit that skips part of the media is not.
 - A Matroska file without cues, as one written as a stream is, is read a cluster's place at a time
   from the start as far as each seek goes, and to its end as it opens when it does not say how long

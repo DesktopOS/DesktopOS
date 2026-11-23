@@ -102,8 +102,8 @@ void installed(const Types &types) {
 
   // The engine names each container it tells apart by a type of the registry's, which is what a
   // media extension claims to read.
-  for (auto type : desktop::media::kContainerTypes) {
-    expect(!types.lineage(type).empty(),
+  for (const auto &container : desktop::media::kContainerTypes) {
+    expect(!types.lineage(container.type).empty(),
            "Every container the media engine identifies is a registered type.");
   }
 

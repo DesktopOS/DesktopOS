@@ -18,6 +18,8 @@
 #include <dirent.h>
 #include <functional>
 #include <memory>
+#include <settings/registry.h>
+#include <settings/store.h>
 #include <string>
 #include <sys/stat.h>
 #include <ui/files/preview.h>
@@ -195,6 +197,111 @@ std::vector<std::string> page(int at, const std::string &content,
               std::to_string(at + 1) + " 0 R" + resources + " >>",
           "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content +
               "\nendstream"};
+}
+
+// An AVI of kAviPictures uncompressed I420 pictures of red, ten a second, and as long a silence of
+// 16-bit PCM in stereo at 8 kHz, a tenth of a second after each picture: what the suite's media
+// extension reads and decodes (apps/testsuite/sdk/media.cpp). Picture `ending`, if it is one,
+// begins with the sample that ends the extension.
+constexpr uint32_t kAviWidth = 64, kAviHeight = 48, kAviPictures = 20;
+constexpr const char *kMediaFixture = "/User/Apps/MediaFixture/MediaFixture";
+
+std::vector<uint8_t> avi(uint32_t ending = kAviPictures) {
+  using Bytes = std::vector<uint8_t>;
+  auto u16 = [](Bytes &into, uint32_t value) {
+    into.push_back(static_cast<uint8_t>(value));
+    into.push_back(static_cast<uint8_t>(value >> 8));
+  };
+  auto u32 = [&u16](Bytes &into, uint32_t value) {
+    u16(into, value & 0xffff);
+    u16(into, value >> 16);
+  };
+  auto name = [](Bytes &into, const char *fourcc) { into.insert(into.end(), fourcc, fourcc + 4); };
+  auto chunk = [&](Bytes &into, const char *fourcc, const Bytes &body) {
+    name(into, fourcc);
+    u32(into, static_cast<uint32_t>(body.size()));
+    into.insert(into.end(), body.begin(), body.end());
+    if (body.size() & 1) {
+      into.push_back(0);
+    }
+  };
+  auto list = [&](Bytes &into, const char *type, const Bytes &body) {
+    Bytes listed;
+    name(listed, type);
+    listed.insert(listed.end(), body.begin(), body.end());
+    chunk(into, "LIST", listed);
+  };
+  // Each stream's header: its kind and codec, a picture's time or a sample's in scale / rate, how
+  // many, and a sample's size, with no frame rectangle.
+  auto streamHeader = [&](const char *kind, const char *handler, uint32_t rate, uint32_t length,
+                          uint32_t sampleSize) {
+    Bytes header;
+    name(header, kind);
+    name(header, handler);
+    // Flags, priority and language, initial frames, scale, rate, start, length, buffer size,
+    // quality, sample size, and the frame rectangle.
+    for (auto field : {0u, 0u, 0u, 1u, rate, 0u, length, 0u, 0u, sampleSize, 0u, 0u}) {
+      u32(header, field);
+    }
+    return header;
+  };
+
+  Bytes header;
+  Bytes main;
+  for (auto field :
+       {100000u, 0u, 0u, 0u, kAviPictures, 0u, 2u, 0u, kAviWidth, kAviHeight, 0u, 0u, 0u, 0u}) {
+    u32(main, field);
+  }
+  chunk(header, "avih", main);
+
+  Bytes video;
+  chunk(video, "strh", streamHeader("vids", "I420", 10, kAviPictures, 0));
+  Bytes bitmap;
+  for (auto field : {40u, kAviWidth, kAviHeight}) {
+    u32(bitmap, field);
+  }
+  u16(bitmap, 1);
+  u16(bitmap, 12);
+  name(bitmap, "I420");
+  for (auto field : {kAviWidth * kAviHeight * 3 / 2, 0u, 0u, 0u, 0u}) {
+    u32(bitmap, field);
+  }
+  chunk(video, "strf", bitmap);
+  list(header, "strl", video);
+
+  constexpr uint32_t kRate = 8000;
+  Bytes sound;
+  chunk(sound, "strh", streamHeader("auds", "\0\0\0\0", kRate, kRate * kAviPictures / 10, 4));
+  Bytes wave;
+  u16(wave, 1);
+  u16(wave, 2);
+  u32(wave, kRate);
+  u32(wave, kRate * 4);
+  u16(wave, 4);
+  u16(wave, 16);
+  u16(wave, 0);
+  chunk(sound, "strf", wave);
+  list(header, "strl", sound);
+
+  Bytes movie;
+  for (uint32_t index = 0; index < kAviPictures; ++index) {
+    Bytes picture(kAviWidth * kAviHeight, 81);
+    picture.resize(kAviWidth * kAviHeight * 5 / 4, 90);
+    picture.resize(kAviWidth * kAviHeight * 3 / 2, 240);
+    if (index == ending) {
+      picture[0] = 0xee;
+    }
+    chunk(movie, "00dc", picture);
+    chunk(movie, "01wb", Bytes(kRate / 10 * 4, 0));
+  }
+
+  Bytes body;
+  name(body, "AVI ");
+  list(body, "hdrl", header);
+  list(body, "movi", movie);
+  Bytes file;
+  chunk(file, "RIFF", body);
+  return file;
 }
 
 bool near(SkColor got, SkColor wanted) {
@@ -707,6 +814,118 @@ base::Task run(base::Executor &executor, ui::files::Previewer &previewer, Checks
     (void)co_await previewer.pause();
   }
 
+  // A film only a media extension reads and decodes, the suite's MediaFixture
+  // (apps/testsuite/sdk/media.cpp), plays through it as one the engine reads does: named by its
+  // container and codecs, its first picture drawn, its pictures committed to its surface to its
+  // end, and a seek. One whose extension ends in the middle stops there rather than waiting.
+  {
+    constexpr uint64_t kLength = kAviPictures * 100;
+    preview = co_await previewer.decode(folder + "/extension.avi", 2048, 2048, 1);
+    if (!checks.check(preview.status == Status::Decoded && preview.kind == Kind::Video &&
+                          preview.format == "AVI, Uncompressed video, PCM" &&
+                          int(preview.width) == int(kAviWidth) &&
+                          int(preview.height) == int(kAviHeight) &&
+                          preview.length + 100 >= kLength && preview.length <= kLength + 100 &&
+                          near(colorAt(preview, 0.5f, 0.5f), SK_ColorRED),
+                      "a film a media extension reads and decodes is shown")) {
+      base::logError("extension.avi: status %d, kind %d, format '%s', %ux%u, %llu ms, %08x.",
+                     static_cast<int>(preview.status), static_cast<int>(preview.kind),
+                     preview.format.c_str(), preview.width, preview.height,
+                     static_cast<unsigned long long>(preview.length), colorAt(preview, 0.5f, 0.5f));
+    } else {
+      auto before = co_await previewer.playback(0);
+      Surface surface(executor);
+      checks.check(before && co_await previewer.present(std::move(surface.channel)) &&
+                       co_await previewer.play(),
+                   "a film an extension decodes plays on a surface");
+      checks.check(co_await until(executor, [&surface] { return surface.commits >= 5; }),
+                   "an extension's pictures are committed to the surface");
+      auto since = before ? before->generation : 0;
+      auto reached = Previewer::Played();
+      for (int changes = 0; changes < 40 && !reached.playback.ended; ++changes) {
+        auto played = co_await previewer.playback(since);
+        if (!played) {
+          break;
+        }
+        since = played->generation;
+        reached = *played;
+      }
+      checks.check(reached.playback.ended && reached.playback.position + 200 >= kLength,
+                   "a film an extension decodes plays to its end");
+      (void)co_await previewer.seek(kLength / 2);
+      auto sought = co_await previewer.playback(since);
+      checks.check(sought && sought->playback.position + 110 >= kLength / 2 &&
+                       sought->playback.position <= kLength / 2 + 110,
+                   "a film an extension reads seeks");
+    }
+
+    preview = co_await previewer.decode(folder + "/ending.avi", 2048, 2048, 1);
+    auto before = co_await previewer.playback(0);
+    Surface surface(executor);
+    auto playing = preview.status == Status::Decoded && before &&
+                   co_await previewer.present(std::move(surface.channel)) &&
+                   co_await previewer.play();
+    auto since = before ? before->generation : 0;
+    auto reached = Previewer::Played();
+    for (int changes = 0; playing && changes < 40 && !reached.playback.ended; ++changes) {
+      auto played = co_await previewer.playback(since);
+      if (!played) {
+        break;
+      }
+      since = played->generation;
+      reached = *played;
+    }
+    checks.check(playing && reached.playback.ended && reached.playback.position < kLength,
+                 "a film whose extension ends in the middle stops there");
+
+    // A container no extension reads is named, with nothing to show.
+    preview = co_await previewer.decode(folder + "/unread.flv", 2048, 2048, 1);
+    checks.check(preview.status == Status::Unknown && preview.format == "Flash video",
+                 "a container nothing reads is named");
+
+    // An extension turned off in system.media is not used, from the next file opened, until it is
+    // turned on again. The Media service follows the domain's file, which may take a moment.
+    auto turnOff = [](bool off) {
+      settings::Diagnostic error;
+      auto store = settings::domain::open({}, "system.media", error);
+      if (!store) {
+        return false;
+      }
+      if (off) {
+        settings::Value::Array disabled{settings::Value(kMediaFixture)};
+        return store->set("disabled", settings::Value(std::move(disabled)), error) &&
+               store->save(error);
+      }
+      return store->reset("disabled", error) && store->save(error);
+    };
+    auto unused = false;
+    if (checks.check(turnOff(true), "an extension is turned off")) {
+      for (int tries = 0; tries < 40 && !unused; ++tries) {
+        preview = co_await previewer.decode(folder + "/extension.avi", 64, 64);
+        unused = preview.status == Status::Unknown && preview.format == "AVI";
+        if (!unused) {
+          auto timer = base::Timer::create();
+          timer.set(base::deadlineAfter(std::chrono::milliseconds(100)));
+          (void)co_await base::Awaitable(executor, timer.handle());
+        }
+      }
+    }
+    checks.check(unused, "an extension turned off is not used");
+    auto used = false;
+    if (checks.check(turnOff(false), "an extension is turned on again")) {
+      for (int tries = 0; tries < 40 && !used; ++tries) {
+        preview = co_await previewer.decode(folder + "/extension.avi", 64, 64);
+        used = preview.status == Status::Decoded;
+        if (!used) {
+          auto timer = base::Timer::create();
+          timer.set(base::deadlineAfter(std::chrono::milliseconds(100)));
+          (void)co_await base::Awaitable(executor, timer.handle());
+        }
+      }
+    }
+    checks.check(used, "an extension turned on again is used");
+  }
+
   // An archive lists what it holds, whatever compression it is in.
   struct Archived {
     const char *name;
@@ -831,6 +1050,10 @@ int usePreviews(std::string media) {
     return checks.failures;
   }
   auto turned = turnedJpeg();
+  auto extension = avi();
+  auto ending = avi(kAviPictures / 2);
+  // Flash video's header, with a picture and sound, and an empty first tag.
+  const uint8_t unread[] = {'F', 'L', 'V', 1, 5, 0, 0, 0, 9, 0, 0, 0, 0};
   auto looping = gif(8, {SK_ColorRED, SK_ColorBLUE}, true);
   auto once = gif(8, {SK_ColorRED, SK_ColorBLUE}, false);
   // Two pages, each a red or blue rectangle inside a margin; a page of Helvetica, which it names
@@ -961,6 +1184,9 @@ int usePreviews(std::string media) {
                                write(folder + "/" + sound.first, sound.second.data(),
                                      sound.second.size());
                       }) &&
+          write(folder + "/extension.avi", extension.data(), extension.size()) &&
+          write(folder + "/ending.avi", ending.data(), ending.size()) &&
+          write(folder + "/unread.flv", unread, sizeof(unread)) &&
           write(folder + "/notes.txt", reinterpret_cast<const uint8_t *>(text), sizeof(text) - 1) &&
           write(folder + "/binary.dat", binary, sizeof(binary)) &&
           write(folder + "/long.log", reinterpret_cast<const uint8_t *>(log.data()), log.size()),

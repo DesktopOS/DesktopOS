@@ -70,3 +70,10 @@ executable(
   'opus.c',
   dependencies: [dependency('opus', version: '>=1.6')],
 )
+
+# A media extension, as a port's is: it links libmediaextension through pkg-config.
+executable(
+  'MediaFixture',
+  'media.cpp',
+  dependencies: [dependency('mediaextension')],
+)

@@ -250,6 +250,23 @@ int run() {
   expect(names == std::vector<std::string>{"Doom", "Lonely", "terminal", "Top"},
          "A bundle without entries hides the system program's.");
 
+  // A media extension lists what the system knows of what it claims, and what it does not is a
+  // problem.
+  makeBundle(roots, "Codecs",
+             R"({"program":"Codecs","media":{"reads":["video/x-msvideo","video/x-unheard"],
+                 "decodes":["ac3","mpeg4-part2","sound-of-silence"]}})");
+  catalog.read();
+  const auto &extensions = catalog.extensions();
+  expect(extensions.size() == 1 && extensions[0].name == "Codecs" &&
+             extensions[0].path == roots.user + "/Codecs/Codecs" &&
+             extensions[0].reads == std::vector<std::string>{"video/x-msvideo"} &&
+             extensions[0].decodes == std::vector<std::string>{"ac3", "mpeg4-part2"} &&
+             extensions[0].unknown ==
+                 std::vector<std::string>{"video/x-unheard", "sound-of-silence"},
+         "A media extension lists the containers and codecs it claims that the system knows.");
+  expect(hasProblem(catalog, "video/x-unheard") && hasProblem(catalog, "sound-of-silence"),
+         "A container or codec the system does not know is a problem.");
+
   std::string command = std::string("rm -rf ") + base;
   std::system(command.c_str());
 

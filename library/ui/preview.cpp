@@ -49,12 +49,13 @@ constexpr size_t kLongestTitle = 200;
 // The pixels decoded for a window whose screen the compositor has not yet described.
 constexpr uint32_t kUnknownScreenWidth = 3840, kUnknownScreenHeight = 2160;
 
-// Whether `path` names a film, by the type the registry gives its extension
-// (services/open.md#file-types). Only a film's helper may use the GPU, to decode it there
+// The type the registry gives `path`'s extension (services/open.md#file-types), which says what a
+// preview's helper may reach: a film's, the GPU, to decode it there
 // (library/media-proposal.md#security), so that what a file shown for any other reason does to its
-// helper cannot reach the GPU; a film named otherwise is decoded on the processor. The registry is
-// read once, the first time a preview asks.
-bool namesFilm(std::string_view path) {
+// helper cannot reach the GPU, and a film's or recording's, media extensions
+// (library/media/extensions.md). A film named otherwise is decoded on the processor, and only with
+// the system's own decoders. The registry is read once, the first time a preview asks.
+std::string typeNamed(std::string_view path) {
   static const auto types = [] {
     auto read = std::make_unique<applications::Types>();
     std::string why;
@@ -66,7 +67,7 @@ bool namesFilm(std::string_view path) {
   }();
   auto slash = path.rfind('/');
   auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-  return types && types->byExtension(name).starts_with("video/");
+  return types ? std::string(types->byExtension(name)) : std::string();
 }
 
 Preview::Status statusOf(::PreviewStatus status) {
@@ -354,7 +355,9 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   launch.initArguments(1).set(0, "Previewer");
   // Nothing but the one file, and the system's fonts for a document naming fonts it does not
   // embed, to read, and the audio service; not even the log.
-  auto film = namesFilm(path);
+  auto type = typeNamed(path);
+  auto film = type.starts_with("video/");
+  auto recording = type.starts_with("audio/");
   auto restriction = launch.initRestriction();
   auto uses = restriction.initUses(film ? 3 : 2);
   uses.set(0, "vfs");
@@ -362,10 +365,16 @@ base::Async<Preview> Previewer::decode(std::string path, uint32_t width, uint32_
   uses.set(1, "audio");
   // A film's may decode it on the GPU, where its launcher may pass that on, and decodes it on the
   // processor otherwise. libva loads the driver with dlopen, which the Loader serves, so it may
-  // also start programs, though none able to do more than it.
+  // also start programs, though none able to do more than it. A film's or recording's may read and
+  // decode it with media extensions, which the Media service starts restricted to nothing, where
+  // its launcher may pass that on too.
   if (film) {
     uses.set(2, "loader");
-    restriction.initOptional(1).set(0, "devices:gpu");
+    auto optional = restriction.initOptional(2);
+    optional.set(0, "devices:gpu");
+    optional.set(1, "media");
+  } else if (recording) {
+    restriction.initOptional(1).set(0, "media");
   }
   restriction.setView(true);
   restriction.setMemory(kPreviewerMemory);

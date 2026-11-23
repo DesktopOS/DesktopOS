@@ -161,6 +161,8 @@ build does.
   both, as upstream installs it. `libva-desktop` requires `libva`. `skia` carries Skia's public defines and include
   directories, `libavif` upstream's `AVIF_DLL`, and `libsharpyuv` and `opus` the directories of
   their headers, as their upstream packages do.
+- **`mediaextension`** is what a [media extension](media/extensions.md) links: `serve` and the
+  `Provider` it serves, in `<media/extension.h>`, over the types of `<media/streams.h>`.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
 - **`capnp-<schema>`** is each interface's package. Its headers are on the global path
   already. An interface a shared library includes is used from there, as in the tree,
@@ -187,6 +189,8 @@ test bundles the suite's `useBundles` runs:
 - `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
   button into a raster surface, and exits 0 only if something was drawn.
 - `SettingsFixture`, a bundle with a [settings domain](#bundle-settings) of its own.
+- `MediaFixture`, a [media extension](media/extensions.md#writing-one) linking `mediaextension`,
+  which the suite's `usePreviews` plays films through.
 - `RustFixture`, a cargo package, [apps/testsuite/sdk/rust](../apps/testsuite/sdk/rust),
   built by [build-with-cargo.py](../tools/build-with-cargo.py) with `desktop-cargo`, offline,
   and depending on crates.io's libc, which reaches the SDK's. It checks the
