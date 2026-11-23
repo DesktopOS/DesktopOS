@@ -64,7 +64,7 @@ public:
 
   // The page in a raised edge, the tabs behind the chosen one raised along their tops and sides,
   // each with a corner cut from its top, and the chosen one standing 2 units taller and wider,
-  // open to the page below it. Focus is a dotted rectangle inside the chosen tab.
+  // open to the page below it. Focus (Painter::focus) is inside the chosen tab.
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto &colors = p.colors;
     auto strip = TabStrip::of(tree, node);
@@ -80,7 +80,7 @@ public:
       p.box(chosen, colors.face);
       tab(p, chosen, pages_[strip.chosen].title, true, shown.available);
       if (shown.focused) {
-        p.dotted({chosen.x + 3, chosen.y + 3, std::max(0.0f, chosen.width - 6), 15}, colors.text);
+        p.focus({chosen.x + 3, chosen.y + 3, std::max(0.0f, chosen.width - 6), 15});
       }
     }
     for (const auto &child : node.children) {

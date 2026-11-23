@@ -104,8 +104,7 @@ public:
     p.dropArrow(b.x + b.width - 11, b.y + (b.height - 4) / 2,
                 shown.available ? colors.text : colors.grayText);
     if (shown.focused && !open) {
-      p.dotted({b.x + 2, b.y + 2, std::max(0.0f, b.width - 4), std::max(0.0f, b.height - 4)},
-               colors.text);
+      p.focus({b.x + 2, b.y + 2, std::max(0.0f, b.width - 4), std::max(0.0f, b.height - 4)});
     }
   }
 

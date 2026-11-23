@@ -50,6 +50,10 @@ public:
   // A focus rectangle of dots.
   void dotted(Rect r, uint32_t color);
 
+  // Keyboard focus around `r`: a rectangle of dots in the text color, or in a flat palette, as on
+  // a HUD surface where dots look out of place, a one-unit rule in the selection color.
+  void focus(Rect r);
+
   // One line of text in a label's style. Secondary is drawn in the regular face, in `color`.
   void styled(std::string_view value, float x, float top, float height, uint32_t color,
               LabelStyle style);

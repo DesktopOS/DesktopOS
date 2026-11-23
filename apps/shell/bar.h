@@ -79,10 +79,10 @@ protected:
       p.box(b, p.colors.latched);
     }
   }
+  // The bar's palette is flat, so focus is a rule around the whole button.
   static void focusRing(ui::Painter &p, ui::Rect b, const ui::Shown &shown) {
     if (shown.focused) {
-      p.dotted({b.x + 3, b.y + 3, std::max(0.0f, b.width - 6), std::max(0.0f, b.height - 6)},
-               p.colors.text);
+      p.focus(b);
     }
   }
 

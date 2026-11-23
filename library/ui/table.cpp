@@ -1067,7 +1067,7 @@ private:
     auto selection = multiple() ? table_.selection.get() : std::set<size_t>();
     // With nothing selected, focus is shown around the rows, so the arrows have somewhere to start.
     if (shown.focused && !(selected && *selected < table_.count)) {
-      p.dotted(inset(geometry.row(0), 1), colors.text);
+      p.focus(inset(geometry.row(0), 1));
     }
     auto first = static_cast<size_t>(geometry.offset / TableGeometry::kRow);
     auto last = std::min(table_.count, static_cast<size_t>(std::ceil(

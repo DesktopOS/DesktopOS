@@ -178,6 +178,13 @@ void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, 
 void Painter::raise(Rect r) { ui::raise(canvas, r, colors); }
 void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
 void Painter::dotted(Rect r, uint32_t color) { ui::dotted(canvas, r, color); }
+void Painter::focus(Rect r) {
+  if (colors.flat) {
+    ui::ring(canvas, r, colors.selection, colors.selection);
+  } else {
+    ui::dotted(canvas, r, colors.text);
+  }
+}
 void Painter::styled(std::string_view value, float x, float top, float height, uint32_t color,
                      LabelStyle style) {
   Writer{canvas, faceFor(faces, style), faces, colors, scale_}.draw(value, x, top, height, color);

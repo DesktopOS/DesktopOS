@@ -108,7 +108,7 @@ public:
   // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press has
   // a darkShadow rule instead, with the raise or sink one unit inside it. In a flat palette it is a
   // plate instead: the field color at rest, `latched` under the pointer and the selection while
-  // held, with the selection as the rule of the button Enter would press.
+  // held, with the selection as the rule of the button Enter would press or that has focus.
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;
@@ -121,7 +121,7 @@ public:
       float x = b.x + (b.width - p.width(e.label)) / 2;
       p.label(e.label, x, b.y, b.height, shown.available);
       if (shown.focused) {
-        p.dotted(inset(b, 4), colors.text);
+        p.focus(b);
       }
       return;
     }
@@ -146,7 +146,7 @@ public:
     float x = b.x + (b.width - p.width(e.label)) / 2;
     p.label(e.label, x + shift, b.y + shift, b.height, shown.available);
     if (shown.focused) {
-      p.dotted(inset(b, 4), colors.text);
+      p.focus(inset(b, 4));
     }
   }
 
@@ -327,8 +327,9 @@ public:
         }
       }
     }
+    // Dots around the picture, or a rule around the whole icon in a flat palette.
     if (shown.focused) {
-      p.dotted(inset(b, 3), colors.text);
+      p.focus(colors.flat ? b : inset(b, 3));
     }
   }
 
@@ -367,7 +368,7 @@ public:
     float x = b.x + 20;
     p.label(e.label, x, b.y, b.height, shown.available);
     if (shown.focused) {
-      p.dotted({x - 2, b.y + 1, p.width(e.label) + 4, b.height - 2}, colors.text);
+      p.focus({x - 2, b.y + 1, p.width(e.label) + 4, b.height - 2});
     }
   }
 
