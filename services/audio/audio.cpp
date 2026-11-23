@@ -963,7 +963,7 @@ base::Async<SystemCallError> Audio::enqueue() {
     sources[count++] = stream.source.get();
   }
   render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-         muted ? 0 : masterGain(volume));
+         muted ? 0 : gainOf(volume));
   std::atomic_thread_fence(std::memory_order_release);
   auto submit = output.submitRequest();
   submit.setBuffer(lease.getBuffer());

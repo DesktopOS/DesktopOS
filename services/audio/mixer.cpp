@@ -147,13 +147,6 @@ void Source::mix(std::span<int64_t> stereo) {
     advance_ = 1;
   }
 }
-uint32_t masterGain(double percent) {
-  if (!(percent > 0)) {
-    return 0;
-  }
-  auto decibels = (std::min(percent, 100.0) - 100) * kMasterRange / 100;
-  return static_cast<uint32_t>(std::lround(65536 * std::pow(10.0, decibels / 20)));
-}
 void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain) {
   assert(stereo.size() % 4 == 0 && stereo.size() <= 4096);
   std::array<int64_t, 2048> accumulated{};

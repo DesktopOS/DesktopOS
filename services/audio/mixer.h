@@ -5,6 +5,7 @@
  **********************************************************/
 #pragma once
 #include <array>
+#include <audio/volume.h>
 #include <cstdint>
 #include <deque>
 #include <span>
@@ -49,12 +50,6 @@ private:
   std::vector<std::array<int32_t, 2>> history_;
   std::vector<int32_t> coefficients_;
 };
-
-// The Q16 gain for a master volume percentage. Loudness is heard as a ratio, so the percentage is a
-// position on a decibel scale: 100 is unity, each percent below it is kMasterRange / 100 dB
-// quieter, and zero is silent.
-constexpr double kMasterRange = 50;
-uint32_t masterGain(double percent);
 
 // Accumulate all sources before applying master gain and saturating, so stream order does not
 // affect clipping.

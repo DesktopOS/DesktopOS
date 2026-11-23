@@ -1181,6 +1181,6 @@ mixer_test = executable(
   'mixer-test',
   files('audio/mixer_test.cpp', 'audio/mixer.cpp'),
   native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
 )
 test('audio mixing', mixer_test)

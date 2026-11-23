@@ -117,7 +117,8 @@ are clamped to 0–100; NaN and infinity return `kInvalid`. Per-stream
 The percentage is a position on a decibel scale, because loudness is heard as a
 ratio: 100 is unity and each percent below it is half a decibel quieter, so every
 step of 10 is the same 5 dB change, down to −50 dB at 1%. Zero is silent.
-[`masterGain`](audio/mixer.cpp) makes the mapping.
+[`gainOf`](../user-include/audio/volume.h) makes the mapping, which a player
+setting its own stream's `volume(gain)` on the same scale uses too.
 
 Mute is separate from the percentage: muted output mixes at zero gain and keeps
 the percentage, so unmuting restores the level that was playing. Muted and
