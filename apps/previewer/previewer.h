@@ -212,6 +212,10 @@ public:
   void pause();
   void seek(uint64_t milliseconds);
 
+  // Plays `percent` of the way up the volume's decibel scale from now on (audio/volume.h), which
+  // is how loud it plays once it connects to the audio service if it has not yet.
+  base::Async<bool> volume(float percent);
+
   // Stops playing for good, as the helper ends: the pump ends once its calls to the audio service,
   // which this fails, have returned.
   void stop();
@@ -243,6 +247,8 @@ private:
   uint8_t *poolBytes_ = nullptr;
   size_t poolSize_ = 0;
   uint32_t maxFrames_ = 0, depth_ = 0;
+  // The Q16 gain it plays at.
+  uint32_t gain_ = 65536;
 
   bool playing_ = false, ended_ = false, pumping_ = false, stopping_ = false;
   // Frames the audio service has taken, and as of the last report; and a seek the pump is to make
@@ -288,6 +294,9 @@ public:
   void pause();
   void seek(uint64_t milliseconds);
   void stop();
+
+  // How loud its sound plays, as Player::volume; nothing for a film with no sound.
+  base::Async<bool> volume(float percent);
 
   // As Player::wait.
   void wait(rpc::Preview::PlaybackContext context, uint64_t since);

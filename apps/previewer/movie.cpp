@@ -894,6 +894,13 @@ void Movie::pause() {
   wake_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
 }
 
+base::Async<bool> Movie::volume(float percent) {
+  if (!sound_) {
+    co_return false;
+  }
+  co_return co_await sound_->volume(percent);
+}
+
 void Movie::seek(uint64_t milliseconds) {
   auto target = std::clamp<media::Time>(static_cast<media::Time>(milliseconds) * 1000, 0,
                                         std::max<media::Time>(length_, 0));

@@ -69,12 +69,15 @@ struct WindowHost::Session {
   Colors colors;
 
   // The size a HUD surface or a fitted dialog was last given and whether a resize is being sent,
-  // the caption a dialog was last given and whether a new one is being sent, and the release
-  // waiting for both to finish before the session goes.
+  // the caption a dialog was last given and whether a new one is being sent, whether a modeless
+  // dialog was last asked to be fullscreen and whether that is being sent, and the release waiting
+  // for them all to finish before the session goes. Whether its configuration last said it was
+  // fullscreen, which the owner hears of as it changes.
   float width = 0, height = 0;
   bool resizing = false;
   std::string title;
   bool retitling = false;
+  bool fullscreen = false, fullscreening = false, configuredFull = false;
   std::coroutine_handle<> resized;
 };
 struct WindowHost::Declared {
@@ -94,17 +97,24 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
   if (options_.tooltips) {
     tooltip_ = std::make_unique<TooltipPopup>(
         executor, window_, tree_,
-        [this](std::string_view text) {
+        [this](const Tip &tip) {
           auto *faces = fonts_.at(window_.configuration().scale);
-          return faces ? tooltipSize(text, *faces) : Rect{};
+          if (!faces) {
+            return Rect{};
+          }
+          return tip.inPlace ? inPlaceTipSize(tip, *faces) : tooltipSize(tip.text, *faces);
         },
-        [this](SkCanvas &canvas, std::string_view text, const window::Configuration &config) {
+        [this](SkCanvas &canvas, const Tip &tip, const window::Configuration &config) {
           auto *faces = fonts_.at(config.scale);
           if (!faces) {
             return false;
           }
-          paintTooltip(canvas, text, {0, 0, float(config.width), float(config.height)}, *faces,
-                       colors_);
+          Rect area{0, 0, float(config.width), float(config.height)};
+          if (tip.inPlace) {
+            paintInPlaceTip(canvas, tip, area, *faces, colors_);
+          } else {
+            paintTooltip(canvas, tip.text, area, *faces, colors_);
+          }
           return true;
         },
         [this] { checkIdle(); });
@@ -387,6 +397,7 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         ++work_;
         executor_.spawn(retitlePopup(session));
       }
+      refullscreen(session);
       continue;
     }
     if (!running_ ||
@@ -423,7 +434,18 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         session.popup.decorate(canvas, faces, configuration);
       }
     };
-    options.presented = [&session] {
+    options.presented = [this, &session] {
+      // A dialog's frame follows its configuration, which says whether it is fullscreen however
+      // that came about, as a person's Super+Enter or focusing another window does.
+      auto full = session.host->window().configuration().fullscreen;
+      if (full != session.configuredFull) {
+        session.configuredFull = full;
+        session.fullscreen = full;
+        if (session.popup.fullscreened) {
+          session.popup.fullscreened(full);
+        }
+        invalidate();
+      }
       if (session.popup.presented) {
         session.popup.presented();
       }
@@ -537,6 +559,8 @@ base::Task WindowHost::openPopup(Session &session) {
     }
     co_return;
   }
+  // Fullscreen from the start, or since it was declared so while it opened.
+  refullscreen(session);
   // A declaration while it opened may have changed the size it is to have.
   if (resizes(session) && !session.resizing &&
       (session.popup.width != session.width || session.popup.height != session.height)) {
@@ -577,7 +601,7 @@ base::Task WindowHost::resizePopup(Session &session) {
     }
   }
   session.resizing = false;
-  if (session.resized && !session.retitling) {
+  if (session.resized && !session.retitling && !session.fullscreening) {
     executor_.ready(std::exchange(session.resized, {}));
   }
 }
@@ -592,7 +616,39 @@ base::Task WindowHost::retitlePopup(Session &session) {
     }
   }
   session.retitling = false;
-  if (session.resized && !session.resizing) {
+  if (session.resized && !session.resizing && !session.fullscreening) {
+    executor_.ready(std::exchange(session.resized, {}));
+  }
+}
+
+// Asks for a modeless dialog to enter or leave fullscreen as its latest declaration says, where
+// that changed since it was last asked.
+void WindowHost::refullscreen(Session &session) {
+  if (session.popup.kind != PopupKind::Dialog || !session.popup.modeless || session.opening ||
+      session.closing || session.fullscreening || session.popup.fullscreen == session.fullscreen) {
+    return;
+  }
+  session.fullscreening = true;
+  ++work_;
+  executor_.spawn(fullscreenPopup(session));
+}
+
+base::Task WindowHost::fullscreenPopup(Session &session) {
+  Work held(*this);
+  while (!session.closing && running_ && session.popup.fullscreen != session.fullscreen) {
+    session.fullscreen = session.popup.fullscreen;
+    if (!co_await session.host->window().setFullscreen(session.fullscreen)) {
+      // Refused, as while the owner is not focused: the declaration hears it is not.
+      session.fullscreen = session.host->window().configuration().fullscreen;
+      if (session.popup.fullscreened && !session.closing) {
+        session.popup.fullscreened(session.fullscreen);
+        invalidate();
+      }
+      break;
+    }
+  }
+  session.fullscreening = false;
+  if (session.resized && !session.resizing && !session.retitling) {
     executor_.ready(std::exchange(session.resized, {}));
   }
 }
@@ -602,7 +658,9 @@ base::Task WindowHost::releasePopup(Session &session) {
   co_await session.host->drain();
   struct Resized {
     Session &session;
-    bool await_ready() const { return !session.resizing && !session.retitling; }
+    bool await_ready() const {
+      return !session.resizing && !session.retitling && !session.fullscreening;
+    }
     void await_suspend(std::coroutine_handle<> next) { session.resized = next; }
     void await_resume() const {}
   };

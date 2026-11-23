@@ -793,4 +793,31 @@ void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &fac
     top += line;
   }
 }
+Rect inPlaceTipCorner(const Tip &tip) {
+  return {std::floor(tip.anchor.x - kInPlaceInset), std::floor(tip.anchor.y), 0, 0};
+}
+Rect inPlaceTipSize(const Tip &tip, Faces &faces) {
+  auto scale = float(faces.scale()) / window::kUnitScale;
+  auto width = faceFor(faces, tip.style).measure(tip.text) / scale;
+  auto corner = inPlaceTipCorner(tip);
+  // From the popup's left edge, past the text, to an inset beyond it, as tall as the line.
+  auto right = tip.anchor.x + width + kInPlaceInset;
+  auto bottom = tip.anchor.y + tip.anchor.height;
+  return {0, 0, std::ceil(right - corner.x), std::ceil(bottom - corner.y)};
+}
+void paintInPlaceTip(SkCanvas &canvas, const Tip &tip, Rect area, Faces &faces,
+                     const Colors &colors) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  float scale = float(faces.scale()) / window::kUnitScale;
+  canvas.clear(drawing::opaque(colors.window));
+  canvas.scale(scale, scale);
+  auto edge = colors.flat ? colors.latched : colors.shadow;
+  ring(canvas, area, edge, edge);
+  canvas.clipRect(rect(inset(area, 1)));
+  // Where it was drawn, relative to where the popup was asked to go.
+  auto corner = inPlaceTipCorner(tip);
+  Writer writer{canvas, faceFor(faces, tip.style), faces, colors, scale};
+  writer.draw(tip.text, area.x + tip.anchor.x - corner.x, area.y + tip.anchor.y - corner.y,
+              tip.anchor.height, colors.text);
+}
 } // namespace desktop::ui

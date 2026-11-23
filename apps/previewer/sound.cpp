@@ -22,6 +22,7 @@
 #include "include/core/SkSurface.h"
 #include <algorithm>
 #include <atomic>
+#include <audio/volume.h>
 #include <base/log.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -740,6 +741,16 @@ base::Async<bool> Player::connect() {
   maxFrames_ =
       std::min<uint32_t>(static_cast<uint32_t>(kChunk), configured.results().getMaxFrames());
   depth_ = std::clamp<uint32_t>(configured.results().getQueueBuffers(), 1, 4);
+  // As loud as it was asked to be before it connected; a stream starts at unity.
+  if (gain_ != 65536) {
+    auto volume = audio.volumeRequest();
+    volume.setGain(gain_);
+    (void)co_await volume.send();
+    if (stopping_) {
+      transport->stop();
+      co_return false;
+    }
+  }
   pool_ = configured.handles.pages.take();
   try {
     auto size = pool_.size();
@@ -780,6 +791,18 @@ void Player::pause() {
   }
   playing_ = false;
   changed();
+}
+
+base::Async<bool> Player::volume(float percent) {
+  gain_ = audio::gainOf(percent);
+  if (!transport_ || stopping_) {
+    co_return true;
+  }
+  rpc::Audio::Client audio(*transport_);
+  auto request = audio.volumeRequest();
+  request.setGain(gain_);
+  auto response = co_await request.send();
+  co_return response.ok();
 }
 
 void Player::seek(uint64_t milliseconds) {

@@ -8,13 +8,14 @@
 #include <window/window.h>
 
 namespace desktop::ui {
-// Passive hover text in an owner-anchored popup. Call accept before parent input and refresh
-// after declarations/layout change. Stop and wait for idle before destroying the host or owner.
-// Size and Paint operate in logical units and on caller-owned drawing resources.
+// Passive hover text in an owner-anchored popup: an element's tooltip below it after kDelay, or a
+// tip in place over the text it shows whole at once (Tip, Tree::tipAt). Call accept before parent
+// input and refresh after declarations/layout change. Stop and wait for idle before destroying the
+// host or owner. Size and Paint operate in logical units and on caller-owned drawing resources.
 class Export TooltipPopup {
 public:
-  using Size = std::function<Rect(std::string_view)>;
-  using Paint = std::function<bool(SkCanvas &, std::string_view, const window::Configuration &)>;
+  using Size = std::function<Rect(const Tip &)>;
+  using Paint = std::function<bool(SkCanvas &, const Tip &, const window::Configuration &)>;
   static constexpr uint64_t kDelay = 500000;
   TooltipPopup(base::Executor &executor, window::Window &parent, Tree &tree, Size size, Paint paint,
                std::function<void()> idleCallback = {});

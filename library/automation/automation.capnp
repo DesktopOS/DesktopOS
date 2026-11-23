@@ -42,6 +42,7 @@ interface Automation {
     tabs @20;
     graph @21;
     meter @22;
+    splitter @23;
   }
 
   # What can be asked of a node (execute): to take keyboard focus, to be activated as a

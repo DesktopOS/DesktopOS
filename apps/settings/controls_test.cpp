@@ -505,6 +505,62 @@ std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
   return registry;
 }
 
+// A splitter's part follows a drag of it, in whole units within its limits, the filling part
+// taking what is left; the owner hears once, when the drag ends; a part after it grows as it moves
+// back; and the pointer over it shows that it moves across.
+void splitters() {
+  ui::Lifetime owner;
+  ui::State<float> width(100);
+  int kept = 0;
+  bool after = false;
+  auto view = [&] {
+    auto side = ui::column("side", {});
+    side.width = width.get();
+    auto rest = ui::column("rest", {});
+    rest.width = ui::fill();
+    std::vector<ui::Element> parts{std::move(side),
+                                   ui::splitter("split", "Width", width.bind(),
+                                                {.least = 50, .most = 200, .after = after},
+                                                {owner.token(), [&] { ++kept; }}),
+                                   std::move(rest)};
+    if (after) {
+      std::swap(parts.front(), parts.back());
+    }
+    return ui::row("root", std::move(parts), {.gap = 0});
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(400, 100, 0);
+  auto bar = tree.find("split")->bounds;
+  check(bar.x == 100 && bar.width == ui::kSplitterWidth && tree.find("rest")->bounds.x == 104,
+        "a splitter lies between its part and the part filling the rest");
+  tree.hover(bar.x + 1, bar.y + 10);
+  check(tree.cursor() == icons::cursors::kResizeEw, "the pointer over a splitter moves across");
+  tree.press(bar.x + 1, bar.y + 10);
+  tree.hover(bar.x + 31.4f, bar.y + 10);
+  check(width.get() == 130 && kept == 0, "a dragged splitter's part follows it in whole units");
+  tree.update(view());
+  tree.layout(400, 100, 0);
+  check(tree.find("rest")->bounds.x == 134, "the filling part takes what the drag leaves");
+  tree.hover(bar.x + 500, bar.y + 10);
+  check(width.get() == 200, "a splitter's part grows no larger than its most");
+  tree.hover(bar.x - 500, bar.y + 10);
+  check(width.get() == 50, "nor smaller than its least");
+  tree.release(bar.x - 500, bar.y + 10);
+  check(kept == 1, "the owner hears of the size once the drag ends");
+
+  after = true;
+  width.set(100);
+  tree.update(view());
+  tree.layout(400, 100, 0);
+  bar = tree.find("split")->bounds;
+  tree.press(bar.x + 1, bar.y + 10);
+  tree.hover(bar.x - 19, bar.y + 10);
+  check(width.get() == 120, "a part after its splitter grows as the splitter moves back");
+  tree.release(bar.x - 19, bar.y + 10);
+  check(kept == 2, "and the owner hears of that too");
+}
+
 void horizontalSliders() {
   ui::Lifetime owner;
   ui::State<float> value(0);
@@ -3119,6 +3175,42 @@ void tableOutlines() {
         "a selection the application moves to another row is scrolled into view");
 }
 
+// A cell whose text is cut off has a tip in place, over where the text starts, naming the row and
+// column; one whose text fits has none, and the table's own tooltip stands there instead.
+void tableTips() {
+  std::vector<std::string> names = {"short", "a name far too long for the column it is shown in"};
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name", ui::fixed(120)}, {"size", "Size", ui::fill(), true}};
+    table.count = names.size();
+    table.row = [&](size_t index) {
+      return ui::TableRow{
+          .icon = ui::Icon::File, .cells = {names[index], "1 KB"}, .identity = names[index]};
+    };
+    auto made = ui::table("rows", std::move(table));
+    made.tooltip = "The rows";
+    return made;
+  };
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return float(text.size()) * 8; });
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  const auto *node = tree.find("rows");
+  auto geometry = ui::TableGeometry::of(*node);
+  auto fits = tree.tipAt(geometry.columns[0].x + 30, geometry.row(0).y + 9);
+  check(fits && !fits->inPlace && fits->target == node->id && fits->text == "The rows",
+        "a cell whose text fits leaves the table's own tooltip");
+  auto row = geometry.row(1);
+  auto cut = tree.tipAt(geometry.columns[0].x + 30, row.y + 9);
+  check(cut && cut->inPlace && cut->text == names[1] && cut->anchor.y == row.y &&
+            cut->anchor.height == row.height &&
+            cut->anchor.x == geometry.columns[0].x + 4 + 16 + 4 &&
+            cut->target == node->id + "#" + names[1] + "/name",
+        "a cell whose text is cut off shows it whole in place, from where it starts");
+  auto other = tree.tipAt(geometry.columns[1].x + 30, row.y + 9);
+  check(other && !other->inPlace, "another cell of the row with room for its text has no tip");
+}
+
 // Drag and drop on a table: a press on a row that moves far enough asks to drag it, once, keeping
 // where the press was on the row's picture; a drag over the rows asks the declaration what a drop
 // would do and draws the row it names; the drop gives it the items.
@@ -4556,8 +4648,10 @@ void previewPaneOwned() {
             pane.foot() == ui::kStatusBarHeight,
         "a film shows none of its own controls, over its status line");
   auto controls = pane.controls(owner);
-  check(pane.plays() && controls.size() == 3 && controls[0].label == "Play",
-        "and gives them to its owner, its button a symbol named for what it does");
+  check(pane.plays() && controls.size() == 5 && controls[0].label == "Play" &&
+            controls[3].label == "Mute" && controls[4].label == "Volume",
+        "and gives them to its owner, its button a symbol named for what it does, ending with "
+        "its volume");
   pane.bare(true);
   check(pane.foot() == 0, "bare, it has no foot");
   pane.bare(false);
@@ -4572,6 +4666,35 @@ void previewPaneOwned() {
   lay();
   check(tree.find("name") && !tree.find("play") && pane.plays(),
         "a recording's card leaves its controls out too");
+
+  // How loud it plays lasts from one file to the next, and a change reaches what plays now; the
+  // owner hears of a person's change, not of its own.
+  int leveled = 0;
+  files::PreviewPane loud(
+      {.decode = [&](std::string, files::Decoding, uint64_t request) { asked.push_back(request); },
+       .ask = [&](uint64_t, files::Asking asking) { askings.push_back(asking); },
+       .controls = false,
+       .leveled = [&] { ++leveled; }});
+  loud.level(50, false);
+  loud.show(&song);
+  loud.decoded(asked.back(), {.status = files::Preview::Status::Decoded,
+                              .format = "FLAC",
+                              .kind = files::Preview::Kind::Sound,
+                              .length = 1000});
+  check(loud.audible() == 50 && leveled == 0, "an owner sets how loud it plays without hearing so");
+  askings.clear();
+  check(loud.mute(true) && loud.audible() == 0 && loud.volume() == 50 && leveled == 1 &&
+            askings.size() == 1 && askings[0].kind == files::Asking::Kind::Volume &&
+            askings[0].volume == 0,
+        "muting keeps the volume and silences what plays");
+  check(loud.setVolume(70) && !loud.muted() && loud.audible() == 70 && leveled == 2 &&
+            askings.back().volume == 70,
+        "setting the volume unmutes");
+  files::Item next;
+  next.name = "next.flac";
+  next.path = "/Music/next.flac";
+  loud.show(&next);
+  check(loud.volume() == 70, "the volume lasts to the next file");
   files::Item odd;
   odd.name = "notes.bin";
   odd.path = "/Music/notes.bin";
@@ -4772,6 +4895,8 @@ int tests(const char *output) {
   displayArrangement();
   tables();
   tableOutlines();
+  tableTips();
+  splitters();
   tableDrags();
   tableSelections();
   browsing();
@@ -5026,8 +5151,8 @@ int tests(const char *output) {
     tree.layout(kBarWidth, 28, 3);
     for (const auto *id : {"bar.battery", "bar.brightness", "bar.volume", "clock"}) {
       auto *node = tree.find(id);
-      check(!node->element.tooltip.empty() &&
-                tree.tooltipAt(node->bounds.x + 2, node->bounds.y + 2) == node,
+      auto tip = tree.tipAt(node->bounds.x + 2, node->bounds.y + 2);
+      check(!node->element.tooltip.empty() && tip && tip->target == node->id && !tip->inPlace,
             "status tooltips include passive icons and labels in hit testing");
     }
     check(tree.find("bar.battery")->bounds.x < tree.find("bar.brightness")->bounds.x &&
@@ -5036,7 +5161,7 @@ int tests(const char *output) {
           "the right-hand group runs through the items in order, then the clock");
     auto brightness = tree.find("bar.brightness")->bounds;
     tree.press(brightness.x + 2, brightness.y + 2);
-    check(!tree.tooltipAt(brightness.x + 2, brightness.y + 2),
+    check(!tree.tipAt(brightness.x + 2, brightness.y + 2),
           "a held control suppresses tooltip hit testing");
     tree.cancel();
     check(!tree.find("bar.battery")->element.action.valid(),

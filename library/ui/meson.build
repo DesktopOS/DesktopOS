@@ -43,6 +43,7 @@ foreach build, options : library_builds
       'preview_pane.cpp',
       'preview_window.cpp',
       'slider.cpp',
+      'splitter.cpp',
       'table.cpp',
       'tabs.cpp',
       'text.cpp',

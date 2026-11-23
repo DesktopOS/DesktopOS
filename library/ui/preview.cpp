@@ -600,6 +600,20 @@ base::Async<bool> Previewer::seek(uint64_t milliseconds) {
   co_return ok;
 }
 
+base::Async<bool> Previewer::volume(float percent) {
+  auto running = running_;
+  if (!running || !running->transport || !running->sound) {
+    co_return false;
+  }
+  rpc::Preview::Client helper(*running->transport);
+  auto request = helper.volumeRequest();
+  request.setPercent(percent);
+  running->call(base::deadlineAfter(std::chrono::nanoseconds(0)));
+  auto ok = co_await answered(request.send());
+  running->settled();
+  co_return ok;
+}
+
 base::Async<std::optional<Previewer::Played>> Previewer::playback(uint64_t since) {
   auto running = running_;
   if (!running || !running->transport || !running->sound) {
@@ -693,6 +707,11 @@ base::Async<bool> follow(Previewer &previewer, WindowHost *host, PreviewPane *pa
     auto held = token.lock();
     return held && *held;
   };
+  // As loud as the pane says, from its first sample.
+  (void)co_await previewer.volume(pane->audible());
+  if (!alive()) {
+    co_return true;
+  }
   if (!co_await previewer.play() && alive()) {
     pane->played(request, {.unavailable = true});
     host->invalidate();
@@ -868,6 +887,9 @@ base::Async<bool> askInto(Previewer &previewer, PreviewPane *pane, std::weak_ptr
   case Asking::Kind::Seek:
     (void)co_await previewer.seek(asking.position);
     break;
+  case Asking::Kind::Volume:
+    (void)co_await previewer.volume(asking.volume);
+    break;
   }
   co_return true;
 }
@@ -904,14 +926,19 @@ void present(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Li
   });
 }
 
-// Escape closes the window, which never has the keyboard, so its owner hears the key for it.
+// Escape leaves full screen, or closes the window, which never has the keyboard, so its owner hears
+// the key for it.
 bool PreviewWindow::accept(const window::Event &event) {
   if (!shown_ || event.kind != window::Input::kKey ||
       event.key != static_cast<uint16_t>(::Key::ESCAPE) ||
       event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
     return false;
   }
-  close();
+  if (full_) {
+    fullscreen(false);
+  } else {
+    close();
+  }
   return true;
 }
 } // namespace desktop::ui::files

@@ -206,4 +206,10 @@ interface Preview {
   # surface is given, and once it goes, no picture is shown. `presenting` is false for a file that
   # is not a film, or a surface the helper cannot draw into.
   present @7 (surface :UInt32 $Rpc.handle(channel)) -> (presenting :Bool);
+
+  # How loud a recording, or a film's sound, plays from now on: `percent` of the way up the
+  # decibel scale the master volume is on (services/audio.md#master-volume), 0 silent and 100 as it
+  # was recorded, which is how loud it plays until this says otherwise. What the audio service
+  # already holds plays as it was.
+  volume @8 (percent :Float32) -> ();
 }

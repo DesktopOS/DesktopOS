@@ -262,6 +262,11 @@ public:
   // holds has taken the pointer.
   virtual std::string_view cursor(const Tree &tree, const Node &node) const;
 
+  // Text it drew cut off at a point over it, in the tree's coordinates, to be shown whole in place
+  // (Tip::inPlace), as a table's cell too narrow for its text: in place of the element's own
+  // tooltip there. Unless overridden: none.
+  virtual std::optional<Tip> tip(const Tree &tree, const Node &node, float x, float y) const;
+
   // What it is to an accessibility provider. Unless overridden: its role, its label as its name and
   // its tooltip as its description, whether it is enabled, focusable and focused, and that it can
   // be focused and activated when it is focusable.

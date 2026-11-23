@@ -180,7 +180,8 @@ enum class Role {
   StatusBar,
   Tabs,
   Graph,
-  Meter
+  Meter,
+  Splitter
 };
 enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
@@ -372,6 +373,14 @@ struct Popup {
   // services/windows.md#dialogs.
   bool modeless = false;
 
+  // A modeless dialog shown over the whole display, which the host asks the compositor for each
+  // time a declaration changes it; a person can still take it out, as with Super+Enter, and the
+  // compositor can refuse, as while the anchor's window is not focused. `fullscreened` hears
+  // whether it is, as its configuration says, each time that changes however it came about, for
+  // the owner to declare it so; the host rebuilds the declaration after invoking it.
+  bool fullscreen = false;
+  std::function<void(bool)> fullscreened;
+
   // A HUD surface's placement, and whether it takes keyboard focus, which losing dismisses it as it
   // does an anchored popup. A passive one takes no input. Unlike the other kinds, a HUD surface
   // takes a later declaration's size.
@@ -405,6 +414,7 @@ struct Popup {
   std::function<void(SkCanvas &, Faces &, const window::Configuration &)> decorate;
   std::function<void()> presented;
 };
+
 // What a control's cursor (Control::cursor, Tree::cursor) is to hide the cursor, as over a film
 // whose controls are hidden while it plays. Not a name in the Cursors icon set.
 inline constexpr std::string_view kHiddenCursor = "hidden";
@@ -724,6 +734,25 @@ Export Element slider(std::string key, std::string name, Binding<float> value, f
                       float maximum, float step, float page, Action changed = {},
                       Orientation orientation = Orientation::Horizontal);
 
+// A splitter's axis and limits: Horizontal for a bar between the parts of a row, dragged across,
+// or Vertical between the parts of a column, dragged up and down; the least and most its part may
+// be, in logical units; and whether its part is the one after it rather than before it.
+struct Split {
+  Orientation orientation = Orientation::Horizontal;
+  float least = 0, most = kUnbounded;
+  bool after = false;
+};
+inline constexpr float kSplitterWidth = 4;
+
+// A bar kSplitterWidth units thick between two parts of a row or column, which a person drags to
+// share the room between them differently: `size` is the width, or for a vertical split the height,
+// of the part beside it that the owner declares at that size, and dragging the bar moves that
+// part's edge with the pointer, in whole units within its limits, while the other part, filling,
+// takes what is left. `changed` runs once a drag that changed the size ends, for the owner to keep
+// it. `name` describes it but is not drawn. See library/ui/README.md#splitters.
+Export Element splitter(std::string key, std::string name, Binding<float> size, Split split = {},
+                        Action changed = {});
+
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
 // room for text. An Icon without an action is drawn but not pressable: a reading rather than a
 // control. `value` and `supply` are a battery's level and what it shows in its middle; see Icon.
@@ -1021,6 +1050,23 @@ struct ColorPanel {
   ColorHSV color;
 };
 
+// What a tooltip shows, and where (Tree::tipAt): an element's own tooltip, hanging below its
+// bounds after a hover, or text a control drew cut off, shown whole in place over where it was
+// drawn as soon as the pointer is over it (Control::tip), as a table's cell too narrow for its
+// text does. See library/ui/README.md#tooltips.
+struct Tip {
+  // What it is for: the element's identity, or the element's followed by a part of it, such as a
+  // cell, so that moving from one part to another shows another tip.
+  Id target;
+  std::string text;
+  // The element's bounds; or, in place, the line the text was drawn on, from where the text starts
+  // and as wide as it was shown, in the tree's coordinates.
+  Rect anchor;
+  bool inPlace = false;
+  // The face the text was drawn in, which a tip in place draws it in again.
+  LabelStyle style = LabelStyle::Normal;
+};
+
 // Matching paths preserve focus while the role matches, and a control's state while its type does.
 // Declarations own callbacks; bindings weakly reference application-owned state.
 class Export Tree {
@@ -1152,9 +1198,11 @@ public:
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
-  // Tooltip hit testing includes passive labels/icons and respects clipping. Open lists,
-  // color panels and held presses suppress tooltips without changing ordinary control hover.
-  const Node *tooltipAt(float x, float y) const;
+  // The tooltip at a point: the innermost element there whose control has a tip in place
+  // (Control::tip), or else has a tooltip of its own. Hit testing includes passive labels and icons
+  // and respects clipping. Open lists, color panels and held presses suppress tooltips without
+  // changing ordinary control hover.
+  std::optional<Tip> tipAt(float x, float y) const;
 
   // A window host shows the open overlay in a popup when its control asks for one
   // (Control::overlayPopup): it claims the overlay before opening the popup, so painting leaves it

@@ -126,14 +126,16 @@ struct Decoding {
 // What a person asks of what a preview shows, which the owner passes on to what shows it.
 struct Asking {
   enum class Kind : uint8_t {
-    Page,  // Show a document's page `page`.
-    Play,  // Play a recording.
-    Pause, // Stop playing it, where it is.
-    Seek,  // Go to `position` milliseconds into it.
+    Page,   // Show a document's page `page`.
+    Play,   // Play a recording.
+    Pause,  // Stop playing it, where it is.
+    Seek,   // Go to `position` milliseconds into it.
+    Volume, // Play it `volume` percent of the way up the volume's decibel scale (audio/volume.h).
   };
   Kind kind = Kind::Page;
   uint32_t page = 0;
   uint64_t position = 0;
+  float volume = 100;
 };
 
 class Export PreviewPane {
@@ -158,6 +160,15 @@ public:
     // laying them on a HUD of its own (controls()), as the Viewer does, leaves them out, and the
     // film's cursor is then the owner's to hide.
     bool controls = true;
+
+    // A person changed how loud recordings and films play (volume(), muted()) with its controls,
+    // for an owner keeping it, as the Viewer does in its settings. Optional.
+    std::function<void()> leveled;
+
+    // Shows what it shows over the whole display, or no longer, as its Full Screen button at the
+    // end of its status line asks: the preview window's (preview_window.h). Without it, there is no
+    // such button. full() says which the button offers.
+    std::function<void()> fullscreen;
   };
 
   // The size it shows a file's card at, in logical units.
@@ -221,14 +232,28 @@ public:
   // number, no further than its start or its end; false when nothing shown plays.
   bool skip(int64_t milliseconds);
 
+  // How loud recordings and films play: a percentage of the way up the volume's decibel scale
+  // (audio/volume.h), 100 by default, and whether they are muted, which keeps the percentage. It
+  // lasts from one file to the next. level() sets both, as an owner restoring what a person chose
+  // does; setVolume() and mute() change them as the controls do, saying so to what is playing and
+  // to the owner (Options::leveled), setVolume() unmuting. audible() is how loud they play: 0 while
+  // muted. Each returns whether anything changed.
+  float volume() const { return volume_.get(); }
+  bool muted() const { return muted_; }
+  float audible() const { return muted_ ? 0.0f : volume_.get(); }
+  bool level(float percent, bool muted);
+  bool setVolume(float percent);
+  bool mute(bool muted);
+
   // Whether what it shows is a recording or a film, decoded, which controls() then plays: false for
   // anything else, and for one that could not play, as a recording with no sound output to play on
   // or a film that could not be shown playing.
   bool plays() const;
 
   // A recording's or film's controls, as it shows them in a row: a button playing and pausing it, a
-  // slider going through it, and the time played and how long it is. For an owner laying them on a
-  // HUD of its own (Options::controls). `owner` guards their actions.
+  // slider going through it, the time played and how long it is, and a button muting it beside a
+  // slider setting how loud it plays. For an owner laying them on a HUD of its own
+  // (Options::controls). `owner` guards their actions.
   std::vector<Element> controls(const Lifetime &owner);
 
   // How tall the status line under what it shows is: 0 for a bare pane, and for a card or a file
@@ -247,6 +272,15 @@ public:
   // Without the status line under what it shows, as a viewer shows a file full screen: its content
   // is then all of the size it is given. With it by default.
   void bare(bool bare);
+
+  // Whether what it shows is over the whole display, so its Full Screen button
+  // (Options::fullscreen) offers to leave.
+  void full(bool full) { full_ = full; }
+  bool full() const { return full_; }
+
+  // Forgets the size it was given (give()), as when the room it was given goes: files are decoded
+  // and shown as they are before it is given one.
+  void ungive();
 
   // The size the pane is given, in logical units, at `scale` device pixels to a unit: files are
   // decoded for it from now on, as many of its pixels as what is shown takes, with anything
@@ -290,13 +324,13 @@ private:
   void redraw(Decoding decoding);
   // The status line's height, or nothing for a bare pane.
   float below() const;
-  Element status(std::vector<Element> cells);
+  Element status(const Lifetime &owner, std::vector<Element> cells);
   Element card();
-  Element text();
+  Element text(const Lifetime &owner);
   Element pictured(const Lifetime &owner);
   Element sound(const Lifetime &owner);
   Element video(const Lifetime &owner);
-  Element listing();
+  Element listing(const Lifetime &owner);
   // Which of those view() shows, from what it shows now.
   enum class Showing : uint8_t { Listing, Sound, Video, Text, Picture, Waiting, Card };
   Showing showing() const;
@@ -305,7 +339,7 @@ private:
 
   Options options_;
   locale::Locale locale_;
-  bool bare_ = false;
+  bool bare_ = false, full_ = false;
   std::optional<Item> item_;
   Preview preview_;
   // The surface the film shown is shown on, if it is.
@@ -319,6 +353,9 @@ private:
   // A recording's or film's playing, and its position in seconds, which its slider is bound to.
   Playback playback_;
   State<float> seconds_{0};
+  // How loud it plays, the copy of that its volume slider is bound to, and whether it is muted.
+  State<float> volume_{100}, sliding_{100};
+  bool muted_ = false;
   // Where the film's clock stood when the pointer last moved over it, or it was played, paused or
   // sought, which its controls hide a while after (resting).
   uint64_t stirred_ = 0;

@@ -242,7 +242,8 @@ picture 16 units square, 4 in. A column is fixed or shares by weight what the fi
 the width, less the 15-unit scroll bar's room, which is always kept so columns do not move when the
 bar appears; a column whose cells line up at their end, as sizes do, has its title there too. A
 `tabular` column draws its cells with tabular figures, so numbers written alike line up from row
-to row, as the file browser's sizes and dates do. The
+to row, as the file browser's sizes and dates do. A cell's text is cut off at its column's edge,
+and pointing at a cell cut off so shows its text whole in place ([tooltips](#tooltips)). The
 rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
 does, and the wheel scrolls them.
 
@@ -525,6 +526,22 @@ runs after writing each changed value, however it was made, and may rebuild the
 tree. Endpoints remain reachable when the range is not an exact multiple of the
 step. Matching declaration updates retain a drag; changing its binding or
 orientation, removing or disabling it, or canceling input drops it.
+
+### Splitters
+
+A splitter (`ui::splitter`) is a bar `kSplitterWidth` (4) units thick between two parts of a row,
+or with `Orientation::Vertical` in its `Split`, of a column, which a person drags to share the room
+between them differently, as the bar between a folder tree and a folder's files is in Windows. It
+binds the width, or height, of the part beside it, before it or with `Split::after` after it, which
+the owner declares at that length while the other part fills what is left. A press on it captures
+the pointer, and the part's edge follows the pointer until the release, in whole units within
+`Split::least` and `Split::most`, starting from the length it is shown at; its action runs once, at
+the release of a drag that changed the length, for the owner to keep it. It is face-colored, the
+field color in a flat palette, with a rule along its middle while the pointer is on it or holds it,
+and the pointer over it is the resizing cursor for its axis. It takes no focus: an accessibility
+provider sets its length as a slider's value, which runs its action. Matching declaration updates
+retain a drag; changing its binding or axis drops it. The Viewer's playlist is beside one
+([apps/viewer](../../apps/viewer/README.md#the-window)).
 
 ### Spin boxes
 
@@ -894,7 +911,12 @@ on the control that path names, as a file dialog focuses its table or its name f
 A dialog declared `modeless` opens a [modeless dialog](../../services/windows.md#dialogs),
 which leaves the window its presses and its keyboard, so its owner answers keys for it, as the
 [preview of a file](files.md#previews) answers Escape. A dialog's caption follows its declaration's
-`title`.
+`title`. A modeless dialog declared `fullscreen` is shown over the whole display: the host asks the
+compositor each time a declaration changes it, and the compositor grants it while the owner's
+window has the focus ([windows](../../services/windows.md#layout-and-decorations)). A person can
+still take it out, as with Super+Enter, and a refused request leaves it as it was, so
+`fullscreened` hears whether it is, as its configuration says, each time that changes however it
+came about, and the host rebuilds the declaration for the owner to declare it so.
 
 A dialog with `fit` is sized to what it shows: each declaration asks it for a size within the room
 it may take (`Room`), the most content a floating window may have on the screen, as the window's
@@ -990,22 +1012,33 @@ timed.
 
 ## Tooltips
 
-Declare plain hover text in `Element::tooltip`; newlines separate rows. `Tree::tooltipAt`
+Declare plain hover text in `Element::tooltip`; newlines separate rows. `Tree::tipAt`
 hit-tests clipped bounds, including passive labels and icons, without changing keyboard focus
-or the ordinary control hover state. Tooltips can also explain disabled controls. Held presses,
+or the ordinary control hover state, and answers a [`Tip`](../../user-include/ui/controls.h):
+what it is for, its text, and where. Tooltips can also explain disabled controls. Held presses,
 open combo lists and color panels suppress tooltip hit testing.
 
-[`TooltipPopup`](../../user-include/ui/popup.h) hosts that text in a
-[passive anchored popup](../../services/windows.md#anchored-popups) after a 500 ms hover delay,
-with four logical units of spacing below the target.
+A control can also have a tip *in place* (`Control::tip`): text it drew cut off, which shows
+whole over where it was drawn, in the same face and at the same place, inside a flat border, as
+soon as the pointer is over it. A [table](#tables) has one for each cell whose text its column, or
+the rows' right edge, cuts off, so a name too long for a list can be read by pointing at it; its
+target names the row and column, so moving to another cell shows another. Where a control has
+one, it stands in place of the element's own tooltip.
+
+[`TooltipPopup`](../../user-include/ui/popup.h) hosts a tip in a
+[passive anchored popup](../../services/windows.md#anchored-popups), which pointer input passes
+through to the window beneath: an element's tooltip after a 500 ms hover delay, with four
+logical units of spacing below the target, and a tip in place at once, its popup's top left
+corner on an anchor of no height at its border's corner (`inPlaceTipCorner`).
 Send parent events to `accept` before `Input::accept`, and call `refresh` after declarations and
 layout change. Leaving or lost input cancels the hover. Buttons, keys, scrolling and owner
-focus loss dismiss the tooltip and suppress that element until a pointer crossing. Text updates
-redraw an existing tooltip; increased preferred size or changed anchor bounds close it and
-start a new delay. The size and paint callbacks can use `tooltipSize` and `paintTooltip`, which
-measure with the current face and draw text with padding and a flat border, breaking it at
-newlines and at spaces to keep the tooltip at most 320 units wide. Text is clipped to the granted
-area; interactive tooltip contents are not implemented.
+focus loss dismiss the tooltip and suppress that target until a pointer crossing. Text updates
+redraw an existing tooltip; increased preferred size, a tip in place changing width, or changed
+anchor bounds close it and start again. The size and paint callbacks can use `tooltipSize` and
+`paintTooltip`, which measure with the current face and draw text with padding and a flat border,
+breaking it at newlines and at spaces to keep the tooltip at most 320 units wide, and
+`inPlaceTipSize` and `paintInPlaceTip` for a tip in place, on one line however long. Text is
+clipped to the granted area; interactive tooltip contents are not implemented.
 
 The host retains its timer, popup and scheduled coroutines until they finish. Call `stop`, then
 wait for `idle`/the idle callback or drain before destroying it, its tree, drawing resources or

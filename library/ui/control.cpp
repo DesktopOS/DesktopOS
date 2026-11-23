@@ -47,6 +47,7 @@ bool Control::repeat(Tree &, Node &) const { return false; }
 std::string_view Control::cursor(const Tree &, const Node &) const {
   return icons::cursors::kArrow;
 }
+std::optional<Tip> Control::tip(const Tree &, const Node &, float, float) const { return {}; }
 
 Semantics Control::semantics(const Tree &tree, const Node &node) const {
   const auto &e = node.element;

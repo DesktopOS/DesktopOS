@@ -106,4 +106,14 @@ Export void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors 
 Export Rect tooltipSize(std::string_view text, Faces &faces);
 Export void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,
                          const Colors &colors);
+// A tip in place (Tip::inPlace): its text on one line, in the face it was drawn in, exactly where
+// it was drawn, inside a flat border kInPlaceInset units before it and after it. Its popup's top
+// left corner is at inPlaceTipCorner, in whole units, which a zero-height anchor there puts it at
+// (a popup goes below its anchor), and it is inPlaceTipSize: as tall as the line, and as wide as
+// the text.
+inline constexpr float kInPlaceInset = 3;
+Export Rect inPlaceTipCorner(const Tip &tip);
+Export Rect inPlaceTipSize(const Tip &tip, Faces &faces);
+Export void paintInPlaceTip(SkCanvas &canvas, const Tip &tip, Rect area, Faces &faces,
+                            const Colors &colors);
 } // namespace desktop::ui

@@ -197,6 +197,55 @@ public:
     }
   }
 
+  // A cell whose text is cut off, by its column's edge or the rows' right edge, shows it whole in
+  // place, from where it starts, in the face it is drawn in.
+  std::optional<Tip> tip(const Tree &tree, const Node &node, float x, float y) const override {
+    const auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    if (!geometry.body.contains(x, y) || (geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
+      return std::nullopt;
+    }
+    auto index = geometry.rowAt(x, y);
+    if (!index) {
+      return std::nullopt;
+    }
+    std::optional<size_t> c;
+    for (size_t each = 0; each < geometry.columns.size() && each < table_.columns.size(); ++each) {
+      const auto &span = geometry.columns[each];
+      if (x >= span.x && x < span.x + span.width) {
+        c = each;
+        break;
+      }
+    }
+    if (!c) {
+      return std::nullopt;
+    }
+    auto row = table_.row(*index);
+    if (*c >= row.cells.size() || row.cells[*c].empty()) {
+      return std::nullopt;
+    }
+    const auto &column = table_.columns[*c];
+    auto r = geometry.row(*index);
+    Rect cell{geometry.columns[*c].x, r.y, geometry.columns[*c].width, r.height};
+    auto style = column.tabular ? LabelStyle::Tabular : LabelStyle::Normal;
+    auto width = tree.measureStyled(style, row.cells[*c]);
+    auto start = textLeft(geometry, *index, *c, row);
+    if (column.alignEnd) {
+      start = cell.x + cell.width - kInset - width;
+    }
+    auto shownLeft = std::max(cell.x, geometry.body.x);
+    auto shownRight = std::min(cell.x + cell.width, geometry.body.x + geometry.body.width);
+    if (start >= shownLeft && start + width <= shownRight) {
+      return std::nullopt;
+    }
+    auto identity = row.identity.empty() ? std::to_string(*index) : row.identity;
+    return Tip{.target = node.id + "#" + identity + "/" + column.key,
+               .text = row.cells[*c],
+               .anchor = {start, r.y, std::max(0.0f, shownRight - start), r.height},
+               .inPlace = true,
+               .style = style};
+  }
+
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto &colors = p.colors;
     const auto &state = *stateOf<TableState>(node);
@@ -991,6 +1040,20 @@ private:
   // while the table has focus in a focused window, and on the face otherwise, with a dotted ring
   // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
   // focus.
+  // Where row `index`'s text in column `c` starts, unless its column aligns it to its end: after
+  // the cell's inset, and in the first column after an outline's triangle and the row's picture.
+  float textLeft(const TableGeometry &geometry, size_t index, size_t c, const TableRow &row) const {
+    float x = geometry.columns[c].x + kInset;
+    if (c == 0 && table_.outline) {
+      auto triangle = geometry.disclosure(index, row.depth);
+      x = triangle.x + triangle.width;
+    }
+    if (c == 0 && row.icon != Icon::None) {
+      x += kPicture + kInset;
+    }
+    return x;
+  }
+
   void paintRows(Painter &p, const TableState &state, const TableGeometry &geometry,
                  const Shown &shown) const {
     const auto &colors = p.colors;
@@ -1044,6 +1107,7 @@ private:
           x = triangle.x + triangle.width;
         }
         if (c == 0 && row.icon != Icon::None) {
+          x = textLeft(geometry, index, c, row) - kPicture - kInset;
           if (const auto *picture = p.pictures.of(row.icon)) {
             // A dimmed row's picture is drawn half transparent, a ghost of itself.
             SkAutoCanvasRestore ghost(&p.canvas, true);
@@ -1054,8 +1118,8 @@ private:
             p.picture(*picture, {x, cell.y + 1, kPicture, kPicture},
                       shown.available ? colors.text : colors.grayText);
           }
-          x += kPicture + kInset;
         }
+        x = textLeft(geometry, index, c, row);
         const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
         auto style = column.tabular ? LabelStyle::Tabular : LabelStyle::Normal;
         float width = p.width(text, style);

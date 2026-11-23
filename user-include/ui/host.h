@@ -184,6 +184,8 @@ private:
   static bool resizes(Session &session);
   base::Task resizePopup(Session &session);
   base::Task retitlePopup(Session &session);
+  void refullscreen(Session &session);
+  base::Task fullscreenPopup(Session &session);
   base::Task forward();
   base::Task clipboard();
   base::Task plumb(std::string text);

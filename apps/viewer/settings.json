@@ -41,6 +41,32 @@
       "description": "Show every file a window goes through in a list along its left side.",
       "default": false
     },
+    "playlistWidth": {
+      "type": "integer",
+      "title": "Playlist width",
+      "description": "How wide the playlist is. Dragging the bar between it and what is shown changes it.",
+      "minimum": 120,
+      "maximum": 2000,
+      "x-ui-unit": "units",
+      "default": 240,
+      "x-ui-control": "spin"
+    },
+    "volume": {
+      "type": "integer",
+      "title": "Volume",
+      "description": "How loud recordings and films play, as a percentage on the same scale as the system's volume: 100 plays them as loud as they were recorded, and each 10 below that is 5 dB quieter.",
+      "minimum": 0,
+      "maximum": 100,
+      "x-ui-unit": "%",
+      "default": 100,
+      "x-ui-control": "slider"
+    },
+    "muted": {
+      "type": "boolean",
+      "title": "Muted",
+      "description": "Play recordings and films without sound, keeping the volume for when they are unmuted.",
+      "default": false
+    },
     "shuffle": {
       "type": "boolean",
       "title": "Shuffle",

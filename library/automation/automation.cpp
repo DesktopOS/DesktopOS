@@ -29,7 +29,7 @@ constexpr std::string_view kRoles[] = {
     "row",       "column",      "grid",   "scroll",   "list",        "table",
     "label",     "textField",   "button", "checkbox", "radioButton", "icon",
     "comboBox",  "colorPicker", "slider", "spinBox",  "menu",        "menuItem",
-    "separator", "statusBar",   "tabs",   "graph",    "meter"};
+    "separator", "statusBar",   "tabs",   "graph",    "meter",       "splitter"};
 constexpr std::string_view kActions[] = {"focus",     "activate", "increment",
                                          "decrement", "expand",   "collapse"};
 constexpr std::string_view kChecked[] = {"none", "off", "on", "mixed"};

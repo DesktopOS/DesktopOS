@@ -13,8 +13,9 @@ struct Event;
 
 // A window showing the file selected in a browser, which Space opens and closes, and which follows
 // the selection while it is open, in a PreviewPane (preview_pane.h). It sizes itself to what it
-// shows, within the screen, until a person resizes it. It is a modeless dialog of the browser's
-// window, so the browser keeps the keyboard and the pointer. See library/ui/files.md#previews.
+// shows, within the screen, until a person resizes it, and its Full Screen button shows the file
+// over the whole display. It is a modeless dialog of the browser's window, so the browser keeps the
+// keyboard and the pointer. See library/ui/files.md#previews.
 namespace desktop::ui::files {
 
 class Export PreviewWindow {
@@ -25,6 +26,7 @@ public:
   static constexpr float kCardHeight = PreviewPane::kCardHeight;
   static constexpr const char *kPopup = "preview";
 
+  // Its pane's Full Screen button (PreviewPane::Options::fullscreen) is its own.
   explicit PreviewWindow(Options options);
   PreviewWindow(const PreviewWindow &) = delete;
   PreviewWindow &operator=(const PreviewWindow &) = delete;
@@ -69,12 +71,23 @@ public:
   // table as part of a name it is looking for stays typing. See library/ui/commands.md.
   Command command(Browser &browser, bool focused);
 
-  // The keys it answers through its owner, which has the keyboard: Escape closes it while it is
-  // open. For the owner's intercept, before the owner's own handling; true when it took the event.
+  // Shows what it shows over the whole display while it is open, or no longer: the dialog is
+  // declared fullscreen (Popup::fullscreen), which the compositor grants while the owner's window
+  // is focused. It follows the dialog's configuration, as a person's Super+Enter leaves it. The
+  // pane is given the room the owner's screen has while it is, and nothing once it leaves, so the
+  // window fits what it shows again.
+  void fullscreen(bool on);
+  bool fullscreen() const { return full_; }
+
+  // The keys it answers through its owner, which has the keyboard: Escape leaves full screen, or
+  // closes it while it is open. For the owner's intercept, before the owner's own handling; true
+  // when it took the event.
   bool accept(const window::Event &event);
 
 private:
   PreviewPane pane_;
   bool shown_ = false, opened_ = false;
+  // Whether it is to be fullscreen, and whether the pane was given the screen's room for it.
+  bool full_ = false, gaveFull_ = false;
 };
 } // namespace desktop::ui::files

@@ -18731,8 +18731,11 @@ static int usePopups() {
       tree.update(label);
       tree.layout(240, 80);
       desktop::ui::TooltipPopup host(
-          executor, dialog, tree, [](std::string_view) { return desktop::ui::Rect{0, 0, 100, 28}; },
-          [&](SkCanvas &canvas, std::string_view text, const desktop::window::Configuration &) {
+          executor, dialog, tree,
+          [](const desktop::ui::Tip &) { return desktop::ui::Rect{0, 0, 100, 28}; },
+          [&](SkCanvas &canvas, const desktop::ui::Tip &tip,
+              const desktop::window::Configuration &) {
+            const auto &text = tip.text;
             check(text == "Help" || text == "Changed" || text == "Next",
                   "tooltip host draws current text");
             canvas.clear(0xffeeeeee);

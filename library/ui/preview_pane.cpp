@@ -38,7 +38,6 @@ constexpr float kSoundGap = 6;
 constexpr float kCoverSide = 200;
 constexpr float kIconSide = 64;
 
-// An archive's listing: its width, and the height of its table's header, frame included, and rows.
 // A film's controls, as a recording's, on a HUD panel over the foot of its picture, inset within
 // the panel and the panel within the room; the least room a film is given, so they cover only part
 // of it; and how long, in milliseconds of the film's playing, they stay after the pointer last
@@ -48,6 +47,10 @@ constexpr float kHudMargin = 8;
 constexpr float kFilmLeast = 120;
 constexpr uint64_t kHudLinger = 3000;
 
+// How wide a recording's or film's volume slider is.
+constexpr float kVolumeWidth = 64;
+
+// An archive's listing: its width, and the height of its table's header, frame included, and rows.
 constexpr float kListingWidth = 560;
 constexpr float kListingHeader = 26;
 constexpr float kListingRow = 18;
@@ -322,6 +325,42 @@ void PreviewPane::seek(uint64_t milliseconds) {
   options_.ask(answered_, {.kind = Asking::Kind::Seek, .position = milliseconds});
 }
 
+bool PreviewPane::level(float percent, bool muted) {
+  percent = std::isfinite(percent) ? std::clamp(percent, 0.0f, 100.0f) : 100.0f;
+  if (percent == volume_.get() && muted == muted_) {
+    return false;
+  }
+  volume_.set(percent);
+  muted_ = muted;
+  // What plays now plays so too.
+  if (options_.ask && answered_ && plays()) {
+    options_.ask(answered_, {.kind = Asking::Kind::Volume, .volume = audible()});
+  }
+  return true;
+}
+
+bool PreviewPane::setVolume(float percent) {
+  if (!level(percent, false)) {
+    return false;
+  }
+  stir();
+  if (options_.leveled) {
+    options_.leveled();
+  }
+  return true;
+}
+
+bool PreviewPane::mute(bool muted) {
+  if (!level(volume_.get(), muted)) {
+    return false;
+  }
+  stir();
+  if (options_.leveled) {
+    options_.leveled();
+  }
+  return true;
+}
+
 bool PreviewPane::skip(int64_t milliseconds) {
   if (!options_.ask || !plays()) {
     return false;
@@ -341,14 +380,28 @@ void PreviewPane::bare(bool bare) {
 
 float PreviewPane::below() const { return bare_ ? 0.0f : kStatusBarHeight; }
 
-// The status line under what is shown, holding `cells`, or nothing for a bare pane.
-Element PreviewPane::status(std::vector<Element> cells) {
+// The status line under what is shown, holding `cells` and, where the owner offers it, the Full
+// Screen button, or nothing for a bare pane.
+Element PreviewPane::status(const Lifetime &owner, std::vector<Element> cells) {
   if (bare_) {
     auto none = column("status", {});
     none.height = 0;
     return none;
   }
+  if (options_.fullscreen) {
+    const char *does = full_ ? "Leave Full Screen" : "Full Screen";
+    auto button = icon("fullscreen", full_ ? Icon::LeaveFullScreen : Icon::FullScreen, does,
+                       {owner.token(), options_.fullscreen});
+    button.tooltip = does;
+    button.width = content();
+    cells.push_back(std::move(button));
+  }
   return statusBar("status", std::move(cells));
+}
+
+void PreviewPane::ungive() {
+  given_.reset();
+  sized_.reset();
 }
 
 void PreviewPane::give(Size size, float scale) {
@@ -499,7 +552,7 @@ Element PreviewPane::card() {
 }
 
 // The text a file holds, scrolled and wrapped, over its length.
-Element PreviewPane::text() {
+Element PreviewPane::text(const Lifetime &owner) {
   auto shown = editor::view("text", document_, textOptions());
   shown.width = fill();
   shown.height = fill();
@@ -512,7 +565,7 @@ Element PreviewPane::text() {
   std::string about = preview_.partial
                           ? "Text, the first " + counted + " of " + formatSize(item_->size, locale_)
                           : "Text, " + counted + ", " + formatSize(item_->size, locale_);
-  return column("preview", {std::move(shown), status({label("about", about)})}, {.gap = 0});
+  return column("preview", {std::move(shown), status(owner, {label("about", about)})}, {.gap = 0});
 }
 
 // A picture, a pixel to a device pixel, over a status line saying what it is: its size and format,
@@ -562,7 +615,7 @@ Element PreviewPane::pictured(const Lifetime &owner) {
             formatSize(item_->size, locale_);
   }
   cells.push_back(label("about", about));
-  return column("preview", {std::move(room), status(std::move(cells))}, {.gap = 0});
+  return column("preview", {std::move(room), status(owner, std::move(cells))}, {.gap = 0});
 }
 
 // A recording: the picture it carries or a page, what its tags call it, and a button playing and
@@ -597,7 +650,7 @@ Element PreviewPane::sound(const Lifetime &owner) {
   card.height = fill();
   std::string about = preview_.format + (preview_.length ? ", " + clock(preview_.length) : "") +
                       ", " + formatSize(item_->size, locale_);
-  return column("preview", {std::move(card), status({label("about", about)})}, {.gap = 0});
+  return column("preview", {std::move(card), status(owner, {label("about", about)})}, {.gap = 0});
 }
 
 bool PreviewPane::plays() const {
@@ -623,10 +676,25 @@ std::vector<Element> PreviewPane::controls(const Lifetime &owner) {
   position.enabled = options_.ask && preview_.length > 0;
   auto time = label("time", clock(playback_.position) + " / " + clock(preview_.length));
   time.width = content();
+  // Muted, or turned all the way down, shows so.
+  auto silent = muted_ || volume_.get() <= 0;
+  const char *muting = muted_ ? "Unmute" : "Mute";
+  auto speaker = icon("mute", silent ? Icon::VolumeMuted : Icon::Volume, muting,
+                      {owner.token(), [this] { mute(!muted_); }});
+  speaker.tooltip = muting;
+  // Bound to a copy of the volume, which the slider writes before its action says so to what
+  // plays.
+  sliding_.set(volume_.get());
+  auto loudness = slider("volume", "Volume", sliding_.bind(), 0, 100, 1, 10,
+                         {owner.token(), [this] { setVolume(sliding_.get()); }});
+  loudness.width = kVolumeWidth;
+  loudness.tooltip = "Volume";
   std::vector<Element> parts;
   parts.push_back(std::move(play));
   parts.push_back(std::move(position));
   parts.push_back(std::move(time));
+  parts.push_back(std::move(speaker));
+  parts.push_back(std::move(loudness));
   return parts;
 }
 
@@ -662,12 +730,12 @@ Element PreviewPane::video(const Lifetime &owner) {
                       (preview_.format.empty() ? std::string() : " " + preview_.format) +
                       (preview_.length ? ", " + clock(preview_.length) : "") + ", " +
                       formatSize(item_->size, locale_);
-  return column("preview", {std::move(room), status({label("about", about)})}, {.gap = 0});
+  return column("preview", {std::move(room), status(owner, {label("about", about)})}, {.gap = 0});
 }
 
 // An archive's entries, in a table of their paths, sizes and times, in the archive's order, over a
 // status line giving its format and how many entries it holds.
-Element PreviewPane::listing() {
+Element PreviewPane::listing(const Lifetime &owner) {
   Table table;
   table.columns = {{"name", "Name", fill()},
                    {"size", "Size", 80, true, true},
@@ -696,7 +764,7 @@ Element PreviewPane::listing() {
   std::string about = (preview_.format.empty() ? std::string("Archive") : preview_.format) + ", " +
                       (preview_.partial ? "the first " + count : count) + ", " +
                       formatSize(item_->size, locale_);
-  return column("preview", {std::move(shown), status({label("about", about)})}, {.gap = 0});
+  return column("preview", {std::move(shown), status(owner, {label("about", about)})}, {.gap = 0});
 }
 
 PreviewPane::Showing PreviewPane::showing() const {
@@ -728,13 +796,13 @@ float PreviewPane::foot() const {
 Element PreviewPane::view(const Lifetime &owner) {
   switch (showing()) {
   case Showing::Listing:
-    return listing();
+    return listing(owner);
   case Showing::Sound:
     return sound(owner);
   case Showing::Video:
     return video(owner);
   case Showing::Text:
-    return text();
+    return text(owner);
   case Showing::Picture:
     return pictured(owner);
   case Showing::Waiting:

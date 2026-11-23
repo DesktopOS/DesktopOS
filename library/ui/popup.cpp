@@ -2,6 +2,7 @@
 #include <cmath>
 #include <drawing/raster.h>
 #include <pointer.capnp.h>
+#include <ui/paint.h>
 #include <ui/popup.h>
 #include <utility>
 
@@ -10,15 +11,13 @@ struct TooltipPopup::Session {
   base::Executor &executor;
   window::Window window;
   base::Timer timer = base::Timer::create();
-  Id target;
-  Rect anchor, size;
-  std::string text;
+  Tip tip;
+  Rect size;
   unsigned work = 1;
   bool running = true, dirty = true;
   std::coroutine_handle<> waiter;
-  Session(base::Executor &executor, const Node &node, Rect size)
-      : executor(executor), window(executor), target(node.id), anchor(node.bounds), size(size),
-        text(node.element.tooltip) {}
+  Session(base::Executor &executor, Tip tip, Rect size)
+      : executor(executor), window(executor), tip(std::move(tip)), size(size) {}
   void wake() {
     dirty = true;
     if (waiter) {
@@ -95,33 +94,35 @@ void TooltipPopup::refresh() {
     close();
     return;
   }
-  auto *node = inside_ ? tree_.tooltipAt(x_, y_) : nullptr;
-  Id pointed = node ? node->id : Id{};
+  auto tip = inside_ ? tree_.tipAt(x_, y_) : std::nullopt;
+  Id pointed = tip ? tip->target : Id{};
   if (pointed != suppressed_) {
     suppressed_.clear();
   }
   target_ = pointed == suppressed_ ? Id{} : pointed;
   if (session_) {
-    const auto &anchor = session_->anchor;
-    if (target_ != session_->target || !node || anchor.x != node->bounds.x ||
-        anchor.y != node->bounds.y || anchor.width != node->bounds.width ||
-        anchor.height != node->bounds.height) {
+    const auto &shown = session_->tip;
+    const auto &anchor = shown.anchor;
+    if (target_ != shown.target || !tip || tip->inPlace != shown.inPlace ||
+        anchor.x != tip->anchor.x || anchor.y != tip->anchor.y ||
+        anchor.width != tip->anchor.width || anchor.height != tip->anchor.height) {
       close();
     } else if (session_->running) {
-      auto size = size_(node->element.tooltip);
-      if (size.width > session_->size.width || size.height > session_->size.height) {
+      auto size = size_(*tip);
+      if (size.width > session_->size.width || size.height > session_->size.height ||
+          (tip->inPlace && size.width != session_->size.width)) {
         close();
-      } else if (session_->text != node->element.tooltip) {
-        session_->text = node->element.tooltip;
-        session_->wake();
       } else {
-        session_->wake(); // Appearance changes can repaint the same text.
+        // New text, or the same, whose look an appearance change may have changed.
+        session_->tip.text = tip->text;
+        session_->wake();
       }
     }
     return;
   }
-  if (!target_.empty() && node) {
-    session_ = std::make_unique<Session>(executor_, *node, size_(node->element.tooltip));
+  if (!target_.empty() && tip) {
+    auto size = size_(*tip);
+    session_ = std::make_unique<Session>(executor_, std::move(*tip), size);
     executor_.spawn(open());
   }
 }
@@ -131,17 +132,26 @@ base::Task TooltipPopup::open() {
   if (!session.running) {
     co_return;
   }
-  session.timer.setAfter(std::chrono::microseconds(kDelay));
-  auto elapsed = co_await base::Awaitable(executor_, session.timer.handle());
-  if (!session.running || elapsed != SystemCallError::kSuccess) {
-    co_return;
+  // A tip in place shows at once, as the pointer reaches the text it shows whole.
+  if (!session.tip.inPlace) {
+    session.timer.setAfter(std::chrono::microseconds(kDelay));
+    auto elapsed = co_await base::Awaitable(executor_, session.timer.handle());
+    if (!session.running || elapsed != SystemCallError::kSuccess) {
+      co_return;
+    }
   }
-  auto b = session.anchor;
+  auto b = session.tip.anchor;
   auto width = static_cast<uint32_t>(std::ceil(session.size.width));
   auto height = static_cast<uint32_t>(std::ceil(session.size.height));
+  // Below the element, four units clear of it; or in place, its top left corner where its anchor
+  // of no height is.
   window::PopupArea anchor{
       static_cast<int32_t>(std::floor(b.x)), static_cast<int32_t>(std::floor(b.y)),
       static_cast<uint32_t>(std::ceil(b.width)), static_cast<uint32_t>(std::ceil(b.height)) + 4};
+  if (session.tip.inPlace) {
+    auto corner = inPlaceTipCorner(session.tip);
+    anchor = {static_cast<int32_t>(corner.x), static_cast<int32_t>(corner.y), width, 0};
+  }
   auto opened = co_await parent_.openPopup(session.window, anchor, width, height, nullptr, true);
   if (!opened || !session.running) {
     if (session.running) {
@@ -189,7 +199,7 @@ base::Task TooltipPopup::render() {
     {
       auto raster =
           drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-      if (!raster || !paint_(*raster->getCanvas(), session.text, frame.configuration())) {
+      if (!raster || !paint_(*raster->getCanvas(), session.tip, frame.configuration())) {
         break;
       }
     }

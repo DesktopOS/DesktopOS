@@ -718,6 +718,16 @@ public:
     co_return;
   }
 
+  base::rpc::Handled volume(VolumeContext context) override {
+    auto percent = context.params().getPercent();
+    if (shown_.movie_) {
+      (void)co_await shown_.movie_->volume(percent);
+    } else if (shown_.player_) {
+      (void)co_await shown_.player_->volume(percent);
+    }
+    context.reply();
+  }
+
   base::rpc::Handled playback(PlaybackContext context) override {
     auto since = context.params().getSince();
     if (shown_.movie_) {

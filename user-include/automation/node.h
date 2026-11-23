@@ -42,6 +42,7 @@ enum class Role : uint8_t {
   Tabs,
   Graph,
   Meter,
+  Splitter,
 };
 
 // What can be asked of a node; see Automation.execute.

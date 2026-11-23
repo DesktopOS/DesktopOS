@@ -199,6 +199,8 @@ std::string_view roleKey(Role role) {
     return "graph";
   case Role::Meter:
     return "meter";
+  case Role::Splitter:
+    return "splitter";
   }
   return "element";
 }
@@ -1009,20 +1011,31 @@ bool Tree::unhover() {
   bool dropped = !holds && !pressedByKey_ && captured_.empty() && cancel();
   return exchangeHover({}) || dropped || overlayChanged;
 }
-const Node *Tree::tooltipAt(float x, float y) const {
+std::optional<Tip> Tree::tipAt(float x, float y) const {
   if (!pressed_.empty() || !captured_.empty() || !overlay_.empty()) {
-    return nullptr;
+    return std::nullopt;
   }
-  auto search = [&](auto &self, const Node &node) -> const Node * {
+  auto search = [&](auto &self, const Node &node) -> std::optional<Tip> {
     if (!node.clip.contains(x, y)) {
-      return nullptr;
+      return std::nullopt;
     }
     for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
-      if (const auto *found = self(self, *child)) {
+      if (auto found = self(self, *child)) {
         return found;
       }
     }
-    return node.bounds.contains(x, y) && !node.element.tooltip.empty() ? &node : nullptr;
+    if (!node.bounds.contains(x, y)) {
+      return std::nullopt;
+    }
+    if (node.element.control) {
+      if (auto tip = node.element.control->tip(*this, node, x, y)) {
+        return tip;
+      }
+    }
+    if (node.element.tooltip.empty()) {
+      return std::nullopt;
+    }
+    return Tip{.target = node.id, .text = node.element.tooltip, .anchor = node.bounds};
   };
   return search(search, root_);
 }

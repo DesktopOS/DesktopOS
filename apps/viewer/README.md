@@ -78,19 +78,29 @@ symbol with its name as its tooltip:
 - For a recording or film, its **Play** or **Pause** between them, and its slider and the time
   played after them: the pane's own controls (`PreviewPane::controls`), which the Viewer lays here
   rather than on the pane (`Options::controls`). A film that could not be shown playing says so in
-  their place, and a recording with no sound output to play on has none.
+  their place, and a recording with no sound output to play on has none. At their end, how loud it
+  plays: a speaker muting and unmuting it, and a slider from 0 to 100 percent of the way up the
+  same decibel scale as the system's volume, which every Viewer window plays at and the `volume`
+  and `muted` settings keep ([recordings](../../library/ui/files.md#recordings)).
 - The **Playlist**, and the **Slide Show**, **Shuffle** and **Repeat** while there is more than
   one file, each a [latched](../../library/ui/style.md) button pressed while on.
 - **Full Screen**, or **Leave Full Screen** in full screen.
 
 The HUD hides, with the cursor, three seconds after the pointer last moved over the window, unless
-the pointer is over it, and shows again as the pointer moves. It stays over a recording, whose card
-it hides nothing of, and over a recording or film that is paused or has ended.
+the pointer is over it, and shows again as the pointer moves, for three seconds as another file is
+shown, and as playback skips, plays or pauses, or the volume changes, saying what changed. It stays
+over a recording, whose card it hides nothing of, and over a recording or film that is paused or has
+ended.
 
 The playlist, while it is on, is a list along the window's left side of every file on the
 playlist, in the order they were given and found rather than the order they are shown in, which
 grows as folders are listed. The file shown is selected in it, and selecting another, with the
-pointer or the keys, shows that one. The file is decoded for the room the list leaves.
+pointer or the keys, shows that one. A name too long for the list shows whole over its row as the
+pointer reaches it (a table's [tip in place](../../library/ui/README.md#tooltips)). Between the list
+and the file is a [splitter](../../library/ui/README.md#splitters), which a person drags to make the
+list wider or narrower, from 120 units to all but 160 of the window's width; the width they leave
+it at is the `playlistWidth` setting, so it lasts. The file is decoded for the room the list
+leaves.
 
 Full screen hides the status line, leaving the file, the HUD and the playlist if it is on; Escape
 leaves it as well. With nothing opened the window says what to open, with **Open…** and
@@ -108,6 +118,8 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Play or Pause | `play` | Space | The recording or film shown |
 | Back, Forward by a short skip | `skip-back`, `skip-forward` | `,` `.` | Through the recording or film shown, as far as `shortSkip` says, no further than its start or end; titled with the distance, as Back 15 Seconds |
 | Back, Forward by a long skip | `long-skip-back`, `long-skip-forward` | `;` `'` | As far as `longSkip` says |
+| Volume Up, Volume Down | `volume-up`, `volume-down` | Up, Down | A step of 10 on the volume's scale, 5 dB; Volume Up unmutes |
+| Mute | `mute` | M | Checked while muted |
 | Previous Page, Next Page | `previous-page`, `next-page` | Page Up, Page Down | Of a document |
 | Playlist | `playlist` | Control+L | Checked while the playlist shows |
 | Slide Show | `slideshow` | F5 | Checked while it runs |
@@ -120,7 +132,8 @@ The window's [commands](../../library/ui/commands.md), which its menu lists and 
 | Settings | `settings` | Super+, | |
 
 The keys reach the commands only where the control with the focus does not take them, as a
-slider takes Left and Right, the playlist Up and Down, and the playlist a character when a file's
+slider takes Left and Right, the playlist Up and Down (so the volume keys reach the commands once
+something else has the focus), and the playlist a character when a file's
 name begins with it ([keys](../../library/ui/commands.md#keys)).
 
 ## Settings
@@ -136,6 +149,9 @@ reaches every Viewer window at once.
 | `shuffle` | off | Go through the files in a random order |
 | `repeat` | off | Go on from the last to the first |
 | `playlist` | off | Show the playlist along the window's left side |
+| `playlistWidth` | 240 | How wide the playlist is, 120 to 2000 units, as dragging its splitter leaves it |
+| `volume` | 100 | How loud recordings and films play, 0 to 100 percent of the way up the system volume's decibel scale |
+| `muted` | off | Play them without sound, keeping `volume` |
 | `shortSkip` | 15 | Seconds a short skip goes, 1 to 3600 |
 | `longSkip` | 60 | Seconds a long skip goes, 1 to 3600 |
 | `shortcuts` | none | Keys for the [commands](#commands) in place of their own, by id; see [rebinding](../../library/ui/commands.md#rebinding) |

@@ -9,6 +9,7 @@
 #include <base/spawn.h>
 #include <base/timer.h>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <keyboard.capnp.h>
@@ -49,8 +50,12 @@ constexpr auto kHudLinger = std::chrono::seconds(3);
 // Where the HUD is in the window's tree, to tell whether the pointer is over it.
 constexpr std::string_view kHudPath = "window/body/stage/over/hud";
 
-// How wide the playlist beside what is shown is.
-constexpr float kPlaylistWidth = 240;
+// How wide the playlist beside what is shown is unless the settings say otherwise, the least and
+// most it may be, and the least room it leaves what is shown.
+constexpr uint32_t kDefaultPlaylistWidth = 240;
+constexpr uint32_t kNarrowestPlaylist = 120;
+constexpr uint32_t kWidestPlaylist = 2000;
+constexpr float kLeastShown = 160;
 
 // How many folders down a folder's playlist looks within the folders in it.
 constexpr unsigned kDeepest = 32;
@@ -63,6 +68,13 @@ constexpr uint32_t kDefaultShortSkip = 15;
 constexpr uint32_t kDefaultLongSkip = 60;
 constexpr uint32_t kLongestSkip = 3600;
 
+// How loud recordings and films play, as a percentage of the way up the volume's decibel scale
+// (audio/volume.h): all the way, as recorded, unless the settings say otherwise; and how far
+// Volume Up and Volume Down move it.
+constexpr uint32_t kLoudest = 100;
+constexpr float kVolumeStep = 10;
+constexpr auto kSaveAfter = std::chrono::seconds(1);
+
 // What the application's settings domain says. See apps/viewer/README.md#settings.
 struct Preferences {
   uint32_t interval = kDefaultInterval;
@@ -71,6 +83,9 @@ struct Preferences {
   bool playlist = false;
   uint32_t shortSkip = kDefaultShortSkip;
   uint32_t longSkip = kDefaultLongSkip;
+  uint32_t playlistWidth = kDefaultPlaylistWidth;
+  uint32_t volume = kLoudest;
+  bool muted = false;
 };
 
 // A number of seconds between 1 and `most` from the settings, or nothing.
@@ -91,6 +106,10 @@ Preferences preferencesFrom(const settings::Store *store) {
   preferences.shortSkip =
       secondsFrom(*store, "shortSkip", kLongestSkip).value_or(kDefaultShortSkip);
   preferences.longSkip = secondsFrom(*store, "longSkip", kLongestSkip).value_or(kDefaultLongSkip);
+  if (const auto *value = store->get("playlistWidth"); value && value->isInteger()) {
+    preferences.playlistWidth = static_cast<uint32_t>(
+        std::clamp<int64_t>(value->asInteger(), kNarrowestPlaylist, kWidestPlaylist));
+  }
   auto flag = [&](const char *key, bool &into) {
     if (const auto *value = store->get(key); value && value->isBoolean()) {
       into = value->asBoolean();
@@ -99,6 +118,11 @@ Preferences preferencesFrom(const settings::Store *store) {
   flag("shuffle", preferences.shuffle);
   flag("repeat", preferences.repeat);
   flag("playlist", preferences.playlist);
+  flag("muted", preferences.muted);
+  if (const auto *value = store->get("volume"); value && value->isInteger()) {
+    preferences.volume =
+        static_cast<uint32_t>(std::clamp<int64_t>(value->asInteger(), 0, kLoudest));
+  }
   return preferences;
 }
 
@@ -177,6 +201,8 @@ public:
       base::logWarning("The viewer's settings could not be read: %s.", error.format().c_str());
     }
     preferences_ = preferencesFrom(settings_.get());
+    listWidth_.set(static_cast<float>(preferences_.playlistWidth));
+    pane_.level(static_cast<float>(preferences_.volume), preferences_.muted);
     playlist_.shuffle(preferences_.shuffle);
     playlist_.repeat(preferences_.repeat);
     ui::rebind(commands_, settings_.get(), "Viewer");
@@ -248,6 +274,8 @@ public:
     // Ends the slide show's wait, and the HUD's.
     pace_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
     restTimer_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+    // Writes a volume changed a moment ago now.
+    saveTimer_.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
     region_.reset();
     watcher_.reset();
     host.stop();
@@ -306,9 +334,10 @@ private:
     auto scale =
         static_cast<float>(configuration.scale ? configuration.scale : window::kUnitScale) /
         static_cast<float>(window::kUnitScale);
-    // Less the playlist beside it, while that shows.
+    // Less the playlist and the splitter beside it, while that shows.
     auto listed = preferences_.playlist && !playlist_.empty();
-    auto width = static_cast<float>(configuration.width) - (listed ? kPlaylistWidth : 0);
+    auto width =
+        static_cast<float>(configuration.width) - (listed ? listWidth() + ui::kSplitterWidth : 0);
     auto height = static_cast<float>(configuration.height);
     if (width > 0 && height > 0) {
       pane_.give({width, height}, scale);
@@ -333,6 +362,7 @@ private:
     std::vector<ui::Element> across;
     if (listed) {
       across.push_back(list());
+      across.push_back(splitter());
     }
     across.push_back(std::move(shown));
     auto body = ui::row("body", std::move(across), {.gap = 0});
@@ -401,9 +431,34 @@ private:
                                 }
                               }};
     auto made = ui::table("playlist", std::move(table));
-    made.width = kPlaylistWidth;
+    made.width = listWidth();
     made.height = ui::fill();
     return made;
+  }
+
+  // How wide the playlist is: as a person dragged it, or the settings say, leaving what is shown
+  // room.
+  float listWidth() {
+    auto room =
+        static_cast<float>(host.window().configuration().width) - ui::kSplitterWidth - kLeastShown;
+    return std::max(static_cast<float>(kNarrowestPlaylist),
+                    std::min(listWidth_.get(), std::floor(room)));
+  }
+
+  // The bar between the playlist and what is shown, which a person drags to share the window's
+  // width differently, and the width they leave it at lasts.
+  ui::Element splitter() {
+    auto room =
+        static_cast<float>(host.window().configuration().width) - ui::kSplitterWidth - kLeastShown;
+    ui::Split split{.least = static_cast<float>(kNarrowestPlaylist),
+                    .most = std::clamp(std::floor(room), static_cast<float>(kNarrowestPlaylist),
+                                       static_cast<float>(kWidestPlaylist))};
+    return ui::splitter("split", "Playlist width", listWidth_.bind(), split,
+                        {lifetime_.token(), [this] {
+                           auto width = static_cast<uint32_t>(listWidth_.get());
+                           preferences_.playlistWidth = width;
+                           save("playlistWidth", settings::Value(static_cast<int64_t>(width)));
+                         }});
   }
 
   // ---- The HUD ----
@@ -568,6 +623,8 @@ private:
     ended_ = false;
     ahead();
     pace();
+    // The HUD shows a while, saying what is shown now.
+    stir();
     titled(entry->name);
     commands_.refresh();
     host.invalidate();
@@ -736,6 +793,13 @@ private:
   // ---- Settings ----
 
   void prefer(Preferences preferences) {
+    if (preferences.playlistWidth != preferences_.playlistWidth) {
+      listWidth_.set(static_cast<float>(preferences.playlistWidth));
+    }
+    // Another window's volume, or the settings window's, plays here too.
+    if (preferences.volume != preferences_.volume || preferences.muted != preferences_.muted) {
+      pane_.level(static_cast<float>(preferences.volume), preferences.muted);
+    }
     preferences_ = preferences;
     if (playlist_.shuffled() != preferences.shuffle) {
       playlist_.shuffle(preferences.shuffle);
@@ -767,15 +831,77 @@ private:
     save("playlist", settings::Value(on));
   }
 
+  // ---- How loud ----
+
+  // A person changed how loud recordings and films play, which every Viewer window plays at from
+  // now on. A drag of the volume slider changes it many times, so the settings are written once it
+  // has been still for kSaveAfter.
+  void keepVolume() {
+    auto volume = static_cast<uint32_t>(std::lround(pane_.volume()));
+    auto muted = pane_.muted();
+    auto changed = false;
+    if (volume != preferences_.volume) {
+      preferences_.volume = volume;
+      changed = stage("volume", settings::Value(static_cast<int64_t>(volume))) || changed;
+    }
+    if (muted != preferences_.muted) {
+      preferences_.muted = muted;
+      changed = stage("muted", settings::Value(muted)) || changed;
+    }
+    if (!changed) {
+      return;
+    }
+    unsaved_ = base::deadlineAfter(kSaveAfter);
+    if (!saving_) {
+      saving_ = true;
+      saveTimer_.set(unsaved_);
+      executor_.spawn(saveLater());
+    }
+  }
+  base::Task saveLater() {
+    Work held(*this);
+    while (running_ && base::MonotonicClock::now() < unsaved_) {
+      saveTimer_.set(unsaved_);
+      (void)co_await base::Awaitable(executor_, saveTimer_.handle());
+    }
+    saving_ = false;
+    settings::Diagnostic error;
+    if (settings_ && !settings_->save(error)) {
+      base::logError("The volume was not saved: %s", error.format().c_str());
+    }
+  }
+
+  // Volume Up and Down move a step, and Mute mutes or unmutes, showing the HUD a while, its
+  // controls saying where it went.
+  void louder(float by) {
+    pane_.setVolume(std::clamp(pane_.volume() + by, 0.0f, static_cast<float>(kLoudest)));
+    stir();
+    host.invalidate();
+  }
+  void mute() {
+    pane_.mute(!pane_.muted());
+    stir();
+    host.invalidate();
+  }
+
   // ---- Skipping through a recording or film ----
 
   void skip(bool forward, uint32_t seconds) {
     auto milliseconds = static_cast<int64_t>(seconds) * 1000;
     // The HUD shows a while, its slider saying where it went.
-    if (pane_.skip(forward ? milliseconds : -milliseconds)) {
-      stir();
-    }
+    pane_.skip(forward ? milliseconds : -milliseconds);
+    stir();
     host.invalidate();
+  }
+
+  // Sets a setting without writing it yet; false where it could not be.
+  bool stage(const char *key, settings::Value value) {
+    settings::Diagnostic error;
+    if (settings_ && !settings_->set(key, std::move(value), error)) {
+      base::logError("The setting %s was not set: %s", key, error.format().c_str());
+      return false;
+    }
+    return bool(settings_);
   }
 
   // Keeps a setting for every Viewer window, which the watcher then brings to the others.
@@ -862,6 +988,26 @@ private:
     skipping("skip-forward", true, preferences_.shortSkip, ".");
     skipping("long-skip-back", false, preferences_.longSkip, ";");
     skipping("long-skip-forward", true, preferences_.longSkip, "'");
+    commands.push_back({.id = "volume-up",
+                        .title = "Volume Up",
+                        .keywords = {"louder", "sound"},
+                        .chord = chord("Up"),
+                        .enabled = pane_.volume() < kLoudest || pane_.muted(),
+                        .repeats = true,
+                        .run = [this] { louder(kVolumeStep); }});
+    commands.push_back({.id = "volume-down",
+                        .title = "Volume Down",
+                        .keywords = {"quieter", "softer", "sound"},
+                        .chord = chord("Down"),
+                        .enabled = pane_.volume() > 0,
+                        .repeats = true,
+                        .run = [this] { louder(-kVolumeStep); }});
+    commands.push_back({.id = "mute",
+                        .title = "Mute",
+                        .keywords = {"silence", "sound", "unmute"},
+                        .chord = chord("M"),
+                        .checked = pane_.muted(),
+                        .run = [this] { mute(); }});
     commands.push_back(
         {.id = "previous-page", .title = "Previous Page", .chord = chord("PageUp"), .run = [this] {
            pane_.turn(-1);
@@ -1115,8 +1261,9 @@ private:
   bool typed_ = false;
 
   viewer::Playlist playlist_;
-  // The entry the playlist beside what is shown has selected.
+  // The entry the playlist beside what is shown has selected, and how wide the playlist is.
   ui::State<std::optional<size_t>> selected_{std::nullopt};
+  ui::State<float> listWidth_{static_cast<float>(kDefaultPlaylistWidth)};
   // Whether files given are still being looked at, and how many have been given.
   bool gathering_ = false;
   size_t opened_ = 0;
@@ -1134,6 +1281,12 @@ private:
   base::Timer pace_ = base::Timer::create();
   bool ended_ = false;
   bool fullscreen_ = false;
+
+  // When the volume a person changed is written to the settings, unless they change it again
+  // first, the timer waiting for that, and whether it is waiting.
+  base::Deadline unsaved_{};
+  base::Timer saveTimer_ = base::Timer::create();
+  bool saving_ = false;
 
   // When the HUD hides unless the pointer moves first, the timer waiting for it, and whether it is
   // set to.
@@ -1159,7 +1312,12 @@ private:
            [this](uint64_t request, ui::files::Asking asking) {
              ui::files::ask(*previewer_, host, pane_, lifetime_, request, asking);
            },
-       .controls = false}};
+       .controls = false,
+       .leveled =
+           [this] {
+             keepVolume();
+             commands_.refresh();
+           }}};
   ui::files::SystemFileDialog dialog_;
   ui::launcher::ApplicationMenu menu_;
 };

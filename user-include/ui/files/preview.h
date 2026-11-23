@@ -89,6 +89,10 @@ public:
   base::Async<bool> pause();
   base::Async<bool> seek(uint64_t milliseconds);
 
+  // How loud the recording or film plays from now on: `percent` of the way up the volume's decibel
+  // scale (audio/volume.h), 0 silent and 100 as recorded. See Preview.volume.
+  base::Async<bool> volume(float percent);
+
   // Where playing the recording or film has got to, once that has changed since `since`, the
   // generation an earlier answer gave, or at once for 0; or nothing once another file is shown or
   // the helper failed. Waits as long as nothing changes, so no deadline applies.
@@ -118,8 +122,9 @@ inline constexpr uint64_t kSettle = 250000; // microseconds
 // pane's decoded() unless `owner` has been canceled, drawing it when it arrives; then gives an
 // animation's frames to the pane's frame() as each is due, or plays a recording or film and gives
 // where it has got to to the pane's played(), and a film's pictures to its frame(), until the
-// previewer moves on. One asked to settle waits kSettle first, and decodes only if the pane still
-// wants it. For PreviewPane::Options::decode, with the previewer's stop() for its stop.
+// previewer moves on. A recording or film plays as loud as the pane says (PreviewPane::audible).
+// One asked to settle waits kSettle first, and decodes only if the pane still wants it. For
+// PreviewPane::Options::decode, with the previewer's stop() for its stop.
 Export void decode(Previewer &previewer, WindowHost &host, PreviewPane &pane, const Lifetime &owner,
                    std::string path, Decoding decoding, uint64_t request);
 

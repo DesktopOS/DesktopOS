@@ -244,6 +244,16 @@ titled with its name. Its owner answers its keys through its own window
 (`PreviewWindow::accept`), Escape included. Listing the folder again shows the selection again only
 if it changed, by its size or its modified time.
 
+The **Full Screen** button at the end of its status line shows what it shows over the whole
+display (`PreviewWindow::fullscreen`): the dialog is declared fullscreen
+([`Popup::fullscreen`](README.md#declared-popups)), which the compositor grants a modeless dialog
+while its parent has the focus ([windows](../../services/windows.md#layout-and-decorations)). The
+browser stays focused beneath it, so the arrows still move the selection and the window shows each
+entry in turn over the display. The button then offers to leave; Escape leaves full screen before
+it closes the window, and Super+Enter, or focusing another window, leaves too, which the window
+follows. While it is full screen, its pane is given the room the screen has, as though a person had
+resized it to that, and once it leaves it forgets that size, so it fits what it shows again.
+
 A file is shown as the picture it holds, a pixel of it to a device pixel (an
 [image](README.md#images) of `ImageSize::Pixel`), over a status line giving its size in pixels,
 its format and its length: `3,840 × 2,160 JPEG, 215 KB`; an animation plays in the same place
@@ -465,7 +475,14 @@ playing and pausing it, a play or pause symbol for what pressing it does, beside
 through it and the time played and how long it is, over a status line giving the format, the length and the file's length: `MP3, 4:05, 4.2 MB`.
 `ui::files::decode` starts it playing as soon as it is shown, as Quick Look does, and follows
 `playback`, giving each answer to the window's `played`. The button and the slider ask through
-`Options::ask`. Where there is no audio output, as on a machine with no sound device, the controls
+`Options::ask`. After them comes the volume: a speaker that mutes and unmutes it, shown struck
+through while muted or turned all the way down, and a slider from 0 to 100 percent of the way up
+the same decibel scale as the system's volume ([gainOf](../../user-include/audio/volume.h)), 100,
+as it was recorded, by default. How loud the pane plays lasts from file to file
+(`PreviewPane::volume`, `muted`, `level`); before a recording or film starts playing it is told how
+loud to play (`Preview.volume`, `audible`), and a change reaches what plays at once. The helper
+sets its audio stream's own gain, so the system's volume still applies over it. The preview window
+keeps it while its program runs; the Viewer keeps it in its settings (`Options::leveled`). Where there is no audio output, as on a machine with no sound device, the controls
 give way to "There is no sound output to play it on." until something plays. Showing another file
 ends the helper, and with it the sound.
 
