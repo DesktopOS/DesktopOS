@@ -941,30 +941,61 @@ private:
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     auto full = host.window().configuration().fullscreen;
     std::vector<ui::Command> commands;
+    commands.push_back({.id = "open", .title = "Open…", .chord = chord("Ctrl+O"), .run = [this] {
+                          choose(ui::files::FileDialog::Mode::Open);
+                        }});
+    commands.push_back({.id = "open-folder",
+                        .title = "Open Folder…",
+                        .keywords = {"directory", "album"},
+                        .chord = chord("Ctrl+Shift+O"),
+                        .run = [this] { choose(ui::files::FileDialog::Mode::Folder); }});
     commands.push_back({.id = "previous",
                         .title = "Previous",
+                        .menu = "Go",
+                        .separated = true,
                         .keywords = {"back"},
                         .chord = chord("Left"),
                         .enabled = playlist_.preceding().has_value(),
                         .run = [this] { step(false); }});
     commands.push_back({.id = "next",
                         .title = "Next",
+                        .menu = "Go",
                         .keywords = {"forward", "skip"},
                         .chord = chord("Right"),
                         .enabled = playlist_.following().has_value(),
                         .run = [this] { step(true); }});
     commands.push_back({.id = "first",
                         .title = "First",
+                        .menu = "Go",
                         .chord = chord("Home"),
                         .enabled = playlist_.size() > 1,
                         .run = [this] { to(true); }});
     commands.push_back({.id = "last",
                         .title = "Last",
+                        .menu = "Go",
                         .chord = chord("End"),
                         .enabled = playlist_.size() > 1,
                         .run = [this] { to(false); }});
+    commands.push_back({.id = "previous-page",
+                        .title = "Previous Page",
+                        .menu = "Go",
+                        .separated = true,
+                        .chord = chord("PageUp"),
+                        .run = [this] {
+                          pane_.turn(-1);
+                          host.invalidate();
+                        }});
+    commands.push_back({.id = "next-page",
+                        .title = "Next Page",
+                        .menu = "Go",
+                        .chord = chord("PageDown"),
+                        .run = [this] {
+                          pane_.turn(1);
+                          host.invalidate();
+                        }});
     commands.push_back({.id = "play",
                         .title = "Play or Pause",
+                        .menu = "Playback",
                         .keywords = {"pause", "resume", "film", "recording"},
                         .chord = chord("Space"),
                         .run = [this] {
@@ -975,21 +1006,40 @@ private:
                           host.invalidate();
                         }});
     auto plays = pane_.plays();
-    auto skipping = [&](std::string id, bool forward, uint32_t seconds, std::string_view keys) {
+    auto skipping = [&](std::string id, bool forward, uint32_t seconds, std::string_view keys,
+                        bool separated = false) {
       commands.push_back({.id = std::move(id),
                           .title = (forward ? "Forward " : "Back ") + spanOf(seconds),
+                          .menu = "Playback",
+                          .separated = separated,
                           .keywords = {"skip", forward ? "fast forward" : "rewind", "seek"},
                           .chord = chord(keys),
                           .enabled = plays,
                           .repeats = true,
                           .run = [this, forward, seconds] { skip(forward, seconds); }});
     };
-    skipping("skip-back", false, preferences_.shortSkip, ",");
+    skipping("skip-back", false, preferences_.shortSkip, ",", true);
     skipping("skip-forward", true, preferences_.shortSkip, ".");
     skipping("long-skip-back", false, preferences_.longSkip, ";");
     skipping("long-skip-forward", true, preferences_.longSkip, "'");
+    commands.push_back({.id = "shuffle",
+                        .title = "Shuffle",
+                        .menu = "Playback",
+                        .separated = true,
+                        .keywords = {"random"},
+                        .chord = chord("Ctrl+H"),
+                        .checked = preferences_.shuffle,
+                        .run = [this] { setShuffle(!preferences_.shuffle); }});
+    commands.push_back({.id = "repeat",
+                        .title = "Repeat",
+                        .menu = "Playback",
+                        .keywords = {"loop"},
+                        .chord = chord("Ctrl+T"),
+                        .checked = preferences_.repeat,
+                        .run = [this] { setRepeat(!preferences_.repeat); }});
     commands.push_back({.id = "volume-up",
                         .title = "Volume Up",
+                        .menu = "Volume",
                         .keywords = {"louder", "sound"},
                         .chord = chord("Up"),
                         .enabled = pane_.volume() < kLoudest || pane_.muted(),
@@ -997,6 +1047,7 @@ private:
                         .run = [this] { louder(kVolumeStep); }});
     commands.push_back({.id = "volume-down",
                         .title = "Volume Down",
+                        .menu = "Volume",
                         .keywords = {"quieter", "softer", "sound"},
                         .chord = chord("Down"),
                         .enabled = pane_.volume() > 0,
@@ -1004,22 +1055,15 @@ private:
                         .run = [this] { louder(-kVolumeStep); }});
     commands.push_back({.id = "mute",
                         .title = "Mute",
+                        .menu = "Volume",
+                        .separated = true,
                         .keywords = {"silence", "sound", "unmute"},
                         .chord = chord("M"),
                         .checked = pane_.muted(),
                         .run = [this] { mute(); }});
-    commands.push_back(
-        {.id = "previous-page", .title = "Previous Page", .chord = chord("PageUp"), .run = [this] {
-           pane_.turn(-1);
-           host.invalidate();
-         }});
-    commands.push_back(
-        {.id = "next-page", .title = "Next Page", .chord = chord("PageDown"), .run = [this] {
-           pane_.turn(1);
-           host.invalidate();
-         }});
     commands.push_back({.id = "playlist",
                         .title = "Playlist",
+                        .separated = true,
                         .keywords = {"list", "files", "sidebar"},
                         .chord = chord("Ctrl+L"),
                         .checked = preferences_.playlist,
@@ -1031,39 +1075,20 @@ private:
                         .enabled = playlist_.size() > 1,
                         .checked = slideshow_,
                         .run = [this] { slideshow(!slideshow_); }});
-    commands.push_back({.id = "shuffle",
-                        .title = "Shuffle",
-                        .keywords = {"random"},
-                        .chord = chord("Ctrl+H"),
-                        .checked = preferences_.shuffle,
-                        .run = [this] { setShuffle(!preferences_.shuffle); }});
-    commands.push_back({.id = "repeat",
-                        .title = "Repeat",
-                        .keywords = {"loop"},
-                        .chord = chord("Ctrl+T"),
-                        .checked = preferences_.repeat,
-                        .run = [this] { setRepeat(!preferences_.repeat); }});
     commands.push_back({.id = "fullscreen",
                         .title = "Full Screen",
                         .keywords = {"fullscreen", "maximize"},
                         .chord = chord("F11"),
                         .checked = full,
                         .run = [this] { fullscreen(!host.window().configuration().fullscreen); }});
-    commands.push_back({.id = "open", .title = "Open…", .chord = chord("Ctrl+O"), .run = [this] {
-                          choose(ui::files::FileDialog::Mode::Open);
-                        }});
-    commands.push_back({.id = "open-folder",
-                        .title = "Open Folder…",
-                        .keywords = {"directory", "album"},
-                        .chord = chord("Ctrl+Shift+O"),
-                        .run = [this] { choose(ui::files::FileDialog::Mode::Folder); }});
-    commands.push_back(
-        {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = [this] { stop(); }});
     commands.push_back({.id = "settings",
                         .title = "Settings",
+                        .separated = true,
                         .keywords = {"preferences", "interval"},
                         .chord = ui::Chord::request(','),
                         .run = [this] { showSettings(); }});
+    commands.push_back(
+        {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = [this] { stop(); }});
     return commands;
   }
 

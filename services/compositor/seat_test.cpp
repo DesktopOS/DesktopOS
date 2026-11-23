@@ -179,9 +179,11 @@ int main() {
           hudArea(screen, 29, HudPlace::kLauncher, 500, 400) == Rectangle{250, 120, 500, 400});
     check("the launcher stays below a tall panel",
           hudArea(screen, 200, HudPlace::kLauncher, 500, 100) == Rectangle{250, 208, 500, 100});
-    check("a launcher too tall moves up, then shrinks",
-          hudArea(screen, 29, HudPlace::kLauncher, 500, 550) == Rectangle{250, 50, 500, 550} &&
-              hudArea(screen, 29, HudPlace::kLauncher, 1200, 900) == screen);
+    check("a launcher too tall keeps its top and is shortened",
+          hudArea(screen, 29, HudPlace::kLauncher, 500, 550) == Rectangle{250, 120, 500, 472});
+    check("a launcher with too little room below moves up, then shrinks",
+          hudArea(screen, 400, HudPlace::kLauncher, 500, 550) == Rectangle{250, 50, 500, 550} &&
+              hudArea(screen, 400, HudPlace::kLauncher, 1200, 900) == screen);
     check("a notification is under the panel at the right",
           hudArea(screen, 29, HudPlace::kNotification, 200, 60) == Rectangle{792, 37, 200, 60});
     check("a notification rises to the top without the panel",

@@ -28,8 +28,9 @@ holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
 - **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
   and 8 for margins and between groups.
-- **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
-  selection turns gray when its window loses focus.
+- **State isn't color alone.** Focus is a dotted rectangle (a solid rule on
+  [HUD surfaces](#hud-surfaces)), a latched button is sunken, and a selection turns gray when its
+  window loses focus.
 
 ## Edges
 
@@ -150,7 +151,8 @@ same color at about a third of its opacity, filled to the bottom or the series i
 dialog's buttons.
 
 **Focus.** A one-unit dotted rectangle, 4 in on a push button and around the label on a check box or
-radio button.
+radio button. Controls draw it with `Painter::focus`, which draws the
+[HUD's](#hud-surfaces) instead in a flat palette.
 
 ## Windows and the panel
 
@@ -214,11 +216,23 @@ controls as plates rather than bevels: a push button is a plate in the field col
 has none at rest, and either is `latched` under the pointer and the selection while held. A latched
 toolbar icon (`ui::latch`) is on the selection while it is on. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
-color under the pointer, and a menu's rule is `latched` rather than `shadow`. A graph or meter is a
+color under the pointer, and a menu's rule is `latched` rather than `shadow`. Keyboard focus is a
+one-unit rule in `hud.selection` where the classic look has dots: around the whole of a push
+button or toolbar icon, and where the dots would be on anything else. A graph or meter is a
 plain field with no edge, and a graph's series is its line in the text color over a tint of the
 selection at about two thirds opacity, as the bar's meters draw it. Only the background
 is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition
 effect, and is not built.
+
+A [launcher](launcher.md), which is what the Shell's launcher and windows' menus are, is a compact
+search field over rows 26 tall, 6 below it. A row has a 16-unit picture 10 in from its left, its
+name 10 after that, and its detail and a menu's `›` right-aligned 10 in from its right; it is
+`selection` while selected and `latched` under the pointer. A toggle's picture is a 14-unit box or
+radio button in `hud.field` inside a one-unit `hud.secondaryText` rule, with the check or a 6-unit
+dot in the text color while it is on. A separator is a 9-unit row with a one-unit `latched` rule
+across it, 10 in from each side. Rows that do not fit have a scroll bar 6 wide, 4 to their right:
+a `latched` channel and a thumb at least 16 long in the secondary text color, brightening to the
+text color under the pointer or while dragged.
 
 ## Schemes
 

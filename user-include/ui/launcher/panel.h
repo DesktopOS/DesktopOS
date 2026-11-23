@@ -9,9 +9,10 @@
 #include <vector>
 #include <window/window.h>
 
-// What a launcher's surface shows and does: a search field over a Launcher's rows, scrolled to keep
-// the selection in view, the keys that move through them, and the usage history that orders them.
-// The Shell's launcher and an application's menu each show one. See library/ui/launcher.md.
+// What a launcher's surface shows and does: a search field over a Launcher's rows, as tall as they
+// are, or scrolled to keep the selection in view with a scroll bar beside them when the surface was
+// given less room than that; the keys that move through them; and the usage history that orders
+// them. The Shell's launcher and an application's menu each show one. See library/ui/launcher.md.
 namespace desktop::ui::launcher {
 
 class Export Panel {
@@ -20,9 +21,9 @@ public:
     // The field's hint at the top level. Inside a menu it names the menus open instead.
     std::string hint = "Search";
 
-    // In logical units, and the most rows shown at once.
+    // In logical units: the surface's width, and the space the surface lays the panel out within.
     float width = 520;
-    size_t rows = 10;
+    float padding = 8;
 
     // The settings::state file usage history is kept in (settings::state::file), or empty to keep
     // none. It is read the first time the panel is reset with /User present, and nothing is
@@ -61,13 +62,15 @@ public:
   // Puts text in the field, as typing it does.
   void type(std::string text);
 
-  // The field and the rows, as the model has them now. Call each time the surface's view is built;
-  // width() and height() are its size once it has.
-  Element content();
+  // The field and the rows, as the model has them now, for a surface `granted` units tall, or of a
+  // height not yet known for zero: as many rows as fit, which is all of them unless the surface is
+  // shorter than height(). Call each time the surface's view is built; width() and height() are the
+  // size to ask for once it has.
+  Element content(float granted = 0);
   float width() const { return options_.width; }
 
-  // With `padding` on each side, as the surface lays it out.
-  float height(float padding) const;
+  // What shows every row, with the padding on each side.
+  float height() const;
 
   // The keys the panel answers before its field sees them, for Popup::intercept or
   // WindowHost::Options::intercept: what moves the selection, chooses, goes into and out of menus,
@@ -77,6 +80,15 @@ public:
 private:
   void apply(const Outcome &outcome, bool chose);
   bool wheel(float distance);
+  // Scrolls to start at row `first`, or as near as there is room for, keeping the selection shown.
+  bool scrollTo(size_t first);
+  float rowHeight(size_t index) const;
+  // The rows' room in the surface last granted, or none.
+  float room() const;
+  // The latest row a list showing every row from it fills the room with, and the last row shown
+  // whole from `first`.
+  size_t lastFirst() const;
+  size_t lastWhole(size_t first) const;
   void loadHistory();
   void saveHistory();
 
@@ -85,9 +97,11 @@ private:
   Launcher model_;
   State<std::string> query_{""};
 
-  // The first row shown, and how many the last content() showed.
+  // The first row shown, the height of every row, and the surface's height content() was last
+  // given.
   size_t first_ = 0;
-  size_t shown_ = 0;
+  float rows_ = 0;
+  float granted_ = 0;
   bool historyRead_ = false;
   Lifetime lifetime_;
 };

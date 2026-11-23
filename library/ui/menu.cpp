@@ -41,7 +41,7 @@ ApplicationMenu::ApplicationMenu(base::Executor &executor, window::Window &owner
     : executor_(executor), owner_(owner), commands_(commands), appearance_(appearance),
       options_(std::move(options)),
       panel_({.width = options_.width,
-              .rows = options_.rows,
+              .padding = kPadding,
               .history = options_.program.empty()
                              ? std::string()
                              : settings::state::file(options_.program, "Menu.json")},
@@ -62,8 +62,8 @@ ApplicationMenu::ApplicationMenu(base::Executor &executor, window::Window &owner
 
 ApplicationMenu::~ApplicationMenu() = default;
 
-// A row for each command, with the keys that run it now and its state, which choosing runs by its
-// id, so the command is the one the window has when it is chosen.
+// A row for each command, in its submenu, with the keys that run it now and its state, which
+// choosing runs by its id, so the command is the one the window has when it is chosen.
 void ApplicationMenu::rebuild() {
   Item root;
   root.kind = Item::Kind::kMenu;
@@ -76,8 +76,9 @@ void ApplicationMenu::rebuild() {
     item.destructive = command.destructive;
     item.enabled = command.enabled;
     item.checked = command.checked;
+    item.radio = command.radio;
     item.run = [this, id = command.id] { commands_.run(id); };
-    root.children.push_back(std::move(item));
+    place(root, std::move(item), command.menu, command.separated);
   }
   panel_.model().setRoot(std::move(root));
   if (auto *shown = host()) {
@@ -140,13 +141,16 @@ void ApplicationMenu::open() {
   session.host = std::make_unique<WindowHost>(
       executor_,
       [this, &session] {
-        auto content = panel_.content();
+        // The compositor gives the menu less than it asks for where the room below or above its
+        // icon is shorter, and the panel scrolls.
+        auto content =
+            panel_.content(session.opening ? 0 : session.host->window().configuration().height);
         sized(session);
         return content;
       },
       fonts_, *pictures_, colors_, std::move(options));
   (void)panel_.content();
-  session.height = session.wanted = panel_.height(kPadding);
+  session.height = session.wanted = panel_.height();
   ++work_;
   executor_.spawn(opening(session));
 }
@@ -176,7 +180,7 @@ base::Task ApplicationMenu::opening(Session &session) {
 // Gives the window the height the rows now need, once nothing else is changing it. The compositor
 // places it again below the icon, and the new size arrives through its configuration.
 void ApplicationMenu::sized(Session &session) {
-  session.wanted = panel_.height(kPadding);
+  session.wanted = panel_.height();
   if (session.opening || session.closing || session.resizing || session.wanted == session.height) {
     return;
   }

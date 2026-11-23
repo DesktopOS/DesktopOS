@@ -8,9 +8,9 @@ that implements it.
 
 ## Behavior
 
-A launcher opens at the top of its tree, showing its menus and actions in the tree's order.
-Choosing a menu, with the arrow keys and Enter or by clicking, replaces the list with that menu's
-contents.
+A launcher opens at the top of its tree, showing its menus and actions in the tree's order, with
+separators between the groups the tree divides them into. Choosing a menu, with the arrow keys and
+Enter or by clicking, replaces the list with that menu's contents.
 
 Typing filters at any time and from any level: the search field always has the keyboard, and the
 list shows every match in the whole tree, each with the menu it lives in ("Power"). Menus match as
@@ -19,21 +19,29 @@ arrow keys move the selection.
 
 | Key | Effect |
 |---|---|
-| Up, Down | Move the selection, wrapping; focus stays in the field |
+| Up, Down | Move the selection, wrapping and passing over separators; focus stays in the field |
 | Enter | Choose the selected row; on a menu, open it |
 | Right with an empty field | Open the selected menu |
 | Left or Backspace with an empty field | Go up a level |
 | Escape with something typed | Clear the field, staying in the open menu |
 | Escape with an empty field | Close, from any level |
 
-Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. At
-most ten rows are shown, scrolled to keep the selected one in view; the wheel scrolls them. Rows
+Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. Rows
 never take keyboard focus from the field. While browsing, a row shows the keys that choose it
-without the launcher, such as "Super+,", where a search result shows its menu instead.
+without the launcher, such as "Super+,", where a search result shows its menu instead. A search
+shows no separators.
+
+A launcher asks to be as tall as all its rows, growing and shrinking as typing changes them. Where
+the compositor gives it less room than that, below a window's caption icon or above the bottom of
+the screen, it shows the rows that fit, the last of them cut off where the room ends, and a scroll
+bar beside them: a thumb in a channel, which can be dragged, or pressed beside to bring it to the
+pointer. The wheel scrolls them too, and the rows scroll to keep the selected one in view, the
+selection moving with them when they are scrolled away from it.
 
 An action that cannot run now (`Item::enabled`) is shown grayed; choosing it does nothing, and it
-stays open. One that turns something on and off (`Item::checked`) shows a check while it is on.
-Both states reach an accessibility provider.
+stays open. One that turns something on and off (`Item::checked`) shows a box in place of its
+picture, checked while it is on, or a radio button, filled while it is on, when it is one of a set
+of which one is on (`Item::radio`). Both states reach an accessibility provider.
 
 ### Matching and order
 
@@ -73,14 +81,14 @@ history's remembered commands are not offered either.
 
 | Piece | Header | What it is |
 |---|---|---|
-| Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys. Pure policy, tested on the build machine (`launcher model`) |
-| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture or icon, the name, a detail and a menu's arrow |
-| Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the scrolling, the keys taken before the field sees them, and history's file |
+| Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys, and `place`, which makes a tree with submenus from a list naming each entry's menu. Pure policy, tested on the build machine (`launcher model`) |
+| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow; `SeparatorControl`; and `ScrollBarControl`, the flat scroll bar |
+| Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the height to ask for and the scrolling within what was given, the keys taken before the field sees them, and history's file |
 | Application menu | [menu.h](../../user-include/ui/launcher/menu.h) | A panel shown as a window's menu; see below |
 
-A `Panel` is what an owner shows. It builds its content each time the owner's view is built, says
-the size the surface should be, and answers keys through `Panel::key`, which the owner installs as
-its surface's `intercept`. It asks its owner, through `Panel::Hooks`, to rebuild, to close, to run a
+A `Panel` is what an owner shows. It builds its content each time the owner's view is built, for
+the height its surface was given, says the size the surface should ask for, and answers keys
+through `Panel::key`, which the owner installs as its surface's `intercept`. It asks its owner, through `Panel::Hooks`, to rebuild, to close, to run a
 command, and to give each row its picture, which only the owner knows. Its colors are the HUD
 palette of a surface over windows, `ui::hudColors` with `HudSurface::Popup`
 ([style.md](style.md#hud-surfaces)), and it is drawn into a
@@ -90,9 +98,10 @@ palette of a surface over windows, `ui::hudColors` with `HudSurface::Popup`
 
 An application's commands are in its windows' menus: there is no menu bar, and an application
 offers no other menu of its own. A window's menu is a launcher over the window's
-[commands](commands.md), a row for each in the order they are declared, with the keys that run it,
-grayed while it is disabled and checked while it is on, and with the typing, keys, matching, history
-and confirmation above.
+[commands](commands.md), a row for each in the order they are declared, in the submenus and groups
+they declare ([commands.md](commands.md#menus)), with the keys that run it, grayed while it is
+disabled and with its box or radio button if it is a toggle, and with the typing, keys, matching,
+history and confirmation above.
 It is asked for by the window's caption icon and by Super+M, which the compositor sends the window
 as `menu` requests, and the compositor places it with its top left corner just below the caption
 icon ([Window menus](../../services/windows.md#window-menus)). A second request closes it, as do
@@ -104,15 +113,17 @@ change, and passes its window's events through `accept` before handling them; `a
 not know them. A request from a press on the icon that closed the menu (`dismissedPopup`) leaves it
 closed, so the icon closes the menu as well as opening it. The menu opens its fonts and pictures the
 first time it is shown, draws in the HUD palette of the appearance the program passes it
-(`restyle` after a change), and grows and shrinks with its rows through `Window::setSize`. Its
-history is kept in `/User/State/<program>/Menu.json`.
+(`restyle` after a change), and grows and shrinks with its rows through `Window::setSize`, which
+the compositor grants only as far as the room below or above the icon goes, as it does any popup's.
+Its history is kept in `/User/State/<program>/Menu.json`.
 
 The Super+, request for an application's settings, `settings`, is not the menu's: it is the
 chord of the application's **Settings** command ([commands.md](commands.md#keys)), which its menu
 lists with the rest.
 
 The suite's `useApplicationMenu` opens, closes and chooses from one over a real window, built from
-commands, one of them disabled.
+commands, one of them disabled, one a toggle after a separator, and a submenu too tall for the
+screen, which scrolls.
 
 ## Limitations
 
@@ -122,5 +133,7 @@ commands, one of them disabled.
   commands are bound to.
 - The suite cannot press the caption icon or the keys that ask for an application menu; those are
   tested on the build machine, in the compositor's frame, seat and shortcuts tests.
-- An item has no picture of its own, only what the owner's `look` hook gives its row, or the check
-  of a checked one.
+- An item has no picture of its own, only what the owner's `look` hook gives its row, or the box or
+  radio button of a toggle.
+- The scroll bar has no arrows, and a press beside its thumb brings the thumb to the pointer rather
+  than paging; the keys move the selection instead.

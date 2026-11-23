@@ -72,14 +72,15 @@ and the first battery's charge.
 
 ## Commands
 
-The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run:
+The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run, in
+this order:
 
 | Command | Id | Keys | |
 |---|---|---|---|
-| Processes, Processor, Memory, GPU, Power | `page-processes` … `page-power` | Control+1 … Control+5 | Show the page, the one shown checked |
+| Processes, Processor, Memory, GPU, Power | `page-processes` … `page-power` | Control+1 … Control+5 | Show the page, the one shown chosen |
 | Next Page, Previous Page | `next-page`, `previous-page` | Control+Tab, Control+Shift+Tab | |
 | End Process…, Force End Process… | `end-process`, `force-end-process` | Delete, Shift+Delete | End the selected process, asking first; see Processes |
-| Update Every Half Second … Update Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use checked |
+| Update Speed › Every Half Second … Every 5 Seconds | `update-half-second`, `update-second`, `update-two-seconds`, `update-five-seconds` | | How often it reads, the one in use chosen |
 | Meters on the Bar… | `meters` | | Opens Settings at `settings:system.meters`, which chooses the [meters on the bar](../../services/meters.md) |
 | Settings | `settings` | Super+, | |
 | Close | `close` | Control+W | |

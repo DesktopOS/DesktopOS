@@ -5566,6 +5566,9 @@ void Screen::currentCommands(::Compositor::CurrentCommandsResults::Builder resul
     built.setToggle(command.checked.has_value());
     built.setChecked(command.checked.value_or(false));
     built.setDestructive(command.destructive);
+    built.setMenu(command.menu);
+    built.setSeparated(command.separated);
+    built.setRadio(command.radio);
   }
 }
 

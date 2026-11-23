@@ -445,6 +445,13 @@ struct WindowCommand {
 
   # Whether the launcher asks for a second Enter when a search found it.
   destructive @7 :Bool;
+
+  # The submenu of the window's menu it is in, empty for none, a separator before it, and whether
+  # a toggle is one of a set of which one is on; see library/ui/commands.md#menus. The menu's
+  # name is checked as the title is, though it may be empty.
+  menu @8 :Text;
+  separated @9 :Bool;
+  radio @10 :Bool;
 }
 
 # One of the compositor's own keys, as Compositor.desktopKeys lists them for the guide to the keys:

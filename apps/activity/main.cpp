@@ -1093,7 +1093,7 @@ private:
   // ---- Commands ----
 
   // The window's commands: a page each, the next and previous pages, ending the selected process,
-  // how often to read, and the settings. See apps/activity/README.md#commands.
+  // how often to read, in a submenu, and the settings. See apps/activity/README.md#commands.
   std::vector<ui::Command> commands() {
     std::vector<ui::Command> commands;
     auto shown = page_.get();
@@ -1105,10 +1105,12 @@ private:
            .keywords = {"page", "tab", "show"},
            .chord = ui::Chord::parse("Ctrl+" + number(index + 1)).value_or(ui::Chord()),
            .checked = shown == page.key,
+           .radio = true,
            .run = [this, key = page.key] { show(key); }});
     }
     commands.push_back({.id = "next-page",
                         .title = "Next Page",
+                        .separated = true,
                         .keywords = {"tab"},
                         .chord = ui::Chord::parse("Ctrl+Tab").value_or(ui::Chord()),
                         .run = [this] { step(1); }});
@@ -1120,6 +1122,7 @@ private:
     auto endable = chosen().has_value();
     commands.push_back({.id = "end-process",
                         .title = "End Process\u2026",
+                        .separated = true,
                         .keywords = {"kill", "quit", "terminate", "stop", "task"},
                         .chord = ui::Chord::parse("Delete").value_or(ui::Chord()),
                         .enabled = endable,
@@ -1135,22 +1138,26 @@ private:
       const char *title;
       double seconds;
     };
-    constexpr Speed kSpeeds[] = {{"update-half-second", "Update Every Half Second", 0.5},
-                                 {"update-second", "Update Every Second", 1},
-                                 {"update-two-seconds", "Update Every 2 Seconds", 2},
-                                 {"update-five-seconds", "Update Every 5 Seconds", 5}};
+    constexpr Speed kSpeeds[] = {{"update-half-second", "Every Half Second", 0.5},
+                                 {"update-second", "Every Second", 1},
+                                 {"update-two-seconds", "Every 2 Seconds", 2},
+                                 {"update-five-seconds", "Every 5 Seconds", 5}};
     auto now = interval();
     for (const auto &speed : kSpeeds) {
       commands.push_back(
           {.id = speed.id,
            .title = speed.title,
+           .menu = "Update Speed",
+           .separated = &speed == kSpeeds,
            .keywords = {"update speed", "interval", "refresh"},
            .enabled = settings_ != nullptr,
            .checked = std::fabs(now - speed.seconds) < 0.01,
+           .radio = true,
            .run = [this, seconds = speed.seconds] { save("interval", settings::Value(seconds)); }});
     }
     commands.push_back({.id = "meters",
                         .title = "Meters on the Bar\u2026",
+                        .separated = true,
                         .keywords = {"bar", "panel", "graph", "processor", "memory", "gpu"},
                         .run = [this] { executor_.spawn(openUrl("settings:system.meters")); }});
     commands.push_back({.id = "settings",

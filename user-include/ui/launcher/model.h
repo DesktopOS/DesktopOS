@@ -16,9 +16,10 @@
 // library/ui/launcher.md.
 namespace desktop::ui::launcher {
 
-// One entry of the tree: a menu, which opens to list its children, or an action.
+// One entry of the tree: a menu, which opens to list its children, an action, or a separator, a
+// line between groups of a menu's entries that is never selected or found.
 struct Item {
-  enum class Kind : uint8_t { kMenu, kAction };
+  enum class Kind : uint8_t { kMenu, kAction, kSeparator };
   Kind kind = Kind::kAction;
   std::string name;
 
@@ -44,8 +45,12 @@ struct Item {
   bool enabled = true;
 
   // For an action that turns something on and off, whether it is on, which its row shows with a
-  // check. Empty for any other.
+  // checked box. Empty for any other.
   std::optional<bool> checked;
+
+  // With `checked`, the action is one of a set of which one is on, as one of the Editor's keys is,
+  // and its row shows a radio button instead of a box.
+  bool radio = false;
 
   // A menu whose children take part in search from elsewhere. A menu whose contents are expensive
   // to find leaves them out, and is found itself.
@@ -55,7 +60,39 @@ struct Item {
 
   // What choosing an action does.
   std::function<void()> run;
+
+  static Item separator() { return {.kind = Kind::kSeparator}; }
 };
+
+// Adds `item` to `root`, or to the menu among root's children that `menu` names when it is not
+// empty, which is made where the first item placed in it goes and known to history as
+// `prefix` + "menu/" + `menu`. A `separated` item has a separator before it: before the menu's
+// own row when it is the first item placed in a menu. This is how a flat list declared with a
+// menu name for each entry, as a window's commands are (library/ui/commands.md#menus), becomes a
+// tree.
+inline void place(Item &root, Item item, const std::string &menu, bool separated,
+                  const std::string &prefix = {}) {
+  auto *into = &root;
+  if (!menu.empty()) {
+    auto identity = prefix + "menu/" + menu;
+    auto found = std::ranges::find_if(root.children, [&](const Item &child) {
+      return child.kind == Item::Kind::kMenu && child.identity == identity;
+    });
+    if (found == root.children.end()) {
+      if (separated) {
+        root.children.push_back(Item::separator());
+        separated = false;
+      }
+      root.children.push_back({.kind = Item::Kind::kMenu, .name = menu, .identity = identity});
+      found = root.children.end() - 1;
+    }
+    into = &*found;
+  }
+  if (separated) {
+    into->children.push_back(Item::separator());
+  }
+  into->children.push_back(std::move(item));
+}
 
 // How often and how lately each row was chosen, which orders rows that match equally well.
 class History {
@@ -205,7 +242,7 @@ inline std::vector<std::string> splitCommand(std::string_view text) {
 
 // One row the launcher shows.
 struct Row {
-  enum class Kind : uint8_t { kMenu, kAction, kCommand };
+  enum class Kind : uint8_t { kMenu, kAction, kCommand, kSeparator };
   Kind kind = Kind::kAction;
   std::string name;
 
@@ -217,6 +254,7 @@ struct Row {
   bool destructive = false;
   bool enabled = true;
   std::optional<bool> checked;
+  bool radio = false;
 
   // The item it is, for a menu or an action; a command row has none.
   const Item *item = nullptr;
@@ -228,7 +266,8 @@ struct Row {
     return kind == other.kind && name == other.name && path == other.path &&
            identity == other.identity && shortcut == other.shortcut &&
            destructive == other.destructive && enabled == other.enabled &&
-           checked == other.checked && item == other.item && command == other.command;
+           checked == other.checked && radio == other.radio && item == other.item &&
+           command == other.command;
   }
 };
 
@@ -339,7 +378,7 @@ public:
       if (rows_.empty()) {
         return {};
       }
-      return selectIndex(key == Key::kHome ? 0 : rows_.size() - 1);
+      return key == Key::kHome ? selectIndex(0) : move(-1, rows_.size());
     case Key::kEnter:
       return choose(selected_, now);
     case Key::kRight:
@@ -371,6 +410,8 @@ public:
     }
     const auto &row = rows_[index];
     switch (row.kind) {
+    case Row::Kind::kSeparator:
+      return {};
     case Row::Kind::kMenu:
       history_.record(row.identity, now);
       return open(*row.item);
@@ -396,9 +437,9 @@ public:
     return {};
   }
 
-  // Selects a row, as the pointer moving over it does.
+  // Selects a row, as the pointer moving over it does. A separator cannot be selected.
   Outcome selectIndex(size_t index) {
-    if (index >= rows_.size() || index == selected_) {
+    if (index >= rows_.size() || index == selected_ || rows_[index].kind == Row::Kind::kSeparator) {
       return {};
     }
     selected_ = index;
@@ -407,12 +448,20 @@ public:
   }
 
 private:
-  Outcome move(int by) {
+  // Moves the selection a row up or down, wrapping, over the separators, from `from`, or from the
+  // selection.
+  Outcome move(int by, std::optional<size_t> from = std::nullopt) {
     if (rows_.empty()) {
       return {};
     }
     auto count = static_cast<int64_t>(rows_.size());
-    auto next = (static_cast<int64_t>(selected_) + by + count) % count;
+    auto next = static_cast<int64_t>(from.value_or(selected_));
+    for (int64_t step = 0; step < count; ++step) {
+      next = (next + by + count) % count;
+      if (rows_[static_cast<size_t>(next)].kind != Row::Kind::kSeparator) {
+        break;
+      }
+    }
     return selectIndex(static_cast<size_t>(next));
   }
 
@@ -443,13 +492,15 @@ private:
   }
 
   void select(const std::string &identity) {
-    auto found =
-        std::ranges::find_if(rows_, [&](const Row &row) { return row.identity == identity; });
+    auto found = std::ranges::find_if(
+        rows_, [&](const Row &row) { return !identity.empty() && row.identity == identity; });
     selected_ = found == rows_.end() ? 0 : static_cast<size_t>(found - rows_.begin());
   }
 
   static Row rowOf(const Item &item, std::string path) {
-    return {.kind = item.kind == Item::Kind::kMenu ? Row::Kind::kMenu : Row::Kind::kAction,
+    return {.kind = item.kind == Item::Kind::kMenu        ? Row::Kind::kMenu
+                    : item.kind == Item::Kind::kSeparator ? Row::Kind::kSeparator
+                                                          : Row::Kind::kAction,
             .name = item.name,
             .path = std::move(path),
             .identity = item.identity,
@@ -457,14 +508,26 @@ private:
             .destructive = item.destructive,
             .enabled = item.enabled,
             .checked = item.checked,
+            .radio = item.radio,
             .item = &item};
   }
 
   void refresh() {
     rows_.clear();
     if (query_.empty()) {
+      // A separator only between two other rows, and never two together.
       const auto &menu = path_.empty() ? root_ : *path_.back();
+      bool separated = false;
       for (const auto &child : menu.children) {
+        if (child.kind == Item::Kind::kSeparator) {
+          separated = !rows_.empty();
+          continue;
+        }
+        if (separated) {
+          rows_.push_back(rowOf(Item::separator(), {}));
+          rows_.back().item = nullptr;
+          separated = false;
+        }
         rows_.push_back(rowOf(child, {}));
       }
       return;
@@ -490,6 +553,9 @@ private:
 
     auto visit = [&](auto &&self, const Item &menu, const std::string &path) -> void {
       for (const auto &child : menu.children) {
+        if (child.kind == Item::Kind::kSeparator) {
+          continue;
+        }
         auto tier = match(child.name, child.keywords, query);
         if (tier != Tier::kNone) {
           found.push_back(

@@ -214,9 +214,11 @@ private:
     bool files = ui::names(host.tree().focus(), "files") && deleting_.empty() && !choosing_;
     bool selected = files && !browser_.selectedPaths().empty();
     commands.push_back(preview_.command(browser_, files));
+    commands.back().separated = true;
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
     commands.push_back({.id = "cut",
                         .title = "Cut",
+                        .separated = true,
                         .keywords = {"move", "clipboard"},
                         .chord = ui::Chord::request('x'),
                         .enabled = selected,
@@ -241,6 +243,7 @@ private:
                         .run = [this] { confirmDelete(); }});
     commands.push_back({.id = "connect",
                         .title = "Connect to Server\u2026",
+                        .separated = true,
                         .keywords = {"smb", "share", "network", "server", "mount", "nas"},
                         .chord = chord("Ctrl+K"),
                         .enabled = !shares_.asking(),
@@ -258,6 +261,7 @@ private:
     bool shown = settings_.showHidden();
     commands.push_back({.id = "hidden",
                         .title = "Show Hidden Files",
+                        .separated = true,
                         .keywords = {"dot", "hidden", "show", "hide"},
                         .checked = shown,
                         .run = [this, shown] { settings_.setShowHidden(!shown); }});

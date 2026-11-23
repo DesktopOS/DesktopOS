@@ -15,10 +15,13 @@ A [`Command`](../../user-include/ui/commands.h) has:
 |---|---|
 | `id` | Stable across runs and unique in the window: lower-case letters, digits and hyphens, as `save-as`. What remembers or runs a command from outside the window, such as the menu's history, knows it by |
 | `title` | As a menu shows it: `Save As…` |
+| `menu` | The submenu of the window's menu it is in, as `View`, or empty for the menu itself; see [Menus](#menus) |
+| `separated` | Whether a separator comes before it in its menu |
 | `keywords` | Other words a search finds it by, as `reload` for Revert |
 | `chord` | The keys that run it, or none; see [Chords](#chords) |
 | `enabled` | Whether it can run now. A disabled command is shown, grayed, but neither its keys nor its row run it |
-| `checked` | For a command that turns something on and off, whether it is on, which its row shows with a check; empty for any other |
+| `checked` | For a command that turns something on and off, whether it is on, which its row shows with a box, checked while it is on; empty for any other |
+| `radio` | With `checked`, it is one of a set of which one is on, as the Editor's keys are, and its row shows a radio button instead of a box |
 | `destructive` | Found by a launcher's search, it asks for a second Enter ([launcher.md](launcher.md#destructive-actions)) |
 | `repeats` | A held chord runs it again with each repeat, as Back does; otherwise a repeat does nothing |
 | `run` | What it does |
@@ -36,6 +39,23 @@ A command runs when its keys are pressed, its menu row is chosen, or anything el
 (`Commands::run`); a disabled one does not run, however it is asked. Watchers hear the commands
 change and a command run (`Commands::watch`): the window host rebuilds after a command runs,
 wherever it was asked from, and the menu follows the commands as they change.
+
+## Menus
+
+A window's [menu](launcher.md#application-menus) lists its commands in the order they are
+declared. One whose `menu` names a submenu is listed in that submenu instead, and the submenu has a
+row of its own, opening it, where the first command declared in it would be; every command in it
+is still found by the menu's search, which shows the submenu's name beside it. Submenus are one
+level deep. A `separated` command has a separator before it in its menu, and the first command of
+a submenu puts it before the submenu's row as well; a menu never shows one at its top or bottom, or
+two together, so a command that is only sometimes declared, such as the Editor's recent documents,
+cannot leave a stray one behind.
+
+A large menu groups what belongs together, as the [Viewer's](../../apps/viewer/README.md#commands)
+does with Go, Playback and Volume, and keeps at its top level what is used most and the toggles
+whose state is worth seeing at a glance. The order of declaration is also the order of the
+[guide to the keys](../../apps/shell/README.md#the-guide-to-the-keys), and which of two commands
+declaring one chord keeps it.
 
 ## Keys
 
@@ -157,7 +177,6 @@ them back and runs one.
   or taken back.
 - A command has one chord. Files' Backspace, which goes up outside a text field as Up does, is a
   key of the browser's own (`ui::files::Shortcuts`) rather than a second chord of Up.
-- Commands are a flat list: an application's menu has no submenus.
 - A context menu's rows are its own, built by the control that opens it, though they may show a
   command's keys, as Files' do.
 - Find, Replace and Go To are the editor control's own keys, not the Editor's commands.

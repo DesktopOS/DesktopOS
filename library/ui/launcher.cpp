@@ -3,6 +3,7 @@
 #include <cmath>
 #include <ctime>
 #include <keyboard.capnp.h>
+#include <limits>
 #include <settings/state.h>
 #include <sys/stat.h>
 #include <ui/launcher/panel.h>
@@ -11,9 +12,11 @@
 namespace desktop::ui::launcher {
 namespace {
 
-// The compact field's height, and the space between it and the rows.
+// The compact field's height, the space between it and the rows, and between the rows and their
+// scroll bar.
 constexpr float kFieldHeight = 22;
 constexpr float kGap = 6;
+constexpr float kBarGap = 4;
 
 int64_t seconds() { return static_cast<int64_t>(std::time(nullptr)); }
 
@@ -33,20 +36,31 @@ void Panel::reset() {
 
 void Panel::type(std::string text) { query_.set(std::move(text)); }
 
-Element Panel::content() {
+Element Panel::content(float granted) {
+  granted_ = granted;
   auto now = seconds();
   if (model_.type(query_.get(), now)) {
     first_ = 0;
   }
   const auto &rows = model_.rows();
-  auto limit = std::max<size_t>(1, options_.rows);
   auto selected = model_.selected();
-  if (selected < first_) {
-    first_ = selected;
-  } else if (selected >= first_ + limit) {
-    first_ = selected + 1 - limit;
+  rows_ = 0;
+  for (size_t index = 0; index < rows.size(); ++index) {
+    rows_ += rowHeight(index);
   }
-  first_ = std::min(first_, rows.size() > limit ? rows.size() - limit : 0);
+  auto room = this->room();
+  auto scrolls = rows_ > room;
+  if (!scrolls) {
+    first_ = 0;
+  } else {
+    if (selected < first_) {
+      first_ = selected;
+    }
+    while (first_ < selected && lastWhole(first_) < selected) {
+      ++first_;
+    }
+    first_ = std::min(first_, lastFirst());
+  }
 
   auto path = model_.path();
   auto hint = options_.hint;
@@ -63,9 +77,17 @@ Element Panel::content() {
     auto live = token.lock();
     return live && *live && this->wheel(distance);
   };
-  auto end = std::min(rows.size(), first_ + limit);
-  for (size_t index = first_; index < end; ++index) {
+  // Every row from the first that starts in the room, the last of them cut off where the room
+  // ends.
+  float top = 0;
+  for (size_t index = first_; index < rows.size() && top < room; ++index) {
+    top += rowHeight(index);
     const auto &row = rows[index];
+    auto key = "row-" + std::to_string(index);
+    if (row.kind == Row::Kind::kSeparator) {
+      children.push_back(launcher::separator(std::move(key), wheel));
+      continue;
+    }
     Look look;
     look.name = row.name;
     // Where a search result lives; browsing, the keys that choose it.
@@ -75,56 +97,140 @@ Element Panel::content() {
     look.confirming = look.selected && model_.confirming() == row.identity;
     look.disabled = !row.enabled;
     look.checked = row.checked;
-    if (row.checked == true) {
-      look.picture = Picture::kCheck;
-    }
+    look.radio = row.radio;
     if (hooks_.look) {
       hooks_.look(row, look);
     }
     children.push_back(launcher::row(
-        "row-" + std::to_string(index), std::move(look),
+        std::move(key), std::move(look),
         {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }},
         wheel));
   }
   if (rows.empty()) {
     auto empty = label("empty", "Nothing here", LabelStyle::Secondary);
-    empty.height = RowControl::kHeight;
+    empty.height = kRowHeight;
     children.push_back(std::move(empty));
   }
-  shown_ = std::max<size_t>(1, end - first_);
 
-  // The field, then the rows touching one another, as a list's are.
-  return column("launcher", {std::move(field), column("rows", std::move(children), {.gap = 0})},
-                {.gap = kGap});
+  // The rows touching one another, as a list's are, beside their scroll bar when they do not fit.
+  auto list = column("rows", std::move(children), {.gap = 0});
+  if (scrolls) {
+    float offset = 0;
+    for (size_t index = 0; index < first_; ++index) {
+      offset += rowHeight(index);
+    }
+    auto to = [this, token = lifetime_.token()](float wanted) {
+      auto live = token.lock();
+      if (!live || !*live) {
+        return;
+      }
+      // The row whose top is nearest.
+      float at = 0, best = std::numeric_limits<float>::infinity();
+      size_t nearest = 0;
+      for (size_t index = 0; index < model_.rows().size(); ++index) {
+        if (std::fabs(at - wanted) < best) {
+          best = std::fabs(at - wanted);
+          nearest = index;
+        }
+        at += rowHeight(index);
+      }
+      scrollTo(nearest);
+    };
+    list.width = fill();
+    list.height = room;
+    auto bar = launcher::scrollBar("scroll", {.content = rows_, .shown = room, .offset = offset},
+                                   std::move(to), wheel);
+    list = ui::row("list", {std::move(list), std::move(bar)}, {.gap = kBarGap});
+    list.height = room;
+  }
+  return column("launcher", {std::move(field), std::move(list)}, {.gap = kGap});
 }
 
-float Panel::height(float padding) const {
-  return 2 * padding + kFieldHeight + kGap + static_cast<float>(shown_) * RowControl::kHeight;
+float Panel::height() const {
+  const auto &rows = model_.rows();
+  float total = rows.empty() ? kRowHeight : 0;
+  for (size_t index = 0; index < rows.size(); ++index) {
+    total += rowHeight(index);
+  }
+  return 2 * options_.padding + kFieldHeight + kGap + total;
 }
 
-bool Panel::wheel(float distance) {
+float Panel::rowHeight(size_t index) const {
+  const auto &rows = model_.rows();
+  return index < rows.size() && rows[index].kind == Row::Kind::kSeparator ? kSeparatorHeight
+                                                                          : kRowHeight;
+}
+
+float Panel::room() const {
+  if (granted_ <= 0) {
+    return std::numeric_limits<float>::infinity();
+  }
+  return std::max(kRowHeight, granted_ - 2 * options_.padding - kFieldHeight - kGap);
+}
+
+size_t Panel::lastFirst() const {
+  auto room = this->room();
+  auto first = model_.rows().size();
+  float filled = 0;
+  while (first > 0 && filled + rowHeight(first - 1) <= room) {
+    filled += rowHeight(--first);
+  }
+  return first;
+}
+
+size_t Panel::lastWhole(size_t first) const {
+  auto room = this->room();
   auto count = model_.rows().size();
-  auto limit = std::max<size_t>(1, options_.rows);
-  if (count <= limit) {
+  auto last = first;
+  float bottom = 0;
+  for (auto index = first; index < count; ++index) {
+    bottom += rowHeight(index);
+    if (bottom > room) {
+      break;
+    }
+    last = index;
+  }
+  return last;
+}
+
+bool Panel::scrollTo(size_t first) {
+  const auto &rows = model_.rows();
+  if (rows_ <= room()) {
     return false;
   }
-  auto by = static_cast<int64_t>(std::lround(distance / RowControl::kHeight));
-  by = by ? by : (distance > 0 ? 1 : -1);
-  auto next = std::clamp<int64_t>(static_cast<int64_t>(first_) + by, 0,
-                                  static_cast<int64_t>(count - limit));
-  if (static_cast<size_t>(next) == first_) {
+  first = std::min(first, lastFirst());
+  if (first == first_) {
     return false;
   }
-  first_ = static_cast<size_t>(next);
+  first_ = first;
   // The selection stays shown, so scrolling past it moves it.
   auto selected = model_.selected();
-  if (selected < first_ || selected >= first_ + limit) {
-    model_.selectIndex(selected < first_ ? first_ : first_ + limit - 1);
+  auto last = lastWhole(first_);
+  auto selectable = [&](size_t index) { return rows[index].kind != Row::Kind::kSeparator; };
+  if (selected < first_) {
+    auto at = first_;
+    while (at < last && !selectable(at)) {
+      ++at;
+    }
+    model_.selectIndex(at);
+  } else if (selected > last) {
+    auto at = last;
+    while (at > first_ && !selectable(at)) {
+      --at;
+    }
+    model_.selectIndex(at);
   }
   if (hooks_.invalidate) {
     hooks_.invalidate();
   }
   return true;
+}
+
+bool Panel::wheel(float distance) {
+  auto by = static_cast<int64_t>(std::lround(distance / kRowHeight));
+  by = by ? by : (distance > 0 ? 1 : -1);
+  auto next = std::max<int64_t>(0, static_cast<int64_t>(first_) + by);
+  return scrollTo(static_cast<size_t>(next));
 }
 
 // Carries out what the model asked for after a key or a click. The hooks may close the surface, so

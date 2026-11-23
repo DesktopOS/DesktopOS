@@ -18296,6 +18296,13 @@ static int useApplicationMenu() {
     list.push_back({.id = "locked", .title = "Locked", .enabled = !locked, .run = [&chosen] {
                       chosen += 10;
                     }});
+    list.push_back({.id = "wrap", .title = "Wrap", .separated = true, .checked = true});
+    // More than any screen the suite runs on has room for.
+    for (int index = 0; index < 60; ++index) {
+      list.push_back({.id = "more-" + std::to_string(index),
+                      .title = "More " + std::to_string(index),
+                      .menu = "More"});
+    }
     return list;
   });
   launcher::ApplicationMenu menu(executor, owner, commands, appearance, {});
@@ -18356,6 +18363,32 @@ static int useApplicationMenu() {
       check(semantics && !semantics->enabled, "a disabled command's row cannot be chosen");
       check(!tree->act("row-1", desktop::ui::Act::Activate) && chosen == 0,
             "and choosing it does nothing");
+      auto separator = tree->semantics("row-2");
+      auto wrap = tree->semantics("row-3");
+      auto more = tree->semantics("row-4");
+      check(separator && separator->role == desktop::ui::Role::Separator,
+            "a separated command has a separator before it");
+      check(wrap && wrap->checked == desktop::ui::CheckState::On, "a toggle's row has its state");
+      check(more && more->name == "More" && !tree->semantics("scroll"),
+            "a submenu has a row of its own, and every row fits");
+      // The submenu is taller than the screen: the menu asks for all of it, is given less, and
+      // scrolls.
+      check(tree->act("row-4", desktop::ui::Act::Activate), "a submenu's row can be chosen");
+      bool scrolled = false;
+      for (int turn = 0; turn < 200 && !scrolled && menu.host(); ++turn) {
+        tree = &menu.host()->tree();
+        scrolled = tree->semantics("scroll") && tree->semantics("row-0") &&
+                   tree->semantics("row-0")->name == "More 0" && !tree->semantics("row-59");
+        auto timer = desktop::base::Timer::create();
+        timer.setAfter(std::chrono::microseconds(10000));
+        (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      }
+      check(scrolled, "a submenu taller than the room it is given scrolls");
+      menu.close();
+      check(co_await settle(false), "it closes");
+      menu.accept(request);
+      check(co_await settle(true), "it opens at the top");
+      tree = &menu.host()->tree();
       check(tree->act("row-0", desktop::ui::Act::Activate), "a row can be chosen");
       check(chosen == 1, "choosing runs its command");
       check(co_await settle(false), "and closes the menu");

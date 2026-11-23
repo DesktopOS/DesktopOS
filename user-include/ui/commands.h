@@ -253,6 +253,14 @@ struct Command {
   // As a menu shows it: "Save As…".
   std::string title;
 
+  // The submenu of the window's menu it is in, such as "View", or empty for the menu itself. A
+  // submenu stands where its first command is declared. See library/ui/commands.md#menus.
+  std::string menu;
+
+  // Whether a separator comes before it in its menu, and before its submenu's row when it is the
+  // first command of a submenu.
+  bool separated = false;
+
   // Other words it is found by, as "reload" for Revert.
   std::vector<std::string> keywords;
 
@@ -265,6 +273,10 @@ struct Command {
   // For a command that turns something on and off: whether it is on, which a menu shows with a
   // check. Empty for any other command.
   std::optional<bool> checked;
+
+  // With `checked`, it is one of a set of which one is on, as one of the Editor's keys is, which a
+  // menu shows with a radio button rather than a box.
+  bool radio = false;
 
   // Asks for a second Enter when a launcher's search found it (library/ui/launcher.md).
   bool destructive = false;
@@ -280,7 +292,8 @@ struct Command {
   bool sameAs(const Command &other) const {
     return id == other.id && title == other.title && keywords == other.keywords &&
            chord == other.chord && enabled == other.enabled && checked == other.checked &&
-           destructive == other.destructive && repeats == other.repeats;
+           radio == other.radio && destructive == other.destructive && menu == other.menu &&
+           separated == other.separated && repeats == other.repeats;
   }
 };
 

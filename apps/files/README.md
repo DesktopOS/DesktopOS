@@ -23,7 +23,7 @@ for every Files window, by column key, and read as a window opens.
 ## Commands
 
 The window's [commands](../../library/ui/commands.md), which its menu, from the caption icon or
-Super+M, lists and its keys run:
+Super+M, lists in this order and its keys run:
 
 | Command | Id | Keys | |
 |---|---|---|---|
@@ -32,9 +32,9 @@ Super+M, lists and its keys run:
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Delete | `delete` | Delete | Ask to delete the selected entries, while the table has focus |
-| Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
 | Connect to Server… | `connect` | Ctrl+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
+| Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
 
 A mouse's side buttons and a two-finger swipe across a touchpad also go back and forward
 ([standard ids](../../library/ui/commands.md#standard-ids)), as they do in the file dialogs the

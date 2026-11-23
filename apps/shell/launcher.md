@@ -16,7 +16,7 @@ and **Power**:
   none.
 - **Apps** lists the applications installed on the system volume and the user volume, in
   alphabetical order.
-- **Workspaces** lists the compositor's workspaces in order, the shown one checked and the first
+- **Workspaces** lists the compositor's workspaces in order, the shown one chosen and the first
   nine with their Super+number keys, and choosing one shows it. After them are what the bar's
   [workspace menu](README.md#workspaces) does to the shown workspace: New Workspace, Rename Workspace…, which
   opens the bar's rename dialog, Delete Workspace, disabled while it is the only one, and Reset
@@ -70,9 +70,11 @@ launcher opened, tells the compositor its [commands](../../library/ui/commands.m
 reads them each time the launcher opens (`Compositor.currentCommands`), so they arrive a moment after
 it does. Its menu is first, with the application's icon, the selection staying where it was when
 the menu arrives. Its commands are searched with everything else, so typing "prompt" over a
-Terminal finds Previous Prompt and Next Prompt, which say they are in the Terminal. A disabled one is
-shown grayed and choosing it does nothing; one that turns something on is checked while on; a
-destructive one asks for a second Enter when search found it.
+Terminal finds Previous Prompt and Next Prompt, which say they are in the Terminal. They are in the
+submenus and groups the window's own menu has ([commands.md](../../library/ui/commands.md#menus)). A
+disabled one is shown grayed and choosing it does nothing; one that turns something on shows its
+box or radio button, filled while on; a destructive one asks for a second Enter when search found
+it.
 
 Choosing one asks the window to run it (`Compositor.runCommand`), as its keys would. A window that
 has closed or stopped being current since is not asked. History remembers a window's commands by

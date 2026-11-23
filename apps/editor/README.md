@@ -29,22 +29,25 @@ changes not saved.
 
 ## Commands
 
-The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run:
+The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run, in
+this order:
 
 | Command | Id | Keys | |
 |---|---|---|---|
 | New | `new` | Control+N | Start an empty document |
 | Open… | `open` | Control+O | Open another file in this window |
+| Open Recent › 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
+| Open Recent › Clear Recent Documents | `clear-recent` | | |
 | Save | `save` | Control+S | |
 | Save As… | `save-as` | Control+Shift+S | |
 | Revert | `revert` | | Read the file again; disabled for a document never saved |
 | Close | `close` | Control+W | |
-| 1 *name* … 9 *name* | `recent-1` … `recent-9` | | Open one of the [recent documents](#recent-documents) |
-| Clear Recent Documents | `clear-recent` | | Shown while there are any |
-| Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use checked |
 | Wrap Long Lines | `wrap` | | Checked while on |
 | Line Numbers | `numbers` | | Checked while on |
+| Keys › Standard Keys, vi Keys, Emacs Keys | `keys-standard`, `keys-vi`, `keys-emacs` | | Choose the keys, the one in use chosen |
 | Settings | `settings` | Super+, | |
+
+Open Recent is there only while there are recent documents.
 
 The keys of the file commands are the standard keys': with vi or Emacs keys they have none, since
 those keys have their own ways to save and open (`:w`, `C-x C-s`), which reach the same requests
@@ -52,8 +55,8 @@ those keys have their own ways to save and open (`:w`, `C-x C-s`), which reach t
 
 ## Recent documents
 
-The menu lists the nine documents the Editor was given most recently, numbered as a File menu lists
-them, below Close, and the launcher finds each by its name or path. They are the
+The menu's Open Recent lists the nine documents the Editor was given most recently, numbered as a
+File menu lists them, and the launcher finds each by its name or path. They are the
 [recent documents](../../services/open.md#recent-documents) the Open service keeps for the Editor:
 what it was opened with, chose in a dialog or had dropped on it, in any of its windows. The window
 asks for them as it starts and after each Open or Save As in the dialog, through

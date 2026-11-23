@@ -2044,8 +2044,8 @@ tests).
 
 A window says what its [commands](../library/ui/commands.md) are with `Window.setCommands`: for
 each, an id, a title, the words a search finds it by, the keys that run it as text, whether it can
-run now, whether it turns something on and off and is on, and whether it is destructive. Each call
-replaces the list. The compositor refuses one with too many commands, an id that is not lower-case
+run now, whether it turns something on and off and is on, and whether as one of a set, whether it
+is destructive, and the submenu and group its menu shows it in. Each call replaces the list. The compositor refuses one with too many commands, an id that is not lower-case
 letters, digits and hyphens or that repeats, an empty title, text too long or not UTF-8
 ([window.capnp](compositor/window.capnp) gives the limits), and keeps the list before. The window
 answers its own keys; the compositor keeps the list for the desktop to read.
@@ -2111,8 +2111,10 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
 
 - **Placement is the compositor's.** The client gives a content size and a placement:
   `launcher`, centered across with its top edge a fifth of the way down and below the panel, so a
-  list that grows or shrinks keeps its top; or `notification`, eight units in from the right edge
-  and under the panel. Either is held inside the output, moved up before it is shrunk
+  list that grows or shrinks keeps its top, and one too tall for the room below is shortened to end
+  eight units above the bottom, as long as that leaves it a third of the output's height; or
+  `notification`, eight units in from the right edge and under the panel. Either is held inside
+  the output, moved up before it is shrunk
   (`hudArea` in [popup.h](compositor/popup.h), tested on the build machine). `setSize` changes
   the size and places it again by the same rule; `setGeometry` is `kNoCall`. Every arrangement
   places them again, so a fullscreen window hiding the panel moves a notification to the top.

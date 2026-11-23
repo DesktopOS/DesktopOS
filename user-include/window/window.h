@@ -394,6 +394,12 @@ struct Command {
   std::optional<bool> checked;
   bool destructive = false;
 
+  // The submenu it is in, whether a separator comes before it, and whether a toggle is one of a
+  // set; see library/ui/commands.md#menus.
+  std::string menu;
+  bool separated = false;
+  bool radio = false;
+
   bool operator==(const Command &) const = default;
 };
 

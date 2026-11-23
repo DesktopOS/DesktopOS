@@ -1418,10 +1418,13 @@ private:
       item.enabled = command.getEnabled();
       if (command.getToggle()) {
         item.checked = command.getChecked();
+        item.radio = command.getRadio();
       }
       item.destructive = command.getDestructive();
       item.run = [this, window, id] { executor_.spawn(runWindowCommand(window, id)); };
-      menu.children.push_back(std::move(item));
+      // In the submenus its menu has.
+      launcher::place(menu, std::move(item), command.getMenu().cStr(), command.getSeparated(),
+                      "window/" + application + "/");
     }
     windowMenu_ = std::move(menu);
     windowIcon_ = entry ? iconOf(*entry) : nullptr;
@@ -2005,6 +2008,7 @@ private:
         item.shortcut = "Super+" + std::to_string(index + 1);
       }
       item.checked = workspace.identifier == model_.shownWorkspace;
+      item.radio = true;
       menu.children.push_back(std::move(item));
     }
     auto made = action("New Workspace", "workspaces/new", {"add", "create"}, false,
@@ -2080,7 +2084,9 @@ private:
   }
 
   static launcher::Panel::Options launcherOptions() {
-    return {.history = settings::state::file("Shell", "Launcher.json"), .commands = true};
+    return {.padding = kPadding,
+            .history = settings::state::file("Shell", "Launcher.json"),
+            .commands = true};
   }
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, as does
@@ -2117,10 +2123,13 @@ private:
                 }};
   }
 
-  ui::Popup launcherPopup() {
-    auto content = launcher_.content();
+  // The launcher asks to be as tall as its rows, and scrolls them in what the compositor grants,
+  // which ends above the bottom of the screen.
+  ui::Popup launcherPopup(ui::WindowHost &bar) {
+    auto *shown = bar.popup("launcher");
+    auto content = launcher_.content(shown ? shown->window().configuration().height : 0);
     auto popup =
-        ui::hud("launcher", std::move(content), launcher_.width(), launcher_.height(kPadding),
+        ui::hud("launcher", std::move(content), launcher_.width(), launcher_.height(),
                 ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { closeLauncher(); }});
     popup.title = "Launcher";
     popup.padding = kPadding;
@@ -2184,7 +2193,7 @@ private:
     if (launcherOpen_ && launcherOutput_ == output) {
       for (auto &child : bar.children) {
         if (child.key == "launcher") {
-          child.popups.push_back(launcherPopup());
+          child.popups.push_back(launcherPopup(hostOf(output)));
         }
       }
     }

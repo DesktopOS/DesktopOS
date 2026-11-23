@@ -237,6 +237,67 @@ int run() {
           "choosing a disabled row does nothing");
   }
 
+  // Separators divide a menu's rows but are never selected or found, and a menu shows none at its
+  // ends or two together.
+  {
+    Item root;
+    root.kind = Item::Kind::kMenu;
+    root.children = {Item::separator(), action("New", "new"),   Item::separator(),
+                     Item::separator(), action("Open", "open"), action("Save", "save"),
+                     Item::separator()};
+    Launcher divided(std::move(root));
+    const auto &rows = divided.rows();
+    check(rows.size() == 4 && rows[1].kind == Row::Kind::kSeparator && !rows[1].item,
+          "separators only between rows, and one at a time");
+    divided.key(Key::kDown, 0);
+    check(divided.selected() == 2, "Down steps over a separator");
+    divided.key(Key::kUp, 0);
+    check(divided.selected() == 0, "Up steps over a separator");
+    divided.key(Key::kUp, 0);
+    check(divided.selected() == 3, "Up wraps to the last row");
+    check(!divided.selectIndex(1).changed && divided.selected() == 3,
+          "a separator cannot be selected");
+    auto chosen = divided.choose(1, 0);
+    check(!chosen.close && !chosen.action, "choosing a separator does nothing");
+    divided.type("e", 0);
+    check(std::ranges::none_of(divided.rows(),
+                               [](const Row &row) { return row.kind == Row::Kind::kSeparator; }),
+          "a search shows no separators");
+  }
+
+  // A flat list with menu names becomes a tree: each menu where its first entry goes, a separated
+  // first entry's separator before its menu's row, and a later one's in the menu.
+  {
+    Item root;
+    root.kind = Item::Kind::kMenu;
+    place(root, action("New", "new"), {}, false);
+    place(root, action("Wrap", "wrap"), {}, true);
+    auto standard = action("Standard", "keys-standard");
+    standard.checked = true;
+    standard.radio = true;
+    place(root, std::move(standard), "Keys", true, "window/editor/");
+    place(root, action("Settings", "settings"), {}, false);
+    place(root, action("vi", "keys-vi"), "Keys", false, "window/editor/");
+    place(root, action("Custom", "keys-custom"), "Keys", true, "window/editor/");
+    check(root.children.size() == 6 && root.children[3].kind == Item::Kind::kSeparator &&
+              root.children[4].kind == Item::Kind::kMenu && root.children[4].name == "Keys" &&
+              root.children[4].identity == "window/editor/menu/Keys" &&
+              root.children[5].name == "Settings",
+          "a menu stands where its first entry goes, its separator before it");
+    const auto &keys = root.children[4].children;
+    check(keys.size() == 4 && keys[0].name == "Standard" && keys[1].name == "vi" &&
+              keys[2].kind == Item::Kind::kSeparator && keys[3].name == "Custom",
+          "a menu's entries are in it, in order, separated as declared");
+    Launcher placed(std::move(root));
+    placed.type("vi", 0);
+    check(!placed.rows().empty() && placed.rows().front().name == "vi" &&
+              placed.rows().front().path == "Keys",
+          "a search finds what a submenu holds");
+    placed.type("standard", 0);
+    check(placed.rows().front().radio && placed.rows().front().checked == true,
+          "a row says it is one of a set");
+  }
+
   // A new tree keeps the open menu.
   launcher.reset(0);
   launcher.key(Key::kDown, 0);

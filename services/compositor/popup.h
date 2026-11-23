@@ -64,8 +64,10 @@ enum class HudPlace : uint8_t { kLauncher, kNotification, kOver };
 // A HUD surface's area in logical output coordinates, for content `width` by `height`. `top` is the
 // first row below the panel, or zero while a fullscreen window hides it. The launcher is centered
 // across, its top edge a fifth of the way down and at least a margin below `top`, so a list that
-// grows or shrinks keeps its top where it was; a notification is a margin in from the right edge
-// and below `top`. Either is held inside the output, moved up before it is shrunk.
+// grows or shrinks keeps its top where it was: one too tall for the room below is shortened to end
+// a margin above the bottom, since its list scrolls, unless that leaves it less than a third of
+// the output's height. A notification is a margin in from the right edge and below `top`. Either
+// is held inside the output, moved up before it is shrunk.
 inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_t width,
                          uint32_t height) {
   constexpr uint32_t kMargin = 8;
@@ -76,6 +78,10 @@ inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_
   if (place == HudPlace::kLauncher) {
     x = (output.width - width) / 2;
     y = std::max<uint64_t>(y, output.height / 5);
+    auto room = output.height > y + kMargin ? output.height - y - kMargin : 0;
+    if (height > room && room >= output.height / 3) {
+      height = static_cast<uint32_t>(room);
+    }
   } else {
     x = width + kMargin <= output.width ? output.width - width - kMargin : 0;
   }

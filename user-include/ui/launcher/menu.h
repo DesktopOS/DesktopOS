@@ -37,9 +37,8 @@ public:
     // which names the menu in logged failures. Empty keeps no history.
     std::string program;
 
-    // In logical units, and the most rows shown at once.
+    // In logical units. The menu is as tall as its rows, or as the compositor lets it be.
     float width = 300;
-    size_t rows = 10;
 
     // Hears the menu become idle after stop.
     std::function<void()> idle;

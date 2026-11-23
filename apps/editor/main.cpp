@@ -368,8 +368,8 @@ private:
   }
 
   // The window's commands: the file commands, which have keys with the standard keys, whose own
-  // keys vi and Emacs have instead; the keys; how the text is shown; and the settings. See
-  // apps/editor/README.md#commands.
+  // keys vi and Emacs have instead, with the recent documents in a submenu; how the text is shown,
+  // and the keys in a submenu; and the settings. See apps/editor/README.md#commands.
   std::vector<ui::Command> commands() {
     using Kind = ui::editor::Request::Kind;
     bool standard = options_.keys == ui::editor::Keys::Standard;
@@ -384,6 +384,24 @@ private:
                         .title = "Open\u2026",
                         .chord = chord("Ctrl+O"),
                         .run = request(Kind::Open)});
+    // The recent documents, numbered as a File menu lists them, which the Open service gives this
+    // program as it lists them. See apps/editor/README.md#recent-documents.
+    for (size_t index = 0; index < std::min(recent_.size(), kRecentShown); ++index) {
+      const auto &path = recent_[index].path;
+      commands.push_back({.id = "recent-" + std::to_string(index + 1),
+                          .title = std::to_string(index + 1) + " " + ui::files::leaf(path),
+                          .menu = "Open Recent",
+                          .keywords = {"recent", "open recent", path},
+                          .run = [this, path] { requested({.kind = Kind::Open, .path = path}); }});
+    }
+    if (!recent_.empty()) {
+      commands.push_back({.id = "clear-recent",
+                          .title = "Clear Recent Documents",
+                          .menu = "Open Recent",
+                          .separated = true,
+                          .keywords = {"recent", "forget"},
+                          .run = [this] { clearRecent(); }});
+    }
     commands.push_back(
         {.id = "save", .title = "Save", .chord = chord("Ctrl+S"), .run = request(Kind::Save)});
     commands.push_back({.id = "save-as",
@@ -397,34 +415,9 @@ private:
                         .run = request(Kind::Revert)});
     commands.push_back(
         {.id = "close", .title = "Close", .chord = chord("Ctrl+W"), .run = request(Kind::Close)});
-    // The recent documents, numbered as a File menu lists them, which the Open service gives this
-    // program as it lists them. See apps/editor/README.md#recent-documents.
-    for (size_t index = 0; index < std::min(recent_.size(), kRecentShown); ++index) {
-      const auto &path = recent_[index].path;
-      commands.push_back({.id = "recent-" + std::to_string(index + 1),
-                          .title = std::to_string(index + 1) + " " + ui::files::leaf(path),
-                          .keywords = {"recent", "open recent", path},
-                          .run = [this, path] { requested({.kind = Kind::Open, .path = path}); }});
-    }
-    if (!recent_.empty()) {
-      commands.push_back({.id = "clear-recent",
-                          .title = "Clear Recent Documents",
-                          .keywords = {"recent", "forget"},
-                          .run = [this] { clearRecent(); }});
-    }
-    auto keys = [&](ui::editor::Keys keys, const char *value, std::string title) {
-      commands.push_back(
-          {.id = std::string("keys-") + value,
-           .title = std::move(title),
-           .keywords = {"keys", "keyboard", "bindings", value},
-           .checked = options_.keys == keys,
-           .run = [this, value] { saveSetting("keys", settings::Value(std::string(value))); }});
-    };
-    keys(ui::editor::Keys::Standard, "standard", "Standard Keys");
-    keys(ui::editor::Keys::Vi, "vi", "vi Keys");
-    keys(ui::editor::Keys::Emacs, "emacs", "Emacs Keys");
     commands.push_back({.id = "wrap",
                         .title = "Wrap Long Lines",
+                        .separated = true,
                         .keywords = {"word wrap"},
                         .checked = options_.wrap,
                         .run = [this] { saveSetting("wrap", settings::Value(!options_.wrap)); }});
@@ -434,8 +427,22 @@ private:
          .keywords = {"gutter", "show", "hide"},
          .checked = options_.numbers,
          .run = [this] { saveSetting("lineNumbers", settings::Value(!options_.numbers)); }});
+    auto keys = [&](ui::editor::Keys keys, const char *value, std::string title) {
+      commands.push_back(
+          {.id = std::string("keys-") + value,
+           .title = std::move(title),
+           .menu = "Keys",
+           .keywords = {"keys", "keyboard", "bindings", value},
+           .checked = options_.keys == keys,
+           .radio = true,
+           .run = [this, value] { saveSetting("keys", settings::Value(std::string(value))); }});
+    };
+    keys(ui::editor::Keys::Standard, "standard", "Standard Keys");
+    keys(ui::editor::Keys::Vi, "vi", "vi Keys");
+    keys(ui::editor::Keys::Emacs, "emacs", "Emacs Keys");
     commands.push_back({.id = "settings",
                         .title = "Settings",
+                        .separated = true,
                         .keywords = {"preferences", "tabs", "indent"},
                         .chord = ui::Chord::request(','),
                         .run = [this] { showSettings(); }});

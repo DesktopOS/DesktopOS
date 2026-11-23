@@ -1177,6 +1177,7 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .run = [&session] { session.pasteFromMenu(); }});
   commands.push_back({.id = "find",
                       .title = "Find",
+                      .separated = true,
                       .keywords = {"search", "scrollback"},
                       .chord = chord("Ctrl+Shift+F"),
                       .run = [&session] { session.findFromMenu(); }});
@@ -1199,6 +1200,7 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .run = [&session] { session.selectOutputFromMenu(); }});
   commands.push_back({.id = "new-terminal",
                       .title = "New Terminal Here",
+                      .separated = true,
                       .keywords = {"shell", "window", "directory"},
                       .chord = chord("Ctrl+Shift+N"),
                       .run = [&terminals, &session] { terminals.open(session.directory()); }});

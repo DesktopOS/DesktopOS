@@ -173,6 +173,9 @@ std::vector<window::Command> CommandExport::described(const Commands &commands) 
     told.enabled = command.enabled;
     told.checked = command.checked;
     told.destructive = command.destructive;
+    told.menu = command.menu;
+    told.separated = command.separated;
+    told.radio = command.radio;
   }
   return described;
 }

@@ -109,27 +109,28 @@ among what was, it says so.
 
 ## Commands
 
-The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run:
+The window's [commands](../../library/ui/commands.md), which its menu lists and its keys run, in
+this order:
 
 | Command | Id | Keys | |
 |---|---|---|---|
-| Previous, Next | `previous`, `next` | Left, Right | The file before or after the one shown |
-| First, Last | `first`, `last` | Home, End | |
-| Play or Pause | `play` | Space | The recording or film shown |
-| Back, Forward by a short skip | `skip-back`, `skip-forward` | `,` `.` | Through the recording or film shown, as far as `shortSkip` says, no further than its start or end; titled with the distance, as Back 15 Seconds |
-| Back, Forward by a long skip | `long-skip-back`, `long-skip-forward` | `;` `'` | As far as `longSkip` says |
-| Volume Up, Volume Down | `volume-up`, `volume-down` | Up, Down | A step of 10 on the volume's scale, 5 dB; Volume Up unmutes |
-| Mute | `mute` | M | Checked while muted |
-| Previous Page, Next Page | `previous-page`, `next-page` | Page Up, Page Down | Of a document |
-| Playlist | `playlist` | Control+L | Checked while the playlist shows |
-| Slide Show | `slideshow` | F5 | Checked while it runs |
-| Shuffle | `shuffle` | Control+H | Checked while on |
-| Repeat | `repeat` | Control+T | Checked while on |
-| Full Screen | `fullscreen` | F11 | Checked while full screen; Escape also leaves it |
 | Open… | `open` | Control+O | Show a file chosen in the system's dialog instead |
 | Open Folder… | `open-folder` | Control+Shift+O | Show what is in a folder chosen in the system's dialog instead |
-| Close | `close` | Control+W | |
+| Go › Previous, Next | `previous`, `next` | Left, Right | The file before or after the one shown |
+| Go › First, Last | `first`, `last` | Home, End | |
+| Go › Previous Page, Next Page | `previous-page`, `next-page` | Page Up, Page Down | Of a document |
+| Playback › Play or Pause | `play` | Space | The recording or film shown |
+| Playback › Back, Forward by a short skip | `skip-back`, `skip-forward` | `,` `.` | Through the recording or film shown, as far as `shortSkip` says, no further than its start or end; titled with the distance, as Back 15 Seconds |
+| Playback › Back, Forward by a long skip | `long-skip-back`, `long-skip-forward` | `;` `'` | As far as `longSkip` says |
+| Playback › Shuffle | `shuffle` | Control+H | Checked while on |
+| Playback › Repeat | `repeat` | Control+T | Checked while on |
+| Volume › Volume Up, Volume Down | `volume-up`, `volume-down` | Up, Down | A step of 10 on the volume's scale, 5 dB; Volume Up unmutes |
+| Volume › Mute | `mute` | M | Checked while muted |
+| Playlist | `playlist` | Control+L | Checked while the playlist shows |
+| Slide Show | `slideshow` | F5 | Checked while it runs |
+| Full Screen | `fullscreen` | F11 | Checked while full screen; Escape also leaves it |
 | Settings | `settings` | Super+, | |
+| Close | `close` | Control+W | |
 
 The keys reach the commands only where the control with the focus does not take them, as a
 slider takes Left and Right, the playlist Up and Down (so the volume keys reach the commands once

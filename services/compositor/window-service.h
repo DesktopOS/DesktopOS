@@ -1063,6 +1063,7 @@ public:
       }
       text(given.getTitle(), false, command.title);
       text(given.getKeys(), true, command.keys);
+      text(given.getMenu(), true, command.menu);
       for (auto keyword : given.getKeywords()) {
         text(keyword, false, command.keywords.emplace_back());
       }
@@ -1074,6 +1075,8 @@ public:
         command.checked = given.getChecked();
       }
       command.destructive = given.getDestructive();
+      command.separated = given.getSeparated();
+      command.radio = given.getRadio();
     }
     if (error != desktop::SystemCallError::kSuccess) {
       context.fail(error);

@@ -729,6 +729,9 @@ base::Async<bool> Window::setCommands(std::span<const Command> commands) {
     entry.setToggle(command.checked.has_value());
     entry.setChecked(command.checked.value_or(false));
     entry.setDestructive(command.destructive);
+    entry.setMenu(text(command.menu));
+    entry.setSeparated(command.separated);
+    entry.setRadio(command.radio);
   }
   auto answer = co_await request.send();
   if (!answer.ok()) {
