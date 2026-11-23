@@ -304,7 +304,7 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   be or must have launched, as a launch's `asker` is checked, so the Open service can give a
   running [single instance](../services/open.md#single-instances) the file a Terminal's shell sees.
   Files widened `chosen`, as a person chose them in a
-  file dialog just now, may be written even where they are startup files the namespace protects
+  file dialog just now, may be written even where they are the home directory's dot entries
   ([file views](../services/files.md#file-views)); a [restricted launch](#restricted-launch) that
   names the files it sees has none of them chosen.
 

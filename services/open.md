@@ -311,9 +311,11 @@ which is the consent: the program sees nothing of the folders browsed. Programs 
   the whole namespace is given nothing more. The file goes on the application's
   [recent documents](#recent-documents).
 - **Protected files.** A file saved is given as **chosen**, so it may be written even where it is
-  one of the startup files the namespace keeps read-only in every view, such as `~/.zshrc` (see
-  [file views](files.md#file-views)). Before a Save chooses one, the dialog says which program
-  reads it as it starts and asks the person to agree, whether or not it exists. It refuses a Save
+  one of the home directory's dot entries, which a confined view otherwise shows only to read, such
+  as `~/.zshrc` (see [file views](files.md#file-views)). Before a Save chooses one, the dialog says
+  what reads it, the program that reads it as it starts where the system knows one
+  (`kStartupFiles` in [view.h](../user-include/filesystem/view.h)), and asks the person to agree,
+  whether or not it exists. It refuses a Save
   into the system's own policy, the settings, `/User/Apps` and `/User/State/Policy`, which no
   grant reaches, and says so in its status line.
 - **Previews.** Space in the dialog's table opens a
@@ -344,7 +346,7 @@ program keeps itself. Being on the list is what gives a file again: `Open.forget
 off, or all with no path, and so does the Settings window's
 [Privacy page](../apps/settings/README.md#privacy), which shows the list as one line, each document
 on request. Nothing is given again without the program asking, and a file given again is never
-chosen, so a startup file the namespace protects is given only to read.
+chosen, so one of the home directory's dot entries is given only to read.
 
 The list is kept only for applications, as the Loader tells the service with each connection
 (Provider.connect's `kept`): the system's programs but its tools and the program of a bundle
@@ -365,8 +367,8 @@ change as well, and the [Policy service](policy.md#chosen-folders) keeps it for 
 is an application: from then on every opening of the application asks the service
 for its folders and passes them to the Loader (`Loader.launch`'s `kept`), which adds them to its
 [opened view](../library/loader.md#opened-programs) as an intent's files are, with no grantor, since
-no program passes them on. They are not chosen, so a startup file the namespace protects inside one
-stays read only.
+no program passes them on. They are not chosen, so the home directory's dot entries inside one
+stay out of sight unless a grant names them, and read only if one does.
 
 The dialog refuses a folder that holds `/User/State`, where every application's data is, `/`,
 `/User` and `/Volumes` among them, or that is within it, and says so in its status line. The
@@ -413,8 +415,8 @@ Loader gives each file only if the grantor sees all of it, and only as it sees i
 may only read is given to read whatever the drag asked, and what it does not see within a folder
 stays unseen. A file it does not see refuses the whole request with `kAccessDenied`. The program,
 and what it launched that sees what it sees, has them until it ends. Nothing is kept for a later
-run but the [recent documents](#recent-documents) the files join, and they are not chosen, so a
-startup file the namespace protects stays read only. Only a caller given `open:give` may ask, which
+run but the [recent documents](#recent-documents) the files join, and they are not chosen, so one
+of the home directory's dot entries stays read only. Only a caller given `open:give` may ask, which
 only the compositor declares and no bundle may.
 
 A Terminal [passes what is dropped on it to its shell](terminal.md#dropping-files), whose sandbox

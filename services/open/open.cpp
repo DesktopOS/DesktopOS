@@ -108,24 +108,35 @@ std::string followingRootLinks(std::string path) {
   return path;
 }
 
-// The path the namespace protects that a file chosen at `path` is at or below; null if none. See
+// The system's own policy, which a file chosen at `path` is at or below; null if none. See
 // services/files.md#file-views.
 const filesystem::view::ProtectedPath *protectedFile(const std::string &path) {
   return filesystem::view::protectedAt(followingRootLinks("/User"), followingRootLinks(path));
 }
 
-// What a person must agree to before a program saves at `path`: the program that reads it as it
-// starts, for a startup file, and a refusal for the system's own policy.
+// Whether a file chosen at `path` is in one of the home directory's dot entries, which a confined
+// program writes only as a person chose it in a save dialog, and which program reads it as it
+// starts where the system knows one. See services/files.md#file-views.
+bool homeDotFile(const std::string &path, std::string_view &reader) {
+  std::string entry;
+  return filesystem::view::homeDotEntry(followingRootLinks("/User"), followingRootLinks(path),
+                                        entry, reader);
+}
+
+// What a person must agree to before a program saves at `path`: what reads it, for the home
+// directory's configuration, and a refusal for the system's own policy.
 ui::files::FileDialog::Check checkSaving(const std::string &path) {
   ui::files::FileDialog::Check check;
-  if (const auto *guarded = protectedFile(path)) {
-    if (guarded->choosable) {
-      check.caution = std::string(guarded->reader) + " reads " + ui::files::leaf(path) +
-                      " as it starts, so the program saving it can change what " +
-                      std::string(guarded->reader) + " does.";
-    } else {
-      check.refused = ui::files::leaf(path) + " is protected: no program may be given it to save.";
-    }
+  std::string_view reader;
+  if (protectedFile(path)) {
+    check.refused = ui::files::leaf(path) + " is protected: no program may be given it to save.";
+  } else if (homeDotFile(path, reader)) {
+    check.caution = reader.empty()
+                        ? ui::files::leaf(path) + " is configuration programs read, so the program "
+                                                  "saving it can change what they do."
+                        : std::string(reader) + " reads " + ui::files::leaf(path) +
+                              " as it starts, so the program saving it can change what " +
+                              std::string(reader) + " does.";
   }
   return check;
 }
@@ -1663,9 +1674,10 @@ public:
       co_return;
     }
 
-    // A startup file the namespace protects is given to save only while the person who chose it is
+    // The home directory's configuration is given to save only while the person who chose it is
     // there to, so it is kept for no later run.
-    if (!(save && protectedFile(*chosen))) {
+    std::string_view reader;
+    if (!(save && homeDotFile(*chosen, reader))) {
       (void)co_await broker_.remember(application_, {{*chosen, save}});
     }
     (void)co_await broker_.giveRelated(session_, application_, {*chosen}, 0);

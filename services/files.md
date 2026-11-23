@@ -298,17 +298,24 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   is a move into it, which goes to the file system it cannot see; `mv` copies instead.
 - A few paths on the user volume are read-only in every view whatever it grants, so a confined
   program cannot plant code or policy that an unconfined one later follows: the settings (which
-  hold what sandbox profiles allow), the bundles in `/User/Apps`, `/User/State/Policy`, where the
-  [Policy service](policy.md) keeps what a person approved applications to do and the files given
-  to them, and the files zsh, ssh and git read at startup in the home directory. `kProtected` in
-  [view.h](../user-include/filesystem/view.h) lists them, and `view::protect` applies them. Nothing
-  at or below one is writable, however a grant names it, except a startup file a person chose for
-  the program to save in a [file dialog](open.md#the-powerbox): that grant is **chosen**, and makes
-  that file writable. The system's own policy, the first three, changes only through the
-  [trusted path](../security.md#policy-and-the-trusted-path), which a file dialog is not, so not
-  even a chosen grant reaches it. A grant of the whole home directory therefore makes the home
-  directory itself read-only, since protected names are in it, and leaves what is below it
-  writable.
+  hold what sandbox profiles allow), the bundles in `/User/Apps` and `/User/State/Policy`, where
+  the [Policy service](policy.md) keeps what a person approved applications to do and the files
+  given to them. `kProtected` in [view.h](../user-include/filesystem/view.h) lists them, and
+  `view::protect` applies them. Nothing at or below one is writable, however a grant names it,
+  since the system's own policy changes only through the
+  [trusted path](../security.md#policy-and-the-trusted-path), which a file dialog is not.
+- **The home directory's dot entries** are the person's configuration: what zsh, ssh and git
+  read as they start, and the tokens and keys programs keep in `~/.config`, `~/.npmrc` and the
+  like. In a confined view, a dot entry directly in the home directory is missing unless a grant
+  names it, or something below it, so a grant of the home directory or of `/User` neither shows
+  nor lists them, and the home directory and what holds it are served by Vfs, which leaves them
+  out. Making one there is refused with `kAccessDenied` whether or not it exists, so the refusal
+  does not say which are there. One a grant names is seen to read, and written only where a person chose the file for the
+  program to save in a [file dialog](open.md#the-powerbox): that grant is **chosen**
+  (`FileView::home` in [view.h](../user-include/filesystem/view.h)). A grant naming a dot entry is
+  kept however its rights compare with the grant above it. Dot entries deeper in, such as a
+  project's `.git`, are as the grants say: what a confined program writes there is a matter for
+  [quarantine](../security.md#quarantine).
 - A few paths on the user volume are missing from every view whatever it grants:
   `/User/State/KeyAgent`, where the [key agent](keys.md#the-store) keeps the person's keys, which
   programs use through it and never read. `kHidden` in [view.h](../user-include/filesystem/view.h)

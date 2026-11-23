@@ -753,7 +753,8 @@ int run() {
         !view::equivalent(view::fromScopes(scopeTexts(view::scopesOf(choosing))),
                           view::canonical(choosing)) ||
         view::canonical(FileView{false, {{"/A", false, false, true}}}).grants.front().chosen ||
-        (view::intersect(choosing, FileView{false, {{"/User", true}}}).grants.size() != 1) ||
+        (view::intersect(choosing, FileView{false, {{"/User", true}}}).grants.size() != 2) ||
+        view::intersect(choosing, FileView{false, {{"/User", true}}}).grants.back().chosen ||
         !view::intersect(choosing, FileView{}).grants.back().chosen ||
         view::within(choosing, FileView{false, {{"/User", true}}}) ||
         !view::within(choosing, FileView{})) {
@@ -761,8 +762,9 @@ int run() {
       ++failures;
     }
 
-    // The namespace's protection: a folder's grant does not reach a startup file, one a person
-    // chose there does, and nothing reaches the system's policy or the key store.
+    // The namespace's protection: a folder's grant does not reach the home directory's dot entries,
+    // a grant naming one shows it to read, one a person chose writes it, and nothing reaches the
+    // system's policy or the key store.
     const std::string user = "/Volumes/Data";
     auto guarded = view::protect(FileView{false,
                                           {{user, true},
@@ -770,11 +772,22 @@ int run() {
                                            {user + "/Home/.ssh/config", true, false, true},
                                            {user + "/Settings/system.json", true, false, true}}},
                                  user);
+    std::string entry;
+    std::string_view reader;
+    auto named = view::protect(
+        FileView{
+            false,
+            {{user, true}, {user + "/Home/.gitconfig", false}, {user + "/Home/.config/app", true}}},
+        user);
     if (!view::writable(guarded, user + "/Home/notes") ||
         !view::writable(guarded, user + "/Home/.zshrc") ||
         view::writable(guarded, user + "/Home/.zshenv") ||
+        view::visible(guarded, user + "/Home/.zshenv") ||
+        view::visible(guarded, user + "/Home/.npmrc") ||
+        !view::visible(guarded, user + "/Home/.ssh") ||
         !view::writable(guarded, user + "/Home/.ssh/config") ||
-        view::writable(guarded, user + "/Home/.ssh/id_ed25519") ||
+        view::visible(guarded, user + "/Home/.ssh/id_ed25519") || !view::divided(guarded, user) ||
+        !view::divided(guarded, user + "/Home") || view::divided(guarded, user + "/Home/notes") ||
         view::writable(guarded, user + "/Settings/system.json") ||
         view::visible(guarded, user + "/State/KeyAgent") ||
         view::writable(view::protect(FileView{false, {{user + "/Home/.zshrc", true}}}, user),
@@ -782,9 +795,28 @@ int run() {
         view::writable(view::protect(FileView{false, {{user + "/Home", true, false, true}}}, user),
                        user + "/Home/.zshrc") ||
         !view::protect(FileView{}, user).full ||
-        !view::protectedAt(user, user + "/home/.SSH/config") ||
-        view::protectedAt(user, user + "/Home/.zshrc.backup")) {
+        !view::protectedAt(user, user + "/settings/system.json") ||
+        view::protectedAt(user, user + "/Home/.zshrc")) {
       std::fprintf(stderr, "The namespace's protection was applied wrongly.\n");
+      ++failures;
+    }
+    if (!view::visible(named, user + "/Home/.gitconfig") ||
+        view::writable(named, user + "/Home/.gitconfig") ||
+        !view::visible(named, user + "/Home/.config/app/settings") ||
+        view::writable(named, user + "/Home/.config/app/settings") ||
+        view::visible(named, user + "/Home/.config/other") ||
+        view::visible(named, user + "/Home/.zshrc") ||
+        !view::writable(named, user + "/Home/Documents/letter")) {
+      std::fprintf(stderr, "A grant naming one of the home directory's dot entries was judged "
+                           "wrongly.\n");
+      ++failures;
+    }
+    if (!view::homeDotEntry(user, user + "/home/.SSH/config", entry, reader) ||
+        (entry != user + "/Home/.SSH") || (reader != "ssh") ||
+        !view::homeDotEntry(user, user + "/Home/.zshrc.backup", entry, reader) || !reader.empty() ||
+        view::homeDotEntry(user, user + "/Home/notes", entry, reader) ||
+        view::homeDotEntry(user, user + "/Home/Projects/.git/config", entry, reader)) {
+      std::fprintf(stderr, "The home directory's dot entries were found wrongly.\n");
       ++failures;
     }
 

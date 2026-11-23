@@ -332,8 +332,24 @@ void viewed(Checks &checks, const std::string &root) {
 
   // What the namespace protects stays read-only however it is granted.
   (void)mkdir("/User/Home/views", 0755);
-  expect({{"/Desktop"}, {"/User/Home", true}}, {"write", "/User/Home/.zshrc"}, kRefused,
-         "a shell startup file under a writable grant");
+  // The home directory's dot entries, the person's configuration, are missing under a grant of
+  // the whole directory, listed or not, and seen, only to read, where a grant names one.
+  const std::string dotted = "/User/Home/.views-config";
+  (void)writeFile(dotted);
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"read", dotted}, kMissing,
+         "a dot entry under a grant of the home directory");
+  // Writing one there and making a new one are refused alike, so neither says which exist.
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"write", dotted}, kRefused,
+         "writing a dot entry under a writable grant of the home directory");
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"write", "/User/Home/.views-made"}, kRefused,
+         "making a dot entry under a writable grant of the home directory");
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"lists", "/User/Home", ".views-config"}, kMissing,
+         "listing the home directory's dot entries under a grant of it");
+  expect({{"/Desktop"}, {"/User/Home", true}, {dotted, false}}, {"read", dotted}, kAllowed,
+         "a dot entry a grant names");
+  expect({{"/Desktop"}, {"/User/Home", true}, {dotted, true}}, {"write", dotted}, kRefused,
+         "writing a dot entry a grant names, which no person chose");
+  (void)unlink(dotted.c_str());
   expect({{"/Desktop"}, {"/User/Home", true}}, {"write", "/User/Home/views/file"}, kAllowed,
          "a file under a writable grant beside a protected one");
   auto madeSettings = !mkdir("/User/Settings", 0700);

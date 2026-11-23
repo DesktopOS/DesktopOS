@@ -344,10 +344,12 @@ their own phases.
   wherever it is started from has, and the settings are read-only in every file view, but any
   full-access program can still edit them.
 - **Some files are never writable by a profile that does not own them:** shell startup files,
-  directories on `PATH`, `~/.ssh`, and bundle directories. **Today** the namespace keeps the
-  settings, `/User/Apps`, `~/.ssh` and the zsh and git startup files read-only in every file view;
-  a bundle elsewhere is not protected, and is given nothing kept for an application
-  ([Identity](#identity)). A person can still give one application a startup file to save, by
+  directories on `PATH`, `~/.ssh`, and bundle directories. **Built**: the namespace keeps the
+  settings and `/User/Apps` read-only in every file view, and the home directory's dot entries,
+  startup files and `~/.ssh` among them, missing from one unless a grant names them, and then only
+  to read ([file views](services/files.md#file-views)); `PATH` names only the sealed system's
+  directories. A bundle elsewhere is not protected, and is given nothing kept for an application
+  ([Identity](#identity)). A person can still give one application a dot file to save, by
   choosing it in a save dialog that says what reads it, for that run only
   ([the powerbox](services/open.md#the-powerbox)); no grant reaches the settings or `/User/Apps`.
 - **SSH sessions** run under a profile like any other terminal.

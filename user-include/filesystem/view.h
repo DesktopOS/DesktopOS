@@ -29,8 +29,8 @@ struct FileGrant {
   bool write = false;
   bool hidden = false;
   // A file a person chose in a file dialog for the program to save, which may be written even
-  // where it is one of the startup files the namespace protects (kProtected). Only Loader.widen
-  // makes one; it means nothing for a grant that is not writable.
+  // where it is one of the home directory's dot entries (FileView::home). Only Loader.widen makes
+  // one; it means nothing for a grant that is not writable.
   bool chosen = false;
 
   bool operator==(const FileGrant &) const = default;
@@ -50,6 +50,12 @@ struct FileView {
   // only views with the same name see. A name nested in another's is written as both, separated
   // by a slash. See services/files.md#private-tmp.
   std::string temporary;
+
+  // In a confined view as the namespace serves it (see protect): where the home directory is. Its
+  // dot entries are the person's configuration, and secrets such as tokens among it: one is missing
+  // unless the grant deciding it names it or what is below it, and is never written but where a
+  // person chose the file in a save dialog. Empty otherwise.
+  std::string home;
 
   bool operator==(const FileView &) const = default;
 };
@@ -107,13 +113,31 @@ inline const FileGrant *governing(const FileView &view, std::string_view path) {
   return found;
 }
 
-// Whether the whole of `path` is in the view: a grant holds it, and the deepest does not hide it.
+// Whether `path` is a dot entry directly in the view's home directory, or below one.
+inline bool inHomeDotEntry(const FileView &view, std::string_view path) {
+  if (view.home.empty() || !holds(view.home, path)) {
+    return false;
+  }
+  auto depth = components(view.home).size();
+  auto parts = components(path);
+  return (parts.size() > depth) && parts[depth].starts_with('.');
+}
+
+// Whether `grant`, deciding `path`, holds the home directory or more rather than naming the dot
+// entry `path` is in, which then stays missing.
+inline bool passesOver(const FileView &view, std::string_view path, const FileGrant &grant) {
+  return inHomeDotEntry(view, path) &&
+         (components(grant.path).size() <= components(view.home).size());
+}
+
+// Whether the whole of `path` is in the view: a grant holds it, and the deepest does not hide it
+// or pass over the home directory's dot entry it is in.
 inline bool covered(const FileView &view, std::string_view path) {
   if (view.full) {
     return true;
   }
   const auto *grant = governing(view, path);
-  return grant && !grant->hidden;
+  return grant && !grant->hidden && !passesOver(view, path, *grant);
 }
 
 // Whether anything at or below `path` is in the view.
@@ -129,19 +153,25 @@ inline bool visible(const FileView &view, std::string_view path) {
   return false;
 }
 
-// Whether what is at `path` may be changed: the governing grant's say.
+// Whether what is at `path` may be changed: the governing grant's say, which in one of the home
+// directory's dot entries says so only for a file a person chose.
 inline bool writable(const FileView &view, std::string_view path) {
   if (view.full) {
     return true;
   }
   const auto *grant = governing(view, path);
-  return grant && !grant->hidden && grant->write;
+  return grant && !grant->hidden && grant->write && !passesOver(view, path, *grant) &&
+         (grant->chosen || !inHomeDotEntry(view, path));
 }
 
-// Whether a grant lies strictly below `path`, so that what is under it is not all one way.
+// Whether a grant lies strictly below `path`, so that what is under it is not all one way, or
+// `path` holds a home directory the view holds whole, whose dot entries are kept out of it.
 inline bool divided(const FileView &view, std::string_view path) {
   if (view.full) {
     return false;
+  }
+  if (!view.home.empty() && holds(path, view.home) && covered(view, view.home)) {
+    return true;
   }
   auto depth = components(path).size();
   for (const auto &grant : view.grants) {
@@ -224,15 +254,25 @@ inline FileView canonical(FileView view) {
                                                  : (key(first.path) < key(second.path));
             });
 
-  // A hidden grant changes something only below a grant that shows what it hides.
+  // A hidden grant changes something only below a grant that shows what it hides. One entering a
+  // name starting with a dot that the grant above it does not is kept whatever its rights, since
+  // in a home directory naming a dot entry is what shows it (FileView::home).
   std::vector<FileGrant> kept;
   for (auto &grant : view.grants) {
     auto write = grant.write && !grant.hidden;
     auto chosen = grant.chosen && write;
     FileView sofar{false, kept};
     const auto *above = governing(sofar, grant.path);
-    if (above ? (((above->hidden == grant.hidden) &&
-                  (grant.hidden || ((above->write == write) && (above->chosen == chosen)))) ||
+    auto entersDot = false;
+    if (above && !grant.hidden) {
+      auto parts = components(grant.path);
+      for (auto index = components(above->path).size(); index < parts.size(); ++index) {
+        entersDot = entersDot || parts[index].starts_with('.');
+      }
+    }
+    if (above ? ((((above->hidden == grant.hidden) &&
+                   (grant.hidden || ((above->write == write) && (above->chosen == chosen)))) &&
+                  !entersDot) ||
                  same(above->path, grant.path))
               : grant.hidden) {
       continue;
@@ -427,24 +467,47 @@ template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
 // See services/files.md#file-views.
 struct ProtectedPath {
   std::string_view path;
-  // Whether a file at or below it that a person chose for a program in a file dialog may be written
-  // all the same. The files the shell, ssh and git read at startup may; the system's own policy,
-  // which changes only through the trusted path (security.md), may not.
-  bool choosable;
-  // For a startup file, the program that reads it, as a person knows it.
-  std::string_view reader;
 };
 
-// The settings, which hold what sandbox profiles allow, the bundles, what the Policy service keeps
-// of what a person approved applications to do and the files given to them, and what zsh, ssh and
-// git read at startup.
-inline constexpr ProtectedPath kProtected[] = {
-    {"/Settings", false, ""},       {"/Apps", false, ""},
-    {"/State/Policy", false, ""},   {"/Home/.zshrc", true, "zsh"},
-    {"/Home/.zshenv", true, "zsh"}, {"/Home/.zprofile", true, "zsh"},
-    {"/Home/.zlogin", true, "zsh"}, {"/Home/.zlogout", true, "zsh"},
-    {"/Home/.ssh", true, "ssh"},    {"/Home/.gitconfig", true, "git"},
+// The settings, which hold what sandbox profiles allow, the bundles, and what the Policy service
+// keeps of what a person approved applications to do and the files given to them: the system's
+// own policy, which changes only through the trusted path (security.md), so not even a file a
+// person chose in a file dialog there is written. The home directory's dot entries are kept out of
+// confined views as FileView::home says.
+inline constexpr ProtectedPath kProtected[] = {{"/Settings"}, {"/Apps"}, {"/State/Policy"}};
+
+// Dot entries in the home directory that programs of the system read as they start, with the
+// program, as a person knows it, that a save dialog names when one is chosen. Any other dot entry
+// is kept out of a confined view alike, as configuration some program reads.
+struct StartupFile {
+  std::string_view name;
+  std::string_view reader;
 };
+inline constexpr StartupFile kStartupFiles[] = {
+    {".zshrc", "zsh"},   {".zshenv", "zsh"}, {".zprofile", "zsh"},  {".zlogin", "zsh"},
+    {".zlogout", "zsh"}, {".ssh", "ssh"},    {".gitconfig", "git"}, {".config", "git"},
+};
+
+// The dot entry directly in the home directory, below `user`, where /User leads, that `path` is at
+// or below, with the namespace's links resolved in both, and the program that reads it as it
+// starts where kStartupFiles knows one; false if it is in none.
+inline bool homeDotEntry(std::string_view user, std::string_view path, std::string &entry,
+                         std::string_view &reader) {
+  FileView view;
+  view.home = std::string(user) + "/Home";
+  if (!inHomeDotEntry(view, path)) {
+    return false;
+  }
+  auto name = components(path)[components(view.home).size()];
+  entry = view.home + "/" + std::string(name);
+  reader = {};
+  for (const auto &startup : kStartupFiles) {
+    if (sameName(startup.name, name)) {
+      reader = startup.reader;
+    }
+  }
+  return true;
+}
 
 // Paths below where /User leads that are missing from every file view, whatever its grants say:
 // where the key agent keeps the person's keys, which programs use through it and never read. See
@@ -463,27 +526,26 @@ inline const ProtectedPath *protectedAt(std::string_view user, std::string_view 
 }
 
 // `view` as the namespace serves it, given `user`, where /User leads, with the namespace's links
-// already resolved in its grants' paths. Nothing at or below a protected path is writable, but for
-// a file a person chose where the path lets them: a grant there is made read-only, and one above it
-// that would let it be written is cut off by a read-only one at it. Nothing at or below a hidden
-// path is seen: grants there are dropped, and one above it is cut off by a hidden grant at it.
+// already resolved in its grants' paths. Nothing at or below a protected path is writable: a grant
+// there is made read-only, and one above it that would let it be written is cut off by a read-only
+// one at it. Nothing at or below a hidden path is seen: grants there are dropped, and one above it
+// is cut off by a hidden grant at it. The home directory's dot entries are seen only where a grant
+// names them, and written only where a person chose the file (FileView::home).
 inline FileView protect(FileView view, std::string_view user) {
   if (view.full) {
     return view;
   }
+  view.home = std::string(user) + "/Home";
   std::vector<FileGrant> cut;
   for (const auto &guarded : kProtected) {
     auto path = std::string(user) + std::string(guarded.path);
     for (auto &grant : view.grants) {
-      if (holds(path, grant.path) && !(guarded.choosable && grant.chosen)) {
+      if (holds(path, grant.path)) {
         grant.write = false;
       }
     }
-    // Only grants at or below it that a person chose are still writable there, and one of those at
-    // it is its own.
     const auto *deciding = governing(view, path);
-    if (deciding && !deciding->hidden && deciding->write &&
-        !(deciding->chosen && same(deciding->path, path))) {
+    if (deciding && !deciding->hidden && deciding->write) {
       cut.push_back({std::move(path), false});
     }
   }
