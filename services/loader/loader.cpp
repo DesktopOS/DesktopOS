@@ -82,7 +82,7 @@ constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 // bundle; see library/loader.md.
 constexpr std::string_view kSystemRoot = "/Desktop/";
 
-constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+constexpr std::string_view kManifestDirectory = "/Desktop/Manifests";
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
 // Where a program's libraries are, relative to the directory tree it was found in. The archive and
@@ -1312,7 +1312,7 @@ public:
   // findable -- a service that silently did not exist would be discovered as a kNotFound much later
   // and much further away.
   void readManifests() {
-    for (const auto &payload : archive_.reader.filesIn(kPackageManifestDirectory)) {
+    for (const auto &payload : archive_.reader.filesIn(kManifestDirectory)) {
       if (!isManifest(payload.name)) {
         continue;
       }
@@ -3382,7 +3382,7 @@ private:
     }
 
     std::vector<std::string> manifestFiles;
-    if (!co_await listFiles(root, kPackageManifestDirectory, manifestFiles)) {
+    if (!co_await listFiles(root, kManifestDirectory, manifestFiles)) {
       co_return false;
     }
 
@@ -3391,7 +3391,7 @@ private:
         continue;
       }
 
-      auto path = std::string(kPackageManifestDirectory) + '/' + name;
+      auto path = std::string(kManifestDirectory) + '/' + name;
       MappedImage manifest;
       if (!co_await mapPath(root, path, manifest)) {
         co_return false;

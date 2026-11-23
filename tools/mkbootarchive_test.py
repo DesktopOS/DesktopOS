@@ -47,7 +47,7 @@ class BootArchiveWriterTest(unittest.TestCase):
     def test_layout_is_aligned_terminated_and_reproducible(self) -> None:
         entries = [
             ("/Desktop/Apps/Test", b"\x7fELF"),
-            ("/Desktop/Manifests/Packages/test.json", b"{}"),
+            ("/Desktop/Manifests/test.json", b"{}"),
         ]
         archive = writer.build(entries, 4096)
         self.assertEqual(archive, writer.build(entries, 4096))

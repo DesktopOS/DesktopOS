@@ -589,7 +589,7 @@ package_manifests += files('smb/smb.json')
 program_sources += {'git-credential-desktop': files('keys/credential.cpp')}
 program_schemas += {'git-credential-desktop': ['keys', 'service_registry', 'logger']}
 app_programs += ['git-credential-desktop']
-package_manifests += files('keys/credential.json')
+package_manifests += files('keys/git-credential-desktop.json')
 
 # Shows a window's controls as automation reaches them, and highlights one over the window; see
 # apps/inspector/README.md.

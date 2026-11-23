@@ -108,7 +108,7 @@ application's icon, and Power's rows the power picture. The shown workspace's ro
 
 A program appears in the launcher only if its manifest declares launcher entries. They go in an
 `application` section of the same JSON file that declares what the program uses, so a package has
-one manifest: a system program's in `/Desktop/Manifests/Packages`, a bundle's `Manifest.json` (see
+one manifest: a system program's in `/Desktop/Manifests`, a bundle's `Manifest.json` (see
 [loader.md](../../library/loader.md#application-bundles)). For example, a bundle with two entries:
 
 ```json
@@ -174,7 +174,7 @@ The build checks both parts of every manifest it installs; see
 ## Application catalog
 
 `libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell,
-the compositor and the Open service, reads `/Desktop/Manifests/Packages` once (the system volume is sealed) and each
+the compositor and the Open service, reads `/Desktop/Manifests` once (the system volume is sealed) and each
 `/User/Apps/<name>/Manifest.json`. Its `Watcher` follows the names in `/User/Apps` and, in each
 directory there, the manifest and the program, whether or not the directory was a bundle when last
 read, so a bundle replaced in steps, as rsync replaces each file, is listed again after the last.

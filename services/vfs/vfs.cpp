@@ -100,7 +100,7 @@ constexpr const char *kProgramsTarget = "/Desktop/Apps";
 constexpr uint64_t kNamespaceDevice = 1;
 
 // Where the package manifests are, which declare what programs may do.
-constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+constexpr std::string_view kManifestDirectory = "/Desktop/Manifests";
 
 // The archived system.boot settings, which name the build's user volume by its identity. Labels are
 // display names and enumeration order depends on hardware, so neither identifies a volume.
@@ -1301,7 +1301,7 @@ private:
                                userVolume_.empty() ? "none" : userVolume_.c_str());
       }
 
-      for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
+      for (const auto &payload : archive.filesIn(kManifestDirectory)) {
         if ((payload.name.size() <= 5) ||
             (payload.name.substr(payload.name.size() - 5) != ".json")) {
           continue;

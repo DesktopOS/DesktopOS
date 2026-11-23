@@ -58,7 +58,7 @@ constexpr uintptr_t kDmaAddressLimit = 0x100000000;
 // Where manifests are, in the archive and on the installed volume, which is also where drivers
 // declare the devices they drive. Read here for the keys the Loader ignores: the archive's at
 // startup, and the volume's at rescan for drivers the archive does not carry.
-constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
+constexpr std::string_view kManifestDirectory = "/Desktop/Manifests";
 
 // Where the archive's programs are, which determines whether a driver can start before the system
 // volume is mounted.
@@ -367,7 +367,7 @@ public:
   // Every driver manifest in the archive. A manifest that fails to parse is reported and skipped,
   // so one bad file costs only the devices it would have driven.
   void readManifests(const desktop::BootArchive &archive) {
-    for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
+    for (const auto &payload : archive.filesIn(kManifestDirectory)) {
       if (!isManifest(payload.name)) {
         continue;
       }
@@ -403,13 +403,13 @@ public:
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client rootDirectory(rootTransport);
     rootTransport.start();
-    auto opened = co_await desktop::vfs::openPath(executor_, rootDirectory,
-                                                  kPackageManifestDirectory, device);
+    auto opened =
+        co_await desktop::vfs::openPath(executor_, rootDirectory, kManifestDirectory, device);
     rootTransport.stop();
     if (!opened.ok() || !opened.directory.valid()) {
       desktop::base::logWarning("Could not open the installed %.*s: %ld.",
-                                static_cast<int>(kPackageManifestDirectory.size()),
-                                kPackageManifestDirectory.data(), static_cast<long>(opened.status));
+                                static_cast<int>(kManifestDirectory.size()),
+                                kManifestDirectory.data(), static_cast<long>(opened.status));
       co_return 0;
     }
 
@@ -444,7 +444,7 @@ public:
 
     std::vector<Driver> found;
     for (const auto &name : names) {
-      auto path = std::string(kPackageManifestDirectory) + "/" + name;
+      auto path = std::string(kManifestDirectory) + "/" + name;
       auto request = directory.openRequest();
       request.setName(name);
       auto file = co_await request.send();

@@ -12,7 +12,9 @@
 // Each manifest's `application` section is checked too, though the system never refuses one for it,
 // since the launcher would otherwise leave the program out with only a line in the log, and the
 // types its `opens` names must be in the registry of file types, which would otherwise never match
-// them.
+// them. Each is named after its `program`, `<program>.json` as names match ignoring case, so the
+// one directory they are installed in holds one per program and its names say whose each is; since
+// programs are already refused when their names fold together, so are the files.
 //
 //   manifest-check --stamp <output> --types <registry> --installed <manifest>... --boot
 //   <manifest>...
@@ -25,6 +27,7 @@
 
 #include <applications/types.h>
 #include <cstdio>
+#include <filesystem/name.h>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -61,6 +64,17 @@ bool check(const std::vector<std::string> &paths, const applications::Types &typ
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
       continue;
+    }
+
+    constexpr std::string_view kExtension = ".json";
+    auto name = std::string_view(path).substr(path.rfind('/') + 1);
+    if (!name.ends_with(kExtension) ||
+        !filesystem::sameName(name.substr(0, name.size() - kExtension.size()),
+                              declaration.program)) {
+      std::fprintf(stderr, "%s: declares %s, so it is named %s%.*s.\n", path.c_str(),
+                   declaration.program.c_str(), declaration.program.c_str(),
+                   static_cast<int>(kExtension.size()), kExtension.data());
+      passed = false;
     }
 
     Application application;

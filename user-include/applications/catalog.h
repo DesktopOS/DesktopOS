@@ -22,7 +22,7 @@ namespace desktop::applications {
 // Where the catalog looks. Tests point these at a directory of their own.
 struct Roots {
   // The system's package manifests, and the directory holding the programs they name.
-  std::string manifests = "/Desktop/Manifests/Packages";
+  std::string manifests = "/Desktop/Manifests";
   std::string system = "/Desktop/Apps";
 
   // The user volume's bundles, each a directory holding a program of the same name.

@@ -80,7 +80,8 @@ An application's manifest declares `program`, `uses`, `jit` if it compiles code 
 [Executable memory](#executable-memory)), `files` for what it sees when
 [opened](#opened-programs) and, to be listed in the
 launcher, `application`, and is
-installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
+installed in `/Desktop/Manifests` beside the services', in a file named after its `program` as
+names match, ignoring case, which the build checks; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
 `devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`, `essential`)
 require it; `essential` is described in [When a service ends](#when-a-service-ends).

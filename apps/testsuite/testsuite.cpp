@@ -4195,25 +4195,25 @@ static int readBootArchive() {
       // disks in memory.
       "/Desktop/Services/RamDisk",
 #endif
-      "/Desktop/Manifests/Packages/logger.json",
-      "/Desktop/Manifests/Packages/terminal.json",
-      "/Desktop/Manifests/Packages/compositor.json",
-      "/Desktop/Manifests/Packages/devicemanager.json",
-      "/Desktop/Manifests/Packages/volumes.json",
-      "/Desktop/Manifests/Packages/fatfs.json",
-      "/Desktop/Manifests/Packages/desktopfs.json",
-      "/Desktop/Manifests/Packages/vfs.json",
-      "/Desktop/Manifests/Packages/pcibus.json",
-      "/Desktop/Manifests/Packages/ahci.json",
-      "/Desktop/Manifests/Packages/atadisk.json",
-      "/Desktop/Manifests/Packages/nvme.json",
+      "/Desktop/Manifests/logger.json",
+      "/Desktop/Manifests/terminal.json",
+      "/Desktop/Manifests/compositor.json",
+      "/Desktop/Manifests/devicemanager.json",
+      "/Desktop/Manifests/volumes.json",
+      "/Desktop/Manifests/fatfs.json",
+      "/Desktop/Manifests/desktopfs.json",
+      "/Desktop/Manifests/vfs.json",
+      "/Desktop/Manifests/pcibus.json",
+      "/Desktop/Manifests/ahci.json",
+      "/Desktop/Manifests/atadisk.json",
+      "/Desktop/Manifests/nvme.json",
 #ifdef __x86_64__
-      "/Desktop/Manifests/Packages/acpi.json",
-      "/Desktop/Manifests/Packages/ramdisk.json",
+      "/Desktop/Manifests/acpi.json",
+      "/Desktop/Manifests/ramdisk.json",
 #endif
-      "/Desktop/Manifests/Packages/xhci.json",
-      "/Desktop/Manifests/Packages/usbstorage.json",
-      "/Desktop/Manifests/Packages/virtioblock.json",
+      "/Desktop/Manifests/xhci.json",
+      "/Desktop/Manifests/usbstorage.json",
+      "/Desktop/Manifests/virtioblock.json",
       "/Desktop/Settings/System/Boot.schema.json",
       "/Desktop/Settings/System/Log.schema.json",
       // The system volume's seal, which the namespace selects /Desktop by.
@@ -4230,12 +4230,8 @@ static int readBootArchive() {
   // Every directory those paths name, holding exactly as many files as they name, which catches
   // unexpected files as well as missing ones.
   constexpr std::string_view kDirectories[] = {
-      "/Desktop/Apps",
-      "/Desktop/Libraries",
-      "/Desktop/Services",
-      "/Desktop/Manifests/Packages",
-      "/Desktop/Settings/System",
-      "/Desktop/System",
+      "/Desktop/Apps",      "/Desktop/Libraries",       "/Desktop/Services",
+      "/Desktop/Manifests", "/Desktop/Settings/System", "/Desktop/System",
   };
 
   for (auto directory : kDirectories) {
@@ -4270,10 +4266,10 @@ static int readBootArchive() {
     }
   }
 
-  // Packages are below Manifests rather than directly in it, a distinction the non-recursive
-  // directory walk must preserve.
-  if (reader.filesIn("/Desktop/Manifests").begin() != reader.filesIn("/Desktop/Manifests").end()) {
-    debugf("/Desktop/Manifests unexpectedly has a direct file.\n");
+  // The system settings are below Settings rather than directly in it, a distinction the
+  // non-recursive directory walk must preserve.
+  if (reader.filesIn("/Desktop/Settings").begin() != reader.filesIn("/Desktop/Settings").end()) {
+    debugf("/Desktop/Settings unexpectedly has a direct file.\n");
     return 1;
   }
 
@@ -24493,11 +24489,11 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     transport.close();
   }
 
-  // /Desktop/Manifests holds only a directory and no files, which catches a directory walk that
+  // /Desktop/Settings holds only directories and no files, which catches a directory walk that
   // mistakes "no files" for "no directory".
-  auto nested = co_await desktop::vfs::openPath(executor, root,
-                                                "/Desktop/Manifests/Packages/vfs.json", rootDevice);
-  debugf("  walking to a manifest two directories down said %ld.\n",
+  auto nested = co_await desktop::vfs::openPath(
+      executor, root, "/Desktop/Settings/System/Sandbox.schema.json", rootDevice);
+  debugf("  walking to a schema two directories down said %ld.\n",
          static_cast<long>(nested.status));
   if (!nested.ok() || !nested.file.valid()) {
     ++failures;

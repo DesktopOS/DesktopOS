@@ -231,7 +231,7 @@ service_programs += [
 ]
 
 # The manifests declaring what each service provides and uses. The Loader reads them from
-# /Desktop/Manifests/Packages rather than having them compiled in, so the set of services is data.
+# /Desktop/Manifests rather than having them compiled in, so the set of services is data.
 # Applications' manifests join them there; see apps/meson.build.
 package_manifests += files(
   'logger/logger.json',

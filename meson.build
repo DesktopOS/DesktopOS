@@ -2024,7 +2024,7 @@ boot_libraries = {
 foreach manifest : boot_service_manifests
   boot_archive_command += [
     '--entry',
-    '/Desktop/Manifests/Packages/' + fs.name(manifest),
+    '/Desktop/Manifests/' + fs.name(manifest),
     manifest,
   ]
 endforeach
@@ -2511,7 +2511,7 @@ endforeach
 foreach manifest : package_manifests
   desktop_command += [
     '--entry',
-    '/Manifests/Packages/' + fs.name(manifest),
+    '/Manifests/' + fs.name(manifest),
     manifest,
   ]
   desktop_inputs += manifest
@@ -2519,7 +2519,7 @@ endforeach
 foreach manifest : test_package_manifests
   test_desktop_command += [
     '--entry',
-    '/Manifests/Packages/' + fs.name(manifest),
+    '/Manifests/' + fs.name(manifest),
     manifest,
   ]
   test_desktop_inputs += manifest

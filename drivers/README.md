@@ -64,7 +64,7 @@ reaches (see [Declared use](../library/loader.md#declared-use)). At startup the 
 Manager reads the boot archive's manifests, which cover the drivers needed to mount
 the system volume, and binds only drivers whose programs are in the archive. Once
 the Loader has mounted the volume it calls `rescan`, and the manager first reads
-`/Desktop/Manifests/Packages` there, so a driver whose program is only on the volume
+`/Desktop/Manifests` there, so a driver whose program is only on the volume
 has its manifest only on the volume.
 
 Each driver is one process. The manager opens its service once and sends `bind` on
