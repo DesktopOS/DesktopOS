@@ -47,27 +47,6 @@ void raise(SkCanvas &canvas, Rect r, const Colors &colors) {
 void sink(SkCanvas &canvas, Rect r, const Colors &colors) {
   ring(canvas, r, colors.raiseShadow, colors.highlight);
 }
-// Focus dots use the same device-pixel width as outlines, with one dot-sized gap.
-void dotted(SkCanvas &canvas, Rect r, uint32_t color) {
-  drawing::PixelGrid grid(canvas);
-  auto bounds = grid.rect(rect(r));
-  auto dx = grid.width(), dy = grid.height();
-  if (bounds.width() <= dx || bounds.height() <= dy) {
-    return;
-  }
-  SkPaint p;
-  p.setColor(drawing::opaque(color));
-  for (float x = bounds.left(); x < bounds.right(); x += 2 * dx) {
-    auto right = std::min(x + dx, bounds.right());
-    canvas.drawRect(SkRect::MakeLTRB(x, bounds.top(), right, bounds.top() + dy), p);
-    canvas.drawRect(SkRect::MakeLTRB(x, bounds.bottom() - dy, right, bounds.bottom()), p);
-  }
-  for (float y = bounds.top(); y < bounds.bottom(); y += 2 * dy) {
-    auto bottom = std::min(y + dy, bounds.bottom());
-    canvas.drawRect(SkRect::MakeLTRB(bounds.left(), y, bounds.left() + dx, bottom), p);
-    canvas.drawRect(SkRect::MakeLTRB(bounds.right() - dx, y, bounds.right(), bottom), p);
-  }
-}
 // The colors for the Controls set's roles. `ink` is the text role's color: the normal text color,
 // or the greyed one for a disabled control.
 drawing::Palette palette(uint32_t ink, const Colors &colors) {
@@ -177,13 +156,9 @@ void Painter::box(Rect r, uint32_t color) { ui::box(canvas, r, color); }
 void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, light, dark); }
 void Painter::raise(Rect r) { ui::raise(canvas, r, colors); }
 void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
-void Painter::dotted(Rect r, uint32_t color) { ui::dotted(canvas, r, color); }
 void Painter::focus(Rect r) {
-  if (colors.flat) {
-    ui::ring(canvas, r, colors.selection, colors.selection);
-  } else {
-    ui::dotted(canvas, r, colors.text);
-  }
+  auto color = colors.flat ? colors.selection : colors.pointedRule;
+  ui::ring(canvas, r, color, color);
 }
 void Painter::styled(std::string_view value, float x, float top, float height, uint32_t color,
                      LabelStyle style) {

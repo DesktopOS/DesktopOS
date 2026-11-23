@@ -95,7 +95,7 @@ three-unit border is sized as one extent rather than a multiple of its rounded r
 
 Rotation, skew, perspective and nonpositive scales retain logical geometry. Alignment records
 ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep
-their continuous geometry. Controls use the same stroke width for carets and focus dots.
+their continuous geometry. Controls use the same stroke width for carets and focus rules.
 
 ## Vulkan
 

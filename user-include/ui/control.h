@@ -47,11 +47,8 @@ public:
   void raise(Rect r);
   void sink(Rect r);
 
-  // A focus rectangle of dots.
-  void dotted(Rect r, uint32_t color);
-
-  // Keyboard focus around `r`: a rectangle of dots in the text color, or in a flat palette, as on
-  // a HUD surface where dots look out of place, a one-unit rule in the selection color.
+  // Keyboard focus around `r`: a one-unit rule in `pointedRule`, or in a flat palette, as on a HUD
+  // surface, in the selection color.
   void focus(Rect r);
 
   // One line of text in a label's style. Secondary is drawn in the regular face, in `color`.

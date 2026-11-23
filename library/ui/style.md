@@ -28,9 +28,8 @@ holds the desktop's [wallpaper](../../services/windows.md#the-desktop).
 - **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
   and 8 for margins and between groups.
-- **State isn't color alone.** Focus is a dotted rectangle (a solid rule on
-  [HUD surfaces](#hud-surfaces)), a latched button is sunken, and a selection turns gray when its
-  window loses focus.
+- **State isn't color alone.** Focus is a one-unit rule in a color of its own, a latched button is
+  sunken, and a selection turns gray when its window loses focus.
 
 ## Edges
 
@@ -82,8 +81,8 @@ raise; while the list is open, a sink. The arrow is a smooth 7 × 4 triangle, 2 
 and 7 from top and bottom. The list opens below with a one-unit black rule and 18-unit rows.
 
 **Color picker.** A 22-unit swatch button beside a hex field. The button has a rule at rest,
-raises under the pointer and sinks while its panel is open. Keyboard focus is dotted inside
-its outline. The panel draws a saturation/brightness spectrum and a hue strip; fixed
+raises under the pointer and sinks while its panel is open. Keyboard focus is inside its
+outline. The panel draws a saturation/brightness spectrum and a hue strip; fixed
 black and white markers remain visible against the chosen colors. See
 [color picking](README.md#color-picking) for interaction and window constraints.
 
@@ -137,8 +136,7 @@ start 4 in, divided by 14-unit etched lines with 4 either side.
 **Tab control.** Tabs 19 tall standing on the page, as wide as their titles and 6 either side, at
 least 40, each with a highlight up its left and across its top and a `raiseShadow` down its right,
 the unit at each top corner cut away. The chosen tab is 2 wider either side and 2 taller, its title
-a unit higher, and has no edge along its bottom, so it opens onto the page; focus is dotted inside
-it. The page has a raise and keeps an 8-unit margin.
+a unit higher, and has no edge along its bottom, so it opens onto the page; focus is inside it. The page has a raise and keeps an 8-unit margin.
 
 **Graph.** A sunken `window` field ruled in `latched`, four rows by default and a column every ten
 samples. A series is a one-unit antialiased line in its color, the selection's by default, over the
@@ -150,9 +148,9 @@ same color at about a third of its opacity, filled to the bottom or the series i
 **Etched line.** Two units: `shadow` over `highlight`, dividing a window's parts, as above a
 dialog's buttons.
 
-**Focus.** A one-unit dotted rectangle, 4 in on a push button and around the label on a check box or
-radio button. Controls draw it with `Painter::focus`, which draws the
-[HUD's](#hud-surfaces) instead in a flat palette.
+**Focus.** A one-unit rule in `pointedRule`, 3 in on a push button, 2 in on a toolbar button, and
+around the label on a check box or radio button. Controls draw it with `Painter::focus`, which
+draws the [HUD's](#hud-surfaces) instead in a flat palette.
 
 ## Windows and the panel
 
@@ -217,8 +215,8 @@ has none at rest, and either is `latched` under the pointer and the selection wh
 toolbar icon (`ui::latch`) is on the selection while it is on. A
 trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
 color under the pointer, and a menu's rule is `latched` rather than `shadow`. Keyboard focus is a
-one-unit rule in `hud.selection` where the classic look has dots: around the whole of a push
-button or toolbar icon, and where the dots would be on anything else. A graph or meter is a
+one-unit rule in `hud.selection` rather than `pointedRule`: around the whole of a push button or
+toolbar icon, and where the classic look puts it on anything else. A graph or meter is a
 plain field with no edge, and a graph's series is its line in the text color over a tint of the
 selection at about two thirds opacity, as the bar's meters draw it. Only the background
 is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition

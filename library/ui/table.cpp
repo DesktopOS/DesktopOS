@@ -1037,7 +1037,7 @@ private:
   }
 
   // The rows in view. Each selected row is tinted, and its first cell's text is on the selection
-  // while the table has focus in a focused window, and on the face otherwise, with a dotted ring
+  // while the table has focus in a focused window, and on the face otherwise, with focus
   // around the one the keyboard is on. The row a drag would drop on is drawn as a selection with
   // focus.
   // Where row `index`'s text in column `c` starts, unless its column aligns it to its end: after
@@ -1131,7 +1131,7 @@ private:
           p.box(label, focused ? colors.selection : colors.face);
           p.text(text, x, cell.y, cell.height, focused ? colors.selectionText : colors.text, style);
           if (shown.focused && !target && selected == index) {
-            p.dotted(label, colors.selectionText);
+            p.focus(label);
           }
         } else {
           p.label(text, x, cell.y, cell.height, shown.available, style);

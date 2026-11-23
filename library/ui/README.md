@@ -305,9 +305,9 @@ keyboard to it. Without `menu`, or when it returns no items, there is no menu; t
 scroll bar open none.
 
 Each selected row is tinted `selectionRow` across its cells, with its name on `selection` while
-the table has focus in a focused window, and the focus dots around the name of the one the
+the table has focus in a focused window, and the focus rule around the name of the one the
 keyboard is on; otherwise it is tinted `inactiveSelectionRow` with its name on `face`. With nothing
-selected, a focused table draws the focus dots around its first row. To an accessibility provider
+selected, a focused table draws the focus rule around its first row. To an accessibility provider
 a table's value is the name of the row the keyboard is on and its range the rows; `Increment` and
 `Decrement` move the selection and `Activate` opens it. Rows are not nodes of their own, and a
 provider is not told which other rows are selected. Fitting a column to its contents remains

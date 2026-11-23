@@ -119,7 +119,7 @@ public:
                 shown.available ? colors.text : colors.grayText);
 
     // The value starts 4 in. With focus and the list closed it is highlighted, as a Windows
-    // drop-down list's is, so the box reads as focused without a dotted rectangle.
+    // drop-down list's is, so the box reads as focused without a focus rule.
     SkAutoCanvasRestore valueRestore(&p.canvas, true);
     p.canvas.clipRect(rect({b.x + 2, b.y + 2, std::max(0.0f, drop.x - b.x - 2), b.height - 4}));
     auto value = value_.get();

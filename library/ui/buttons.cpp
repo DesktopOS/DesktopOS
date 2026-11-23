@@ -146,7 +146,7 @@ public:
     float x = b.x + (b.width - p.width(e.label)) / 2;
     p.label(e.label, x + shift, b.y + shift, b.height, shown.available);
     if (shown.focused) {
-      p.focus(inset(b, 4));
+      p.focus(inset(b, 3));
     }
   }
 
@@ -327,9 +327,9 @@ public:
         }
       }
     }
-    // Dots around the picture, or a rule around the whole icon in a flat palette.
+    // A unit clear of the picture, or around the whole icon in a flat palette.
     if (shown.focused) {
-      p.focus(colors.flat ? b : inset(b, 3));
+      p.focus(colors.flat ? b : inset(b, 2));
     }
   }
 
