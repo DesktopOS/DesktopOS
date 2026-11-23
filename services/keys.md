@@ -155,15 +155,17 @@ agent, so a program asks only for its own, by name alone, and another applicatio
 same name is given a different one. That is why nothing asks the person, as the key sheet does for
 a key: no program can name another's secret.
 
-- **Who keeps one.** Only a program with an identity of its own: one of the system's, which the
-  Loader names by its catalog name, or one inside a bundle installed in `/User/Apps`, named by its
-  path (`keptFor` in [identity.h](../user-include/applications/identity.h), the rule the Policy
-  service keeps a powerbox's files by). Any other program is whatever was last written at its path,
-  so it is refused (`kAccessDenied`) rather than given what an earlier one there was given.
-- **Wherever it runs.** A secret goes with the application, not the sandbox, so Chromium has the same
-  one opened from the launcher, in its own sandbox, and started from a full-access terminal. What
-  bounds it is the scope: a program started under a sandbox profile, or a restriction, without
-  `keys:secret` is refused, as a browser's renderer would be.
+- **Who keeps one.** Only an application, as the Loader tells the agent with the connection
+  (Provider.connect's `kept`): one of the system's programs but a tool, which the Loader names by
+  its catalog name, or the program of a bundle installed in `/User/Apps`, named by its path
+  ([installed bundles](../library/loader.md#installed-bundles)), as the Loader starts it or opened
+  as itself. Any other program is refused (`kAccessDenied`): one elsewhere is whatever was last
+  written at its path, and one another program started is that program's to drive, with the
+  arguments, environment and debugger it chose, so a terminal cannot start Chromium to be handed
+  its secret.
+- **Wherever it is opened.** A secret goes with the application, not the sandbox, so Chromium has
+  the same one however it is opened. What bounds it is the scope: an application whose manifest
+  names `keys:secret/<name>` has only that one.
 - **Kept before it is given.** A new secret is given only once the store holds it. If the store
   cannot be written, the request fails (`kUnexpected`) and nothing is kept, since what the
   application encrypted with a secret the agent then lost could never be read again.

@@ -9911,6 +9911,8 @@ static int useSmbMount() {
 // against each public key; and a program reaches only the keys its scopes name, none without keys,
 // and while confined, only what the person answered. The suite writes the answers the Policy
 // service keeps, as it does for review sheets, since the key sheet itself needs a person.
+static long openCommandAlone(const std::vector<const char *> &arguments);
+
 static int useKeyAgent() {
   int failures = 0;
   auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
@@ -10224,18 +10226,68 @@ static int useKeyAgent() {
     desktop::base::logError("The key agent did not keep the suite's secrets as it should.");
     ++failures;
   }
-  auto probed = run({"AccessProbe", "secret", "suite"}, 0, nullptr);
-  if ((probed.size() < 64) || (probed.substr(0, 64) == secret) ||
-      (run({"AccessProbe", "secret", "suite"}, 0, nullptr) != probed)) {
+  // An application's own secret is given to it only opened as itself: AccessProbe opened through
+  // the Open service writes its secret into its data directory for the suite to read, and spawned
+  // by the suite, which chose its arguments and holds its process, it is given none, whatever its
+  // scopes. See services/keys.md#secrets.
+  auto openedSecret = [&](const char *program, const char *name) {
+    auto file = std::string("/User/State/") + program + "/secret";
+    (void)unlink(file.c_str());
+    std::string text;
+    if (openCommandAlone({program, "secret", name, file.c_str()}) == kAllowed) {
+      std::ifstream in(file);
+      std::getline(in, text);
+    }
+    (void)unlink(file.c_str());
+    return text;
+  };
+  auto probed = openedSecret("AccessProbe", "suite");
+  if ((probed.size() != 64) || (probed == secret) ||
+      (openedSecret("AccessProbe", "suite") != probed)) {
     desktop::base::logError("AccessProbe's secret was not its own: %s", probed.c_str());
     ++failures;
   }
-  expectProbe(probe({"keys:secret/suite"}, nullptr, "suite", "secret"), kAllowed,
-              "the secret a scope names");
-  expectProbe(probe({"keys:secret/other"}, nullptr, "suite", "secret"), kRefused,
-              "a secret no scope names");
-  expectProbe(probe({"keys:ssh", "keys:password"}, nullptr, "suite", "secret"), kRefused,
-              "a secret without keys:secret");
+  run({"AccessProbe", "secret", "suite"}, kRefused, nullptr);
+  expectProbe(probe({"keys:secret/suite"}, nullptr, "suite", "secret"), kRefused,
+              "a secret, for a program another started");
+
+  // As far as its scopes name it: a bundle of AccessProbe installed with keys:secret/suite, opened.
+  {
+    const std::string apps = "/User/Apps";
+    const std::string bundle = apps + "/SecretProbe";
+    const std::string program = bundle + "/SecretProbe";
+    const std::string manifest = bundle + "/Manifest.json";
+    auto madeApps = !mkdir(apps.c_str(), 0755);
+    std::ifstream image("/Desktop/Apps/AccessProbe", std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(image)), std::istreambuf_iterator<char>());
+    auto made = !bytes.empty() && !mkdir(bundle.c_str(), 0755);
+    if (made) {
+      std::ofstream(program, std::ios::binary) << bytes;
+      std::ofstream(manifest) << R"({"program": "SecretProbe", "uses": ["keys:secret/suite"]})";
+      made = !chmod(program.c_str(), 0755);
+    }
+    if (!made) {
+      desktop::base::logError("The bundle SecretProbe could not be written (errno %d).", errno);
+      ++failures;
+    } else {
+      if (openedSecret("SecretProbe", "suite").size() != 64) {
+        desktop::base::logError("An opened bundle was not given the secret its scope names.");
+        ++failures;
+      }
+      if (!openedSecret("SecretProbe", "other").empty()) {
+        desktop::base::logError("An opened bundle was given a secret no scope names.");
+        ++failures;
+      }
+      (void)forgetSecret("/User/Apps/SecretProbe/SecretProbe", "suite");
+    }
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+    (void)rmdir("/User/State/SecretProbe");
+    if (madeApps) {
+      (void)rmdir(apps.c_str());
+    }
+  }
   run({"keys", "secrets"}, 0, "AccessProbe");
   if ((forgetSecret("TestSuite", "suite") != desktop::SystemCallError::kSuccess) ||
       (forgetSecret("TestSuite", "suite") != desktop::SystemCallError::kNotFound) ||

@@ -1464,7 +1464,9 @@ void given(Checks &checks, const std::string &outside) {
   checks.expect(widening(checks, outside, reads, true, give(writing.session, true)), kAllowed,
                 "a file dropped, given to write as the program dragging it may");
 
-  // What was dropped is among the recent documents of the program it was dropped on.
+  // What was dropped joins the recent documents only of an application opened as itself: the
+  // program it was dropped on here is AccessProbe as the suite started it, which the suite drives,
+  // so nothing is kept for it. See services/open.md#recent-documents.
   auto policyOpened = base::openService("policy");
   if (policyOpened.ok()) {
     base::rpc::Client transport(policyOpened.handles.service.take(), rpc::Policy::kInterfaceId);
@@ -1480,7 +1482,8 @@ void given(Checks &checks, const std::string &outside) {
         }
       }
     }
-    checks.expect(recorded, true, "a file dropped, among its target's recent documents");
+    checks.expect(recorded, false,
+                  "a file dropped on a program another started, among its recent documents");
     auto forget = policy.forgetRecentRequest();
     forget.setApplication("AccessProbe");
     (void)forget.send().wait();

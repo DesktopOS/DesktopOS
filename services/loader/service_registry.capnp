@@ -48,10 +48,11 @@ interface ServiceRegistry {
 # the scopes the Loader needs. `sandbox` names the sandbox the program runs in, as its private /tmp
 # is named (services/files.md#private-tmp), and is empty for a program that sees the shared /tmp,
 # the Loader's own opens among them. `kept` says whether the program is an application, whose own
-# state services keep under `application`: a program in the system, or one in a bundle installed
-# in /User/Apps (library/loader.md#installed-bundles). For any other program, a name is only a path
-# whatever is written there next would take, so nothing is kept for it: no recent documents, chosen
-# folders or secrets. The Loader supplies all of these on this private channel; a caller cannot
+# state services keep under `application`: a program in the system but a tool, or one in a bundle
+# installed in /User/Apps (library/loader.md#installed-bundles), started by the Loader or opened as
+# itself. For any other program, a name is only a path whatever is written there next would take,
+# and for one another program started, the starter chose its arguments and environment and may
+# hold its process, so nothing is kept for it: no recent documents, chosen folders or secrets. The Loader supplies all of these on this private channel; a caller cannot
 # choose another session's identity, another program's name, scopes it did not declare, another
 # sandbox or an identity it has not got. `facet` is what the caller asked ServiceRegistry.open for,
 # which a service that speaks one protocol on every connection ignores.

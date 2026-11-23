@@ -141,8 +141,10 @@
 //   AccessProbe password <host>  asks the key agent for the https password kept for <host>:
 //                                kMissing if none is kept, kRefused if it is not given
 //   AccessProbe keys wireless    asks the key agent for the Wi-Fi networks' keys
-//   AccessProbe secret <name>    asks the key agent for its own secret <name>, and prints it in
-//                                hexadecimal: kRefused if it is not given
+//   AccessProbe secret <name> [<file>]
+//                                asks the key agent for its own secret <name>, and prints it in
+//                                hexadecimal, or writes it to <file>, as a program opened with no
+//                                streams must: kRefused if it is not given
 //   AccessProbe kill <id>        asks with kill(<id>, 0) whether it may signal process <id>:
 //                                kRefused for EPERM, kMissing for ESRCH
 //   AccessProbe kill collected   starts `AccessProbe service logger`, collects it, and then asks
@@ -1096,7 +1098,7 @@ int probeWirelessKeys() {
 }
 
 // See `AccessProbe secret` above and services/keys.md#secrets.
-int probeSecret(const char *name) {
+int probeSecret(const char *name, const char *into) {
   auto opened = desktop::base::openService("keys");
   if (!opened.ok()) {
     return (opened.status() == SystemCallError::kAccessDenied) ? kRefused : kFailed;
@@ -1113,10 +1115,17 @@ int probeSecret(const char *name) {
   if (!answered.ok()) {
     return kFailed;
   }
-  for (auto byte : answered.results().getSecret()) {
-    printf("%02x", byte);
+  FILE *out = into ? fopen(into, "w") : stdout;
+  if (!out) {
+    return kFailed;
   }
-  printf("\n");
+  for (auto byte : answered.results().getSecret()) {
+    fprintf(out, "%02x", byte);
+  }
+  fprintf(out, "\n");
+  if (into && fclose(out)) {
+    return kFailed;
+  }
   return kAllowed;
 }
 
@@ -1269,8 +1278,8 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "keys") && !strcmp(argv[2], "wireless")) {
     return probeWirelessKeys();
   }
-  if ((argc == 3) && !strcmp(argv[1], "secret")) {
-    return probeSecret(argv[2]);
+  if (((argc == 3) || (argc == 4)) && !strcmp(argv[1], "secret")) {
+    return probeSecret(argv[2], (argc == 4) ? argv[3] : nullptr);
   }
   if ((argc == 3) && !strcmp(argv[1], "kill")) {
     return probeKill(argv[2]);
@@ -1307,7 +1316,7 @@ int main(int argc, char *argv[], char *[]) {
             "widened <path> [write] | inherits <path> [write] | wait | recent <path> | "
             "reach|connect|send <address> <port> | "
             "listen <address> | pair | lookup <name> | agent <key> | "
-            "password <host> | keys wireless | secret <name> | kill <id>|collected\n");
+            "password <host> | keys wireless | secret <name> [<file>] | kill <id>|collected\n");
     return kFailed;
   }
 

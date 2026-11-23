@@ -720,8 +720,10 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   a stick can arrive with a different identity, and workspace placement memory with
   it. What is kept for an application, its data directory, its
   [recent documents](../services/open.md#recent-documents), the folders chosen for it and its
-  [secrets](../services/keys.md#secrets), belongs only to [installed bundles](#installed-bundles),
-  and the Loader tells each service it connects a program to whether the program is one
+  [secrets](../services/keys.md#secrets), belongs only to applications, the system's programs but
+  its tools and [installed bundles](#installed-bundles), and only as the Loader starts them or
+  opened as themselves: a program another starts is that program's to drive, so nothing kept is
+  given to it. The Loader tells each service it connects a program to whether the program is one
   (`kept` in [Provider.connect](../services/loader/service_registry.capnp)).
 - **Launching from zsh.** zsh searches `PATH`, `/Desktop/Tools` and then `/Desktop/Apps`,
   itself and skips directories, so a bundle is launched from a shell by its absolute path. The desktop panel's launcher

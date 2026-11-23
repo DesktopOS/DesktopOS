@@ -669,7 +669,8 @@ struct Session {
 
   // Whether it is an application, whose own state services keep under `application`: a program
   // from the system but a tool in /Desktop/Tools, or one in a bundle installed in /User/Apps (see
-  // installedApplication). Given its services with each connection as Provider.connect's `kept`.
+  // installedApplication), as the Loader starts it or opened, never as another program starts it.
+  // Given its services with each connection as Provider.connect's `kept`.
   bool kept = false;
 
   // What the program declares: its catalog declaration's for a program installed in the system's
@@ -1597,9 +1598,12 @@ public:
       auto session = std::make_unique<Session>();
       session->id = ++lastSessionId_;
       session->name = name;
-      // A program from the system, until startFromRoot says otherwise for one found elsewhere.
+      // A program from the system, until startFromRoot says otherwise for one found elsewhere. It
+      // is an application of its own only as the Loader starts it or opened, since a program that
+      // starts it chooses its arguments and environment and may hold its process to debug: what
+      // is kept for an application is never given to what another program can drive.
       session->application = name;
-      session->kept = true;
+      session->kept = options.opened || !options.launcherSession;
       session->declared = std::move(bounds.declared);
       session->declined = std::move(bounds.declined);
       session->permissions = std::move(bounds.permissions);
@@ -2192,7 +2196,7 @@ public:
       session->application = path;
     }
     if (session) {
-      session->kept = kept;
+      session->kept = session->kept && kept;
     }
 
     co_return session;

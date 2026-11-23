@@ -94,9 +94,11 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
 - **An application's own data is the user's data.** A mail client's data directory holds the
   user's mail. A spawned application sees its data directory only where it falls within its
   launcher's authority, as it sees anything else, so a sandboxed shell cannot run `Mail --export`
-  to read mail out. **Built** for data directories and recent documents, which a spawned program
-  is given again only as itself, and only an [application](#identity) has; approved grants follow
-  with the review sheet.
+  to read mail out. **Built** for data directories, recent documents, chosen folders and secrets,
+  which only an [application](#identity) has, and only opened as itself or started by the Loader:
+  a program another starts is that program's to drive, with the arguments, environment and
+  debugger it chooses, so it is given nothing kept for the application, as a setuid program is
+  given no privilege under a tracer. Approved grants follow with the review sheet.
 
 ### Opening
 

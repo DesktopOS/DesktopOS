@@ -346,10 +346,12 @@ off, or all with no path, and so does the Settings window's
 on request. Nothing is given again without the program asking, and a file given again is never
 chosen, so a startup file the namespace protects is given only to read.
 
-The list is kept only for applications: the system's programs and what is inside a bundle
+The list is kept only for applications, as the Loader tells the service with each connection
+(Provider.connect's `kept`): the system's programs but its tools and the program of a bundle
 [installed](../library/loader.md#installed-bundles) in `/User/Apps`, which nothing confined can
-change. A program anywhere else is named by its path, and whatever can write that path decides what
-runs under the name, so it is given what it chose and nothing is kept for it. A protected startup
+change, each as the Loader starts it or opened as itself. A program anywhere else is named by its
+path, and whatever can write that path decides what runs under the name, and one another program
+started is that program's to drive, so either is given what it chose and nothing is kept for it. A protected startup
 file saved is kept for no program: the person agreed to it for this run, and a later run asks
 again.
 
