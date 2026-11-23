@@ -288,23 +288,20 @@ def stdlib_exclusions(port_root: pathlib.Path) -> set[str]:
     return names
 
 
-def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pathlib.Path) -> None:
-    """Write the standard library as one zip, which CPython's own zipimport reads.
+def write_stdlib(
+    source_root: pathlib.Path, port_root: pathlib.Path, output: pathlib.Path, installed: str, stamp: pathlib.Path
+) -> None:
+    """Write the standard library as the directory tree installed at `installed`.
 
-    One file rather than some thousands of them. The system volume is written by
-    tools/mkdesktopfs.py an entry at a time, it is sealed once written, and nothing on it can be
-    changed afterwards -- so a library that is a directory tree would be thousands of arguments to
-    that tool and thousands of records in the image, to hold something that is never edited. A zip
-    is what CPython already knows how to import out of.
+    The layout is upstream's: each module's source, and its bytecode in __pycache__ beside it, which
+    the path-based importer reads as it would from any installation. Compiling happens here, on the
+    build machine, because /Desktop is sealed and nothing could write a __pycache__ at run time. The
+    bytecode is what makes start-up not a compile of the whole import chain, and the source is what
+    lets a traceback show the line it names.
 
-    Stored, not deflated: zlib is an extension module on the volume, so zipimport could not inflate
-    an entry before importing from here had already worked. That costs nothing, because the volume
-    compresses what it holds anyway -- see the --compress in meson.build's desktop_command.
-
-    Bytecode goes in beside the source. The bytecode is what makes start-up not a compile of the
-    whole import chain, and the source is what lets a traceback show the line it names. Compiling
-    happens here, on the build machine, because /Desktop is sealed and nothing could write a
-    __pycache__ next to a module at run time.
+    The bytecode is unchecked-hash: the importer neither compares it with the source nor reads the
+    source to decide, which suits a volume nothing changes. Nothing here records the build time, so
+    the sealed image's digest does not change for identical inputs.
     """
     check_interpreter(source_root)
 
@@ -325,7 +322,7 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
         if matched:
             unused -= matched
             continue
-        sources.append((relative, path))
+        sources.append((relative, path.read_bytes()))
 
     if unused:
         raise SystemExit(
@@ -335,58 +332,56 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
 
     # sysconfig's configuration variables, which upstream's build writes as
     # _sysconfigdata_<abiflags>_<platform>_<multiarch> from its Makefile. Only what a module in the
-    # archive reads is here: zoneinfo finds the time zone database through TZPATH. Every other
+    # library reads is here: zoneinfo finds the time zone database through TZPATH. Every other
     # variable is None, where without the module sysconfig would raise.
-    generated = output.parent / "stdlib-generated" / "_sysconfigdata__desktopos_.py"
-    generated.parent.mkdir(parents=True, exist_ok=True)
-    generated.write_text(
-        "# Written by tools/python-port.py. See ports/python/README.md.\n"
-        "build_time_vars = {\n"
-        "    'TZPATH': '/Desktop/Data/Zoneinfo',\n"
-        "}\n"
+    sources.append(
+        (
+            pathlib.Path("_sysconfigdata__desktopos_.py"),
+            b"# Written by tools/python-port.py. See ports/python/README.md.\n"
+            b"build_time_vars = {\n"
+            b"    'TZPATH': '/Desktop/Data/Zoneinfo',\n"
+            b"}\n",
+        )
     )
-    sources.append((pathlib.Path(generated.name), generated))
 
-    import compileall
     import py_compile
-    import zipfile
+    import shutil
 
-    del compileall  # imported only to fail early if the build interpreter is cut down
+    # The interpreter's cache tag, which names each file in __pycache__. check_interpreter has shown
+    # the build machine's interpreter writes the target's bytecode, so its tag would do as well, but
+    # a free-threaded build machine's has a suffix the target's does not.
+    tag = "cpython-" + version(source_root).replace(".", "")
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_STORED) as archive:
-        for relative, path in sources:
-            text = path.read_bytes()
+    # Written whole each time, so a module upstream removed or stdlib.list excluded since the last
+    # build does not stay behind to be installed.
+    shutil.rmtree(output, ignore_errors=True)
+    for relative, text in sources:
+        source = output / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(text)
 
-            # A fixed date on every entry: the image is sealed by its own digest, so embedding the build time would
-            # change the digest for identical inputs.
-            source_entry = zipfile.ZipInfo(str(relative), date_time=(1980, 1, 1, 0, 0, 0))
-            source_entry.external_attr = 0o644 << 16
-            archive.writestr(source_entry, text)
+        compiled = source.parent / "__pycache__" / f"{source.stem}.{tag}.pyc"
+        try:
+            py_compile.compile(
+                str(source),
+                cfile=str(compiled),
+                # The path it will have, which the code objects carry as their file name.
+                dfile=f"{installed}/{relative.as_posix()}",
+                doraise=True,
+                invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
+            )
+        except py_compile.PyCompileError as error:
+            raise SystemExit(f"{relative}: {error}") from error
 
-            compiled = output.parent / "stdlib-pyc" / relative.with_suffix(".pyc")
-            compiled.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                py_compile.compile(
-                    str(path),
-                    cfile=str(compiled),
-                    dfile="/" + str(relative),
-                    doraise=True,
-                    invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH,
-                )
-            except py_compile.PyCompileError as error:
-                raise SystemExit(f"{relative}: {error}") from error
-
-            bytecode_entry = zipfile.ZipInfo(str(relative.with_suffix(".pyc")), date_time=(1980, 1, 1, 0, 0, 0))
-            bytecode_entry.external_attr = 0o644 << 16
-            archive.writestr(bytecode_entry, compiled.read_bytes())
+    stamp.write_text("")
 
 
 def version(source_root: pathlib.Path) -> str:
     """`3.15`, from upstream's own header.
 
-    The standard library is named after it, so reading it here is what keeps a submodule bump from
-    leaving a zip called after the version before it.
+    The bytecode's cache tag, the extension modules' ABI tag and /usr/lib/python<version> are named
+    after it, so reading it here is what keeps a submodule bump from leaving any of them called after
+    the version before it.
     """
     header = read(source_root / "Include" / "patchlevel.h")
     parts = []
@@ -477,11 +472,14 @@ def main() -> None:
     parser.add_argument("--frozen-outputs", action="store_true")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--stdlib", type=pathlib.Path, default=None)
+    parser.add_argument("--installed", default=None)
     parser.add_argument("outputs", nargs="*", type=pathlib.Path)
     options = parser.parse_args()
 
     if options.stdlib:
-        write_stdlib(options.source_root, options.port_root, options.stdlib)
+        if not options.installed or len(options.outputs) != 1:
+            parser.error("--stdlib needs --installed and the stamp it writes")
+        write_stdlib(options.source_root, options.port_root, options.stdlib, options.installed, options.outputs[0])
     elif options.version:
         print(version(options.source_root))
     elif options.sources:

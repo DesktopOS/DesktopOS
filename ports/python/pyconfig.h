@@ -18,8 +18,8 @@
 #define PLATFORM "desktopos"
 #define MULTIARCH ""
 #define ABIFLAGS ""
-#define PREFIX "/Desktop/Apps"
-#define EXEC_PREFIX "/Desktop/Apps"
+#define PREFIX "/usr"
+#define EXEC_PREFIX "/usr"
 #define VPATH ""
 #define PY_SUPPORT_TIER 0
 

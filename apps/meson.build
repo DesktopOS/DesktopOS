@@ -867,7 +867,7 @@ program_generated_headers += {'toybox': [toybox_generated[0]]}
 
 tool_programs += ['toybox']
 
-# CPython with built-in extension modules and a separate standard-library zip.
+# CPython with built-in extension modules and its standard library as a directory tree.
 # ports/python/pyconfig.h supplies target configuration without running configure;
 # tools/python-port.py generates the remaining build inputs.
 
@@ -885,9 +885,9 @@ endif
 # Makefile object lists and Setup templates, so a release that moves a file or splits a module is
 # picked up rather than drifting from a copy here. Computed at configure time like toybox's list.
 #
-# The library is named after the version, read from upstream's patchlevel.h, so a submodule bump
-# renames the zip rather than leaving it named for the previous release, which nothing would notice
-# until an import failed.
+# The version is read from upstream's patchlevel.h, so a submodule bump renames what is named after
+# it rather than leaving it named for the previous release, which nothing would notice until an
+# import failed.
 python_version = run_command(
   python_port_tool,
   python_source_root,
@@ -895,8 +895,12 @@ python_version = run_command(
   '--version',
   check: true,
 ).stdout().strip()
-python_stdlib_name = 'python' + python_version.replace('.', '') + '.zip'
-python_stdlib_path = '/Desktop/Apps/' + python_stdlib_name
+
+# Where the standard library is installed: with the system's other data rather than under /usr,
+# since a sandbox profile's view can hold /Desktop without /usr, and Python has to start there too.
+# meson.build links /usr/lib/python<version> to it, so sys.prefix can be /usr, as elsewhere. See
+# ports/python/README.md.
+python_stdlib_path = '/Desktop/Data/Python'
 
 python_sources_result = run_command(
   python_port_tool,
@@ -973,16 +977,15 @@ python_include_flags = [
 python_soabi = 'cpython-' + python_version.replace('.', '') + '-' + arch + '-desktop'
 python_module_suffix = '.' + python_soabi + '.so'
 
-# Where extension modules are installed: beside the standard library rather than inside it, since
-# the zip is read by zipimport and an extension must be a file the Loader can open by path.
-# ports/python/main.c adds this to sys.path, and meson.build installs the files there.
-python_module_directory = '/Desktop/Apps/python' + python_version.replace('.', '') + '-modules'
+# Where extension modules are installed: lib-dynload in the standard library, as upstream's install
+# puts them. ports/python/main.c adds this to sys.path, and meson.build installs the files there.
+python_module_directory = python_stdlib_path / 'lib-dynload'
 
 python_defines = [
   '-DPy_BUILD_CORE=1',
   '-DSOABI="' + python_soabi + '"',
   '-DDESKTOP_PYTHON_MODULES="' + python_module_directory + '"',
-  # Both from upstream's patchlevel.h rather than ports/python/pyconfig.h: the standard library is
+  # From upstream's patchlevel.h rather than ports/python/pyconfig.h: /usr/lib/python<version> is
   # named after the version too, and a version recorded twice would be half-updated by a submodule
   # bump. Modules/getpath.c requires VERSION to be defined.
   '-DVERSION="' + python_version + '"',
@@ -1053,20 +1056,24 @@ python_module_includes = {
 # Headers a module compiles against that a target generates, so they exist before it compiles.
 python_module_headers = {'_sqlite3': [sqlite_generated[1]]}
 
-# The standard library, as one file. CPython cannot start without it: Python/frozen.c contains the
-# import system and a few modules but not the encodings package, so an interpreter without it fails
-# with "Failed to import encodings module" before running anything.
+# The standard library, source and bytecode, as a directory tree. CPython cannot start without it:
+# Python/frozen.c contains the import system and a few modules but not the encodings package, so an
+# interpreter without it fails with "Failed to import encodings module" before running anything.
 #
-# meson.build installs it on the volume beside the binary, at the path main.c expects.
+# meson.build installs it on the volume at the path main.c expects.
+python_stdlib_directory = meson.current_build_dir() / 'python-stdlib'
 python_stdlib = custom_target(
   'python-stdlib',
   input: files(python_port_root / 'stdlib.list', src_root / 'tools' / 'python-port.py'),
-  output: python_stdlib_name,
+  output: 'python-stdlib.stamp',
   command: [
     python_port_tool,
     python_source_root,
     python_port_root,
     '--stdlib',
+    python_stdlib_directory,
+    '--installed',
+    python_stdlib_path,
     '@OUTPUT@',
   ],
   build_by_default: true,

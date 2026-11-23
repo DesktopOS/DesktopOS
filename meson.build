@@ -2134,22 +2134,18 @@ test_network_settings = files('drivers/wireless/sim/network.json')[0]
 test_desktop_command += ['--entry', '/Settings/System/Network.json', test_network_settings]
 test_desktop_inputs += test_network_settings
 
-# Python's standard library, beside the interpreter rather than under its own lib/: it is one file,
-# and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See apps/meson.build
-# for why it is a zip.
-desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
+# Python's standard library, where ports/python/main.c tells the interpreter to look, and its
+# extension modules in lib-dynload there. Not in /Desktop/Libraries, since the Loader maps every file
+# there once per install and shares it with every process, and only Python opens these.
+desktop_command += ['--tree', python_stdlib_path.replace('/Desktop', ''), python_stdlib_directory]
 desktop_inputs += python_stdlib
-
-desktop_command += ['--executable', '/Tools/lldb-server', lldb_server]
-desktop_inputs += lldb_server
-
-# The extension modules not built into the interpreter, in their own directory beside it. Not in
-# /Desktop/Libraries, since the Loader maps every file there once per install and shares it with
-# every process, and only Python opens these.
 foreach name, file : python_module_bins
   desktop_command += ['--entry', python_module_directory.replace('/Desktop', '') + '/' + name, file]
   desktop_inputs += file
 endforeach
+
+desktop_command += ['--executable', '/Tools/lldb-server', lldb_server]
+desktop_inputs += lldb_server
 
 foreach name, file : test_system_libraries
   test_desktop_command += ['--entry', '/Libraries/' + name, file]
@@ -2319,8 +2315,8 @@ desktop_inputs += tz_zoneinfo
 
 # The fixed names POSIX programs look for under /etc and /usr, which the namespace reaches here:
 # /etc through PosixFs, which adds the names it makes, and /usr through a link. The links name the
-# installed trust store and zones by the paths ports look for them under, and /usr/bin the system's
-# programs, as the namespace's /bin does. See services/files.md#posix-names.
+# installed trust store, zones and Python library by the paths ports look for them under, and
+# /usr/bin the system's programs, as the namespace's /bin does. See services/files.md#posix-names.
 foreach name : ['group', 'hosts', 'os-release', 'passwd', 'protocols', 'services', 'shells']
   desktop_command += ['--entry', '/Data/Posix/etc/' + name, files('services/posixfs/etc' / name)[0]]
   desktop_inputs += files('services/posixfs/etc' / name)
@@ -2335,6 +2331,9 @@ desktop_command += [
   '--symlink',
   '/Data/Posix/usr/bin',
   '/Desktop/Tools',
+  '--symlink',
+  '/Data/Posix/usr/lib/python' + python_version,
+  python_stdlib_path,
 ]
 
 # The license notices that the system's own code and the third-party code built into the image

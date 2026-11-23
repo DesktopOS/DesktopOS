@@ -10528,7 +10528,7 @@ static int useJq() {
 // The interpreter starts, evaluates, and exits with the requested status. Starting is not a
 // formality: Python/bootstrap_hash.c seeds hash randomization first and gives up if it cannot, so
 // the first check also shows getentropy works over the kernel's generator. Later checks cover
-// built-in and frozen modules, the standard library zip, extension modules, files, threads, pipes
+// built-in and frozen modules, the standard library, extension modules, files, threads, pipes
 // and subprocesses.
 //
 // runToybox launches whatever argv[0] names, as noted above useStatsUtilities, so this needs no
@@ -10591,7 +10591,7 @@ static int usePython() {
   // A traceback rather than a silent exit, on the stream tracebacks belong on.
   expect({"python", "-c", "raise ValueError('deliberate')"}, 1, "ValueError: deliberate");
 
-  // -m, which is runpy: a frozen module reaching into the zip for the module to run.
+  // -m, which is runpy: a frozen module finding the module to run in the standard library.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
   // A pseudoterminal through pty.openpty: a canonical line, then raw input once tty.setcbreak has
@@ -10634,8 +10634,7 @@ static int usePython() {
   // What is built into the image or frozen into it.
   expect({"python", "-c",
           // The frozen import system, reached through a frozen rather than built-in module:
-          // Python/frozen_modules and zipimport's half of the loader working without any file
-          // system.
+          // Python/frozen_modules working without any file system.
           "import os, posixpath, stat\n"
           "print(posixpath.join('a', 'b'))\n"
           // Built-in extension modules, including two that needed real system support: time
@@ -10673,11 +10672,14 @@ static int usePython() {
           "print(time.strftime('%H:%M %Z', time.localtime(0)))\""},
          0, "2026-07-02T09:46:40-04:00\n05:30 IST\n");
 
-  // The standard library, from the zip beside the binary: zipimport reading
-  // /Desktop/Apps/python315.zip from a sealed volume.
+  // The standard library, from its directory on the sealed volume, with the bytecode compiled
+  // beside it on the build machine, and reached through /usr as sysconfig reports it.
   expect({"python", "-c",
           "import json\n"
           "print(json.loads(json.dumps({'a': [1, 2]})))\n"
+          "import os, sys, sysconfig\n"
+          "print(json.__file__, os.path.isfile(json.__spec__.cached))\n"
+          "print(sys.prefix, os.path.isfile(sysconfig.get_path('stdlib') + '/os.py'))\n"
           "import re\n"
           "print(re.findall(r'[0-9]+', 'a12b345'))\n"
           "import datetime\n"
@@ -10692,8 +10694,8 @@ static int usePython() {
           // both.
           "import hashlib\n"
           "print(hashlib.sha256(b'abc').hexdigest()[:8])\n"
-          // Extension modules not built into the image: files on the volume beside it, found on
-          // sys.path and opened by the Loader. json and select already use this path; these
+          // Extension modules not built into the image: files in lib-dynload, found on sys.path
+          // and opened by the Loader. json and select already use this path; these
           // checks show where a module came from, distinguishing loaded from linked-in modules.
           "import _json, sys\n"
           "print(_json.__file__.startswith(sys.path[-1]), _json.__file__.endswith('.so'))\n"
@@ -10723,7 +10725,8 @@ static int usePython() {
           "print(open(p).read())\n"
           "os.unlink(p)\n"},
          0,
-         "{'a': [1, 2]}\n['12', '345']\n2026-09-08\nApps\n2\n[...]\nba7816bf\nTrue True\n"
+         "{'a': [1, 2]}\n/Desktop/Data/Python/json/__init__.py True\n/usr True\n"
+         "['12', '345']\n2026-09-08\nApps\n2\n[...]\nba7816bf\nTrue True\n"
          "built-in\nTrue\nLATIN CAPITAL LETTER A\n6 4\nTrue\nwritten\n");
 
   // The sysdeps this port added, checked from the side that needs them.

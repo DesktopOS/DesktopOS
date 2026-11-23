@@ -651,7 +651,7 @@ names at the root give them those paths:
 |---|---|
 | `/dev` | [Devices](#devices), served by [PosixFs](posixfs/posixfs.cpp) as its `dev` source |
 | `/etc` | [Settings files](#settings-files), served by PosixFs as its `etc` source |
-| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database), and `bin` one to `/Desktop/Tools` |
+| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database), `lib/python3.15` one to [Python's library](../ports/python/README.md#configuration-and-standard-library), and `bin` one to `/Desktop/Tools` |
 | `/bin` | A link the namespace makes to `/Desktop/Tools`, so `/bin/sh` is the [system's sh](../ports/zsh/README.md#sh) |
 
 The Loader starts a program named under `/bin` or `/usr/bin` as the one under `/Desktop/Tools`,

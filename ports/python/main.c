@@ -13,9 +13,10 @@
 // or a build directory's Modules/Setup. That search (Python/frozen_modules/getpath.h) stats paths
 // this system does not have, and would fail with a lengthy error.
 //
-// So the locations are given rather than searched for. The standard library is one file at a known
-// path: a zip read by CPython's zipimport, so it can be a single sealed entry on a read-only volume
-// instead of thousands. See ports/python/README.md.
+// So the locations are given rather than searched for: the standard library's directory, and
+// lib-dynload in it, at /Desktop paths, which every view that can start this program sees. The
+// prefix is /usr, where the same library is linked, as on other POSIX systems. See
+// ports/python/README.md.
 
 #ifndef DESKTOP_PYTHON_STDLIB
 #error "DESKTOP_PYTHON_STDLIB names the standard library, and apps/meson.build passes it"
@@ -45,8 +46,8 @@ int main(int argc, char **argv) {
   // rather than being interpreted here.
   config.parse_argv = 1;
 
-  // /Desktop is sealed, so there is nowhere beside a module to write __pycache__, and trying would
-  // fail one write per import. The library is precompiled on the build machine instead.
+  // /Desktop is sealed, so __pycache__ cannot be written beside a module, and trying would fail one
+  // write per import. The library's is compiled on the build machine instead.
   config.write_bytecode = 0;
 
   // Neither exists: there is no per-user site directory.
@@ -76,10 +77,9 @@ int main(int argc, char **argv) {
     goto failed;
   }
 
-  // The extension modules not built into this image, as a directory rather than a zip, since the
-  // import system passes their path to dlopen and only a file can be opened. See
-  // ports/python/modules.list for which modules are here, and library/loader.md for opening by
-  // path.
+  // The extension modules not built into this image, which the import system opens by path with
+  // dlopen. See ports/python/modules.list for which modules are here, and library/loader.md for
+  // opening by path.
   status = PyWideStringList_Append(&config.module_search_paths, WIDE(DESKTOP_PYTHON_MODULES));
   if (PyStatus_Exception(status)) {
     goto failed;
